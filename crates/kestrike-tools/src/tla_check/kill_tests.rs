@@ -1,12 +1,13 @@
 //! Each case reads a private copy of the inputs that the recording authenticates.
 
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
 use super::{definitions, kill_basis, module_lines};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
 use crate::text::Text;
 use crate::tla_check::recorded_support::{
     self, Row, member, named, object_of, replay, text_of, top, value,
@@ -30,9 +31,8 @@ const INPUTS: [&str; 12] = [
     "RecoveryMC.tla",
 ];
 
-fn snapshot() -> (Scratch, Vec<Row>) {
+fn snapshot(root: &Path) -> (Scratch, Vec<Row>) {
     let dir = Scratch::new("kill-recording");
-    let root = top();
     fs::DirBuilder::new()
         .mode(0o700)
         .create(dir.0.join("tla"))
@@ -48,8 +48,8 @@ fn snapshot() -> (Scratch, Vec<Row>) {
         if file != "check.py" {
             assert!(inputs.get(&path).is_some(), "{NAME}: missing {path}");
         }
-        fs::copy(root.join(&path), dir.0.join(&path))
-            .unwrap_or_else(|e| panic!("{NAME}: {path}: {e}"));
+        let bytes = fs::read(root.join(&path)).unwrap_or_else(|e| panic!("{NAME}: {path}: {e}"));
+        fs::write(dir.0.join(&path), bytes).unwrap();
     }
     let rows = recorded_support::read(NAME, DOCUMENT, &dir.0).unwrap_or_else(|err| panic!("{err}"));
     (dir, rows)
@@ -90,7 +90,7 @@ fn edited(source: &Path, edits: &Object) -> Scratch {
 
 #[test]
 fn registered_mutations_match_the_recorded_bases() {
-    let (dir, rows) = snapshot();
+    let (dir, rows) = snapshot(&top());
     let source = dir.0.join("tla");
     let registry: Vec<_> = cases()
         .into_iter()
@@ -119,7 +119,7 @@ fn registered_mutations_match_the_recorded_bases() {
 
 #[test]
 fn edited_cases_match_the_recorded_bases_and_refusals() {
-    let (dir, rows) = snapshot();
+    let (dir, rows) = snapshot(&top());
     let mut count = 0;
     for row in rows
         .iter()
@@ -132,13 +132,24 @@ fn edited_cases_match_the_recorded_bases_and_refusals() {
         let edits = object_of(edits);
         let source = edited(&dir.0.join("tla"), edits);
         let expected = row.result.clone().map_err(|mut raised| {
-            let path = Text::from_os(source.0.join(&case.target).as_os_str());
-            if case.target.contains('\0') {
-                raised.sentence = Some(format!("the path {} holds a NUL byte", path.repr()));
-            } else if let Some(Value::Integer(byte)) = edits.get(&case.target) {
-                let bytes = vec![byte.to_string().parse().unwrap()];
-                let error = String::from_utf8(bytes).unwrap_err().utf8_error();
-                raised.sentence = Some(format!("{path} is not UTF-8: {error}"));
+            if raised.class == "ValueError" && raised.sentence.is_none() {
+                let root = format!("{}.tla", case.module);
+                let sentence = [&case.target, &root]
+                    .into_iter()
+                    .find_map(|file| {
+                        let path = Text::from_os(source.0.join(file).as_os_str());
+                        if file.contains('\0') {
+                            Some(format!("the path {} holds a NUL byte", path.repr()))
+                        } else if let Some(Value::Integer(byte)) = edits.get(file) {
+                            let bytes = vec![byte.to_string().parse().unwrap()];
+                            let error = String::from_utf8(bytes).unwrap_err().utf8_error();
+                            Some(format!("{path} is not UTF-8: {error}"))
+                        } else {
+                            None
+                        }
+                    })
+                    .expect("only read diagnostics omit the interpreter's sentence");
+                raised.sentence = Some(sentence);
             }
             raised
         });
@@ -172,12 +183,12 @@ fn edited_cases_match_the_recorded_bases_and_refusals() {
             },
         );
     }
-    assert_eq!(count, 72);
+    assert_eq!(count, 94);
 }
 
 #[test]
 fn module_lines_match_the_recorded_spans() {
-    let (_dir, rows) = snapshot();
+    let (_dir, rows) = snapshot(&top());
     assert_eq!(
         replay(
             &rows,
@@ -193,24 +204,36 @@ fn module_lines_match_the_recorded_spans() {
                 )))
             }
         ),
-        2
+        3
     );
 }
 
 #[test]
 fn each_changed_input_refuses_the_document_by_name() {
-    let (dir, _) = snapshot();
+    let (readonly, _) = snapshot(&top());
+    for file in INPUTS.into_iter().chain(["check.py"]) {
+        fs::set_permissions(
+            readonly.0.join("tla").join(file),
+            fs::Permissions::from_mode(0o444),
+        )
+        .unwrap();
+    }
+    let (dir, _) = snapshot(&readonly.0);
     for file in INPUTS.into_iter().chain(["check.py"]) {
         let relative = format!("tla/{file}");
         let path = dir.0.join(&relative);
         let original = fs::read(&path).unwrap();
-        fs::write(&path, []).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        fs::write(&path, &changed).unwrap();
         let error = recorded_support::read(NAME, DOCUMENT, &dir.0).unwrap_err();
-        assert!(
-            error.starts_with(&format!(
-                "the recorded document {NAME}: {relative} was recorded as "
-            )),
-            "{error}"
+        let recorded = blob_id::<sha1::Sha1>(&original);
+        let found = blob_id::<sha1::Sha1>(&changed);
+        assert_eq!(
+            error,
+            format!(
+                "the recorded document {NAME}: {relative} was recorded as {recorded}, and the tree holds {found}"
+            )
         );
         fs::write(&path, original).unwrap();
     }

@@ -1,3 +1,4 @@
+//! A mutation's kill basis relates its edit to the original specification and actions.
 //! The caller trusts the source directory and the paths named by the case.
 //! Definition spans use code-point offsets even when a comment holds multibyte text.
 
@@ -24,6 +25,8 @@ static BINDING: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// Use spans from `module` to retain its comment-blanked text outside definitions. Spans
+/// from another version select the same code-point ranges, clipped to the available text.
 pub fn module_lines(module: &str, found: &Definitions) -> String {
     let text = uncommented(module);
     let mut chars = text.chars();
@@ -38,7 +41,7 @@ pub fn module_lines(module: &str, found: &Definitions) -> String {
     kept
 }
 
-/// The caller supplies a distinct label for the original and edited module in refusal messages.
+/// `text` supplies the definitions; `module` labels the original or edited text in a refusal.
 pub fn read_definitions(case: &Case, module: &str, text: &str) -> Result<Definitions, Error> {
     definitions(text).map_err(|error| match error {
         Error::Refused(sentence) => {
@@ -71,9 +74,18 @@ fn strings<'a>(names: impl IntoIterator<Item = &'a str>) -> Value {
     )
 }
 
-/// The target read takes precedence over a missing mutation. Both name lists in the result
-/// use lexical order; an edit outside the actions of `Next` gives an empty action list.
-/// A missing target or root returns the operating system's error with the path of that read.
+/// `definition` names the edited target definition. `references` lists the names the killing
+/// property reaches. `actions` lists the target definitions named by `Next`, except `Next` and
+/// `Spec`, that reach the edit. Both lists use lexical order. An empty action list is a valid basis.
+/// Reachability uses the original bodies: the target overrides the root, and configuration
+/// substitutions override both. The caller validates the case before using its basis to judge a run.
+///
+/// # Errors
+///
+/// A missing target, base configuration or root yields [`Error::Os`] with the path of the read.
+/// Reading the target precedes [`Error::Type`] for a missing mutation. A configuration pattern
+/// error passes through as [`Error::Pattern`]. [`Error::Refused`] carries the first failed input,
+/// specification, binding or edit check, including an edit reachable from `Init`.
 pub fn kill_basis(case: &Case, source: &Path) -> Result<Object, Error> {
     let target = &case.target;
     let refuse = |reason: String| Error::Refused(format!("{}: {reason}", case.name).into());
@@ -168,14 +180,14 @@ pub fn kill_basis(case: &Case, source: &Path) -> Result<Object, Error> {
         .filter(|d| d.start < end && start < d.end)
         .collect();
     let [def] = hit.as_slice() else {
-        let names = strings(hit.iter().map(|d| d.name.as_str()));
+        let spanned = strings(hit.iter().map(|d| d.name.as_str()));
         return Err(refuse(format!(
             "the mutation anchor spans the definitions {} of {target}",
-            python::repr(&names)
+            python::repr(&spanned)
         )));
     };
     let name = def.name.as_str();
-    if def.start > start || start == end || end > def.end {
+    if def.start > start || end > def.end {
         return Err(refuse(format!(
             "the mutation anchor reaches module text of {target} outside {name}"
         )));
