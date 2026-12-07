@@ -9,6 +9,10 @@ use super::{Case, CaseFields, Command, Expected, Refusal, Settings, forms};
 use crate::fixtures::case;
 use crate::text::newlines;
 
+#[cfg(test)]
+#[path = "read_tests.rs"]
+mod tests;
+
 pub(super) const READ: Family = Family {
     constants: &CONSTANTS,
     module: &Module {

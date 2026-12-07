@@ -3976,7 +3976,7 @@ with the ninth outstanding (`read-deep-run-kept-failed-ahead`). One
 mutation issues a ninth command at eight outstanding and breaks
 `HeldBound`. These are finite checks at the stated bounds.
 
-`read_check.py --quint QUINT --output DIR` writes the base instance's
+`bash scripts/tool.sh read_fixtures --quint QUINT --output DIR` writes the base instance's
 traces, which `storage/volume/read_replay_tests.rs` replays against a
 record of three commands, and with `--deep` the deep instance's, which
 `storage/sequence_replay_tests.rs` replays against a read of a nine-extent
