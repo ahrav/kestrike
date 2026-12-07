@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::push::{BINARY, Fixture, Run, Tool, ZERO, finished};
 
-const SYSCALL_STOP: libc::c_int = libc::SIGTRAP | 0x80;
+pub(crate) const SYSCALL_STOP: libc::c_int = libc::SIGTRAP | 0x80;
 
 /// [`validating`] sets one deadline before `spawn` and compares the clock with it at each empty poll
 /// and at each stop through the stop it returns. A blocked `spawn` can outlast the deadline. The
@@ -127,7 +127,7 @@ fn released(fx: &Fixture, input: &str, signal: Option<libc::c_int>) -> Run {
     finished(Tool::from(tool.0.take().expect("the tool is held")))
 }
 
-fn trace(request: libc::c_uint, pid: libc::pid_t, data: usize) {
+pub(crate) fn trace(request: libc::c_uint, pid: libc::pid_t, data: usize) {
     // SAFETY: glibc reads the two operands behind the tracee's id as `void *`; the request takes a
     // null address and `data` as an integer value in that slot, and dereferences neither.
     let done = unsafe {

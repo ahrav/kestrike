@@ -26,4 +26,4 @@ mod selected;
 mod selection;
 mod starts;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-mod validated;
+pub(crate) mod validated;
