@@ -111,15 +111,15 @@ fn role() {
             format!("{name} {} cwd={here}", args.join(" ")),
         )
     };
-    let answer = object(object(Some(&answers)).get(&call));
-    if let Some(Value::Float(pause)) = answer.get("pause") {
-        thread::sleep(Duration::from_secs_f64(*pause));
-    }
     let failed = state.join("standin.failed");
     let shown = format!("{call} {args:?}");
     std::panic::set_hook(Box::new(move |info| {
         let _ = fs::write(&failed, format!("{shown}: {info}\n"));
     }));
+    let answer = object(object(Some(&answers)).get(&call));
+    if let Some(Value::Float(pause)) = answer.get("pause") {
+        thread::sleep(Duration::from_secs_f64(*pause));
+    }
     let mut logged = OpenOptions::new()
         .create(true)
         .append(true)
@@ -620,13 +620,16 @@ const OWN_CASES: [&str; 6] = [
     LISTING_ROW,
     ROOT_ROW,
 ];
-const REPLACED: [&str; 8] = [
+const REPLACED: [&str; 11] = [
     "a listing that cannot start",
     "a passing summary with a digit Unicode assigned after 13.0",
     "a summary count of more digits than the interpreter converts",
     "an attempt that cannot start",
     "a watchdog above the interpreter's longest wait",
     "a watchdog just past 2^63 nanoseconds is refused",
+    "a watchdog of 9223372036.854774 s at the edge of the longest wait",
+    "a watchdog of 9223372036.854776 s at the edge of the longest wait",
+    "a watchdog of 9223372036.854778 s at the edge of the longest wait",
     "an attempt whose output file is a directory",
     "a listing whose output file is a directory",
 ];
@@ -759,16 +762,23 @@ fn the_listing_and_attempts_run_from_the_package_root() {
 #[test]
 fn the_recorded_script_is_the_script_in_the_tree() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let script = match fs::read(top.join("scripts/reproduce-test.py")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/reproduce-test.py: {error}"),
-    };
-    let loaded = object(recorded().get("loaded"));
-    assert_eq!(
-        string(loaded.get("scripts/reproduce-test.py")),
-        kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&script)
+    assert!(
+        top.join("Cargo.toml").is_file(),
+        "the workspace's top is found"
     );
+    let loaded = object(recorded().get("loaded"));
+    for path in ["scripts/reproduce-test.py", "scripts/select-tests.py"] {
+        let script = match fs::read(top.join(path)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{path}: {error}"),
+        };
+        assert_eq!(
+            string(loaded.get(path)),
+            kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&script),
+            "{path}"
+        );
+    }
 }
 
 /// The 30.0-second control shows that the same run can record attempt 1 and create

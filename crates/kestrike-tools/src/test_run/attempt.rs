@@ -10,11 +10,10 @@ use crate::python;
 use crate::selector::{self, parse_summaries};
 use crate::text::{Text, text};
 
-/// 2^63 nanoseconds, the first count that a signed 64-bit integer cannot hold. After the child starts,
-/// `attempt` rejects watchdogs of 2^63 nanoseconds or more: Python's `threading.Thread.join`
-/// represents its timeout as a signed 64-bit nanosecond count and raises `OverflowError` at or above
-/// that threshold.
-const UNWAITABLE: f64 = 9_223_372_036_854_775_808.0;
+/// The longest watchdog `attempt` waits, in nanoseconds: the largest `f64` whose count of
+/// microseconds, rounded up, stays under `LLONG_MAX / 1000`, the bound at which Python's lock refuses
+/// a timeout. After the child starts, `attempt` rejects every longer watchdog.
+const LONGEST_WAIT: f64 = 9_223_372_036_854_773_760.0;
 
 pub fn attempt(
     run: &mut Run<'_>,
@@ -53,7 +52,7 @@ pub fn attempt(
     entry.insert("command", Value::Array(words.collect()));
     entry.insert("started", Value::Float(started));
     let index = joined(run, &step, entry)?;
-    let waitable = watchdog * 1e9 < UNWAITABLE;
+    let waitable = watchdog * 1e9 <= LONGEST_WAIT;
     let limit = if waitable {
         Duration::from_secs_f64(watchdog)
     } else {
@@ -70,7 +69,7 @@ pub fn attempt(
                     number,
                     " cannot wait out the ",
                     python::repr_float(watchdog),
-                    " s watchdog, which reaches 2^63 nanoseconds"
+                    " s watchdog, which passes the longest wait"
                 ),
             ));
         }
