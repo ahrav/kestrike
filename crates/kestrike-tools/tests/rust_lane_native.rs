@@ -158,7 +158,7 @@ fn stand_in_install(lane: &Lane, archives: &[&str]) {
     assert_eq!(
         shell_word(&install),
         shown,
-        "the stand-in pkg-config prints this install path unquoted"
+        "the stand-in pkg-config prints this install path unquoted, and both scripts split its flags on whitespace"
     );
     let root = install.join("include");
     let lib = install.join("lib");
