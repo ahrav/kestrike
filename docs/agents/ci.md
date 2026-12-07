@@ -640,7 +640,8 @@ when the step's test selection or the nightly pin changes.
   The job holds the toolchain step and ten minutes of margin beyond that,
   295, and the case
   `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
-  of `crates/kestrike-tools/tests/rust_lane_workflows/` holds it. A build
+  of `crates/kestrike-tools/tests/rust_lane_workflows/` holds that margin at
+  ten minutes or more. A build
   step stays in the `asan` job while each deadline of the
   lane is its factor times a figure the record holds and the job's limit
   holds their sum with those margins; `build-failover` stays by that
