@@ -48,7 +48,8 @@ caught, M missed with their declared cause (runner exit 0)` or `### Plants:
 red (runner exit CODE)`, the score's sentence with the selection, the workers
 and the `campaign` digest, and one line a plant. In a summary line and in the
 line of reasons, a line break or another unprintable character of a value the
-score or a record holds is written as its escape, so each stays one line.
+score or a record holds is written as its escape, so each stays one line; the
+line of reasons writes a lone surrogate as `\udXXXX`.
 
 Exit 0: the score is credited; nothing is printed. Exit 1: it is not; one line
 on standard output gives every reason, joined by `; `. A plant whose record in
@@ -56,11 +57,21 @@ the score holds no `proof_logs`, and a miss whose record holds no `miss_cause`,
 are judged so, and a run that named no work directory is refused with one
 reason of its own. Exit 2: no judgment: a
 command line the judge refuses, a checkout or a store the run's checks refuse,
-a score that cannot be read, that is no JSON object with unique members, or
+a score that cannot be read, that is no JSON object with unique members,
 that lacks `commit`, `sentence`, `settings` with `campaign_sha256`, `plants`,
-or a plant's `id`, `result`, `reason` or `proof_exits`, or a summary
-that cannot be written; standard error gives the reason, standard output
-nothing, and the summary stays as it was unless its own write failed. The
+or a plant's `id`, `result`, `reason` or `proof_exits`, that holds one of them
+as another kind of value than the judge reads (`commit`, `sentence` and a
+plant's `id`, `result` and `reason` are strings, `settings` is an object and
+`plants` is a list of objects, so a `reason` that is null gives exit 2, and so
+do `plants` that are no list of objects; `campaign_sha256` and `proof_exits`
+are read whatever their kind), or that holds a lone surrogate in a text the
+summary takes as it stands (`sentence`, `settings.campaign_sha256`, a plant's
+`id`, `result` or `reason`, a `proof_exits` that is a string, or the `cause`
+of a miss's `miss_cause`), which the summary's UTF-8 cannot hold, or a summary
+that cannot be written; standard error gives the reason, for a lone surrogate
+as `the score holds a lone surrogate in` and the member, such as
+`plants[0].reason`, standard output nothing, and the summary stays as it was
+unless its own write failed. The
 judge reads the score whole, as the file of the run it judges. The lane
 `plants` takes `--work` from the text of the run's `work: ` line, so a work
 directory whose path holds a line feed or bytes outside UTF-8 reaches the

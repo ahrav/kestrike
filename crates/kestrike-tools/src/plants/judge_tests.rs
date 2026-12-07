@@ -329,7 +329,12 @@ fn each_reason_of_the_lane_s_judgment_stands_in_its_words_for_a_score_that_break
 
 #[test]
 fn a_score_without_a_member_the_judgment_reads_gives_no_judgment() {
-    let rows: [(&str, Change, &str); 7] = [
+    let rows: [(&str, Change, &str); 8] = [
+        (
+            "a reason that is null",
+            |score, _| plant(score, 1).insert("reason", Value::Null),
+            "a plant's record in the score holds a `reason` that is no string",
+        ),
         (
             "no plant list",
             |score, _| drop(top(score).remove("plants")),
@@ -379,6 +384,91 @@ fn a_score_without_a_member_the_judgment_reads_gives_no_judgment() {
         whole.expect_err("a list").to_string(),
         "the score is no JSON object"
     );
+}
+
+const LONE: &str = r#""half \ud800 of a pair""#;
+
+#[test]
+fn a_lone_surrogate_in_a_text_the_summary_takes_gives_no_judgment_and_names_its_member() {
+    let rows: [(&str, Change); 8] = [
+        ("sentence", |score, _| {
+            top(score).insert("sentence", parsed(LONE));
+        }),
+        ("settings.campaign_sha256", |score, _| {
+            let settings = format!(r#"{{"campaign_sha256": {LONE}}}"#);
+            top(score).insert("settings", parsed(&settings));
+        }),
+        ("plants[0].id", |score, _| {
+            plant(score, 0).insert("id", parsed(LONE));
+        }),
+        ("plants[1].result", |score, _| {
+            plant(score, 1).insert("result", parsed(LONE));
+        }),
+        ("plants[0].reason", |score, _| {
+            plant(score, 0).insert("reason", parsed(LONE));
+        }),
+        ("plants[1].proof_exits", |score, _| {
+            plant(score, 1).insert("proof_exits", parsed(LONE));
+        }),
+        ("plants[1].miss_cause.cause", |score, _| {
+            let cause = format!(r#"{{"cause": {LONE}}}"#);
+            plant(score, 1).insert("miss_cause", parsed(&cause));
+        }),
+        ("sentence", |score, _| {
+            plant(score, 0).insert("reason", parsed(LONE));
+            top(score).insert("sentence", parsed(LONE));
+        }),
+    ];
+    for (member, change) in rows {
+        let scratch = Scratch::new("judge-surrogate");
+        let mut score = run(&scratch.0);
+        change(&mut score, &scratch.0);
+        let refused =
+            attempted(&score, &expected(ENVIRONMENT), 0, Some(&scratch.0)).expect_err(member);
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "the score holds a lone surrogate in `{member}`, which the summary cannot hold"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_lone_surrogate_the_summary_takes_as_an_escape_or_leaves_out_is_judged() {
+    let rows: [(&str, Change, bool); 3] = [
+        (
+            "a commit, which the summary leaves out",
+            |score, _| top(score).insert("commit", parsed(LONE)),
+            false,
+        ),
+        (
+            "a caught plant's cause, which the summary leaves out",
+            |score, _| {
+                let cause = format!(r#"{{"cause": {LONE}}}"#);
+                plant(score, 0).insert("miss_cause", parsed(&cause));
+            },
+            true,
+        ),
+        (
+            "an exit inside the proof's exits, which the summary quotes",
+            |score, _| {
+                let exits = format!(r#"{{"head": 0, "plant": {LONE}}}"#);
+                plant(score, 0).insert("proof_exits", parsed(&exits));
+            },
+            false,
+        ),
+    ];
+    for (name, change, credited) in rows {
+        let scratch = Scratch::new("judge-escaped");
+        let mut score = run(&scratch.0);
+        change(&mut score, &scratch.0);
+        let judged = judged(&score, &expected(ENVIRONMENT), 0, Some(&scratch.0));
+        assert_eq!(judged.reasons.is_empty(), credited, "{name}");
+        for line in &judged.summary {
+            assert!(line.to_str().is_some(), "{name}: {line}");
+        }
+    }
 }
 
 #[test]

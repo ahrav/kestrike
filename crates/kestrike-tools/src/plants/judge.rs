@@ -210,6 +210,42 @@ fn shown(line: &Text) -> String {
     crate::text::escaped(&line.to_string())
 }
 
+/// `surrogate` names the first member of the score, in the summary's order, whose text the summary
+/// takes as it stands and that holds a lone surrogate: `sentence`, `settings.campaign_sha256`, then
+/// for each plant its `id`, its `result`, its `reason`, a `proof_exits` that is a string and, for a
+/// miss whose `miss_cause` is an object, that object's `cause`. The summary is UTF-8, which encodes
+/// scalar values alone, so [`judgment`] returns an error naming that member.
+fn surrogate(sentence: &Text, campaign: &Value, records: &[Record<'_>]) -> Option<Text> {
+    let lone = |text: &Text| text.to_str().is_none();
+    let lone_string = |value: &Value| matches!(value, Value::String(text) if lone(text));
+    if lone(sentence) {
+        return Some(Text::from("sentence"));
+    }
+    if lone_string(campaign) {
+        return Some(Text::from("settings.campaign_sha256"));
+    }
+    records.iter().enumerate().find_map(|(at, record)| {
+        let cause = match record.cause {
+            Value::Object(cause) if *record.result == "missed" => cause.get("cause"),
+            _ => None,
+        };
+        let name = if lone(record.id) {
+            "id"
+        } else if lone(record.result) {
+            "result"
+        } else if lone(record.reason) {
+            "reason"
+        } else if lone_string(record.exits) {
+            "proof_exits"
+        } else if cause.is_some_and(lone_string) {
+            "miss_cause.cause"
+        } else {
+            return None;
+        };
+        Some(text!("plants[", at, "].", name))
+    })
+}
+
 /// `bound` checks the record the score names for `side` of `record`'s proof: the name's form, the
 /// digest of the bytes of one read, and the members those bytes hold against `stated`, the side's
 /// exit in the score, the rerun of the plant's record in the store, when the store holds the plant,
@@ -331,9 +367,10 @@ fn bound(
 ///
 /// `judgment` returns an error if `score` is no object; if it lacks `commit`, `sentence`,
 /// `settings` with `campaign_sha256`, or `plants`; if a plant lacks `id`, `result`, `reason` or
-/// `proof_exits`; or if one of those but `campaign_sha256` and `proof_exits` holds another kind of
-/// value than the judgment reads. A plant without `proof_logs` or `miss_cause` is judged, with
-/// `null` in the member's place.
+/// `proof_exits`; if `settings` is not an object or `plants` is not an array of objects; if
+/// `commit`, `sentence`, or a plant's `id`, `result` or `reason` is not a string; or if
+/// [`surrogate`] names a member, whose text the summary's UTF-8 cannot encode. When a plant omits
+/// `proof_logs` or `miss_cause`, `judgment` uses `null` in the member's place.
 pub(super) fn judgment(score: &Value, facts: &Facts<'_>) -> Result<Judgment, Text> {
     let Value::Object(score) = score else {
         return Err(Text::from("the score is no JSON object"));
@@ -351,6 +388,13 @@ pub(super) fn judgment(score: &Value, facts: &Facts<'_>) -> Result<Judgment, Tex
         .iter()
         .map(Record::of)
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(member) = surrogate(sentence, campaign, &records) {
+        return Err(text!(
+            "the score holds a lone surrogate in `",
+            member,
+            "`, which the summary cannot hold"
+        ));
+    }
     let (mut reasons, mut lines) = (Vec::new(), Vec::new());
     if *commit != facts.head {
         reasons.push(text!(

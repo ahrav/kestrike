@@ -69,24 +69,30 @@ fn log_of(fx: &Fixture, name: &str, side: &str) -> (String, String) {
     (member("path"), member("sha256"))
 }
 
-/// `rescored` rewrites the run's score with `change` applied to the record of the plant `name`.
-fn rescored(fx: &Fixture, name: &str, change: impl FnOnce(&mut Object)) {
+fn altered(fx: &Fixture, change: impl FnOnce(&mut Object)) {
     let text = fs::read_to_string(&fx.score).expect("the score reads");
     let Ok(Value::Object(mut score)) = json::parse(&text) else {
         panic!("the score is a JSON object")
     };
-    let Some(Value::Array(plants)) = score.get_mut("plants") else {
-        panic!("the score lists its plants")
-    };
-    let record = plants.iter_mut().find_map(|plant| match plant {
-        Value::Object(plant) if plant.get("id").is_some_and(|id| text_of(id) == name) => {
-            Some(plant)
-        }
-        _ => None,
-    });
-    change(record.expect("the score holds the plant"));
+    change(&mut score);
     fs::write(&fx.score, json::indented_in_order(&Value::Object(score)))
         .expect("the score is written");
+}
+
+/// `rescored` rewrites the run's score with `change` applied to the record of the plant `name`.
+fn rescored(fx: &Fixture, name: &str, change: impl FnOnce(&mut Object)) {
+    altered(fx, |score| {
+        let Some(Value::Array(plants)) = score.get_mut("plants") else {
+            panic!("the score lists its plants")
+        };
+        let record = plants.iter_mut().find_map(|plant| match plant {
+            Value::Object(plant) if plant.get("id").is_some_and(|id| text_of(id) == name) => {
+                Some(plant)
+            }
+            _ => None,
+        });
+        change(record.expect("the score holds the plant"));
+    });
 }
 
 fn renamed(fx: &Fixture, name: &str, side: &str, path: &str, bytes: &[u8]) {
@@ -469,18 +475,53 @@ fn the_judge_appends_its_summary_and_makes_no_judgment_where_it_cannot_write_it(
 }
 
 #[test]
-fn a_value_with_a_line_break_or_a_lone_surrogate_stays_on_one_line_of_utf_8() {
+fn a_value_with_a_line_break_stays_on_one_line_and_a_lone_surrogate_gets_no_judgment() {
     let mut fx = Fixture::new();
     ran(&mut fx, &["p-catch", "p-miss"]);
-    let reason = json::parse(r#""half \ud800 of a pair""#).expect("the reason parses");
-    rescored(&fx, "p-catch", |record| record.insert("reason", reason));
-    let (judged, summary) = judge(&fx, &["p-catch", "p-miss"], "0");
-    assert_eq!(judged.code, 0, "{}{}", judged.stdout, judged.stderr);
-    let summary = summary.expect("the summary is UTF-8 text");
-    assert!(
-        summary.contains(r"- `p-catch`: caught (half \ud800 of a pair); proof exits "),
-        "{summary}"
-    );
+    let credited = fs::read(&fx.score).expect("the score reads");
+    let lone = || json::parse(r#""half \ud800 of a pair""#).expect("the text parses");
+    let kept = fx.scratch.join("kept.md");
+    let mut option = OsString::from("--summary=");
+    option.push(&kept);
+    let rows: [(&str, &dyn Fn(&Fixture)); 3] = [
+        ("plants[0].reason", &|fx| {
+            rescored(fx, "p-catch", |record| record.insert("reason", lone()));
+        }),
+        ("sentence", &|fx| {
+            altered(fx, |score| score.insert("sentence", lone()));
+        }),
+        ("settings.campaign_sha256", &|fx| {
+            altered(fx, |score| match score.get_mut("settings") {
+                Some(Value::Object(settings)) => settings.insert("campaign_sha256", lone()),
+                _ => panic!("the score holds its settings"),
+            });
+        }),
+    ];
+    for (member, change) in rows {
+        fs::write(&fx.score, &credited).expect("the score is written");
+        change(&fx);
+        fs::write(&kept, "an earlier line\n").expect("the summary is written");
+        let work = fx.work.as_os_str().to_os_string();
+        let judged = judge_into(&fx, &["p-catch", "p-miss"], "0", work, option.clone());
+        assert_eq!(
+            (judged.code, judged.stdout.as_str(), judged.stderr.as_str()),
+            (
+                2,
+                "",
+                format!(
+                    "plant-runner judge: the score holds a lone surrogate in `{member}`, which \
+                     the summary cannot hold\n"
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(
+            fs::read(&kept).expect("the summary reads"),
+            b"an earlier line\n",
+            "{member}"
+        );
+    }
+    fs::write(&fx.score, &credited).expect("the score is written");
 
     rescored(&fx, "p-catch", |record| {
         record.insert("result", Value::String("no verdict".into()));
