@@ -29,6 +29,7 @@ fn host_program(name: &str) -> PathBuf {
             fs::metadata(program)
                 .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
         })
+        .map(|program| std::path::absolute(program).expect("the program has an absolute path"))
         .unwrap_or_else(|| panic!("{name} stands on this host's PATH"))
 }
 
@@ -303,6 +304,24 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
         unjudged(&mut fixture, name, 1, &[rejects, &reason]);
     }
     let valid = fs::read(&fixture.hardware_manifest).expect("the hardware manifest reads");
+    let mut mismatch = value(std::str::from_utf8(&valid).expect("a UTF-8 manifest"));
+    let Value::Object(profiles) = member_mut(&mut mismatch, &["profiles"]) else {
+        panic!("the manifest declares profiles")
+    };
+    profiles
+        .remove("spdk-volume")
+        .expect("the unrelated SPDK profile");
+    fs::write(&fixture.hardware_manifest, json::text(&mismatch))
+        .expect("the registry mismatch is written");
+    fixture.plan(None, Some(lane_plan(vec![])));
+    unjudged(
+        &mut fixture,
+        "a case missing from the profiles",
+        1,
+        &[
+            "the profiles and the hardware-privileged registry rows differ: ['storage::device::spdk::hardware_tests::the_spdk_driver_passes_every_outcome_row_on_the_volume']",
+        ],
+    );
     for (name, text) in [("unparsed", "{"), ("malformed", "{}")] {
         fs::write(&fixture.hardware_manifest, &valid).expect("the manifest is restored");
         fixture.plan(

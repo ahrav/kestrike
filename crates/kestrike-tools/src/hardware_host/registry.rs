@@ -25,6 +25,7 @@ use crate::python::returncode;
 use crate::text::{Text, text};
 
 const LANE_FILE: &str = "hardware-lane.py";
+const WRITER_GRACE: Duration = Duration::from_secs(2);
 
 /// The child's program, run as `<python> -I -B -c REGISTRY <lane file>` with the manifest's
 /// `profiles` as JSON on standard input. Ahead of the lane file's load it duplicates descriptor 1 for
@@ -107,7 +108,7 @@ pub fn registry_rows(
     ];
     let input = json::text(profiles);
     let ended = output_within(python, &args, root, environ, Some(input.as_bytes()), limit)
-        .map_err(|refusal| system(refusal.sentence().clone()))?;
+        .map_err(|refusal| system(refusal.sentence()))?;
     let output = match ended {
         Ended::Exited(output) => output,
         Ended::Unstarted(error) => {
@@ -130,7 +131,7 @@ pub fn registry_rows(
         let last = said.trim().lines().last().unwrap_or_default().to_owned();
         return Err(system(text!(
             "the registry's child exited ",
-            code.to_string(),
+            code,
             ": ",
             last
         )));
@@ -171,8 +172,11 @@ fn system(sentence: impl std::fmt::Display) -> hardware_lane::Error {
     hardware_lane::Error::System(io::Error::other(sentence.to_string()))
 }
 
-/// Checks `profiles` under the caller's signal record. The caller remains the registry child's sole
-/// waiter and keeps SIGPIPE ignored while the writer holds the profiles pipe.
+/// `registry_rows_under` runs the `python3` on `environ`'s PATH in the caller's working directory.
+/// [`host_stop::output`] counts `limit` from spawn to exit and the end of both streams. The caller
+/// waits as long as reaping takes. A writer still reporting its result after an uninterrupted output
+/// wait has a separate grace. The caller remains the child's sole waiter and keeps SIGPIPE ignored
+/// while the writer holds the pipe, including after an interruption.
 ///
 /// # Errors
 ///
@@ -221,7 +225,7 @@ pub fn registry_rows_under(
         Err(host_stop::Ended::Failed(failed)) => Err(failed),
         Ok(answer) => Ok(answer),
     };
-    let unwritten = wait_written(record, &written)?;
+    let unwritten = wait_written(record, Instant::now, |wait| written.recv_timeout(wait))?;
     record.read()?;
     Ok(match (answered, unwritten) {
         (Err(failed), None) => Err(system(failed)),
@@ -235,15 +239,17 @@ pub fn registry_rows_under(
     })
 }
 
+/// A late receive can take a queued result. `None` means the write succeeded in full.
 fn wait_written(
     record: &mut Record<'_>,
-    written: &mpsc::Receiver<io::Result<()>>,
+    now: impl Fn() -> Instant,
+    mut receive: impl FnMut(Duration) -> Result<io::Result<()>, mpsc::RecvTimeoutError>,
 ) -> Result<Option<String>, Interrupted> {
-    let end = Instant::now() + Duration::from_secs(2);
+    let end = now() + WRITER_GRACE;
     loop {
         record.read()?;
-        let left = end.saturating_duration_since(Instant::now());
-        match written.recv_timeout(left.min(SLICE)) {
+        let left = end.saturating_duration_since(now());
+        match receive(left.min(SLICE)) {
             Ok(Ok(())) => return Ok(None),
             Ok(Err(error)) => return Ok(Some(format!("ended with: {error}"))),
             Err(mpsc::RecvTimeoutError::Timeout) if left > SLICE => {}

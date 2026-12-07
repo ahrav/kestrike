@@ -66,6 +66,7 @@ fn a_registry_reply_of_another_form_is_a_system_error() {
         (r"[]\n", Err("")),
         (r"{}\n{}\n", Err("")),
         (r"{}", Err("")),
+        (r"{}\r", Err("")),
     ];
     for (at, (reply, expected)) in replies.into_iter().enumerate() {
         let replier = scratch.0.join(format!("reply-{at}"));
@@ -98,4 +99,89 @@ fn the_registry_s_program_names_the_nine_builtin_classes_of_faults() {
          RecursionError,\n          ArithmeticError, MemoryError)\n"
     ));
     assert!(REGISTRY.contains("except lane.Stop as error:\n"));
+    assert!(REGISTRY.contains("lane.registry_rows(profiles)"));
+    let lane = include_str!("../../../../scripts/hardware-lane.py");
+    assert!(
+        lane.lines()
+            .any(|line| line.starts_with("def registry_rows("))
+    );
+    assert!(
+        lane.lines()
+            .any(|line| line.starts_with("Stop = ") || line.starts_with("class Stop("))
+    );
+}
+
+#[test]
+fn the_writer_grace_limits_each_receive_and_a_pending_signal_precedes_its_result() {
+    use crate::host_stop::{Delivered, Interrupted, Record, Signal};
+    use std::cell::Cell;
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::{Duration, Instant};
+
+    let origin = Instant::now();
+    let elapsed = Cell::new(Duration::ZERO);
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    record.arm();
+    let mut waits = Vec::new();
+    let ended = super::wait_written(
+        &mut record,
+        || origin + elapsed.get(),
+        |wait| {
+            waits.push(wait);
+            assert!(waits.len() <= 2);
+            elapsed.set(if waits.len() == 1 {
+                Duration::from_millis(1980)
+            } else {
+                elapsed.get() + wait
+            });
+            Err(RecvTimeoutError::Timeout)
+        },
+    );
+    assert_eq!(
+        waits,
+        [Duration::from_millis(50), Duration::from_millis(20)]
+    );
+    assert_eq!(elapsed.get(), Duration::from_secs(2));
+    assert_eq!(ended, Ok(Some("did not end".into())));
+
+    for pending in [true, false] {
+        let mut calls = 0;
+        record.arm();
+        if pending {
+            store.deliver(Signal::Terminate);
+        }
+        let ended = super::wait_written(
+            &mut record,
+            || origin,
+            |_| {
+                calls += 1;
+                if !pending && calls == 1 {
+                    store.deliver(Signal::Terminate);
+                    Err(RecvTimeoutError::Timeout)
+                } else {
+                    Ok(Ok(()))
+                }
+            },
+        );
+        assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
+        assert_eq!(calls, usize::from(!pending));
+    }
+
+    let first = Cell::new(true);
+    assert_eq!(
+        super::wait_written(
+            &mut record,
+            || if first.replace(false) {
+                origin
+            } else {
+                origin + Duration::from_secs(3)
+            },
+            |wait| {
+                assert!(wait.is_zero());
+                Ok(Ok(()))
+            }
+        ),
+        Ok(None)
+    );
 }
