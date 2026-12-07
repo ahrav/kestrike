@@ -5459,6 +5459,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         }
     }
 
+    /// Returns the count of frames treated as sent and whether the batch ends.
     #[inline(always)]
     fn round<const N: usize>(
         &mut self,

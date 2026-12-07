@@ -637,6 +637,18 @@ fn refusals(specs: &[Spec]) -> Vec<u64> {
         .collect()
 }
 
+fn resent_as_offered(sent: &Sent) -> bool {
+    let mut sequences = std::collections::HashMap::new();
+    (sent.offered.iter().zip(&sent.sequences))
+        .flat_map(|(call, sequences)| call.iter().zip(sequences))
+        .all(|(seen, sequence)| {
+            *sequences
+                .entry((seen.peer, seen.request))
+                .or_insert(*sequence)
+                == *sequence
+        })
+}
+
 struct Expected<'r> {
     consumed: usize,
     offered: &'r [&'r [u64]],
@@ -651,24 +663,28 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
         Start,
     };
     let mut departures = Vec::new();
-    let mut judge =
-        |row: &str, specs: &[Spec], found: Result<Sent, String>, expected: Expected<'_>| {
-            let offered: Vec<_> = (expected.offered.iter())
-                .map(|call| numbered(specs, call))
-                .collect();
-            let taken = numbered(specs, expected.taken);
-            match found {
+    let mut judge = |row: &str,
+                     specs: &[Spec],
+                     found: Result<Sent, String>,
+                     expected: Expected<'_>| {
+        let offered: Vec<_> = (expected.offered.iter())
+            .map(|call| numbered(specs, call))
+            .collect();
+        let taken = numbered(specs, expected.taken);
+        match found {
                 Ok(sent)
                     if sent.consumed == expected.consumed
                         && sent.offered == offered
                         && sent.taken == taken
-                        && sent.failed == expected.failed => {}
+                        && sent.failed == expected.failed
+                        && resent_as_offered(&sent) => {}
                 found => departures.push(format!(
-                    "{row}: consumed {}, offered {:?}, taken {:?}, failed {}: {found:?}",
+                    "{row}: consumed {}, offered {:?}, taken {:?}, failed {}, each frame under one sequence in \
+                     every call that offers it: {found:?}",
                     expected.consumed, expected.offered, expected.taken, expected.failed
                 )),
             }
-        };
+    };
     let retried = [PutError, Complete, Error, Data, PutError].map(on);
     let all = every(&retried);
     let control = run_scripted(&retried, &[Step::Fail], Latch::Unlatched);
@@ -1824,6 +1840,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
     };
     let unencoded = [refused, unencodable];
     let put_error = [on(Kind::PutError)];
+    let regained = [unencodable, on(Complete), other];
     let late = Trial {
         specs: &errors,
         send: LAST,
@@ -2147,6 +2164,26 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             },
         ),
         (
+            "a frame that cannot be encoded at the last sequence, a second frame of its peer, another peer's \
+             frame and a take of none: the second frame takes the sequence the first gave back, so the send \
+             returns its position",
+            Trial {
+                specs: &regained,
+                script: &[Step::Take(0)],
+                send: LAST,
+                ..QUIET
+            },
+            Settled {
+                consumed: 1,
+                offered: vec![vec![(2, LAST), (3, OTHER)]],
+                failed: 1,
+                readings: 2,
+                next: Err(SessionReject::Exhausted),
+                other: Ok(OTHER + 1),
+                ..UNTOUCHED
+            },
+        ),
+        (
             "a batch whose upper bound is zero: the send returns zero behind no serving-clock reading",
             QUIET,
             UNTOUCHED,
@@ -2159,6 +2196,17 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
         })
         .collect();
     assert!(departures.is_empty(), "{departures:#?}");
+    let restaged = run_from(&put_error, &[], Latch::AtReading(2), Some(FIRST));
+    assert_eq!(
+        restaged.map(|sent| (
+            sent.offered,
+            sent.sequences,
+            sent.taken.len(),
+            sent.readings
+        )),
+        Ok((vec![numbered(&put_error, &[1])], vec![vec![FIRST]], 1, 3)),
+        "a PUT ERROR restaged behind a late loss leaves as its peer's PUT ERROR with its request and status"
+    );
 }
 
 #[test]
@@ -2183,7 +2231,7 @@ fn a_session_ends_only_at_a_spent_cursor_and_takes_back_only_lower_sequences() {
         assert_eq!(
             sessions.take_sequence(peer),
             Ok(FIRST),
-            "the caller gives back a sequence it took and no transport call offered: it becomes the next one"
+            "the caller took two sequences, offered neither and gives back the lower: it becomes the next one"
         );
         sessions.set_send(peer, LAST);
         assert_eq!(sessions.take_sequence(peer), Ok(LAST));
