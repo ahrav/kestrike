@@ -5,8 +5,12 @@
 //! its recording stale until registration brings that family's generated names into the comparison.
 
 mod case;
+mod coverage;
 mod dispatch;
 pub mod forms;
+mod join;
+mod prefix;
+mod preserve;
 mod projection;
 mod settings;
 
