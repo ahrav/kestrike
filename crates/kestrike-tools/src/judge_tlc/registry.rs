@@ -408,7 +408,9 @@ fn listed(folder: &Path) -> io::Result<Vec<OsString>> {
 /// `model_digests` reads each file [`model_files`] lists, in that order, once, and returns a [`Model`]
 /// for each file with its name, SHA-256 digest and bytes. When `tla` opens as a directory,
 /// `model_digests` keeps its descriptor for the listing and the file reads, so the names and the bytes
-/// come from one folder. The listing reads `/proc/self/fd/<fd>`, where `<fd>` is that descriptor.
+/// come from one folder. The listing reads `/proc/self/fd/<fd>`, where `<fd>` is that descriptor; on a
+/// host without `/proc` the listing fails, and `model_digests` reports `a committed model is unreadable:
+/// [Errno 2] No such file or directory: '<top>/tla'`.
 ///
 /// # Errors
 ///
