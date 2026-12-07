@@ -1926,9 +1926,11 @@ fn unscripted_window(report: &super::Report) -> Option<Verdict> {
 }
 
 /// The failure of a run whose logged ticks and whose outcome rows (`ReconLog::outcomes`) are not two records of the
-/// same actuations. A tick logs the steps of the plan its survey made, and a row is one outcome the actuation of
-/// that plan returned, under the tick's round and actor; `ZoneLoop::actuate` returns one outcome for each planned
-/// step, in plan order, and none for a survey it does not actuate. So, in order: a tick that did not actuate holds
+/// same actuations. A tick logs the steps of the plan its survey made and, behind them, the `End`s that plan
+/// refused (`Plan::refused`), and a row is one outcome the actuation of that plan returned, under the tick's round
+/// and actor; `ZoneLoop::actuate` returns one outcome for each planned step, in plan order, then one for each
+/// refused `End`, and none for a survey it does not actuate. A refused `End` is logged as an `End` step, so it
+/// takes that step's row of the step table though its actuation sends no request. So, in order: a tick that did not actuate holds
 /// no step; every row stands at the round and actor of a tick; the steps of the ticks of one round and actor, in log
 /// order, are the kinds and shards of that round's and actor's rows, in log order, which leaves a tick that did not
 /// actuate no row and a tick logged twice no rows for its second copy; and the log's reservations and census

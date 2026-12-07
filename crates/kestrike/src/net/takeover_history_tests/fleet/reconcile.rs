@@ -292,6 +292,13 @@ pub(crate) struct Designation {
     pub(crate) round: u64,
 }
 
+/// The steps a tick logs for `survey`'s plan: the plan's steps and, behind them, the `End`s the plan refused
+/// (`Plan::refused`), in the order `ZoneLoop::actuate` returns their outcomes.
+fn logged_steps(survey: &Survey) -> Vec<Step> {
+    let plan = &survey.plan;
+    (plan.steps.iter().chain(&plan.refused).copied()).collect()
+}
+
 /// One outcome an actuation returned: the round since the hosts started and the reconciler's actor id, which name
 /// the tick whose survey planned the step as [`Tick`](super::degraded::Tick) does, with the step and its verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1741,7 +1748,7 @@ impl Fleet<'_> {
             self.ticked(r, before, None);
             return;
         }
-        let steps = survey.plan.steps.clone();
+        let steps = logged_steps(&survey);
         self.plant_storm(r);
         self.actuate_turn(r, survey);
         self.check_census(r);
@@ -2381,7 +2388,7 @@ impl Fleet<'_> {
             .race_queue
             .take()
             .expect("reconciler 1's survey of the round");
-        self.race_steps = Some(surveyed.plan.steps.clone());
+        self.race_steps = Some(logged_steps(&surveyed));
         let mut other = self.reconcilers[1]
             .zone_loop
             .take()

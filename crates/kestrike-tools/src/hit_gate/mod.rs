@@ -129,10 +129,10 @@
 //! dependency set across the campaign; where they differ in any of them, the campaign gains a
 //! reason and an `inconclusive` verdict. A cell refused after its runs are admitted, as one whose
 //! two runs hold the same sample lines, carries no identity, and the comparison passes over it. A
-//! role named `toolchain` takes each run's toolchain entry, so the runs of a cell and the cells of the
-//! campaign match where they differ in the displaced toolchain. The revisions' dependency digests take
-//! the entry of a role named `dependencies` in the cell's identity, so cells match where they differ
-//! in that role's hardware, which the runs of one cell still compare.
+//! cell's identity holds the toolchain under `toolchain` and the revisions' dependency digests under
+//! `dependencies`, beside each role's hardware under the role's name. `unreserved` refuses a role
+//! of either name: [`check`] calls it for each role of the qualification's profile, and [`admit`]
+//! for each receipt's role.
 //!
 //! # The latencies
 //!
@@ -232,6 +232,7 @@ pub use documents::{ObligationIds, obligation_ids, read_document};
 pub use judgment::{judge, render};
 pub use number::{integer, positive};
 pub use parse::parse;
+pub(crate) use qualification::{RECORDS, unreserved};
 pub use qualification::{check, declared_cells, revisions, undeclared};
 pub use read::{Form, read_file, read_open};
 pub use refusal::{Kind, Refusal};

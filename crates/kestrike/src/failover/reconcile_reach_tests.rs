@@ -631,6 +631,54 @@ fn a_direct_end_of_an_attach_refuses_a_single_reach_shard_behind_its_shard_read(
     }
 }
 
+/// END-BINDS under each reach: the end that takes an instance to bind refuses a record of `Instance` or
+/// `Attached` reach as the plain end does, behind its shard read, with an instance to bind and with none. At
+/// `Shared` reach it ends an entry that binds its own instance as it stands, whatever it is handed.
+#[test]
+fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let own = crate::failover::sim::instance_of_host(host(SPARE));
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        for lookup in [None, Some(own)] {
+            let store = standby_world(&[SPARE], &[SPARE]);
+            let seq = latest_seq(&store, SPARE);
+            rewrite(&store, |record| ShardRecord { reach, ..record });
+            let before = all_commits(&store);
+            let held = stored_volume(&store, active);
+            let recorder = Recorder::new(&store);
+            let answer = recorded(&recorder).end_attach_bound(
+                &gate,
+                sid(),
+                active,
+                host(SPARE),
+                seq,
+                lookup,
+            );
+            let requests = recorder.take();
+            let context = format!("{reach:?} {lookup:?}");
+            if reach == Reach::Shared {
+                assert!(!answer.unwrap().named(), "{context}");
+                assert_eq!(all_commits(&store), before + 1, "{context}");
+                assert_eq!(
+                    stored_volume(&store, active),
+                    ended(&held, SPARE),
+                    "{context}"
+                );
+                continue;
+            }
+            assert_eq!(
+                answer.map(drop),
+                Err(ReconcileError::SingleReach),
+                "{context}"
+            );
+            assert_eq!(requests, [Request::Read(Key::Shard(sid()))], "{context}");
+            assert_eq!(all_commits(&store), before, "{context}");
+            assert_eq!(stored_volume(&store, active), held, "{context}");
+        }
+    }
+}
+
 #[test]
 fn an_end_beside_a_single_reach_shard_refuses_ahead_of_the_volume_and_attempt_conflicts() {
     let gate = StandbyGate::qualified();
