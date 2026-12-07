@@ -8,9 +8,12 @@ use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported, unbound};
 use super::exercise::{
+    CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
+};
+use super::exercise::{
     Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
-    in_host_time, last_start, open_record, opening, record_name, serial_held, serial_named, serve,
-    start_reading, start_record, started, successor_pattern, tenure_record,
+    in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
+    serial_named, serve, start_reading, start_record, started, successor_pattern, tenure_record,
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{
@@ -18,8 +21,8 @@ use super::ledger::{
 };
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured,
-    admit, bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial,
-    held_to, inside, kernel_read, mark_written, marked, placed, released_then, state_rule, tagged,
+    bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial, held_to,
+    inside, kernel_read, mark_written, marked, placed, released_then, state_rule, tagged,
     unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
@@ -29,8 +32,8 @@ use super::rules::{Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{Clock, children_awaited, limits_as_errors, sha256_of};
 use super::units::{
-    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, cased_words, ended,
-    loaded_another, none_above, prefix, ready_name, ready_record, stop_exit, unit_name,
+    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
+    ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -50,7 +53,7 @@ const PASSED: [&str; 10] = [
     "KEYS",
 ];
 
-type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
+pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()>;
 
 fn usage(why: &str) -> i32 {
@@ -262,8 +265,17 @@ pub(crate) fn admitted_start(
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<super::measure::Device, String>,
 ) -> Result<(super::measure::Device, OwnerLock, u64), (i32, String)> {
+    admitted_start_by(base, owner, probe, super::measure::claimed)
+}
+
+pub(crate) fn admitted_start_by(
+    base: &Base,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<super::measure::Device, String>,
+    claim: impl FnOnce(&Path, &str) -> Result<bool, super::measure::Unclaimed>,
+) -> Result<(super::measure::Device, OwnerLock, u64), (i32, String)> {
     let mut next = None;
-    let admitted = admit(base, owner, |lock| {
+    let probe = |lock: &OwnerLock| {
         let read = history(base);
         let probed = match &read {
             Ok(_) => probe(lock),
@@ -271,7 +283,8 @@ pub(crate) fn admitted_start(
         };
         next = Some(read);
         probed
-    });
+    };
+    let admitted = super::measure::admit_by(base, owner, probe, claim);
     if let Some(Err(broken)) = &next {
         return Err((2, format!("{}: {broken}", Reader::name("STATE"))));
     }
@@ -826,21 +839,30 @@ impl Hand<'_> {
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
-pub(crate) fn entered(base: &Base, ordinal: u64, lock: &OwnerLock) -> Result<(), Refused> {
+pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
-    still_last(dir, ordinal, lock)?;
+    is_last(last_start(dir), ordinal)?;
     unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
+    if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {
+        drop(lock);
+        told(format_args!("{reason}"));
+        return Err(Refused::new("history"));
+    }
     let line = tenure_record(base, ordinal);
-    state::publish(dir, &record_name("tenure", ordinal), line.as_bytes())
-        .map_err(|_| Refused::new("entry"))
+    let entry = state::publish(dir, &record_name("tenure", ordinal), line.as_bytes());
+    entry.map(|()| lock).map_err(|_| Refused::new("entry"))
+}
+
+fn is_last(last: std::io::Result<u64>, ordinal: u64) -> Result<(), Refused> {
+    match last.map_err(|_| Refused::new("history"))? {
+        0 => Err(Refused::new("history")),
+        last if last == ordinal => Ok(()),
+        _ => Err(Refused::new("superseded")),
+    }
 }
 
 pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
-    let last = last_start(dir).map_err(|_| Refused::new("history"))?;
-    match last == ordinal {
-        true => Ok(()),
-        false => Err(Refused::new("superseded")),
-    }
+    is_last(last_start_of_all(dir), ordinal)
 }
 
 /// `held_last` returns `(lock, env)` when `ordinal` identifies the last start under `lock`. Otherwise a later start
@@ -853,7 +875,12 @@ pub(crate) fn held_last<E>(
     (lock, env): (OwnerLock, E),
     teardown: impl FnOnce(E) -> Result<(), String>,
 ) -> Option<(OwnerLock, E)> {
-    let Err(refused) = still_last(&base.state, ordinal, &lock) else {
+    let last = is_last(last_start(&base.state), ordinal).map_err(|refused| (refused, None));
+    let roomy = last.and_then(|()| {
+        let room = reserved(&base.state, "the owner", OWNER_REMAINDER);
+        room.map_err(|reason| (Refused::new("history"), Some(reason)))
+    });
+    let Err((refused, reason)) = roomy else {
         return Some((lock, env));
     };
     open_published(base, ordinal, &refusal(&refused.code), &mut state::publish);
@@ -861,6 +888,9 @@ pub(crate) fn held_last<E>(
         told(format_args!("{unfinished}"));
     }
     drop(lock);
+    if let Some(reason) = reason {
+        told(format_args!("{reason}"));
+    }
     None
 }
 
@@ -996,10 +1026,7 @@ pub(crate) fn open_published(
 pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
     let claimed = OwnerLock::acquire(&base.state)
         .map_err(|_| "lock".to_owned())
-        .and_then(|lock| match entered(base, ordinal, &lock) {
-            Ok(()) => Ok(lock),
-            Err(refused) => Err(refused.code),
-        });
+        .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| refused.code));
     match claimed {
         Ok(lock) => {
             let ended = match tenure(lock) {
@@ -1082,6 +1109,7 @@ fn tenure(
         arena: &arena,
         registration: None,
         authorities,
+        pair: crate::storage::gate_fixture::own(),
         records: None,
         failed: None,
         serial: serial.to_owned(),
@@ -1250,6 +1278,25 @@ pub(crate) fn end_published_by(
     let line = end_record(base, ordinal, Ended::Clean);
     let read = confirmed(dir, &name, (&pending, &line), publish);
     i32::from(read != Held::Confirmed)
+}
+
+/// Under the lifecycle lock, `idle_with_room` repeats start's two preflight checks: no unit of the cycle is
+/// active, and the state directory's entries and start's reserve stay within the scan budget. On reserve failure,
+/// `idle_with_room` drops `cycle` before reporting the reason, so a stalled error stream leaves the lifecycle lock
+/// free.
+pub(crate) fn idle_with_room(
+    cycle: std::fs::File,
+    units: &mut dyn Units,
+    base: &Base,
+) -> Result<std::fs::File, i32> {
+    idle(units, base)?;
+    match reserved(&base.state, "start", START_RESERVE) {
+        Ok(()) => Ok(cycle),
+        Err(reason) => {
+            drop(cycle);
+            Err(usage(&reason))
+        }
+    }
 }
 
 fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
@@ -1437,6 +1484,7 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
                 (exercise, manifest, workload_sha256),
                 units,
                 (clocks, host_time),
+                (0, &host),
             )
         },
     )
@@ -1480,6 +1528,7 @@ pub(crate) fn start_by<U: Units>(
             ("WC_MANIFEST", exercise.base.wc_manifest.as_path()),
         ];
         outside_state(&exercise.base.state, &given)?;
+        reserved(&exercise.base.state, "start", START_RESERVE)?;
         let (word, workload_sha256) = worded(&exercise)?;
         let manifest = Manifest::read(&exercise.base.wc_manifest, owner)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
@@ -1518,47 +1567,47 @@ pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<Strin
     path.ok()?.into_os_string().into_string().ok()
 }
 
-fn launched(
+pub(crate) fn launched(
     var: Var<'_>,
     binder: &dyn Owner,
     (exercise, manifest, workload_sha256): (&Exercise, &Manifest, &str),
-    units: &mut Systemd,
+    units: &mut impl Runner,
     ((first, booted, wall), host_time): (Clocks, bool),
+    (owner, host): (u32, &Host),
 ) -> i32 {
     let Some(first) = first else {
         return usage("the clock");
     };
-    let (base, dir, host) = (
-        &exercise.base,
-        exercise.base.state.as_path(),
-        Host::system(),
-    );
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let Some((_, boot)) = host.instance_and_boot() else {
         return usage("the host's boot id is unreadable");
     };
     let Some(executable) = spelled(std::env::current_exe()) else {
         return failed("the test executable's path is unreadable or not UTF-8");
     };
-    let held = match state_held(dir, 0) {
+    let held = match state_held(dir, owner) {
         Ok(held) => held,
         Err(reason) => return usage(&reason),
     };
-    let _cycle = match lifecycle(&within(&held)) {
+    let cycle = match lifecycle(&within(&held)) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
             return usage("another start or a stop of this state directory runs");
         }
         Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
     };
-    if let Err(exit) = idle(units, base) {
-        return exit;
-    }
-    let (device, lock, ordinal) =
-        match admitted_start(base, 0, |lock| super::measure::device(base, binder, lock)) {
-            Ok(admitted) => admitted,
-            Err((1, reason)) => return failed(&reason),
-            Err((_, reason)) => return usage(&reason),
-        };
+    let _cycle = match idle_with_room(cycle, units, base) {
+        Ok(cycle) => cycle,
+        Err(exit) => return exit,
+    };
+    let admission = admitted_start(base, owner, |lock| {
+        super::measure::device(base, binder, lock)
+    });
+    let (device, lock, ordinal) = match admission {
+        Ok(admitted) => admitted,
+        Err((1, reason)) => return failed(&reason),
+        Err((_, reason)) => return usage(&reason),
+    };
     let record = start_record(base, ordinal, &boot, (first, booted, wall), host_time);
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
         return failed(&format!("the start record: {:?}", error.kind()));
@@ -1895,7 +1944,7 @@ pub(crate) fn patterned(exercise: &Exercise, workload: &[u8]) -> Result<(String,
     }
 }
 
-fn fill_command(var: Var<'_>) -> i32 {
+pub(crate) fn fill_command(var: Var<'_>) -> i32 {
     fill_as(var, (0, (own_euid(), &Host::system())), remote)
 }
 
@@ -1949,6 +1998,7 @@ pub(crate) fn filled<C: Call>(
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
+        reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise, &workload)?;
@@ -2069,7 +2119,7 @@ pub(crate) struct Seen {
     pub(crate) host_time: bool,
 }
 
-fn check_command(var: Var<'_>) -> i32 {
+pub(crate) fn check_command(var: Var<'_>) -> i32 {
     let mut out = std::io::stdout().lock();
     let caller = (own_euid(), &Host::system());
     check_as(
@@ -2141,6 +2191,7 @@ pub(crate) fn checked<C: Call>(
 ) -> i32 {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
+        reserved(&base.state, "check", CHECK_RESERVE)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise, &workload)?;
@@ -2160,19 +2211,15 @@ pub(crate) fn checked<C: Call>(
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
-    let ended = super::exercise::ending(dir, last, base);
-    if opening.open == Opened::Refused && matches!(ended, Ok(Some((_, true)))) {
-        return failed("a clean end record stands beside a refused open");
-    }
-    let ended = match ended {
-        Err(error) => return failed(&error),
-        Ok(None) => Ok(()),
-        Ok(Some((status, _))) => Err(format!(
-            "the owner of start {last} has ended with status {status}"
-        )),
-    };
-    if let (Err(why), true) = (&ended, opening.open != Opened::Refused) {
-        return failed(why);
+    match (opening.open, super::exercise::ending(dir, last, base)) {
+        (_, Err(error)) => return failed(&error),
+        (Opened::Refused, Ok(Some((_, true)))) => return failed(&beside_refused(last)),
+        (Opened::Warm | Opened::Cold, Ok(Some((status, _)))) => {
+            return failed(&format!(
+                "the owner of start {last} has ended with status {status}"
+            ));
+        }
+        (Opened::Refused, Ok(Some((_, false)))) | (_, Ok(None)) => {}
     }
     let peered = peer.as_ref().map(beside);
     let (ledger, mut book, strayed) = match ledgered(exercise, &pattern, &opening, peered) {
@@ -2200,12 +2247,10 @@ pub(crate) fn checked<C: Call>(
             },
             Err(error) => return failed(&error),
         },
-        Opened::Warm | Opened::Cold => {
-            match ended.and_then(|()| connect(exercise, &pattern, &opening)) {
-                Ok(call) => Some(call),
-                Err(error) => return failed(&error),
-            }
-        }
+        Opened::Warm | Opened::Cold => match connect(exercise, &pattern, &opening) {
+            Ok(call) => Some(call),
+            Err(error) => return failed(&error),
+        },
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
     match super::exercise::check(&scene, (ledger, &mut book), call, clock) {
@@ -2226,7 +2271,8 @@ pub(crate) fn checked<C: Call>(
     }
 }
 
-fn run(command: fn(Var<'_>) -> i32) -> ! {
+/// If `limits_as_errors` or `children_awaited` fails to set its signal disposition, `run` exits with the usage status. Otherwise, `run` passes `command` a lookup for process environment variables and exits with the status `command` returns.
+pub(crate) fn run(command: fn(Var<'_>) -> i32) -> ! {
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
         Ok(()) => command(&|name| std::env::var_os(name)),
         Err(reason) => usage(&reason),

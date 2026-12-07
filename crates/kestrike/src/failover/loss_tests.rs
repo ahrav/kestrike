@@ -461,3 +461,440 @@ fn a_single_reach_record_retains_for_every_evidence() {
         Decision::Provision(next_of(&shared))
     );
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plant {
+    ProvisionsOnStopping,
+    ComparesInstanceAlone,
+    KeepsCheckpoint,
+    ChangesPages,
+    KeepsLabel,
+    Unconditional,
+}
+
+thread_local! {
+    static PLANTED: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn planted(plant: Plant) -> bool {
+    PLANTED.with(std::cell::Cell::get) == Some(plant)
+}
+
+pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            PLANTED.with(|cell| cell.set(None));
+        }
+    }
+    PLANTED.with(|cell| cell.set(Some(plant)));
+    let _clear = Clear;
+    f()
+}
+
+pub(crate) mod single_reach {
+    use super::*;
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::{Execution, LabelState, Reach};
+    use crate::failover::zone_loop::evidence::VolumeJudgement;
+    use crate::failover::zone_loop::observe::ShardRecords;
+    use crate::storage::{FormatId, MetadataOutcome};
+
+    pub(crate) fn binding() -> TenureBinding {
+        TenureBinding {
+            instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new(*b"incarn-7"),
+        }
+    }
+
+    pub(crate) fn committed() -> Label {
+        Label {
+            state: LabelState::Committed,
+            id: FormatId([0x5a; 16]),
+        }
+    }
+
+    pub(crate) fn single(reach: Reach) -> ShardRecord {
+        ShardRecord {
+            reach,
+            spare: None,
+            standby: None,
+            attempts: 2,
+            label: Some(committed()),
+            binding: Some(binding()),
+            ..record()
+        }
+    }
+
+    fn judged(health: Health, others: usize, streak: u32) -> VolumeJudgement {
+        VolumeJudgement {
+            health: Some(health),
+            others,
+            complete: true,
+            streak,
+            confirmed: false,
+        }
+    }
+
+    fn opened(record: &ShardRecord) -> Evidence {
+        Evidence::opened(
+            MetadataOutcome::BlankDevice,
+            record.label,
+            Target::of(record),
+        )
+        .unwrap()
+    }
+
+    fn ended(state: InstanceState) -> Evidence {
+        Evidence::instance(binding(), state)
+    }
+
+    pub(crate) fn observed(record: &ShardRecord, judgement: VolumeJudgement) -> ShardRecords {
+        ShardRecords {
+            record: *record,
+            active: crate::failover::records::VolumeRecord {
+                volume: record.active,
+                ..crate::failover::fresh::tests::volume_record()
+            },
+            spare: None,
+            receipt: None,
+            replacement: None,
+            entries: Vec::new(),
+            held: false,
+            judgement,
+        }
+    }
+
+    pub(crate) fn lost_alone(record: &ShardRecord) -> Evidence {
+        lost(record, 0)
+    }
+
+    fn lost(record: &ShardRecord, others: usize) -> Evidence {
+        Evidence::volume(&observed(record, judged(Health::Lost, others, 2)), 2, 0).unwrap()
+    }
+
+    type Row = (&'static str, ShardRecord, Evidence, bool);
+
+    fn rows() -> Vec<Row> {
+        let instance = single(Reach::Instance);
+        let attached = single(Reach::Attached);
+        let shared = ShardRecord {
+            reach: Reach::Shared,
+            ..instance
+        };
+        let pending = ShardRecord {
+            label: Some(Label {
+                state: LabelState::Pending,
+                ..committed()
+            }),
+            ..instance
+        };
+        let unlabeled = ShardRecord {
+            label: None,
+            ..instance
+        };
+        let unbound = ShardRecord {
+            binding: None,
+            ..instance
+        };
+        let restarted = TenureBinding {
+            execution: Execution::new(*b"incarn-8"),
+            ..binding()
+        };
+        let other = TenureBinding {
+            instance: InstanceId::new("i-0fedcba9876543210").unwrap(),
+            ..binding()
+        };
+        let later = ShardRecord {
+            attempts: 3,
+            ..instance
+        };
+        let mut rows: Vec<Row> = vec![
+            (
+                "blank device on instance",
+                instance,
+                opened(&instance),
+                true,
+            ),
+            (
+                "blank device on attached",
+                attached,
+                opened(&attached),
+                true,
+            ),
+            (
+                "other device on instance",
+                instance,
+                Evidence::opened(
+                    MetadataOutcome::OtherDevice,
+                    instance.label,
+                    Target::of(&instance),
+                )
+                .unwrap(),
+                true,
+            ),
+            (
+                "stopped instance",
+                instance,
+                ended(InstanceState::Stopped),
+                true,
+            ),
+            (
+                "terminated instance",
+                instance,
+                ended(InstanceState::Terminated),
+                true,
+            ),
+            ("lost volume alone", attached, lost(&attached, 0), true),
+            (
+                "shared open outcome retains",
+                shared,
+                opened(&shared),
+                false,
+            ),
+            (
+                "shared ended instance retains",
+                shared,
+                ended(InstanceState::Terminated),
+                false,
+            ),
+            (
+                "shared lost volume retains",
+                shared,
+                lost(&shared, 0),
+                false,
+            ),
+            ("pending label retains", pending, opened(&pending), false),
+            ("no label retains", unlabeled, opened(&unlabeled), false),
+            ("another tenure retains", later, opened(&instance), false),
+            (
+                "ended instance on attached retains",
+                attached,
+                ended(InstanceState::Stopped),
+                false,
+            ),
+            (
+                "another incarnation retains",
+                instance,
+                Evidence::instance(restarted, InstanceState::Stopped),
+                false,
+            ),
+            (
+                "another instance retains",
+                instance,
+                Evidence::instance(other, InstanceState::Terminated),
+                false,
+            ),
+            (
+                "no binding retains",
+                unbound,
+                ended(InstanceState::Stopped),
+                false,
+            ),
+            (
+                "another committed label retains",
+                instance,
+                Evidence::opened(
+                    MetadataOutcome::BlankDevice,
+                    Some(Label {
+                        id: FormatId([0x33; 16]),
+                        ..committed()
+                    }),
+                    Target::of(&instance),
+                )
+                .unwrap(),
+                false,
+            ),
+            (
+                "another owner retains",
+                instance,
+                Evidence::opened(
+                    MetadataOutcome::BlankDevice,
+                    instance.label,
+                    Target {
+                        owner: crate::failover::records::Host::new(99).unwrap(),
+                        ..Target::of(&instance)
+                    },
+                )
+                .unwrap(),
+                false,
+            ),
+            (
+                "another volume's loss retains",
+                attached,
+                lost_alone(&ShardRecord {
+                    active: VolumeId::new("vol-0f").unwrap(),
+                    ..attached
+                }),
+                false,
+            ),
+            (
+                "a lost volume judged beside an earlier attempt retains",
+                attached,
+                lost_alone(&ShardRecord {
+                    attempts: attached.attempts - 1,
+                    ..attached
+                }),
+                false,
+            ),
+            (
+                "a lost volume judged beside another owner retains",
+                attached,
+                lost_alone(&ShardRecord {
+                    owner: crate::failover::records::Host::new(99).unwrap(),
+                    ..attached
+                }),
+                false,
+            ),
+            (
+                "lost volume on instance retains",
+                instance,
+                lost(&instance, 0),
+                false,
+            ),
+            (
+                "lost volume beside another retains",
+                attached,
+                lost(&attached, 1),
+                false,
+            ),
+        ];
+        for (name, state) in [
+            ("stopping retains", InstanceState::Stopping),
+            ("shutting-down retains", InstanceState::ShuttingDown),
+            ("running retains", InstanceState::Running),
+            ("pending instance retains", InstanceState::Pending),
+        ] {
+            rows.push((name, instance, ended(state), false));
+        }
+        rows
+    }
+
+    fn table() -> Result<(), &'static str> {
+        for (name, record, evidence, provisions) in rows() {
+            let expected = match provisions {
+                true => Decision::Provision(next_of(&record)),
+                false => Decision::Retain,
+            };
+            if single_reach(&record, &evidence) != expected {
+                return Err(name);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_single_reach_rule_provisions_only_its_three_evidence_forms() {
+        assert_eq!(table(), Ok(()));
+    }
+
+    #[test]
+    fn negative_control_a_rule_that_provisions_on_stopping() {
+        assert_eq!(
+            with_plant(Plant::ProvisionsOnStopping, table),
+            Err("stopping retains")
+        );
+    }
+
+    #[test]
+    fn negative_control_a_rule_that_compares_the_instance_alone() {
+        assert_eq!(
+            with_plant(Plant::ComparesInstanceAlone, table),
+            Err("another incarnation retains")
+        );
+    }
+
+    #[test]
+    fn each_form_holds_at_the_last_generation() {
+        let last = |record: ShardRecord| ShardRecord {
+            generation: ShardGeneration::new(u64::from(u32::MAX - 1)).unwrap(),
+            ..record
+        };
+        let instance = last(single(Reach::Instance));
+        let attached = last(single(Reach::Attached));
+        for (record, evidence) in [
+            (instance, opened(&instance)),
+            (instance, ended(InstanceState::Terminated)),
+            (attached, lost(&attached, 0)),
+        ] {
+            assert_eq!(single_reach(&record, &evidence), Decision::Hold(None));
+        }
+    }
+
+    #[test]
+    fn a_lost_volume_is_evidence_only_after_a_complete_loss_run_with_no_shard_unread() {
+        let held = single(Reach::Attached);
+        let made =
+            |judgement, ticks, unread| Evidence::volume(&observed(&held, judgement), ticks, unread);
+        let complete = judged(Health::Lost, 0, 3);
+        assert!(made(complete, 3, 0).is_some());
+        let incomplete = VolumeJudgement {
+            complete: false,
+            ..complete
+        };
+        assert!(made(incomplete, 3, 0).is_none());
+        assert!(made(complete, 3, 1).is_none());
+        assert!(made(judged(Health::Lost, 0, 0), 3, 0).is_none());
+        assert!(made(judged(Health::Impaired, 0, 3), 3, 0).is_none());
+        assert!(
+            made(judged(Health::Lost, 0, 1), 0, 0).is_none(),
+            "a run below the floor of two views is no evidence"
+        );
+        assert!(
+            made(judged(Health::Lost, 0, 4), 5, 0).is_none(),
+            "a run one view short of a configured run above the floor is no evidence"
+        );
+        assert!(made(judged(Health::Lost, 0, 5), 5, 0).is_some());
+    }
+
+    #[test]
+    fn an_open_outcome_is_evidence_only_as_other_device_or_blank_device() {
+        use crate::storage::{GateRefusal, GateStep, LoadRefusal, Slot};
+        let loss = |outcome| match outcome {
+            MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice => true,
+            MetadataOutcome::Bootstrapping
+            | MetadataOutcome::Unformatted
+            | MetadataOutcome::Open
+            | MetadataOutcome::SlotUnreadable { .. }
+            | MetadataOutcome::Unsupported { .. }
+            | MetadataOutcome::FormatMismatch
+            | MetadataOutcome::TiedRoots
+            | MetadataOutcome::StaleSession
+            | MetadataOutcome::Unfenced(_)
+            | MetadataOutcome::EntropyUnavailable
+            | MetadataOutcome::MetadataFailed
+            | MetadataOutcome::Collided
+            | MetadataOutcome::ForeignFormat { .. }
+            | MetadataOutcome::Unloadable(_) => false,
+        };
+        let (slot, version) = (Slot::A, 9);
+        let outcomes = [
+            MetadataOutcome::Bootstrapping,
+            MetadataOutcome::Unformatted,
+            MetadataOutcome::Open,
+            MetadataOutcome::SlotUnreadable { slot },
+            MetadataOutcome::Unsupported { slot, version },
+            MetadataOutcome::FormatMismatch,
+            MetadataOutcome::TiedRoots,
+            MetadataOutcome::StaleSession,
+            MetadataOutcome::Unfenced(GateRefusal::AuthorityLost),
+            MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Report)),
+            MetadataOutcome::EntropyUnavailable,
+            MetadataOutcome::MetadataFailed,
+            MetadataOutcome::Collided,
+            MetadataOutcome::ForeignFormat { slot, version },
+            MetadataOutcome::Unloadable(LoadRefusal::Memory),
+            MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding),
+            MetadataOutcome::OtherDevice,
+            MetadataOutcome::BlankDevice,
+        ];
+        let instance = single(Reach::Instance);
+        let mut evidence = 0;
+        for outcome in outcomes {
+            let made = Evidence::opened(outcome, instance.label, Target::of(&instance));
+            assert_eq!(made.is_some(), loss(outcome), "{outcome:?}");
+            evidence += usize::from(made.is_some());
+        }
+        assert_eq!(evidence, 2);
+    }
+}

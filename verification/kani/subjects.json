@@ -39,10 +39,14 @@
    "crates/kestrike/src/failover/loss.rs",
    "crates/kestrike/src/failover/reconcile.rs",
    "crates/kestrike/src/failover/records.rs",
+   "crates/kestrike/src/failover/retire.rs",
    "crates/kestrike/src/failover/symbolic_kani.rs",
+   "crates/kestrike/src/failover/zone_loop/evidence.rs",
+   "crates/kestrike/src/failover/zone_loop/observe.rs",
    "crates/kestrike/src/lib.rs",
    "crates/kestrike/src/net/ownership.rs",
    "crates/kestrike/src/records.rs",
+   "crates/kestrike/src/storage/mod.rs",
    "crates/kestrike/src/storage/store/mod.rs"
   ],
   "crates/kestrike/src/failover/records.rs": [],
@@ -223,6 +227,13 @@
  "by_hand": {
   "crates/kestrike/src/failover/flip_kani.rs": [
    "crates/kestrike/src/storage/recovery/block.rs"
+  ],
+  "crates/kestrike/src/failover/loss_kani.rs": [
+   "crates/kestrike/src/storage/recovery/block.rs",
+   "crates/kestrike/src/storage/recovery/layout.rs",
+   "crates/kestrike/src/storage/recovery/load_guard.rs",
+   "crates/kestrike/src/storage/recovery/mod.rs",
+   "crates/kestrike/src/storage/volume/fence.rs"
   ],
   "crates/kestrike/src/failover/serving/record_window_kani.rs": [
    "crates/kestrike/src/storage/volume/fence.rs"

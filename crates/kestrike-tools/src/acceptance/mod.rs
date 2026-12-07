@@ -43,8 +43,8 @@
 //! cited Python source through `python3`, so both commands need the Rust toolchain and `python3`.
 //! [`check`](fn@check) rejects the record at the first rule it breaks; its rules include:
 //!
-//! - the record holds the keys of [`KEYS`], the kind `acceptance` and an integer `version` of 1 or
-//!   more;
+//! - the record holds the keys of [`KEYS`], the kind `acceptance` and an integer `version` from 1
+//!   to 2⁶⁴ − 1, both included;
 //! - the record's pins match the committed records, and its sizing pin the worksheet's bytes;
 //! - its columns together map every property of [`PROPERTIES`];
 //! - its parent digests are the frame's, and its ticket pin is `{issue, body_sha256}`;
