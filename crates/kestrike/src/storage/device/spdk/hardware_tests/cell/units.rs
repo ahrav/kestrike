@@ -695,9 +695,19 @@ impl Units for Systemd {
     }
 }
 
-/// `awaited` polls until `limit_us` for the open record of start `ordinal`. It accepts a confirmed ready record that
-/// holds `workload_sha256` and treats a pending record as absent. A confirmed ready record of another digest ends the
-/// wait with the error of [`loaded_another`].
+/// `awaited` polls until `limit_us` for the open record of start `ordinal`. It reads the ready record ahead of each
+/// census of the cycle's units and again where the census shows the unit ended. It returns the open record with its
+/// line where a confirmed ready record holds `workload_sha256`. For an ended unit it also returns a refused open with
+/// no confirmed ready record, and `Ok(None)` where no open record stands. A pending ready record of any digest counts
+/// as none, so only a confirmed `workload_sha256` match lets `awaited` return a warm or cold open. If the unit ends
+/// with a pending ready record, `awaited` returns `Ok(None)` for an absent open record, returns a refused open, or
+/// errors on a warm or cold open.
+///
+/// # Errors
+///
+/// If either ready read finds a confirmed digest other than `workload_sha256`, `awaited` returns the error from
+/// [`loaded_another`] immediately. An ended unit's warm or cold open with no confirmed ready record, and a clock read at
+/// or past `limit_us`, each end the wait with an error.
 pub(crate) fn awaited(
     (dir, base, ordinal): (&Path, &Base, u64),
     workload_sha256: &str,
@@ -716,9 +726,10 @@ pub(crate) fn awaited(
             None
         } else {
             let ended = opening(dir, ordinal, base)?;
+            let confirmed = ready()?;
             if let Some((open, _)) = &ended
                 && open.open != Opened::Refused
-                && !ready()?
+                && !confirmed
             {
                 return Err(format!(
                     "the owner of start {ordinal} ended and left no ready record behind its open"
