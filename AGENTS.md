@@ -23,7 +23,7 @@ block device.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
-  the profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
+  two profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
   assertions and overflow checks stay on. The library and simulation tests
   then run several times faster, and a change of the values rebuilds the
   affected artifacts. Put the values on those commands only and do not export
