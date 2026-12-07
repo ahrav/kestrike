@@ -1107,10 +1107,10 @@ fn parsed(stat: &[u8], pid: u32, parent: u32) -> Result<Leader, String> {
     })
 }
 
-/// A failed read of the procfs view or of the leader's record: the error the reader's caller
-/// returns, which names the file, beside the raw OS error code, if any, which an `io::Error`
-/// built from a kind and a text loses.
-#[derive(Debug)]
+/// `Unread` covers read failures for the procfs view or leader record and validation failures for
+/// either. `error` names the file. `code` is the raw OS error code of a failed call, which an
+/// `io::Error` built from a kind and a text loses, and `None` for a validation failure.
+/// [`leader_through`] reads `code` to recognize descriptor exhaustion.
 struct Unread {
     error: io::Error,
     code: Option<i32>,
@@ -1199,8 +1199,9 @@ pub(crate) enum Held {
 ///
 /// Two calls of the stop pass an id whose child may be reaped: [`Identity::of`] where the open
 /// fails with `ESRCH`, `EINVAL` or `ENOENT`, and [`stop_opened`] where it fails with `EMFILE`,
-/// `ENFILE` or `ENOMEM`. There [`Held::Gone`] shows that no child of this process stands at the
-/// id. Every other answer, a failed one included, counts as a child at the id that may be another
+/// `ENFILE` or `ENOMEM`. There [`Held::Gone`] shows that the id names no child of this process
+/// that this wait reports. Every other answer, a failed one included, counts as a child at the id
+/// that may be another
 /// than the leader: [`Identity::of`] refuses the stop, and [`stop_by_id`] requests SIGKILL for the
 /// group the id names.
 ///
@@ -1293,14 +1294,14 @@ fn leader_under(root: &Path, pid: u32, own: u32) -> io::Result<Leader> {
 }
 
 /// `record` reads the state of the group leader `pid`, a child of the process `own`, from
-/// `<root>/<pid>/stat` after [`own_view`] admits `root`, as [`parsed`] judges the record. `None` is a
+/// `<root>/<pid>/stat` after [`viewed`] admits `root`, as [`parsed`] judges the record. `None` is a
 /// state file that is missing, or the record of a task the kernel has released: neither shows a
 /// state. `record` opens the file by `pid`, so the record describes the process that `pid` names at
 /// the read.
 ///
 /// # Errors
 ///
-/// [`own_view`] fails, the read fails other than with `ENOENT` or `ESRCH`, or [`parsed`] refuses the
+/// [`viewed`] fails, the read fails other than with `ENOENT` or `ESRCH`, or [`parsed`] refuses the
 /// record.
 fn record(root: &Path, pid: u32, own: u32) -> Result<Option<Leader>, Unread> {
     viewed(root, own)?;
@@ -1500,9 +1501,13 @@ enum Unheld {
     Refused(io::Error),
 }
 
-/// The flag word of `pidfd_open` and of `pidfd_send_signal`, at the width of one word of the C
-/// library's variadic `syscall`.
-const NO_FLAGS: libc::c_long = 0;
+/// One argument of the C library's variadic `syscall` as this module passes it: a long word. Each
+/// raw call passes six, the number musl's `syscall` reads.
+type Word = libc::c_long;
+
+/// A zero argument: a flag word with no flag set, an absent `siginfo_t` pointer, or an argument
+/// past those the kernel's call reads.
+const ZERO: Word = 0;
 
 /// `pidfd` opens a close-on-exec process descriptor on `pid` with `pidfd_open`.
 ///
@@ -1512,9 +1517,19 @@ const NO_FLAGS: libc::c_long = 0;
 fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `pidfd_open` takes a process id and a flag word by value and touches no memory of the
-    // caller. Each of the two is passed as a `c_long`, the width at which the C library's `syscall`
-    // reads a variadic word.
-    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::c_long::from(id), NO_FLAGS) };
+    // caller. The arguments are six long words for musl's `syscall`; the kernel's `pidfd_open`
+    // reads the first two.
+    let opened = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            Word::from(id),
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
+    };
     if opened < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -1612,16 +1627,18 @@ impl Identity {
             return Err(io::Error::from_raw_os_error(libc::ESRCH));
         };
         // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flag word by value and
-        // a null `siginfo_t` pointer, which it reads as absent. `descriptor` stays open across the
-        // call. Each of the three integers is passed as a `c_long`, the width at which the C
-        // library's `syscall` reads a variadic word, beside the pointer, which has that width.
+        // a zero word in the place of its `siginfo_t` pointer, which it reads as absent.
+        // `descriptor` stays open across the call. The arguments are six long words for musl's
+        // `syscall`; the kernel's `pidfd_send_signal` reads the first four.
         let sent = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
-                libc::c_long::from(descriptor.as_raw_fd()),
-                libc::c_long::from(libc::SIGKILL),
-                std::ptr::null::<libc::siginfo_t>(),
-                NO_FLAGS,
+                Word::from(descriptor.as_raw_fd()),
+                Word::from(libc::SIGKILL),
+                ZERO,
+                ZERO,
+                ZERO,
+                ZERO,
             )
         };
         if sent == 0 {
@@ -1750,7 +1767,10 @@ enum Signalled {
 /// that the child leads that group when it can read the leader's record. Where the read fails with
 /// `EMFILE` or `ENFILE`, as when the stop's own descriptor took the last free one, the answer is
 /// the state too, and `getpgid` on the id, directly behind that answer, checks that the child
-/// leads the group. The stop also asks
+/// leads the group. The stop then asks the identity a second time. [`Held::Gone`] there makes the
+/// leader [`Leader::Reaped`] whatever `getpgid` gave, a failed question ends the stop with its own
+/// error and no cleanup, and an answer of running or ended is the state where `getpgid` confirmed
+/// the group. The stop also asks
 /// directly ahead of each signal to the group, which `killpg` sends by the id: only a leader that
 /// the identity reads as running or ended has its group signalled. It asks directly ahead of each
 /// `child.try_wait()`, which reaps by the id and leaves the status in the handle: the stop calls it
@@ -1775,9 +1795,12 @@ enum Signalled {
 /// the `try_wait`.
 ///
 /// A wait that reaps `child` before the call violates the caller's contract before the stop opens
-/// the identity. Where [`Identity::of`] then makes the empty identity, the stop returns
-/// [`GroupStopped::ReapedElsewhere`] with zero signals; a caller that reaped `child` through its
-/// own handle gets that result while the id is vacant, with the status in its handle. Another
+/// the identity. Where [`Identity::of`] then makes the empty identity, the stop sends zero signals
+/// and makes zero waits through `child`. It returns [`GroupStopped::ReapedElsewhere`] under bounds
+/// that [`admitted`] accepts and `InvalidInput` under a grace or a reap's bound that [`admitted`]
+/// refuses, because the stop checks its bounds ahead of its first read of the leader. A caller
+/// that reaped `child` through its
+/// own handle gets those results while the id is vacant, with the status in its handle. Another
 /// child of this process that holds the id at the open passes as the leader, and the stop's acts
 /// reach that child. `killpg` targets the group named by the reused id: in the signal sequence,
 /// and in the cleanup behind a readable record that names another group. The SIGKILL through the
@@ -1849,7 +1872,8 @@ enum Signalled {
 /// other than with `ENOENT`, `ESRCH`, `EMFILE` or `ENFILE`, or [`parsed`] refuses the record,
 /// while the
 /// identity reads the leader as running or ended; `getpgid` behind such an `EMFILE` or `ENFILE`
-/// fails or names another group; a signal to the group fails other than at an
+/// fails or names another group while the identity's second answer reads the leader as running
+/// or ended; a signal to the group fails other than at an
 /// empty group; a `child.try_wait()` fails other than with `ECHILD`; or the SIGKILL through the
 /// descriptor fails other than with `ESRCH`. The cleanup asks the identity first. An answer of
 /// [`Held::Gone`] or a failed question ends the cleanup immediately, there and at each later
@@ -1899,12 +1923,26 @@ fn stop_opened(
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `WAITS` counts this thread's calls to [`try_waited`] and to [`awaited`], in that order.
+    static WAITS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// The stop polls by process ID through the caller's `Child` handle. Test builds count each call
 /// before polling so each test can read its thread's wait count.
 fn try_waited(child: &mut Child) -> io::Result<Option<ExitStatus>> {
     #[cfg(test)]
-    tests::count_wait();
+    WAITS.set((WAITS.get().0 + 1, WAITS.get().1));
     child.try_wait()
+}
+
+/// `stop_by_id` waits for the leader to exit through the caller's `Child` handle. Test builds
+/// count each call before waiting, apart from the polls.
+fn awaited(child: &mut Child) -> io::Result<ExitStatus> {
+    #[cfg(test)]
+    WAITS.set((WAITS.get().0, WAITS.get().1 + 1));
+    child.wait()
 }
 
 /// `stop_by_id` is the stop behind [`Unheld::Scarce`], by the id and through `child`, and returns
@@ -1935,7 +1973,7 @@ fn stop_by_id(
                     let polls = || try_waited(child);
                     polled_while(&within(limit), stop.poll, &|| false, polls).map(drop)
                 }
-                None => child.wait().map(drop),
+                None => awaited(child).map(drop),
             }),
             Err(refused) if refused.raw_os_error() == Some(libc::ESRCH) => {}
             Err(_) => drop(try_waited(child)),
