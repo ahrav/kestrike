@@ -40,12 +40,12 @@ const NM: &str =
     "#!/usr/bin/env bash\nprintf '0000 T __asan_init\\n0000 T LLVMFuzzerRunDriver\\n'\n";
 
 /// The fuzz worker reads its plan from the directory `STUB_FUZZ_PLAN` names and exits 1 on every
-/// start where that directory is missing. `--seeds TARGET DIR` writes `DIR/one.input`; the planted
-/// control prints its audit and the crash line and exits 1; a timed run exits 1 where its last
-/// argument names no directory, and otherwise prints the seed-corpus line with the count of that
-/// directory's entries, the run line and the plan's `lines/TARGET`; a seed pass prints a counts line
-/// that counts each argument after `--` as both executed and passed. The worker writes every line
-/// to standard error.
+/// start where `STUB_FUZZ_PLAN` names no directory. `--seeds TARGET DIR` writes `DIR/one.input`;
+/// the planted control prints its audit and the crash line and exits 1; a timed run exits 1 where
+/// its last argument names no directory, and otherwise prints the seed-corpus line with the count
+/// of that directory's entries, the run line and the plan's `lines/TARGET`; a seed pass prints a
+/// counts line that counts each argument after `--` as both executed and passed. The worker writes
+/// every line to standard error.
 const FUZZ_WORKER: &str = r#"#!/usr/bin/env bash
 [ -d "$STUB_FUZZ_PLAN" ] || exit 1
 if [ "$1" = --seeds ]; then
