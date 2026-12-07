@@ -2062,6 +2062,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let read: Vec<&str> = reader().lines().collect();
     let wanted = [
         "(",
+        "trap '' PIPE",
         "set -e -o pipefail",
         r#"test -n "$kind"; test -n "$trees"; test -n "$into""#,
         r#"[[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }"#,
@@ -3226,6 +3227,25 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let verified = output.contains(concat!("measure-", trees!(), ": OK"));
         assert!(verified && quiet(&output), "{row}: {output}");
     }
+    let _ = std::fs::remove_dir_all(&into);
+    std::fs::create_dir(&into).unwrap();
+    let text = [checked, reader(), "\n"].concat();
+    let set = [
+        ("kind", kind.as_os_str()),
+        ("trees", os(TREES)),
+        ("into", into.as_os_str()),
+        ("READER", os(&text)),
+    ];
+    let closed = "exec 3> >(exit 0)\nwait $!\nbash -c \"$READER\" >&3\n";
+    let (ended, output) = ran(&renames, closed, &set);
+    let row = "the last print on a pipe whose reader has gone";
+    assert_eq!(
+        (ended, held_by(&into)),
+        (Some(1), Vec::new()),
+        "{row}: {output}"
+    );
+    let verified = output.contains(concat!("measure-", trees!(), ": OK"));
+    assert!(verified && quiet(&output), "{row}: {output}");
     std::fs::write(into.join(MEASURE), "the reader's own\n").unwrap();
     let set = [
         ("kind", kind.as_os_str()),

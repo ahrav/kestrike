@@ -645,6 +645,7 @@ a command of its own, with `kind` set to the kind's directory, `trees` to the pa
 
 ```bash
 (
+trap '' PIPE
 set -e -o pipefail
 test -n "$kind"; test -n "$trees"; test -n "$into"
 [[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }
@@ -694,7 +695,8 @@ count file `$kind/measure-<T>-<H>.units` with one line, the digest the check ver
 `codegen-units=1`: it ends, with both copies removed and then a message, where the count file's bytes are not
 that line, so a message that cannot be written leaves no copy. A pair beside a count file that a failed
 rename left from another build ends there, and a pair that stands with no count file ends ahead of the copy. On a pass it prints that line, last, and where that
-print fails it removes both copies and ends. It takes `trees`
+print fails it removes both copies and ends; it ignores SIGPIPE from its first line, so a print to a pipe
+whose reader has gone is such a failure. It takes `trees`
 as two object ids, each of 40 or 64 lowercase hexadecimal digits, joined by `-`, and ends with a message,
 ahead of any name it makes from the value, where `trees` has another form. It takes `into` as
 given: a relative value names a directory under the block's working directory, and the block puts `./` ahead
@@ -707,7 +709,9 @@ A pass says that the two files in `$into` hold the bytes whose SHA-256 values th
 pair file, for as long as those files stand unchanged, and that the count file held, while the reader held
 the lock, the line of the measure copy's digest and the count 1. It does not say which build a copy came
 from. It gives no durability: nothing here is synced, so behind a loss of power the check is run again. It
-says nothing of a run's staged files, which a later run or a caller may remove.
+says nothing of a run's staged files, which a later run or a caller may remove. A removal of the copies
+that itself fails leaves a copy, and the block's status is then non-zero: a caller takes any non-zero status
+as no pair.
 
 ## What each step holds
 
