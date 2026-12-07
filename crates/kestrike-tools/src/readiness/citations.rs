@@ -979,7 +979,8 @@ fn linked(
 ) -> Result<Option<String>, Refusal> {
     let spans = spans(line);
     let found: Vec<_> = LOCAL.captures_iter(line).collect();
-    let (mut cuts, mut span, mut paths) = (Vec::new(), spans.len(), Vec::new());
+    let (mut cuts, mut span) = (Vec::new(), spans.len());
+    let (mut tracked, mut untracked) = (Vec::new(), BTreeSet::new());
     for link in found.iter().rev() {
         let start = link.get_match().start();
         let part = link
@@ -1002,19 +1003,18 @@ fn linked(
             continue;
         };
         cuts.push(part.range());
-        paths.push(path);
-    }
-    for path in paths {
         let name = path.rsplit('/').next().expect("a split yields one part");
-        let tracked = listing
+        let listed = listing
             .get(&Text::from(name))
             .is_some_and(|paths| paths.binary_search(&Text::from(path.as_str())).is_ok());
-        if tracked {
-            held.push(path);
+        if listed {
+            tracked.push(path);
         } else {
-            links.insert(path);
+            untracked.insert(path);
         }
     }
+    held.extend(tracked);
+    links.extend(untracked);
     let mut cut = String::with_capacity(line.len());
     let mut from = 0;
     for range in cuts.into_iter().rev() {

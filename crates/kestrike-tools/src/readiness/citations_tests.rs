@@ -11,9 +11,9 @@ use super::{
     MARKS_READ, OPENED, PARTS_WALKED, PATH_BYTES, PATHS_TAKEN, QUOTING, QUOTING_AT, READINGS, RUN,
     Reading, SOURCE, SPANNING, SPANNING_AT, SPANNING_TAG, SPANNING_TAG_AT, SPELLED, STARTS_BUILT,
     STOPS_BUILT, Stops, TAG, TAG_ONLY, TAIL_BYTES, TAILS_COPIED, TAILS_READ, Tails, cited_readings,
-    cited_sources, decoded, hidden, line_ends, linked_source, matched, named, named_sources,
-    production, rendered_source, source_citations, source_files, sourced, strip_str, untagged,
-    urlsplit,
+    cited_sources, decoded, hidden, line_ends, linked, linked_source, matched, named,
+    named_sources, production, rendered_source, source_citations, source_files, sourced, strip_str,
+    untagged, urlsplit,
 };
 use crate::environ;
 use crate::fixtures::tests::script;
@@ -582,7 +582,7 @@ fn linked_source_passes_on_the_fault_of_a_decimal_reference_past_the_digits_limi
 /// in the path. A decimal reference of 4,301 digits stays as written.
 #[test]
 fn rendered_source_reads_each_character_reference_by_the_renderer_s_rules() {
-    let rows: [(&str, Option<&str>); 41] = [
+    let rows: [(&str, Option<&str>); 44] = [
         ("&#32x;notes.py", None),
         ("x&#46py;", None),
         ("a&#x41g;.py", None),
@@ -622,6 +622,9 @@ fn rendered_source_reads_each_character_reference_by_the_renderer_s_rules() {
         ("a&notit;.py", Some("a&notit;.py")),
         ("a&ampx;.py", Some("a&ampx;.py")),
         ("x&amp;#46;py", None),
+        ("x&amp;amp;.py", Some("x&amp;.py")),
+        ("x&#92;.py", Some("x\\.py")),
+        ("a%23&#98;%3F.py", Some("a#b?.py")),
         ("x\\.py", Some("x.py")),
         ("scripts/gone&#9;.py", Some("scripts/gone\t.py")),
         ("scripts/gone.p&#9;y", None),
@@ -639,6 +642,11 @@ fn rendered_source_reads_each_character_reference_by_the_renderer_s_rules() {
     assert_eq!(
         rendered_source(&long, FOLDER).expect("4,301 digits are no fault"),
         None
+    );
+    let mixed = "a%23&#98;%3F.py";
+    assert_eq!(
+        linked_source(mixed, FOLDER).expect("the destination is read"),
+        Some(format!("{FOLDER}/a#b?.py"))
     );
 }
 
@@ -706,6 +714,11 @@ fn a_line_whose_destination_the_two_readings_resolve_differently_is_unread() {
             "../../../scripts/gone.p&#9;y",
             (Vec::new(), Citations::default()),
         ),
+        (
+            "https&#1;:guide%2Epy",
+            "https&#9;:guide%2Epy",
+            untracked(&format!("{FOLDER}/https\t:guide.py")),
+        ),
     ];
     for (destination, control, expected) in rows {
         let content = format!("Read [r].\n\n[r]: {destination}\n");
@@ -721,6 +734,32 @@ fn a_line_whose_destination_the_two_readings_resolve_differently_is_unread() {
     let (loose, mut both) = cited("scripts/hit-gate.py", 0);
     both.links = vec!["absent/x.py".to_owned()];
     assert_eq!(read(&format!("Read {others}")), [(loose, both)]);
+    let title = "\"[a](../../../scripts/hit-gate.py) and [c](../../../absent/x.py)\"";
+    let differing = format!("[r]: &#1;&#32;notes.py {title}");
+    let agreeing = format!("[r]: &#32;notes.py {title}");
+    assert_eq!(read(&format!("Read [r].\n\n{differing}\n")), [unread(3)]);
+    let (mut loose, mut all) = cited(&notes, 2);
+    loose.push("scripts/hit-gate.py".to_owned());
+    let gate = (Text::from("scripts/hit-gate.py"), vec![2]);
+    all.found.insert("scripts/hit-gate.py".to_owned(), gate);
+    all.links = vec!["absent/x.py".to_owned()];
+    assert_eq!(read(&format!("Read [r].\n\n{agreeing}\n")), [(loose, all)]);
+    let listing = source_files(&mut sources).expect("the tree lists");
+    let seeded = || {
+        (
+            vec!["held".to_owned()],
+            BTreeSet::from(["linked".to_owned()]),
+        )
+    };
+    let (mut held, mut links) = seeded();
+    let cut = linked(&differing, FOLDER, &listing, &mut held, &mut links).expect("no fault");
+    assert_eq!((cut, held, links), (None, seeded().0, seeded().1));
+    let (mut held, mut links) = seeded();
+    let cut = linked(&agreeing, FOLDER, &listing, &mut held, &mut links).expect("no fault");
+    assert_eq!(cut.as_deref(), Some("[r]:  \"[a]() and [c]()\""));
+    assert_eq!(held, ["held", "scripts/hit-gate.py", notes.as_str()]);
+    let both = ["absent/x.py", "linked"].map(str::to_owned);
+    assert_eq!(links, BTreeSet::from(both));
     assert_eq!(starts(&tools.log), Vec::<String>::new());
 }
 
