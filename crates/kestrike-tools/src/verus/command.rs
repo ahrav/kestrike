@@ -2,7 +2,9 @@
 //! options. A help request writes its help text and returns 0, and a usage fault writes its refusal and
 //! returns 2. A command writes its output once, after its reads and checks: at exit 0 nothing reaches
 //! standard error, and a refusal is one line `judge-verus: <words>` on standard error with exit 2. A
-//! write to standard output that fails or makes no progress causes [`run`] to return 120.
+//! declaration nested past the reader's bound is one line `judge-verus: <statement>` with exit 1. A
+//! write to standard output that fails or makes no progress, and a failed write to standard error,
+//! cause [`run`] to return 120.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -36,6 +38,8 @@ const HELP: &str = concat!(
     "  --revision REVISION\n",
 );
 
+/// [`word_at`] expects one value for each of `--verus`, `--evidence` and `--revision`; the `command`
+/// row is positional.
 const ARGUMENTS: [Opt; 5] = [
     Opt {
         names: &["-h", "--help"],
@@ -70,8 +74,9 @@ fn usage(help: &str) -> &str {
 ///
 /// A write of a standard stream past the soft file size limit returns `EFBIG` where the process
 /// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and `run` returns
-/// 120; under SIGXFSZ's default action that write ends the process. [`Unbuffered`] discards writes to
-/// a closed standard-stream descriptor, and `run` then returns the command's exit.
+/// 120; under SIGXFSZ's default action that write ends the process. A write to a standard-stream
+/// descriptor that is closed when the write runs is discarded, and `run` then returns the command's
+/// exit.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let environ: Environ = std::env::vars_os().collect();
@@ -110,7 +115,7 @@ pub(crate) fn command(
 }
 
 /// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
-/// the first `--` reads, a reader fault, an unknown parsed command and leftover arguments.
+/// the first `--` reads, help or a reader fault, an unknown parsed command and leftover arguments.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     let classified = args
         .iter()
@@ -134,8 +139,10 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     Parsed::Run(values)
 }
 
-/// `word_at` returns the first argument that reads as a value and that no option ahead of it takes,
-/// where every option ahead of it takes its value and none asks for help.
+/// `word_at` returns the first argument that reads as a value and that no option ahead of it takes. It
+/// passes over an unknown option, and returns `None` at the first `--`, at a help option, at an
+/// argument the reader refuses, and at an option or an unknown option where an option ahead of it
+/// still waits for its value.
 fn word_at<'a>(reader: &Reader, args: &'a [OsString]) -> Option<&'a OsStr> {
     let mut taking = false;
     for arg in args {
@@ -144,7 +151,7 @@ fn word_at<'a>(reader: &Reader, args: &'a [OsString]) -> Option<&'a OsStr> {
             .split(|&byte| byte == b'=')
             .next()
             .unwrap_or_default();
-        let helps = name.starts_with(b"-h") || (name.len() > 2 && b"--help".starts_with(name));
+        let helps = name.starts_with(b"-h") || b"--help".starts_with(name);
         match reader.reads(arg) {
             Ok(Reads::Value) if taking => taking = false,
             Ok(Reads::Value) => return Some(arg),

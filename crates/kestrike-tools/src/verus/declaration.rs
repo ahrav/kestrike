@@ -57,7 +57,8 @@ pub fn source_names(expected: &Value) -> Option<Vec<&Text>> {
 /// with no `=` or a value option with its value behind `=` or in the next argument, which is present
 /// and starts with no `-`; the remaining arguments are `src/lib.rs` alone; `tests` is an object;
 /// [`source_names`] reads `sources`; and `verified` is an integer of 1 or more. `check_declaration`
-/// returns the arguments of `command`.
+/// returns the arguments of `command`. The tool prints one argument per line, so an argument with no
+/// NUL and no line break reads back from its line as itself.
 ///
 /// # Errors
 ///

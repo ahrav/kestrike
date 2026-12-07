@@ -90,13 +90,15 @@ fn bytes(spec: &Value) -> Vec<u8> {
             if let Some(hex) = spec.get("hex") {
                 let hex = utf8(hex).as_bytes();
                 assert!(
-                    hex.len() % 2 == 0
+                    hex.len().is_multiple_of(2)
                         && hex
                             .iter()
                             .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')),
                     "a hex spec is pairs of lowercase hex digits, not {hex:?}"
                 );
-                hex.chunks_exact(2)
+                hex.as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|pair| {
                         let pair = std::str::from_utf8(pair).expect("hex digits are ASCII");
                         u8::from_str_radix(pair, 16).expect("a pair of hex digits")
