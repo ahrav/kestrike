@@ -1144,9 +1144,9 @@ fn read_json_reads_the_path_it_is_given() {
     );
     assert_eq!(
         outcome(read_json(&scratch.0, Path::new("evidence/absent.json")).map(|(value, _)| value)),
-        refusal(format!(
-            "unreadable {0}/evidence/absent.json: [Errno 2] No such file or directory: '{0}/evidence/absent.json'",
-            Text::from_os(scratch.0.as_os_str())
+        refusal(placed(
+            "unreadable <top>/evidence/absent.json: [Errno 2] No such file or directory: '<top>/evidence/absent.json'",
+            &scratch.0
         ))
     );
 }
