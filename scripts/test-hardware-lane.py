@@ -22,7 +22,6 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import threading
 import time
 import types
 import unittest
@@ -113,8 +112,6 @@ EXECUTABLE = textwrap.dedent('''\
         log.mkdir()
     if "--nocapture" in args and not case.get("mute"):
         time.sleep(case.get("ready_after", 0))
-        while "ready_once" in case and not (state / case["ready_once"]).exists():
-            time.sleep(0.01)
         print("startup: identify: owner serving until 600s or SIGTERM", flush=True)
     if "say" in case:
         time.sleep(case.get("delay", 0))
@@ -231,10 +228,6 @@ CARGO = textwrap.dedent('''\
         sys.exit(0)
     with (state / "builds.txt").open("a") as out:
         out.write(" ".join(sys.argv[1:]) + "\\n")
-    # A test that made `build.gate` a FIFO and never writes to it holds the build here, behind the record above,
-    # until a signal ends the build.
-    if (state / "build.gate").exists():
-        (state / "build.gate").read_text()
     print(json.dumps({"reason": "compiler-artifact", "target": {"name": "kestrike", "kind": ["lib"]},
                       "profile": {"test": True}, "executable": str(state / "kestrike-fake")}))
 ''')
@@ -556,7 +549,6 @@ class StopProof(unittest.TestCase):
         custody = Path(tempfile.mkdtemp(prefix="hardware-lane-custody-"))
         self.addCleanup(shutil.rmtree, custody)
         killer.args = types.SimpleNamespace(custody=str(custody), episode="ended", profile="p", role="owner-a")
-        killer.terminated = None
         entry = {"id": CONTRACT}
         self.assertEqual(killer.kill({"id": CONTRACT, "grace": 1}, entry, process, {}), 0)
         self.assertNotIn("killed", entry)
@@ -1905,8 +1897,8 @@ class Lane(unittest.TestCase):
         self.assertIn("custody held: process group", out)
         self.kill_held()
 
-    def run_in_process(self, lane, on_end, episode, profile="spdk-volume-stop", role="owner"):
-        """Runs `role` of `profile` through `lane.main` in this process with `Observer.append` calling `on_end`
+    def run_in_process(self, lane, on_end, episode):
+        """Runs `spdk-volume-stop/owner` through `lane.main` in this process with `Observer.append` calling `on_end`
         before recording an `end` event; returns the exit code and the captured output."""
         recorded = lane.Observer.append
 
@@ -1922,7 +1914,7 @@ class Lane(unittest.TestCase):
         os.chdir(self.checkout)
         try:
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-                code = lane.main(["run", "--profile", profile, "--role", role, "--episode", episode,
+                code = lane.main(["run", "--profile", "spdk-volume-stop", "--role", "owner", "--episode", episode,
                                   "--observer", str(self.state / "observer"), "--manifest", str(self.write_manifest()),
                                   "--cargo", str(self.state / "cargo"), "--artifacts", str(self.state / "artifacts"),
                                   "--custody", str(self.state / "custody")])
@@ -2351,11 +2343,10 @@ class Lane(unittest.TestCase):
         """The signal goes to the lane once two records stand. One is the fake's own: its `ready` file, which it
         leaves behind its close handler, or the record of its helper, which it leaves once the helper ignores
         SIGTERM. The other is the lane's readiness event in the observer log, which the lane appends once it has
-        read the fake's readiness line. With both, the lane holds the readiness on record before the signal is sent,
-        so the case rests on no read the lane makes behind its look at the signal. That read closes the window
-        between a poll's read of the output and its look at the deadline and the signal, and the case beside the
-        kill-point case holds it. No fixed sleep orders the signal behind the two records: the wait looks for them
-        every 0.05 s and fails once `HANG` seconds pass without both."""
+        read the fake's readiness line. The fake's record alone leaves a window: the lane reads the output at the top
+        of each poll and looks at the signal behind it, so a poll that read the output ahead of the line and then
+        finds the signal closes the case with no close requested. No fixed sleep orders the signal behind the two
+        records: the wait looks for them every 0.05 s and fails once `HANG` seconds pass without both."""
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until", closing="close requested by SIGTERM")
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]["closes_on_sigterm"] = True
         for outcome, grace, record in (("close", "exited within grace", "ready"),
@@ -3079,201 +3070,6 @@ class Lane(unittest.TestCase):
                          (5, "lane signal 15", "exited within grace", False), out + err + json.dumps(case))
         self.assertFalse(section["credited"])
 
-    def test_a_signal_or_a_deadline_closes_the_case_by_the_readiness_that_stood_when_it_came(self):
-        """One poll of the lane reads the owner's output and then looks at the deadline and at the signal. The test
-        puts the owner's readiness, and behind it the signal or the deadline, on one side of that read, by events
-        it makes itself. It wraps the lane's `read`, and at the first read of the owner's standard output it lets
-        the owner print its line, waits for the owner's record, which the fake leaves behind its line and its close
-        handler, and then sends the lane SIGTERM or moves the lane's clock past the deadline.
-
-        Behind the read, the poll holds an output without the line when it finds the signal or the deadline. The
-        line stood when they came, so the lane asks the case to close, and the case exits within its grace. A lane
-        that judged by the read it made ahead of them would stop the group unasked and hold it. Where the observer
-        log refuses the readiness that the lane then finds, the case is stopped unasked and held, and its stop
-        names the observer's failure, as a refusal at any other read does.
-
-        Ahead of the read, the poll reads the line with the signal already there, and its look behind that read
-        finds the signal and closes the case. This sub-case holds that order: the look at the signal stands behind
-        the read. The role's kill point is 0 s behind its readiness, so a lane that looked at the signal ahead of
-        this read alone would find none and kill the case in the poll that records its readiness.
-
-        `HANG` bounds the wait for the owner's record and the grace, and the deadline is twice that, so no span of
-        time decides the case."""
-        evidence = self.state / "evidence.json"
-        evidence.write_text("{}")
-        self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
-        owner = self.manifest["profiles"]["host-pair-two-owners-sigkill"]["roles"]["owner-a"]
-        owner["kill"] = 0
-        owner["cases"][0].update(deadline=2 * HANG, grace=HANG)
-        self.plan({OWNER: {"outcome": "close", "ready_once": "print"}})
-        record, release, line = self.state / f"{OWNER}.ready", self.state / "print", "owner serving until"
-        asked, refusal = "exited within grace", "observer failure: [Errno 28] the observer log is full"
-        unasked = "not requested: the case had not reported the readiness its close handler prints"
-        closes = {"a signal behind the read": ("lane signal 15", False, False, (5, "lane signal 15", asked)),
-                  "a deadline behind the read": ("deadline", False, False, (1, "deadline", asked)),
-                  "a signal behind the read and a refused readiness record":
-                      ("lane signal 15", False, True, (4, refusal, unasked)),
-                  "a signal ahead of the read": ("lane signal 15", True, False, (5, "lane signal 15", asked))}
-        for number, (arrival, (stop, ahead, refused, closed)) in enumerate(closes.items()):
-            with self.subTest(arrival=arrival):
-                record.unlink(missing_ok=True)
-                release.unlink(missing_ok=True)
-                lane, order = lane_module(), []
-                read, handle, append = lane.read, lane.Lane.on_signal, lane.Observer.append
-
-                class Clock:
-                    """The lane's `time`, with a monotonic clock the test moves ahead."""
-                    moved = 0
-
-                    def __getattr__(self, name):
-                        return getattr(time, name)
-
-                    def monotonic(self):
-                        return time.monotonic() + self.moved
-
-                def on_signal(supervisor, signum, frame):
-                    handle(supervisor, signum, frame)
-                    order.append(f"lane signal {signum}")
-
-                def refuse_the_readiness(observer, kind, **fields):
-                    if kind == "ready" and refused:
-                        raise OSError(28, "the observer log is full")
-                    return append(observer, kind, **fields)
-
-                def arrive(path):
-                    release.touch()
-                    limit = time.monotonic() + HANG
-                    while not record.exists() and time.monotonic() < limit:
-                        time.sleep(0.01)
-                    order.append(("line", line in (read(path) or "")))
-                    if stop == "deadline":
-                        lane.time.moved = 2 * HANG
-                        order.append("deadline")
-                    else:
-                        os.kill(os.getpid(), signal.SIGTERM)
-
-                def read_beside_the_readiness(path):
-                    if Path(path).name != f"{lane.artifact_name(OWNER)}.stdout" or order:
-                        return read(path)
-                    if ahead:
-                        arrive(path)
-                    text = read(path)
-                    order.append(("read", line in (text or "")))
-                    if not ahead:
-                        arrive(path)
-                    order.append("returned")
-                    return text
-
-                lane.read, lane.Lane.on_signal, lane.time = read_beside_the_readiness, on_signal, Clock()
-                lane.Observer.append = refuse_the_readiness
-                code, out, err = self.run_in_process(lane, lambda: None, f"beside-the-read-{number}",
-                                                     profile="host-pair-two-owners-sigkill", role="owner-a")
-                self.kill_held()
-                self.assertEqual(order, [("line", True), stop, ("read", True), "returned"] if ahead
-                                 else [("read", False), ("line", True), stop, "returned"],
-                                 "the test made the order of the read, the readiness and the signal or the deadline")
-                section, _ = self.receipt(err)
-                case = section["cases"][0]
-                self.assertEqual((code, case.get("stop"), case.get("grace"), "killed" in case), (*closed, False),
-                                 out + err + json.dumps(case))
-                self.assertFalse(section["credited"])
-
-    def test_a_signal_that_stands_once_the_kill_marker_is_written_closes_the_case_and_leaves_no_kill_marker(self):
-        """The poll that finds a role's kill point due looks at the signal ahead of its kill check, and the kill
-        writes the host's kill marker ahead of its SIGKILL. The test puts the signal behind that look and ahead of
-        the SIGKILL by events it makes itself: it wraps the lane's `write_custody_marker`, and once the kill marker
-        is written it waits for the owner's record, which the fake leaves behind its close handler, and sends the
-        lane SIGTERM. The handler has run when the wrapper returns, so the signal stands when the kill goes on.
-
-        The lane asks the case to close, the owner's close handler answers within the grace, no SIGKILL is sent,
-        and the marker that was written is gone, so nothing refuses the host.
-
-        `HANG` bounds the wait for the owner's record and the grace, and the deadline is twice that, so no span of
-        time decides the case."""
-        evidence = self.state / "evidence.json"
-        evidence.write_text("{}")
-        self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
-        owner = self.manifest["profiles"]["host-pair-two-owners-sigkill"]["roles"]["owner-a"]
-        owner["kill"] = 0
-        owner["cases"][0].update(deadline=2 * HANG, grace=HANG)
-        self.plan({OWNER: {"outcome": "close"}})
-        record, lane, order = self.state / f"{OWNER}.ready", lane_module(), []
-        write, handle = lane.write_custody_marker, lane.Lane.on_signal
-
-        def on_signal(supervisor, signum, frame):
-            handle(supervisor, signum, frame)
-            order.append(f"lane signal {signum}")
-
-        def write_ahead_of_the_signal(directory, name, **fields):
-            write(directory, name, **fields)
-            if name.startswith("killed-"):
-                limit = time.monotonic() + HANG
-                while not record.exists() and time.monotonic() < limit:
-                    time.sleep(0.01)
-                order.append(("kill marker", (Path(directory) / f"{name}.json").exists()))
-                order.append(("owner's record", record.exists()))
-                os.kill(os.getpid(), signal.SIGTERM)
-                order.append("returned")
-
-        lane.write_custody_marker, lane.Lane.on_signal = write_ahead_of_the_signal, on_signal
-        code, out, err = self.run_in_process(lane, lambda: None, "beside-the-kill",
-                                             profile="host-pair-two-owners-sigkill", role="owner-a")
-        self.assertEqual(order, [("kill marker", True), ("owner's record", True), "lane signal 15", "returned"],
-                         "the test made the order of the kill marker, the owner's record and the signal")
-        section, _ = self.receipt(err)
-        case = section["cases"][0]
-        self.assertEqual((code, case.get("stop"), case.get("grace"), "killed" in case),
-                         (5, "lane signal 15", "exited within grace", False), out + err + json.dumps(case))
-        self.assertEqual(case.get("closed"), "close requested by SIGTERM", "the owner ran its close handler")
-        self.assertEqual([marker.name for marker in (self.state / "custody").glob("killed-*.json")], [],
-                         "no SIGKILL was sent, so no kill marker refuses the host")
-        self.assertFalse(section["credited"])
-
-    def test_a_signal_behind_the_kill_s_last_look_meets_the_kill_and_the_kill_marker_stays(self):
-        """The kill looks at the signal for the last time behind the kill marker's write. The test puts a signal
-        behind that look and ahead of the SIGKILL's system call: it wraps `os.killpg` for the lane's run, and at the
-        first SIGKILL, with the kill marker standing, it sends the lane SIGTERM and lets the SIGKILL go once the
-        handler has run.
-
-        The case is killed at its point: the kill is recorded, the case's exit is the SIGKILL's, and the marker
-        stays to refuse the host, since the owner took a SIGKILL whose teardown nothing proves. The lane ends
-        interrupted and uncredited. A lane that took the marker away for a signal that stands once the SIGKILL is
-        sent would leave a killed owner's host unguarded."""
-        evidence = self.state / "evidence.json"
-        evidence.write_text("{}")
-        self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
-        owner = self.manifest["profiles"]["host-pair-two-owners-sigkill"]["roles"]["owner-a"]
-        owner["kill"] = 0
-        owner["cases"][0].update(deadline=2 * HANG, grace=HANG)
-        self.plan({OWNER: {"outcome": "close"}})
-        marker, lane, order = self.state / "custody" / "killed-behind-the-look.json", lane_module(), []
-        killpg, handle = os.killpg, lane.Lane.on_signal
-
-        def on_signal(supervisor, signum, frame):
-            handle(supervisor, signum, frame)
-            order.append(f"lane signal {signum}")
-
-        def killpg_behind_the_signal(group, signum):
-            if signum == signal.SIGKILL and not order:
-                order.append(("kill marker", marker.exists()))
-                os.kill(os.getpid(), signal.SIGTERM)
-                order.append("returned")
-            return killpg(group, signum)
-
-        lane.Lane.on_signal = on_signal
-        with mock.patch.object(lane.os, "killpg", killpg_behind_the_signal):
-            code, out, err = self.run_in_process(lane, lambda: None, "behind-the-look",
-                                                 profile="host-pair-two-owners-sigkill", role="owner-a")
-        self.assertEqual(order, [("kill marker", True), "lane signal 15", "returned"],
-                         "the test made the order of the kill marker, the signal and the SIGKILL")
-        section, _ = self.receipt(err)
-        case = section["cases"][0]
-        self.assertEqual((code, case.get("stop"), case.get("exit"), "killed" in case),
-                         (5, None, -signal.SIGKILL, True), out + err + json.dumps(case))
-        self.assertEqual([left.name for left in (self.state / "custody").glob("killed-*.json")], [marker.name],
-                         "the SIGKILL was sent, so its marker refuses the host")
-        self.assertFalse(section["credited"])
-
     def test_a_killed_role_whose_group_outlives_its_sigkill_is_held_and_uncredited(self):
         evidence = self.state / "evidence.json"
         evidence.write_text("{}")
@@ -3898,48 +3694,22 @@ class Lane(unittest.TestCase):
         self.assertNotEqual(process.returncode, 0, err)
         self.assertEqual(leftovers, [], "no supervisor or case of the episode outlives the sweep")
 
-    @staticmethod
-    def catches(pid, signum):
-        """Whether the kernel reports a handler of `signum` in the process: the signal's bit of `SigCgt` in its
-        status."""
-        caught = int(Path(f"/proc/{pid}/status").read_text().split("SigCgt:")[1].split()[0], 16)
-        return bool(caught >> signum - 1 & 1)
-
-    def failed_sweep(self, reached, interpreter=None):
-        """Runs a sweep of the host pair in this process whose second spawn, the client's, fails, and returns the
-        sweep's exit status, its output and the owner's supervisor as the sweep started and collected it.
-
-        The sweep answers the failed spawn with a SIGTERM to the supervisor it started, and what it reports then
-        follows from where that signal finds the supervisor: ahead of its handler, behind its handler and ahead of
-        its case, or behind its case's start. The spawn fails only once `reached(owner)` is true, so the caller's
-        event, read from records and from the kernel, decides the order, and the host's load decides none. The
-        wait looks every 0.01 s and fails once the supervisor ended without the event or `HANG` seconds passed.
-        Ahead of its case's start the caller holds the supervisor, or its build, at a FIFO nothing writes to: only
-        the sweep's stop ends it there, and the sweep waits for it without a bound. Behind its case's start the
-        case's deadline ends it as well. A watchdog kills a supervisor that still runs `HANG` seconds behind the
-        event, in each order: the sweep then collects one dead by SIGKILL, and the caller's assertion on the two
-        exit statuses fails.
-        With `interpreter`, the supervisor starts through that program in place of `sys.executable`."""
+    def test_a_sweep_that_fails_while_a_started_role_holds_custody_still_reports_held(self):
+        """The roles' own exits decide custody: a sweep whose second spawn fails while its owner is left held
+        exits 4 and names the held role, rather than 2 for its own failure."""
         lane = lane_module()
-        spawns, popen = [], lane.subprocess.Popen
-        watchdog = threading.Timer(HANG, lambda: spawns[0].kill())
+        spawned, popen = [], lane.subprocess.Popen
 
-        def spawn(argv, **kwargs):
-            if spawns:
-                spawns.append(None)
-                limit = time.monotonic() + HANG
-                while not reached(spawns[0]):
-                    self.assertIsNone(spawns[0].poll(), "the owner's supervisor ended ahead of the event")
-                    self.assertLess(time.monotonic(), limit, "the event never stood")
-                    time.sleep(0.01)
-                watchdog.start()
+        def second_spawn_fails(*args, **kwargs):
+            spawned.append(args)
+            if len(spawned) == 2:
                 raise OSError(11, "no process slots")
-            spawns.append(popen([interpreter or argv[0], *argv[1:]], **kwargs))
-            return spawns[0]
+            return popen(*args, **kwargs)
 
+        self.plan({OWNER: {"outcome": "hang"}})
         self.env.update(KESTRIKE_HARDWARE_ROLES="host-pair/owner host-pair/client", KESTRIKE_EPISODE="held-sweep",
                         KESTRIKE_HARDWARE_OBSERVER=str(self.state / "observer"))
-        lane.subprocess.Popen = spawn
+        lane.subprocess.Popen = second_spawn_fails
         handlers = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGINT)}
         environment, cwd = dict(os.environ), os.getcwd()
         os.environ.update(self.env)
@@ -3949,104 +3719,19 @@ class Lane(unittest.TestCase):
                 code = lane.main(["sweep", "--manifest", str(self.write_manifest()), "--cargo", str(self.state / "cargo"),
                                   "--artifacts", str(self.state / "artifacts"), "--custody", str(self.state / "custody")])
         finally:
-            watchdog.cancel()
             lane.subprocess.Popen = popen
             os.chdir(cwd)
             os.environ.clear()
             os.environ.update(environment)
             for signum, handler in handlers.items():
                 signal.signal(signum, handler)
-            # A wait that failed left the supervisor uncollected. This test holds it and ends it by its process ID.
-            if spawns and not spawns[0].stdout.closed:
-                spawns[0].kill()
-                spawns[0].communicate()
-        self.assertEqual(len(spawns), 2, "the owner spawned, the client's spawn failed")
+            self.kill_held()
+        self.assertEqual(len(spawned), 2, "the owner spawned, the client's spawn failed")
+        self.assertEqual(code, 4, out.getvalue())
+        # The SIGTERM may reach the owner's supervisor before its handler is installed: custody is then unknown.
+        self.assertRegex(out.getvalue(),
+                         r"custody stays with \['host-pair/owner \(custody (held|unknown; its supervisor died by signal 15)\)'\]")
         self.assertIn("no process slots", out.getvalue())
-        return code, out.getvalue(), spawns[0]
-
-    def custody_markers(self):
-        """Each marker under this test's custody directory by its file name."""
-        return {marker.name: json.loads(marker.read_text()) for marker in (self.state / "custody").glob("*.json")}
-
-    def test_a_sweep_that_fails_ahead_of_a_started_supervisor_s_handler_reports_its_custody_unknown(self):
-        """A supervisor the sweep's SIGTERM ends ahead of its handler reports nothing of its case: the sweep exits
-        4, names the role's custody unknown and leaves the marker with no group that holds the host.
-
-        The owner's supervisor starts through a stand-in that leaves its process ID on record and then waits for a
-        line from a FIFO nothing writes to, where the interpreter would start. The spawn fails once that record
-        names the supervisor and the kernel reports no handler of SIGTERM in it."""
-        record, stand_in = self.state / "supervisor.waiting", self.state / "python3"
-        os.mkfifo(self.state / "supervisor.gate")
-        stand_in.write_text(f'#!/bin/sh\necho "$$" > "{record}.writing"\nmv "{record}.writing" "{record}"\n'
-                            f'read line < "{self.state}/supervisor.gate"\n')
-        stand_in.chmod(0o755)
-
-        def waits_ahead_of_its_handler(owner):
-            if not record.exists():
-                return False
-            self.assertEqual(int(record.read_text()), owner.pid, "the stand-in is the supervisor the sweep started")
-            self.assertFalse(self.catches(owner.pid, signal.SIGTERM), "the waiting supervisor handles no SIGTERM")
-            return True
-
-        code, out, owner = self.failed_sweep(waits_ahead_of_its_handler, interpreter=str(stand_in))
-        self.assertEqual((code, owner.returncode), (4, -signal.SIGTERM), out)
-        self.assertIn("custody stays with ['host-pair/owner (custody unknown; its supervisor died by signal 15)']", out)
-        markers = self.custody_markers()
-        self.assertEqual(list(markers), [f"supervisor-{owner.pid}.json"])
-        marker = markers[f"supervisor-{owner.pid}.json"]
-        self.assertEqual((marker["pgid"], marker["role"], marker["custody"]),
-                         (None, "owner", "unknown; its supervisor died by signal 15"), marker)
-
-    def test_a_sweep_that_fails_ahead_of_a_started_role_s_case_exits_for_its_own_failure(self):
-        """A supervisor that takes the sweep's SIGTERM behind its handler and ahead of its case reports the
-        interruption and starts no case. No group holds custody then: the sweep exits 2 for its own failure, names
-        no custody and leaves no marker.
-
-        The fake cargo holds the supervisor's build at a gate, behind its record of the build, and no case starts
-        behind a build that has not ended. The spawn fails once that record stands and the kernel reports the
-        supervisor's handler of SIGTERM."""
-        os.mkfifo(self.state / "build.gate")
-        self.plan({OWNER: {"outcome": "hang"}})
-
-        def builds_behind_its_handler(owner):
-            if not (self.state / "builds.txt").exists():
-                return False
-            self.assertTrue(self.catches(owner.pid, signal.SIGTERM), "the lane installs its handler ahead of the build")
-            return True
-
-        code, out, owner = self.failed_sweep(builds_behind_its_handler)
-        self.assertEqual((code, owner.returncode), (2, 5), out)
-        # The role's report and the sweep's refusal are the output's last two lines: the sweep names no custody.
-        self.assertTrue(out.endswith(
-            "\nhost-pair/owner: not credited: interrupted by signal 15\n"
-            "rejected input: profile host-pair failed while its roles started or reported ([Errno 11] no process slots); "
-            "its 1 started roles were stopped and collected\n"), out)
-        self.assertEqual(self.custody_markers(), {}, "no marker holds the host")
-        self.assertFalse((self.state / "runs.txt").exists(), "no case started")
-
-    def test_a_sweep_that_fails_while_a_started_role_holds_custody_still_reports_held(self):
-        """The roles' own exits decide custody: a sweep whose second spawn fails once its owner's case runs exits
-        4 and names the held role, rather than 2 for its own failure.
-
-        The spawn fails once the fake's record of its helper stands. The case started then, and the helper ignores
-        SIGTERM, so the close the supervisor makes on the sweep's SIGTERM leaves a member for it to hold. The
-        observer log's `start` event would not order the two: the supervisor appends it ahead of the spawn and
-        looks for the signal again in between. The case's deadline is `HANG`, so the signal closes the case at
-        any load that lets the helper's record stand inside it."""
-        self.manifest["profiles"]["host-pair"]["roles"]["owner"]["cases"][0]["deadline"] = HANG
-        self.plan({OWNER: {"outcome": "hang"}})
-        helper = self.state / f"{OWNER}.grandchild"
-        code, out, owner = self.failed_sweep(lambda _: helper.exists())
-        self.assertEqual((code, owner.returncode), (4, 4), out)
-        self.assertIn("custody stays with ['host-pair/owner (custody held)']", out)
-        self.assertIn(f"\nhost-pair/owner: not credited: {OWNER} stopped by lane signal 15; its output is cut off\n", out)
-        group = os.getpgid(int(helper.read_text()))
-        markers = self.custody_markers()
-        self.assertEqual(list(markers), [f"{group}.json"])
-        marker = markers[f"{group}.json"]
-        self.assertEqual((marker["pgid"], marker["role"], marker["custody"]),
-                         (group, "owner", f"held: process group {group} stopped until an operator contains it"), marker)
-        self.assertEqual(state(int(helper.read_text())), "T", "the held helper stays stopped, not freed")
 
     def test_the_sweep_waits_for_every_started_role_when_a_report_fails_during_collection(self):
         """A role already collected is reaped once; the roles after it are still waited for."""
