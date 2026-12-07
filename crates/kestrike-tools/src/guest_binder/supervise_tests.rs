@@ -869,6 +869,25 @@ fn missing_status(dir: &Path, args: &Args, sup: &Supervision<'_>) {
         assert!(record.seconds.is_some());
     }
     let mut record = Record::new(args);
+    use std::os::unix::process::ExitStatusExt;
+    let bad = Settings {
+        stop: |_, _| {
+            Ok(GroupStopped::Reaped(std::process::ExitStatus::from_raw(
+                (libc::SIGSTOP << 8) | 0x7f,
+            )))
+        },
+        ..NORMAL
+    };
+    let result = sup.run(&shell("exit 7"), dir, &mut record, &bad);
+    assert_eq!(
+        result,
+        Err(Stop::resource(&"QEMU reported a nonterminal wait status"))
+    );
+    assert_eq!(
+        (record.qemu_exit, record.qemu_reaped),
+        (Some(7), Some(true))
+    );
+    record = Record::new(args);
     let settings = Settings {
         grace: Duration::ZERO,
         stop: |_, _| Ok(GroupStopped::Running),

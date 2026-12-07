@@ -5,9 +5,9 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, PipeReader};
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -135,14 +135,25 @@ fn observe(record: &mut Record, line: &str) {
     }
 }
 
+fn terminal(status: ExitStatus) -> io::Result<ExitStatus> {
+    if status.code().is_some() || status.signal().is_some() {
+        Ok(status)
+    } else {
+        Err(io::Error::other("QEMU reported a nonterminal wait status"))
+    }
+}
+
 fn stopped(child: &mut Child, settings: &Settings, record: &mut Record) -> Result<(), Stop> {
     let policy = GroupStop::new(settings.grace, None, None, process::POLL);
     let error = match (settings.stop)(child, &policy) {
-        Ok(GroupStopped::Reaped(status)) => {
-            record.qemu_exit = Some(process::exit_code(status));
-            record.qemu_reaped = Some(true);
-            return Ok(());
-        }
+        Ok(GroupStopped::Reaped(status)) => match terminal(status) {
+            Ok(exit) => {
+                record.qemu_exit = Some(process::exit_code(exit));
+                record.qemu_reaped = Some(true);
+                return Ok(());
+            }
+            Err(error) => error,
+        },
         Ok(GroupStopped::Running) => io::Error::other("QEMU is still running"),
         Ok(GroupStopped::ReapedElsewhere) => {
             record.qemu_reaped = Some(false);
@@ -150,10 +161,13 @@ fn stopped(child: &mut Child, settings: &Settings, record: &mut Record) -> Resul
         }
         Err(error) => error,
     };
-    let status = child.try_wait().and_then(|status| match status {
-        Some(status) => Ok(status),
-        None => child.kill().and_then(|()| child.wait()),
-    });
+    let status = child
+        .try_wait()
+        .and_then(|status| match status {
+            Some(status) => Ok(status),
+            None => child.kill().and_then(|()| child.wait()),
+        })
+        .and_then(terminal);
     record.qemu_reaped = Some(status.is_ok());
     match status {
         Ok(status) => {
@@ -175,7 +189,8 @@ impl Supervision<'_> {
     /// that preserves wait status. A caller that needs file-size errors to return catches or
     /// ignores SIGXFSZ. QEMU starts with SIGINT, SIGTERM and SIGHUP unblocked. For each of these,
     /// a caught signal takes its default disposition in QEMU and an ignored signal stays ignored.
-    /// `dir` is the trusted directory of a fresh `record`.
+    /// The child runs untraced: a trace stop can fill the handle's status cache while the child
+    /// still lives. `dir` is the trusted directory of a fresh `record`.
     ///
     /// # Errors
     ///
