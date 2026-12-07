@@ -3419,7 +3419,10 @@ require:
   configuration alone owes the same recording of
   `configuration_recorded.json`, the one document whose `inputs` name the
   bases; `verification/tlc/expected.json` stands in no document, and the
-  cases compare it with the declared cases. The row
+  cases compare it with the declared cases. A change confined to one of the
+  eight models requires a new recording of `definitions_recorded.json`; for a
+  registered model, its `Safety` conjuncts must match the ordered list under
+  `models` in `verification/tlc/expected.json`. The row
   prints the same sentence for a failure with another cause, as a case that
   a change of the module itself breaks. On a host other than Linux the row
   prints that the hook runs the cases on Linux alone and runs nothing, so a

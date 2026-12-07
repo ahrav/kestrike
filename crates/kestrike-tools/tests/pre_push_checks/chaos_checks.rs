@@ -274,7 +274,9 @@ const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib 
 /// top, while the checkout stands at a commit that lacks the module. Their failure fails the push, and
 /// its line in the list of failures, the push's last, holds the command and behind it what a change of
 /// the script owes. Each external input, including a model, selects the library cases only when the
-/// pushed tip holds the module. Changing a file inside the module selects the row at either tip.
+/// pushed tip holds the module. A push that changes a file under the module's directory runs the row
+/// at a tip that lacks the module's root; that push selects the links check as well, which fails on
+/// the fixture's tree without a registry.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_recording() {
