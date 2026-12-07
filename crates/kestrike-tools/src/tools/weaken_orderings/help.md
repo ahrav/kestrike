@@ -683,10 +683,12 @@ reads it through that one descriptor. A listed path is read from the
 checkout's top, where Cargo starts the compiler, and is taken by the
 place it leads to, each link followed; the reading of the record opens
 no listed file and reads names, link targets and file status. A path
-whose text does not start with `crates/kestrike/src/` is not inspected
-where that text, each `..` taken by name from the top, leaves the
-checkout; inside it by its text, a path the kernel cannot give a regular
-file for makes the record stale. A path whose text
+whose text does not start with `crates/kestrike/src/` is inspected
+where that text, each `..` taken by name from the top, stays inside the
+checkout, and where the path, walked from the top one name at a time
+with each link followed, ends or stops at an entry under the place the
+top leads to; no other such path is inspected. An inspected path the
+kernel cannot give a regular file for makes the record stale. A path whose text
 starts with `crates/kestrike/src/` ends the check with exit 2 where it
 leaves the checkout, by `..` or through a link, where it ends in a link
 loop, and where a component of it cannot be inspected, as a name past
@@ -694,14 +696,26 @@ the system's length limit cannot. Paths are compared as text once their
 links are followed, so on a file system that folds case a file the
 record spells in another case than the classification is no match.
 
-A record is stale where a path it lists inside the checkout, read by
+A record is stale where an inspected path, read by
 the spelling the record gives it, is a file with a later modification
 time than FILE's own, is no regular file or cannot be inspected, as a
-source removed since the build cannot. A stale record is not used: the
+source removed since the build cannot, or passes a link whose own
+modification time is later than FILE's: the path's last name, a
+directory of the path and a link inside another link's target each
+count, up to the 40 links the kernel follows for one path. `check`
+walks a relative path from the place the top leads to, an absolute path
+spelled under the top as its caller gave it from that place too, and
+every other absolute path from `/`, so a link in the top's own path is
+the caller's and is not held. The record is also stale where the walk
+of an inspected path stops, where it ends at another place than the
+kernel gives the path, and where the kernel gives the top no place. A
+stale record is not used: the
 check gives the classification's answer, and the report names the first
-such file. The time compared is FILE's own, so FILE is the file rustc
+such path. The time compared is FILE's own, so FILE is the file rustc
 wrote or a copy that keeps its time; a copy made later reads as fresh.
-That comparison is all `check` knows of the record's freshness. The
+A file or a link made under another name before FILE's time and renamed
+into place keeps its earlier time and reads as fresh.
+These times are all `check` knows of the record's freshness. The
 rest is Cargo's: `check` does not see the variables the record names
 under `# env-dep:`, the crates the library depends on, a manifest the
 record does not list,

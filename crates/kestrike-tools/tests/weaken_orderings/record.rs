@@ -1,4 +1,7 @@
+use std::ffi::CString;
 use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -108,6 +111,30 @@ fn written(path: &Path, text: &str, time: SystemTime) {
     fs::write(path, text).expect("the file is written");
     let file = fs::File::options().write(true).open(path).expect("opens");
     file.set_modified(time).expect("the time is set");
+}
+
+/// `linked` makes `link` a link to `target` and sets the link's own modification time to the
+/// record's, `built(0)`.
+fn linked(target: &str, link: &Path) {
+    symlink(target, link).expect("linked");
+    let name = CString::new(link.as_os_str().as_bytes()).expect("a path without NUL");
+    let since = built(0).duration_since(SystemTime::UNIX_EPOCH);
+    let stamp = libc::timespec {
+        tv_sec: libc::time_t::try_from(since.expect("a time after 1970").as_secs()).expect("fits"),
+        tv_nsec: 0,
+    };
+    let times = [stamp; 2];
+    // SAFETY: `name` is a NUL-terminated path and `times` holds the two times the call reads;
+    // both outlive the call.
+    let set = unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    assert_eq!(set, 0, "{}: {}", link.display(), io::Error::last_os_error());
 }
 
 /// A scratch checkout whose kernel package includes one file of the crate.
@@ -479,6 +506,44 @@ fn a_record_refuses_each_listed_exclusion_once_and_no_other() {
     tree.build(&[&root, &tree.leaf]);
     let expected = printed(&report(&[&tree.refuted()], &excluded, None, Some(RECORD)));
     assert_eq!(tree.checked(true), (Some(1), expected));
+}
+
+/// The record lists every source, the excluded leaf through the link `alias.rs`, and
+/// `d/../../input.rs`, which is the top's `input.rs` because `d` is a link to `sub/deep`. While
+/// both links and `input.rs` are as old as the record, `check` refuses the leaf and exits 1.
+/// With `input.rs` newer than the record, and again with `alias.rs` made anew to the same
+/// target, `check` exits 0 with the report it gives without a record and the stale record's
+/// line, which names the listed path.
+#[test]
+fn a_newer_link_or_a_newer_file_behind_a_link_leaves_the_record_unused() {
+    let tree = Tree::new("record-links", "live/leaf.rs", false, TRANSCRIBER);
+    let alias = tree.top.join("alias.rs");
+    linked(&tree.leaf, &alias);
+    fs::create_dir_all(tree.top.join("sub/deep")).expect("made");
+    linked("sub/deep", &tree.top.join("d"));
+    written(&tree.top.join("input.rs"), "", built(0));
+    let all = all(TRANSCRIBER);
+    let others = all.iter().filter(|path| **path != tree.leaf);
+    let mut listed: Vec<&str> = others.map(String::as_str).collect();
+    listed.extend(["alias.rs", "d/../../input.rs"]);
+    tree.build(&listed);
+    let excluded = [tree.leaf.as_str()];
+    let used = printed(&report(&[&tree.refuted()], &excluded, None, Some(RECORD)));
+    let unused = |listed: &str| {
+        let line = format!(
+            "{RECORD}: stale and not used, since {listed} is newer than the record or cannot be \
+             inspected"
+        );
+        printed(&report(&[], &excluded, None, Some(&line)))
+    };
+    assert_eq!(tree.checked(true), (Some(1), used.clone()));
+    written(&tree.top.join("input.rs"), "", built(1));
+    assert_eq!(tree.checked(true), (Some(0), unused("d/../../input.rs")));
+    written(&tree.top.join("input.rs"), "", built(0));
+    assert_eq!(tree.checked(true), (Some(1), used));
+    fs::remove_file(&alias).expect("removed");
+    symlink(&tree.leaf, &alias).expect("linked");
+    assert_eq!(tree.checked(true), (Some(0), unused("alias.rs")));
 }
 
 /// `check_built` reads the record against the root it checks. Two checkouts hold the same files,
