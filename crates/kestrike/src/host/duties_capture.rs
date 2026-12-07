@@ -740,6 +740,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             cut,
             epoch,
             staged,
+            loss: owner.loss_word(),
         };
         match self.lane.submit(Job::Publish(Box::new(publish))) {
             Ok(()) => {

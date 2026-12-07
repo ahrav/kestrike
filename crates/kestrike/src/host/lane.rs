@@ -13,8 +13,8 @@
 //!   still commit after the next request issues (SERIAL-ISSUE of `storage::store::client`).
 //! - BOUNDED: at most [`DEPTH`] jobs are outstanding, from their submit to the adoption of their completion, and at
 //!   most one of each kind; a submit past either bound, or to a lane whose thread ended, returns its job unrun.
-//! - VIEW-FIRST: a queued [`Job::View`] runs before every other queued job; the others run in submission order. A
-//!   View submitted while a job runs waits for that job to end.
+//! - VIEW-FIRST: on a threaded lane, a queued [`Job::View`] runs before every other queued job; the others run in
+//!   submission order. A View submitted while a job runs waits for that job to end.
 //! - SET-BY-VALUE: a job that writes the shard record moves the tenure's [`PossiblyNamed`] to the lane thread, and its
 //!   completion moves the set back, so one thread holds the set at a time. [`Job::Transfer`] writes the shard record
 //!   without the set: the withdrawn owner submits it after the acknowledged certify returned the set. The caller holds
@@ -310,17 +310,21 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 cut,
                 epoch,
                 mut staged,
+                loss,
             } = *publish;
             // The tenure knows the checkpoints its set holds: a read naming a slot outside it is refused `Known`.
             let known = (read.value().checkpoint).filter(|named| possible.contains(named.slot));
-            let published = checkpoint::publish(
-                client,
-                &mut possible,
-                &read,
-                (own, known),
-                (&cut, epoch),
-                &mut staged,
-            );
+            let published = match loss.as_ref().is_some_and(crate::storage::LossWord::is_lost) {
+                true => Err(WriteRefused::Lost),
+                false => checkpoint::publish(
+                    client,
+                    &mut possible,
+                    &read,
+                    (own, known),
+                    (&cut, epoch),
+                    &mut staged,
+                ),
+            };
             Done::Publish {
                 possible,
                 staged,
@@ -401,6 +405,7 @@ pub struct Publish {
     pub cut: CutIntact,
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
+    pub loss: Option<crate::storage::LossWord>,
 }
 
 /// [`Job::Listing`] calls [`ControlPlane::attachments`] for its volume. The call blocks the lane thread, delaying a
@@ -544,6 +549,8 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     held: VecDeque<Handed>,
     released: VecDeque<Handed>,
     holding: bool,
+    /// [`Inline::defer`] initializes the queue; [`Inline::release_deferred`] runs one queued job per call in FIFO order.
+    deferred: Option<VecDeque<Job>>,
     opens: Vec<Result<bool, WriteRefused>>,
 }
 
@@ -649,6 +656,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 held: VecDeque::new(),
                 released: VecDeque::new(),
                 holding: false,
+                deferred: None,
                 opens: Vec::new(),
             })),
             outstanding: Vec::with_capacity(DEPTH),
@@ -676,23 +684,10 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 waiting.ready.notify_one();
             }
             #[cfg(test)]
-            Mode::Inline(inline) => {
-                let client = inline
-                    .client
-                    .as_mut()
-                    .expect("a live lane holds its client");
-                let done = ran(job, client, inline.storage);
-                if let Done::Open { opened, .. } = &done {
-                    let opened = opened.as_ref().map(|(_, opened)| *opened);
-                    inline.opens.push(opened.map_err(|refused| *refused));
-                }
-                let done = (kind, done, Monitors::of(client));
-                if inline.holding {
-                    inline.held.push_back(done);
-                } else {
-                    inline.released.push_back(done);
-                }
-            }
+            Mode::Inline(inline) => match inline.deferred.as_mut() {
+                Some(deferred) => deferred.push_back(job),
+                None => inline.run(kind, job),
+            },
         }
         self.outstanding.push(kind);
         Ok(())
@@ -810,6 +805,44 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+}
+
+#[cfg(test)]
+impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
+    /// `job` runs on the calling thread even when `holding` delays its completion delivery.
+    fn run(&mut self, kind: Kind, job: Job) {
+        let client = self.client.as_mut().expect("a live lane holds its client");
+        let done = ran(job, client, self.storage);
+        if let Done::Open { opened, .. } = &done {
+            let opened = opened.as_ref().map(|(_, opened)| *opened);
+            self.opens.push(opened.map_err(|refused| *refused));
+        }
+        let done = (kind, done, Monitors::of(client));
+        if self.holding {
+            self.held.push_back(done);
+        } else {
+            self.released.push_back(done);
+        }
+    }
+
+    pub(crate) fn defer(&mut self) {
+        self.deferred.get_or_insert_with(VecDeque::new);
+    }
+
+    pub(crate) fn release_deferred(&mut self) -> bool {
+        let Some(job) = self.deferred.as_mut().and_then(VecDeque::pop_front) else {
+            return false;
+        };
+        self.run(std::mem::discriminant(&job), job);
+        true
+    }
+
+    pub(crate) fn deferred(&mut self) -> impl Iterator<Item = &mut Publish> {
+        (self.deferred.iter_mut().flatten()).filter_map(|job| match job {
+            Job::Publish(publish) => Some(&mut **publish),
+            _ => None,
+        })
     }
 }
 

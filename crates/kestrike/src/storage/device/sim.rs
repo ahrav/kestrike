@@ -608,6 +608,8 @@ struct Core {
     unwind: Option<Unwind>,
     halted: bool,
     gone: bool,
+    /// [`Core::turn_gone`] publishes the device's `gone` transition through the word returned by [`Disk::loss_word`].
+    loss: super::disk::LossLatch,
     latch: bool,
     latch_pick: bool,
     quiesce: QuiesceMode,
@@ -897,6 +899,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         unwind: None,
         halted: false,
         gone: false,
+        loss: super::disk::LossLatch::default(),
         latch: false,
         latch_pick: false,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
@@ -1008,6 +1011,10 @@ impl Drop for Restore {
 }
 
 impl Core {
+    fn turn_gone(&mut self) {
+        self.gone = true;
+        self.loss.latch();
+    }
     /// Captures `event`, or flags the capture's overflow once it holds its bound.
     fn capture(&mut self, event: Captured) {
         if self.capture.events.len() < self.capture_bound {
@@ -1263,7 +1270,9 @@ impl Core {
         } else if matches!(self.reach, Reach::Withheld(..) | Reach::Lapsed) {
             Some(model(RefusalReason::NotVerified))
         } else if let Some(scripted) = self.refusals.pop_front() {
-            self.gone = scripted.reason == RefusalReason::DeviceGone;
+            if scripted.reason == RefusalReason::DeviceGone {
+                self.turn_gone();
+            }
             Some((scripted, Origin::Script))
         } else if device.end() > self.config.capacity
             || device.byte_len() > self.config.max_transfer
@@ -1305,7 +1314,9 @@ impl Core {
         });
         self.ordinals += 1;
         self.accepted[slot(op)] += 1;
-        self.gone |= std::mem::take(&mut self.latch);
+        if std::mem::take(&mut self.latch) {
+            self.turn_gone();
+        }
         self.mark();
         self.log(Event::Submitted(token, op));
         Ok(())
@@ -1524,7 +1535,7 @@ impl Core {
         self.pending.clear();
         self.posted.clear();
         self.injected = 0;
-        self.gone = true;
+        self.turn_gone();
     }
 
     /// Drops every outstanding command and posted completion, writes the write cache back and logs
@@ -1936,7 +1947,9 @@ unsafe impl Disk for SimDisk {
                 }
             }
             core.log(Event::Delivered(posted.completion.token));
-            core.gone |= std::mem::take(&mut core.latch_pick);
+            if std::mem::take(&mut core.latch_pick) {
+                core.turn_gone();
+            }
         }
     }
 
@@ -1946,6 +1959,10 @@ unsafe impl Disk for SimDisk {
 
     fn lost(&self) -> bool {
         self.0.borrow().gone
+    }
+
+    fn loss_word(&self) -> Option<super::disk::LossWord> {
+        Some(self.0.borrow().loss.word())
     }
 
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
@@ -2578,7 +2595,7 @@ impl SimControl {
 
     /// Makes every later submit fail `DeviceGone`; commands already accepted stay outstanding.
     pub(crate) fn set_gone(&self) {
-        self.0.borrow_mut().gone = true;
+        self.0.borrow_mut().turn_gone();
     }
 
     /// The next submit the device accepts also marks it gone; its command stays outstanding.
