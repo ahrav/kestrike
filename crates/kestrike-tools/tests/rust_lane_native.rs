@@ -1,7 +1,8 @@
 //! Cases of the native install script `crates/spdk-sys/native/install.sh` and of the lineage check
 //! of the lane's `preflight`. Each case builds a stand-in install under a [`Lane`]'s scratch
 //! directory. A start of the install script's `measure` takes the test process's own environment
-//! through [`bounded`], and so do `cc`, `ar` and `uname`; every other start of the install script
+//! through [`bounded`], and so do `cc`, `ar` and `uname`, except that `measure`, `cc` and `ar` get
+//! `TMPDIR` naming the lane's `tmp`; every other start of the install script
 //! or of the lane script takes the lane's environment through [`Lane::run`] or
 //! [`Lane::run_within`]. The cases need `cc`, `ar`, `readelf` and `nproc` on `PATH`, and each
 //! record's target line names the machine `uname -m` prints. The lineage case also needs `python3`
@@ -65,10 +66,14 @@ fn copied(from: &Path, to: &Path) {
 }
 
 /// `ran` runs `program` with `args` in the test process's environment under [`LIMIT`] and panics
-/// unless it exits 0. It returns the bytes of the standard output.
-fn ran(program: &str, args: &[&OsStr]) -> Vec<u8> {
+/// unless it exits 0. Where `tmp` is `Some`, `TMPDIR` names it. `ran` returns the bytes of the
+/// standard output.
+fn ran(program: &str, args: &[&OsStr], tmp: Option<&Path>) -> Vec<u8> {
     let mut command = Command::new(program);
     command.args(args);
+    if let Some(tmp) = tmp {
+        command.env("TMPDIR", tmp);
+    }
     let output = bounded(command, LIMIT);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -79,18 +84,18 @@ fn ran(program: &str, args: &[&OsStr]) -> Vec<u8> {
     output.stdout
 }
 
-fn compiled(source: &Path, object: &Path) {
+fn compiled(lane: &Lane, source: &Path, object: &Path) {
     let words = [
         OsStr::new("-c"),
         source.as_os_str(),
         OsStr::new("-o"),
         object.as_os_str(),
     ];
-    ran("cc", &words);
+    ran("cc", &words, Some(&lane.path("tmp")));
 }
 
 fn machine() -> String {
-    let output = ran("uname", &[OsStr::new("-m")]);
+    let output = ran("uname", &[OsStr::new("-m")], None);
     text(output, "uname").trim_end().to_owned()
 }
 
@@ -125,7 +130,8 @@ fn stub_record(krate: &Path, machine: &str) -> PathBuf {
 }
 
 /// `measured` runs `bash <script> measure` over `lane.path("install")` into `lane.dir()`, in the
-/// test process's environment with `env` laid over it, under [`LIMIT`].
+/// test process's environment with `env` and `TMPDIR` naming `lane.path("tmp")` laid over it, under
+/// [`LIMIT`].
 fn measured(lane: &Lane, script: &Path, env: &[(&str, &str)]) -> Run {
     let install = lane.path("install");
     let mut command = Command::new("bash");
@@ -135,7 +141,8 @@ fn measured(lane: &Lane, script: &Path, env: &[(&str, &str)]) -> Run {
         .arg(install.join("lib"))
         .arg(install.join("include"))
         .arg(lane.dir())
-        .envs(env.iter().copied());
+        .envs(env.iter().copied())
+        .env("TMPDIR", lane.path("tmp"));
     let output = bounded(command, LIMIT);
     Run {
         code: output.status.code(),
@@ -179,11 +186,11 @@ fn stand_in_install(lane: &Lane, archives: &[&str]) {
     let source = install.join("x.c");
     let object = install.join("x.o");
     written(&source, "int x;\nint f(int *p) { return p[1]; }\n");
-    compiled(&source, &object);
+    compiled(lane, &source, &object);
     for name in archives {
         let archive = lib.join(name);
         let words = [OsStr::new("rcs"), archive.as_os_str(), object.as_os_str()];
-        ran("ar", &words);
+        ran("ar", &words, Some(&lane.path("tmp")));
     }
     let stub = format!(
         concat!(
@@ -620,11 +627,12 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
     let object = lane.path("stamp.o");
     for (index, name) in listed().iter().enumerate() {
         written(&stamp, format!("int stamp_{index};\n"));
-        compiled(&stamp, &object);
+        compiled(&lane, &stamp, &object);
         let archive = lib.join(name);
         ran(
             "ar",
             &[OsStr::new("r"), archive.as_os_str(), object.as_os_str()],
+            Some(&lane.path("tmp")),
         );
     }
     let script = top().join(INSTALL);
