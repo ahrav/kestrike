@@ -715,7 +715,8 @@ when the step's test selection or the nightly pin changes.
   other records do: a
   lineage names one build's archives, and the build script and the lanes
   refuse an install that measures other archives, the stub installs of
-  `scripts/test-rust-lane.py` among them. `install.sh build` ends by writing
+  `scripts/test-rust-lane.py` and of
+  `crates/kestrike-tools/tests/rust_lane_native.rs` among them. `install.sh build` ends by writing
   its build's lineage into the checkout's record; leave that change
   uncommitted. A change of the install's headers needs the record made again
   with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
