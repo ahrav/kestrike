@@ -15,6 +15,7 @@
 //! than the count of names, and a name that recurs.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -49,14 +50,14 @@ pub fn parse_listing(text: &Text, source: &str) -> Result<Vec<(String, Vec<Strin
     let mut listing = Listing::default();
     let mut current = DEFAULT_TARGET.to_owned();
     let mut at = None;
-    for (index, range) in text.line_ranges().enumerate() {
-        let Ok(line) = std::str::from_utf8(&text.as_bytes()[range]) else {
+    for range in text.line_ranges() {
+        let Ok(line) = std::str::from_utf8(&text.as_bytes()[range.clone()]) else {
             return Err(Error::Fault(text!(
                 source,
                 " holds a lone surrogate in ",
                 current,
                 ": ",
-                text.splitlines()[index].repr()
+                line_at(text, range).repr()
             )));
         };
         if line.len() > LISTED.len()
@@ -93,6 +94,18 @@ pub fn parse_listing(text: &Text, source: &str) -> Result<Vec<(String, Vec<Strin
 
 fn refused(code: i32, reason: Text) -> Error {
     Error::Refused(Refusal::new(code, reason))
+}
+
+/// `line_at` builds the line of `text` at the byte `range` from its code points, each counted by the
+/// length that [`Text`] encodes it in: a scalar value's UTF-8 length and 3 bytes for a surrogate.
+fn line_at(text: &Text, range: Range<usize>) -> Text {
+    let mut at = 0;
+    let codes = text.code_points().filter(move |&code| {
+        let start = at;
+        at += char::from_u32(code).map_or(3, char::len_utf8);
+        range.contains(&start)
+    });
+    Text::from_code_points(codes).unwrap_or_default()
 }
 
 fn names(names: &[&str]) -> String {

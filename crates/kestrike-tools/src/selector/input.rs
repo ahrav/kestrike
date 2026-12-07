@@ -147,16 +147,31 @@ fn in_blocks(
     block: usize,
     bytes: &mut Vec<u8>,
 ) -> io::Result<()> {
-    while wanted - bytes.len() >= block {
-        let (start, left) = (bytes.len(), wanted - bytes.len());
-        bytes.resize(start + left - left % block, 0);
-        let got = retried(|| reader.read(&mut bytes[start..]));
-        bytes.truncate(start + got.as_ref().map_or(0, |&got| got));
-        if got? == 0 {
-            return Ok(());
+    let mut filled = bytes.len();
+    bytes.resize(wanted, 0);
+    let mut ended = false;
+    while !ended && wanted - filled >= block {
+        let left = wanted - filled;
+        let got = retried(|| reader.read(&mut bytes[filled..filled + left - left % block]));
+        match got {
+            Ok(0) => ended = true,
+            Ok(got) => filled += got,
+            Err(error) => {
+                bytes.truncate(filled);
+                return Err(error);
+            }
         }
     }
-    let (mut buffer, mut filled) = (vec![0; block], 0);
+    bytes.truncate(filled);
+    if ended {
+        return Ok(());
+    }
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(block)
+        .map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
+    buffer.resize(block, 0);
+    let mut filled = 0;
     while bytes.len() < wanted && filled < block {
         let got = retried(|| reader.read(&mut buffer[filled..]))?;
         if got == 0 {
