@@ -313,9 +313,11 @@ fn tree_entries(tree: &Value) -> Result<Vec<Entry>, String> {
             ));
         };
         let path = name(spelled)?;
-        let normal = path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)));
+        let normal = !path.as_os_str().is_empty()
+            && !path.as_os_str().as_bytes().contains(&0)
+            && path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)));
         if !normal || path.components().collect::<PathBuf>().as_os_str() != path.as_os_str() {
             return Err(format!(
                 "{} is no relative name of normal parts",
@@ -556,9 +558,11 @@ fn each_recorded_tree_digests_as_the_script_digests_it() {
             {
                 let outside =
                     |part: &Path| std::str::from_utf8(part.as_os_str().as_bytes()).is_err();
+                let walked = row.path("root");
                 let mut named: Vec<PathBuf> = row
                     .entries()
                     .into_iter()
+                    .filter(|entry| entry.name.starts_with(&walked) && entry.name != walked)
                     .filter(|entry| {
                         outside(&entry.name)
                             || matches!(&entry.kind, Kind::Link(target) if outside(target))
@@ -800,7 +804,9 @@ fn directories_nested_past_the_walk_s_depth_end_the_digest_with_the_root_named()
 }
 
 /// The empty path selects `.`, as Python's `Path("")` reads it, and every other spelling stands as
-/// given; stripping that root from a path the walk joins under `.` leaves the entry's name alone.
+/// given; stripping that root from a path the walk joins under `.` leaves the entry's name alone. The
+/// last assertion digests the working directory, the package's directory under Cargo, through both
+/// spellings.
 #[test]
 fn the_empty_path_digests_the_working_directory() {
     for (spelled, walked) in [
@@ -824,6 +830,10 @@ fn the_empty_path_digests_the_working_directory() {
             .as_os_str()
             .as_bytes(),
         b"a"
+    );
+    assert_eq!(
+        install_digest(Path::new("")).expect("the working directory digests"),
+        install_digest(Path::new(".")).expect("the working directory digests")
     );
 }
 
@@ -892,7 +902,6 @@ fn a_link_into_a_directory_that_may_not_be_searched_keeps_its_siblings() {
         .iter()
         .position(|name| name == "l")
         .expect("the link is listed");
-    assert!(link_at + 1 < listed.len(), "{listed:?}");
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("the mode is set");
     let found = install_digest(&tree);
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("the mode is set");
@@ -905,6 +914,7 @@ fn a_link_into_a_directory_that_may_not_be_searched_keeps_its_siblings() {
         (digest.sha256(), digest.files()),
         (crate::python::hexdigest(manifest.as_bytes()).as_str(), 8)
     );
+    assert!(link_at + 1 < listed.len(), "{listed:?}");
 }
 
 fn paths(count: usize) -> Vec<PathBuf> {
@@ -931,6 +941,7 @@ fn the_lowest_failing_index_is_returned_whichever_failure_ends_first() {
         waited(|| later.load(Ordering::SeqCst) == 1);
         Err(io::Error::from_raw_os_error(libc::EACCES))
     });
+    assert_eq!(later.load(Ordering::SeqCst), 1, "both files hash");
     match found {
         Err(DigestError::Entry(error)) => assert_eq!(
             (error.path(), error.error().raw_os_error()),
@@ -1099,6 +1110,8 @@ fn a_tree_with_a_malformed_later_entry_is_refused_before_any_entry_is_made() {
         r#"["tree/a", "file", 420, {"repeat": "ab", "times": 18446744073709551615}]"#,
         r#"["tree/a", "file", 420, {"repeat": "a", "times": 2097153}]"#,
         r#"["tree/a", "file", 420, "\u0100"]"#,
+        r#"["", "file", 420, "x"]"#,
+        r#"["tree/a\u0000b", "file", 420, "x"]"#,
     ] {
         let tree = parsed_json(&format!("[{valid}, {later}]"));
         assert!(tree_entries(&tree).is_err(), "{later}");

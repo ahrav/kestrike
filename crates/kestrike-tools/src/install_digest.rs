@@ -244,8 +244,9 @@ fn spelled_root(root: &Path) -> &Path {
 
 /// `install_digest` sorts the entries [`walk`] lists under `root`, reads each link's target and each
 /// file's hash, and digests the manifest. A `root` that is no directory gives the digest of the empty
-/// text and the count 0. The digest describes the tree while the tree stays unchanged for the whole
-/// call.
+/// text and the count 0. The digest describes the tree while the tree, the resolution of `root` and,
+/// for a relative `root`, the working directory stay unchanged by every thread and process for the
+/// whole call, since each open guards only the last component of its path.
 ///
 /// Each file's first open passes `O_NONBLOCK`. On Linux, an open that conflicts with another process's
 /// write lease makes the kernel notify the lease holder; where that open fails with `EWOULDBLOCK`,
