@@ -1,19 +1,11 @@
 //! Reachability cases follow the witness declarations in source order, including repeated declarations.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
-
-use super::{Case, CaseFields, Command, Expected, Refusal};
-use crate::{classes, python};
+use super::{Case, CaseFields, Command, Expected, Refusal, forms};
 
 const SAFETY_SECONDS: u64 = 5400;
-static WITNESS: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(&format!(r"(?m)^  val (witness{}+) =", *python::WORD)));
 
-pub(super) fn witnesses(model: Option<&str>) -> Result<impl Iterator<Item = &str>, Refusal> {
-    let text = model.ok_or_else(|| Refusal("session.qnt: witness model is required".into()))?;
-    Ok(WITNESS.captures_iter(text).map(|c| c.extract::<1>().1[0]))
+pub(super) fn witness_model(model: Option<&str>) -> Result<&str, Refusal> {
+    model.ok_or_else(|| Refusal("session.qnt: witness model is required".into()))
 }
 
 pub(super) fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
@@ -25,7 +17,7 @@ pub(super) fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     simulation.command = Command::Simulate;
     simulation.invariant = Some("safety".into());
     let mut cases = vec![typecheck, replay, simulation];
-    for name in witnesses(model)? {
+    for name in forms::witnesses(witness_model(model)?) {
         let mut reach = CaseFields::new(format!("reach-{name}"));
         reach.invariant = Some("unreached".into());
         reach.extra = format!("  val unreached = not({name})\n");

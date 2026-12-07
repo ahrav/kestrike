@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
-use super::{Case, Command, Refusal, forms, session_cases::witnesses};
+use super::{Case, Command, Refusal, forms, session_cases::witness_model};
 use crate::paths;
 
 const SEED: &str = "0x51";
@@ -50,7 +50,7 @@ pub(super) fn command(
                 ]
                 .map(OsString::from),
             );
-            argv.extend(witnesses(model)?.map(OsString::from));
+            argv.extend(forms::witnesses(witness_model(model)?).map(OsString::from));
             argv
         }
         Command::Tlc => {

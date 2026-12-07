@@ -25,15 +25,6 @@ fn get<'a>(v: &'a Value, k: &str) -> &'a Value {
 fn recorded_argv(v: &Value) -> Vec<OsString> {
     array(v).iter().map(|s| text(s).into()).collect()
 }
-fn command(case: &Case, port: Option<u16>, model: &str) -> Result<Vec<OsString>, Refusal> {
-    DISPATCH.command(
-        case,
-        OsStr::new("quint"),
-        Path::new("/evidence"),
-        port,
-        Some(model),
-    )
-}
 fn session_case(name: &str) -> Case {
     DISPATCH
         .cases(&source())
@@ -69,13 +60,12 @@ fn compare(model: &[u8]) {
     assert_eq!(hexdigest(&replay), text(get(models, "replay.qnt")));
     fs::write(src.join("replay.qnt"), replay).unwrap();
     fs::write(src.join("session.qnt"), model).unwrap();
-    let model = newlines(String::from_utf8(model.to_vec()).unwrap());
     let cases = rows("cases");
     let inputs = rows("inputs");
     assert_eq!((cases.len(), inputs.len()), (43, 43));
-    let probe = Case::try_from(fields(&cases[0])).unwrap();
-    let generated = DISPATCH.family_cases(&probe, Some(&model)).unwrap();
-    assert!(declarations(&cases, &generated, same));
+    let session = Dispatch(&[("session", &session::FAMILY)]);
+    let loaded = session.load_cases(src).unwrap();
+    assert!(declarations(&cases, loaded.cases(), same));
     for (row, input) in cases.iter().zip(inputs) {
         let case = Case::try_from(fields(row)).unwrap();
         let f = case.fields();
@@ -83,7 +73,14 @@ fn compare(model: &[u8]) {
         assert_eq!(name, text(get(&input, "name")));
         if same || f.command != Command::Simulate {
             assert_eq!(
-                command(&case, Some(9999), &model).unwrap(),
+                loaded
+                    .command(
+                        &case,
+                        OsStr::new("quint"),
+                        Path::new("/evidence"),
+                        Some(9999)
+                    )
+                    .unwrap(),
                 recorded_argv(get(&input, "argv")),
                 "{name}"
             );
@@ -230,7 +227,13 @@ fn an_unset_port_is_an_endpoint_and_an_unset_simulation_invariant_refuses() {
     for row in selected("command", 2) {
         let c = Case::try_from(fields(get(&row, "fields"))).unwrap();
         assert_eq!(text(get(&row, "result")), "ok");
-        let got = command(&c, None, "");
+        let got = DISPATCH.command(
+            &c,
+            OsStr::new("quint"),
+            Path::new("/evidence"),
+            None,
+            Some(""),
+        );
         if let Some(diff) = object(&row).get("difference") {
             assert_eq!(text(diff), "no invariant for simulate");
             assert!(
@@ -279,7 +282,8 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     let raw = "  val witness² = 1\r\n  val witness = 2\r  val witnessα = 3\r\n  val witnessá = 4\n   val witnessExtra = 5\n  val witness² = 6";
     fs::write(&path, raw).unwrap();
     let family = Dispatch(&[("session", &session::FAMILY)]);
-    let generated = family.cases(&dir.0).unwrap();
+    let loaded = family.load_cases(&dir.0).unwrap();
+    let generated = loaded.cases();
     assert_eq!(
         generated
             .iter()
@@ -296,7 +300,8 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     fs::write(path, "new\rtext\r\n").unwrap();
     assert_eq!(DISPATCH.inputs(sim, &dir.0).unwrap()[0].1, "new\ntext\n");
     assert!(
-        command(sim, None, &newlines(raw.into()))
+        loaded
+            .command(sim, OsStr::new("quint"), Path::new("/evidence"), None)
             .unwrap()
             .ends_with(&["--witnesses", "witness²", "witnessα", "witness²"].map(OsString::from))
     );
