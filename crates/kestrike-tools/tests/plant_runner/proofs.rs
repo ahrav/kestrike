@@ -125,7 +125,13 @@ fn each_plant_is_judged_by_its_own_proof_on_the_head() {
     other_proof(&mut fx);
     let done = fx.run(
         &["p-miss", "p-otherproof", "p-catch"],
-        &[("STANDIN_HEAD_PROOFS", r#"{"b::test": 1}"#)],
+        &[
+            ("STANDIN_HEAD_PROOFS", r#"{"b::test": 1}"#),
+            (
+                "STANDIN_HEAD_LINES",
+                r#"{"a::test": "not reproduced", "b::test": "reproduced"}"#,
+            ),
+        ],
     );
     assert_eq!(done.code, 3, "{}", done.stderr);
     fx.verdict(
@@ -459,9 +465,10 @@ fn a_head_rerun_that_exits_0_or_1_without_that_exit_s_verdict_line_leaves_no_ver
     assert!(fx.calls(&["sim", "archive"]).is_empty());
 }
 
-/// A plant that patches the helper is judged by the head's staged copy, which its patch leaves alone.
+/// Both reruns of a plant that patches the helper start the head's staged copy, which its patch leaves
+/// alone.
 #[test]
-fn a_plant_that_patches_the_proof_helper_is_judged_by_the_head_s_helper() {
+fn a_plant_that_patches_the_proof_helper_reruns_the_head_s_staged_copy() {
     let mut fx = Fixture::new();
     let forced = "--- a/scripts/reproduce-test.py\n+++ b/scripts/reproduce-test.py\n@@ -1,2 +1,5 @@\n \
                   #!/usr/bin/env python3\n+import sys\n+print(\"reproduced: reproduced on attempt 1\")\n\
@@ -490,11 +497,7 @@ fn a_plant_that_patches_the_proof_helper_is_judged_by_the_head_s_helper() {
         .to_string();
     let helpers =
         std::fs::read_to_string(fx.scratch.join("helpers")).expect("the helpers are logged");
-    let wanted: Vec<String> = ["rerun", "rerun"]
-        .iter()
-        .map(|role| format!("{role} {staged}"))
-        .collect();
-    assert_eq!(helpers.lines().collect::<Vec<_>>(), wanted);
+    assert_eq!(helpers.lines().collect::<Vec<_>>(), [&staged, &staged]);
 }
 
 /// A head without the selector leaves every plant no verdict before any rerun.
@@ -1302,7 +1305,8 @@ fn an_ignored_file_in_the_store_is_rejected() {
 /// [`RESULTS`](kestrike_tools::red_green::runner::RESULTS) gives `p-miss` the `missed` verdict, with a
 /// rerun on the head and one on the plant. The same head with exits 0 and 1 worded `held` and `failed`
 /// leaves `p-miss` with `no verdict`: the runner stops after the head rerun whether the helper defines
-/// `reported` or `unreported`.
+/// `reported` or `unreported`. A head that words exit 1 alone as `failed` leaves `p-miss` with
+/// `no verdict` behind the plant's rerun.
 #[test]
 fn a_head_whose_script_words_its_verdicts_otherwise_is_judged_by_the_runner_s_words() {
     let mut fx = Fixture::new();
@@ -1310,43 +1314,77 @@ fn a_head_whose_script_words_its_verdicts_otherwise_is_judged_by_the_runner_s_wo
     let text = std::fs::read_to_string(&helper).expect("reads");
     let unreported = text.replace("def reported(", "def unreported(");
     assert_ne!(unreported, text, "the helper's `reported` is renamed");
-    let worded = |text: &str| {
-        let worded = text.replace(
-            r#"0: "not reproduced", 1: "reproduced""#,
-            r#"0: "held", 1: "failed""#,
-        );
+    let replaced = |text: &str, from: &str, to: &str| {
+        let worded = text.replace(from, to);
         assert_ne!(worded, text, "the helper's words are replaced");
         worded
     };
+    let both = (
+        r#"0: "not reproduced", 1: "reproduced""#,
+        r#"0: "held", 1: "failed""#,
+    );
+    let worded = |text: &str| replaced(text, both.0, both.1);
+    let on_head = (
+        3,
+        "no verdict",
+        "the rerun of the proof a::test exited 0 without the verdict `not reproduced`; its output is \
+         in proof/head-0.out",
+        &["base"][..],
+    );
     let heads = [
-        ("a head whose helper has no `reported`", unreported.clone()),
+        (
+            "a head whose helper has no `reported`",
+            unreported.clone(),
+            (
+                0,
+                "missed",
+                "each expected profile reached 300 runs",
+                &["base", "pass"][..],
+            ),
+        ),
         (
             "a head that also words its verdicts otherwise",
             worded(&unreported),
+            on_head,
         ),
-        ("a head that words its verdicts otherwise", worded(&text)),
+        (
+            "a head that words its verdicts otherwise",
+            worded(&text),
+            on_head,
+        ),
+        (
+            "a head that words exit 1 otherwise",
+            replaced(&text, r#"1: "reproduced""#, r#"1: "failed""#),
+            (
+                3,
+                "no verdict",
+                "the rerun of the proof a::test exited 1 without the verdict `reproduced`; its output \
+                 is in proof/plant-p-miss.out",
+                &["base", "pass"][..],
+            ),
+        ),
     ];
-    for (number, (message, head)) in heads.into_iter().enumerate() {
+    for (number, (message, head, (code, result, reason, modes))) in heads.into_iter().enumerate() {
         std::fs::write(&helper, &head).expect("written");
         fx.commit(message);
         std::fs::write(&fx.proofs, "").expect("emptied");
+        if fx.score.exists() {
+            std::fs::remove_file(&fx.score).expect("the last arm's score is removed");
+        }
         let work = fx.scratch.join(format!("work-{number}"));
         let done = fx.run_in(&["p-miss"], &[], &[], Some(&work));
-        if number == 0 {
-            assert_eq!(done.code, 0, "{message}: {}", done.stderr);
-            let record = fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
+        assert_eq!(done.code, code, "{message}: {}", done.stderr);
+        let (written, _) = fx.results();
+        assert_eq!(
+            text_of(written.get("commit").expect("a commit")),
+            fx.head,
+            "{message}"
+        );
+        let record = fx.verdict("p-miss", result, reason);
+        if code == 0 {
             assert_eq!(shown(record.get("proof_exits")), r#"{"head":0,"plant":1}"#);
-            assert_eq!(fx.proof_modes(), ["base", "pass"], "{message}");
-        } else {
-            assert_eq!(done.code, 3, "{message}: {}", done.stderr);
-            fx.verdict(
-                "p-miss",
-                "no verdict",
-                "the rerun of the proof a::test exited 0 without the verdict `not reproduced`; its \
-                 output is in proof/head-0.out",
-            );
-            assert_eq!(fx.proof_modes(), ["base"], "{message}");
         }
+        assert_eq!(fx.proof_modes(), modes, "{message}");
     }
 }
 
@@ -1770,4 +1808,50 @@ fn a_head_rerun_that_rewrites_the_staged_selector_breaks_the_next_rerun_s_start_
         "{err}"
     );
     assert!(fx.calls(&[]).is_empty(), "no archive is built");
+}
+
+/// The runner stages and judges a helper exactly at its soft file size limit because the copy's read
+/// bound stands one byte past that limit.
+#[test]
+fn a_helper_as_long_as_the_file_size_limit_is_staged_and_judged() {
+    let mut fx = Fixture::new();
+    let padded: usize = 1 << 20;
+    let mut helper = String::from(super::fixture::HELPER);
+    helper.push_str(&"#".repeat(padded - helper.len() - 1));
+    helper.push('\n');
+    assert_eq!(helper.len(), padded);
+    std::fs::write(fx.repo.join("scripts/reproduce-test.py"), helper).expect("written");
+    fx.commit("a helper of 1 MiB");
+    let (code, err) = fx
+        .spawn_with(&["p-miss"], &[], false, |command| {
+            super::fixture::limit_file_size(command, padded as u64);
+        })
+        .finish();
+    assert_eq!(code, 0, "{err}");
+    fx.verdict("p-miss", "missed", "each expected profile reached");
+    assert_eq!(fx.proof_modes(), ["base", "pass"]);
+}
+
+/// The `python3` stand-in lacks an interpreter line, so each head rerun fails with `Exec format error`
+/// and leaves its two logs empty.
+#[test]
+fn a_python3_that_cannot_start_leaves_each_head_rerun_no_verdict() {
+    let mut fx = Fixture::new();
+    other_proof(&mut fx);
+    super::repository::executable(&fx.scratch.join("standins/python3"), "exit 0\n");
+    let done = fx.run(&["p-miss", "p-otherproof"], &[]);
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    for name in ["p-miss", "p-otherproof"] {
+        fx.verdict(
+            name,
+            "no verdict",
+            "`reproduce-test.py` did not run: Exec format error",
+        );
+    }
+    for log in ["head-0.out", "head-0.err", "head-1.out", "head-1.err"] {
+        let read = std::fs::read(fx.work.join("proof").join(log)).expect("the log stands");
+        assert!(read.is_empty(), "{log}");
+    }
+    assert!(fx.proof_log().is_empty());
+    assert!(fx.calls(&["sim", "archive"]).is_empty());
 }

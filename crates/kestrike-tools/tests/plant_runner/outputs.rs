@@ -5,9 +5,7 @@
 use std::path::Path;
 
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::plants::{
-    HelperVerdict, Kind, Rerun, archive_pins, first_object, judge_rerun, last_object,
-};
+use kestrike_tools::plants::{Kind, Rerun, archive_pins, first_object, judge_rerun, last_object};
 use kestrike_tools::text::{Text, strip_str};
 
 enum Line {
@@ -266,6 +264,14 @@ fn a_proof_rerun_is_judged_in_the_order_of_its_checks() {
             )),
         ),
         (true, 0, " \n\t", true, &[(0, r#""#)], Ok(0)),
+        (
+            true,
+            0,
+            "progress\u{2029}not reproduced\u{1f}",
+            true,
+            &[(0, r#"not reproduced"#)],
+            Ok(0),
+        ),
     ];
     let proof = Text::from("net::the_test");
     for &(holds, code, out, counted, asked, expected) in rows {
@@ -278,20 +284,9 @@ fn a_proof_rerun_is_judged_in_the_order_of_its_checks() {
             code,
             out,
         };
-        let expected_line = Text::from(if code == 0 {
-            "not reproduced"
-        } else {
-            "reproduced"
-        });
         let got = judge_rerun(&rerun, |exit, line| {
             calls.push((exit, line.to_string()));
-            if counted {
-                HelperVerdict::Counted
-            } else {
-                HelperVerdict::Uncounted {
-                    expected: expected_line,
-                }
-            }
+            counted
         });
         let got = got.map_err(|ending| (ending.kind(), ending.reason().to_string()));
         let expected = expected.map_err(|(kind, reason)| (kind, reason.to_owned()));

@@ -7,8 +7,7 @@
 //! one outcome; it logs each call's arguments as a JSON array in `STANDIN_LOG`. A sweep adds 200 to each
 //! profile's `next`, and 100 to that of `slow`, and 50 fewer to its counted `runs` and passes; a seed check passes only on the archive of mode `base` and only for a
 //! seed other than 665, 666, 777 and 555. The `python3` stand-in runs the head's staged helper, reading
-//! the tree's mode, and prints the verdict text of the helper's `RESULTS` line for its exit. With a null
-//! text, `STANDIN_REWRITE` removes its path.
+//! the tree's mode.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -937,6 +936,14 @@ fn listed(name: &str, test: &str) -> bool {
 /// beside that helper by its name first, as the helper does when it starts: a selector that is gone
 /// or that holds [`BROKEN_SELECTOR`] ends the rerun with exit 1 and its error, and no line.
 fn helper(args: &[String], out: &mut File) -> i32 {
+    let log =
+        PathBuf::from(var("STANDIN_PROOF_LOG").expect("STANDIN_PROOF_LOG names the proof log"));
+    let place = log
+        .parent()
+        .expect("the proof log lies in the scratch directory")
+        .to_path_buf();
+    seen_replacement(&place, "python3");
+    append(&place.join("helpers"), &format!("{}\n", args[0]));
     match fs::read_to_string(Path::new(&args[0]).with_file_name("select-tests.py")) {
         Ok(selector) if selector.contains(BROKEN_SELECTOR) => {
             eprintln!("Traceback (most recent call last):");
@@ -958,14 +965,6 @@ fn helper(args: &[String], out: &mut File) -> i32 {
             .map_or("", |(_, detail)| detail);
         format!("{}{detail}", verdict_text(&results, code))
     };
-    let log =
-        PathBuf::from(var("STANDIN_PROOF_LOG").expect("STANDIN_PROOF_LOG names the proof log"));
-    let place = log
-        .parent()
-        .expect("the proof log lies in the scratch directory")
-        .to_path_buf();
-    seen_replacement(&place, "python3");
-    append(&place.join("helpers"), &format!("rerun {}\n", args[0]));
     let mode = read(Path::new("mode")).trim().to_owned();
     let target = std::env::var("CARGO_TARGET_DIR").ok();
     let build = std::env::var("CARGO_BUILD_BUILD_DIR").ok();
@@ -1044,15 +1043,10 @@ fn helper(args: &[String], out: &mut File) -> i32 {
             let Ok(Value::Array(pair)) = json::parse(&rewrite) else {
                 panic!("STANDIN_REWRITE holds a pair");
             };
-            match &pair[..] {
-                [Value::String(path), Value::String(text)] => {
-                    write(Path::new(&path.to_string()), &text.to_string());
-                }
-                [Value::String(path), Value::Null] => {
-                    fs::remove_file(path.to_string()).expect("the named path is removed");
-                }
-                _ => panic!("STANDIN_REWRITE holds a path and a text or null"),
-            }
+            let [Value::String(path), Value::String(text)] = &pair[..] else {
+                panic!("STANDIN_REWRITE holds a path and a text");
+            };
+            write(Path::new(&path.to_string()), &text.to_string());
         }
     }
     let test = option(args, "--test").to_owned();

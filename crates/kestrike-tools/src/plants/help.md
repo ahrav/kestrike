@@ -62,7 +62,8 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    run first reruns on the head the proof of each plant whose patch applies,
    then applies each such plant there in turn, reruns its proof and resets
    the tree. A rerun counts when the tree still holds a regular `Cargo.lock`
-   of the run's bytes after it and the last line it prints opens with the
+   of the run's bytes after it and the last line of its output, once white
+   space is stripped from both ends of the whole output, opens with the
    verdict text this tool holds for its exit of 0 or 1, `not reproduced` or
    `reproduced`, whatever text the head's helper gives that exit. A plant
    whose proof's reruns both count, and do not exit 0

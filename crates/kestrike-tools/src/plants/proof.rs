@@ -5,7 +5,8 @@
 //! tracked by the head with the same bytes; the proof reruns use the target directory
 //! `<work>/proof/target`, resolve from that lockfile, and start the head's helper from
 //! its copy under `<work>/proof/scripts/`, beside the copy of the selector, outside the tree a patch
-//! changes. The run judges a rerun's exit of 0 or 1 with [`reported`] and [`RESULTS`]. A rerun starts
+//! changes. The run judges a rerun's exit of 0 or 1 with [`reported`] and
+//! [`RESULTS`](crate::red_green::runner::RESULTS). A rerun starts
 //! the staged helper by its name and reads the file as it stands. A setup that fails, an apply or a
 //! reset of the proof's
 //! worktree that fails, and a rerun that leaves the tree without the run's lockfile are kept, so every
@@ -27,10 +28,10 @@ use super::ending::{Halt, Step, Stopped};
 use super::entry::Entry;
 use super::git::{CallError, Done};
 use super::record::{LIBRARY, Plant};
-use super::rerun::{HelperVerdict, Rerun, judge_rerun};
+use super::rerun::{Rerun, judge_rerun};
 use super::run::{Run, write_new};
 use super::verdict::{Kind, NoVerdict};
-use crate::red_green::runner::{RESULTS, reported};
+use crate::red_green::runner::reported;
 use crate::text::{Text, text};
 
 /// The package of every proof rerun; the rerun's `--target` follows it.
@@ -170,7 +171,7 @@ impl Run<'_> {
                 super::files::strerror(&error)
             ))
         })?;
-        let copied = |name: &str| {
+        for name in HELPER {
             copy(&tree.join("scripts").join(name), &scripts.join(name)).map_err(|error| {
                 NoVerdict::plain(text!(
                     "the head's scripts/",
@@ -178,10 +179,8 @@ impl Run<'_> {
                     " cannot be copied: ",
                     super::files::strerror(&error)
                 ))
-            })
-        };
-        copied(HELPER[0])?;
-        copied(HELPER[1])?;
+            })?;
+        }
         self.interrupt.check()?;
         Ok(tree)
     }
@@ -253,7 +252,8 @@ impl Run<'_> {
     /// `proof` reruns the proof of `rerun` in its test target, in the proof's worktree `tree` as it
     /// stands, logged as `label`, and returns
     /// its exit, 0 or 1, once the tree holds the run's `Cargo.lock` and [`reported`] holds for that
-    /// exit and the rerun's last line. The run reads the signal record after the rerun.
+    /// exit and the rerun's last line. The run reads the signal record after the rerun and after its
+    /// judgment.
     fn proof(&self, tree: &Path, rerun: &(Text, Text), label: &str) -> Result<u8, Stopped> {
         let (target, proof) = rerun;
         let place = self.proof_place();
@@ -288,15 +288,8 @@ impl Run<'_> {
             code,
             out: &out,
         };
-        let judged = judge_rerun(&rerun, |code, line| {
-            if reported(code, line) {
-                HelperVerdict::Counted
-            } else {
-                HelperVerdict::Uncounted {
-                    expected: Text::from(RESULTS[usize::from(code == 1)]),
-                }
-            }
-        });
+        let judged = judge_rerun(&rerun, reported);
+        self.interrupt.check()?;
         Ok(judged?)
     }
 

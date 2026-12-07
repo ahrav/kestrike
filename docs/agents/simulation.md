@@ -505,7 +505,8 @@ reruns that command at the scored head, on the head and on each plant that
 applies, before it builds the plant's archive. Both reruns use the head's
 copy of the helper, kept outside the tree a patch changes, and the runner
 reads the verdict by its own texts. A
-rerun counts when it exits 0 or 1, prints last the verdict of that exit,
+rerun counts when it exits 0 or 1, the last line of its output opens with
+the verdict of that exit,
 `not reproduced` or `reproduced`, and leaves the run's `Cargo.lock` in the
 tree as it was. Any other ending on either the head or the plant leaves the
 plant with no verdict. So does an apply or a reset that fails in the proof's
