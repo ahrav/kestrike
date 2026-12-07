@@ -1983,8 +1983,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {"#,
         r#"  rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
         r#"cmp -s -- "$kind/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {"#,
-        r#"  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2"#,
-        r#"  rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
+        r#"  rm -f -- "$into/$measure" "$into/$binder""#,
+        r#"  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }"#,
         r#"printf '%s  codegen-units=1\n' "${rows%% *}""#,
         ")",
     ];
@@ -2979,6 +2979,31 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         assert_eq!(found, wanted, "{row}: {output}");
     }
     std::fs::write(kind.join(PAIR), &rows).unwrap();
+    std::fs::write(&count_file, count_line("tenth")).unwrap();
+    for (row, errors) in [
+        ("the standard error full", "2> /dev/full"),
+        ("the standard error closed", "2>&-"),
+    ] {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let text = [reader(), "\n"].concat();
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os(TREES)),
+            ("into", into.as_os_str()),
+            ("READER", os(&text)),
+        ];
+        let script = format!("bash -c \"$READER\" {errors}\n");
+        let (code, output) = ran(&renames, &script, &set);
+        assert_eq!(
+            (code, held_by(&into)),
+            (Some(1), Vec::new()),
+            "another copy's digest, {row}: {output}"
+        );
+    }
+    std::fs::write(&count_file, &own).unwrap();
+    let (code, taken_files, output) = read();
+    assert_eq!((code, taken_files), (Some(0), taken("twelfth")), "{output}");
     std::fs::write(into.join(MEASURE), "the reader's own\n").unwrap();
     let set = [
         ("kind", kind.as_os_str()),

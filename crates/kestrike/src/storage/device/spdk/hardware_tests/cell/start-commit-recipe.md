@@ -647,8 +647,8 @@ cp "$kind/$measure" "$kind/$binder" "$into/" && chmod 0755 "$into/$measure" "$in
   && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
   rm -f -- "$into/$measure" "$into/$binder"; false; }
 cmp -s -- "$kind/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {
-  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2
-  rm -f -- "$into/$measure" "$into/$binder"; false; }
+  rm -f -- "$into/$measure" "$into/$binder"
+  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }
 printf '%s  codegen-units=1\n' "${rows%% *}"
 )
 ```
@@ -667,8 +667,8 @@ below that bound. It copies both files into
 `$into` and takes the SHA-256 of each copy there: it ends, with both copies removed, where a copy fails or
 either digest is not the value the pair file names. Behind that check and under the same lock it compares the
 count file `$kind/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
-`codegen-units=1`: it ends, with a message and both copies removed, where the count file's bytes are not
-that line. A pair beside a count file that a failed rename left from another build ends there, and a pair
+`codegen-units=1`: it ends, with both copies removed and then a message, where the count file's bytes are not
+that line, so a message that cannot be written leaves no copy. A pair beside a count file that a failed rename left from another build ends there, and a pair
 that stands with no count file ends ahead of the copy. On a pass it prints that line, last. It takes `trees`
 as two object ids, each of 40 or 64 lowercase hexadecimal digits, joined by `-`, and ends with a message,
 ahead of any name it makes from the value, where `trees` has another form. It takes `into` as
