@@ -1709,11 +1709,12 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
 /// `where` clause lies outside the path. `->`, `impl`, `for` and `struct` ahead of the name mark a type, and `let`
 /// ahead of it, fields that end in `..`, or a closing brace before `=`, `=>`, `|`, `if` or `in` mark a pattern.
 /// `rig_spellings` reports the target's tokens for each write to `.pair` or a field nested in it: an assignment `=`, a
-/// `&mut` borrow with any `(` or `*` tokens between `&mut` and the target, a tuple, array or tuple-struct target of an
-/// assignment, a `.clone_from(` call, and a rig pattern that binds `pair` beside `mut` or against a `&mut` value. A
-/// `]` whose `[` follows a name, `)` or `]` closes an index and ends the search for an enclosing assignment target,
-/// since an index reads its contents. `rig_spellings` judges spellings alone. A source without the token `Spdk` yields
-/// `(0, [])`.
+/// `&mut` borrow with any `(` or `*` tokens between `&mut` and the target, a tuple, array, tuple-struct or braced
+/// struct target of an assignment, a `.clone_from(` call, and a rig pattern that binds `pair` beside `mut` or against a
+/// `&mut` value. A `]` whose `[` follows a name, `)` or `]` closes an index and ends the search for an enclosing
+/// assignment target, since an index reads its contents. `rig_spellings` treats a `}` whose `{` follows a name as a
+/// struct's closing brace, and any other `}` closes a block and ends the search. `rig_spellings` judges spellings
+/// alone. A source without the token `Spdk` yields `(0, [])`.
 fn rig_spellings(source: &str) -> (usize, Vec<String>) {
     let tokens = crate::oracle::guard_tests::tokens(source);
     if !tokens.contains(&"Spdk") {
@@ -1919,16 +1920,17 @@ fn rig_spellings(source: &str) -> (usize, Vec<String>) {
                 "(" | "[" | "{" => depth += 1,
                 ")" | "]" | "}" if depth > 0 => depth -= 1,
                 "]" if open(j).is_some_and(based) => break,
-                ")" | "]" => {
+                "}" if !open(j).is_some_and(|opened| named(before(opened))) => break,
+                ")" | "]" | "}" => {
                     if at(j + 1) == "=" && !matches!(at(j + 2), "=" | ">") {
                         tupled = true;
                         break;
                     }
-                    if !matches!(at(j + 1), ")" | "]" | ",") {
+                    if !matches!(at(j + 1), ")" | "]" | "}" | ",") {
                         break;
                     }
                 }
-                "}" | ";" => break,
+                ";" => break,
                 _ => {}
             }
         }
@@ -1944,7 +1946,7 @@ fn rig_spellings(source: &str) -> (usize, Vec<String>) {
 #[test]
 fn the_rig_spellings_count_constructors_and_list_pair_writes_in_a_source_that_names_the_rig() {
     let named = "use super::device::Spdk;";
-    let found: [(&str, usize, &[&str]); 24] = [
+    let found: [(&str, usize, &[&str]); 30] = [
         ("rig.pair = other;", 0, &["rig.pair"]),
         ("rig.pair.key = key;", 0, &["rig.pair.key"]),
         ("self.pair.exhid = exhid;", 0, &["self.pair.exhid"]),
@@ -1965,6 +1967,32 @@ fn the_rig_spellings_count_constructors_and_list_pair_writes_in_a_source_that_na
         ("(rig.pair, rig.depth) = (foreign(), 1);", 0, &["rig.pair"]),
         ("[rig.pair, spare] = pairs;", 0, &["rig.pair"]),
         ("Held(rig.pair) = held;", 0, &["rig.pair"]),
+        (
+            "Pair { exhid: rig.pair.exhid, key: rig.pair.key } = next;",
+            0,
+            &["rig.pair.exhid", "rig.pair.key"],
+        ),
+        (
+            "Pair { key: rig.pair.key, .. } = next;",
+            0,
+            &["rig.pair.key"],
+        ),
+        ("Held { value: rig.pair } = held;", 0, &["rig.pair"]),
+        (
+            "Spdk { pair: rig.pair, .. } = replacement;",
+            0,
+            &["rig.pair"],
+        ),
+        (
+            "(Pair { key: rig.pair.key, .. }, depth) = next;",
+            0,
+            &["rig.pair.key"],
+        ),
+        (
+            "Held { value: (rig.pair, rig.depth) } = held;",
+            0,
+            &["rig.pair"],
+        ),
         ("rig.pair.clone_from(&other);", 0, &["rig.pair"]),
         ("let Spdk { pair, .. } = &mut rig;", 0, &["Spdk{pair}"]),
         (
@@ -2022,6 +2050,12 @@ fn the_rig_spellings_count_constructors_and_list_pair_writes_in_a_source_that_na
         "let (pair, depth) = (rig.pair, rig.depth);",
         "seen[usize::from(rig.pair == expected)] = true;",
         "counts[slot(rig.pair)] = 1;",
+        "if ready { rig.pair } else { own() };",
+        "let held = Held { value: rig.pair };",
+        "match rig.pair { found => found } == own();",
+        "(held, depth) = (Held { value: rig.pair }, 1);",
+        "let raw: [u8; { sizes.pair }] = [0; 2];",
+        "counts[match kind { _ => slot(rig.pair) }] = 1;",
         "counts.pair += 1;",
         "let key = rig.pair.key.encode();",
         "let pairs = record.pair();",
