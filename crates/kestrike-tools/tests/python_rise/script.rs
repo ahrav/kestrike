@@ -150,6 +150,36 @@ fn a_file_s_kind_is_read_from_its_path_and_its_first_line() {
         ("tools/run", "#!/usr/bin/env -S-i bash\n", shell),
         ("tools/run", "#!/usr/bin/env -SFOO=python3 ruby\n", none),
         ("tools/run", "#!/usr/bin/env -S/usr/bin/python3\n", python),
+        // `env` splits the `-S` or `--split-string` operand into words. Matching quotes group
+        // text into one word, and `env` strips them, so `'python3'` names `python3`.
+        ("tools/run", "#!/usr/bin/env -S python3 -I\n", python),
+        (
+            "tools/run",
+            "#!/usr/bin/env --split-string=python3 -I\n",
+            python,
+        ),
+        ("tools/run", "#!/usr/bin/env -S 'python3' -I\n", python),
+        ("tools/run", "#!/usr/bin/env -S'python3' -I\n", python),
+        (
+            "tools/run",
+            "#!/usr/bin/env -S \"/usr/bin/python3\" -I\n",
+            python,
+        ),
+        (
+            "tools/run",
+            "#!/usr/bin/env --split-string='bash' -e\n",
+            shell,
+        ),
+        // The quoted text `python3 -I` is one word, a program name with a space in it.
+        ("tools/run", "#!/usr/bin/env -S 'python3 -I'\n", none),
+        (
+            "tools/run",
+            "#!/usr/bin/env --split-string='python3 -I'\n",
+            none,
+        ),
+        // Outside a split-string operand the quotes are part of the program's name.
+        ("tools/run", "#!/usr/bin/env 'python3'\n", none),
+        ("tools/run", "#!/usr/bin/env --split-string=\n", none),
         ("tools/run", "#!/usr/bin/env -S -C /tmp bash\n", shell),
         ("tools/run", "#!/usr/bin/env -u ENV sh\n", shell),
         ("tools/run", "#!/usr/bin/env --chdir /tmp dash\n", shell),

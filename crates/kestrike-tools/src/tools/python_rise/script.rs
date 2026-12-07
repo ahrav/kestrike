@@ -32,8 +32,10 @@ fn python(name: &[u8]) -> bool {
 /// `interpreter` returns the name of the program that the first line `first` starts: the last
 /// component of the first word behind `#!`, and behind `env` that of the first later word that
 /// is no option, no option's operand and no assignment. The options `-u`, `-C`, `-P`, `--unset`
-/// and `--chdir` consume the next word. `interpreter` reads text joined to `-S` as a word of its
-/// own, so `-Spython3` names `python3` and `-SFOO=bar` is an assignment. A first line with no
+/// and `--chdir` consume the next word. `interpreter` reads text joined to `-S` or to
+/// `--split-string=` as a word of its own, so `-Spython3` names `python3` and `-SFOO=bar` is an
+/// assignment. From that option on it strips one pair of matching quotes around a word, so
+/// `-S 'python3'` names `python3`. A first line with no
 /// word behind `#!`, or whose first word opens with `[` as a Rust attribute does, starts no
 /// program.
 fn interpreter(first: &[u8]) -> Option<&[u8]> {
@@ -49,9 +51,18 @@ fn interpreter(first: &[u8]) -> Option<&[u8]> {
     if program != b"env" {
         return Some(program);
     }
-    let mut words = words.map(|word| match word {
-        [b'-', b'S', joined @ ..] if !joined.is_empty() => joined,
-        _ => word,
+    let mut split = false;
+    let mut words = words.filter_map(|word| {
+        let text = match word {
+            [b'-', b'S', text @ ..] => Some(text),
+            _ => word.strip_prefix(b"--split-string="),
+        };
+        split |= text.is_some();
+        let word = match text.unwrap_or(word) {
+            [b'\'', inner @ .., b'\''] | [b'"', inner @ .., b'"'] if split => inner,
+            word => word,
+        };
+        (!word.is_empty()).then_some(word)
     });
     while let Some(word) = words.next() {
         match word {

@@ -923,8 +923,11 @@ with `#!` and a word follows that does not open with `[`, so the first line `#![
 starts none. The program's name is the last component of that word. Behind `env` it is the last
 component of the first later word that is no option, no operand of `-u`, `-C`, `-P`, `--unset` or
 `--chdir`, which each take the next word, and no assignment, a word that holds `=`; a text joined to
-`-S`, as in `-Spython3`, is read as a word of its own. The tool reads no other syntax of `env`, and no
-quoting.
+`-S` or to `--split-string=`, as in `-Spython3`, is read as a word of its own. From that option on
+the tool takes one pair of matching quotes off a word, as `env` does in the option's text, so
+`-S 'python3' -I` names `python3`; `-S 'python3 -I'` names a program `python3 -I`, which `env` does
+not find, and is no Python first line. The tool reads no escape of `env` and no `${NAME}` in that
+text, so a first line that reaches a Python interpreter through either passes.
 
 - **A new shell file.** A shell file is a path whose name ends in `.sh`, or a regular file whose first
   line starts `sh`, `bash`, `dash`, `ash`, `zsh`, `ksh`, `mksh`, `csh`, `tcsh` or `fish`. A commit fails
