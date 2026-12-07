@@ -30,7 +30,7 @@ static DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
 });
 static LOCAL: LazyLock<Regex> = LazyLock::new(|| compiled(r"LET|IN|=="));
 
-/// `start..end` covers the whole definition; `body` begins just after `==`.
+/// `start..end` counts code points in the comment-blanked module; `body` begins just after `==`.
 #[derive(Debug)]
 pub struct Definition {
     pub name: String,
@@ -47,6 +47,14 @@ pub struct Definitions {
 }
 
 impl Definitions {
+    /// Replacing a binding in the returned map leaves the parsed definitions intact.
+    pub fn bodies(&self) -> HashMap<&str, &str> {
+        self.ordered
+            .iter()
+            .map(|def| (def.name.as_str(), def.body.as_str()))
+            .collect()
+    }
+
     pub fn ordered(&self) -> &[Definition] {
         &self.ordered
     }
@@ -229,12 +237,12 @@ pub fn names(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Reference lookup treats a local binding and a top-level name with the same spelling alike.
-pub fn reached<'a>(found: &'a Definitions, root: &str) -> BTreeSet<&'a str> {
+pub fn reached<'a>(found: &HashMap<&'a str, &'a str>, root: &str) -> BTreeSet<&'a str> {
     let mut seen = BTreeSet::new();
-    let mut pending: Vec<_> = found.get(root).into_iter().collect();
-    while let Some(def) = pending.pop() {
-        if seen.insert(def.name.as_str()) {
-            pending.extend(names(&def.body).filter_map(|name| found.get(name)));
+    let mut pending: Vec<_> = found.get_key_value(root).into_iter().collect();
+    while let Some((&name, &body)) = pending.pop() {
+        if seen.insert(name) {
+            pending.extend(names(body).filter_map(|name| found.get_key_value(name)));
         }
     }
     seen

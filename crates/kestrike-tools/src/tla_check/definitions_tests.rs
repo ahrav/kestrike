@@ -49,7 +49,7 @@ fn call(function: &str, args: &[Value]) -> Result<Value, Error> {
         "identifiers" => Ok(values(&identifiers(input).collect::<Vec<_>>())),
         "names" => Ok(values(&names(input).collect::<Vec<_>>())),
         "reached" => Ok(values(
-            &reached(&definitions(input)?, text_of(&args[2]))
+            &reached(&definitions(input)?.bodies(), text_of(&args[2]))
                 .into_iter()
                 .collect::<Vec<_>>(),
         )),
@@ -154,6 +154,20 @@ fn local_definitions_stay_inside_their_definition() {
 #[test]
 fn the_safety_reader_takes_both_layouts_and_bare_names_only() {
     group("layouts", "safety", 7);
+}
+
+#[test]
+fn caller_bindings_override_module_bodies_for_reachability() {
+    let parsed =
+        definitions("---- MODULE M ----\nRoot == Alias\nAlias == Old\nOld == 1\n====").unwrap();
+    let mut bodies = parsed.bodies();
+    bodies.insert("Alias", "New");
+    bodies.insert("New", "1");
+    assert_eq!(reached(&bodies, "Root"), ["Alias", "New", "Root"].into());
+    assert_eq!(
+        reached(&parsed.bodies(), "Root"),
+        ["Alias", "Old", "Root"].into()
+    );
 }
 
 #[test]
