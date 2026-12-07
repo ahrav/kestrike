@@ -3827,40 +3827,90 @@ fn an_aged_fill_whose_queued_failure_the_close_s_first_poll_collects_fails_the_r
     an_unmarked_fill_whose_failed_write_the_close_s_first_poll_collects(true);
 }
 
-/// When a withdrawal refuses the write's terminal, `progress().failed` is `true` while `terminal_failed()` is
-/// `false`, and the close aborts the unmarked fill at its entry with `failure == None`.
-#[test]
-fn an_unmarked_fill_whose_terminal_a_withdrawal_refused_is_aborted_at_the_close_with_no_failure() {
+fn a_record_basis_close_behind_a_refused_write(site: AbortSite) {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     super::ABORTED.set(None);
-    let (state, mut lock) = scratch("reach-unmarked-close-refused");
+    let (state, mut lock) = scratch(&format!("reach-unmarked-close-refused-{site:?}"));
     let device = media(MEDIA);
     let mut key = None;
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
-        key = Some(refused_write(&mut scene.soak, Some(&mut *scene.records)));
+        let records = Some(&mut *scene.records);
+        key = Some(refused_write(&mut scene.soak, records, site));
     })
     .unwrap();
     let key = key.expect("premise: the fill's key");
-    aborted_unfailed(run.failure, &run.line, key, !unpublished(&run, key));
+    let published = !unpublished(&run, key);
+    aborted_unfailed(run.failure, &run.line, key, published, site);
     drop(lock);
     remove(&state);
 }
 
+/// When a withdrawal refuses the write's terminal, `progress().failed` is `true` while `terminal_failed()` is
+/// `false`, and the close aborts the unmarked fill at its entry with `failure == None`.
 #[test]
-fn a_report_basis_close_aborts_with_no_failure_an_open_fill_whose_terminal_a_withdrawal_refused() {
-    super::ABORTED.set(None);
-    let mut key = None;
-    let closed = report_basis_closed(|soak, _| key = Some(refused_write(soak, None)));
-    let key = key.expect("premise: the fill's key");
-    aborted_unfailed(
-        closed.failure,
-        &closed.line,
-        key,
-        closed.lookup(key).is_ok(),
-    );
+fn an_unmarked_fill_whose_terminal_a_withdrawal_refused_is_aborted_at_the_close_with_no_failure() {
+    a_record_basis_close_behind_a_refused_write(AbortSite::Entry);
 }
 
-fn refused_write(soak: &mut SimSoak<'_, '_>, mut records: Option<&mut Renewal<'_>>) -> u8 {
+/// When a withdrawal stands with the write outstanding, the close's poll applies the refused terminal and aborts
+/// the fill with `failure == None`.
+#[test]
+fn a_fill_whose_write_a_withdrawal_refuses_in_the_close_s_poll_is_aborted_there_with_no_failure() {
+    a_record_basis_close_behind_a_refused_write(AbortSite::Poll);
+}
+
+fn a_report_basis_close_behind_a_refused_write(site: AbortSite) {
+    super::ABORTED.set(None);
+    let mut key = None;
+    let closed = report_basis_closed(|soak, _| key = Some(refused_write(soak, None, site)));
+    let key = key.expect("premise: the fill's key");
+    let published = closed.lookup(key).is_ok();
+    aborted_unfailed(closed.failure, &closed.line, key, published, site);
+}
+
+#[test]
+fn a_report_basis_close_aborts_with_no_failure_an_open_fill_whose_terminal_a_withdrawal_refused() {
+    a_report_basis_close_behind_a_refused_write(AbortSite::Entry);
+}
+
+#[test]
+fn a_report_basis_close_whose_poll_applies_a_write_a_withdrawal_refuses_aborts_with_no_failure() {
+    a_report_basis_close_behind_a_refused_write(AbortSite::Poll);
+}
+
+/// When a turn's failed shard-record read closes the record window, that turn's poll applies the open fill's write
+/// terminal as refused and aborts the fill with `failure == None`.
+#[test]
+fn a_fill_whose_terminal_a_closed_window_refused_is_aborted_by_that_turn_s_poll_with_no_failure() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    super::ABORTED.set(None);
+    let (state, mut lock) = scratch("reach-poll-refused");
+    let device = media(MEDIA);
+    let mut key = None;
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        key = Some(open_write(&mut scene.soak, Some(&mut *scene.records)));
+        let (failed, done) = write_ends(&scene.soak);
+        close_by_an_unavailable_read(scene, lock);
+        assert!(scene.soak.paused(), "premise: the window reads closed");
+        let ends = write_ends(&scene.soak);
+        assert_eq!(ends, (failed + 1, done), "premise: one refused write");
+        assert!(
+            scene.soak.filling.is_none(),
+            "the turn's poll ended the fill"
+        );
+        scene.now.set(2 * PERIOD);
+        scene.step();
+        assert!(scene.soak.volume.record_window_open(), "premise: renewed");
+    })
+    .unwrap();
+    let key = key.expect("premise: the fill's key");
+    let published = !unpublished(&run, key);
+    aborted_unfailed(run.failure, &run.line, key, published, AbortSite::Poll);
+    drop(lock);
+    remove(&state);
+}
+
+fn open_write(soak: &mut SimSoak<'_, '_>, mut records: Option<&mut Renewal<'_>>) -> u8 {
     let control = soak.device.clone().unwrap();
     let staged = (0..400).find_map(|_| {
         let before = write_tokens(&control).len();
@@ -3869,55 +3919,74 @@ fn refused_write(soak: &mut SimSoak<'_, '_>, mut records: Option<&mut Renewal<'_
         write_tokens(&control).get(before).copied()
     });
     staged.expect("a staged fill's write");
+    let record = soak.volume.window_basis() == Some(crate::storage::Basis::Record);
+    assert_eq!(record, records.is_some(), "premise: the fixture's basis");
     let fill = soak.filling.as_ref().expect("premise: an open fill");
-    let key = fill.key;
     let outstanding = fill.fill.outstanding_commands(&soak.volume);
-    assert_eq!(outstanding, 1, "premise: the write is outstanding");
+    assert!(!fill.paused && outstanding == 1, "premise: one write");
+    fill.key
+}
+
+fn write_ends(soak: &SimSoak<'_, '_>) -> (u64, u64) {
+    let report = soak.volume.report();
+    (report.writes_failed, report.writes_done)
+}
+
+fn refused_write(
+    soak: &mut SimSoak<'_, '_>,
+    records: Option<&mut Renewal<'_>>,
+    site: AbortSite,
+) -> u8 {
+    let control = soak.device.clone().unwrap();
+    let key = open_write(soak, records);
     let event = crate::failover::serving::Event::Withdraw(Cause::Planned);
     let _ = soak.volume.authority_event(event);
     let withdrawn = soak.volume.authority_withdrawal().is_some();
     assert!(withdrawn, "premise: withdrawn");
-    let recorded = soak.volume.report();
-    // These volume polls model the remainder of the withdrawal's soak poll after `advance`.
-    for _ in 0..8 {
-        control.tick(64);
-        let now = soak.now();
-        soak.volume.poll_storage(now, &mut soak.events);
+    let applied = site == AbortSite::Entry;
+    if applied {
+        let (failed, done) = write_ends(soak);
+        // These volume polls model the remainder of the withdrawal's soak poll after `advance`.
+        for _ in 0..8 {
+            control.tick(64);
+            let now = soak.now();
+            soak.volume.poll_storage(now, &mut soak.events);
+        }
+        let ends = write_ends(soak);
+        assert_eq!(ends, (failed + 1, done), "premise: one refused write");
     }
-    let report = soak.volume.report();
-    assert_eq!(
-        (
-            report.writes_failed - recorded.writes_failed,
-            report.writes_done - recorded.writes_done
-        ),
-        (1, 0),
-        "premise: the write's terminal counts one failed write"
-    );
     assert!(
         !soak.paused(),
         "premise: a withdrawn authority pauses no poll"
     );
     let fill = soak.filling.as_ref().expect("premise: the fill stays open");
     assert!(!fill.paused, "premise: no pause marked the fill");
+    let outstanding = fill.fill.outstanding_commands(&soak.volume);
     assert!(
         fill.fill.progress(&soak.volume).failed
             && !fill.fill.terminal_failed(&soak.volume)
-            && fill.fill.outstanding_commands(&soak.volume) == 0,
-        "premise: the authority refused the write's terminal"
+            && outstanding == u32::from(!applied),
+        "premise: the authority refuses the write and the device failed none"
     );
     assert_eq!(soak.failure(), None, "premise: no turn read the terminal");
     key
 }
 
-fn aborted_unfailed(failure: Option<SoakFailure>, line: &str, key: u8, published: bool) {
+fn aborted_unfailed(
+    failure: Option<SoakFailure>,
+    line: &str,
+    key: u8,
+    published: bool,
+    site: AbortSite,
+) {
     assert_eq!(failure, None, "{line}");
     assert!(names_failure(line, None), "{line}");
     assert_eq!(
         super::ABORTED.get(),
-        aborted(key, false, 0, AbortSite::Entry),
-        "the close's entry aborted the fill with no device failure: {line}"
+        aborted(key, false, 0, site),
+        "the fill's abort, with no device failure and no write outstanding: {line}"
     );
-    assert!(!published, "the close published key {key}: {line}");
+    assert!(!published, "the run published key {key}: {line}");
     assert!(line.contains("\"aborted_fill\": true"), "{line}");
     assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
 }
