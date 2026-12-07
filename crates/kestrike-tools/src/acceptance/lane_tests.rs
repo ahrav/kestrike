@@ -3,8 +3,8 @@
 //! `started` counts child starts, and `argv` holds the first child's arguments. A row with `library`
 //! holds the library's outcome where it differs from the script's and names the difference in
 //! `stated`; a row with `kept` holds a defect of the script that the library returns as well.
-//! `library_started` counts the library's child starts where they differ from the script's, and
-//! the case renames its lane directory to `moved` before the call.
+//! `library_started` counts the library's child starts where they differ from the script's.
+//! A row with `moved` has its lane directory renamed to that name before the call.
 //! `<scratch>` in a row stands for the row's own directory.
 //!
 //! When a case starts a child, `/bin/sh` runs a stand-in verifier that the case writes into its own
@@ -273,8 +273,11 @@ fn agrees(found: &Result<Value, Refusal>, expected: &Value, top: &Text) -> bool 
 }
 
 /// `started_as_recorded` checks the logged start count against `library_started`, or `started` where
-/// the row holds none. A row whose script started a child holds `argv`, and the first start must
-/// use the bench directory and match `argv[1..]` after that directory replaces `<scratch>`.
+/// the row holds none. The first start's arguments come from the row's `argv`; without one,
+/// `tree/escaped-spelling` takes the `argv` of `tree/one-code-point` and `receipt/depth-1000` that
+/// of `credit/plain`. The check returns an error if a logged start lacks a recorded `argv` or if
+/// the selected `argv` is not an array. The first start must use the bench directory and match
+/// `argv[1..]` after that directory replaces `<scratch>`.
 fn started_as_recorded(row: &Object, bench: &Bench) -> Result<(), String> {
     let starts = bench.starts();
     let count = json::text(
