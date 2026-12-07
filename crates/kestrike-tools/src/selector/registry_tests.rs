@@ -11,7 +11,7 @@
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -35,6 +35,7 @@ const READ: &str =
 const FAULT: &str = "the library returns a fault in its own words where the script raises";
 const UNASSIGNED: &str = "the library writes a code point that Unicode 13.0 leaves unassigned as it is, where the script escapes it";
 const BOUND: &str = "the library refuses as a fault a registry nested past its bound of 256 levels, where the script reads it to the interpreter s recursion limit";
+const BROKEN: &str = "the library refuses as an unreadable registry a broken text nested at most 1000 levels, where the script raises past the interpreter s recursion limit";
 const NUL: &str = "load_registry passes on the refusal of read for a path with a NUL byte, where the script refuses it as an unreadable registry with the interpreter s words";
 
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
@@ -183,9 +184,9 @@ struct Loaded {
     result: Result<Registry, Error>,
 }
 
-/// `load` makes the path that a row of `load_registry` names and loads it: the registry's bytes as
-/// `registry.json`, a directory, an absent name in the scratch directory, or the path as the row spells
-/// it.
+/// `load` makes the path that a row of `load_registry` names and loads it: `registry.json` with the
+/// registry's bytes, a directory or an absent name in the scratch directory, or the path `a\0b`; another
+/// name panics.
 fn load(row: &Value) -> Loaded {
     let scratch = Scratch::new("selector-registry");
     let name = str_of(at(row, "path"));
@@ -279,8 +280,8 @@ fn code_of(form: &Value) -> i32 {
 }
 
 /// `agrees` asserts that the library's `found` result of `row` is the script's `expected` one, or differs
-/// from it as the row's stated difference says.
-fn agrees(row: &Value, found: &Value, expected: &Value) {
+/// from it as the row's stated difference says; `path` is the path a row of `load_registry` read.
+fn agrees(row: &Value, found: &Value, expected: &Value, path: Option<&Path>) {
     let name = str_of(at(row, "name"));
     match stated(row) {
         None => assert_eq!(found, expected, "the row {name}"),
@@ -290,10 +291,11 @@ fn agrees(row: &Value, found: &Value, expected: &Value) {
                 READ => ("unreadable input ", "unreadable input "),
                 _ => ("unreadable input ", "unreadable registry "),
             };
+            let path = path.unwrap_or_else(|| panic!("the row {name} reads a path"));
             assert_eq!(code_of(found), TOOL_FAILURE, "the row {name}");
             assert_eq!(code_of(expected), TOOL_FAILURE, "the row {name}");
-            let (path, _) = path_and_words(reason_of(found), ours, name);
-            assert_eq!(path, path_and_words(reason_of(expected), theirs, name).0);
+            words_follow(reason_of(found), ours, path, name);
+            words_follow(reason_of(expected), theirs, path, name);
         }
         Some(FAULT) => {
             assert!(
@@ -308,6 +310,12 @@ fn agrees(row: &Value, found: &Value, expected: &Value) {
                 reason_of(expected).replace(&Text::from("\\u0378"), &Text::from("\u{378}"));
             assert_eq!(*reason_of(found), escaped, "the row {name}");
         }
+        Some(BROKEN) => {
+            let path = path.unwrap_or_else(|| panic!("the row {name} reads a path"));
+            assert_eq!(code_of(found), TOOL_FAILURE, "the row {name}");
+            words_follow(reason_of(found), "unreadable registry ", path, name);
+            assert_eq!(raised(row), Some("RecursionError"), "the row {name}");
+        }
         Some(BOUND) => {
             assert!(
                 member(found, "fault").is_some(),
@@ -319,15 +327,12 @@ fn agrees(row: &Value, found: &Value, expected: &Value) {
     }
 }
 
-/// `path_and_words` splits a refusal `<lead><path>: <words>` and asserts that words follow the path.
-fn path_and_words<'a>(reason: &'a Text, lead: &str, name: &str) -> (&'a str, &'a str) {
-    let reason = reason.to_str().expect("a reason of scalar values");
-    let (path, words) = reason
-        .strip_prefix(lead)
-        .and_then(|rest| rest.split_once(": "))
-        .unwrap_or_else(|| panic!("the row {name}: {reason:?} after {lead:?}"));
-    assert!(!words.is_empty(), "the row {name}: {reason:?}");
-    (path, words)
+fn words_follow(reason: &Text, lead: &str, path: &Path, name: &str) {
+    let prefix = crate::text::text!(lead, path, ": ");
+    assert!(
+        reason.starts_with(&prefix) && reason.len() > prefix.len(),
+        "the row {name}: {reason:?} after {prefix:?}"
+    );
 }
 
 /// `holds_the_document_s_rows` asserts that `registry` holds the rows of the document at `path` in order,
@@ -361,6 +366,7 @@ fn load_agrees(row: &Value) -> Loaded {
         row,
         &loaded_form(&loaded.result),
         &expected(row, &loaded.path),
+        Some(&loaded.path),
     );
     if let Ok(registry) = &loaded.result {
         holds_the_document_s_rows(&loaded.path, registry);
@@ -400,6 +406,7 @@ fn policy_agrees(row: &Value) {
         row,
         &gaps_form(&policy_gaps(registry.rows(), day(row))),
         script(row),
+        None,
     );
 }
 
@@ -424,11 +431,11 @@ fn judge_agrees(row: &Value) {
     let cfgs: Vec<&str> = array(at(row, "cfgs")).iter().map(str_of).collect();
     let module = match at(row, "module") {
         Value::Null => None,
-        module => Some(str_of(module)),
+        module => Some(text_of(module)),
     };
     let ignored = listing(str_of(at(row, "ignored")));
     let found = judge_registry(&registry, &cfgs, module, &ignored, day(row));
-    agrees(row, &gaps_form(&found), script(row));
+    agrees(row, &gaps_form(&found), script(row), None);
 }
 
 /// `load_rule` names the rule of `load_registry` that decides a row's script result.
@@ -523,12 +530,12 @@ fn holds(function: &str, rule_of: fn(&Value) -> &'static str, rule: &str) -> usi
 
 #[test]
 fn a_registry_holds_the_file_s_rows_in_order_each_under_its_key() {
-    assert_eq!(holds("load_registry", load_rule, "loaded"), 31);
+    assert_eq!(holds("load_registry", load_rule, "loaded"), 36);
 }
 
 #[test]
 fn a_text_that_is_no_json_or_lacks_rows_or_baseline_is_an_unreadable_registry() {
-    assert_eq!(holds("load_registry", load_rule, "unreadable"), 12);
+    assert_eq!(holds("load_registry", load_rule, "unreadable"), 14);
     for (name, words) in [
         ("no rows", "the document holds no rows"),
         ("neither rows nor baseline", "the document holds no rows"),
@@ -552,7 +559,7 @@ fn a_baseline_of_another_form_is_a_malformed_registry() {
 
 #[test]
 fn a_baseline_other_than_the_inventory_s_is_an_inventory_mismatch() {
-    assert_eq!(holds("load_registry", load_rule, "baseline"), 5);
+    assert_eq!(holds("load_registry", load_rule, "baseline"), 6);
 }
 
 #[test]
@@ -568,7 +575,7 @@ fn rows_that_are_a_number_a_boolean_or_null_are_a_fault() {
 /// faults at 257 and past `json::MAX_DEPTH` with one sentence.
 #[test]
 fn a_registry_nested_past_the_reader_s_depth_is_a_fault() {
-    assert_eq!(holds("load_registry", load_rule, "nesting"), 4);
+    assert_eq!(holds("load_registry", load_rule, "nesting"), 6);
     let levels = index(at(at(&RECORDED, "recorded"), "script levels"));
     assert_eq!(levels, 989);
     assert_eq!(super::MAX_REGISTRY_DEPTH, 256);
@@ -577,6 +584,12 @@ fn a_registry_nested_past_the_reader_s_depth_is_a_fault() {
     for name in [
         "a registry nested 257 levels",
         "a registry nested 1001 levels",
+        "a replaced rows member nested 300 levels",
+        "a replaced rows member nested one level past the script s",
+        "a registry nested 257 levels at another baseline",
+        "a list nested 257 levels as the document",
+        "a row nesting objects 257 levels",
+        "a member beside the rows nested 257 levels",
     ] {
         let past = load(row("load_registry", name));
         let sentence = crate::text::text!("the registry ", past.path, " nests past 256 levels");
@@ -589,7 +602,7 @@ fn a_registry_nested_past_the_reader_s_depth_is_a_fault() {
 
 #[test]
 fn a_row_without_cfg_target_id_or_cause_text_is_a_tool_failure() {
-    assert_eq!(holds("load_registry", load_rule, "fields"), 25);
+    assert_eq!(holds("load_registry", load_rule, "fields"), 28);
 }
 
 #[test]
@@ -602,7 +615,7 @@ fn a_class_outside_the_classes_is_an_inventory_mismatch() {
 
 #[test]
 fn a_flaky_quarantine_row_s_cause_states_flakiness() {
-    assert_eq!(holds("load_registry", load_rule, "flakiness"), 7);
+    assert_eq!(holds("load_registry", load_rule, "flakiness"), 8);
 }
 
 #[test]
@@ -610,9 +623,10 @@ fn a_key_listed_twice_is_an_inventory_mismatch() {
     assert_eq!(holds("load_registry", load_rule, "twice"), 4);
 }
 
-/// Parsing the `rows` array requires a single allocation larger than the thread's limit of `4 * text.len()`.
-/// The file buffer fits within the limit, so `Error::Fault` identifies the parser's allocation failure; the
-/// control calls `load_registry` with no limit.
+/// The thread's limit is the larger of `4 * text.len()` and twice the file's block size, so the file buffer
+/// and the block buffer of `read` fit within it, while the parser's array of 100,000 `Value`s needs one
+/// request past it; `Error::Fault` therefore identifies the parser's allocation failure. The control calls
+/// `load_registry` with no limit.
 #[test]
 fn a_parse_that_the_allocator_refuses_is_a_fault() {
     let scratch = Scratch::new("selector-registry");
@@ -621,7 +635,11 @@ fn a_parse_that_the_allocator_refuses_is_a_fault() {
     let zeros = vec!["0"; 100_000].join(",");
     let text = format!("{{\"baseline\": \"{baseline}\", \"rows\": [{zeros}]}}");
     write_new(&path, text.as_bytes());
-    let refused = crate::heap::limited(4 * text.len(), || load_registry(&path, baseline));
+    let status = fs::metadata(&path).expect("the registry's status");
+    let block = usize::try_from(status.blksize()).expect("a block size within usize");
+    let limit = (4 * text.len()).max(2 * block);
+    assert!(100_000 * size_of::<Value>() > limit, "{limit} bytes");
+    let refused = crate::heap::limited(limit, || load_registry(&path, baseline));
     let Err(Error::Fault(sentence)) = refused else {
         panic!("the parse is refused: {refused:?}");
     };
@@ -633,15 +651,76 @@ fn a_parse_that_the_allocator_refuses_is_a_fault() {
     ));
 }
 
+#[test]
+fn the_scan_of_the_nesting_asks_no_memory() {
+    let wide = format!("[{}]", vec!["[]"; 100_000].join(","));
+    let deep = format!("{}{}", "[".repeat(5_000), "]".repeat(5_000));
+    let strings = r#"["[[\"", {"a": ["]"]}]"#.to_owned();
+    for (text, levels) in [(&wide, 2), (&deep, 5_000), (&strings, 3)] {
+        let (found, asked) = crate::heap::asked(|| super::depth(text));
+        assert_eq!(
+            (found, asked),
+            (levels, 0),
+            "{}",
+            &text[..text.len().min(40)]
+        );
+    }
+}
+
+/// The script's parse gives `NaN` and `1e400` as the floats NaN and infinity, and a row keeps both.
+#[test]
+fn a_row_keeps_its_floats_that_are_no_finite_number() {
+    let scratch = Scratch::new("selector-registry");
+    let path = scratch.0.join("registry.json");
+    let baseline = str_of(at(committed_document(), "baseline"));
+    let row = r#"{"cfg": "ordinary", "target": "kestrike", "id": "a", "class": "brittle-bound", "cause": NaN, "x": 1e400}"#;
+    let text = format!("{{\"baseline\": \"{baseline}\", \"rows\": [{row}]}}");
+    write_new(&path, text.as_bytes());
+    let registry = load_registry(&path, baseline).expect("the row loads");
+    let object = registry.rows()[0].object();
+    assert!(matches!(object.get("cause"), Some(Value::Float(cause)) if cause.is_nan()));
+    assert_eq!(object.get("x"), Some(&Value::Float(f64::INFINITY)));
+}
+
+#[test]
+fn a_key_orders_by_cfg_then_target_then_id() {
+    let key = |cfg: &str, target: &str, id: &str| Key {
+        cfg: Text::from(cfg),
+        target: Text::from(target),
+        id: Text::from(id),
+    };
+    let mut keys = vec![
+        key("b", "a", "a"),
+        key("a", "b", "a"),
+        key("a", "a", "b"),
+        key("a", "a", "a"),
+    ];
+    keys.sort();
+    let sorted = [
+        ("a", "a", "a"),
+        ("a", "a", "b"),
+        ("a", "b", "a"),
+        ("b", "a", "a"),
+    ]
+    .map(|(cfg, target, id)| key(cfg, target, id));
+    assert_eq!(keys, sorted);
+}
+
 /// `load_registry` requests at most 4096 bytes beyond the cost of reading and parsing the file.
 #[test]
 fn rows_that_are_a_string_or_an_object_are_judged_by_their_first_member() {
     let scratch = Scratch::new("selector-registry");
     let baseline = str_of(at(committed_document(), "baseline"));
     let keys: Vec<String> = (0..100_000).map(|at| format!("\"k{at}\": 0")).collect();
+    let lists: Vec<String> = (0..100_000).map(|at| format!("\"k{at}\": []")).collect();
     for (name, rows, first) in [
         ("string", format!("\"{}\"", "x".repeat(1_000_000)), "'x'"),
         ("object", format!("{{{}}}", keys.join(", ")), "'k0'"),
+        (
+            "object of lists",
+            format!("{{{}}}", lists.join(", ")),
+            "'k0'",
+        ),
     ] {
         let path = scratch.0.join(name);
         let text = format!("{{\"baseline\": \"{baseline}\", \"rows\": {rows}}}");
@@ -740,12 +819,12 @@ fn a_date_whose_limit_passes_the_last_day_is_a_fault() {
 
 #[test]
 fn an_ignored_test_without_a_row_is_an_inventory_mismatch() {
-    assert_eq!(holds("judge_registry", judge_rule, "missing"), 18);
+    assert_eq!(holds("judge_registry", judge_rule, "missing"), 19);
 }
 
 #[test]
 fn the_first_cfg_whose_key_the_registry_holds_gives_a_test_s_row() {
-    assert_eq!(holds("judge_registry", judge_rule, "found"), 29);
+    assert_eq!(holds("judge_registry", judge_rule, "found"), 31);
 }
 
 #[test]
@@ -773,14 +852,14 @@ fn each_stated_row_names_one_of_the_stated_differences() {
         for row in rows(function) {
             if let Some(stated) = stated(row) {
                 assert!(
-                    [WORDS, READ, FAULT, UNASSIGNED, BOUND, NUL].contains(&stated),
+                    [WORDS, READ, FAULT, UNASSIGNED, BOUND, BROKEN, NUL].contains(&stated),
                     "{stated}"
                 );
                 count += 1;
             }
         }
     }
-    assert_eq!(count, 35);
+    assert_eq!(count, 43);
 }
 
 #[test]

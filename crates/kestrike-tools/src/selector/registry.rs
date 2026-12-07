@@ -35,13 +35,18 @@ pub const MAX_QUARANTINE_DAYS: u32 = 90;
 
 const QUARANTINE: &str = "flaky-quarantine";
 
-/// The deepest nesting of arrays and objects that [`load_registry`] takes, below the depth at which the
-/// interpreter's parse of the same text raises; the committed registry nests fewer than ten levels.
+/// The deepest nesting of arrays and objects that [`load_registry`] takes, counted as the brackets of the
+/// text outside strings. Python's `json` module raises `RecursionError` at a depth that its recursion limit
+/// and the frames above the call set, near 990 levels under the default limit; the committed registry
+/// nests fewer than ten levels.
 pub const MAX_REGISTRY_DEPTH: usize = 256;
 const MALFORMED: &str = ": the baseline must be a 40-digit lowercase hexadecimal revision";
 const NEEDS: &str = " needs cfg, target, id and cause text";
 const FLAKY: &str = " is flaky-quarantine but its cause states no flakiness";
 
+/// `Key` names a row by its `cfg`, its `target` (the module for a row of the cfg `loom`) and its `id`. The
+/// derived order compares `cfg`, then `target`, then `id`, the order in which [`judge_registry`] sorts the
+/// rows it finds.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key {
     pub cfg: Text,
@@ -98,11 +103,12 @@ impl Registry {
 /// `baseline`, the baseline's form, the baseline's value, whether `rows` is iterable, and then each row
 /// before its key, and returns the first error:
 ///
-/// - [`Error::Fault`] for a text whose parse the allocator refuses, and for a text nested past
-///   [`MAX_REGISTRY_DEPTH`] levels.
-/// - [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable registry <path>: ` for invalid JSON or a
-///   document missing `rows` or `baseline`, and `malformed registry <path>: ` for a baseline other than 40
-///   lower-case hexadecimal digits.
+/// - [`Error::Fault`] for a text whose parse the allocator refuses, for a text that nests past
+///   [`json::MAX_DEPTH`] levels, and for a JSON text whose brackets outside strings nest past
+///   [`MAX_REGISTRY_DEPTH`] levels, which counts the members that a repeated key replaces.
+/// - [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable registry <path>: ` for invalid JSON that nests
+///   at most [`json::MAX_DEPTH`] levels or a document missing `rows` or `baseline`, and
+///   `malformed registry <path>: ` for a baseline other than 40 lower-case hexadecimal digits.
 /// - [`Error::Refused`] with [`INVENTORY_MISMATCH`] for a baseline other than `baseline`.
 /// - [`Error::Fault`] for `rows` that is a number, a boolean or null.
 /// - For a row: [`Error::Refused`] with [`TOOL_FAILURE`], `registry row <the row's repr> needs cfg, target,
@@ -111,30 +117,17 @@ impl Registry {
 ///
 /// `load_registry` requires a truthy `cause`, of any JSON type; for `flaky-quarantine`, the cause must also
 /// start with `flaky`. A `rows` member that is an empty string or an empty object loads as no rows.
-///
-/// The global allocator handles the copies of row texts, the index's growth and the reasons; a refusal of
-/// one of those allocations aborts the process, and a refusal during the parse is [`Error::Fault`].
 pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
     let text = read(path)?;
     // `read` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.
     let content = text.to_str().expect("a text decoded from UTF-8");
     let parsed = json::try_parse(content).map_err(|unfit| {
-        Error::Fault(text!(
-            "the registry ",
+        fault(
             path,
-            " is refused by the allocator: ",
-            unfit.to_string()
-        ))
+            text!(" is refused by the allocator: ", unfit.to_string()),
+        )
     })?;
-    let deep = || {
-        Error::Fault(text!(
-            "the registry ",
-            path,
-            " nests past ",
-            MAX_REGISTRY_DEPTH,
-            " levels"
-        ))
-    };
+    let deep = || fault(path, text!(" nests past ", MAX_REGISTRY_DEPTH, " levels"));
     let document = parsed.map_err(|error| {
         if error.reason() == json::DEPTH_REASON {
             deep()
@@ -142,7 +135,7 @@ pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
             unreadable(path, &error.to_string())
         }
     })?;
-    if nests_past(&document, MAX_REGISTRY_DEPTH) {
+    if depth(content) > MAX_REGISTRY_DEPTH {
         return Err(deep());
     }
     let Value::Object(mut document) = document else {
@@ -174,17 +167,10 @@ pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
         Value::String(text) => first(
             text.code_points()
                 .next()
-                .and_then(|code| Text::from_code_points([code])),
+                .map(|code| Text::from_code_points([code]).expect("a code point of a text")),
         ),
         Value::Object(object) => first(object.into_members().next().map(|(key, _)| key)),
-        _ => {
-            return Err(Error::Fault(text!(
-                "the registry ",
-                path,
-                " holds rows of type ",
-                kind
-            )));
-        }
+        _ => return Err(fault(path, text!(" holds rows of type ", kind))),
     };
     let mut registry = Registry {
         rows: Vec::new(),
@@ -203,30 +189,31 @@ pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
     Ok(registry)
 }
 
-/// `nests_past` counts the root as depth 1 and returns true if any array or object lies deeper than
-/// `bound`.
-fn nests_past(value: &Value, bound: usize) -> bool {
-    let mut open = vec![(value, 1)];
-    while let Some((value, depth)) = open.pop() {
-        match value {
-            Value::Array(_) | Value::Object(_) if depth > bound => return true,
-            Value::Array(items) => open.extend(containers(items.iter(), depth)),
-            Value::Object(object) => {
-                open.extend(containers(object.iter().map(|(_, member)| member), depth));
+/// `depth` returns the most arrays and objects open at one byte of `text` outside JSON strings, which for
+/// a text that parses is its nesting.
+fn depth(text: &str) -> usize {
+    let (mut depth, mut deepest, mut string, mut escaped) = (0_usize, 0, false, false);
+    for byte in text.bytes() {
+        if string {
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => string = false,
+                _ => {}
             }
+            continue;
+        }
+        match byte {
+            b'"' => string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
-    false
-}
-
-fn containers<'a>(
-    members: impl Iterator<Item = &'a Value>,
-    depth: usize,
-) -> impl Iterator<Item = (&'a Value, usize)> {
-    members
-        .filter(|member| matches!(member, Value::Array(_) | Value::Object(_)))
-        .map(move |member| (member, depth + 1))
+    deepest
 }
 
 fn revision_like(revision: &Text) -> bool {
@@ -254,13 +241,10 @@ fn checked(row: Value) -> Result<Row, Error> {
         Some(Value::String(text)) => Some(text.clone()),
         _ => None,
     };
-    let flaky = |cause: &Value| matches!(cause, Value::String(text) if text.starts_with(&Text::from("flaky")));
-    let cause = object
-        .get("cause")
-        .filter(|cause| python::truthy(cause))
-        .map(flaky);
-    let fields = (string("cfg"), string("target"), string("id"), cause);
-    let (Some(cfg), Some(target), Some(id), Some(flaky)) = fields else {
+    let cause = object.get("cause").is_some_and(python::truthy);
+    let (Some(cfg), Some(target), Some(id), true) =
+        (string("cfg"), string("target"), string("id"), cause)
+    else {
         return Err(incomplete(&Value::Object(object)));
     };
     let class = match object.get("class") {
@@ -283,7 +267,8 @@ fn checked(row: Value) -> Result<Row, Error> {
             text!("registry row ", id, words),
         ));
     };
-    if class == QUARANTINE && !flaky {
+    let flaky = || matches!(object.get("cause"), Some(Value::String(cause)) if cause.as_bytes().starts_with(b"flaky"));
+    if class == QUARANTINE && !flaky() {
         return Err(refused(
             INVENTORY_MISMATCH,
             text!("registry row ", id, FLAKY),
@@ -341,7 +326,9 @@ fn gap_of(row: &Row, today: Day) -> Result<Option<Text>, Error> {
         return Ok(Some(text!(id, " lacks text for ", missing.join(", "))));
     }
     let day = |field: &str| match row.object.get(field) {
-        Some(Value::String(text)) => text.to_str().and_then(Day::parse),
+        Some(Value::String(text)) if text.as_bytes().len() == 10 => {
+            text.to_str().and_then(Day::parse)
+        }
         _ => None,
     };
     let (Some(dated), Some(expiry)) = (day("date"), day("expiry")) else {
@@ -383,7 +370,7 @@ fn gap_of(row: &Row, today: Day) -> Result<Option<Text>, Error> {
 pub fn judge_registry(
     registry: &Registry,
     cfgs: &[&str],
-    module: Option<&str>,
+    module: Option<&Text>,
     ignored: &[(String, Vec<String>)],
     today: Day,
 ) -> Result<Vec<Text>, Error> {
@@ -398,11 +385,17 @@ pub fn judge_registry(
     tests.sort_unstable();
     let (mut found, mut missing) = (Vec::new(), Vec::new());
     for (target, name) in tests {
-        let place = |cfg: &str| if cfg == "loom" { module } else { Some(target) };
+        let place = |cfg: &str| {
+            if cfg == "loom" {
+                module.cloned()
+            } else {
+                Some(Text::from(target))
+            }
+        };
         let row = cfgs.iter().find_map(|&cfg| {
             let key = Key {
                 cfg: Text::from(cfg),
-                target: Text::from(place(cfg)?),
+                target: place(cfg)?,
                 id: Text::from(name),
             };
             registry.get(&key)
@@ -410,7 +403,8 @@ pub fn judge_registry(
         match (row, cfgs.first()) {
             (Some(row), _) => found.push(row),
             (None, Some(&first)) => {
-                let shown = text!(place(first).unwrap_or("None"), ": ", name);
+                let place = place(first).unwrap_or_else(|| Text::from("None"));
+                let shown = text!(place, ": ", name);
                 missing.push(Value::String(shown));
             }
             (None, None) => {
@@ -433,6 +427,10 @@ pub fn judge_registry(
 fn unreadable(path: &Path, words: &str) -> Error {
     let reason = text!("unreadable registry ", path, ": ", words);
     refused(TOOL_FAILURE, reason)
+}
+
+fn fault(path: &Path, words: Text) -> Error {
+    Error::Fault(text!("the registry ", path, words))
 }
 
 fn refused(code: i32, reason: Text) -> Error {
