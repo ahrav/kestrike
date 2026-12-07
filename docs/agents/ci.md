@@ -1602,7 +1602,7 @@ no judged record: one that stood before the run, one another writer made
 during it (the message says it appeared), or this run's record whose removal
 after a failed directory sync is not known to be durable, or whose link
 returned an error behind which the tool could not compare FILE's name with the
-file it wrote, or read FILE's name as absent or as another file while that
+file it wrote, could not remove that file's temporary name, or read FILE's name as absent or as another file while that
 file's link count showed a link (in each
 the message says it may stand). These statements assume a local file system
 with POSIX file and directory sync: the look behind a link error tells files
@@ -1696,7 +1696,7 @@ line feed. The reason ends in `; no record written` except in two cases, in
 each of which this run's record may stand at FILE: the record was linked at
 FILE, the directory sync failed and the record's removal is not known to be
 durable; or the link to FILE's name returned an error and the tool could not
-compare FILE's name with the file it wrote, or read FILE's name as absent or as
+compare FILE's name with the file it wrote, could not remove that file's temporary name, or read FILE's name as absent or as
 another file while that file's link count showed a link, so the link's outcome
 is not known.
 The tool publishes the record as a new file of a random name in FILE's
@@ -1709,11 +1709,10 @@ where they are equal the link was made and the publication goes on; where
 FILE's name is absent the run ends with the error's line, which for the error
 "the name exists" is the line of an entry that appeared; where another file
 stands there it is left as it stands, and the run ends with the line of an
-entry that appeared. Ahead of either of those two ends the tool reads the link
-count of the file it wrote, which is 1 under its random name alone and 2 with
-the link made, and looks at the random name: a count above the one link that
-name accounts for (above 0 where the file no longer stands there), or a count
-or a look that cannot be read, leaves the link's
+entry that appeared. Ahead of either of those two ends the tool removes the
+random name and then reads the link count of the file it wrote, which is 0 once
+no name holds the file: a count above 0, a removal that fails for another
+reason than a name already gone, or a count that cannot be read, leaves the link's
 outcome unknown, and the run ends naming the record that may stand. The look
 tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
@@ -2122,8 +2121,8 @@ the descriptor, with no link followed, and compares it with the device and inode
 keeps open through that read: the same file is a link that was made, and the publication goes on to the directory sync;
 an absent name ends with the error's line, which for the error "the name exists" is the line of an entry that appeared;
 another file is left as it stands, with the line of an entry that appeared; ahead of either of those two ends the judge
-reads the link count of the file it wrote, 1 under its random name alone, and looks at that name: a count above the
-one link the random name accounts for (above 0 where the file no longer stands there), or a failed read of either,
+removes its random name and reads the link count of the file it wrote, 0 once no name holds it: a count above 0, a
+removal that fails for another reason than a name already gone, or a failed read of the count,
 exits 2 naming the record that may stand, as a failed read of the name does. When that sync fails the record is removed
 and the directory
 synced again; when the removal or that sync fails too, the judge exits 2 naming the record that may stand, which is no
