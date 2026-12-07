@@ -26,23 +26,28 @@ const MARKED: Duration = Duration::from_secs(30);
 /// The pause between two looks for `mark`.
 const LOOK: Duration = Duration::from_millis(50);
 
-/// `held` puts a regular `Cargo.lock` in the starting directory `name`; `link` puts there a link
-/// to the regular file `target.lock` beside that directory in its place. `stubs` are further
+/// `lock` is the starting directory `name`'s `Cargo.lock` at the lane's start: a regular file,
+/// none, or a link to the regular file `target.lock` beside that directory. `stubs` are further
 /// stand-ins of `lock-bin`, each a name and a body. With `stop`, the case sends `SIGTERM` to the
 /// lane once the stand-in Cargo has made `mark`, and then makes `go`.
 struct Start<'a> {
-    held: bool,
+    lock: Lock,
     stop: bool,
     name: &'a str,
-    link: bool,
     stubs: &'a [(&'a str, &'a str)],
 }
 
+#[derive(Clone, Copy)]
+enum Lock {
+    Regular,
+    Absent,
+    Linked,
+}
+
 const PLAIN: Start<'static> = Start {
-    held: true,
+    lock: Lock::Regular,
     stop: false,
     name: "root",
-    link: false,
     stubs: &[],
 };
 
@@ -66,11 +71,13 @@ fn lock_lane(lane: &Lane, cargo: &str, start: &Start<'_>) -> (Run, PathBuf) {
     }
     let root = lane.dir().join(start.name);
     made(&root);
-    if start.link {
-        write_new(&lane.path("target.lock"), "# tracked\n");
-        symlink(lane.path("target.lock"), root.join("Cargo.lock")).expect("the link is made");
-    } else if start.held {
-        write_new(&root.join("Cargo.lock"), "# tracked\n");
+    match start.lock {
+        Lock::Regular => write_new(&root.join("Cargo.lock"), "# tracked\n"),
+        Lock::Absent => {}
+        Lock::Linked => {
+            write_new(&lane.path("target.lock"), "# tracked\n");
+            symlink(lane.path("target.lock"), root.join("Cargo.lock")).expect("the link is made");
+        }
     }
     let script = top().join("scripts/rust-lane.sh");
     let mut command = lane.lane(&root, &script, &["toolchains"]);
@@ -110,11 +117,15 @@ fn last_line(step: &Run) -> Option<&str> {
     step.stdout.lines().last()
 }
 
+fn lock_text(root: &Path) -> String {
+    fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads")
+}
+
 #[test]
 fn a_lane_fails_where_the_starting_directory_s_lock_changed_under_it() {
     let lane = Lane::new();
     let (step, root) = lock_lane(&lane, &format!("{APPEND}{VERSION}"), &PLAIN);
-    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
+    let lock = lock_text(&root);
     assert!(
         lock.contains("# resolved\n"),
         "the stand-in Cargo wrote the lock"
@@ -130,11 +141,11 @@ fn a_lane_fails_where_the_starting_directory_s_lock_changed_under_it() {
 fn a_lane_that_starts_with_no_lock_passes_where_a_command_writes_one() {
     let lane = Lane::new();
     let start = Start {
-        held: false,
+        lock: Lock::Absent,
         ..PLAIN
     };
     let (step, root) = lock_lane(&lane, &format!("{APPEND}{VERSION}"), &start);
-    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
+    let lock = lock_text(&root);
     assert!(
         lock.contains("# resolved\n"),
         "the stand-in Cargo wrote the lock"
@@ -143,6 +154,8 @@ fn a_lane_that_starts_with_no_lock_passes_where_a_command_writes_one() {
     assert!(unfailed(&lane));
 }
 
+/// A stand-in Cargo removes `Cargo.lock`: `failure.txt` holds [`LOCK_REASON`], and the assertion
+/// on standard error refuses a diagnostic that names `Cargo.lock`.
 #[test]
 fn a_lock_removed_during_the_lane_counts_as_changed() {
     let lane = Lane::new();
@@ -160,7 +173,7 @@ fn a_lock_removed_during_the_lane_counts_as_changed() {
 fn a_lane_that_fails_keeps_its_own_reason_over_a_changed_lock() {
     let lane = Lane::new();
     let (step, root) = lock_lane(&lane, &format!("{APPEND}exit 3\n"), &PLAIN);
-    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
+    let lock = lock_text(&root);
     assert!(
         lock.contains("# resolved\n"),
         "the stand-in Cargo wrote the lock"
@@ -184,7 +197,7 @@ fn a_stopped_lane_exits_143_with_no_lock_check() {
         ..PLAIN
     };
     let (step, root) = lock_lane(&lane, &cargo, &start);
-    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
+    let lock = lock_text(&root);
     assert!(
         lock.contains("# resolved\n"),
         "the stand-in Cargo wrote the lock"
@@ -205,7 +218,7 @@ fn a_stopped_lane_exits_143_with_no_lock_check() {
 fn a_lane_whose_lock_stays_as_it_was_passes() {
     let lane = Lane::new();
     let (step, root) = lock_lane(&lane, VERSION, &PLAIN);
-    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
+    let lock = lock_text(&root);
     assert_eq!(lock, "# tracked\n");
     assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
     assert!(unfailed(&lane));
@@ -215,7 +228,7 @@ fn a_lane_whose_lock_stays_as_it_was_passes() {
 fn a_lock_rewritten_to_bytes_of_the_same_length_counts_as_changed() {
     let lane = Lane::new();
     let (step, root) = lock_lane(&lane, &format!("{SAME_LENGTH}{VERSION}"), &PLAIN);
-    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
+    let lock = lock_text(&root);
     assert_eq!(lock, "# changed\n", "the stand-in Cargo rewrote the lock");
     let size = fs::metadata(root.join("Cargo.lock")).expect("the lock is read");
     assert_eq!(size.len(), "# tracked\n".len() as u64);
@@ -230,11 +243,11 @@ fn a_lock_rewritten_to_bytes_of_the_same_length_counts_as_changed() {
 fn a_lane_that_starts_with_no_lock_passes_where_a_command_writes_one_of_the_same_length() {
     let lane = Lane::new();
     let start = Start {
-        held: false,
+        lock: Lock::Absent,
         ..PLAIN
     };
     let (step, root) = lock_lane(&lane, &format!("{SAME_LENGTH}{VERSION}"), &start);
-    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
+    let lock = lock_text(&root);
     assert_eq!(lock, "# changed\n", "the stand-in Cargo wrote the lock");
     assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
     assert!(unfailed(&lane));
@@ -263,12 +276,15 @@ fn a_lock_replaced_by_a_link_to_equal_bytes_counts_as_changed() {
         kind.file_type().is_symlink(),
         "the stand-in Cargo left a link"
     );
-    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
+    let lock = lock_text(&root);
     assert_eq!(lock, "# tracked\n");
     assert_eq!(step.code, Some(1), "{}{}", step.stdout, step.stderr);
     assert_eq!(failure(&lane), format!("{LOCK_REASON}\n"));
 }
 
+/// The sibling `root` holds a lock no command changes. A lock check that strips the trailing
+/// newline of the starting directory's name reads that sibling and passes, where this case
+/// expects the lock's reason.
 #[test]
 fn a_lane_started_in_a_directory_whose_name_ends_in_a_newline_checks_that_directory_s_lock() {
     let lane = Lane::new();
@@ -279,7 +295,7 @@ fn a_lane_started_in_a_directory_whose_name_ends_in_a_newline_checks_that_direct
         ..PLAIN
     };
     let (step, root) = lock_lane(&lane, &format!("{APPEND}{VERSION}"), &start);
-    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
+    let lock = lock_text(&root);
     assert!(
         lock.contains("# resolved\n"),
         "the stand-in Cargo wrote the lock"
@@ -304,13 +320,14 @@ fn an_unchanged_lock_in_a_directory_whose_name_ends_in_a_newline_passes() {
     assert!(unfailed(&lane));
 }
 
-/// Its control is the first case of this file, which starts with a regular file in place of the
-/// link.
+/// The lane records a starting digest only for a regular `Cargo.lock`. The append through the
+/// link changes `target.lock`, and the lane passes. Its control is the first case of this file,
+/// which starts with a regular file in place of the link.
 #[test]
 fn a_lane_that_starts_with_a_linked_lock_runs_no_check() {
     let lane = Lane::new();
     let start = Start {
-        link: true,
+        lock: Lock::Linked,
         ..PLAIN
     };
     let (step, _) = lock_lane(&lane, &format!("{APPEND}{VERSION}"), &start);
@@ -329,12 +346,18 @@ fn removed(path: &Path) {
 }
 
 /// Its control arm, in a second [`Lane`] under the host's `sha256sum`, finds the `mark` the
-/// stand-in Cargo makes and the `toolchains.txt` the step writes.
+/// stand-in Cargo makes and the `toolchains.txt` the step writes. The third row prints a digest
+/// and exits 1, so the start's refusal there rests on the exit of `sha256sum`.
 #[test]
 fn a_lane_whose_starting_digest_fails_or_prints_nothing_ends_ahead_of_the_dispatch() {
     let lane = Lane::new();
     let cargo = format!("touch \"$LOCK_MARK\"\n{VERSION}");
-    for (case, body) in [("fails", "exit 1\n"), ("prints nothing", "exit 0\n")] {
+    let rows = [
+        ("fails", "exit 1\n"),
+        ("prints nothing", "exit 0\n"),
+        ("prints a digest and fails", "echo \"0000  -\"\nexit 1\n"),
+    ];
+    for (case, body) in rows {
         for entry in ["evidence", "lock-bin", "root"] {
             removed(&lane.path(entry));
         }

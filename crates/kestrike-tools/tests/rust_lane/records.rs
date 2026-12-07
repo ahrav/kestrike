@@ -21,6 +21,11 @@ fn unguarded_command_failure_writes_evidence() {
     );
     let step = lane.run(lane.lane(top(), Path::new(SCRIPT), &["summary", "fuzz"]));
     assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let stood_in = step
+        .stderr
+        .lines()
+        .any(|line| line == "inventory unreadable");
+    assert!(stood_in, "the stand-in python3 ran: {}", step.stderr);
     assert!(
         lane.path("evidence/failure.txt").exists(),
         "{}",
@@ -55,11 +60,14 @@ fn pin_discovery_failure_writes_evidence() {
         let reason = format!("DPDK metadata unavailable in {}", pkgconfig.display());
         assert!(failure.contains(&reason), "{diagnostic:?}: {failure}");
         assert!(failure.contains(diagnostic), "{diagnostic:?}: {failure}");
+        // Both rows write to the same `failure.txt` and `summary.md`, and the empty diagnostic is
+        // contained in any text, so the exact comparisons tie each row to its own records.
         assert_eq!(failure, format!("{reason}: {diagnostic}\n"));
         let summary = lane.read("summary.md");
         assert!(summary.contains("- red: "), "{diagnostic:?}: {summary}");
-        let red = format!("- red: {reason}: {diagnostic}");
-        assert_eq!(summary.lines().last(), Some(red.as_str()));
+        let red = format!("- red: {reason}: {diagnostic}\n");
+        let last = summary == red || summary.ends_with(&format!("\n{red}"));
+        assert!(last, "{diagnostic:?}: {summary}");
     }
 }
 
