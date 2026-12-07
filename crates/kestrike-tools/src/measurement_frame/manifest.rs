@@ -3,7 +3,8 @@
 //! [`Roots`] holds whether `src/lib.rs` is the library's root, whether Cargo discovers binaries, the
 //! normalized paths of the `bin` tables, and the candidate source paths for each `bin` table whose
 //! path Cargo infers from its name. A text that starts with U+FEFF, that `DeTable::parse` refuses or
-//! that holds an integer with a digit outside its radix gives [`Roots::none`].
+//! that holds an integer with no digit, with a digit outside ASCII or with a digit outside its radix
+//! gives [`Roots::none`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +14,10 @@ use crate::hit_gate::Refusal;
 use crate::paths::normalize;
 use crate::text::text;
 
+/// The crate roots that [`manifest_roots`] reads from one manifest's text. `named` holds the
+/// normalized `path` of each `bin` table. `inferred` holds one list of candidate paths for each
+/// `bin` table that has a text `name` and no `path`, where the package has a non-empty text `name`,
+/// the binary's name holds no `/` and one `bin` table alone gives that name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roots {
     library: bool,
@@ -22,7 +27,8 @@ pub struct Roots {
 }
 
 impl Roots {
-    /// [`manifest_roots`] returns this value for a leading U+FEFF or a TOML parse error. Both flags are
+    /// [`manifest_roots`] returns this value for a leading U+FEFF, for a TOML parse error, and for an
+    /// integer that has no digit or a digit that is no ASCII digit of its radix. Both flags are
     /// false and both sets are empty.
     pub fn none() -> Self {
         Self {
@@ -70,7 +76,18 @@ impl Roots {
 ///
 /// `manifest_roots` returns a fault if spawning the reader thread fails.
 pub fn manifest_roots(manifest: &str) -> Result<Roots, Refusal> {
-    on_stack(STACK, "the manifest's reader thread", || decode(manifest))
+    roots_on(STACK, manifest)
+}
+
+/// `roots_on` returns the roots of `manifest`, which [`decode`] reads on a thread that `roots_on`
+/// starts with a stack of `stack` bytes and joins.
+///
+/// # Errors
+///
+/// `roots_on` returns the fault `the manifest's reader thread does not start: <reason>` when the
+/// thread does not start.
+pub(super) fn roots_on(stack: usize, manifest: &str) -> Result<Roots, Refusal> {
+    on_stack(stack, "the manifest's reader thread", || decode(manifest))
 }
 
 pub(super) fn on_stack<T: Send>(
@@ -93,7 +110,10 @@ pub(super) fn on_stack<T: Send>(
 
 pub(super) const STACK: usize = 64 << 20;
 
-pub(super) fn decode(manifest: &str) -> Roots {
+/// [`roots_on`] is the sole caller of `decode` and runs it as the whole work of a thread, so
+/// `decode` has that thread's stack to itself: [`STACK`] bytes where [`manifest_roots`] starts the
+/// thread.
+fn decode(manifest: &str) -> Roots {
     if manifest.starts_with('\u{feff}') {
         return Roots::none();
     }
@@ -190,14 +210,9 @@ fn text<'t>(table: &'t DeTable<'_>, key: &str) -> Option<&'t str> {
 
 /// `DeTable::parse` keeps an integer's digits as text unchecked: `integers` holds where each integer
 /// of `value` has at least one digit and every digit is ASCII in its radix, as TOML's grammar asks.
-fn integers<'v, 'i>(value: &'v DeTable<'i>) -> bool {
-    let mut pending: Vec<Box<dyn Iterator<Item = &'v DeValue<'i>> + 'v>> =
-        vec![Box::new(value.values().map(|item| item.get_ref()))];
-    while let Some(items) = pending.last_mut() {
-        let Some(value) = items.next() else {
-            pending.pop();
-            continue;
-        };
+fn integers(value: &DeTable<'_>) -> bool {
+    let mut pending: Vec<&DeValue<'_>> = value.values().map(|item| item.get_ref()).collect();
+    while let Some(value) = pending.pop() {
         match value {
             DeValue::Integer(integer) => {
                 let text = integer.as_str();
@@ -210,12 +225,8 @@ fn integers<'v, 'i>(value: &'v DeTable<'i>) -> bool {
                     return false;
                 }
             }
-            DeValue::Array(items) => {
-                pending.push(Box::new(items.iter().map(|item| item.get_ref())))
-            }
-            DeValue::Table(table) => {
-                pending.push(Box::new(table.values().map(|item| item.get_ref())));
-            }
+            DeValue::Array(items) => pending.extend(items.iter().map(|item| item.get_ref())),
+            DeValue::Table(table) => pending.extend(table.values().map(|item| item.get_ref())),
             _ => {}
         }
     }

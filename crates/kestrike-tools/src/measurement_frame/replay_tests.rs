@@ -3,9 +3,12 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::replay;
+use super::{recorded, replay};
 use crate::json::{self, Value};
+use crate::measurement_frame::lister::rust_declarations;
+use crate::measurement_frame::tracked_tree::{sources, starts};
 use crate::paths::tests::{Scratch, names_in};
+use crate::python::hexdigest;
 use crate::text::Text;
 
 /// `printed` starts the stand-in at `cargo` with no argument and an empty standard input, and
@@ -72,4 +75,35 @@ fn the_cargo_stand_in_prints_one_record_whatever_characters_its_path_holds() {
             "{name}: the link prints the record"
         );
     }
+}
+
+/// Under a directory whose name holds an apostrophe, a quotation mark and a backslash, one listing
+/// through the two stand-ins returns the rows recorded for its source, and the lister appends that
+/// source's digest to `listed.log` as its one line.
+#[test]
+fn one_listing_runs_through_stand_ins_built_under_a_name_with_quotes_and_a_backslash() {
+    let scratch = Scratch::new("replay-lookup");
+    let directory = scratch.0.join("it's \"q\\u");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .expect("the directory is made");
+    let cargo = replay(&directory);
+    let mut sources = sources(&directory).with_cargo(cargo.into_os_string());
+    let source = "mod a;\n";
+    let digest = hexdigest(source.as_bytes());
+    let Value::Object(rows) = recorded("rows") else {
+        panic!("the recorded rows are an object");
+    };
+    let listed: String = rust_declarations(&mut sources, source)
+        .expect("the source is listed")
+        .iter()
+        .map(|row| format!("{}\t{}\t{}\n", row.build(), row.kind(), row.text()))
+        .collect();
+    assert_eq!(listed, "production\tmodule\tmod a\n");
+    assert_eq!(
+        rows.get(&digest),
+        Some(&Value::String(Text::from(listed.as_str())))
+    );
+    assert_eq!(starts(&directory.join("rust/listed.log")), [digest]);
 }

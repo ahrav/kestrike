@@ -302,8 +302,6 @@ fn a_text_that_starts_with_u_feff_gives_no_root_though_the_reader_takes_it() {
         .strip_prefix('\u{feff}')
         .expect("the text starts with U+FEFF");
     assert_eq!(bare, row("lib_path_integer").0);
-    let bare = manifest_roots(bare).expect("the reader thread starts");
-    assert_eq!(bare, agreed("lib_path_integer"));
     assert_eq!(agreed("bom_inside"), agreed("lib_path_integer"));
 }
 
@@ -322,6 +320,13 @@ fn only_autobins() -> Roots {
     Roots {
         autobins: true,
         ..Roots::none()
+    }
+}
+
+fn only_autobins_and_library() -> Roots {
+    Roots {
+        library: true,
+        ..only_autobins()
     }
 }
 
@@ -485,6 +490,20 @@ fn signed_and_radix_integers_pass_and_a_prefix_without_digits_anywhere_gives_no_
 }
 
 #[test]
+fn a_prefix_without_digits_behind_a_valid_integer_of_a_table_gives_no_root() {
+    let (malformed, valid) = (
+        "integer_behind_valid_key_of_table",
+        "integer_behind_valid_key_of_table_valid",
+    );
+    let text = row(malformed).0;
+    assert!(text.ends_with("[x]\na = 1\nb = 0x\n"), "{text}");
+    assert_eq!(row(valid).0, text.replacen("b = 0x\n", "b = 0x1\n", 1));
+    assert!(DeTable::parse(&text).is_ok());
+    assert_eq!(agreed(malformed), Roots::none());
+    assert_eq!(agreed(valid), only_autobins_and_library());
+}
+
+#[test]
 fn an_escape_of_toml_1_1_decodes_to_its_character() {
     for (name, path) in [
         ("toml11_escape_x_bin", "src/x.rs"),
@@ -564,4 +583,24 @@ fn a_thread_that_does_not_start_is_a_fault_that_names_it() {
         super::on_stack(1 << 20, "the case's thread", || 7).ok(),
         Some(7)
     );
+    let Err(refusal) = super::roots_on(1 << 62, "") else {
+        panic!("a stack of 2^62 bytes starts no thread");
+    };
+    assert_eq!(refusal.kind(), crate::hit_gate::Kind::Fault);
+    assert!(
+        refusal.sentence().starts_with(&crate::text::Text::from(
+            "the manifest's reader thread does not start: "
+        )),
+        "{refusal:?}"
+    );
+    assert_eq!(super::roots_on(1 << 20, "").ok(), Some(agreed("empty")));
+}
+
+#[test]
+fn a_panic_on_the_started_thread_resumes_on_its_caller() {
+    let caught = std::panic::catch_unwind(|| {
+        super::on_stack(1 << 20, "the case's thread", || std::panic::panic_any(7_u8))
+    });
+    let payload = caught.expect_err("the panic reaches the caller");
+    assert_eq!(payload.downcast_ref::<u8>(), Some(&7));
 }

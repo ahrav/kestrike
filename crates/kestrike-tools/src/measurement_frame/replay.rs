@@ -1,3 +1,7 @@
+//! The stand-in lister appends the digest of each input to `listed.log` in the directory of its
+//! replies. It writes a recorded refusal to standard error and exits 2, and for an input with no
+//! recorded reply it writes `replay: no rows for <digest>` to standard error and exits 2.
+
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
