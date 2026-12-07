@@ -6,8 +6,10 @@
 
 mod case;
 mod dispatch;
+pub mod fill;
 pub mod forms;
 mod projection;
+pub mod put;
 mod settings;
 
 #[cfg(test)]

@@ -33,7 +33,7 @@ struct Writer {
 }
 
 /// Each `case.qnt` text is the case module of one directed and one seeded trace of the model.
-const WRITERS: [Writer; 10] = [
+const WRITERS: [Writer; 12] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -317,7 +317,66 @@ const WRITERS: [Writer; 10] = [
             "module watchdogCase {\n  import watchdog(BOUND = 10).* from \"./watchdog\"\n}\n",
         ),
     },
+    Writer {
+        tool: "fill_fixtures",
+        style: Style::Record,
+        count: 9,
+        recipes: &[
+            "replacement",
+            "exhausted",
+            "full",
+            "in_progress",
+            "second_record",
+        ],
+        model: "fill",
+        fixtures: "crates/kestrike/src/storage/fill_replay_fixtures",
+        directed: (
+            "second_record",
+            "module fillCase {\n  import fill(BOUND = 5).* from \"./fill\"\n  action recipe = any \
+             {\n    all { Set(0).contains(turn), begin(0) },\n    all { Set(1, 2, 4).contains(turn), \
+             begin(1) },\n    all { Set(3).contains(turn), revoke(1) },\n  }\n}\n",
+        ),
+        seeded: (
+            "step_d",
+            "module fillCase {\n  import fill(BOUND = 8).* from \"./fill\"\n}\n",
+        ),
+    },
+    Writer {
+        tool: "put_fixtures",
+        style: Style::Record,
+        count: 17,
+        recipes: &[
+            "published",
+            "out_of_order",
+            "successor",
+            "failed_header",
+            "failed_payload",
+            "cancel_draining",
+            "cancel_authority",
+            "conflict_ended",
+            "conflict_draining",
+            "revoked_at_data",
+            "revoked_failed",
+            "revoked_at_completion",
+            "revoked_behind_base",
+            "revoked_behind_base_failed",
+        ],
+        model: "put",
+        fixtures: "crates/kestrike/src/net/put_replay_fixtures",
+        directed: (
+            "cancel_authority",
+            "module putCase {\n  import put(BOUND = 2).* from \"./put\"\n  action recipe = any {\n    \
+             all { Set(0).contains(turn), begin },\n    all { Set(1).contains(turn), cancel },\n  \
+             }\n}\n",
+        ),
+        seeded: (
+            "step_b",
+            "module putCase {\n  import put(BOUND = 10).* from \"./put\"\n}\n",
+        ),
+    },
 ];
+
+const SEEDED_BOUNDS: [(&str, &str); 1] = [("put_fixtures", "10")];
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -463,6 +522,10 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
         .collect::<Vec<_>>();
     call.push(format!("{}Case", writer.model));
     let directed = matches!(record.get("recipe"), Some(Value::Array(recipe)) if !recipe.is_empty());
+    let steps = SEEDED_BOUNDS
+        .iter()
+        .find(|&&(tool, _)| tool == writer.tool && !directed)
+        .map_or(steps, |&(_, bound)| bound.to_owned());
     match (directed, writer.style) {
         (true, _) => call.extend(["--step".to_owned(), "recipe".to_owned()]),
         (false, Style::Record) => call.extend(["--step".to_owned(), "step".to_owned()]),
@@ -1018,6 +1081,108 @@ fn a_long_trace_exits_1_naming_the_trace() {
         stderr(&result),
         "marklog_fixtures: partly_landed: the trace stopped before its final action\n"
     );
+}
+
+fn resized(trace: &Committed, count: usize) -> String {
+    let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
+        panic!("a reply parses as an object");
+    };
+    let Some(Value::Array(states)) = data.get_mut("states") else {
+        panic!("a reply holds states");
+    };
+    let last = states.last().cloned().expect("a trace has states");
+    states.resize(count, last);
+    json::text(&Value::Object(data))
+}
+
+/// The put writer stops at the first step-count mismatch, reports the actual and declared counts, and
+/// preserves Quint's reply bytes. For an eight-state `step_a` reply, the fill writer reports that the
+/// trace stopped before its final action.
+#[test]
+fn a_put_trace_of_another_count_than_its_declared_one_exits_1_with_both_counts() {
+    let put = &WRITERS[11];
+    for (name, count, held, declared, later) in [
+        ("published", 7, "6", 7, "out_of_order"),
+        ("step_a", 5, "4", 5, "step_b"),
+        ("step_a", 11, "10", 5, "step_b"),
+        ("step_a", 0, "-1", 5, "step_b"),
+    ] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, put, &output, |trace| {
+            if trace.name == name {
+                resized(trace, count)
+            } else {
+                reply(trace)
+            }
+        });
+        let result = write_traces(put, &quint, &output);
+        assert_eq!(result.status.code(), Some(1), "{name} of {count} states");
+        assert_eq!(
+            stderr(&result),
+            format!(
+                "put_fixtures: {name}: the trace holds {held} steps, not the {declared} declared\n"
+            )
+        );
+        assert_eq!(
+            fs::read(output.join(format!("{name}.itf.json"))).expect("Quint's trace stays"),
+            fs::read(scratch.0.join(format!("replies/{name}.reply"))).expect("the reply reads")
+        );
+        assert!(!output.join(later).exists(), "{name} of {count} states");
+        if name == "step_a" {
+            assert_eq!(
+                fs::read(output.join("published.itf.json")).expect("an earlier trace stays"),
+                committed_trace(put, "published").bytes
+            );
+        }
+    }
+    let fill = &WRITERS[10];
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let quint = stand_in(&scratch.0, fill, &output, |trace| {
+        if trace.name == "step_a" {
+            resized(trace, 8)
+        } else {
+            reply(trace)
+        }
+    });
+    let result = write_traces(fill, &quint, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        "fill_fixtures: step_a: the trace stopped before its final action\n"
+    );
+}
+
+/// On JSON or UTF-8 decoding failure, the put writer exits with status 1 and reports the trace name and
+/// the decoder's error message. The fill writer names the trace's file for the same reply.
+#[test]
+fn a_put_reply_that_the_reader_refuses_exits_1_naming_the_trace_and_the_readers_words() {
+    for (bytes, words) in [
+        (b"{".to_vec(), json::parse("{").unwrap_err().to_string()),
+        (
+            vec![0xff],
+            String::from_utf8(vec![0xff]).unwrap_err().to_string(),
+        ),
+    ] {
+        for writer in [&WRITERS[11], &WRITERS[10]] {
+            let scratch = Scratch::new();
+            let output = scratch.0.join("out");
+            let quint = stand_in(&scratch.0, writer, &output, reply);
+            let first = writer.recipes[0];
+            fs::write(scratch.0.join(format!("replies/{first}.reply")), &bytes)
+                .expect("the reply is written");
+            let result = write_traces(writer, &quint, &output);
+            assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+            let expected = if writer.tool == "put_fixtures" {
+                format!("put_fixtures: {first}: the trace quint wrote is not JSON: {words}\n")
+            } else {
+                let file = output.join(format!("{first}.itf.json"));
+                format!("{}: {}: {words}\n", writer.tool, file.display())
+            };
+            assert_eq!(stderr(&result), expected);
+        }
+    }
 }
 
 #[test]

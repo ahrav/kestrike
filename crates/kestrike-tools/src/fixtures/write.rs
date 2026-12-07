@@ -69,6 +69,7 @@ pub struct Trace {
     name: String,
     seed: u64,
     steps: usize,
+    declared: Option<usize>,
     recipe: Option<&'static [&'static str]>,
     case: String,
     meta: Vec<(&'static str, Value)>,
@@ -111,9 +112,16 @@ impl Trace {
             name,
             seed,
             steps,
+            declared: None,
             recipe,
             meta,
         }
+    }
+
+    /// `max_steps` bounds the run; `steps` specifies the trace length.
+    pub fn declared(mut self, max_steps: usize) -> Self {
+        self.declared = Some(max_steps);
+        self
     }
 
     pub fn recipe(&self) -> Option<&'static [&'static str]> {
@@ -225,17 +233,24 @@ pub(crate) fn generate(
         let args = arguments(model, trace, &Path::new("..").join(&leaf));
         quint::run(quint, &args, &directory, model.style.stdout(), model.limit)
             .map_err(|failure| format!("{}: {failure}", trace.name))?;
-        let (mut data, mode) = read_trace(&file)?;
+        let (mut data, mode) = read_trace(&file, trace)?;
         let states = data
             .get("states")
             .ok_or_else(|| format!("{}: the trace has no key 'states'", file.display()))?;
         let count = python::len(states)
             .ok_or_else(|| format!("{}: 'states' has no length", file.display()))?;
         if trace.steps.checked_add(1) != Some(count) {
-            return Err(format!(
-                "{}: the trace stopped before its final action",
-                trace.name
-            ));
+            return Err(match trace.declared {
+                None => format!("{}: the trace stopped before its final action", trace.name),
+                Some(_) => format!(
+                    "{}: the trace holds {} steps, not the {} declared",
+                    trace.name,
+                    count
+                        .checked_sub(1)
+                        .map_or_else(|| "-1".into(), |held| held.to_string()),
+                    trace.steps
+                ),
+            });
         }
         rewrite(&mut data, trace).map_err(at(&file))?;
         // Quint's other `#meta` fields record the time of the run, so the written trace replaces them with
@@ -309,7 +324,7 @@ fn actions(recipe: &[&str]) -> Value {
 fn arguments(model: &Model, trace: &Trace, out: &Path) -> Vec<OsString> {
     let main = format!("{}Case", model.name);
     let seed = format!("{:#x}", trace.seed);
-    let steps = trace.steps.to_string();
+    let steps = trace.declared.unwrap_or(trace.steps).to_string();
     let step: &[&str] = match (trace.recipe, model.style) {
         (Some(_), _) => &["--step", "recipe"],
         (None, Style::Record) => &["--step", "step"],
@@ -363,17 +378,24 @@ fn clear(file: &Path) -> io::Result<()> {
 }
 
 /// `read_trace` returns the trace at `file` with the permission bits (`0o777`) of the file it read.
-fn read_trace(file: &Path) -> Result<(Object, u32), String> {
+fn read_trace(file: &Path, trace: &Trace) -> Result<(Object, u32), String> {
     let mut opened = File::open(file).map_err(at(file))?;
     let mode = opened.metadata().map_err(at(file))?.permissions().mode() & 0o777;
     let mut bytes = Vec::new();
     opened.read_to_end(&mut bytes).map_err(at(file))?;
-    let text = String::from_utf8(bytes).map_err(at(file))?;
-    match json::parse(&text).map_err(at(file))? {
-        Value::Object(data) => Ok((data, mode)),
-        _ => Err(format!(
+    let parsed = String::from_utf8(bytes)
+        .map_err(|error| error.to_string())
+        .and_then(|text| json::parse(&text).map_err(|error| error.to_string()));
+    match (parsed, trace.declared) {
+        (Ok(Value::Object(data)), _) => Ok((data, mode)),
+        (Ok(_), _) => Err(format!(
             "{}: the trace is a JSON value other than an object",
             file.display()
+        )),
+        (Err(error), None) => Err(format!("{}: {error}", file.display())),
+        (Err(error), Some(_)) => Err(format!(
+            "{}: the trace quint wrote is not JSON: {error}",
+            trace.name
         )),
     }
 }
