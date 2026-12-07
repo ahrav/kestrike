@@ -793,9 +793,10 @@ bash scripts/tool.sh python-rise --base BASE [--head HEAD]
 The tool reads each commit on the first-parent line from `BASE`, not included, to `HEAD`, included, and
 compares it with its first parent. `HEAD` is the default head, each name is a full commit id or a name
 Git resolves to one commit, and a `BASE` that the walk from the head along first parents does not reach
-is refused. Git finds the repository from the caller's working directory and Git environment, and the
-tool reads commits alone, so the work tree and the index take no part. In a commit, a path whose name
-ends in `.py` fails in three cases:
+is refused. Git finds the repository from the caller's working directory and Git environment. The tool
+reads commits, and of the work tree only the attributes by which Git decides whether it counts a path's
+lines: an attribute that marks a `.py` path as binary makes its change fail as one Git counts no lines
+for. In a commit, a path whose name ends in `.py` fails in three cases:
 
 - The commit adds the path. The difference is read with renames turned off, so a renamed file is a
   deleted path and an added one.

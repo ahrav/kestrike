@@ -1,0 +1,166 @@
+//! A reply of Git that has another form than the read takes, or a Git child that fails, refuses
+//! the range. Each row puts a stand-in in the place of `git` for one command of the read.
+
+use super::history::{judged, refused, row, stood_in};
+use crate::scan_research_artifacts::Repo;
+
+const NEW: &str = "scripts/new.py";
+
+/// `rowed` makes a repository whose head adds [`NEW`] with its row file at the file's count, so
+/// the read of its one commit lists the entries, counts the lines and reads the two blobs.
+fn rowed(name: &str) -> (Repo, String, String) {
+    let repo = Repo::new(name);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(&[(NEW, "a = 1\nb = 2\n"), (row(NEW).as_str(), "2\n")]);
+    let read = judged(&repo, &base, &head).expect("the range has a verdict");
+    assert_eq!((read.commits, read.files, read.faults.len()), (1, 1, 0));
+    (repo, base, head)
+}
+
+#[test]
+fn a_listing_of_entries_of_another_form_is_refused() {
+    let (repo, base, head) = rowed("raw");
+    let id = "1".repeat(40);
+    let zero = "0".repeat(40);
+    let added = format!(":000000 100644 {zero} {id} A\0{NEW}\0");
+    for reply in [
+        added.trim_end_matches('\0').to_owned(),
+        format!("{added}{added}"),
+        format!(":000000 100644 {zero} {id} A\0"),
+        format!(":000000 100644 {zero} {id} A\0\0"),
+        format!(":100644 100644 {id} {id} R100\0scripts/a.py\0{NEW}\0"),
+        format!(":100644 100644 {id} {id} X\0{NEW}\0"),
+        format!("000000 100644 {zero} {id} A\0{NEW}\0"),
+        format!(":000000 100644 {zero} {} A\0{NEW}\0", &id[..12]),
+        format!(":000000 10064 {zero} {id} A\0{NEW}\0"),
+        format!(":000000 100644 {zero} {id}\0{NEW}\0"),
+        format!(":000000 100644 {zero} {id} A \0{NEW}\0"),
+        format!("{added}\n"),
+    ] {
+        let environ = stood_in(&repo, "--raw", reply.as_bytes(), "", 0);
+        assert_eq!(
+            refused(&environ, &base, &head),
+            format!("git diff-tree --raw {base} {head}: a record has another form"),
+            "{reply:?}"
+        );
+    }
+}
+
+#[test]
+fn a_count_of_lines_of_another_form_is_refused() {
+    let (repo, base, head) = rowed("numstat");
+    for reply in [
+        String::new(),
+        format!("2\t0\t{NEW}"),
+        format!("2\t0\t{NEW}\0002\t0\t{NEW}\0"),
+        format!("2\t0\t{}\0", row(NEW)),
+        format!("-\t0\t{NEW}\0"),
+        format!("2\t-\t{NEW}\0"),
+        format!("+2\t0\t{NEW}\0"),
+        format!("2 \t0\t{NEW}\0"),
+        format!("\t0\t{NEW}\0"),
+        format!("18446744073709551616\t0\t{NEW}\0"),
+        "2\t0\t\0".to_owned(),
+        "2\t0\0".to_owned(),
+        format!("2 0 {NEW}\0"),
+    ] {
+        let environ = stood_in(&repo, "--numstat", reply.as_bytes(), "", 0);
+        assert_eq!(
+            refused(&environ, &base, &head),
+            format!("git diff-tree --numstat {base} {head}: a record has another form"),
+            "{reply:?}"
+        );
+    }
+}
+
+#[test]
+fn a_first_parent_listing_or_a_commit_s_name_of_another_form_is_refused() {
+    let (repo, base, head) = rowed("line");
+    let other = "1".repeat(40);
+    for reply in [
+        format!("{other} {base}\n"),
+        format!("{head} {}\n", &base[..12]),
+        format!("{head} {base} x\n"),
+        format!("{head}  {base}\n"),
+        format!("{head} {other}\n{base}\n"),
+    ] {
+        let environ = stood_in(&repo, "rev-list", reply.as_bytes(), "", 0);
+        assert_eq!(
+            refused(&environ, &base, &head),
+            format!("git rev-list --first-parent --parents {head}: a line has another form"),
+            "{reply:?}"
+        );
+    }
+    for reply in [String::new(), format!("{head}\n")] {
+        let environ = stood_in(&repo, "rev-list", reply.as_bytes(), "", 0);
+        assert_eq!(
+            refused(&environ, &base, &head),
+            format!("the base {base} is not on the first-parent line of the head {head}"),
+            "a listing that ends ahead of the base: {reply:?}"
+        );
+    }
+    for reply in [
+        String::new(),
+        head.clone(),
+        format!("{head}\n{head}\n"),
+        format!("{}\n", &head[..12]),
+        format!("{}\n", head.to_uppercase()),
+        format!(" {head}\n"),
+    ] {
+        let environ = stood_in(&repo, "rev-parse", reply.as_bytes(), "", 0);
+        assert_eq!(
+            refused(&environ, "main~1", "main"),
+            "--base 'main~1' names no single commit",
+            "{reply:?}"
+        );
+    }
+}
+
+#[test]
+fn a_blob_git_does_not_read_and_a_git_child_that_fails_are_refused() {
+    let (repo, base, head) = rowed("blobs");
+    let ids = [
+        repo.git(&["rev-parse", &format!("{head}:{}", row(NEW))]),
+        repo.git(&["rev-parse", &format!("{head}:{NEW}")]),
+    ];
+    let missing = format!("{} missing\n{} missing\n", ids[0], ids[1]);
+    let tree = format!("{} tree 0\n\n{} blob 0\n\n", ids[0], ids[1]);
+    for reply in [missing, tree] {
+        let environ = stood_in(&repo, "cat-file", reply.as_bytes(), "", 0);
+        assert_eq!(
+            refused(&environ, &base, &head),
+            format!(
+                "git cat-file --batch: {} or {} is no blob Git reads",
+                ids[0], ids[1]
+            ),
+            "{reply:?}"
+        );
+    }
+    for (word, command) in [
+        (
+            "rev-parse",
+            "rev-parse --verify --end-of-options".to_owned(),
+        ),
+        (
+            "rev-list",
+            format!("rev-list --first-parent --parents {head}"),
+        ),
+        (
+            "--raw",
+            "diff-tree -r -z --no-renames --no-relative".to_owned(),
+        ),
+        (
+            "--numstat",
+            "diff-tree -r -z --no-renames --no-relative".to_owned(),
+        ),
+        ("cat-file", "cat-file --batch".to_owned()),
+    ] {
+        let environ = stood_in(&repo, word, b"", "fatal: no\nobject\n", 3);
+        let refusal = refused(&environ, &base, &head);
+        assert!(
+            refusal.starts_with(&format!("git {command}"))
+                && refusal.ends_with(": fatal: no\nobject"),
+            "{word}: {refusal}"
+        );
+    }
+}

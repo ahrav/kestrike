@@ -3,7 +3,7 @@
 
 use kestrike_tools::tools::python_rise::ROWS;
 
-use super::history::{row, started};
+use super::history::{row, started, stood_in};
 use crate::pre_push_checks::push::{BINARY, finished, spawn_with_input};
 use crate::scan_research_artifacts::Repo;
 
@@ -202,4 +202,30 @@ fn a_refused_command_line_exits_2_with_the_usage_and_the_help_exits_0() {
             run.stdout
         );
     }
+}
+
+#[test]
+fn a_git_error_of_two_lines_is_one_line_on_standard_error() {
+    let (repo, base) = held("lines");
+    let head = repo.commit(&[("crates/demo/src/lib.rs", "// one\n")]);
+    let environ = stood_in(&repo, "rev-list", b"", "fatal: no\nobject\n", 3);
+    let mut command = std::process::Command::new(BINARY);
+    command
+        .env_clear()
+        .envs(environ)
+        .arg(&repo.temp)
+        .arg("python-rise")
+        .args(["--base", &base])
+        .current_dir(&repo.repo);
+    let run = finished(spawn_with_input(&mut command, ""));
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr),
+        (
+            Some(2),
+            "",
+            format!(
+                "python-rise: git rev-list --first-parent --parents {head}: fatal: no\\nobject\n"
+            )
+        )
+    );
 }

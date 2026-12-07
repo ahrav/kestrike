@@ -76,8 +76,8 @@ fn other(command: &str, parent: &str, commit: &str) -> Refusal {
 ///
 /// # Errors
 ///
-/// `commit` refuses a reply other than one full object id and one line feed, as Git gives for a
-/// negated revision.
+/// `commit` returns Git's failure for a `rev` that Git resolves to no commit. It refuses a reply
+/// other than one full object id and one line feed, as Git gives for a negated revision.
 fn commit(environ: &Environ, option: &str, rev: &OsStr) -> Result<String, Refusal> {
     let mut named = rev.to_owned();
     named.push("^{commit}");
@@ -102,8 +102,9 @@ fn commit(environ: &Environ, option: &str, rev: &OsStr) -> Result<String, Refusa
 ///
 /// # Errors
 ///
-/// `line` refuses a `base` that the walk from `head` along first parents does not reach, and a
-/// listing whose next commit is not the first parent of the one before.
+/// `line` refuses a `base` that the walk from `head` along first parents does not reach, a
+/// listing whose next commit is not the first parent of the one before, and a line that holds a
+/// word other than a full object id.
 fn line(environ: &Environ, base: &str, head: &str) -> Result<Vec<(String, String)>, Refusal> {
     let listed = git::git(environ, &["rev-list", "--first-parent", "--parents", head])?;
     let mut pairs = Vec::new();

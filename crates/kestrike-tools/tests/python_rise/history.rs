@@ -55,3 +55,54 @@ pub fn removed(repo: &Repo, path: &str) -> String {
     repo.git(&["rm", "-q", "--", path]);
     repo.commit(&[] as &[(&str, &str)])
 }
+
+/// A stand-in `git` for one word of a command line: where an argument is `STAND_WORD`, it
+/// writes the bytes of the file `STAND_REPLY` to standard output and those of `STAND_ERROR` to
+/// standard error and exits with `STAND_EXIT`; every other command line goes to the `git` of
+/// `STAND_PATH`, the search path of the repository's own children.
+const STAND_IN: &str = r#"#!/bin/sh
+PATH=$STAND_PATH
+export PATH
+for word in "$@"; do
+  if [ "$word" = "$STAND_WORD" ]; then
+    cat "$STAND_REPLY"
+    cat "$STAND_ERROR" >&2
+    exit "$STAND_EXIT"
+  fi
+done
+exec git "$@"
+"#;
+
+/// `stood_in` is the environment of [`judged`] with the stand-in `git` ahead of every other:
+/// a Git child whose command line holds `word` answers `reply` on standard output and `error`
+/// on standard error and exits with `exit`. The stand-in's files stand in a directory the call
+/// makes under the repository's scratch directory, and a writer child holds the script's one
+/// descriptor for writing, so the script starts whatever child another case forks meanwhile.
+pub fn stood_in(repo: &Repo, word: &str, reply: &[u8], error: &str, exit: u8) -> Environ {
+    let stand = crate::pre_push_checks::push::fresh(&repo.temp, "stand-in-");
+    crate::restart::executable(&stand.join("git"), STAND_IN);
+    std::fs::write(stand.join("reply"), reply).expect("the reply is written");
+    std::fs::write(stand.join("error"), error).expect("the error text is written");
+    let mut environ = environ(repo);
+    let path = kestrike_tools::environ::get(&environ, "PATH")
+        .cloned()
+        .expect("the repository's children have a PATH");
+    for (name, value) in [
+        ("STAND_PATH", path),
+        ("STAND_WORD", OsString::from(word)),
+        ("STAND_REPLY", stand.join("reply").into_os_string()),
+        ("STAND_ERROR", stand.join("error").into_os_string()),
+        ("STAND_EXIT", OsString::from(exit.to_string())),
+        ("PATH", stand.into_os_string()),
+    ] {
+        kestrike_tools::environ::set(&mut environ, name, value);
+    }
+    environ
+}
+
+/// `refused` reads the range from `base` to `head` in `environ` and returns the refusal's text.
+pub fn refused(environ: &Environ, base: &str, head: &str) -> String {
+    read(environ, OsStr::new(base), OsStr::new(head))
+        .expect_err("the range is refused")
+        .to_string()
+}

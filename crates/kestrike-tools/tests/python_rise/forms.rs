@@ -193,3 +193,26 @@ fn a_base_and_a_head_are_names_git_resolves_to_one_commit_each() {
         );
     }
 }
+
+#[test]
+fn a_path_an_attribute_marks_as_binary_fails_where_it_changes() {
+    let (repo, base) = held("attribute");
+    let head = repo.commit(&[(FILE, "one\nthree\n")]);
+    assert_eq!(faults(&repo, &base, &head), [] as [&str; 0]);
+    repo.write(b".git/info/attributes", b"*.py -diff\n");
+    assert_eq!(
+        faults(&repo, &base, &head),
+        [format!(
+            "{head} {FILE}: lines not counted, Git reads the file as binary: no count shows \
+             that the commit adds no more lines than it removes"
+        )],
+        "the commit removes one line, and under the attribute Git counts none"
+    );
+    repo.write(b".git/info/attributes", b"*.py diff\n");
+    let nul = repo.commit(&[(FILE, &b"one\n\0\n"[..])]);
+    assert_eq!(
+        faults(&repo, &head, &nul),
+        [] as [&str; 0],
+        "under an attribute that marks the path as text Git counts the lines of a file with a NUL"
+    );
+}

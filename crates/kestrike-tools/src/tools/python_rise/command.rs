@@ -99,9 +99,11 @@ fn ended(read: &Result<Range, Refusal>) -> (u8, String, String) {
 }
 
 /// `run` reads the range of `--base` and `--head`, `HEAD` by default, in this process's
-/// environment and working directory, and returns the code of [`ended`]. It returns 120 where a
-/// write to a stream fails. `run` installs the SIGXFSZ handler before parsing arguments and
-/// returns 2 if handler installation fails and the diagnostic reaches standard error.
+/// environment and working directory, and returns the code of [`ended`]. The help goes to
+/// standard output with exit 0, and a refused command line to standard error with exit 2. It
+/// returns 120 where a write to a stream fails. `run` installs the SIGXFSZ handler before
+/// parsing arguments and returns 2 if handler installation fails and the diagnostic reaches
+/// standard error.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let fail = |text: &str, code: u8| emit(stderr.as_fd(), text).map_or(120, |()| code);
