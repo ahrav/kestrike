@@ -5,15 +5,19 @@
 //! The grammar: `^` as the pattern's first character; `$`; a literal, which is any character but
 //! `\ ^ $ . [ ] ( ) { } | * + ?`; the escapes `\.`, `\[`, `\]`, `\{` and `\}` as literals and `\S`,
 //! `\d` and `\w` as classes; `.`; a bracket class of single characters and ranges `a-b`, with `-` as
-//! its last item a literal; a capturing group `(...)`, a group `(?:...)`, a lookahead `(?=...)` and a
-//! negative lookahead `(?!...)`, inside which `Parser::group` refuses a capturing group, nested to at
-//! most [`MAX_NESTING`]; alternation `|`, with empty alternatives; and the greedy quantifiers `*`,
-//! `+`, `?` and `{n}`, with `n` at most [`MAX_COUNT`], behind a literal, an escape, `.`, a class or a
-//! group whose body cannot match the empty text.
+//! its last item a literal, where the parser rejects an initial `^`, an escape, `[`, a range ending
+//! in `-`, and a doubled `&`, `|` or `~` behind the class's first item; a capturing group `(...)`, a
+//! group `(?:...)`, a lookahead `(?=...)` and a negative lookahead `(?!...)`, inside which
+//! `Parser::group` refuses a capturing group, nested to at most [`MAX_NESTING`]; alternation `|`,
+//! with empty alternatives; and the greedy quantifiers `*`, `+`, `?` and `{n}`, with `n` at most
+//! [`MAX_COUNT`], behind a literal, an escape, `.`, a class or a group. A quantified group needs, in
+//! each alternative, an item that consumes a character each time it runs, and holds no capturing
+//! group inside a lookahead.
 //!
 //! The search tries alternatives from left to right, and a quantifier takes all it can and gives back
-//! one item at a time. The search tests a lookahead once at its position without advancing, and a
-//! positive one keeps what its groups captured. `^` holds at the line's start,
+//! one item at a time. A lookahead consumes nothing; once its body holds, the search keeps that path
+//! of the body and drops the body's other alternatives, and a positive lookahead keeps what its groups
+//! captured. `^` holds at the line's start,
 //! `$` at its end and ahead of one final line feed, and `.` takes any character but a line feed. `\d`,
 //! `\w` and `\S` hold the members that Python 3.9's `re` gives them in a `str` pattern. Spans count
 //! code points of the line. The backtracking state stands in a vector on the heap, and the call depth
@@ -26,10 +30,11 @@ use crate::classes::{Class, NONSPACE};
 use crate::python::{DIGIT, WORD};
 
 /// The most steps one call of [`Pattern::search`] takes over all its start positions, where a step is
-/// one test of the line at one position by a literal, a class, `.`, `^`, `$` or a lookahead. If another
-/// step would exceed the bound, the matcher stops the search and returns [`StepsExceeded`]. The
-/// patterns of the test inventory and of its self-test take at most 2,849 steps on the lines their
-/// rows' tests print.
+/// one instruction of the compiled pattern run at one position, a jump and the final match aside. If
+/// another step would exceed the bound, the matcher stops the search and returns [`StepsExceeded`].
+/// A step pushes at most two backtracking frames of 24 bytes each, so a search holds at most
+/// 805,306,368 bytes of frames. On the lines of the recorded rows, the patterns of the test inventory
+/// and of its self-test take at most 3,183 steps.
 pub const MAX_STEPS: u64 = 16_777_216;
 
 /// The deepest nesting of groups and lookaheads that [`Pattern::compile`] reads. A search calls itself
@@ -39,6 +44,10 @@ pub const MAX_NESTING: usize = 32;
 /// The largest `n` of a count `{n}`. A repeat that runs its count takes at least `n` steps, so a count
 /// above [`MAX_STEPS`] could never complete.
 pub const MAX_COUNT: u64 = MAX_STEPS;
+
+/// The maximum number of decimal digits in `{n}`, including leading zeros. Above this limit,
+/// `Pattern::compile` refuses the count whatever its value.
+pub const MAX_COUNT_DIGITS: usize = 4300;
 
 static DIGITS: LazyLock<Class> = LazyLock::new(|| Class::new(&DIGIT));
 static WORDS: LazyLock<Class> = LazyLock::new(|| Class::new(&WORD));
@@ -73,15 +82,11 @@ impl fmt::Display for GrammarRefusal {
 
 impl std::error::Error for GrammarRefusal {}
 
+/// The fault of a search that needs a step past its bound, the steps of every start position counted
+/// together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepsExceeded {
     bound: u64,
-}
-
-impl StepsExceeded {
-    pub fn bound(&self) -> u64 {
-        self.bound
-    }
 }
 
 impl fmt::Display for StepsExceeded {
@@ -137,7 +142,8 @@ pub struct Pattern {
     anchored: bool,
 }
 
-/// A class that a literal, an escape or a bracket class tests.
+/// A class that an escape or a bracket class tests. `Ranges` holds sorted, disjoint ranges, which
+/// `contains` searches by bisection.
 #[derive(Debug, Clone)]
 enum Set {
     Digit,
@@ -147,23 +153,46 @@ enum Set {
 }
 
 impl Set {
+    /// Sorts `ranges` and joins each range that overlaps or adjoins the one ahead of it.
+    fn ranges(mut ranges: Vec<(char, char)>) -> Self {
+        ranges.sort_unstable();
+        let mut joined: Vec<(char, char)> = Vec::with_capacity(ranges.len());
+        for (low, high) in ranges {
+            match joined.last_mut() {
+                Some(last) if u32::from(low) <= u32::from(last.1) + 1 => last.1 = last.1.max(high),
+                _ => joined.push((low, high)),
+            }
+        }
+        Set::Ranges(joined)
+    }
+
     fn contains(&self, c: char) -> bool {
         match self {
             Set::Digit => DIGITS.contains(c),
             Set::Word => WORDS.contains(c),
             Set::NonSpace => NONSPACES.contains(c),
-            Set::Ranges(ranges) => ranges.iter().any(|&(low, high)| low <= c && c <= high),
+            Set::Ranges(ranges) => {
+                let at = ranges.partition_point(|&(_, high)| high < c);
+                ranges.get(at).is_some_and(|&(low, _)| low <= c)
+            }
         }
     }
 }
 
-/// The parsed form of an item.
-enum Node {
+/// A test of the line at one position. Where it holds, `Char`, `Any` and `Set` take the character
+/// there, and `Start` and `End` take none.
+#[derive(Debug, Clone)]
+enum Test {
     Start,
     End,
     Char(char),
     Any,
     Set(Set),
+}
+
+/// The parsed form of an item.
+enum Node {
+    Test(Test),
     /// `capture` holds the capturing group's 1-based number.
     Group {
         capture: Option<usize>,
@@ -190,11 +219,7 @@ enum Quantifier {
 /// One instruction of a compiled program; a jump names the index of its target.
 #[derive(Debug, Clone)]
 enum Op {
-    Start,
-    End,
-    Char(char),
-    Any,
-    Set(Set),
+    Test(Test),
     /// Continue at the first target, and at the second when the first fails.
     Split(usize, usize),
     Jump(usize),
@@ -229,8 +254,7 @@ impl Pattern {
         if parser.at < parser.chars.len() {
             return Err(parser.refusal(parser.at, "a `)` that closes no group"));
         }
-        let anchored =
-            matches!(body.as_slice(), [only] if matches!(only.first(), Some(Node::Start)));
+        let anchored = matches!(body.as_slice(), [only] if matches!(only.first(), Some(Node::Test(Test::Start))));
         let mut compiler = Compiler::default();
         compiler.alternation(&body);
         compiler.program.push(Op::Match);
@@ -247,7 +271,11 @@ impl Pattern {
         self.groups
     }
 
-    /// The match at the leftmost start of `line`, within [`MAX_STEPS`] steps.
+    /// The match at the leftmost start of `line`, within [`MAX_STEPS`] steps. `Ok(None)` is a search
+    /// that found no match: an anchored search tries position 0 alone, and an unanchored one tries
+    /// every position through the line's end. One call copies the line as code points, four bytes
+    /// each, before its first step, so its time and memory grow with the line beside the bound of
+    /// steps.
     pub fn search(&self, line: &str) -> Result<Option<Match>, StepsExceeded> {
         self.search_within(line, MAX_STEPS).map(|(found, _)| found)
     }
@@ -261,6 +289,7 @@ impl Pattern {
             line: &chars,
             slots: [None; 2],
             counters: vec![0; self.counters],
+            stack: Vec::new(),
             steps: 0,
             bound,
         };
@@ -282,6 +311,14 @@ impl Pattern {
         }
         Ok((None, machine.steps))
     }
+}
+
+/// The kind of a group, read from the text behind its `(`; `Capture` holds the group's 1-based
+/// number.
+enum Kind {
+    Plain,
+    Capture(usize),
+    Look { negative: bool },
 }
 
 /// `at` indexes the next character of `chars`; `groups` counts the capturing groups read so far, and
@@ -336,28 +373,35 @@ impl Parser {
             unreachable!("a sequence reads an item ahead of the text's end alone");
         };
         match c {
-            '^' if at == 0 => Ok(Node::Start),
+            '^' if at == 0 => Ok(Node::Test(Test::Start)),
             '^' => Err(self.refusal(at, "`^` behind the pattern's first character")),
-            '$' => Ok(Node::End),
-            '.' => Ok(Node::Any),
+            '$' => Ok(Node::Test(Test::End)),
+            '.' => Ok(Node::Test(Test::Any)),
             '[' => self.class(at),
             '(' => self.group(at, depth),
             '\\' => self.escape(at),
             '*' | '+' | '?' => Err(self.refusal(at, "a quantifier with no item to repeat")),
+            '{' if self.count(at)?.is_some() => {
+                Err(self.refusal(at, "a quantifier with no item to repeat"))
+            }
             '{' => Err(self.refusal(at, "a `{` that opens no count `{n}`")),
             ']' => Err(self.refusal(at, "a `]` outside a class")),
             '}' => Err(self.refusal(at, "a `}` that closes no count")),
-            c => Ok(Node::Char(c)),
+            c => Ok(Node::Test(Test::Char(c))),
         }
     }
 
     fn escape(&mut self, at: usize) -> Result<Node, GrammarRefusal> {
         match self.next() {
             None => Err(self.refusal(at, "a `\\` at the pattern's end")),
-            Some(c @ ('.' | '[' | ']' | '{' | '}')) => Ok(Node::Char(c)),
-            Some('d') => Ok(Node::Set(Set::Digit)),
-            Some('w') => Ok(Node::Set(Set::Word)),
-            Some('S') => Ok(Node::Set(Set::NonSpace)),
+            Some(c @ ('.' | '[' | ']' | '{' | '}')) => Ok(Node::Test(Test::Char(c))),
+            Some('d') => Ok(Node::Test(Test::Set(Set::Digit))),
+            Some('w') => Ok(Node::Test(Test::Set(Set::Word))),
+            Some('S') => Ok(Node::Test(Test::Set(Set::NonSpace))),
+            Some(c) if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => Err(self.refusal(
+                at,
+                &format!("the escape `\\` before U+{:04X}", u32::from(c)),
+            )),
             Some(c) => Err(self.refusal(at, &format!("the escape `\\{c}`"))),
         }
     }
@@ -377,14 +421,11 @@ impl Parser {
                 ']' if ranges.is_empty() => {
                     return Err(self.refusal(here, "a `]` first in a class"));
                 }
-                ']' => return Ok(Node::Set(Set::Ranges(ranges))),
+                ']' => return Ok(Node::Test(Test::Set(Set::ranges(ranges)))),
                 '\\' => return Err(self.refusal(here, "an escape inside a class")),
                 '[' => return Err(self.refusal(here, "a `[` inside a class")),
-                '-' if self.peek() == Some(']') => ranges.push(('-', '-')),
-                '-' => {
-                    return Err(
-                        self.refusal(here, "a `-` that opens no range ahead of a class's `]`")
-                    );
+                '&' | '|' | '~' if !ranges.is_empty() && self.peek() == Some(low) => {
+                    return Err(self.refusal(here, "a doubled `&`, `|` or `~` inside a class"));
                 }
                 _ if self.peek() == Some('-')
                     && !matches!(self.chars.get(self.at + 1), None | Some(']')) =>
@@ -401,6 +442,13 @@ impl Parser {
                     }
                     ranges.push((low, high));
                 }
+                '-' if self.peek() == Some(']') => ranges.push(('-', '-')),
+                '-' => {
+                    return Err(self.refusal(
+                        here,
+                        "a `-` that neither opens a range nor stands last in the class",
+                    ));
+                }
                 _ => ranges.push((low, low)),
             }
         }
@@ -411,14 +459,14 @@ impl Parser {
         if depth == MAX_NESTING {
             return Err(self.refusal(at, &format!("a group nested deeper than {MAX_NESTING}")));
         }
-        let (look, capture) = if self.peek() == Some('?') {
+        let kind = if self.peek() == Some('?') {
             self.at += 1;
             match (self.next(), self.peek()) {
-                (Some(':'), _) => (None, None),
-                (Some('='), _) => (Some(false), None),
-                (Some('!'), _) => (Some(true), None),
+                (Some(':'), _) => Kind::Plain,
+                (Some('='), _) => Kind::Look { negative: false },
+                (Some('!'), _) => Kind::Look { negative: true },
                 (Some('<'), Some('=' | '!')) => return Err(self.refusal(at, "a lookbehind")),
-                (Some('<' | 'P'), Some('<')) | (Some('<'), _) => {
+                (Some('<'), _) | (Some('P'), Some('<')) => {
                     return Err(self.refusal(at, "a named group"));
                 }
                 (Some('P'), Some('=')) => return Err(self.refusal(at, "a named reference")),
@@ -433,18 +481,25 @@ impl Parser {
             return Err(self.refusal(at, "a capturing group inside a negative lookahead"));
         } else {
             self.groups += 1;
-            (None, Some(self.groups))
+            Kind::Capture(self.groups)
         };
         let outer = self.negative;
-        self.negative |= look == Some(true);
+        self.negative |= matches!(kind, Kind::Look { negative: true });
         let body = self.alternation(depth + 1)?;
         self.negative = outer;
         if self.next() != Some(')') {
             return Err(self.refusal(at, "a group with no closing `)`"));
         }
-        Ok(match look {
-            Some(negative) => Node::Look { negative, body },
-            None => Node::Group { capture, body },
+        Ok(match kind {
+            Kind::Look { negative } => Node::Look { negative, body },
+            Kind::Plain => Node::Group {
+                capture: None,
+                body,
+            },
+            Kind::Capture(number) => Node::Group {
+                capture: Some(number),
+                body,
+            },
         })
     }
 
@@ -462,10 +517,16 @@ impl Parser {
             _ => return Ok(item),
         };
         match item {
-            Node::Start | Node::End => {
+            Node::Test(Test::Start | Test::End) => {
                 return Err(self.refusal(at, "a quantifier behind `^` or `$`"));
             }
             Node::Look { .. } => return Err(self.refusal(at, "a quantifier behind a lookahead")),
+            _ if captures_in_lookahead(&item, false) => {
+                return Err(self.refusal(
+                    at,
+                    "a capturing group inside a lookahead inside a repeated group",
+                ));
+            }
             _ if nullable(&item) => {
                 return Err(self.refusal(
                     at,
@@ -494,6 +555,12 @@ impl Parser {
         let digits = &self.chars[at + 1..];
         let width = digits.iter().take_while(|c| c.is_ascii_digit()).count();
         match digits.get(width) {
+            Some('}') if width > MAX_COUNT_DIGITS => {
+                return Err(self.refusal(
+                    at,
+                    &format!("a count written with more than {MAX_COUNT_DIGITS} digits"),
+                ));
+            }
             Some('}') if width > 0 => {}
             Some(',') => return Err(self.refusal(at, "a count range `{m,n}`")),
             _ => return Ok(None),
@@ -510,17 +577,36 @@ impl Parser {
     }
 }
 
+/// Whether `node` holds a capturing group inside a lookahead; `inside` holds below a lookahead.
+fn captures_in_lookahead(node: &Node, inside: bool) -> bool {
+    match node {
+        Node::Group { capture, body } => {
+            (inside && capture.is_some())
+                || body
+                    .iter()
+                    .flatten()
+                    .any(|item| captures_in_lookahead(item, inside))
+        }
+        Node::Look { body, .. } => body
+            .iter()
+            .flatten()
+            .any(|item| captures_in_lookahead(item, true)),
+        Node::Repeat { item, .. } => captures_in_lookahead(item, inside),
+        _ => false,
+    }
+}
+
+/// Whether `node` can match the empty text, read by its syntax: `^`, `$` and a lookahead consume
+/// nothing. `Parser::quantified` refuses a repeat of such an item.
 fn nullable(node: &Node) -> bool {
     match node {
-        Node::Start | Node::End | Node::Look { .. } => true,
-        Node::Char(_) | Node::Any | Node::Set(_) => false,
+        Node::Test(test) => matches!(test, Test::Start | Test::End),
+        Node::Look { .. } => true,
         Node::Group { body, .. } => body.iter().any(|items| items.iter().all(nullable)),
-        Node::Repeat { item, quantifier } => {
-            matches!(
-                quantifier,
-                Quantifier::Star | Quantifier::Optional | Quantifier::Count(0)
-            ) || nullable(item)
-        }
+        Node::Repeat { quantifier, .. } => matches!(
+            quantifier,
+            Quantifier::Star | Quantifier::Optional | Quantifier::Count(0)
+        ),
     }
 }
 
@@ -558,11 +644,7 @@ impl Compiler {
 
     fn node(&mut self, node: &Node) {
         match node {
-            Node::Start => self.program.push(Op::Start),
-            Node::End => self.program.push(Op::End),
-            Node::Char(c) => self.program.push(Op::Char(*c)),
-            Node::Any => self.program.push(Op::Any),
-            Node::Set(set) => self.program.push(Op::Set(set.clone())),
+            Node::Test(test) => self.program.push(Op::Test(test.clone())),
             Node::Group { capture, body } => {
                 let saves = *capture == Some(1);
                 if saves {
@@ -632,13 +714,15 @@ enum Frame {
     Counter { counter: usize, old: u64 },
 }
 
-/// The state of one search: `slots` hold group 1's start and end, and `steps` counts the steps taken
-/// over every start position against `bound`.
+/// The state of one search: `slots` hold group 1's start and end; `stack` holds the frames of each
+/// run in progress, a nested lookahead's run above its caller's; `steps` counts the steps over every
+/// start position against `bound`.
 struct Machine<'a> {
     program: &'a [Op],
     line: &'a [char],
     slots: [Option<usize>; 2],
     counters: Vec<u64>,
+    stack: Vec<Frame>,
     steps: u64,
     bound: u64,
 }
@@ -653,36 +737,24 @@ impl Machine<'_> {
     }
 
     /// Runs the program from `pc` at position `at` to its first [`Op::Match`] and returns the position
-    /// there, or `None` once every branch has failed. Each failure restores the slots and counters to
-    /// their values at the branch it resumes, so the slots on a match are those of its own path.
+    /// there, or `None` once every branch has failed. The run's frames stand on `stack` above the
+    /// length `base` it found there, and it truncates `stack` to `base` before it returns `Ok`. A
+    /// failure restores the slots and counters to their values at the branch it resumes, so the slots
+    /// on a match are those of its own path. The caller of a run that returns `None` resets the slots.
     fn run(&mut self, mut pc: usize, mut at: usize) -> Result<Option<usize>, StepsExceeded> {
         let program = self.program;
-        let mut stack = Vec::new();
-        loop {
+        let base = self.stack.len();
+        let mut resumes = 0_usize;
+        let end = loop {
             let held = match &program[pc] {
-                Op::Start => {
+                Op::Test(test) => {
                     self.step()?;
-                    at == 0
-                }
-                Op::End => {
-                    self.step()?;
-                    let len = self.line.len();
-                    at == len || (at + 1 == len && self.line[at] == '\n')
-                }
-                Op::Char(c) => {
-                    self.step()?;
-                    self.advance(&mut at, |found| found == *c)
-                }
-                Op::Any => {
-                    self.step()?;
-                    self.advance(&mut at, |found| found != '\n')
-                }
-                Op::Set(set) => {
-                    self.step()?;
-                    self.advance(&mut at, |found| set.contains(found))
+                    self.test(test, &mut at)
                 }
                 Op::Split(first, second) => {
-                    stack.push(Frame::Resume { pc: *second, at });
+                    self.step()?;
+                    self.stack.push(Frame::Resume { pc: *second, at });
+                    resumes += 1;
                     pc = *first;
                     continue;
                 }
@@ -691,19 +763,13 @@ impl Machine<'_> {
                     continue;
                 }
                 Op::Save(slot) => {
-                    stack.push(Frame::Slot {
-                        slot: *slot,
-                        old: self.slots[*slot],
-                    });
-                    self.slots[*slot] = Some(at);
+                    self.step()?;
+                    self.write_slot(resumes, *slot, Some(at));
                     true
                 }
                 Op::CountStart(counter) => {
-                    stack.push(Frame::Counter {
-                        counter: *counter,
-                        old: self.counters[*counter],
-                    });
-                    self.counters[*counter] = 0;
+                    self.step()?;
+                    self.write_counter(resumes, *counter, 0);
                     true
                 }
                 Op::Count {
@@ -711,32 +777,28 @@ impl Machine<'_> {
                     times,
                     exit,
                 } => {
+                    self.step()?;
                     let count = self.counters[*counter];
                     if count == *times {
                         pc = *exit;
                         continue;
                     }
-                    stack.push(Frame::Counter {
-                        counter: *counter,
-                        old: count,
-                    });
-                    self.counters[*counter] = count + 1;
+                    self.write_counter(resumes, *counter, count + 1);
                     true
                 }
-                // A nested run returns at `Op::Match` with its slot changes intact, so the outer stack
-                // takes one undo frame for each slot that a held positive lookahead changed.
+                // A nested run returns at `Op::Match` with its slot changes intact. For a held
+                // positive lookahead, `write_slot` records the old value of each slot it changed on
+                // this run's stack while `resumes` is above 0.
                 Op::Look { negative, next } => {
                     self.step()?;
                     let before = self.slots;
                     let found = self.run(pc + 1, at)?.is_some();
+                    let after = self.slots;
+                    self.slots = before;
                     if found && !*negative {
-                        for (slot, &old) in before.iter().enumerate() {
-                            if self.slots[slot] != old {
-                                stack.push(Frame::Slot { slot, old });
-                            }
+                        for (slot, value) in after.into_iter().enumerate() {
+                            self.write_slot(resumes, slot, value);
                         }
-                    } else {
-                        self.slots = before;
                     }
                     if found != *negative {
                         pc = *next;
@@ -744,34 +806,64 @@ impl Machine<'_> {
                     }
                     false
                 }
-                Op::Match => return Ok(Some(at)),
+                Op::Match => break Some(at),
             };
             if held {
                 pc += 1;
                 continue;
             }
-            loop {
-                match stack.pop() {
-                    None => return Ok(None),
-                    Some(Frame::Resume {
-                        pc: resumed,
-                        at: from,
-                    }) => {
-                        pc = resumed;
-                        at = from;
-                        break;
-                    }
-                    Some(Frame::Slot { slot, old }) => self.slots[slot] = old,
-                    Some(Frame::Counter { counter, old }) => self.counters[counter] = old,
-                }
-            }
-        }
+            let Some((resumed, from)) = self.backtrack(base) else {
+                break None;
+            };
+            resumes -= 1;
+            pc = resumed;
+            at = from;
+        };
+        self.stack.truncate(base);
+        Ok(end)
     }
 
-    fn advance(&self, at: &mut usize, test: impl Fn(char) -> bool) -> bool {
-        let held = self.line.get(*at).is_some_and(|&c| test(c));
-        *at += usize::from(held);
-        held
+    /// Pops the frames above `base` down to the latest branch, undoing each write on the way, and
+    /// returns the branch's program and line positions, or `None` once no branch is left.
+    fn backtrack(&mut self, base: usize) -> Option<(usize, usize)> {
+        while self.stack.len() > base {
+            match self.stack.pop()? {
+                Frame::Resume { pc, at } => return Some((pc, at)),
+                Frame::Slot { slot, old } => self.slots[slot] = old,
+                Frame::Counter { counter, old } => self.counters[counter] = old,
+            }
+        }
+        None
+    }
+
+    fn write_slot(&mut self, resumes: usize, slot: usize, value: Option<usize>) {
+        let old = self.slots[slot];
+        if resumes > 0 && old != value {
+            self.stack.push(Frame::Slot { slot, old });
+        }
+        self.slots[slot] = value;
+    }
+
+    fn write_counter(&mut self, resumes: usize, counter: usize, value: u64) {
+        let old = self.counters[counter];
+        if resumes > 0 && old != value {
+            self.stack.push(Frame::Counter { counter, old });
+        }
+        self.counters[counter] = value;
+    }
+
+    /// Whether `test` holds at `at`; a holding test that takes a character moves `at` past it.
+    fn test(&self, test: &Test, at: &mut usize) -> bool {
+        let line = self.line;
+        let taken = match test {
+            Test::Start => return *at == 0,
+            Test::End => return *at == line.len() || (*at + 1 == line.len() && line[*at] == '\n'),
+            Test::Char(c) => line.get(*at) == Some(c),
+            Test::Any => line.get(*at).is_some_and(|&c| c != '\n'),
+            Test::Set(set) => line.get(*at).is_some_and(|&c| set.contains(c)),
+        };
+        *at += usize::from(taken);
+        taken
     }
 }
 

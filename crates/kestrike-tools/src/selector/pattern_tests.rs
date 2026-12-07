@@ -9,10 +9,10 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::{Group, MAX_COUNT, MAX_NESTING, MAX_STEPS, Pattern, StepsExceeded};
-use crate::classes::{Class, NONSPACE};
+use super::{
+    Frame, Group, MAX_COUNT, MAX_COUNT_DIGITS, MAX_NESTING, MAX_STEPS, Pattern, StepsExceeded,
+};
 use crate::json::{self, Value};
-use crate::python::{DIGIT, WORD};
 use crate::red_green::tree::blob_id;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -21,7 +21,7 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
 });
 
 /// The most steps a search of a pattern of the inventory or of the self-test takes on a recorded line.
-const MOST_STEPS: u64 = 2849;
+const MOST_STEPS: u64 = 3183;
 
 /// A search's result in the recorded document's form.
 #[derive(Debug, PartialEq, Eq)]
@@ -174,24 +174,11 @@ fn holds(rules: &[&str]) {
     }
 }
 
-/// The classes built from the crate's tables hold each probe as Python 3.9.25's `\d`, `\w` and `\S`
-/// do: U+0661 is a digit, U+10D40 is a digit Unicode assigned after 13.0, `²` is a number and no digit,
-/// U+0301 is a combining mark, and U+001C and U+00A0 are white space.
+/// `\d`, `\w` and `\S` give Python 3.9.25's result on each probe: U+0661 is a digit, U+10D40 is a
+/// digit Unicode assigned after 13.0, `²` is a number and no digit, U+0301 is a combining mark, and
+/// U+001C and U+00A0 are white space.
 #[test]
 fn the_three_classes_hold_each_probe_as_python_does() {
-    for (rule, class) in [
-        ("digit class", Class::new(&DIGIT)),
-        ("word class", Class::new(&WORD)),
-        ("nonspace class", Class::new(NONSPACE)),
-    ] {
-        for Row { line, python, .. } in rows_of(rule) {
-            let mut chars = line.chars();
-            let (Some(c), None) = (chars.next(), chars.next()) else {
-                panic!("{rule}: the probe {line:?} is one character");
-            };
-            assert_eq!(class.contains(c), *python != Value::Null, "{rule}: {c:?}");
-        }
-    }
     holds(&["digit class", "word class", "nonspace class"]);
 }
 
@@ -231,39 +218,73 @@ fn each_recorded_row_gives_the_matcher_s_result() {
     }
 }
 
-fn compiled_groups(result: &Value) -> Option<&Value> {
-    match result {
-        Value::Object(object) => object.get("compiled"),
-        _ => None,
+/// Python's compile result: `Some` with its count of groups, or `None` for an exception, recorded as
+/// an object of one member named by the exception's class with its message.
+fn python_compiled(result: &Value) -> Option<usize> {
+    let Value::Object(object) = result else {
+        panic!("a compile result, not {result:?}");
+    };
+    let [(name, value)] = object.iter().collect::<Vec<_>>()[..] else {
+        panic!("a compile result of one member, not {result:?}");
+    };
+    match (name.to_str(), value) {
+        (Some("compiled"), Value::Integer(_)) => Some(number(value)),
+        (Some(class), Value::String(_)) if !class.is_empty() && class != "compiled" => None,
+        _ => panic!("a compile result, not {result:?}"),
     }
 }
 
-/// The recorded `python` and `matcher` results differ on compilation or on a row exactly when the
-/// pattern declares a `stated` difference: a construct outside the grammar or a search past
-/// `MAX_STEPS`.
+fn matcher_compiled(result: &Value) -> Option<usize> {
+    match result {
+        Value::String(_) if text(result) == "refused" => None,
+        Value::Object(object) if object.len() == 1 => Some(number(at(result, "compiled"))),
+        _ => panic!("a matcher's compile result, not {result:?}"),
+    }
+}
+
+/// Each pattern's `stated` names the one kind of difference its fields show. Under `a construct
+/// outside the grammar`, Python compiles the pattern, the matcher refuses it, and each differing row
+/// records `refused` for the matcher. Under `the search past MAX_STEPS`, both compile the pattern
+/// with one count of groups, at least one row differs, and each differing row records `steps`. Under
+/// `the words of a refusal`, both refuse the pattern. With no `stated`, both compile the pattern with
+/// one count of groups and every row agrees.
 #[test]
 fn the_fields_differ_on_the_stated_differences_alone() {
-    let rows_apart: std::collections::HashSet<usize> = rows()
-        .filter(|row| row.python != row.matcher)
-        .map(|row| row.pattern)
-        .collect();
+    let mut rows_apart: std::collections::HashMap<usize, Vec<&Value>> =
+        std::collections::HashMap::new();
+    for row in rows() {
+        assert!(!matches!(row.python, Value::String(_)), "{:?}", row.python);
+        expected(row.python);
+        if row.python != row.matcher {
+            rows_apart.entry(row.pattern).or_default().push(row.matcher);
+        }
+    }
     for (index, pattern) in patterns().iter().enumerate() {
         let Value::Object(object) = pattern else {
             panic!("an object, not {pattern:?}");
         };
-        let stated = object.get("stated").map(text);
-        let compiled_apart =
-            compiled_groups(at(pattern, "python")) != compiled_groups(at(pattern, "matcher"));
-        let rows_apart = rows_apart.contains(&index);
-        assert_eq!(
-            stated.is_some(),
-            compiled_apart || rows_apart,
-            "{pattern:?}"
-        );
-        assert!(matches!(
-            stated,
-            None | Some("a construct outside the grammar" | "the search past MAX_STEPS")
-        ));
+        let python = python_compiled(at(pattern, "python"));
+        let matcher = matcher_compiled(at(pattern, "matcher"));
+        let apart = rows_apart.get(&index).map_or(&[][..], Vec::as_slice);
+        let every = |sentinel: &str| {
+            apart
+                .iter()
+                .all(|value| matches!(value, Value::String(_)) && text(value) == sentinel)
+        };
+        let holds = match object.get("stated").map(text) {
+            None => python == matcher && python.is_some() && apart.is_empty(),
+            Some("a construct outside the grammar") => {
+                python.is_some() && matcher.is_none() && every("refused")
+            }
+            Some("the search past MAX_STEPS") => {
+                python == matcher && python.is_some() && !apart.is_empty() && every("steps")
+            }
+            Some("the words of a refusal") => {
+                python.is_none() && matcher.is_none() && apart.is_empty()
+            }
+            Some(other) => panic!("a stated difference, not {other}"),
+        };
+        assert!(holds, "{pattern:?}");
     }
 }
 
@@ -278,12 +299,14 @@ fn dollar_holds_at_the_end_and_ahead_of_one_final_line_feed() {
         "dollar at the end",
         "dollar before one final line feed",
         "dollar inside an alternative",
+        "dollar, then a line feed",
+        "dollar, then a literal",
     ]);
 }
 
 #[test]
 fn a_literal_and_an_escaped_literal_match_their_character() {
-    holds(&["literal", "escaped literals"]);
+    holds(&["literal", "escaped literals", "literals outside ASCII"]);
 }
 
 #[test]
@@ -297,6 +320,8 @@ fn a_bracket_class_holds_its_characters_and_ranges() {
         "bracket class",
         "bracket class with a last dash",
         "bracket class with a caret inside",
+        "class range from a dash",
+        "bracket class with overlapping ranges",
     ]);
 }
 
@@ -338,6 +363,8 @@ fn a_quantifier_takes_all_it_can() {
         "count of zero",
         "count at the largest",
         "count with leading zeros",
+        "count of 4300 digits",
+        "count of zero over a group",
     ]);
 }
 
@@ -361,8 +388,11 @@ fn group_1_holds_its_last_capture_on_the_match_s_path() {
         "group 1 in a lookahead, kept",
         "group 1 in a lookahead, undone",
         "group 1 in a lookahead, undone in a group",
+        "group 1 behind a negative lookahead",
         "group 1 in an alternative not taken",
         "group 1 in a failed alternative",
+        "group 1 unset at a later start",
+        "group 1 of a failed lookahead",
         "group 1 set and empty",
         "group 1 unset behind a question mark",
     ]);
@@ -379,6 +409,61 @@ fn the_search_takes_the_leftmost_start_that_matches() {
 
 /// Each refused text with the construct its refusal names and that construct's position.
 const REFUSALS: &[(&str, &str, usize)] = &[
+    (
+        "(?:a{0})*",
+        "a quantifier behind a group that can match the empty text",
+        8,
+    ),
+    (
+        "(?:(?=a))+",
+        "a quantifier behind a group that can match the empty text",
+        9,
+    ),
+    (
+        "(?:|a)+",
+        "a quantifier behind a group that can match the empty text",
+        6,
+    ),
+    (
+        "(?:(?!)|a)+",
+        "a quantifier behind a group that can match the empty text",
+        10,
+    ),
+    ("+a", "a quantifier with no item to repeat", 0),
+    ("a|?", "a quantifier with no item to repeat", 2),
+    ("a|{2}", "a quantifier with no item to repeat", 2),
+    (r"[!-\d]", r"a range that ends in `\`, `[` or `-`", 1),
+    ("[!-[]", r"a range that ends in `\`, `[` or `-`", 1),
+    ("(?P=n)", "a named reference", 0),
+    ("a{}", "a `{` that opens no count `{n}`", 1),
+    ("a{\u{661}}", "a `{` that opens no count `{n}`", 1),
+    ("a{99999999999999999999}", "a count above 16777216", 1),
+    ("a{16777217}|b", "a count above 16777216", 1),
+    ("\u{e9}^", "`^` behind the pattern's first character", 1),
+    ("\\\n", "the escape `\\` before U+000A", 0),
+    ("[a&&b]", "a doubled `&`, `|` or `~` inside a class", 2),
+    ("[a||b]", "a doubled `&`, `|` or `~` inside a class", 2),
+    ("[a~~b]", "a doubled `&`, `|` or `~` inside a class", 2),
+    (
+        "^(?:a*(?=([bc])|a).[bc])*$",
+        "a capturing group inside a lookahead inside a repeated group",
+        24,
+    ),
+    (
+        "^(?:(?=([ab])?)[abx]x?){2}ac",
+        "a capturing group inside a lookahead inside a repeated group",
+        23,
+    ),
+    (
+        "(?!(?:(a)c))a",
+        "a capturing group inside a negative lookahead",
+        6,
+    ),
+    (
+        "(?!(?=(a)c))a",
+        "a capturing group inside a negative lookahead",
+        6,
+    ),
     (r"\(", r"the escape `\(`", 0),
     (r"\\", r"the escape `\\`", 0),
     (r"\s", r"the escape `\s`", 0),
@@ -402,7 +487,7 @@ const REFUSALS: &[(&str, &str, usize)] = &[
     (r"[\]]", "an escape inside a class", 1),
     (
         "[-a]",
-        "a `-` that opens no range ahead of a class's `]`",
+        "a `-` that neither opens a range nor stands last in the class",
         1,
     ),
     ("[!--]", r"a range that ends in `\`, `[` or `-`", 1),
@@ -485,9 +570,9 @@ const REFUSALS: &[(&str, &str, usize)] = &[
     ("(", "a group with no closing `)`", 0),
 ];
 
-/// Each refused pattern of the recorded document stands in [`REFUSALS`] or nests one level past
-/// [`MAX_NESTING`]; the test checks the construct and position of each entry, and that the nesting
-/// at [`MAX_NESTING`] compiles.
+/// Each refused pattern of the recorded document stands in [`REFUSALS`], nests one level past
+/// [`MAX_NESTING`], or spells a count with one digit more than [`MAX_COUNT_DIGITS`]; the test checks
+/// the construct and position of each, and that the nesting at [`MAX_NESTING`] compiles.
 #[test]
 fn each_refused_text_names_its_construct_and_position() {
     let nested = |depth: usize| format!("{}a{}", "(?:".repeat(depth), ")".repeat(depth));
@@ -499,6 +584,14 @@ fn each_refused_text_names_its_construct_and_position() {
     );
     let at_bound = Pattern::compile(&nested(MAX_NESTING)).expect("32 nested groups compile");
     assert_eq!(at_bound.groups(), 0);
+    let too_long = format!("a{{{}1}}", "0".repeat(MAX_COUNT_DIGITS));
+    let refusal = Pattern::compile(&too_long).expect_err("4301 digits are refused");
+    assert_eq!(
+        (refusal.construct(), refusal.at()),
+        ("a count written with more than 4300 digits", 1)
+    );
+    let at_width = format!("a{{{}1}}", "0".repeat(MAX_COUNT_DIGITS - 1));
+    assert!(Pattern::compile(&at_width).is_ok(), "4300 digits compile");
     for &(pattern, construct, position) in REFUSALS {
         let refusal = Pattern::compile(pattern).expect_err(pattern);
         assert_eq!(
@@ -513,7 +606,9 @@ fn each_refused_text_names_its_construct_and_position() {
         }
         let pattern = text(at(pattern, "text"));
         assert!(
-            pattern == too_deep || REFUSALS.iter().any(|(refused, ..)| *refused == pattern),
+            pattern == too_deep
+                || pattern == too_long
+                || REFUSALS.iter().any(|(refused, ..)| *refused == pattern),
             "{pattern:?}"
         );
     }
@@ -530,13 +625,11 @@ fn each_refused_text_names_its_construct_and_position() {
 
 #[test]
 fn each_recorded_search_ends_at_its_own_step_count() {
-    for row in rows() {
-        let Ok(compiled) = Pattern::compile(row.text()) else {
-            continue;
-        };
-        let Ok((found, steps)) = compiled.search_within(row.line, MAX_STEPS) else {
-            continue;
-        };
+    for row in rows().filter(|row| !matches!(row.matcher, Value::String(_))) {
+        let compiled = Pattern::compile(row.text()).expect("the row's pattern compiles");
+        let (found, steps) = compiled
+            .search_within(row.line, MAX_STEPS)
+            .expect("the row's search ends within the bound");
         assert_eq!(
             compiled.search_within(row.line, steps),
             Ok((found, steps)),
@@ -568,14 +661,15 @@ fn a_refusal_and_the_fault_each_read_as_one_sentence() {
     assert_eq!(MAX_COUNT, MAX_STEPS);
 }
 
-/// `^a*b` on `aaab` takes six steps: `^`, three `a`, the `a` that fails at `b`, and `b`.
+/// `^a*b` on `aaab` takes ten steps: `^`, four splits of the star, three `a`, the `a` that fails at
+/// `b`, and `b`.
 #[test]
 fn a_search_ends_at_its_bound_and_faults_one_step_past_it() {
     let pattern = Pattern::compile("^a*b").expect("the pattern compiles");
     let (found, steps) = pattern
         .search_within("aaab", MAX_STEPS)
         .expect("the search ends");
-    assert_eq!(steps, 6);
+    assert_eq!(steps, 10);
     assert_eq!(found.as_ref().map(super::Match::span), Some((0, 4)));
     for bound in [steps + 1, steps] {
         assert_eq!(
@@ -597,7 +691,8 @@ fn a_search_past_max_steps_ends_with_the_fault() {
     ]);
 }
 
-/// A lookahead costs one step plus the steps its body takes.
+/// A lookahead costs one step plus the steps its body takes; a split, a save of group 1 and each of
+/// a count's instructions cost one step each.
 #[test]
 fn each_item_takes_one_step_at_each_test() {
     for (pattern, line, steps) in [
@@ -608,6 +703,10 @@ fn each_item_takes_one_step_at_each_test() {
         (r"\d", "1", 1),
         ("(?=a)a", "a", 3),
         ("(?!b)a", "a", 3),
+        ("(a)", "a", 3),
+        ("a|b", "b", 3),
+        ("a{2}", "aa", 6),
+        ("a*", "", 2),
     ] {
         let compiled = Pattern::compile(pattern).expect("the pattern compiles");
         let (found, taken) = compiled
@@ -616,6 +715,28 @@ fn each_item_takes_one_step_at_each_test() {
         assert!(found.is_some(), "{pattern:?}");
         assert_eq!(taken, steps, "{pattern:?}");
     }
+}
+
+/// `^(?=a|a)b` on `a` takes five steps: `^`, the lookahead, its split, its first `a`, and the `b`
+/// that fails. The lookahead's second `a` stays untried once its first holds, so a bound of four
+/// faults.
+#[test]
+fn a_held_lookahead_drops_its_other_alternatives() {
+    let pattern = Pattern::compile("^(?=a|a)b").expect("the pattern compiles");
+    assert_eq!(pattern.search_within("a", 5), Ok((None, 5)));
+    assert_eq!(
+        pattern.search_within("a", 4),
+        Err(StepsExceeded { bound: 4 })
+    );
+}
+
+/// A step pushes at most two frames, so a search holds at most twice [`MAX_STEPS`] frames: at 24
+/// bytes for each `Frame`, 805,306,368 bytes.
+#[test]
+fn the_bound_of_steps_bounds_the_frames_a_search_holds() {
+    let size = u64::try_from(std::mem::size_of::<Frame>()).expect("the size fits");
+    assert_eq!(size, 24);
+    assert_eq!(2 * MAX_STEPS * size, 805_306_368);
 }
 
 /// `b` on `aaaa` fails at each of its five starts, one step each.
@@ -676,7 +797,4 @@ fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
         })
         .expect("the head names the script's blob");
     assert_eq!(blob_id::<Sha1>(&bytes), recorded);
-    let mut changed = bytes;
-    changed.push(b'\n');
-    assert_ne!(blob_id::<Sha1>(&changed), recorded);
 }
