@@ -50,6 +50,7 @@ pub(crate) fn identity(
     environ: &Environ,
 ) -> Result<Vec<u8>, Error> {
     let expected = read_json(declaration)?;
+    nested_within(&expected, declaration)?;
     check_declaration(&expected)?;
     let verus = pure_os(verus.as_bytes());
     let program = PathBuf::from(OsStr::from_bytes(&verus));

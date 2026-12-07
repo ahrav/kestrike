@@ -7,7 +7,7 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::declaration::check_declaration;
+use super::declaration::{check_declaration, nested_within};
 use super::identity::identity;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
 use crate::environ::Environ;
@@ -203,7 +203,9 @@ fn choice(word: &OsStr) -> String {
 }
 
 fn declared(top: &Path) -> Result<Vec<u8>, Error> {
-    let expected = read_json(&top.join(EXPECTED))?;
+    let declaration = top.join(EXPECTED);
+    let expected = read_json(&declaration)?;
+    nested_within(&expected, &declaration)?;
     let argv = check_declaration(&expected)?;
     let mut text = argv.join("\n").into_bytes();
     text.push(b'\n');

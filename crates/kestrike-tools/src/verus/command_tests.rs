@@ -22,7 +22,7 @@ use crate::verus::source_names;
 const PARTS_BUDGET: usize = 1 << 20;
 
 /// The commit whose scripts the recorder ran to write the rows.
-const RECORDED_AT: &str = "94d8229c436688b742dd106ab29d82942bad463d";
+const RECORDED_AT: &str = "ae046691fcc2cc6f92bfa35e0c4aa0830c8c1bc8";
 
 /// The files the recorder takes from [`RECORDED_AT`], in the order the document's head names them.
 const SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
@@ -380,6 +380,20 @@ fn levels(name: &str, suffix: &str) -> Option<usize> {
     (994..=1000).contains(&levels).then_some(levels)
 }
 
+fn nested_level(name: &str) -> Option<usize> {
+    name.strip_prefix("declaration-nested-")?
+        .strip_suffix("-levels")?
+        .parse()
+        .ok()
+}
+
+fn spells_nested(row: &Object, levels: usize) -> bool {
+    spells(
+        row,
+        &[None, Some(("[", levels - 1)), Some(("]", levels - 1)), None],
+    )
+}
+
 fn part(part: &Value, text: &str, times: usize) -> bool {
     matches!(items(part), [Value::String(spelled), Value::Integer(_)] if *spelled == text)
         && count(&items(part)[1]) == times
@@ -523,7 +537,9 @@ fn mismatch(row: &Object) -> Option<String> {
         Some(letter @ ("u" | "c")) => usage_held(letter, &entry, &recorded),
         Some("h") => help_held(&entry, &recorded),
         Some("t") => {
-            traceback(&recorded, RECURSION)
+            nested_level(name)
+                .is_none_or(|levels| (994..=1001).contains(&levels) && spells_nested(row, levels))
+                && traceback(&recorded, RECURSION)
                 && entry
                     == Ended {
                         exit: 1,
@@ -545,22 +561,18 @@ fn mismatch(row: &Object) -> Option<String> {
                 && refusal_line(&entry, row, top)
         }
         Some("s") => deferred_held(row, &entry, &recorded, top),
-        Some("v") => {
-            let nested = |levels: usize| {
-                spells(
-                    row,
-                    &[None, Some(("[", levels - 1)), Some(("]", levels - 1)), None],
-                )
-            };
-            levels(name, "").is_some_and(nested)
-                && traceback(&recorded, RECURSION)
-                && entry == stated(row, top)
-                && entry
+        Some("b") => {
+            nested_level(name)
+                .is_some_and(|levels| (257..=993).contains(&levels) && spells_nested(row, levels))
+                && recorded
                     == Ended {
                         exit: 0,
                         stdout: bytes(at(self::row("declaration-admitted"), "stdout")),
                         stderr: Vec::new(),
                     }
+                && entry == stated(row, top)
+                && entry.exit == 1
+                && entry.stdout.is_empty()
         }
         Some("p") => {
             traceback(&recorded, b"IndexError: string index out of range\n")
@@ -638,8 +650,8 @@ fn a_row_altered_beyond_its_letter_fails() {
         altered(
             "declaration-nested-993-levels",
             vec![
-                ("differs", text("v")),
-                ("entry", at(row(nested), "entry").clone()),
+                ("differs", text("t")),
+                ("line", at(row(nested), "line").clone()),
             ],
         ),
         altered(
@@ -1354,18 +1366,18 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     assert_eq!(
         (count, letters),
         (
-            157,
+            159,
             vec![
-                ("-", 96),
+                ("-", 93),
+                ("b", 5),
                 ("c", 14),
                 ("h", 6),
                 ("n", 2),
                 ("p", 2),
                 ("r", 2),
                 ("s", 2),
-                ("t", 2),
+                ("t", 9),
                 ("u", 16),
-                ("v", 7),
                 ("w", 8)
             ]
         ),

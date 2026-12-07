@@ -564,11 +564,13 @@ fn the_evidence_directory_is_made_and_its_files_replaced() {
 }
 
 #[test]
-fn a_version_json_nested_past_256_levels_is_refused() {
+fn a_declaration_or_version_json_nested_past_256_levels_is_refused() {
     hold(&[
         "version-json-nested-256-levels",
         "version-json-nested-257-levels",
         "version-json-nested-995-levels",
+        "declaration-nested-256-levels",
+        "declaration-nested-257-levels",
     ]);
 }
 
@@ -689,7 +691,7 @@ fn every_recorded_row_and_check_is_held() {
     check(&names);
     assert_eq!(
         (held_rows, names.len()),
-        (58, 35),
+        (60, 35),
         "the rows and checks are the reviewed set"
     );
 }
