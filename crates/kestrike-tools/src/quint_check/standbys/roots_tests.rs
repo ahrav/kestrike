@@ -342,3 +342,25 @@ fn the_roots_give_27_safety_74_reach_and_21_mutant_cases() {
     assert_eq!(kinds, [27, 74, 21]);
     assert_eq!(cases.len(), 122);
 }
+
+/// `BOUND` is the exact decimal sum of the prefix's length and the steps,
+/// also where the sum exceeds `usize::MAX`.
+#[test]
+fn a_roots_bound_is_the_exact_sum_of_its_prefix_length_and_its_steps() {
+    let made = root(vec!["crash(0)".into()], &[], &[], None, Some(usize::MAX));
+    let exact = (u128::from(u64::MAX) + 1).to_string();
+    assert_eq!(usize::BITS, 64);
+    assert_eq!(made.settings.bound(), exact);
+    assert_eq!(
+        made.settings.settings().entries(),
+        [("BOUND".into(), exact)]
+    );
+}
+
+/// `op` panics with `capacity overflow` when the requested action list
+/// exceeds a vector's capacity.
+#[test]
+#[should_panic(expected = "capacity overflow")]
+fn an_op_with_more_requests_than_a_list_can_hold_fails_on_its_capacity() {
+    op(0, "reserve", 1, 2, usize::MAX);
+}

@@ -61,7 +61,7 @@ fn times(texts: &[&str], count: usize) -> Vec<String> {
 
 pub fn op(r: u32, name: &str, s: u32, h: u32, requests: usize) -> Vec<String> {
     let mut actions = vec![format!(r#"begin({r}, "{name}", {s}, {h})"#)];
-    actions.resize(requests + 1, format!("request({r})"));
+    actions.extend(std::iter::repeat_n(format!("request({r})"), requests));
     actions
 }
 
@@ -249,7 +249,7 @@ pub fn root(
     settings: Option<&Settings>,
     steps: Option<usize>,
 ) -> Projection {
-    let bound = prefix.len() + steps.unwrap_or(6);
+    let bound = prefix.len() as u128 + steps.unwrap_or(6) as u128;
     Projection {
         settings: settings
             .cloned()
