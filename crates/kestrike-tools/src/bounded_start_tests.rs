@@ -304,9 +304,8 @@ fn a_turn_reads_bytes_as_they_arrive_until_the_pipe_s_end() {
     assert_eq!(capture.read[0], b"abc");
 }
 
-/// Each row's pipe is empty with its write end open, the state a writer that reopened the pipe
-/// behind the poll leaves. A thread holds the write end and closes it once the drain returned or 5
-/// seconds passed, so a drain that reads on while the pipe is open returns at that close.
+/// The holder closes the write end at 5 seconds at the latest, which bounds a drain that reads on
+/// while the pipe stays open.
 #[test]
 fn a_read_that_blocks_on_an_open_pipe_behind_the_exit_is_the_held_stream_end() {
     for (at, name) in NAMES.into_iter().enumerate() {
@@ -327,8 +326,7 @@ fn a_read_that_blocks_on_an_open_pipe_behind_the_exit_is_the_held_stream_end() {
     }
 }
 
-/// Both pipes reached their end during the wait, so the drain's watch polls the requester alone
-/// and sees its end.
+/// The empty capture models both streams at their end, so the case isolates the requester's end.
 #[test]
 fn an_exit_behind_both_streams_ends_is_refused_where_the_requester_reached_its_end() {
     let (requester, sender) = io::pipe().expect("the requester's pipe is made");
