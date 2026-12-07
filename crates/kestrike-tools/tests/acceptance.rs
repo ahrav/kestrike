@@ -2,7 +2,7 @@
 //! The `acceptance` root of the tools binary catches SIGXFSZ ahead of its commands. Each case starts
 //! the binary through [`ran`], which passes the child to [`finished`] and returns after [`finished`]
 //! has read its pipes and reaped it. The signal case writes its three stand-ins and their log as
-//! files of under 200 bytes each, within the file size limit the test process holds.
+//! files of a few kilobytes together, within the file size limit the test process holds.
 
 use std::fs::{self, File};
 use std::io;
@@ -21,16 +21,16 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 /// `SIGNALS` names the environment variable that holds the path of the stand-in's log.
 const SIGNALS: &str = "KESTRIKE_ACCEPTANCE_SIGNALS";
 
-/// `stand_in` returns a shell script that appends the `SigBlk` and `SigIgn` lines of its own `/proc`
-/// status to the file the environment variable named by [`SIGNALS`] points to, then exits 1. The
-/// shell opens `/proc/self/status` itself for the loop's redirection, and the script uses only
-/// shell builtins.
+/// `stand_in` returns a shell script that appends its own `/proc` status to the file the environment
+/// variable named by [`SIGNALS`] points to, then exits 1. The shell opens `/proc/self/status` itself
+/// and `/bin/cat` copies it from that descriptor in one read. The kernel renders the status again
+/// at each seek and a shell's line reads seek, so a line read after an earlier line changed its
+/// length can start inside a line.
 fn stand_in() -> String {
     format!(
         r#"#!/bin/sh
-while read -r key mask; do
-  case $key in SigBlk:|SigIgn:) printf '%s %s\n' "$key" "$mask" ;; esac
-done < /proc/self/status >> "${SIGNALS}"
+exec 3< /proc/self/status
+/bin/cat <&3 >> "${SIGNALS}"
 exit 1
 "#
     )
@@ -114,7 +114,7 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     );
 }
 
-/// `logged` reads and removes the stand-in's log and returns, for each start in order, whether its
+/// `logged` reads and removes the stand-in's log and returns, for each status in order, whether its
 /// `SigBlk` mask and its `SigIgn` mask hold SIGXFSZ. Where the log does not read, the panic holds
 /// the standard error of `run`.
 fn logged(log: &Path, run: &Run) -> Vec<(bool, bool)> {
@@ -132,7 +132,11 @@ fn logged(log: &Path, run: &Run) -> Vec<(bool, bool)> {
         let mask = u64::from_str_radix(mask.trim(), 16).expect("the mask is hexadecimal");
         mask & (1 << (libc::SIGXFSZ - 1)) != 0
     };
-    let lines: Vec<&str> = text.lines().collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("SigBlk:") || line.starts_with("SigIgn:"))
+        .collect();
+    assert!(!lines.is_empty(), "a status holds its masks in {text:?}");
     lines
         .chunks(2)
         .map(|start| match start {
