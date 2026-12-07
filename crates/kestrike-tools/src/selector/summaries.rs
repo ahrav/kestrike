@@ -30,11 +30,17 @@ use crate::text::{Text, text};
 /// The code of every refusal of [`parse_summaries`].
 pub const EXECUTION_MISMATCH: i32 = 4;
 
+/// The code of a refusal that blames the tool's inputs: an input that cannot be read or a listing cut short.
+pub const TOOL_FAILURE: i32 = 2;
+
+/// The code of a refusal that blames the declared tests: a listing that names a test twice in a target.
+pub const INVENTORY_MISMATCH: i32 = 1;
+
 /// The target of the lines above the text's first header.
-const DEFAULT_TARGET: &str = "<listing>";
+pub(super) const DEFAULT_TARGET: &str = "<listing>";
 
 /// The start of a documentation-test target's name.
-const DOC_PREFIX: &str = "doc:";
+pub(super) const DOC_PREFIX: &str = "doc:";
 
 static RUNNING: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
@@ -71,7 +77,7 @@ static INTERRUPTED: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// [`parse_summaries`] returns this refusal when it refuses a run's text. `Display` writes the reason.
+/// Every selector function refuses its input with this value. `Display` writes the reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     code: i32,
@@ -79,6 +85,10 @@ pub struct Refusal {
 }
 
 impl Refusal {
+    pub(super) fn new(code: i32, reason: Text) -> Self {
+        Self { code, reason }
+    }
+
     pub fn code(&self) -> i32 {
         self.code
     }
@@ -96,13 +106,15 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// [`parse_summaries`] returns `Error` when it refuses the text or faults.
+/// Every selector function fails with this value, and returns `Fault` for an input that it cannot judge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Refused(Refusal),
-    /// The message names the target and the count: a `passed`, `failed`, `ignored` or `filtered` count
-    /// written with more than [`MAX_INTEGER_DIGITS`] digits, leading zeros counted, or a sum of such
-    /// counts whose value has more digits than that.
+    /// From [`parse_summaries`], the message names the target and the count: a `passed`, `failed`, `ignored`
+    /// or `filtered` count written with more than [`MAX_INTEGER_DIGITS`] digits, leading zeros counted, or a
+    /// sum of such counts whose value has more digits than that. From [`super::parse_listing`], it names a
+    /// footer count or a sum of footer counts of more digits than that, or a line that holds a lone
+    /// surrogate.
     Fault(Text),
 }
 
@@ -279,10 +291,7 @@ pub fn parse_summaries(run: &Text) -> Result<Vec<(String, Summary)>, Error> {
 }
 
 fn refused(reason: Text) -> Error {
-    Error::Refused(Refusal {
-        code: EXECUTION_MISMATCH,
-        reason,
-    })
+    Error::Refused(Refusal::new(EXECUTION_MISMATCH, reason))
 }
 
 struct Parser {

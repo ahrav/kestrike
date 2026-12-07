@@ -1,10 +1,15 @@
-//! The judgment of a libtest run's text: each target's summary counts and case names, or a refusal with
-//! its code and reason.
+//! The selector returns an input file's text, a `--list` listing's targets with their test names, and a
+//! libtest run's summary counts and case names, or a refusal with its code and reason.
 //!
-//! Each function's result comes from its arguments alone.
+//! [`read`] reads one file. Each other function computes its result from its arguments alone.
 
+mod input;
+mod listing;
 mod summaries;
 
+pub use input::{READ_BYTES, read};
+pub use listing::parse_listing;
 pub use summaries::{
-    EXECUTION_MISMATCH, Error, Refusal, Summary, new_summary, parse_summaries, target_of,
+    EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,
+    parse_summaries, target_of,
 };
