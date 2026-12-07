@@ -322,6 +322,12 @@ if _spec is None or _spec.loader is None:
 marklog_checks = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(marklog_checks)
 
+_spec = importlib.util.spec_from_file_location("mint_checks", Path(__file__).resolve().parent / "mint_check.py")
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("cannot load mint_check.py")
+mint_checks = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mint_checks)
+
 _spec = importlib.util.spec_from_file_location("creation_fixtures", Path(__file__).resolve().parent / "creation_fixtures.py")
 if _spec is None or _spec.loader is None:
     raise RuntimeError("cannot load creation_fixtures.py")
@@ -511,6 +517,7 @@ def cases():
     yield from parked_checks.cases(Case)
     yield from register_checks.cases(Case)
     yield from marklog_checks.cases(Case)
+    yield from mint_checks.cases(Case)
     yield from saturation_checks.cases(Case)
     yield from keyops_checks.cases(Case)
     yield Case("join-typecheck", command="typecheck", family="join")
@@ -991,6 +998,8 @@ def family_checks(case):
         return register_checks
     if case.family == "marklog":
         return marklog_checks
+    if case.family == "mint":
+        return mint_checks
     if case.family == "join":
         return join_checks
     if case.family == "binder":
