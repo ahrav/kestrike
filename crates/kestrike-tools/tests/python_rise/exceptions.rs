@@ -547,8 +547,17 @@ fn an_exceptions_file_that_is_a_link_fails_at_its_commit_and_is_refused_as_a_bas
         "a link whose stored target reads as a list is no exceptions file"
     );
     repo.git(&["rm", "-q", "--cached", "--", EXCEPTIONS]);
-    repo.commit(&[("verification/python-exceptions.json/inner", "[]\n")]);
-    let tree = repo.git(&["rev-parse", "HEAD"]);
+    let tree = repo.commit(&[
+        ("verification/python-exceptions.json/inner", "[]\n"),
+        ("verification/python-exceptions.jsonx", "[]\n"),
+    ]);
+    assert_eq!(
+        faults(&repo, &base, &tree)[4..],
+        [format!(
+            "{tree} {EXCEPTIONS}/inner: the commit leaves the exceptions file as no regular file"
+        )],
+        "a directory at the path fails for the file it holds, and a longer name beside it passes"
+    );
     let last = repo.commit(&[("notes.txt", "y\n")]);
     assert_eq!(
         judged(&repo, &tree, &last).map(|read| read.commits),

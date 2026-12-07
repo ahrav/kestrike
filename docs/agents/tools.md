@@ -836,8 +836,8 @@ entry of `docs/DECISIONS.md` that rules it; `issue`, the issue that tracks the f
 `BASE` and from no other commit, so a change of the file inside the range grants nothing in that range:
 an entry lands on `main` in an earlier pull request than the change that uses it. A base whose tree
 holds no entry at that path names no path. An entry there that is no regular file, as a link or a
-directory is, is refused with exit 2, and a commit of the range that leaves the path as such an entry
-fails, whatever the exceptions name. A file there of another form is refused with exit 2: bytes
+directory is, is refused with exit 2, and a commit of the range that leaves the path as such an entry,
+or adds or changes a path below it, fails, whatever the exceptions name. A file there of another form is refused with exit 2: bytes
 that are no UTF-8 or no JSON, an object that repeats a key, a document that is no array, an entry that
 is no object, that lacks a member, holds another one, or holds one that is no text or a blank text, a
 `path` with an empty, `.` or `..` component, a `path` that an earlier entry names, and a `leaves` of
@@ -876,10 +876,11 @@ commit has lowered the row file: the row files are lowered by a change of their 
 2026-12-07 on the row files states.
 
 A row file is a path `<path>.lines` under the row files' directory. Where the base's exceptions file
-does not name `<path>`, a commit that sets the row file's bytes fails in three cases: it adds the row
+does not name `<path>`, a commit that changes the row file's blob, or turns its entry from a regular
+file into a link or back, fails in three cases: it adds the row
 file; it raises the count, both the commit and its first parent holding the row file as a regular file
-with a count; or one of the two holds no count there, so no count shows that the commit leaves the
-count unraised. A commit that lowers the count, keeps it or deletes the row file passes.
+with a count; or one of the two holds no count there, as an entry that is no regular file holds none,
+so no count shows that the commit leaves the count unraised. A commit that lowers the count, keeps it or deletes the row file passes.
 
 ### Shell files and lines that start Python
 
@@ -893,7 +894,8 @@ with `#!` and a word follows that does not open with `[`, so the first line `#![
 starts none. The program's name is the last component of that word. Behind `env` it is the last
 component of the first later word that is no option, no operand of `-u`, `-C`, `-P`, `--unset` or
 `--chdir`, which each take the next word, and no assignment, a word that holds `=`; a text joined to
-`-S`, as in `-Spython3`, is the program. The tool reads no other syntax of `env`, and no quoting.
+`-S`, as in `-Spython3`, is read as a word of its own. The tool reads no other syntax of `env`, and no
+quoting.
 
 - **A new shell file.** A shell file is a path whose name ends in `.sh`, or a regular file whose first
   line starts `sh`, `bash`, `dash`, `ash`, `zsh`, `ksh`, `mksh`, `csh`, `tcsh` or `fish`. A commit fails
@@ -944,8 +946,10 @@ range is that one merge and holds the pull request's net change; on a push to `m
 before the push as the base, so each commit the push adds to the first-parent line is judged. Two
 kinds of change get no run of the step: a pull request from a fork, which the job's condition leaves
 out, and a push to `main` whose run GitHub replaces while it waits behind a running one of the
-workflow's concurrency group, since the run of the later push starts at its own base. A pull request
-that lands through the merge rule was judged as its test merge. The tool's lines reach the job's log
+workflow's concurrency group, since the run of the later push starts at its own base. The landing gate
+runs the same check on the pull request's head merged onto the tip of `main`, so a change that lands
+through the merge rule is judged whichever way it came; a direct push to `main` and a merge from a pull
+request's page are the two ways past the gate. The tool's lines reach the job's log
 as the tool writes them, with no suspension of the runner's workflow commands around them.
 
 ## The readiness word tables

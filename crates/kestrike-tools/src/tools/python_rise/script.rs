@@ -32,9 +32,10 @@ fn python(name: &[u8]) -> bool {
 /// `interpreter` returns the name of the program that the first line `first` starts: the last
 /// component of the first word behind `#!`, and behind `env` that of the first later word that
 /// is no option, no option's operand and no assignment. The options `-u`, `-C`, `-P`, `--unset`
-/// and `--chdir` consume the next word. For text joined to `-S`, `interpreter` returns its
-/// last path component as the program's name. A first line with no word behind `#!`, or whose
-/// first word opens with `[` as a Rust attribute does, starts no program.
+/// and `--chdir` consume the next word. `interpreter` reads text joined to `-S` as a word of its
+/// own, so `-Spython3` names `python3` and `-SFOO=bar` is an assignment. A first line with no
+/// word behind `#!`, or whose first word opens with `[` as a Rust attribute does, starts no
+/// program.
 fn interpreter(first: &[u8]) -> Option<&[u8]> {
     let words = first.strip_prefix(b"#!")?.split(u8::is_ascii_whitespace);
     let mut words = words.filter(|word| !word.is_empty()).peekable();
@@ -48,10 +49,13 @@ fn interpreter(first: &[u8]) -> Option<&[u8]> {
     if program != b"env" {
         return Some(program);
     }
+    let mut words = words.map(|word| match word {
+        [b'-', b'S', joined @ ..] if !joined.is_empty() => joined,
+        _ => word,
+    });
     while let Some(word) = words.next() {
         match word {
             b"-u" | b"-C" | b"-P" | b"--unset" | b"--chdir" => drop(words.next()),
-            [b'-', b'S', joined @ ..] if !joined.is_empty() => return last(joined),
             _ if word.starts_with(b"-") || word.contains(&b'=') => {}
             _ => return last(word),
         }
