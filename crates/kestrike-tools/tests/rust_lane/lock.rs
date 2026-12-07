@@ -96,7 +96,7 @@ fn lock_lane(lane: &Lane, cargo: &str, start: &Start<'_>) -> (Run, PathBuf) {
     assert!(lane.path("mark").exists(), "the stand-in Cargo started");
     signal(running.pid(), libc::SIGTERM);
     File::create_new(lane.path("go")).expect("go is made");
-    let (status, stdout, stderr) = running.wait(LIMIT);
+    let (status, stdout, stderr) = running.wait(LIMIT.saturating_sub(begun.elapsed()));
     let run = Run {
         code: status.code(),
         stdout,
