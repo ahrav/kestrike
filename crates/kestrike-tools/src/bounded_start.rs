@@ -51,8 +51,6 @@ const TRIES: usize = 32;
 /// The longest sleep of the wait between two reads of the leader.
 const SLEEP: Duration = Duration::from_millis(1);
 
-/// The longest time one check of the wait spends watching the pipes and the requester. With
-/// [`SLEEP`] it makes [`POLL`], so the wait checks the leader at least once every [`POLL`].
 const WINDOW: Duration = POLL.saturating_sub(SLEEP);
 
 const NAMES: [&str; 2] = ["standard output", "standard error"];
@@ -157,9 +155,10 @@ impl Cut {
 /// at its end or on the null device, a signal that `interrupt` records, and an error that
 /// [`stoppable`] returns. `start` measures the limit from the monotonic clock reading after the
 /// SIGCHLD check and before the capture's reservation.
-/// [`process::leader_left_by`] waits for the leader until the cutoff and checks the leader at least
-/// once every [`POLL`]; between leader checks, the wait reads both pipes and `requester` as their
-/// bytes arrive and reads `interrupt`.
+/// [`process::leader_left_by`] waits for the leader until the cutoff and waits at most [`POLL`]
+/// between two checks of the leader, beside the reads of a watch; between leader checks, the wait
+/// reads from the open pipes, polls `requester` for readiness, and checks `interrupt` for a
+/// recorded signal.
 ///
 /// Until `start` returns, only the calling thread may start a child of the process: a fork holds a
 /// copy of the pipes' write ends until its `exec`, and the capture reads a pipe with a writer after
@@ -225,7 +224,9 @@ pub fn start(
 /// can then signal the leader by its id.
 fn stoppable() -> io::Result<()> {
     const ZERO: libc::c_long = 0;
-    let own = libc::c_long::from(std::process::id());
+    let own = libc::pid_t::try_from(std::process::id())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let own = libc::c_long::from(own);
     // SAFETY: `pidfd_open` reads `own` and its flags as integers and touches no memory. The call
     // passes six `c_long` words, the number musl's `syscall` reads.
     let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, own, ZERO, ZERO, ZERO, ZERO, ZERO) };
@@ -453,7 +454,8 @@ fn reaped(status: ExitStatus, outcome: Result<(Vec<u8>, Vec<u8>), String>) -> En
 }
 
 /// Each of `pipes` is `None` ahead of the spawn and again once a read reached its end. `cut`
-/// retains the first [`Cut`] that stops the capture.
+/// retains the first [`Cut`] that stops the capture. `tries` is [`TRIES`] and `window` is
+/// [`WINDOW`] behind [`Capture::reserved`].
 struct Capture<'a> {
     pipes: [Option<File>; 2],
     read: [Vec<u8>; 2],
@@ -461,6 +463,8 @@ struct Capture<'a> {
     bytes: u64,
     requester: BorrowedFd<'a>,
     cut: Option<Cut>,
+    tries: usize,
+    window: Duration,
 }
 
 impl<'a> Capture<'a> {
@@ -479,17 +483,19 @@ impl<'a> Capture<'a> {
             bytes,
             requester,
             cut: None,
+            tries: TRIES,
+            window: WINDOW,
         })
     }
 
     /// `watch` returns `true` immediately for an existing [`Cut`]. Otherwise it makes up to
-    /// [`TRIES`] read attempts per open pipe. It then polls `requester` if `cut` is still `None`.
+    /// `tries` read attempts per open pipe. It then polls `requester` if `cut` is still `None`.
     /// A [`Cut`] stops all reads and makes `watch` return `true`; the pipe's end or `WouldBlock`
     /// ends the current pipe's turn.
     fn watch(&mut self) -> bool {
         for at in [0, 1] {
             let mut reads = 0;
-            while self.cut.is_none() && reads < TRIES && self.took(at) {
+            while self.cut.is_none() && reads < self.tries && self.took(at) {
                 reads += 1;
             }
         }
@@ -505,14 +511,14 @@ impl<'a> Capture<'a> {
 
     /// `turn` is the wait's check between two leader checks. It runs [`Capture::watch`] and waits
     /// in [`Capture::awaited`] for an event on an open pipe or on `requester`, using the remaining
-    /// time until the earlier of `cutoff` and [`WINDOW`] from its start. It returns `true` at a
+    /// time until the earlier of `cutoff` and `window` from its start. It returns `true` at a
     /// cut, at a signal `interrupt` records, or once the clock reads `cutoff`. It returns `false`
     /// at the window's end, and once a pipe reaches its end, so a leader that may have exited is
     /// checked at once.
     fn turn(&mut self, interrupt: &Interrupt, cutoff: Instant) -> bool {
         let open = self.pipes.iter().flatten().count();
         let until = Instant::now()
-            .checked_add(WINDOW)
+            .checked_add(self.window)
             .map_or(cutoff, |until| until.min(cutoff));
         loop {
             if self.watch() || interrupt.recorded().is_some() {
@@ -584,8 +590,8 @@ impl<'a> Capture<'a> {
                 Err(error) => return Err(format!("a poll of the tool's {name} failed: {error}")),
             }
         }
-        while self.pipes.iter().any(Option::is_some) && !self.watch() {
-            if interrupt.recorded().is_some() {
+        while !self.watch() && interrupt.recorded().is_none() {
+            if self.pipes.iter().all(Option::is_none) {
                 break;
             }
         }

@@ -422,8 +422,9 @@ fn a_signal_behind_the_reset_ends_a_supervisor_that_waits_in_its_report() {
         .write(true)
         .open(&freed)
         .expect("the release FIFO opens");
-    let body = "exec 3>\"$BOUNDED_START_SCRATCH/holders\"\nprintf x >&3\nexec 3>&-\n\
-                read -r line <\"$BOUNDED_START_SCRATCH/release\"\nexit 1\n";
+    let body = "exec 4<\"$BOUNDED_START_SCRATCH/release\"\n\
+                exec 3>\"$BOUNDED_START_SCRATCH/holders\"\nprintf x >&3\nexec 3>&-\n\
+                read -r line <&4\nexit 1\n";
     scratch.stand_in("git", body);
     let (reader, mut writer) = io::pipe().expect("the report's pipe is made");
     // SAFETY: `writer` is an open pipe end, and `F_GETPIPE_SZ` returns the capacity as an integer.

@@ -43,8 +43,8 @@ const SELF_IMAGE: &str = "/proc/self/exe";
 /// attempts to block SIGXFSZ in the calling thread before reporting the refusal.
 ///
 /// Behind the start, `run` sets each of the three signals whose handler it installed back to its
-/// default action, so one of them ends a supervisor that waits in a write of the report; the tool's
-/// group is stopped by then. A signal ignored at the start stays ignored. A signal the handlers
+/// default action, so any of them terminates a supervisor blocked writing the report; the stop of
+/// the tool's group has returned by then. A signal ignored at the start stays ignored. A signal the handlers
 /// recorded ahead of that reset, or a reset that fails, turns a clean end into a refusal, and every
 /// other end keeps its own reason. The reset holds for the rest of the process, which runs one tool
 /// and exits with its code.

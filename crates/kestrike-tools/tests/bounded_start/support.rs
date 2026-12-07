@@ -307,16 +307,28 @@ fn pidfd_refused() {
         len: 4,
         filter: filter.as_mut_ptr(),
     };
-    // SAFETY: `prctl` reads its integer arguments alone for `PR_SET_NO_NEW_PRIVS`.
-    let private = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+    const ZERO: libc::c_ulong = 0;
+    // SAFETY: `prctl` reads four `c_ulong` words, and reads them as integers alone for
+    // `PR_SET_NO_NEW_PRIVS`.
+    let private = unsafe {
+        libc::prctl(
+            libc::PR_SET_NO_NEW_PRIVS,
+            1 as libc::c_ulong,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
+    };
     assert_eq!(private, 0, "{}", io::Error::last_os_error());
     // SAFETY: `program` points at `filter`, four initialized statements that outlive the call,
     // which the kernel copies.
     let filtered = unsafe {
         libc::prctl(
             libc::PR_SET_SECCOMP,
-            libc::SECCOMP_MODE_FILTER,
+            libc::c_ulong::from(libc::SECCOMP_MODE_FILTER),
             &raw const program,
+            ZERO,
+            ZERO,
         )
     };
     assert_eq!(filtered, 0, "{}", io::Error::last_os_error());

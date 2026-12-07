@@ -280,7 +280,7 @@ impl Pinned {
                 libc::SYS_pidfd_send_signal,
                 libc::c_long::from(self.held.as_raw_fd()),
                 libc::c_long::from(signal),
-                std::ptr::null::<libc::siginfo_t>(),
+                0 as libc::c_long,
                 0 as libc::c_long,
             )
         };

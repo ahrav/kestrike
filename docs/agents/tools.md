@@ -596,7 +596,7 @@ At every end behind a start, the clean one included, the supervisor stops the le
 through `stop_group` of `crates/kestrike-tools/src/process.rs` while it holds the leader unreaped as its
 only waiter: SIGTERM and SIGKILL to the group with no grace between them, then a reap within 10
 seconds. At a clean end the group holds no process but a descendant that stayed in it behind closed
-streams, and that descendant ends with the group. A descendant in a group or a session of its own is
+streams, and that descendant ends with the group where the supervisor may signal it. A descendant in a group or a session of its own is
 outside the stop, and so is a member of the group that the supervisor may not signal, as a
 set-user-ID program it started: the leader's reap shows the leader's end alone, so a requester
 starts through the supervisor only tools that keep its credentials. The supervisor signals nothing else, waits for no stream's end behind the kill, and

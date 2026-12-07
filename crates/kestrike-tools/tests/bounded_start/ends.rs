@@ -520,26 +520,3 @@ fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
         }
     }
 }
-
-/// 32 MiB pass the pipe in 512 fills of 64 KiB, so a start that reads one fill per 20 ms of the
-/// wait passes its limit of 5 seconds.
-#[test]
-fn output_of_many_pipe_fills_is_read_as_it_arrives_inside_the_limit() {
-    let size = 32 * 1024 * 1024;
-    let scratch = Scratch::new();
-    let body = format!("exec /usr/bin/head -c {size} /dev/zero\n");
-    let tool = scratch.stand_in("tool", &body);
-    let bytes = u64::try_from(size).expect("the size fits u64");
-    match started(&tool, &[], 5, bytes) {
-        Ended::Clean {
-            code: 0,
-            stdout,
-            stderr,
-        } => {
-            assert_eq!(stdout.len(), size);
-            assert!(stdout.iter().all(|&byte| byte == 0), "the output is zeros");
-            assert!(stderr.is_empty(), "{stderr:?}");
-        }
-        ended => panic!("{ended:?}"),
-    }
-}

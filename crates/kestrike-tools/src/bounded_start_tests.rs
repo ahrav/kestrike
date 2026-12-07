@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use super::{Bounds, CHUNK, Capture, Cut, NAMES, TRIES, concluded, nonblocking, polled};
@@ -41,9 +41,6 @@ fn packets(count: usize) -> File {
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
     // SAFETY: `pipe2` returned both descriptors, and each `OwnedFd` alone owns its descriptor.
     let (reader, writer) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    // SAFETY: `writer` is an open pipe end, and `F_SETPIPE_SZ` reads its third argument as an integer.
-    let sized = unsafe { libc::fcntl(fds[1], libc::F_SETPIPE_SZ, 256 * 1024) };
-    assert!(sized >= 0, "{}", io::Error::last_os_error());
     let mut writer = File::from(writer);
     for _ in 0..count {
         writer.write_all(b"p").expect("a packet is written");
@@ -173,14 +170,16 @@ fn a_writer_behind_the_exit_names_its_stream_whatever_the_pipe_holds() {
 /// packets unread.
 #[test]
 fn a_pipe_whose_writers_are_gone_is_read_to_its_end_past_one_watch() {
-    let count = TRIES + 8;
+    let (tries, count) = (2, 8);
     let (requester, _held) = io::pipe().expect("the requester's pipe is made");
     let mut capture = Capture::reserved(64, requester.as_fd()).expect("the capture reserves");
+    capture.tries = tries;
     capture.pipes[0] = Some(packets(count));
     assert!(!capture.watch(), "one watch ends with no cut");
-    assert_eq!(capture.read[0].len(), TRIES);
+    assert_eq!(capture.read[0].len(), tries);
     assert!(capture.pipes[0].is_some(), "one watch leaves packets");
     let mut capture = Capture::reserved(64, requester.as_fd()).expect("the capture reserves");
+    capture.tries = tries;
     capture.pipes[0] = Some(packets(count));
     let interrupt = Interrupt::new();
     let decided = concluded(
@@ -255,4 +254,44 @@ fn a_turn_ends_at_the_cutoff_or_a_signal_and_otherwise_at_its_window() {
     assert!(capture.turn(&signalled, later), "the signal ends the turn");
     assert!(!capture.turn(&quiet, later), "the window ends the turn");
     assert!(capture.cut.is_none(), "{:?}", capture.cut);
+}
+
+fn queued(writer: &io::PipeWriter) -> libc::c_int {
+    let mut count: libc::c_int = 0;
+    // SAFETY: `writer` is an open pipe end, and `FIONREAD` writes one `c_int` into `count`.
+    let asked = unsafe { libc::ioctl(writer.as_raw_fd(), libc::FIONREAD, &raw mut count) };
+    assert_eq!(asked, 0, "{}", io::Error::last_os_error());
+    count
+}
+
+/// The writer sends each byte once the pipe is empty, so a turn that returned behind its first
+/// watch would leave bytes unsent and the pipe open. The window outlasts the case.
+#[test]
+fn a_turn_reads_bytes_as_they_arrive_until_the_pipe_s_end() {
+    let (requester, _held) = io::pipe().expect("the requester's pipe is made");
+    let (reader, mut writer) = io::pipe().expect("the tool's pipe is made");
+    let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
+    capture.window = Duration::from_secs(120);
+    capture.pipes[0] = Some(read_end(reader));
+    let sender = std::thread::spawn(move || {
+        for byte in *b"abc" {
+            writer.write_all(&[byte]).expect("the byte is written");
+            let begun = Instant::now();
+            while queued(&writer) > 0 {
+                assert!(
+                    begun.elapsed() < Duration::from_secs(30),
+                    "the byte is read"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
+    let later = Instant::now() + Duration::from_secs(3600);
+    assert!(
+        !capture.turn(&Interrupt::new(), later),
+        "the pipe's end ends the turn"
+    );
+    sender.join().expect("the writer ends");
+    assert!(capture.pipes[0].is_none(), "the turn read the pipe's end");
+    assert_eq!(capture.read[0], b"abc");
 }
