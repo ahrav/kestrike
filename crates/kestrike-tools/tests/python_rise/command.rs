@@ -262,3 +262,23 @@ fn a_failed_write_of_the_verdict_or_of_a_fault_exits_120() {
     let control = start(Stdio::piped(), Stdio::piped());
     assert_eq!(control.code, Some(1), "{}", control.stderr);
 }
+
+#[test]
+fn a_base_that_is_the_head_exits_0_with_no_commit_read() {
+    let (repo, head) = held("same");
+    for args in [
+        vec!["--base", head.as_str()],
+        vec!["--base", &head, "--head", &head],
+    ] {
+        let run = started(&repo, &args);
+        assert_eq!(
+            (run.code, run.stdout, run.stderr.as_str()),
+            (
+                Some(0),
+                format!("python-rise: {head}..{head}: 0 commits read, 0 Python files changed\n"),
+                ""
+            ),
+            "{args:?}"
+        );
+    }
+}
