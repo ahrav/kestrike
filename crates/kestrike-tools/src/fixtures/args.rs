@@ -1,10 +1,13 @@
 //! The fixture writer's command line follows `argparse`'s conventions. It takes the required options
-//! `--quint` and `--output` and the help option `-h`/`--help`.
+//! `--quint` and `--output`, the help option `-h`/`--help` and, where the writer declares a [`Flag`], that
+//! flag.
 //!
 //! `--quint` and `--output` accept a value in the next argument or after `=`, where any text is the value,
 //! the empty string and `--` included. A unique long-option prefix selects the matching option, and a
 //! repeated option keeps its last value. The text of [`Parsed::Refused`] is the usage line and
 //! `<tool>: error: <message>`, and its code is 2.
+//!
+//! Repeated occurrences leave the flag present. The parser rejects explicit values such as `--deep=x`.
 
 use std::ffi::OsString;
 
@@ -39,16 +42,62 @@ const OPTIONS: [Opt; 3] = [
     },
 ];
 
+/// The writer's root checks whether its flag appeared before building traces.
+pub struct Flag {
+    /// One long name of at most 15 bytes, so that its help starts in the column of the other options' help.
+    pub name: &'static [&'static str; 1],
+    pub help: &'static str,
+}
+
 pub fn parse(tool: &str, about: &str, args: &[OsString]) -> Parsed {
-    let usage = format!("usage: {tool} [-h] --quint QUINT --output OUTPUT");
+    read(tool, about, None, args).map(|(options, _)| options)
+}
+
+/// `parse_flagged` reads the command line as [`parse`] does, with `flag` behind `--output` in the table, the
+/// usage and the help, and returns beside the options whether the flag appeared.
+pub fn parse_flagged(
+    tool: &str,
+    about: &str,
+    flag: &Flag,
+    args: &[OsString],
+) -> crate::args::Parsed<(Options, bool)> {
+    read(tool, about, Some(flag), args)
+}
+
+fn read(
+    tool: &str,
+    about: &str,
+    flag: Option<&Flag>,
+    args: &[OsString],
+) -> crate::args::Parsed<(Options, bool)> {
+    let mut options = OPTIONS.to_vec();
+    let (usage, line) = match flag {
+        Some(flag) => {
+            let [name] = flag.name;
+            options.push(Opt {
+                names: flag.name,
+                kind: Kind::Flag,
+            });
+            (
+                format!(" [{name}]"),
+                format!("  {name:<15}  {}\n", flag.help),
+            )
+        }
+        None => (String::new(), String::new()),
+    };
+    let usage = format!("usage: {tool} [-h] --quint QUINT --output OUTPUT{usage}");
     let help = format!(
         "{usage}\n\n{about}\n\noptional arguments:\n  -h, --help       show this help message and exit\n  \
-         --quint QUINT\n  --output OUTPUT\n"
+         --quint QUINT\n  --output OUTPUT\n{line}"
     );
-    let reader = Reader::new(tool, &usage, &help, Prefixes::Select, &OPTIONS);
-    reader.parse(args).map(|values| Options {
-        quint: required(&values, "--quint"),
-        output: required(&values, "--output"),
+    let reader = Reader::new(tool, &usage, &help, Prefixes::Select, &options);
+    reader.parse(args).map(|values| {
+        let set = flag.is_some_and(|flag| values.flag(flag.name[0]));
+        let options = Options {
+            quint: required(&values, "--quint"),
+            output: required(&values, "--output"),
+        };
+        (options, set)
     })
 }
 

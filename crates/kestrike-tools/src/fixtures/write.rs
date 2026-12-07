@@ -16,8 +16,9 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::args::{self, Parsed};
+use super::args::{self, Flag, Options};
 use super::{case, quint};
+use crate::args::Parsed;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::python;
@@ -34,14 +35,16 @@ pub struct Model {
 }
 
 /// How a writer runs Quint and records each trace under `#meta`. Each variant fixes all of its points
-/// together; a writer that differs on one point needs a variant of its own.
+/// together; a writer that differs on one point needs a variant of its own. The seeded step of
+/// [`Trace::stepping`] and the fields of [`Trace::closing`] belong to the trace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     /// Quint's standard output is discarded, and a seeded trace passes no `--step`. `#meta` becomes Quint's
     /// `format` followed by the record `model_sha256`, `seed`, `steps`, the trace's own fields and, for a
     /// directed trace, `recipe`. A trace whose `#meta` holds no `format` is refused.
     Format,
-    /// Quint's standard output reaches the writer's, and a seeded trace passes `--step step`. `#meta` is
+    /// Quint's standard output reaches the writer's, and a seeded trace passes `--step` and its step, `step`
+    /// by default. `#meta` is
     /// replaced by the record alone: `recipe` (empty for a seeded trace), `seed`, `steps`, the trace's own
     /// fields and `model_sha256`. Quint's own `#meta` is never read; a trace without one gains `#meta` as its
     /// last key.
@@ -72,6 +75,9 @@ pub struct Trace {
     recipe: Option<&'static [&'static str]>,
     case: String,
     meta: Vec<(&'static str, Value)>,
+    step: &'static str,
+    closing: Vec<(&'static str, Value)>,
+    unreadable: bool,
 }
 
 impl Trace {
@@ -113,11 +119,40 @@ impl Trace {
             steps,
             recipe,
             meta,
+            step: "step",
+            closing: Vec::new(),
+            unreadable: false,
         }
     }
 
     pub fn recipe(&self) -> Option<&'static [&'static str]> {
         self.recipe
+    }
+
+    pub fn stepping(mut self, step: &'static str) -> Self {
+        self.step = step;
+        self
+    }
+
+    /// The writer appends `fields` to the record after all style fields.
+    ///
+    /// # Panics
+    ///
+    /// `closing` panics if `fields` contains one of the keys that [`Trace::new`] refuses in `meta`.
+    pub fn closing(mut self, fields: Vec<(&'static str, Value)>) -> Self {
+        for (key, _) in &fields {
+            assert!(
+                !RECORD.contains(key),
+                "the writer's record sets {key} itself"
+            );
+        }
+        self.closing = fields;
+        self
+    }
+
+    pub fn unreadable(mut self) -> Self {
+        self.unreadable = true;
+        self
     }
 }
 
@@ -157,16 +192,45 @@ pub fn write(
     traces: &[Trace],
     rewrite: Rewrite,
 ) -> u8 {
-    let options = match args::parse(model.tool, model.about, args) {
-        Parsed::Run(options) => options,
-        Parsed::Help(text) => {
-            return match emit(io::stdout().as_fd(), &text) {
-                Ok(()) => 0,
-                Err(error) => fail(model, &format!("standard output: {error}"), 120),
-            };
-        }
-        Parsed::Refused { code, text } => return report(&text, code),
-    };
+    match options(model, args::parse(model.tool, model.about, args)) {
+        Ok(options) => written(model, top, &options, traces, rewrite),
+        Err(code) => code,
+    }
+}
+
+/// `write_flagged` reads the command line with `flag`, builds the traces from whether the flag appeared and
+/// writes them as [`write`] does.
+pub fn write_flagged(
+    model: &Model,
+    flag: &Flag,
+    top: &Path,
+    args: &[OsString],
+    traces: impl FnOnce(bool) -> Vec<Trace>,
+    rewrite: Rewrite,
+) -> u8 {
+    match options(
+        model,
+        args::parse_flagged(model.tool, model.about, flag, args),
+    ) {
+        Ok((options, set)) => written(model, top, &options, &traces(set), rewrite),
+        Err(code) => code,
+    }
+}
+
+/// `options` returns the parsed options on success. For a help request or an argument error, `options`
+/// writes the corresponding message and returns the exit code.
+fn options<T>(model: &Model, parsed: crate::args::Parsed<T>) -> Result<T, u8> {
+    match parsed {
+        Parsed::Run(options) => Ok(options),
+        Parsed::Help(text) => Err(match emit(io::stdout().as_fd(), &text) {
+            Ok(()) => 0,
+            Err(error) => fail(model, &format!("standard output: {error}"), 120),
+        }),
+        Parsed::Refused { code, text } => Err(report(&text, code)),
+    }
+}
+
+fn written(model: &Model, top: &Path, options: &Options, traces: &[Trace], rewrite: Rewrite) -> u8 {
     let outcome = paths::resolve(Path::new(&options.output))
         .map_err(|error| format!("--output: {error}"))
         .and_then(|output| generate(model, top, &options.quint, &output, traces, rewrite));
@@ -225,7 +289,7 @@ pub(crate) fn generate(
         let args = arguments(model, trace, &Path::new("..").join(&leaf));
         quint::run(quint, &args, &directory, model.style.stdout(), model.limit)
             .map_err(|failure| format!("{}: {failure}", trace.name))?;
-        let (mut data, mode) = read_trace(&file)?;
+        let (mut data, mode) = read_trace(&file, trace)?;
         let states = data
             .get("states")
             .ok_or_else(|| format!("{}: the trace has no key 'states'", file.display()))?;
@@ -284,6 +348,9 @@ fn record(style: Style, digest: &str, trace: &Trace) -> Object {
             record.insert("model_sha256", Value::String(digest.into()));
         }
     }
+    for (key, value) in &trace.closing {
+        record.insert(*key, value.clone());
+    }
     record
 }
 
@@ -312,7 +379,7 @@ fn arguments(model: &Model, trace: &Trace, out: &Path) -> Vec<OsString> {
     let steps = trace.steps.to_string();
     let step: &[&str] = match (trace.recipe, model.style) {
         (Some(_), _) => &["--step", "recipe"],
-        (None, Style::Record) => &["--step", "step"],
+        (None, Style::Record) => &["--step", trace.step],
         (None, Style::Format | Style::FormatRecord) => &[],
     };
     let head = ["run", "case.qnt", "--main", &main];
@@ -363,13 +430,25 @@ fn clear(file: &Path) -> io::Result<()> {
 }
 
 /// `read_trace` returns the trace at `file` with the permission bits (`0o777`) of the file it read.
-fn read_trace(file: &Path) -> Result<(Object, u32), String> {
-    let mut opened = File::open(file).map_err(at(file))?;
-    let mode = opened.metadata().map_err(at(file))?.permissions().mode() & 0o777;
+fn read_trace(file: &Path, trace: &Trace) -> Result<(Object, u32), String> {
+    let unreadable = |error: &dyn fmt::Display| {
+        if trace.unreadable {
+            format!("{}: the trace is unreadable: {error}", trace.name)
+        } else {
+            format!("{}: {error}", file.display())
+        }
+    };
+    let mut opened = File::open(file).map_err(|e| unreadable(&e))?;
+    let mode = opened
+        .metadata()
+        .map_err(|e| unreadable(&e))?
+        .permissions()
+        .mode()
+        & 0o777;
     let mut bytes = Vec::new();
-    opened.read_to_end(&mut bytes).map_err(at(file))?;
-    let text = String::from_utf8(bytes).map_err(at(file))?;
-    match json::parse(&text).map_err(at(file))? {
+    opened.read_to_end(&mut bytes).map_err(|e| unreadable(&e))?;
+    let text = String::from_utf8(bytes).map_err(|e| unreadable(&e))?;
+    match json::parse(&text).map_err(|e| unreadable(&e))? {
         Value::Object(data) => Ok((data, mode)),
         _ => Err(format!(
             "{}: the trace is a JSON value other than an object",

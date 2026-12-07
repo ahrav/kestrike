@@ -30,10 +30,35 @@ struct Writer {
     /// runs at least two directed traces first, and the cases that read `recipes[0]` and `recipes[1]` name
     /// those two.
     recipes: &'static [&'static str],
+    flagged: Option<&'static Flagged>,
+}
+
+struct Flagged {
+    usage: &'static str,
+    args: &'static [&'static str],
+    step: &'static str,
+}
+
+impl Writer {
+    fn args(&self) -> &'static [&'static str] {
+        self.flagged.map_or(&[], |flagged| flagged.args)
+    }
+
+    fn step(&self) -> &'static str {
+        self.flagged.map_or("step", |flagged| flagged.step)
+    }
+
+    fn usage(&self) -> String {
+        let flag = self.flagged.map_or("", |flagged| flagged.usage);
+        format!(
+            "usage: {} [-h] --quint QUINT --output OUTPUT{flag}",
+            self.tool
+        )
+    }
 }
 
 /// Each `case.qnt` text is the case module of one directed and one seeded trace of the model.
-const WRITERS: [Writer; 10] = [
+const WRITERS: [Writer; 12] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -46,6 +71,7 @@ const WRITERS: [Writer; 10] = [
             "every_exit_at_every_cut",
             "refusals_beside_promises_and_claims",
         ],
+        flagged: None,
         model: "escrow",
         fixtures: "crates/kestrike/src/storage/builder_tests/escrow_replay_fixtures",
         directed: (
@@ -86,6 +112,7 @@ const WRITERS: [Writer; 10] = [
             "close_under_the_report",
             "close_before_the_register",
         ],
+        flagged: None,
         model: "gate",
         fixtures: "crates/kestrike/src/storage/volume/gate_replay_fixtures",
         directed: (
@@ -111,6 +138,7 @@ const WRITERS: [Writer; 10] = [
             "crashes",
             "whole_then_in_place",
         ],
+        flagged: None,
         model: "marklog",
         fixtures: "crates/kestrike/src/storage/marklog_replay_fixtures",
         directed: (
@@ -139,6 +167,7 @@ const WRITERS: [Writer; 10] = [
             "keptCertificate",
             "closingRetirement",
         ],
+        flagged: None,
         model: "grace",
         fixtures: "crates/kestrike/src/storage/grace_replay_fixtures",
         directed: (
@@ -165,6 +194,7 @@ const WRITERS: [Writer; 10] = [
             "expiryAndClose",
             "twoKeys",
         ],
+        flagged: None,
         model: "lookup",
         fixtures: "crates/kestrike/src/storage/lookup_replay_fixtures",
         directed: (
@@ -192,6 +222,7 @@ const WRITERS: [Writer; 10] = [
             "reuse",
             "leases",
         ],
+        flagged: None,
         model: "reclaim",
         fixtures: "crates/kestrike/src/storage/reclaim_replay_fixtures",
         directed: (
@@ -217,6 +248,7 @@ const WRITERS: [Writer; 10] = [
             "forgottenHandles",
             "leakedAcrossTheClose",
         ],
+        flagged: None,
         model: "register",
         fixtures: "crates/kestrike/src/storage/register_replay_fixtures",
         directed: (
@@ -247,6 +279,7 @@ const WRITERS: [Writer; 10] = [
             "unsettled_untaken",
             "cleanup",
         ],
+        flagged: None,
         model: "burst",
         fixtures: "crates/kestrike/src/native/burst_tests/replay_fixtures",
         directed: (
@@ -277,6 +310,7 @@ const WRITERS: [Writer; 10] = [
             "step_ddba11",
             "step_7e57",
         ],
+        flagged: None,
         model: "settle",
         fixtures: "crates/kestrike/src/net/settle_replay_fixtures",
         directed: (
@@ -302,6 +336,7 @@ const WRITERS: [Writer; 10] = [
             "partial_then_expiry",
             "three_episodes",
         ],
+        flagged: None,
         model: "watchdog",
         fixtures: "crates/kestrike/src/native/watchdog_tests/replay_fixtures",
         directed: (
@@ -315,6 +350,85 @@ const WRITERS: [Writer; 10] = [
         seeded: (
             "step_c",
             "module watchdogCase {\n  import watchdog(BOUND = 10).* from \"./watchdog\"\n}\n",
+        ),
+    },
+    Writer {
+        tool: "read_fixtures",
+        style: Style::Record,
+        count: 16,
+        recipes: &[
+            "complete",
+            "ahead_first",
+            "kept_merged",
+            "cancel_two_out",
+            "cancel_after_chunk",
+            "failed_ahead",
+            "failed_ahead_kept",
+            "failed_current",
+            "failed_last",
+            "failed_ahead_last",
+            "newest_first_tail",
+            "one_at_a_time",
+            "failed_first",
+        ],
+        flagged: Some(&Flagged {
+            usage: " [--deep]",
+            args: &[],
+            step: "step",
+        }),
+        model: "read",
+        fixtures: "crates/kestrike/src/storage/volume/read_replay_fixtures",
+        directed: (
+            "kept_merged",
+            "module readCase {\n  import read(BOUND = 10, COMMANDS = 3, AHEAD = 1).* from \"./read\"\n  action \
+             recipe = any {\n    all { Set(0).contains(turn), admit },\n    all { Set(1, 2, 3, 6, \
+             8).contains(turn), grant },\n    all { Set(4).contains(turn), terminal(1, true) },\n    all { \
+             Set(5).contains(turn), terminal(2, true) },\n    all { Set(7).contains(turn), terminal(3, true) \
+             },\n    all { Set(9).contains(turn), cancel },\n  }\n}\n",
+        ),
+        seeded: (
+            "step_b",
+            "module readCase {\n  import read(BOUND = 10, COMMANDS = 3, AHEAD = 1).* from \"./read\"\n}\n",
+        ),
+    },
+    Writer {
+        tool: "read_fixtures",
+        style: Style::Record,
+        count: 13,
+        recipes: &[
+            "complete",
+            "handed_full",
+            "cancel_full",
+            "failed_ahead",
+            "failed_current",
+            "kept_merged",
+            "one_at_a_time",
+            "failed_last",
+            "kept_failed_ahead",
+            "walk_a",
+            "walk_b",
+            "walk_c",
+            "walk_d",
+        ],
+        flagged: Some(&Flagged {
+            usage: " [--deep]",
+            args: &["--deep"],
+            step: "walk",
+        }),
+        model: "read",
+        fixtures: "crates/kestrike/src/storage/sequence_replay_fixtures",
+        directed: (
+            "kept_merged",
+            "module readCase {\n  import read(BOUND = 14, COMMANDS = 9, AHEAD = 7).* from \"./read\"\n  action \
+             recipe = any {\n    all { Set(0).contains(turn), admit },\n    all { Set(1, 2, 3, 4, 5, 6, 7, 8, 9, \
+             12).contains(turn), grant },\n    all { Set(10).contains(turn), terminal(2, true) },\n    all { \
+             Set(11).contains(turn), terminal(1, true) },\n    all { Set(13).contains(turn), cancel },\n  }\n}\n",
+        ),
+        seeded: (
+            "walk_c",
+            "module readCase {\n  import read(BOUND = 24, COMMANDS = 9, AHEAD = 7).* from \"./read\"\n  action \
+             walk = {\n    nondet k = 1.to(COMMANDS).oneOf()\n    nondet roll = 1.to(6).oneOf()\n    any {admit, \
+             grant, terminal(k, roll > 1), all {turn >= 18, cancel}}\n  }\n}\n",
         ),
     },
 ];
@@ -465,7 +579,7 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
     let directed = matches!(record.get("recipe"), Some(Value::Array(recipe)) if !recipe.is_empty());
     match (directed, writer.style) {
         (true, _) => call.extend(["--step".to_owned(), "recipe".to_owned()]),
-        (false, Style::Record) => call.extend(["--step".to_owned(), "step".to_owned()]),
+        (false, Style::Record) => call.extend(["--step".to_owned(), writer.step().to_owned()]),
         (false, Style::Format | Style::FormatRecord) => {}
     }
     for arg in [
@@ -572,15 +686,14 @@ fn run(tool: &str, args: &[&OsStr]) -> Output {
 }
 
 fn write_traces(writer: &Writer, quint: &Path, output: &Path) -> Output {
-    run(
-        writer.tool,
-        &[
-            "--quint".as_ref(),
-            quint.as_os_str(),
-            "--output".as_ref(),
-            output.as_os_str(),
-        ],
-    )
+    let mut args: Vec<&OsStr> = vec![
+        "--quint".as_ref(),
+        quint.as_os_str(),
+        "--output".as_ref(),
+        output.as_os_str(),
+    ];
+    args.extend(writer.args().iter().map(OsStr::new));
+    run(writer.tool, &args)
 }
 
 fn stderr(output: &Output) -> &str {
@@ -716,6 +829,7 @@ fn a_trace_generator_writes_its_traces_under_a_relative_output_directory() {
                 "--output".as_ref(),
                 "traces".as_ref(),
             ])
+            .args(writer.args())
             .current_dir(&scratch.0)
             .output()
             .expect("the binary starts");
@@ -1081,6 +1195,7 @@ fn a_quint_value_of_two_dashes_names_a_program_that_fails_to_start() {
                 "--output".as_ref(),
                 output.as_os_str(),
             ])
+            .args(writer.args())
             .env("PATH", &scratch.0)
             .output()
             .expect("the binary starts");
@@ -1130,9 +1245,9 @@ fn an_empty_value_attached_to_h_exits_2_and_leaves_the_output_as_it_was() {
                 assert_eq!(
                     stderr(&result),
                     format!(
-                        "usage: {0} [-h] --quint QUINT --output OUTPUT\n{0}: error: argument -h/--help: \
-                         ignored explicit argument ''\n",
-                        writer.tool
+                        "{1}\n{0}: error: argument -h/--help: ignored explicit argument ''\n",
+                        writer.tool,
+                        writer.usage()
                     )
                 );
             }
@@ -1335,6 +1450,7 @@ fn an_output_value_of_two_dashes_names_a_directory_of_the_working_directory() {
                 quint.as_os_str(),
                 "--output=--".as_ref(),
             ])
+            .args(writer.args())
             .current_dir(&scratch.0)
             .output()
             .expect("the binary starts");
@@ -1705,4 +1821,132 @@ fn a_seeded_marklog_call_sorts_the_pages_of_each_set() {
         };
         assert_eq!(calls(&written), calls(&trace.data), "{}", trace.name);
     }
+}
+
+const BASE: &Writer = &WRITERS[10];
+const DEEP: &Writer = &WRITERS[11];
+
+fn assert_written(writer: &Writer, output: &Path) {
+    for trace in committed(writer) {
+        let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
+            .unwrap_or_else(|error| panic!("{}: {error}", trace.name));
+        assert!(
+            written == trace.bytes,
+            "{} differs from its committed trace",
+            trace.name
+        );
+    }
+}
+
+#[test]
+fn a_read_trace_that_is_no_json_or_absent_exits_1_as_unreadable() {
+    let words = json::parse("no json\n").expect_err("the text is no JSON");
+    for writer in [BASE, DEEP, &WRITERS[3]] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, |_| "no json\n".into());
+        let result = write_traces(writer, &quint, &output);
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        let first = writer.recipes[0];
+        let line = if writer.model == "read" {
+            format!("read_fixtures: {first}: the trace is unreadable: {words}\n")
+        } else {
+            let file = output.join(format!("{first}.itf.json"));
+            format!("{}: {}: {words}\n", writer.tool, file.display())
+        };
+        assert_eq!(stderr(&result), line, "{}", writer.tool);
+        assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+    }
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let silent = scratch.0.join("silent");
+    write_script(&silent, "#!/bin/sh\nexit 0\n");
+    let result = write_traces(BASE, &silent, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        "read_fixtures: complete: the trace is unreadable: No such file or directory (os error 2)\n"
+    );
+}
+
+#[test]
+fn the_deep_flag_twice_or_by_a_prefix_writes_the_deep_traces_and_a_value_exits_2() {
+    for flags in [&["--deep", "--deep"][..], &["--de"], &["--d"]] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, DEEP, &output, reply);
+        let mut args: Vec<&OsStr> = vec![
+            "--quint".as_ref(),
+            quint.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ];
+        args.extend(flags.iter().map(OsStr::new));
+        let result = run(DEEP.tool, &args);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{flags:?}: {}",
+            stderr(&result)
+        );
+        assert_written(DEEP, &output);
+    }
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let args: [&OsStr; 5] = [
+        "--quint".as_ref(),
+        "quint".as_ref(),
+        "--output".as_ref(),
+        output.as_os_str(),
+        "--deep=x".as_ref(),
+    ];
+    let result = run(DEEP.tool, &args);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert_eq!(
+        stderr(&result),
+        "usage: read_fixtures [-h] --quint QUINT --output OUTPUT [--deep]\n\
+         read_fixtures: error: argument --deep: ignored explicit argument 'x'\n"
+    );
+    assert!(!output.exists());
+}
+
+#[test]
+fn the_read_writers_help_names_the_deep_flag() {
+    let result = run("read_fixtures", &["--help".as_ref()]);
+    assert_eq!(result.status.code(), Some(0));
+    assert!(result.stderr.is_empty());
+    let stdout = std::str::from_utf8(&result.stdout).expect("the help is UTF-8");
+    let (usage, rest) = stdout.split_once('\n').expect("the help holds lines");
+    assert_eq!(
+        usage,
+        "usage: read_fixtures [-h] --quint QUINT --output OUTPUT [--deep]"
+    );
+    assert!(
+        rest.ends_with(
+            "\noptional arguments:\n  -h, --help       show this help message and exit\n  --quint QUINT\n  \
+             --output OUTPUT\n  --deep           write the deep instance's traces\n"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_deep_run_behind_a_base_run_exits_1_at_its_first_trace() {
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let base = stand_in(&scratch.0.join("base"), BASE, &output, reply);
+    let result = write_traces(BASE, &base, &output);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    let deep = stand_in(&scratch.0.join("deep"), DEEP, &output, reply);
+    let result = write_traces(DEEP, &deep, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        format!(
+            "read_fixtures: {}: File exists (os error 17)\n",
+            output.join("complete").display()
+        )
+    );
+    assert_written(BASE, &output);
 }
