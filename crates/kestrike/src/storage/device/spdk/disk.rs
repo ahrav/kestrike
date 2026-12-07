@@ -44,7 +44,7 @@ use super::checks::{
     recorded_namespace, refusal_for,
 };
 use super::connect::Inspected;
-use super::limits::{Limits, LimitsError, NamespaceFacts};
+use super::limits::{Limits, LimitsError, NamespaceFacts, completion_cap};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
@@ -301,6 +301,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     state: State,
     /// Each assignment of `State::Gone` to `state` is followed by a store of `true` to `loss` with `Ordering::Release`.
     loss: LossLatch,
+    /// A pick sets `drained` to `true` only if its healthy poll reaps fewer entries than the effective budget, the driver remains `Running`, and no certified terminals remain.
+    drained: bool,
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
     registered: Option<(usize, usize)>,
@@ -995,6 +997,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             own,
             state: State::Running,
             loss: LossLatch::default(),
+            drained: false,
             registered: None,
             medium_withheld: false,
             reservation_registered: None,
@@ -1364,6 +1367,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             }),
             state: State::Running,
             loss: LossLatch::default(),
+            drained: false,
             registered: None,
             medium_withheld: false,
             reservation_registered: None,
@@ -2095,6 +2099,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// [`quiesce`](Disk::quiesce) and [`service`](Disk::service) handle the
     /// admin queue.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.drained = false;
         if sink.remaining() == 0 || self.state == State::Detached {
             return;
         }
@@ -2111,7 +2116,8 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             // SAFETY: reads the controller's failure flag, which only a successful poll consults.
             let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
             self.latch_staged_event();
-            if certify::certifies(rc, failed) {
+            let healthy = certify::certifies(rc, failed);
+            if healthy {
                 self.staging().certify();
             } else {
                 self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
@@ -2119,7 +2125,17 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             if self.staging().certified() > 0 {
                 self.deliver(sink);
             }
+            // SPDK's PCIe poll reaps at most `min(limit, completion_cap(entries))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
+            let budget = limit.min(completion_cap(self.limits.io_queue_size));
+            self.drained = healthy
+                && self.state == State::Running
+                && u32::try_from(rc).is_ok_and(|reaped| reaped < budget)
+                && self.staging().certified() == 0;
         }
+    }
+
+    fn drained(&self) -> bool {
+        self.drained
     }
 
     fn service(&mut self) {
