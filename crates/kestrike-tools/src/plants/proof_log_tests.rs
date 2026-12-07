@@ -4,6 +4,9 @@ use std::os::unix::fs::symlink;
 use super::{LOG_BOUND, named, read};
 use crate::paths::tests::Scratch;
 
+/// The test waits up to `HANG` for the named-pipe read; a completed read ends the wait at once.
+const HANG: std::time::Duration = std::time::Duration::from_secs(120);
+
 #[test]
 fn a_rerun_s_record_is_named_from_the_work_directory_with_the_digest_of_its_bytes() {
     let scratch = Scratch::new("log-named");
@@ -59,10 +62,16 @@ fn a_read_takes_a_regular_file_within_the_bound_and_refuses_a_link_and_a_directo
     assert_eq!(directory.to_string(), "it is no regular file");
     let queue = scratch.0.join("queue.json");
     let name = std::ffi::CString::new(queue.as_os_str().as_encoded_bytes()).expect("a path");
-    // SAFETY: `mkfifo` reads the NUL-terminated path `name`, which lives through the call.
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let unwritten = read(&queue).expect_err("a named pipe that no process has open for writing");
-    assert_eq!(unwritten.to_string(), "it is no regular file");
+    let (sent, taken) = std::sync::mpsc::channel();
+    let pipe = queue.clone();
+    std::thread::spawn(move || sent.send(read(&pipe).map_err(|error| error.to_string())));
+    let unwritten = taken.recv_timeout(HANG).unwrap_or_else(|_| {
+        let _released = fs::OpenOptions::new().write(true).open(&queue);
+        panic!("the read of a named pipe that no process has open for writing waits");
+    });
+    assert_eq!(unwritten, Err(String::from("it is no regular file")));
     let sized = |len: u64| {
         crate::plants::tests::sizable(len);
         fs::File::create(&record)

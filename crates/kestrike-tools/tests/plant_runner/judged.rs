@@ -504,19 +504,9 @@ fn a_value_with_a_line_break_or_a_lone_surrogate_stays_on_one_line_of_utf_8() {
 fn the_judge_reads_a_score_of_more_than_64_mib_whole() {
     let mut fx = Fixture::new();
     ran(&mut fx, &["p-catch", "p-miss"]);
-    let padded = std::process::Command::new("sh")
-        .args([
-            "-c",
-            r#"head -c 68157440 /dev/zero | tr '\000' ' ' >> "$1""#,
-            "sh",
-        ])
-        .arg(&fx.score)
-        .status()
-        .expect("the shell starts");
-    assert!(
-        padded.success(),
-        "the score takes 65 MiB of spaces: {padded}"
-    );
+    let mut padded = vec![b' '; 65 << 20];
+    padded.extend(fs::read(&fx.score).expect("the score reads"));
+    fs::write(&fx.score, padded).expect("the score takes 65 MiB of spaces ahead of its text");
     let length = fs::metadata(&fx.score).expect("the score's status").len();
     assert!(length > 64 << 20, "{length}");
     let (judged, _) = judge(&fx, &["p-catch", "p-miss"], "0");

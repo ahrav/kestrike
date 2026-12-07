@@ -53,6 +53,12 @@ impl Checkout {
             .expect("the scratch base resolves");
         let scratch = claimed(&base, "due");
         let root = scratch.join("checkout");
+        let mut checkout = Self {
+            scratch,
+            root,
+            env: Vec::new(),
+        };
+        let (scratch, root) = (checkout.scratch.clone(), checkout.root.clone());
         let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for name in [
             "rust-lane.sh",
@@ -92,14 +98,11 @@ impl Checkout {
             write(&store.join(id).join("plant.patch"), "changed\n");
         }
         write(&scratch.join("gitconfig"), "");
-        let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(name, _)| {
-                let name = name.to_string_lossy();
-                let owned = ["STABLE", "EVIDENCE", "GITHUB_STEP_SUMMARY", "LC_ALL"];
-                !name.starts_with("GIT_") && !owned.contains(&name.as_ref())
-            })
-            .collect();
+        fs::create_dir(scratch.join("tmp")).expect("the child's temporary directory is made");
+        let path = std::env::var_os("PATH").expect("the starter names a PATH");
         for (name, value) in [
+            ("PATH", path),
+            ("TMPDIR", scratch.join("tmp").into_os_string()),
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
             (
                 "GIT_CONFIG_GLOBAL",
@@ -117,9 +120,8 @@ impl Checkout {
             ("GIT_COMMITTER_NAME", OsString::from("fixture")),
             ("GIT_COMMITTER_EMAIL", OsString::from("fixture@invalid")),
         ] {
-            env.push((OsString::from(name), value));
+            checkout.env.push((OsString::from(name), value));
         }
-        let checkout = Self { scratch, root, env };
         checkout.git(&["init", "--quiet", "--initial-branch=base"]);
         checkout.commit();
         checkout
@@ -464,6 +466,31 @@ fn a_root_is_read_in_git_s_spelling_behind_a_bare_or_a_quoted_key() {
     let edited = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
     let unread = "the manifest's table of the test target failover_unit cannot be read";
     assert_eq!(edited, due_plant("p-target", unread), "two paths");
+
+    let directory = MANIFEST.replace("src/failover_unit.rs", "src/a");
+    let checkout = Checkout::new(&directory, "failover_unit");
+    let edited = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    assert_eq!(
+        edited,
+        due_plant("p-target", unread),
+        "a path that names a directory"
+    );
+
+    let pathless = MANIFEST.replace("path = \"src/failover_unit.rs\"\n", "");
+    let files = [
+        (
+            "crates/kestrike/tests/failover_unit.rs",
+            "#[path = \"../src/a/mod.rs\"]\nmod a;\n",
+        ),
+        ("crates/kestrike/tests/failover_unit/main.rs/kept", ""),
+    ];
+    let checkout = Checkout::holding(&pathless, "failover_unit", &files);
+    let edited = checkout.due(|checkout| checkout.append("crates/kestrike/src/lib.rs", ITEM));
+    assert_eq!(
+        edited,
+        [NOT_DUE],
+        "one default root that is a file and one that is a directory"
+    );
 }
 
 #[test]
