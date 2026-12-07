@@ -5,21 +5,23 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::binding::{
-    BOOT, Check, Host, OwnerLock, Record, Recorded, admitted_volume, controller_of, moved,
+    BOOT, Check, Host, OwnerLock, Record, RecordStep, Recorded, Scripted, admitted_volume,
+    controller_of, moved,
 };
 use super::device::{
-    Sessions, allows_no_iommu, arena, attachable, authorities, drawn, initialized, started,
-    unmarked,
+    Bound, Sessions, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
+    held_dir_with, initialized, started, taken_authorities, unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    Cut, KEPT, Opened, Refused, Shape, cpus_of, keep_store, recover_store, remove_store,
-    settle_store, store_absent,
+    Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Shape, Storages, admit_store, clean_stop,
+    cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store, remove_store,
+    settle_store, store_absent, zero,
 };
-use super::owner_tests::{Scratch, shape};
+use super::owner_tests::{Scratch, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
 use super::phases_tests::{TAPE, form, plan};
 use super::record::Binding;
@@ -375,6 +377,8 @@ type Damage = fn(&Path);
 struct Stored<'a, 'b> {
     sim: Sim<'a>,
     sessions: Sessions<'b>,
+    /// The authorities of the last draw's sessions, taken under the lock as the draw ends; `over` lends them to the simulated rig.
+    taken: VecDeque<Result<ServingAuthority, Refused>>,
     dir: &'b Path,
     prefix: usize,
     stretches: Vec<Stretch>,
@@ -383,6 +387,7 @@ struct Stored<'a, 'b> {
     damage: Option<(usize, Damage)>,
     /// `over` sets `left` to `interrupt.1` readings before it runs the stretch of ordinal `interrupt.0`.
     interrupt: Option<(usize, u32)>,
+    retarget: Option<(usize, &'b dyn Fn())>,
     left: &'b Cell<Option<u32>>,
     now: &'b Cell<u64>,
 }
@@ -397,13 +402,15 @@ impl<'a, 'b> Stored<'a, 'b> {
     ) -> Self {
         Self {
             sim: Sim::new(arena, plan.shape.bytes),
-            sessions: Sessions::new(lock, dir),
+            sessions: Sessions::new(lock),
+            taken: VecDeque::new(),
             dir,
             prefix: usize::try_from(plan.shape.prefix().unwrap()).unwrap(),
             stretches: Vec::new(),
             draws: Vec::new(),
             damage: None,
             interrupt: None,
+            retarget: None,
             left,
             now,
         }
@@ -426,11 +433,18 @@ impl<'a> Bench<'a> for Stored<'a, '_> {
         {
             self.left.set(Some(readings));
         }
+        if let Some((_, retarget)) = (self.retarget).filter(|(at, _)| *at == self.stretches.len()) {
+            retarget();
+        }
         self.stretches.push(stretch);
-        self.sim.drawn = Some(std::mem::take(&mut self.sessions.drawn));
+        self.sim.drawn = Some(std::mem::take(&mut self.taken));
         let ended = run.stretch(&mut self.sim, stretch);
-        self.sessions.drawn = self.sim.drawn.take().unwrap_or_default();
+        self.taken = self.sim.drawn.take().unwrap_or_default();
         ended
+    }
+
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        self.sessions.admits(dir)
     }
 
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {
@@ -446,8 +460,9 @@ impl<'a> Bench<'a> for Stored<'a, '_> {
             damage(self.dir);
         }
         let drawn = self.sessions.draw(opens);
+        self.taken = self.sessions.take();
         self.draws.push(Draw {
-            sessions: numbers(&self.sessions.drawn),
+            sessions: numbers(&self.taken),
             ..standing
         });
         drawn
@@ -483,11 +498,15 @@ fn leftovers(dir: &Path) -> Vec<String> {
 
 /// `stored` writes the sample mappings and an owner file into `scratch`, draws three sessions from its soak store and returns the lock with those sessions.
 fn stored(scratch: &BuildScratch) -> (OwnerLock, Vec<u64>) {
-    Record::sample().write(scratch.path());
-    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
-    let earlier = numbers(&authorities(&mut lock, 3));
+    stored_at(scratch.path())
+}
+
+fn stored_at(dir: &Path) -> (OwnerLock, Vec<u64>) {
+    Record::sample().write(dir);
+    let mut lock = OwnerLock::acquire(dir).unwrap();
+    let earlier = numbers(&taken_authorities(&mut lock, 3));
     assert!(earlier[0] > 0 && earlier.windows(2).all(|pair| pair[0] < pair[1]));
-    state::publish(scratch.path(), state::OWNER, b"an earlier owner file\n").unwrap();
+    state::publish(dir, state::OWNER, b"an earlier owner file\n").unwrap();
     (lock, earlier)
 }
 
@@ -536,7 +555,10 @@ fn each_draw_stands_behind_a_zeroing_that_ran_to_its_end_and_each_open_takes_its
     assert!(taken[0] < taken[1] && first.contains(&taken[1]));
     let draws = bench.draws.clone();
     drop(bench);
-    assert_eq!(numbers(&authorities(&mut lock, 1)), [draws[0].sessions[2]]);
+    assert_eq!(
+        numbers(&taken_authorities(&mut lock, 1)),
+        [draws[0].sessions[2]]
+    );
     assert_eq!(leftovers(dir), ["soak-store"]);
 }
 
@@ -566,7 +588,7 @@ fn a_zeroing_cut_before_its_end_keeps_the_store_and_the_next_run_draws_behind_it
     let media = Rc::clone(&bench.sim.media);
     drop(bench);
     let last = (cut.opens.iter()).filter_map(|open| open.session).max();
-    let next = numbers(&authorities(&mut lock, 1));
+    let next = numbers(&taken_authorities(&mut lock, 1));
     assert!(last.is_some_and(|last| first.contains(&last) && last < next[0]));
     assert!(first[3] < next[0]);
 
@@ -602,7 +624,7 @@ fn no_mappings(dir: &Path) {
     std::fs::remove_file(super::binding::mappings_path(dir)).unwrap();
 }
 
-/// A store that refuses the draw behind the second zeroing is moved aside once, the draw is made again from a fresh store, and the store moved aside is removed: the refill opens under the first session of a fresh store. Where the second draw is refused too, the run is cut by name with no open behind that zeroing, and nothing but the fresh store's directory entry is left.
+/// After the second zeroing, a draw refusal triggers store removal and one retry from a fresh store. A successful retry opens the refill under the fresh store's first session. A second refusal cuts the run by name before the refill opens.
 #[test]
 fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_the_run_where_refused_twice()
  {
@@ -625,7 +647,7 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     assert!(!dir.join(KEPT).exists());
     assert_eq!(leftovers(dir), ["soak-store"]);
     drop(bench);
-    assert_eq!(numbers(&authorities(&mut lock, 1)), [earlier[2]]);
+    assert_eq!(numbers(&taken_authorities(&mut lock, 1)), [earlier[2]]);
 
     let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.damage = Some((1, no_mappings));
@@ -639,6 +661,813 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     assert_eq!(leftovers(dir), Vec::<String>::new());
 }
 
+fn entries(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut found = Vec::new();
+    let names = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<PathBuf> = names.map(|entry| entry.unwrap().path()).collect();
+    names.sort();
+    for path in names {
+        if path.is_dir() {
+            found.push((path.clone(), None));
+            found.extend(entries(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            found.push((path, Some(bytes)));
+        }
+    }
+    found
+}
+
+/// A refused draw retires the store in the lock's state directory, the one the draw read, and draws again from a fresh store there. A second state directory keeps its store's identity and every byte.
+#[test]
+fn a_refused_draw_retires_the_store_of_the_lock_s_directory_and_no_store_of_another() {
+    let (ours, other) = (BuildScratch::new(), BuildScratch::new());
+    let (_held, _) = stored(&other);
+    let store = other.path().join("soak-store");
+    let standing = || {
+        let root = std::fs::File::open(&store).ok();
+        let born = root.map(|root| identity(&root).unwrap().1);
+        (born, entries(other.path()))
+    };
+    let before = standing();
+    Record::sample().write(ours.path());
+    let mut lock = OwnerLock::acquire(ours.path()).unwrap();
+    unreadable_watermark(ours.path());
+    let live = ours.path().join("soak-store");
+    let refusing = identity_of(&live);
+    let mut sessions = Sessions::new(&mut lock);
+    let drawn = sessions.draw(1);
+    assert_eq!(standing(), before, "the other directory's store");
+    assert_eq!(drawn, Ok(()));
+    let taken = numbers(&sessions.take());
+    assert!(
+        taken.len() == 2 && 0 < taken[0] && taken[0] < taken[1],
+        "{taken:?}"
+    );
+    assert_ne!(identity_of(&live), refusing);
+    assert_eq!(leftovers(ours.path()), ["soak-store"]);
+}
+
+/// For a mismatched, missing, relative, or final-symlink state path, `five_phases` returns the same `Cut` as `admits` before the first open, stretch, draw, or zeroing. The media prefix and both state directories stay unchanged. When an ancestor symlink leads to the lock's directory, `admits` returns its canonical path.
+#[test]
+fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroing() {
+    let (plan, ours, other) = (plan(), BuildScratch::new(), BuildScratch::new());
+    let (mut lock, _) = stored(&ours);
+    let (_held, _) = stored(&other);
+    let standing = |scratch: &BuildScratch| {
+        let store = identity_of(&scratch.path().join("soak-store"));
+        (store, entries(scratch.path()))
+    };
+    let before = (standing(&ours), standing(&other));
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+    let links = BuildScratch::new();
+    let (linked, missing) = (links.path().join("ours"), links.path().join("missing"));
+    std::os::unix::fs::symlink(ours.path(), &linked).unwrap();
+    let above = links.path().join("above");
+    std::os::unix::fs::symlink(ours.path().parent().unwrap(), &above).unwrap();
+    let through = above.join(ours.path().file_name().unwrap());
+    let held = std::fs::canonicalize(ours.path()).unwrap();
+    let upward = std::env::current_dir().unwrap();
+    let upward = upward.components().skip(1).map(|_| "..");
+    let relative = upward.collect::<PathBuf>();
+    let relative = relative.join(held.strip_prefix("/").unwrap());
+    assert_eq!(std::fs::canonicalize(&relative).unwrap(), held);
+    let another = Cut::new("state-directory: the owner lock holds another");
+    let unresolved = Cut::new("state-directory NotFound");
+    let rows = [
+        (other.path(), another),
+        (missing.as_path(), unresolved),
+        (relative.as_path(), Cut::new("state-directory")),
+        (linked.as_path(), private()),
+    ];
+    let mut bench = Stored::new(&arena, &plan, &mut lock, other.path(), (&now, &left));
+    bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
+    for (dir, cut) in rows.clone() {
+        let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
+        assert_eq!(ran.cut.as_ref(), Some(&cut), "{dir:?}");
+        assert!(bench.stretches.is_empty() && bench.draws.is_empty() && ran.opens.is_empty());
+        let medium = bench.sim.media.borrow()[..bench.prefix].to_vec();
+        assert!(medium.iter().all(|&byte| byte == MARKER));
+        assert_eq!((standing(&ours), standing(&other)), before, "{dir:?}");
+        assert_eq!(bench.admits(dir), Err(cut), "{dir:?}");
+    }
+    assert_eq!(bench.admits(ours.path()).as_ref(), Ok(&held));
+    assert_eq!(bench.admits(&through).as_ref(), Ok(&held));
+    let env = crate::native::Environment::detached();
+    let mut device = Bound {
+        sessions: Sessions::new(&mut lock),
+        env: &env,
+        arena: &arena,
+        serial: String::new(),
+        run: super::sim::RUN.to_owned(),
+        cycle: super::sim::CYCLE,
+        bytes: plan.shape.bytes,
+        depth: plan.shape.values().table_depth,
+        unstopped: false,
+        io: None,
+        started: Vec::new(),
+    };
+    for (dir, cut) in rows {
+        assert_eq!(admitted(&device, dir), Err(cut.clone()), "{dir:?}");
+        let ran = five_phases(&mut device, dir, &plan, &tape, ticking(&now, &left));
+        assert_eq!((ran.cut, ran.opens.len()), (Some(cut), 0), "{dir:?}");
+        assert_eq!((standing(&ours), standing(&other)), before, "{dir:?}");
+    }
+    assert_eq!(admitted(&device, ours.path()).as_ref(), Ok(&held));
+    assert_eq!(admitted(&device, &through).as_ref(), Ok(&held));
+}
+
+fn admitted<'a, B: Bench<'a>>(bench: &B, dir: &Path) -> Result<PathBuf, Cut> {
+    bench.admits(dir)
+}
+
+fn private() -> Cut {
+    Cut::new("the state directory is no private directory")
+}
+
+/// If an ancestor symlink changes target after admission, the run continues in the lock's directory. Each draw finds that directory zeroed with its store removed, and the symlink's new target keeps its owner file, its store's identity and every byte of its records.
+#[test]
+fn a_linked_ancestor_retargeted_behind_the_admission_leaves_the_run_in_the_lock_s_directory() {
+    for at in [0, 2] {
+        let (plan, links) = (plan(), BuildScratch::new());
+        let (ours, other) = (BuildScratch::new(), BuildScratch::new());
+        let (locked, elsewhere) = (ours.path().join("state"), other.path().join("state"));
+        for dir in [&locked, &elsewhere] {
+            std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        let alias = links.path().join("alias");
+        std::os::unix::fs::symlink(ours.path(), &alias).unwrap();
+        let given = alias.join("state");
+        let (_held, _) = stored_at(&elsewhere);
+        let (mut lock, earlier) = stored_at(&given);
+        let standing = || {
+            let root = std::fs::File::open(elsewhere.join("soak-store")).ok();
+            let born = root.map(|root| identity(&root).unwrap().1);
+            let owner = state::read(&elsewhere, state::OWNER).unwrap();
+            (born, owner, entries(&elsewhere))
+        };
+        let before = standing();
+        assert!(before.0.is_some() && before.1.is_some());
+        let retarget = || {
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(other.path(), &alias).unwrap();
+        };
+        let tape = Tape::parse(TAPE).unwrap();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+        let mut bench = Stored::new(&arena, &plan, &mut lock, &locked, (&now, &left));
+        bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
+        bench.retarget = Some((at, &retarget));
+        let ran = five_phases(&mut bench, &given, &plan, &tape, ticking(&now, &left));
+        let resolved = std::fs::canonicalize(&given).unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&elsewhere).unwrap());
+        let after = standing();
+        assert_eq!(
+            after.1, before.1,
+            "the other owner file, retargeted at {at}"
+        );
+        assert_eq!(after.0, before.0, "the other store, retargeted at {at}");
+        assert!(after.2 == before.2, "the other records, retargeted at {at}");
+        assert_eq!(ran.cut, None, "retargeted at {at}");
+        let order = [
+            Stretch::Zero,
+            Stretch::Serve,
+            Stretch::Zero,
+            Stretch::Refill,
+        ];
+        assert_eq!(bench.stretches, order);
+        let first = &bench.draws[0].sessions;
+        assert_eq!((first.len(), &first[..3]), (4, &earlier[..]));
+        let expected = [behind_zero(2, first), behind_zero(1, &first[..2])];
+        assert_eq!(standings(&bench.draws), expected, "retargeted at {at}");
+        let taken: Vec<Option<u64>> = ran.opens.iter().map(|open| open.session).collect();
+        assert_eq!(taken.len(), 3);
+        assert_eq!((taken[0], taken[2]), (Some(first[0]), Some(first[0])));
+        let restart = &ran.opens[1];
+        assert_eq!(
+            (restart.owner_file, restart.session),
+            (true, Some(first[2])),
+            "{restart:?}"
+        );
+        assert_eq!(leftovers(&locked), ["soak-store"]);
+    }
+}
+
+#[test]
+fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, links) = (Scratch::new(), Scratch::new());
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o750)).unwrap();
+    let alias = links.path().join("alias");
+    std::os::unix::fs::symlink(scratch.path(), &alias).unwrap();
+    let given = alias.join("state");
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&scratch.path().join("now"), instance, boot);
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    let read_in = std::cell::RefCell::new(None);
+    let read = |state: &Path, _: &str| {
+        read_in.replace(Some(state.to_owned()));
+        Ok(())
+    };
+    let start = |nvme: &Recorded| Ok(nvme.clone());
+    let began = freed(
+        || match unmarked(&host, (&given, boot), &held, read, start) {
+            Err(refused) if refused.why() == "lock" => Err("the owner lock".to_owned()),
+            began => Ok(began),
+        },
+    );
+    let (lock, _) = began.unwrap().unwrap();
+    let locked = std::fs::canonicalize(&state).unwrap();
+    assert_ne!(given, locked);
+    assert_eq!(read_in.take(), Some(locked.clone()));
+    assert_eq!(held_dir(&lock, &given), Err(private()));
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(held_dir(&lock, &given), Ok(locked));
+}
+
+#[test]
+fn the_admission_reads_the_owner_and_the_mode_of_the_directory_it_returns() {
+    for (locked_mode, other_mode) in [(0o700, 0o750), (0o750, 0o700)] {
+        let (ours, other, links) = (Scratch::new(), Scratch::new(), Scratch::new());
+        let (locked, elsewhere) = (ours.path().join("state"), other.path().join("state"));
+        for (dir, mode) in [(&locked, locked_mode), (&elsewhere, other_mode)] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
+        }
+        let alias = links.path().join("alias");
+        std::os::unix::fs::symlink(ours.path(), &alias).unwrap();
+        let given = alias.join("state");
+        let lock = freed(|| OwnerLock::acquire(&given).map_err(|_| "the owner lock".to_owned()));
+        let lock = lock.unwrap();
+        let held = std::fs::canonicalize(&locked).unwrap();
+        let switched = || {
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(other.path(), &alias).unwrap();
+        };
+        let admitted = held_dir_with(&lock, &given, switched);
+        let through = std::fs::canonicalize(&given).unwrap();
+        assert_eq!(through, std::fs::canonicalize(&elsewhere).unwrap());
+        let expected = match locked_mode {
+            0o700 => Ok(held),
+            _ => Err(private()),
+        };
+        assert_eq!(admitted, expected, "{locked_mode:o} {other_mode:o}");
+    }
+}
+
+fn identity_of(root: &Path) -> String {
+    identity(&std::fs::File::open(root).unwrap()).unwrap().1
+}
+
+/// Store removal publishes the retirement marker, syncs the directory after renaming the store to staging, syncs it again after removing staging, then unlinks the marker and syncs the directory.
+const RETIREMENT: [RecordStep; 14] = [
+    RecordStep::TemporaryUnlink,
+    RecordStep::Create,
+    RecordStep::Write,
+    RecordStep::FileSync,
+    RecordStep::Rename,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+    RecordStep::Unlink,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+];
+const MARKER_FILE_SYNC: usize = 3;
+const MARKER_RENAME: usize = 4;
+const SYNC_BEHIND_MARKER: usize = 6;
+const SYNC_BEHIND_STAGING: usize = 8;
+const SYNC_BEHIND_REMOVAL: usize = 10;
+const MARKER_UNLINK: usize = 11;
+const SYNC_BEHIND_UNLINK: usize = 13;
+
+fn retirement_steps() -> Vec<RecordStep> {
+    let scratch = BuildScratch::new();
+    unreadable_watermark(scratch.path());
+    let removal = || remove_store(scratch.path());
+    let (removed, reached) = scripted(Vec::new(), Box::new(|_| {}), removal);
+    assert_eq!(removed, Ok(()));
+    assert_eq!(leftovers(scratch.path()), Vec::<String>::new());
+    reached.into_iter().map(|(step, _)| step).collect()
+}
+
+/// `refusing_behind_zero` returns the owner lock, the first sessions from the store used before zeroing, and the identity of the store installed at `soak-store` with an unreadable watermark after zeroing.
+fn refusing_behind_zero(
+    scratch: &BuildScratch,
+    rig: &mut Sim<'_>,
+) -> (OwnerLock, Vec<u64>, String) {
+    let dir = scratch.path();
+    let (lock, earlier) = stored(scratch);
+    assert_eq!(zero(rig, dir, &shape(), &mut || Ok(())), Ok(()));
+    assert_eq!(leftovers(dir), Vec::<String>::new());
+    unreadable_watermark(dir);
+    let refusing = identity_of(&dir.join("soak-store"));
+    (lock, earlier, refusing)
+}
+
+fn opened_under(
+    rig: &mut Sim<'_>,
+    dir: &Path,
+    taken: VecDeque<Result<ServingAuthority, Refused>>,
+) -> (Opened, Option<u64>) {
+    rig.drawn = Some(taken);
+    let storages = Storages::default();
+    let (record, tenure) = open(rig, dir, &shape(), &storages, &mut || Ok(()));
+    let tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    clean_stop(rig, tenure, &mut || Ok(())).unwrap();
+    assert!(!record.fallback, "{record:?}");
+    (record.open, record.session)
+}
+
+/// Settlement and recovery, recovery first where `cut` is set, must each preserve `created` at `soak-store` and allow the device to reopen warm with a session greater than its last open's session (`roots`).
+fn settled_and_recovered_under(
+    rig: &mut Sim<'_>,
+    (dir, lock): (&Path, &mut OwnerLock),
+    (created, cut): (&str, bool),
+    mut roots: u64,
+) {
+    type Step<'s> = (&'s str, &'s dyn Fn() -> Result<(), Cut>);
+    let mut steps: [Step<'_>; 2] = [
+        ("the settlement", &|| settle_store(dir, true)),
+        ("the next start", &|| recover_store(dir)),
+    ];
+    if cut {
+        steps.reverse();
+    }
+    for (step, run) in steps {
+        assert_eq!(run(), Ok(()), "{step}");
+        assert_eq!(identity_of(&dir.join("soak-store")), created, "{step}");
+        assert!(!dir.join(KEPT).exists() && !dir.join(KEEPING).exists());
+        let next = taken_authorities(lock, 2);
+        let session = numbers(&next)[0];
+        assert!(session > roots, "{step}: {session} {roots}");
+        let warm = opened_under(rig, dir, next);
+        assert_eq!(warm, (Opened::Warm, Some(session)), "{step}");
+        roots = session;
+    }
+}
+
+struct Batched {
+    batch: usize,
+    position: usize,
+    drawn: Option<super::binding::Draw>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Second {
+    Eager,
+    Deferred,
+    Refused,
+}
+
+/// After a refused draw, one removal completes through its last `DirectorySync` before the retry, and the retry finds the list of store entries empty. An eager retry creates the replacement store; a deferred retry leaves creation to the next take. The replacement retains the `soak-store` name through settlement and recovery, and the device reopens warm under its sessions. A second refusal ends the run after two draws; the next take creates a fresh store.
+#[test]
+fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_later_step_installs_it()
+ {
+    assert_eq!(retirement_steps(), RETIREMENT);
+    let seconds = [Second::Eager, Second::Deferred, Second::Refused];
+    for (second, refused) in seconds
+        .into_iter()
+        .flat_map(|second| (0..3).map(move |at| (second, at)))
+    {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let (mut lock, earlier, refusing) = refusing_behind_zero(&scratch, &mut rig);
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let noted = Rc::clone(&seen);
+        let (mut calls, mut ahead, mut found) = (0, 0, None);
+        let draw = || {
+            calls += 1;
+            let batch = calls;
+            let of = |position, drawn| Batched {
+                batch,
+                position,
+                drawn,
+            };
+            if calls == 1 {
+                let mut first: VecDeque<_> = (0..3).map(|at| Ok(of(at, None))).collect();
+                first[refused] = authorities(&mut lock, 1)
+                    .pop_front()
+                    .unwrap()
+                    .map(|drawn| of(refused, Some(drawn)));
+                ahead = seen.borrow().len();
+                return first;
+            }
+            found = Some((leftovers(dir), seen.borrow()[ahead..].to_vec()));
+            match second {
+                Second::Eager => {
+                    let drawn = authorities(&mut lock, 2).into_iter().enumerate();
+                    drawn
+                        .map(|(at, drawn)| drawn.map(|drawn| of(at, Some(drawn))))
+                        .collect()
+                }
+                Second::Deferred => VecDeque::from([Ok(of(0, None))]),
+                Second::Refused => VecDeque::from([Ok(of(0, None)), Err(Refused::new("store"))]),
+            }
+        };
+        let observe = Box::new(move |step| noted.borrow_mut().push(step));
+        let (drawn, _) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, draw));
+        let case = format!("{second:?}, the first batch's refusal at {refused}");
+        assert_eq!(calls, 2, "{case}");
+        let at_redraw = (Vec::<String>::new(), RETIREMENT.to_vec());
+        assert_eq!(found, Some(at_redraw), "{case}");
+        if second == Second::Refused {
+            let twice = Cut::new("the soak store refuses a session");
+            assert_eq!(drawn.err(), Some(twice), "{case}");
+            assert_eq!(recover_store(dir), Ok(()));
+            assert_eq!(leftovers(dir), Vec::<String>::new());
+            let fresh = numbers(&taken_authorities(&mut lock, 1));
+            assert_eq!(
+                (fresh, leftovers(dir)),
+                (vec![earlier[0]], vec!["soak-store".to_owned()])
+            );
+            continue;
+        }
+        let drawn: Vec<Batched> = drawn.unwrap().into_iter().map(Result::unwrap).collect();
+        let places: Vec<(usize, usize)> = drawn
+            .iter()
+            .map(|drawn| (drawn.batch, drawn.position))
+            .collect();
+        let of_the_second = if second == Second::Eager {
+            vec![(2, 0), (2, 1)]
+        } else {
+            vec![(2, 0)]
+        };
+        assert_eq!(places, of_the_second, "{case}");
+        let mut taken = VecDeque::new();
+        for drawn in drawn.into_iter().filter_map(|drawn| drawn.drawn) {
+            taken.push_back(Ok(drawn.take(&lock.0).unwrap().authority));
+        }
+        if second == Second::Deferred {
+            assert_eq!(leftovers(dir), Vec::<String>::new());
+            taken = taken_authorities(&mut lock, 2);
+        }
+        assert_eq!(numbers(&taken), &earlier[..2], "{case}");
+        let created = identity_of(&dir.join("soak-store"));
+        assert_ne!(created, refusing, "{case}");
+        let cold = opened_under(&mut rig, dir, taken);
+        assert_eq!(cold, (Opened::Cold, Some(earlier[0])), "{case}");
+        settled_and_recovered_under(&mut rig, (dir, &mut lock), (&created, false), earlier[0]);
+        assert_eq!(leftovers(dir), ["soak-store"], "{case}");
+    }
+}
+
+#[test]
+fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs_a_store() {
+    assert_eq!(retirement_steps(), RETIREMENT);
+    let marked = ["soak-store", RETIRING];
+    let staged = ["soak-store.removed", RETIRING];
+    let cuts: [(&str, usize, &[&str]); 7] = [
+        ("the marker's file sync", MARKER_FILE_SYNC, &marked[..1]),
+        ("the marker's rename", MARKER_RENAME, &marked[..1]),
+        (
+            "the sync behind the marker's rename",
+            SYNC_BEHIND_MARKER,
+            &marked,
+        ),
+        (
+            "the sync behind the store's rename",
+            SYNC_BEHIND_STAGING,
+            &staged,
+        ),
+        (
+            "the sync behind the staging directory's removal",
+            SYNC_BEHIND_REMOVAL,
+            &staged[1..],
+        ),
+        ("the marker's unlink", MARKER_UNLINK, &staged[1..]),
+        (
+            "the sync behind the marker's unlink",
+            SYNC_BEHIND_UNLINK,
+            &[],
+        ),
+    ];
+    let batches = [
+        vec![true],
+        vec![true, false, false],
+        vec![false, true, false],
+        vec![false, false, true],
+    ];
+    for ((cut, place, left), batch) in cuts
+        .into_iter()
+        .flat_map(|cut| batches.iter().map(move |batch| (cut, batch)))
+    {
+        let case = format!("{cut}, a first batch refused at {batch:?}");
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let (mut lock, earlier, refusing) = refusing_behind_zero(&scratch, &mut rig);
+        let failed = (RETIREMENT[place], Scripted::Errno(libc::EIO));
+        let passed = |step: &&RecordStep| **step == failed.0;
+        let passed = RETIREMENT[..place].iter().filter(passed).count();
+        let mut script = vec![(failed.0, Scripted::Pass); passed];
+        script.push(failed);
+        let mut calls = 0;
+        let draw = || {
+            calls += 1;
+            let drawn = |refused: &bool| {
+                if *refused {
+                    Err(Refused::new("store"))
+                } else {
+                    Ok(())
+                }
+            };
+            batch.iter().map(drawn).collect::<VecDeque<_>>()
+        };
+        let (drawn, reached) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, draw));
+        let outcome = |at: usize| match (RETIREMENT[at] == failed.0, at == place) {
+            (true, true) => Some(failed.1),
+            (true, false) => Some(Scripted::Pass),
+            (false, _) => None,
+        };
+        let through: Vec<_> = (0..=place)
+            .map(|at| (RETIREMENT[at], outcome(at)))
+            .collect();
+        assert_eq!(reached, through, "{case}");
+        assert_eq!(
+            drawn,
+            Err(Cut::new("soak-store InputOutputError")),
+            "{case}"
+        );
+        assert_eq!(calls, 1, "{case}");
+        assert!(!dir.join(KEPT).exists() && !dir.join(KEEPING).exists());
+        assert_eq!(leftovers(dir), left, "{case}");
+        if place <= SYNC_BEHIND_MARKER {
+            let standing = || (identity_of(&live), leftovers(dir));
+            let stands = standing();
+            assert_eq!(stands.0, refusing, "{case}");
+            assert_eq!(numbers(&taken_authorities(&mut lock, 1)), [0]);
+            assert_eq!(recover_store(dir), Ok(()));
+            assert_eq!(standing(), stands, "{case}");
+            assert_eq!(zero(&mut rig, dir, &shape(), &mut || Ok(())), Ok(()));
+            assert_eq!(leftovers(dir), Vec::<String>::new());
+            continue;
+        }
+        assert!(!live.exists(), "{case}");
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{case}");
+        let created = identity_of(&live);
+        let cold = opened_under(&mut rig, dir, taken);
+        assert_eq!(cold, (Opened::Cold, Some(earlier[0])), "{case}");
+        settled_and_recovered_under(&mut rig, (dir, &mut lock), (&created, true), earlier[0]);
+        assert_eq!(remove_store(dir), Ok(()), "{case}");
+        assert_eq!(leftovers(dir), Vec::<String>::new(), "{case}");
+    }
+}
+
+#[test]
+fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_behind_a_zeroing_finishes_it()
+ {
+    let sync = RecordStep::DirectorySync;
+    for fails in [false, true] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (mut lock, earlier) = stored(&scratch);
+        let marked = identity_of(&live);
+        let mixed = || VecDeque::from([Ok(()), Err(Refused::new("store"))]);
+        let ahead = RETIREMENT[..SYNC_BEHIND_MARKER].iter();
+        let mut script = vec![(sync, Scripted::Pass); ahead.filter(|step| **step == sync).count()];
+        script.push((sync, Scripted::Errno(libc::EIO)));
+        let (cut, _) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, mixed));
+        assert_eq!(cut, Err(Cut::new("soak-store InputOutputError")));
+        assert_eq!(leftovers(dir), ["soak-store", RETIRING]);
+        let marker = || state::read(dir, RETIRING).unwrap();
+        assert_eq!(
+            marker().as_deref(),
+            Some(marked.as_str()),
+            "premise: the marker names the live store"
+        );
+
+        let standing = || (identity_of(&live), entries(dir));
+        let stands = standing();
+        for draw in authorities(&mut lock, 2) {
+            assert_eq!(draw.err(), Some(Refused::new("store")), "{fails}");
+        }
+        assert_eq!(drawn(&mut lock), Err(Refused::new("store")), "{fails}");
+        assert_eq!(numbers(&taken_authorities(&mut lock, 2)), [0, 0]);
+        assert_eq!(recover_store(dir), Ok(()), "{fails}");
+        assert_eq!(
+            standing(),
+            stands,
+            "a draw or the recovery wrote the state directory: {fails}"
+        );
+        let held = dir.join("held-marker");
+        std::fs::rename(dir.join(RETIRING), &held).unwrap();
+        let next = numbers(&taken_authorities(&mut lock, 1));
+        std::fs::rename(&held, dir.join(RETIRING)).unwrap();
+        assert!(
+            next[0] > earlier[2],
+            "premise: with the marker held aside the same store gives its next session: {next:?}"
+        );
+        assert_eq!(identity_of(&live), marked, "{fails}");
+
+        let mut sessions = Sessions::new(&mut lock);
+        if fails {
+            let script = vec![(sync, Scripted::Errno(libc::EIO))];
+            let (again, _) = scripted(script, Box::new(|_| {}), || sessions.draw(1));
+            assert_eq!(again, Err(Cut::new("soak-store InputOutputError")));
+            assert_eq!(leftovers(dir), ["soak-store.removed", RETIRING]);
+            assert_eq!(identity_of(&dir.join("soak-store.removed")), marked);
+            assert_eq!(
+                marker().as_deref(),
+                Some(marked.as_str()),
+                "the marker stands behind the retry that failed"
+            );
+        }
+        assert_eq!(sessions.draw(1), Ok(()), "{fails}");
+        let taken = numbers(&sessions.take());
+        assert_eq!(taken, &earlier[..2], "a fresh store's sessions: {fails}");
+        assert_ne!(identity_of(&live), marked, "{fails}");
+        let left: &[&str] = match fails {
+            true => &["soak-store", "soak-store.removed", RETIRING],
+            false => &["soak-store"],
+        };
+        assert_eq!(leftovers(dir), left, "{fails}");
+        drop(sessions);
+        assert_eq!(
+            numbers(&taken_authorities(&mut lock, 1)),
+            [earlier[2]],
+            "the live store, which no marker names, gives its next session: {fails}"
+        );
+        assert_eq!(remove_store(dir), Ok(()), "{fails}");
+        assert_eq!(leftovers(dir), Vec::<String>::new(), "{fails}");
+    }
+}
+
+type Plant = fn(&Path);
+
+fn staging_taken(dir: &Path) {
+    let taken = dir.join("soak-store.removed");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(taken)
+        .unwrap();
+}
+
+fn record_gone(dir: &Path) {
+    std::fs::remove_file(dir.join("soak-store.removed/watermark")).unwrap();
+}
+
+fn staging_filled(dir: &Path) {
+    std::fs::write(dir.join("soak-store.removed/left"), b"left\n").unwrap();
+}
+
+/// At the record step preceding the store rename, watermark unlink, or staging directory removal, the observer changes the directory so the filesystem call fails. `drawn_behind_zero` returns the corresponding `Cut` after exactly one draw. The refused store retains its identity at `soak-store` if the rename fails and at `soak-store.removed` if either later call fails.
+#[test]
+fn a_removal_that_fails_between_two_record_steps_makes_one_draw() {
+    let marked = ["soak-store", "soak-store.removed", RETIRING];
+    let plants: [(&str, usize, Plant, &str, &[&str]); 3] = [
+        (
+            "the store's rename to the staging name",
+            SYNC_BEHIND_MARKER,
+            staging_taken,
+            "soak-store AlreadyExists",
+            &marked,
+        ),
+        (
+            "a record's unlink",
+            SYNC_BEHIND_STAGING,
+            record_gone,
+            "soak-store NotFound",
+            &marked[1..],
+        ),
+        (
+            "the staging directory's removal",
+            SYNC_BEHIND_STAGING,
+            staging_filled,
+            "soak-store DirectoryNotEmpty",
+            &marked[1..],
+        ),
+    ];
+    for (call, place, plant, cut, left) in plants {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let (_lock, _, refusing) = refusing_behind_zero(&scratch, &mut rig);
+        let (state, mut reached) = (dir.to_owned(), 0);
+        let observe = Box::new(move |_| {
+            if reached == place {
+                plant(&state);
+            }
+            reached += 1;
+        });
+        let mut calls = 0;
+        let draw = || {
+            calls += 1;
+            VecDeque::from([Ok(()), Err(Refused::new("store"))])
+        };
+        let (drawn, reached) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, draw));
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(steps, RETIREMENT[..=place], "{call}");
+        assert_eq!((drawn, calls), (Err(Cut::new(cut)), 1), "{call}");
+        assert_eq!(leftovers(dir), left, "{call}");
+        let moved = if place == SYNC_BEHIND_MARKER {
+            "soak-store"
+        } else {
+            "soak-store.removed"
+        };
+        assert_eq!(identity_of(&dir.join(moved)), refusing, "{call}");
+    }
+}
+
+/// `Opens` monitors opens and reads of watched directories and their immediate entries. Inotify can coalesce identical unread events.
+struct Opens(std::fs::File);
+
+impl Opens {
+    fn of(dirs: &[&Path]) -> Self {
+        use std::os::fd::FromRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: `inotify_init1` takes flags alone and returns a new descriptor or -1.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `fd` is an open descriptor that this function alone owns.
+        let watch = unsafe { std::fs::File::from_raw_fd(fd) };
+        for dir in dirs {
+            let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+            let mask = libc::IN_OPEN | libc::IN_ACCESS;
+            // SAFETY: `path` owns its NUL-terminated string for the duration of the call.
+            let added = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
+            assert!(added >= 0, "{}", std::io::Error::last_os_error());
+        }
+        Self(watch)
+    }
+
+    /// `taken` drains the queue and returns the number of events it held.
+    fn taken(&mut self) -> usize {
+        use std::io::Read;
+        const HEADER: usize = 16;
+        let (mut events, mut buffer) = (0, [0_u8; 4096]);
+        loop {
+            let read = match self.0.read(&mut buffer) {
+                Ok(0) => return events,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return events,
+                Err(error) => panic!("{error}"),
+            };
+            let mut at = 0;
+            while at < read {
+                let name = buffer[at + HEADER - 4..at + HEADER].try_into().unwrap();
+                at += HEADER + u32::from_ne_bytes(name) as usize;
+                events += 1;
+            }
+        }
+    }
+}
+
+/// When every session accepts, `drawn_behind_zero` calls `draw` once, executes zero state-directory record steps, and preserves the directory entries and store identity.
+#[test]
+fn a_draw_that_every_session_accepts_is_made_once_and_reaches_no_file_of_the_state_directory() {
+    for marked in [false, true] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (_lock, _) = stored(&scratch);
+        if marked {
+            state::publish(dir, RETIRING, b"an earlier retirement\n").unwrap();
+        }
+        let standing = || {
+            let names = std::fs::read_dir(dir).unwrap();
+            let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            (names, identity_of(&dir.join("soak-store")))
+        };
+        let before = standing();
+        let mut calls = 0;
+        let draw = || {
+            calls += 1;
+            VecDeque::from([Ok::<_, Refused>(()), Ok(())])
+        };
+        let mut opens = Opens::of(&[dir, &dir.join("soak-store")]);
+        let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || {
+            drawn_behind_zero(dir, draw)
+        });
+        let opened = opens.taken();
+        assert_eq!(drawn.map(|drawn| drawn.len()), Ok(2));
+        assert_eq!((calls, reached, opened), (1, Vec::new(), 0), "{marked}");
+        let (read, steps) = scripted(Vec::new(), Box::new(|_| {}), || match marked {
+            true => state::read(dir, RETIRING).is_ok_and(|marker| marker.is_some()),
+            false => admit_store(dir).is_ok(),
+        });
+        assert!(read && steps.is_empty(), "{marked}");
+        assert_ne!(opens.taken(), 0, "{marked}");
+        assert_eq!(standing(), before, "{marked}");
+    }
+}
+
 #[test]
 fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behind_a_zeroing() {
     let _quiet = super::binding::spawn_quiet();
@@ -649,8 +1478,17 @@ fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behi
     let mut lock = locked().unwrap();
     assert_eq!(recover_store(state), Ok(()));
     let sessions = |lock: &mut OwnerLock, count: usize| -> Vec<u64> {
-        let drawn = authorities(lock, count).into_iter();
-        drawn.map(|draw| draw.unwrap().session().get()).collect()
+        authorities(lock, count)
+            .into_iter()
+            .map(|draw| {
+                draw.unwrap()
+                    .take(&lock.0)
+                    .unwrap()
+                    .authority
+                    .session()
+                    .get()
+            })
+            .collect()
     };
     let ahead = sessions(&mut lock, 6);
     assert!(ahead.windows(2).all(|pair| pair[0] < pair[1]), "{ahead:?}");
@@ -775,4 +1613,24 @@ fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone
     let source = include_str!("measure.rs");
     assert!(source.contains("let whole = held_to(device.step, device.bound.as_ref(), wrote);"));
     assert!(!source.contains("release(&device.serial, device.bound.as_ref()"));
+}
+
+#[test]
+fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_of_its_poll() {
+    let latch = "Some(format!(\"{failure:?}\"));\n            let _ = volume.close();\n        }\n";
+    let rigs = [
+        (
+            include_str!("device.rs"),
+            "        let _ = volume.poll_storage(0, out);\n",
+        ),
+        (
+            include_str!("sim.rs"),
+            "        step(\n            volume,\n",
+        ),
+    ];
+    for (source, poll) in rigs {
+        let arm = format!("{latch}{poll}");
+        assert_eq!(source.matches(&arm).count(), 1, "{poll}");
+        assert_eq!(source.matches("volume.close()").count(), 1, "{poll}");
+    }
 }

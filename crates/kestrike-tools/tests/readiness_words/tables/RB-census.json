@@ -319,5 +319,20 @@
           "`DeviceFailureHold` to [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold)",
           "`ControlPlaneUnavailable` to [RB-control-plane](RB-control-plane.md)",
           "every other one is an observation, recorded as the `no-standby-past-target` row of the standby-capacity guide reads it ([RB-route-standby-capacity](RB-route-standby-capacity.md))"],
-   "out": ["RB-blocker.md"]}
+   "out": ["RB-blocker.md"]},
+  {"case": "a_committed_cap_raise_counts_a_named_standby_whose_live_attach_is_unenrolled",
+   "document": "docs/runbooks/failover/RB-host-replacement.md",
+   "region": [{"section": "## The capacity proof of step 4"}],
+   "in": [" 3. holds no stuck attach of the shard's active volume",
+          "do not count a host whose attach of the volume is live and unenrolled"]},
+  {"case": "a_committed_cap_raise_counts_a_named_standby_whose_live_attach_is_unenrolled",
+   "document": "docs/runbooks/failover/RB-census.md",
+   "region": [{"step": "3"}, {"after": "**Precondition:**"}, {"before": "- **Target proof:**"}],
+   "in": ["count no other host for it. Item 3 does not bar that host and holds for every other",
+          "the planner's candidate filter never reads the named standby's own unenrolled entry as stuck (`Zone::stuck` in `failover/zone_loop/plan.rs`)",
+          "so count that host whatever the age of its live, unenrolled attach. Item 6 counts one role less for that host"]},
+  {"case": "a_committed_cap_raise_counts_a_named_standby_whose_live_attach_is_unenrolled",
+   "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
+   "region": [],
+   "count": {"let keeps = record.standby == Some(host);\n        let seq = volume\n            .live(host)\n            .filter(|_| !keeps && volume.enrolled(host).is_none());\n        seq.is_some_and(|seq| self.stuck.contains(&(volume.volume, seq)))": 1, ".filter(|view| !self.stuck(records, view.entry.host));": 1}}
 ]}

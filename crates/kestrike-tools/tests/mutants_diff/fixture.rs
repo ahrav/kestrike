@@ -35,8 +35,19 @@ use crate::main_ref_support::on_path;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 pub const SOURCE: &str = "crates/kestrike/src";
-pub const DEFAULT_TESTS: [&str; 10] = [
-    "--lib", "--test", "net_unit", "--", "--skip", "bind::", "--skip", "native::", "--skip", "soak",
+pub const DEFAULT_TESTS: [&str; 12] = [
+    "--lib",
+    "--test",
+    "net_unit",
+    "--test",
+    "failover_unit",
+    "--",
+    "--skip",
+    "bind::",
+    "--skip",
+    "native::",
+    "--skip",
+    "soak",
 ];
 pub const DIFF: [&str; 2] = ["diff", "--full-index"];
 pub const CONFIG: &str = "# Tool pin: cargo-mutants 27.1.0

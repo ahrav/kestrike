@@ -25,28 +25,30 @@ case $EVIDENCE in
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
-STABLE_CARGO=(cargo "+$STABLE")
+# `plants-due` reads Git and the plant store alone, so it runs where no toolchain is pinned; every other lane and
+# the usage line need STABLE.
+[ "${1:-}" = plants-due ] || STABLE_CARGO=(cargo "+$STABLE")
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 # The bound on the peak resident memory of each process that runs the library's unit tests in the workspace lane,
-# the library's own test process and `net_unit`'s, in MiB, on four test threads. With every unit test in the
+# the library's own test process, `net_unit`'s and `failover_unit`'s, in MiB, on four test threads. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
 # x86-64 build runner; with the tests of `net` in `net_unit`, the library's peaks at 1.5 GiB and `net_unit`'s at
 # 2.2 GiB on aarch64. The bound fails the lane well below a build runner's memory.
 LIBRARY_PEAK_MIB=4096
 # The processes that run the library's unit tests in the workspace lane, each as the pattern of its test binary's
-# file name: the library's own test process and `net_unit`'s. The lane and the credit of its receipt hold each of
-# them to the bound, so a record that lacks the row of either is no evidence of the other's peak.
-UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+')
+# file name: the library's own test process, `net_unit`'s and `failover_unit`'s. The lane and the credit of its
+# receipt hold each of them to the bound, so a record that lacks the row of one is no evidence of another's peak.
+UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+')
 # The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
 # where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
 # compiler of a test target that holds Kestrike's whole module tree, and a build runner's service ends the
-# step where its processes together pass the service's memory maximum of 12288 MiB. In a cgroup with that maximum,
-# no swap and a four-CPU quota on an aarch64 host, on two jobs, the three build steps read 5171, 8905 and 10634 MiB:
-# the worker's target, `net_unit` and the library's test target. The bound stands 1024 MiB under the maximum, so a
-# step fails here, with its figure, while the compiler still fits a runner, and the growth of a target that passes
-# it asks for the move of another module's unit tests to a target of their own.
+# step where its processes together pass the service's memory maximum of 12288 MiB. On an aarch64 host (8 CPUs,
+# 30 GiB, no swap), on two jobs from an empty target directory, the four build steps read 5228, 9029, 6078 and
+# 9394 MiB: the worker's target, `net_unit`, `failover_unit` and the library's test target. The bound stands
+# 1024 MiB under the maximum, so a step fails here, with its figure, while the compiler still fits a runner, and
+# the growth of a target that passes it asks for the move of another module's unit tests to a target of their own.
 COMPILER_PEAK_MIB=11264
 # The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
 # library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
@@ -89,13 +91,22 @@ trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 CHILD=
 TIMER=
+# Non-empty while `deadline` starts its command and its timer, and `stopped` once a stop arrived meanwhile.
+STARTING=
 
+# Stops the process group that `leader` leads: TERM, up to 30 seconds for the leader to exit, then KILL. A process
+# that `setsid "$@" &` has forked leads no group until the `setsid` program has called setsid(), so a TERM to a
+# group that does not exist yet goes to the leader's own process ID: the leader is a child this shell has not
+# reaped, and the ID names no other process. The wait is for a leader this shell has not reaped by the time the
+# grace runs, which `kill -0` reads: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
+# a finished background job in its table until it next reads a command string, a trap's among them, or ends its
+# wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
 stop_group() {
   local leader=$1 grace
-  kill -TERM -- "-$leader" 2>/dev/null || true
+  kill -TERM -- "-$leader" 2>/dev/null || kill -TERM "$leader" 2>/dev/null || true
   sleep 30 &
   grace=$!
-  wait -n "$leader" "$grace" || true
+  ! kill -0 "$leader" 2>/dev/null || wait -n "$leader" "$grace" || true
   kill -KILL -- "-$leader" 2>/dev/null || true
   kill -KILL "$grace" 2>/dev/null || true
   wait "$grace" 2>/dev/null || true
@@ -122,12 +133,24 @@ drain_group() {
 # reads until the last holder of the suite's pipe closes it, which a process
 # outside that group may never do, so the stop kills the copier: run.txt then
 # holds what was copied until the stop. Bash unsets COPY_PID when it reaps the
-# copier, so the kill goes to no process ID this shell has reaped.
+# copier, so the kill goes to no process ID this shell has reaped. Bash runs a
+# trap between two commands, so a stop can arrive behind the start of a
+# command and ahead of the line that names it in CHILD or TIMER. While STARTING
+# is set the handler stops nothing: it leaves `stopped` there and returns, and
+# `deadline` runs the stop once both are named. The handler waits for the
+# timer it ends, so the lane exits with no child of its own left to list.
 on_signal() {
   local copier
+  if [ -n "$STARTING" ]; then
+    STARTING=stopped
+    return
+  fi
   trap '' TERM INT
   printf '143\n' > "$EVIDENCE/exit.txt"
-  [ -z "$TIMER" ] || kill "$TIMER" 2>/dev/null || true
+  if [ -n "$TIMER" ]; then
+    kill "$TIMER" 2>/dev/null || true
+    wait "$TIMER" 2>/dev/null || true
+  fi
   # `kill -0` fails for a leader this shell has reaped: the members that remain of its group hold its process ID
   # as their group ID, so the ID names no other process. Such a leader has no exit to wait for, and a stop kills
   # what remains of its group at once.
@@ -148,16 +171,19 @@ trap on_signal TERM INT
 # Runs a command as the leader of its own process group and stops the group with `stop_group` when the limit
 # passes. With --drain, `drain_group` stops what remains of the group after the leader exits, and CHILD names the
 # group to the lane's stop handler until `drain_group` returns. On a timeout, TIMER stays empty throughout
-# `stop_group`.
+# `stop_group`. STARTING is set from ahead of the command's start until CHILD and TIMER name the command and the
+# timer, and a stop the handler put off in between runs on the line behind.
 deadline() {
-  local limit code=0 finished drain=
+  local limit code=0 finished drain= started
   [ "$1" != --drain ] || { drain=1; shift; }
   limit=$1
   shift
+  STARTING=1
   setsid "$@" &
   CHILD=$!
   sleep "$limit" &
-  TIMER=$!
+  TIMER=$! started=$STARTING STARTING=''
+  [ "$started" != stopped ] || on_signal
   wait -n -p finished "$CHILD" "$TIMER" || code=$?
   if [ "$finished" = "$TIMER" ]; then
     TIMER=''
@@ -466,6 +492,13 @@ suite_hold() {
   fi
 }
 
+# Prints one line for each regular file that stands under EVIDENCE, in the byte order of the paths: the file's
+# SHA-256 and its path from EVIDENCE. `unheld.txt` at the top of EVIDENCE has no line: it is the file `unheld_case`'s
+# step writes. A link is no regular file, so a file moved aside with a link left at its name has no line either.
+standing() {
+  (cd "$EVIDENCE" && find . -type f ! -path ./unheld.txt -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum)
+}
+
 # Runs MOUNT_CASE outside the hold, through no runner, and requires its passing line in unheld.txt, so the lane
 # checks the case's body wherever this host mounts. Where the suite runs held, the suite's own run of the case
 # passes without its body; where it runs unheld the suite repeats this run, and the lane makes it all the same: the
@@ -475,23 +508,36 @@ suite_hold() {
 # selects no case. A run that selects no case anywhere exits 0, so the lane also requires the case's passing line.
 # The command starts each of those binaries outside the hold, EVIDENCE theirs to write, so it stands ahead of the
 # suite: run.txt, report.json, exit.txt and peak-rss.txt do not stand yet, the suite writes them afterwards, and
-# unheld.txt stands under the hold from the suite's start. The listings stand by then: list.txt, ignored.txt and
-# selection.json, of which the credit reads the first two. The lane takes their digests ahead of the command and
-# fails where one differs behind it, so the run leaves the listings as the listing judge read them.
+# unheld.txt stands under the hold from the suite's start. Other files stand by then: pins.txt, which the receipt
+# binds, the output and the peak record of each earlier step, and the listings, list.txt, ignored.txt and
+# selection.json, of which the credit reads the first two. The lane takes the digest of every regular file that
+# stands under EVIDENCE ahead of the command, `standing`'s lines, fails where a listing has none, and fails where
+# one of those lines does not stand behind the command, with the files' names: the run changed the file, removed
+# it or put something else at its name. So the run leaves each file as the step that wrote it left it. A file the
+# run makes at a new name fails nothing: no later step reads one, and the suite writes its own files over what
+# stands at their names. The comparison reads the lines behind the run by the name of their input and not by a
+# count of lines, so a run that left no regular file to list fails every line.
 unheld_case() {
-  local listed
-  listed=$(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json) \
-    || fail "the listings are not in the evidence ahead of the run of $MOUNT_CASE outside the hold"
+  local listed changed name
+  listed=$(standing)
+  for name in list.txt ignored.txt selection.json; do
+    [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
+      || fail "the listings are not in the evidence ahead of the run of $MOUNT_CASE outside the hold"
+  done
   step unheld deadline 60s "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact "$MOUNT_CASE"
-  [ "$listed" = "$(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json 2>&1)" ] \
-    || fail "the run of $MOUNT_CASE outside the hold changed list.txt, ignored.txt or selection.json in the evidence"
+  changed=$(awk 'FILENAME == ARGV[1] { behind[$0]; next }
+    !($0 in behind) { sub(/^[^ ]+  \.\//, ""); printf "%s%s", sep, $0; sep = ", " }' \
+    <(standing 2>&1) <(printf '%s\n' "$listed"))
+  [ -z "$changed" ] \
+    || fail "the run of $MOUNT_CASE outside the hold changed, removed or replaced $changed in the evidence"
   grep -qxF "test $MOUNT_CASE ... ok" "$EVIDENCE/unheld.txt" \
     || fail "the case $MOUNT_CASE did not run and pass outside the hold; see unheld.txt in the evidence"
   summary "- $MOUNT_CASE, the case that mounts, ran outside the hold, through no runner, and passed"
 }
 
-# Fails the lane when a process that ran the library's unit tests, `kestrike-<hash>` or `net_unit-<hash>`,
-# peaked above LIBRARY_PEAK_MIB of resident memory, or when the record holds no row of one of the two, with a
+# Fails the lane when a process that ran the library's unit tests, `kestrike-<hash>`, `net_unit-<hash>` or
+# `failover_unit-<hash>`, peaked above LIBRARY_PEAK_MIB of resident memory, or when the record holds no row of one
+# of the three, with a
 # message that names the process's largest figure, and adds each process's figure to the summary. The workspace
 # receipt binds peak-rss.txt, and credit makes the same checks of the bytes it binds, as `peak_gap` of
 # scripts/verify-receipts.py does under the patterns and the bound it reads here, in `UNIT_TEST_PROCESSES` and in
@@ -537,14 +583,14 @@ workspace() {
   step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
   step clippy deadline 14m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets -- -D warnings
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
-  # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`
-  # and the library's test target each compile Kestrike's whole module tree, and two of those compilers at
-  # once pass a build runner's memory. The worker and `net_unit` therefore build in a step of their own each,
-  # alone but for the units they depend on, and `build` then holds the library's test target beside the
-  # workspace's small units. The three steps name the listing's selection, `test --workspace`, so they build the
-  # units the listings and the suite run, and Cargo compiles no crate in a listing. Each step's Cargo starts
-  # through the peak runner, which records the step's largest process, and `compiler_bound` holds that figure to
-  # the bound a runner's memory sets.
+  # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
+  # `failover_unit` and the library's test target each compile Kestrike's whole module tree, and two of
+  # those compilers at once pass a build runner's memory. The worker, `net_unit` and `failover_unit` therefore
+  # build in a step of their own each, alone but for the units they depend on, and `build` then holds the
+  # library's test target beside the workspace's small units. The four steps name the listing's selection,
+  # `test --workspace`, so they build the units the listings and the suite run, and Cargo compiles no crate in
+  # a listing. Each step's Cargo starts through the peak runner, which records the step's largest process, and
+  # `compiler_bound` holds that figure to the bound a runner's memory sets.
   # A listing still compiles the workspace's doctests: rustdoc builds a crate's doctests each time it lists
   # them and keeps none, so no earlier step can leave them built. That compile is most of a listing: with the
   # workspace's 168 doctests a listing took 5.3 s and without them 0.5 s on an m8g.4xlarge aarch64 host
@@ -552,10 +598,11 @@ workspace() {
   # deadline holds 22 times that and is a listing's: a listing that passes it hangs. On an aarch64 host
   # (Neoverse V2, 16 CPUs) at two Cargo jobs, the workflow's count for this lane's step, from an empty target
   # directory, in a cgroup with a runner service's four-CPU quota and 12 GiB memory maximum, `check` took 17 s,
-  # `clippy` 191 s, the three build steps 211 s, 443 s and 897 s, and each listing under 8 s. Each build step's
-  # deadline holds twice its build, and the deadlines of `check` and `clippy` hold above four times theirs. The
-  # lane's deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among
-  # them, sum to 159.5 of the 165 minutes the workflow gives the lane's step.
+  # `clippy` 191 s and each listing under 8 s. On an aarch64 host of 8 CPUs at two Cargo jobs, from an empty
+  # target directory, the four build steps took 219 s, 436 s, 185 s and 817 s. Each build step's deadline holds
+  # twice its build, and the deadlines of `check` and `clippy` hold above four times theirs. The lane's
+  # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
+  # to 163.5 minutes, and the workflow's step for the lane, 170 minutes, holds them with five minutes of margin.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -568,11 +615,13 @@ workspace() {
   # passes it as `--record`. Where the
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
-  rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-peak.txt"
+  rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
+    "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
-  step build deadline 31m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
-  compiler_bound build-worker build-net build
+  step build-failover deadline 7m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build deadline 28m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
+  compiler_bound build-worker build-net build-failover build
   record=$(python3 -c 'import json, sys
 from pathlib import Path
 found = []
@@ -718,27 +767,32 @@ loom() {
 
 ASAN_TARGET=x86_64-unknown-linux-gnu
 ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
-# The Cargo job count of each of the two sanitized build steps. A sanitized
+# The Cargo job count of each of the three sanitized build steps. A sanitized
 # compiler of a target that holds Kestrike's whole module tree peaks
 # near a runner's memory: with a four-CPU mask on an x86-64 host the process
 # tree of the `build` step peaked at 13066 MiB on four jobs, above a
 # runner's 12288 MiB, and at 11377 MiB on two.
 # verification/asan/measurement.json records the build at this count.
 ASAN_BUILD_JOBS=2
-# Deadlines in minutes for each of the two sanitized build steps, for each
-# sanitized listing, which builds nothing, and for the run;
-# scripts/qualified-envelope.py refuses the build's or the run's below its
-# factor times the basis verification/asan/measurement.json records: four
-# times the 931 s of the longer build step and ten times the run's 713 s,
-# each rounded up to whole minutes. The five deadlines sum to 249 minutes,
-# and the workflow's step holds five minutes beyond them, so a step that
-# runs out of time ends at its own deadline.
+# Deadlines in minutes for each of the two sanitized build steps the
+# measurement holds, `build` and `build-net`, for each sanitized listing,
+# which builds nothing, and for the run; scripts/qualified-envelope.py
+# refuses the build's or the run's below its factor times the basis
+# verification/asan/measurement.json records: four times the 931 s of the
+# longer build step and ten times the run's 713 s, each rounded up to whole
+# minutes. These five deadlines sum to 249 minutes. The third build step,
+# `build-failover`, has no constant here: the lane reads that step's
+# deadline from the record, as `asan` states, four times the 312 s of a
+# second run that built `failover_unit` behind the other two steps, 21
+# minutes. The lane's self-test holds the workflow's step to five minutes
+# beyond the six deadlines, 270 in sum, so a step that runs out of time
+# ends at its own deadline.
 ASAN_BUILD_MINUTES=63
 ASAN_LIST_MINUTES=2
 ASAN_RUN_MINUTES=119
 
 # The address-sanitized lane: the unit tests of spdk-sys and of kestrike,
-# the library's test target and `net_unit`, built
+# the library's test target, `net_unit` and `failover_unit`, built
 # with the pinned nightly's -Zbuild-std against the sanitized install
 # SPDK_PKG_CONFIG_PATH names, judged under the asan cfg, with the qualified
 # envelope the receipt binds written to qualified.json. The install's own
@@ -747,7 +801,7 @@ ASAN_RUN_MINUTES=119
 # builds for ASAN_TARGET, and the sanitized install records are of x86-64
 # installs.
 asan() {
-  local sysroot runtime llvm symbolizer version envelope archive sanitized
+  local sysroot runtime llvm symbolizer version envelope archive sanitized failover
   [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -781,6 +835,12 @@ asan() {
     || fail "llvm-symbolizer --version failed; provision LLVM on the runner"
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; ASAN_OPTIONS=$ASAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
+  # The minutes `build-failover` may take are the build's factor times the seconds the measurement records for
+  # that step, `build_failover_seconds`, taken behind the two build steps ahead of it in one target directory. A
+  # record without the figure gives the step none, and the lane stops here, ahead of its envelope and of any
+  # build: no other step's minutes stand in for a build nobody measured.
+  failover=$(python3 scripts/qualified-envelope.py minutes asan build-failover) \
+    || fail "the sanitized build of failover_unit has no measured deadline; verification/asan/measurement.json needs build_failover_seconds"
   envelope=$(python3 scripts/qualified-envelope.py asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
@@ -788,16 +848,18 @@ asan() {
     --build-minutes "$ASAN_BUILD_MINUTES" --run-minutes "$ASAN_RUN_MINUTES") \
     || fail "the qualified envelope was refused"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
-  # The library's test target and `net_unit` each compile Kestrike's whole module tree, and the two
-  # compilers at once pass a runner's memory. `build` therefore builds the two library test targets and
-  # `build-net` builds `net_unit` behind it, and the listings and the run, which name both, compile nothing.
+  # The library's test target, `net_unit` and `failover_unit` each compile Kestrike's whole module tree,
+  # and two of those compilers at once pass a runner's memory. `build` therefore builds the two library test
+  # targets, `build-net` builds `net_unit` behind it and `build-failover` builds `failover_unit` behind that, and
+  # the listings and the run, which name all three, compile nothing.
   # Each build step names the lane's job count, which Cargo takes ahead of the environment's CARGO_BUILD_JOBS.
   sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$ASAN_TARGET" -p spdk-sys -p kestrike)
   step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --lib --no-run
   step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test net_unit --no-run
-  LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit)
+  step build-failover deadline "${failover}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test failover_unit --no-run
+  LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit)
   listings --cfg asan
-  RUN=("${sanitized[@]}" --lib --test net_unit --no-fail-fast)
+  RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --no-fail-fast)
   printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
     "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
   judge "${ASAN_RUN_MINUTES}m" --cfg asan
@@ -2349,6 +2411,235 @@ sys.exit(1 if red else 0)
 EOF
 }
 
+# The runner's files: the runner, which is the tool `plant-runner` of the tools crate, the cases that hold it, and
+# the scripts the runner copies beside the proof's worktree. A name that ends in `/` is a directory and stands for
+# every file under it. The modules of the tools crate that the runner shares with other tools stand outside the
+# rule.
+PLANTS_RUNNER_FILES=(crates/kestrike-tools/src/plants/ crates/kestrike-tools/src/plants_tests.rs
+  crates/kestrike-tools/src/tools/plant_runner/ crates/kestrike-tools/tests/plant_runner/
+  scripts/reproduce-test.py scripts/select-tests.py)
+# The files whose change makes the whole plant store due: the runner's, and the checkout's lock. Every tree the
+# runner reruns a proof or builds an archive in is a worktree of the head and holds the head's lock, and the runner
+# gives no verdict in a tree with another, so a change of the lock changes the dependencies of every plant's run,
+# and no plant's record names the lock.
+PLANTS_STORE_FILES=("${PLANTS_RUNNER_FILES[@]}" Cargo.lock)
+# Deadlines in minutes for the build of the head's `campaign` and for the runner. On an aarch64 worker (Neoverse
+# V2, 8 CPUs, 30 GiB) at four Cargo jobs and eight sweep workers, the cold build took 15 s and the runner over a
+# store of nine plants 52 minutes: 16 for the proofs' reruns on the head and on each plant, and 35 for nine
+# archives, three minutes each, and one 60-second sweep of each of the seven plants that name a profile. The
+# build's deadline is 20 times its measure and the runner's 4 times, rounded up.
+PLANTS_BUILD_MINUTES=5
+PLANTS_RUN_MINUTES=210
+
+# The plant store's run: the tool `plant-runner` (scripts/tool.sh) over every plant of verification/plants/, or
+# over the plants named as arguments, with the head's `campaign`, built here under the pinned stable. The
+# launcher's build of the tools crate falls inside the runner's deadline. The target cache is one a
+# user and a host for every plants lane, so another lane's build there replaces `debug/campaign` while this
+# run's runner is at work: the runner gets a copy of the binary this lane built, in a directory the lane makes for
+# the run under RUNNER_TEMP, TMPDIR or `/tmp` and removes behind the runner, at a stop of the lane or where the copy fails. The runner applies each
+# plant, reruns its proof on the head and on the plant, and sweeps its expected profiles; the lane judges the
+# score the runner wrote against the checkout's HEAD and the store. It is green when the score names HEAD and
+# holds exactly the selected plants, a plant named twice counting once, each proof exits 0 on the head and 1 on its plant, each plant is caught or is
+# missed with the cause its record declares, and the runner exits 0. The heading of a credited summary carries
+# the tally: how many of the plants were caught and how many missed with their declared cause. PLANTS_WORKERS
+# sets the sweep's workers, by default one a processor up to the runner's own 28; PLANTS_WORK names the runner's
+# work directory, by default one the runner makes under TMPDIR. The lane runs from the checkout's top and first
+# removes an earlier run's evidence, the seven files a run writes there, so a run that fails keeps no file of an
+# earlier one beside its failure, whichever step it fails at. The summary is such a file where it is the
+# evidence directory's own `summary.md`, the default of a run by hand, and the lane removes it ahead of its first
+# line; a summary that a job names keeps what the job wrote. The lane then removes the checkout's earlier score,
+# ahead of the build, so the score it judges is this run's. A `target` or `target/plants` that is a link fails
+# the lane before it removes that score: the runner refuses such a link, and a removal through it would take a
+# file from outside the checkout. Where EVIDENCE is the score's own directory, the evidence's score is the
+# checkout's and stays to that guard with it.
+plants() {
+  local code=0 workers run reason id place selected=() work=()
+  [ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || rm -f "$GITHUB_STEP_SUMMARY"
+  summary "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own"
+  rm -f "$EVIDENCE"/{exit.txt,runner.txt,runner-err.txt,failure.txt,pins.txt,campaign.txt}
+  [ "$EVIDENCE/score.json" -ef target/plants/score.json ] || rm -f "$EVIDENCE/score.json"
+  for place in target target/plants; do
+    [ ! -L "$place" ] || fail "$place is a link; the score's directory must be a directory of the checkout"
+  done
+  rm -f target/plants/score.json
+  export RUSTUP_TOOLCHAIN="$STABLE"
+  target_dir plants
+  workers=$(nproc)
+  [ "$workers" -le 28 ] || workers=28
+  workers=${PLANTS_WORKERS:-$workers}
+  # One word with the option, so a name that opens with `-` stays the option's value in the runner's parser.
+  for id in "$@"; do
+    selected+=("--plant=$id")
+  done
+  [ -z "${PLANTS_WORK:-}" ] || work=(--work "$PLANTS_WORK")
+  printf '%s\n' "- $(rustc "+$STABLE" --version); host $(uname -srm); CPU $CPU" "- target cache $CACHE_KEY" \
+    "- plant runner: $workers workers, deadline ${PLANTS_RUN_MINUTES} minutes" > "$EVIDENCE/pins.txt"
+  step campaign deadline "${PLANTS_BUILD_MINUTES}m" "${STABLE_CARGO[@]}" build --locked -p campaign-supervisor --bin campaign
+  # The stop handler exits, so a stopped lane never reaches the removal behind the runner: the trap removes the
+  # run's directory first. It stands ahead of `mktemp`, so no stop finds a directory the trap does not name.
+  trap 'rm -rf "${run:-}"; on_signal' TERM INT
+  run=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plants.XXXXXX")
+  # A copy that fails leaves a part of the binary in the run's directory: the directory goes ahead of the failure.
+  cp "$CARGO_TARGET_DIR/debug/campaign" "$run/campaign" \
+    || { rm -rf "$run"; fail "the copy of \`campaign\` into $run failed"; }
+  deadline "${PLANTS_RUN_MINUTES}m" bash scripts/tool.sh plant-runner --campaign "$run/campaign" --workers "$workers" \
+    "${work[@]}" "${selected[@]}" > "$EVIDENCE/runner.txt" 2> "$EVIDENCE/runner-err.txt" || code=$?
+  rm -rf "$run"
+  trap on_signal TERM INT
+  printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+  [ "$code" -ne 124 ] || fail "the plant runner reached its ${PLANTS_RUN_MINUTES}-minute deadline; see runner-err.txt"
+  [ -f target/plants/score.json ] || fail "the plant runner exited $code and wrote no score; see runner-err.txt"
+  # Where EVIDENCE is the score's own directory, the score stands in the evidence already.
+  [ target/plants/score.json -ef "$EVIDENCE/score.json" ] || cp target/plants/score.json "$EVIDENCE/score.json"
+  reason=$(python3 - "$EVIDENCE/score.json" "$GITHUB_STEP_SUMMARY" "$code" "$workers" "$@" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+
+score_path, summary, code, workers = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+# The runner writes one record a plant, however often the run names it, so the selection holds each name once.
+selected = list(dict.fromkeys(sys.argv[5:]))
+store = {path.parent.name: json.loads(path.read_text(encoding="utf-8"))
+         for path in sorted(Path("verification/plants").glob("*/plant.json"))}
+head = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"],
+                      capture_output=True, text=True, check=True).stdout.strip()
+score = json.loads(Path(score_path).read_text(encoding="utf-8"))
+expected = sorted(selected or store)
+records = score["plants"]
+reasons, lines = [], []
+if score["commit"] != head:
+    reasons.append(f"the score names the commit {score['commit']}, and the checkout's HEAD is {head}")
+if sorted(record["id"] for record in records) != expected:
+    reasons.append(f"the score holds the plants {', '.join(record['id'] for record in records) or 'none'}, "
+                   f"and the run selected {', '.join(expected)}")
+for record in records:
+    name, result, exits, cause = record["id"], record["result"], record["proof_exits"], record.get("miss_cause")
+    declared = store.get(name, {}).get("miss_cause")
+    if exits != {"head": 0, "plant": 1}:
+        reasons.append(f"{name}: the proof's exits are {exits}, not 0 on the head and 1 on the plant")
+    if result == "missed":
+        if declared is None or cause != declared:
+            reasons.append(f"{name}: the miss carries the cause {cause}, and the plant's record declares {declared}")
+    elif result != "caught":
+        reasons.append(f"{name}: {result} ({record['reason']})")
+    lines.append(f"- `{name}`: {result} ({record['reason']}); proof exits {exits}"
+                 + (f"; declared cause `{cause.get('cause')}`" if result == "missed" and isinstance(cause, dict) else ""))
+if code != 0:
+    reasons.append(f"the plant runner exited {code}")
+caught = sum(record["result"] == "caught" for record in records)
+with open(summary, "a", encoding="utf-8") as out:
+    out.write("\n".join([
+        f"### Plants: red (runner exit {code})" if reasons else
+        f"### Plants: credited, {caught} of {len(records)} caught, {len(records) - caught} missed with their "
+        f"declared cause (runner exit {code})",
+        f"- {score['sentence']}; selected: {', '.join(selected) or 'the whole store'}; {workers} workers; "
+        f"campaign sha256 {score['settings']['campaign_sha256']}",
+        *lines]) + "\n")
+print("; ".join(reasons))
+sys.exit(1 if reasons else 0)
+PY
+  ) || fail "the plant score is not credited: ${reason:-the judge read no score it could judge; see score.json}"
+}
+
+# Says whether the plant lane is due for the change from the merge base of $1 (by default origin/main) and HEAD to
+# HEAD, and prints the lane command that covers it, each plant's name quoted for the shell. A changed file of
+# PLANTS_STORE_FILES makes the whole store due. So does a changed path of fewer than four parts under
+# verification/plants/, which the checkout holds or the change removed: a plant's files lie four parts deep, so
+# such a path is the store's own or one directly under it and belongs to no plant. So does a file the checkout
+# holds deeper in the store outside a plant's directory, and a file removed from a directory of the store that
+# the checkout still holds without its record: the runner refuses such a store. A directory whose record the rule cannot read, as
+# one that is no JSON or names no `files` and no `proof`, is no plant's directory to it, so a change there makes
+# the whole store due and the lane's run shows the runner's refusal. A changed file under a plant's directory, one that
+# a plant's record names in `files`, or the file that holds its proof makes that plant due. A record names its
+# proof by test ID, and the runner reruns it in the library of `kestrike`: the proof's file is the one that
+# `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from a root of that crate, through
+# each `mod` declaration and each `#[path]`, as the compiler looks a module up. A proof whose module path the
+# crate does not declare, or whose files cannot be read, is selected by `files` alone. Where the change touches
+# that library, the proof's file is also the one the walk reaches in the merge base's tree, so a removed proof
+# file makes its plant due, and so does a changed declaration that moves the proof's module to another file or
+# cuts it off: the two trees then give the proof another file, and the line says which. A path of four parts
+# or more in a directory of the store that the checkout no longer holds, as a removed plant's, makes nothing due.
+# A moved file counts under both of its names.
+plants_due() {
+  local base=${1:-origin/main}
+  git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
+    || { echo "plants-due: $base names no commit" >&2; exit 2; }
+  python3 - "$base" "${PLANTS_STORE_FILES[@]}" <<'PY'
+import importlib.util, io, json, shlex, subprocess, sys, tarfile, tempfile
+from pathlib import Path
+
+base, store_wide = sys.argv[1], sys.argv[2:]
+changed = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
+                         capture_output=True, text=True, check=True).stdout.split("\0")[:-1]
+root = Path("verification/plants")
+store = {}
+for path in sorted(root.glob("*/plant.json")):
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        continue
+    if isinstance(record, dict) and isinstance(record.get("files"), list) and isinstance(record.get("proof"), str):
+        store[path.parent.name] = record
+spec = importlib.util.spec_from_file_location("verify_receipts", "scripts/verify-receipts.py")
+receipts = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(receipts)
+top, library = receipts.ROOT.resolve(), "crates/kestrike"
+
+
+def proof_file(proof, tree):
+    try:
+        found = next((walked for source in receipts.target_roots(tree / library)
+                      if (walked := receipts.module_walk(source, proof.split("::")[:-1], tree / library))), None)
+    except receipts.Unreadable:
+        return None
+    return found and found[0].relative_to(tree).as_posix()
+
+
+proofs = {name: {proof_file(plant["proof"], top)} for name, plant in store.items()}
+# A removed file is no file of the checkout's walk, and a changed declaration can move a proof's module or cut it
+# off with its file untouched. So where the change touches the library, each proof's file is also the one the
+# merge base's tree gives it, and `moved` holds the plants whose proof the two trees give another file.
+moved = {}
+if any(path.startswith(f"{library}/src/") for path in changed):
+    held = subprocess.run(["git", "merge-base", base, "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    packed = subprocess.run(["git", "archive", held, "--", f"{library}/src"], capture_output=True, check=False)
+    with tempfile.TemporaryDirectory() as before:
+        if packed.returncode == 0:
+            with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as tree:
+                tree.extractall(before, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        for name, plant in store.items():
+            was, now = proof_file(plant["proof"], Path(before).resolve()), next(iter(proofs[name]))
+            if was != now:
+                moved[name] = f"the proof's file was {was or 'none'} and is {now or 'none'}"
+            proofs[name].add(was)
+whole, due = [], {}
+for path in changed:
+    parts = Path(path).parts
+    if (any(path.startswith(name) if name.endswith("/") else path == name for name in store_wide)
+            or (parts[:2] == root.parts and len(parts) < 4)):
+        whole.append(path)
+    elif parts[:2] == root.parts and parts[2] in store:
+        due.setdefault(parts[2], []).append(path)
+    elif parts[:2] == root.parts and (Path(path).exists() or (root / parts[2]).is_dir()):
+        whole.append(path)
+    for name, plant in store.items():
+        if path in plant["files"] or path in proofs[name]:
+            due.setdefault(name, []).append(path)
+for name, change in moved.items():
+    due.setdefault(name, [change])
+for path in whole:
+    print(f"due, the whole store: {path}")
+for name in sorted(due):
+    print(f"due, plant {name}: {', '.join(due[name])}")
+if whole:
+    print("run: bash scripts/rust-lane.sh plants")
+elif due:
+    print(f"run: bash scripts/rust-lane.sh plants {' '.join(shlex.quote(name) for name in sorted(due))}")
+else:
+    print(f"not due: {base}...HEAD changes no plant, no file a plant names, no file of the runner or its self-tests, "
+          "and not Cargo.lock")
+PY
+}
+
 report() {
   python3 - "$1" "$EVIDENCE" "${2:-}" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
 import importlib.util, json, os, re, subprocess, sys
@@ -2797,6 +3088,8 @@ case "${1:-}" in
   hardware) hardware ;;
   fis) fis ;;
   barriers) barriers ;;
+  plants) shift; plants "$@" ;;
+  plants-due) plants_due "${2:-}" ;;
   tag-compare-x86-64 | tag-compare-aarch64) tag_compare "$1" ;;
   summary)
     case "${2:-}" in
@@ -2808,7 +3101,7 @@ case "${1:-}" in
       *) echo "usage: rust-lane.sh summary workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|fuzz|fuzz-smoke|miri|asan|qemu|sweep|rc11|verus|quint|genmc PROFILE|kani PROFILE|tlc PROFILE|loom MODULE" >&2; exit 2 ;;
     esac ;;
   *)
-    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
+    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
     exit 2 ;;
 esac
 
