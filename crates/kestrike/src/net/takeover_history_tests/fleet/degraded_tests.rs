@@ -2001,6 +2001,70 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
     assert_eq!(judged(&widened), Some(oracles::FAULT_BOUND));
 }
 
+/// A refused `End` is a row of its tick and a step of its tick's log. The store-outage run is seeded with a retained
+/// attach entry on s1's volume that binds no instance, of a host the zone's directory does not list, and runs 60
+/// rounds past its script's end, so the entry is stuck inside the run. From then on the zone's reconciler plans no
+/// `End` step for the entry and its actuation returns `Alarm(Binding)` on an `End` of the entry's host
+/// (`Plan::refused`). Each such tick logs that `End` behind its plan's steps, so its steps are its outcome rows and
+/// the unplanned rule passes the run. A tick that logs its plan's steps alone holds a row no step bears out, and
+/// the rule fails the first such tick.
+#[test]
+fn a_tick_logs_a_refused_end_behind_its_plans_steps_and_the_unplanned_rule_passes_it() {
+    use crate::failover::records::{AttachmentEvent, ERA, EventKind, Host, VolumeRecord};
+    use crate::storage::store::{Key, Outcome, Store, Write};
+    const EXTRA_ROUNDS: usize = 60;
+    let config = Config::store_outage(1);
+    let mut draws = draws::Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let retained = Host::new(4000).expect("a host number");
+    let members = &fleet.topology.members;
+    assert!(members.iter().all(|member| member.host != retained));
+    let shard = fleet.cells[0].placement.shard;
+    let key = Key::Volume(fleet.cells[0].placement.volume);
+    let item = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored volume record");
+    let mut volume = VolumeRecord::decode(&item.value).expect("a volume record");
+    volume.events.push(AttachmentEvent {
+        seq: volume.next,
+        kind: EventKind::Attach,
+        host: retained,
+        era: ERA,
+        instance: None,
+    });
+    volume.next += 1;
+    let write = Write::Exact {
+        expect: item.version,
+        value: volume.encode(),
+    };
+    let outcome = Store::write(&mut fleet.store.clone(), &key, &write);
+    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+    let _guards = super::guards(&config);
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.run_hosts(live, slots)?;
+        for _ in 0..EXTRA_ROUNDS {
+            fleet.turn(live);
+        }
+        Ok(())
+    });
+    let report = played.expect("a run inside the limits");
+
+    let end = Step::End {
+        shard,
+        host: retained,
+    };
+    let alarm = actuate::Verdict::Alarm(Reason::Binding);
+    let rows = report.recon.outcomes.iter();
+    let refused: Vec<&Stepped> = rows.filter(|row| row.step == end).collect();
+    assert!(!refused.is_empty(), "the entry is stuck inside the run");
+    assert_eq!(oracles::unplanned(&report), None);
+    for row in &refused {
+        assert_eq!(row.verdict, alarm, "{row:?}");
+        let ticks = report.degraded.ticks.iter();
+        let mut ticks = ticks.filter(|tick| (tick.round, tick.actor) == (row.round, row.actor));
+        let tick = ticks.next().expect("the row's tick");
+        assert_eq!(tick.steps.last(), Some(&row.planned()), "{tick:?}");
+    }
+}
+
 /// The steps of a logged tick are the outcomes its actuation returned: the unplanned rule compares the steps of the
 /// ticks of one round and actor, in log order, with the kinds and shards of the outcome rows of that round and
 /// actor. The reports of the store outage, the store latency and the control-plane outage pass it. Each altered
