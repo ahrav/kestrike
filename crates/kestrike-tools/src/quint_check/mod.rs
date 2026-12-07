@@ -9,6 +9,7 @@ mod dispatch;
 pub mod forms;
 mod projection;
 mod settings;
+pub mod suffix;
 
 #[cfg(test)]
 mod case_tests;

@@ -1,0 +1,353 @@
+//! Editing either the family module or the model invalidates its recorded blob ID.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use super::*;
+use crate::json::{self, Object, Value};
+use crate::python::hexdigest;
+use crate::quint_check::case_tests::{array, fields, object, text};
+use crate::quint_check::dispatch::{Dispatch, Family, Module};
+use crate::quint_check::{DISPATCH, recorded_tests};
+use crate::red_green::tree::blob_id;
+
+const RECORDED: &str = include_str!("suffix_recorded.json");
+
+fn rows(member: &str) -> Vec<Value> {
+    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/suffix_check.py"));
+    recorded_tests::rows(RECORDED, &blob, member).unwrap()
+}
+
+static CASES: LazyLock<Vec<Value>> = LazyLock::new(|| rows("cases"));
+static STATES: LazyLock<Vec<Value>> = LazyLock::new(|| rows("refusals"));
+
+fn source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+
+fn scratch() -> PathBuf {
+    let parent = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    crate::temp_dir::make_temp_dir("quint-suffix-tests-", &parent).expect("a scratch directory")
+}
+
+fn texts(v: &Value) -> Vec<String> {
+    array(v).iter().map(|v| text(v).into()).collect()
+}
+
+fn argv(case: &Case) -> Result<Vec<String>, Refusal> {
+    let argv = command(
+        case,
+        OsStr::new("quint"),
+        Path::new("/evidence"),
+        Some(9999),
+        None,
+    )?;
+    Ok(argv
+        .into_iter()
+        .map(|arg| arg.into_string().unwrap())
+        .collect())
+}
+
+fn assert_texts(seen: &InputTexts, recorded: &Object, at: &str) {
+    let names: Vec<_> = seen.iter().map(|(name, _)| name.clone()).collect();
+    assert_eq!(names, texts(recorded.get("files").unwrap()), "{at}");
+    assert_eq!(
+        hexdigest(seen[0].1.as_bytes()),
+        text(recorded.get("model").unwrap()),
+        "{at}"
+    );
+    assert_eq!(seen[1].1, text(recorded.get("case").unwrap()), "{at}");
+}
+
+fn generated() -> Vec<Case> {
+    cases(None).unwrap()
+}
+
+#[test]
+fn the_cases_are_the_recorded_cases_in_order() {
+    let generated = generated();
+    assert_eq!(
+        CASES.len(),
+        76,
+        "recorded case count differs from the reviewed count"
+    );
+    assert_eq!(generated.len(), CASES.len());
+    for (case, row) in generated.iter().zip(CASES.iter()) {
+        let recorded = object(object(row).get("case").unwrap());
+        assert_eq!(recorded.len(), 16);
+        assert_eq!(case.fields(), &fields(&Value::Object(recorded.clone())));
+    }
+}
+
+#[test]
+fn each_case_s_input_texts_are_the_recorded_texts() {
+    for (case, row) in generated().iter().zip(CASES.iter()) {
+        let seen = inputs(case, &source()).unwrap();
+        let name = &case.fields().name;
+        assert_texts(&seen, object(object(row).get("inputs").unwrap()), name);
+    }
+}
+
+#[test]
+fn each_case_s_argv_is_the_recorded_argv() {
+    for (case, row) in generated().iter().zip(CASES.iter()) {
+        let recorded = texts(object(row).get("argv").unwrap());
+        assert_eq!(argv(case).unwrap(), recorded, "{}", case.fields().name);
+    }
+}
+
+fn unhex(digits: &str) -> Vec<u8> {
+    (0..digits.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+fn check(label: &str, expected_count: usize) {
+    let mut n = 0;
+    for row in STATES
+        .iter()
+        .map(object)
+        .filter(|row| text(row.get("label").unwrap()) == label)
+    {
+        n += 1;
+        let args = row.get("args").unwrap();
+        let case = Case::try_from(fields(args)).unwrap();
+        let made = match row.get("model").unwrap() {
+            Value::Null => None,
+            model => Some((scratch(), text(model))),
+        };
+        let dir = made.as_ref().map_or_else(source, |(dir, _)| dir.clone());
+        if let Some((dir, model)) = &made
+            && *model != "absent"
+        {
+            fs::write(dir.join("suffix.qnt"), unhex(model)).unwrap();
+        }
+        let path = dir.join("suffix.qnt");
+        match (
+            text(row.get("kind").unwrap()),
+            text(row.get("result").unwrap()),
+        ) {
+            ("inputs", "ok") => {
+                let recorded = object(row.get("inputs").unwrap());
+                assert_texts(
+                    &inputs(&case, &dir).unwrap(),
+                    recorded,
+                    &format!("{args:?}"),
+                );
+            }
+            ("inputs", "raises FileNotFoundError") => assert_eq!(
+                inputs(&case, &dir).unwrap_err().to_string(),
+                format!(
+                    "stray: {}: No such file or directory (os error 2)",
+                    path.display()
+                )
+            ),
+            ("inputs", "raises UnicodeDecodeError") => assert_eq!(
+                inputs(&case, &dir).unwrap_err().to_string(),
+                format!(
+                    "stray: {}: stream did not contain valid UTF-8",
+                    path.display()
+                )
+            ),
+            ("inputs", message) => {
+                assert_eq!(
+                    inputs(&case, &dir).unwrap_err().to_string(),
+                    message,
+                    "{args:?}"
+                );
+            }
+            ("command", "ok") => {
+                let recorded = array(row.get("argv").unwrap());
+                if recorded.contains(&Value::Null) {
+                    assert_eq!(
+                        argv(&case).unwrap_err().to_string(),
+                        "stray: a suffix command other than a typecheck needs an invariant"
+                    );
+                } else {
+                    let recorded: Vec<_> = recorded.iter().map(|v| text(v).to_owned()).collect();
+                    assert_eq!(argv(&case).unwrap(), recorded, "{args:?}");
+                }
+            }
+            other => panic!("unknown state row {other:?}"),
+        }
+        if let Some((dir, _)) = made {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    assert_eq!(n, expected_count, "{label}");
+}
+
+#[test]
+fn a_mutation_target_must_occur_once_in_the_text_the_earlier_mutations_leave() {
+    check("mutation", 5);
+}
+
+#[test]
+fn a_recipe_adds_one_branch_for_each_distinct_action_in_first_appearance_order() {
+    check("recipe", 2);
+}
+
+#[test]
+fn each_constant_binds_its_setting_or_its_default_in_constant_order() {
+    check("settings", 6);
+}
+
+#[test]
+fn a_missing_or_undecodable_model_refuses_and_line_ends_become_line_feeds() {
+    check("model", 3);
+}
+
+#[test]
+fn a_verify_steps_under_the_recipe_or_a_nonempty_step_and_names_an_invariant() {
+    check("command", 7);
+    assert_eq!(STATES.len(), 5 + 2 + 6 + 3 + 7);
+}
+
+#[test]
+fn each_mutant_follows_its_own_recipe_or_its_run_s_with_the_run_s_settings() {
+    let generated = generated();
+    for &(name, run, property, mutations) in MUTANTS {
+        let f = generated
+            .iter()
+            .map(Case::fields)
+            .find(|f| f.name == format!("suffix-mutant-{name}"))
+            .unwrap();
+        let &(_, run_recipe, _) = RUNS.iter().find(|row| row.0 == run).unwrap();
+        let own = MUTANT_RECIPES.iter().find(|row| row.0 == name);
+        let recipe = own.map_or(run_recipe, |row| row.1).concat();
+        assert_eq!(f.recipe, recipe, "{name}");
+        assert_eq!(
+            f.settings,
+            settings(recipe.len(), run_settings(run)),
+            "{name}"
+        );
+        assert_eq!(f.invariant.as_deref(), Some(property), "{name}");
+        assert_eq!(f.mutations.len(), mutations.len(), "{name}");
+    }
+    for &(name, _) in MUTANT_RECIPES {
+        assert!(MUTANTS.iter().any(|row| row.0 == name), "{name}");
+    }
+    for &(run, _) in RUN_SETTINGS {
+        assert!(RUNS.iter().any(|row| row.0 == run), "{run}");
+    }
+}
+
+#[test]
+fn a_run_twin_declares_no_trace_length_and_a_mutant_its_recipe_length_plus_one() {
+    let (mut twins, mut mutants) = (0, 0);
+    for case in generated() {
+        let f = case.fields();
+        if !f.recipe.is_empty() {
+            let bound = &f.settings.entries()[0];
+            assert_eq!(
+                bound,
+                &("BOUND".into(), f.recipe.len().to_string()),
+                "{}",
+                f.name
+            );
+        }
+        if f.name.starts_with("suffix-run-") && f.name.ends_with("-reached") {
+            twins += 1;
+            assert_eq!((&f.trace, &f.after), (&None, &None), "{}", f.name);
+        }
+        if f.name.starts_with("suffix-mutant-") {
+            mutants += 1;
+            assert_eq!(
+                f.trace,
+                Some(Integer::from(f.recipe.len() + 1)),
+                "{}",
+                f.name
+            );
+            assert_eq!(f.after, None, "{}", f.name);
+        }
+    }
+    assert_eq!((twins, mutants), (RUNS.len(), MUTANTS.len()));
+}
+
+#[test]
+fn the_tree_s_family_module_and_model_have_the_recorded_blobs() {
+    let Ok(Value::Object(document)) = json::parse_unique(RECORDED) else {
+        panic!("the recording is an object")
+    };
+    let blobs = object(
+        object(document.get("recorded").unwrap())
+            .get("blobs")
+            .unwrap(),
+    );
+    let tree: [(&str, &[u8]); 2] = [
+        (
+            "quint/suffix_check.py",
+            include_bytes!("../../../../quint/suffix_check.py"),
+        ),
+        (
+            "quint/suffix.qnt",
+            include_bytes!("../../../../quint/suffix.qnt"),
+        ),
+    ];
+    for (path, bytes) in tree {
+        assert_eq!(
+            text(blobs.get(path).unwrap()),
+            blob_id::<sha1::Sha1>(bytes),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_library_answers_suffix_as_a_family_that_is_not_registered() {
+    let refusal = "suffix-typecheck: family suffix is not registered";
+    let case = &generated()[0];
+    assert_eq!(
+        DISPATCH.family_checks(case).err().unwrap().to_string(),
+        refusal
+    );
+    assert_eq!(
+        DISPATCH.inputs(case, &source()).unwrap_err().to_string(),
+        refusal
+    );
+    let quint = OsStr::new("quint");
+    let argv = DISPATCH.command(case, quint, Path::new("/evidence"), None, None);
+    assert_eq!(argv.unwrap_err().to_string(), refusal);
+    assert_eq!(DISPATCH.cases(&source()).unwrap(), []);
+}
+
+static MODULE: Module = Module {
+    witness_model: None,
+    cases,
+};
+static ROW: Family = Family {
+    constants: CONSTANTS,
+    module: &MODULE,
+    inputs,
+    argv: command,
+    binds_traces: false,
+};
+static MADE: Dispatch = Dispatch(&[("suffix", &ROW)]);
+
+#[test]
+fn a_dispatch_row_of_the_family_lists_its_cases_and_refuses_another_setting_first() {
+    let loaded = MADE.load_cases(&source()).unwrap();
+    assert_eq!(loaded.cases(), generated().as_slice());
+    for case in loaded.cases() {
+        let quint = OsStr::new("quint");
+        loaded
+            .command(case, quint, Path::new("/evidence"), Some(9999))
+            .unwrap();
+        MADE.inputs(case, &source()).unwrap();
+    }
+    let mut f = CaseFields {
+        family: "suffix".into(),
+        invariant: Some("safety".into()),
+        ..CaseFields::new("stray")
+    };
+    f.settings.insert("OTHER".into(), "1".into());
+    let case = Case::try_from(f).unwrap();
+    assert!(inputs(&case, &source()).is_ok());
+    assert_eq!(
+        MADE.inputs(&case, &source()).unwrap_err().to_string(),
+        "stray: settings ['OTHER'] name no suffix constant"
+    );
+}
