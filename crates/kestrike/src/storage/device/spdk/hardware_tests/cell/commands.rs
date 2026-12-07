@@ -963,6 +963,11 @@ fn confirmed(dir: &Path, name: &str, (pending, line): (&str, &str), publish: Pub
         "{name}'s confirmation: {:?}; {name} holds {read:?}",
         error.kind()
     ));
+    if read == Held::Other
+        && let Err(kept) = state::remove(dir, name)
+    {
+        told(format_args!("{name}'s removal: {:?}", kept.kind()));
+    }
     read
 }
 

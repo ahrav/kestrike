@@ -1168,8 +1168,7 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         );
     }
 
-    let effects: [(&str, Effect); 5] = [
-        ("other text", |path| std::fs::write(path, b"1\n").unwrap()),
+    let effects: [(&str, Effect); 4] = [
         ("bytes of no text", |path| {
             std::fs::write(path, b"\xff\n").unwrap()
         }),
@@ -1200,6 +1199,40 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         assert_eq!(exit, 1, "{what}");
         assert_eq!(calls, 2, "{what}: no spare behind the clean line");
         assert_eq!(left, Some(tree(dir)), "{what}: no write behind the read");
+    }
+}
+
+#[test]
+fn a_clean_end_whose_confirmation_fails_removes_other_bytes_and_keeps_its_own_clean_line() {
+    for (what, other, exit) in [
+        ("other bytes", true, 1),
+        ("the owner's own clean line", false, 0),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        let clean = end_record(&base, 1, Ended::Clean);
+        let planted = match other {
+            true => "1\n".to_owned(),
+            false => clean.clone(),
+        };
+        let mut calls = 0;
+        let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            if calls == 1 {
+                return state::publish(dir, name, bytes);
+            }
+            let path = dir.join(name);
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(&path, &planted).unwrap();
+            Err(std::io::Error::other("the clean line"))
+        };
+        let ended = end_published_by(&base, 1, Ended::Clean, &mut planting);
+        assert_eq!((ended, calls), (exit, 2), "{what}");
+        let held = std::fs::read_to_string(dir.join(record_name("end", 1))).ok();
+        let stays = (!other).then_some(clean);
+        assert_eq!(held, stays, "{what}: the name after the owner's end");
+        let status = (!other).then_some(0);
+        assert_eq!(end_status(dir, 1, &base), Ok(status), "{what}");
     }
 }
 
@@ -5700,13 +5733,8 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         assert_eq!(ready_digest(dir, 1, base), Ok(digest));
     }
 
-    let effects: [(&str, Effect, bool); 5] = [
+    let effects: [(&str, Effect, bool); 4] = [
         ("no record", |_| {}, false),
-        (
-            "other text",
-            |path| std::fs::write(path, b"1\n").unwrap(),
-            false,
-        ),
         (
             "a directory",
             |path| std::fs::create_dir(path).unwrap(),
@@ -5755,6 +5783,74 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         );
         let after = Some(settled(dir));
         assert_eq!(*left.borrow(), after, "{what}: no write behind the read");
+        let read = super::units::ready_state(dir, 1, base);
+        assert_eq!(read.is_err(), serves, "{what}: {read:?}");
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
+        assert!(waited.is_err(), "{what}: start's reader: {waited:?}");
+    }
+}
+
+#[test]
+fn a_ready_record_whose_confirmation_fails_behind_another_file_is_removed_and_start_reads_no_ready_owner()
+ {
+    use super::binding::{RecordStep, Scripted};
+    let rename = RecordStep::Rename;
+    for (what, kept) in [
+        ("other bytes", None),
+        ("the owner's own final bytes", Some(true)),
+        ("the owner's own pending record", Some(false)),
+    ] {
+        let cell = Cell::new(Opened::Warm).unannounced();
+        let (base, dir) = (&cell.exercise.base, cell.dir());
+        let planted = match kept {
+            None => "1\n".to_owned(),
+            Some(true) => ready_record(base, 1, &loaded_digest()),
+            Some(false) => pending_ready_record(base, 1, &loaded_digest()),
+        };
+        let (at, text, mut renames) = (dir.to_owned(), planted.clone(), 0);
+        let observe = Box::new(move |step: RecordStep| {
+            renames += usize::from(step == rename);
+            if renames == 3 && step == rename {
+                let ready = at.join("cell-ready.1");
+                std::fs::remove_file(&ready).unwrap();
+                std::fs::write(&ready, &text).unwrap();
+            }
+        });
+        let outcomes = vec![
+            (rename, Scripted::Pass),
+            (rename, Scripted::Pass),
+            (rename, Scripted::Errno(libc::EIO)),
+        ];
+        let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+        let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
+        assert_eq!(announced, kept == Some(true), "{what}: {reached:?}");
+        let held = std::fs::read_to_string(dir.join("cell-ready.1")).ok();
+        let stays = kept.map(|_| planted);
+        assert_eq!(held, stays, "{what}: the name behind announced");
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
+        match kept {
+            Some(true) => {
+                let (opening, _) = waited.unwrap().expect("start reads the ready owner");
+                assert_eq!(opening.open, Opened::Warm, "{what}");
+            }
+            _ => {
+                let why = waited.expect_err("start reads no ready owner");
+                assert!(
+                    why.contains("left no ready record behind its open"),
+                    "{what}: {why}"
+                );
+            }
+        }
     }
 }
 
