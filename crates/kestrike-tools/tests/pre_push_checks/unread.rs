@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use kestrike_tools::hook::{Check, Failure, Plan};
 
-use super::admit_base::{SCRIPT, taught};
+use super::admit_base::{SCRIPT, admitted, taught};
 use super::lines::{fixture, line};
 use super::push::{Fixture, LINKS_REGISTRY, STUB, ZERO, directory, finished};
 use super::repository::{Repository, child, id};
@@ -21,12 +21,15 @@ const REGISTRY: &str = "verification/models/links.json";
 const INVENTORY: &str = "verification/verus/inventory.json";
 const IGNORED: &str = "#[test]\n#[ignore]\nfn t() {}\n";
 
+/// The options the plan puts ahead of each Git command that takes a path as an argument.
+const AS_WRITTEN: &str = "-c core.precomposeUnicode=false";
+
 fn listing(tip: &str, path: &str) -> String {
-    format!("ls-tree -z --full-tree {tip} -- :(literal){path}")
+    format!("{AS_WRITTEN} ls-tree -z --full-tree {tip} -- :(literal){path}")
 }
 
 fn printing(tip: &str, path: &str) -> String {
-    format!("cat-file blob {tip}:{path}")
+    format!("{AS_WRITTEN} cat-file blob {tip}:{path}")
 }
 
 fn lost(top: &Path, object: &str) -> [PathBuf; 2] {
@@ -346,7 +349,10 @@ fn a_file_absent_at_the_tip_or_at_its_base_plans_as_an_absent_file() {
 /// the listing its last Git command, and with the tree back runs every check its tree holds; with the
 /// tree above the registry's path gone it ends at the registry's listing ahead of the note. With every
 /// object back, the first push started from a subdirectory runs the test. A listing that exits 0 and is
-/// no single well-formed record at the asked path ends the push with exit 2 and the form's sentence.
+/// no single well-formed record at the asked path ends the push with exit 2 and the form's sentence:
+/// one without a NUL or a tab, a record at another path, two records for the asked path, a mode without
+/// a kind, a short object id, a full record with no NUL at its end, a submodule's mode with a blob's
+/// kind, and two submodule's records for the asked path.
 #[test]
 fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     let fx = Fixture::new();
@@ -369,10 +375,8 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
     let naming = |paths: &[&str]| -> Vec<String> {
         let mut reads = fx.lines(".git");
-        let scan = "--no-literal-pathspecs ";
-        reads.retain(|read| {
-            !read.starts_with(scan) && paths.iter().any(|path| read.ends_with(path))
-        });
+        let scan = "-literal-pathspecs ";
+        reads.retain(|read| !read.contains(scan) && paths.iter().any(|path| read.contains(path)));
         reads
     };
     let run = fx.push(&[(&head, &held)]);
@@ -456,13 +460,16 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     for printed in [
         "echo x",
         r"printf 'x\000'",
-        r#"printf '100644 blob %s\tother\000' "$4""#,
-        r#"printf '100644 blob %s\t%s\000100644 blob %s\t%s\000' "$4" "${6#:(literal)}" "$4" "${6#:(literal)}""#,
-        r#"printf '160000 broken\t%s\000' "${6#:(literal)}""#,
-        r#"printf '100644 blob %s\t%s\000' short "${6#:(literal)}""#,
+        r#"printf '100644 blob %s\tother\000' "$6""#,
+        r#"printf '100644 blob %s\t%s\000100644 blob %s\t%s\000' "$6" "$path" "$6" "$path""#,
+        r#"printf '160000 broken\t%s\000' "$path""#,
+        r#"printf '100644 blob %s\t%s\000' short "$path""#,
+        r#"printf '100644 blob %s\t%s' "$6" "$path""#,
+        r#"printf '160000 blob %s\t%s\000' "$6" "$path""#,
+        r#"printf '160000 commit %s\t%s\000160000 commit %s\t%s\000' "$6" "$path" "$6" "$path""#,
     ] {
         fx.wrap_git_around(&format!(
-            "if [ \"$1 $2\" = 'ls-tree -z' ]; then {printed}; exit 0; fi"
+            "if [ \"$3 $4\" = 'ls-tree -z' ]; then path=${{8#:(literal)}}; {printed}; exit 0; fi"
         ));
         let run = fx.push(&[(&head, &held)]);
         assert_eq!(run.code, Some(2), "{printed}: {}", run.stderr);
@@ -494,8 +501,8 @@ fn a_push_lists_the_rust_files_it_adds_in_runs_of_bounded_length() {
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     let mut listed = fx.lines(".git");
-    listed.retain(|read| read.starts_with("ls-tree -z ") && read.contains(&long));
-    let base = format!("ls-tree -z --full-tree {} --", fx.base);
+    listed.retain(|read| read.contains(" ls-tree -z ") && read.contains(&long));
+    let base = format!("{AS_WRITTEN} ls-tree -z --full-tree {} --", fx.base);
     let named: Vec<Vec<&str>> = listed
         .iter()
         .map(|read| {
@@ -505,4 +512,161 @@ fn a_push_lists_the_rust_files_it_adds_in_runs_of_bounded_length() {
         .collect();
     assert_eq!(named.iter().map(Vec::len).collect::<Vec<_>>(), [104, 6]);
     assert_eq!(named.concat(), names);
+}
+
+/// A Rust path that is a file at one commit of a line and a directory at the other plans in both
+/// directions. The directory holds a Rust file, a submodule's entry with a Rust name and a file with
+/// another name. The listing of the directory's commit asks for the directory and for the submodule's
+/// entry below it, the two paths the batch read gave no bytes for, Git lists each entry of the
+/// directory, and the records of the two files that were not asked are passed over. The push back to the file passes with no check. The push forward to the directory
+/// plans no check either, and ends with exit 1 on the scan's refusal of a Rust path that is no file.
+/// Where the clone lacks the blob of the Rust file below the directory, or the blob of the file at the
+/// directory's path, the push back ends with exit 2 and the `git cat-file blob` command for that path.
+#[test]
+fn a_rust_path_that_is_a_directory_at_one_commit_plans_in_both_directions() {
+    let fx = Fixture::new();
+    let file = fx.commit(&[("bundle.rs", "fn b() {}\n")]);
+    fx.git(&["rm", "-q", "--", "bundle.rs"]);
+    let entry = format!("160000,{},bundle.rs/vendor.rs", fx.base);
+    fx.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    let tree = fx.commit(&[
+        ("bundle.rs/note.txt", "n\n"),
+        ("bundle.rs/inner.rs", "fn i() {}\n"),
+    ]);
+    fx.git(&["checkout", "-q", "--detach", &fx.base]);
+    fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
+    let asked = format!(
+        "{AS_WRITTEN} ls-tree -z --full-tree {tree} -- :(literal)bundle.rs \
+         :(literal)bundle.rs/vendor.rs"
+    );
+    let scan = format!(
+        "pre-push: {}: tool.sh scan-weakened-tests --base {}\n",
+        &tree[..12],
+        &file[..12]
+    );
+    let refused = format!(
+        "{scan}scan-weakened-tests: bundle.rs at {} is not a file\n\
+         pre-push: failed: scripts/tool.sh scan-weakened-tests --base {file} --head {tree}\n",
+        &tree[..12]
+    );
+    let back = fx.push(&[(&file, &tree)]);
+    assert_eq!(back.code, Some(0), "{}", back.stderr);
+    assert!(fx.lines(".git").contains(&asked), "{:?}", fx.lines(".git"));
+    fx.clear();
+    let forward = fx.push(&[(&tree, &file)]);
+    assert_eq!((forward.code, forward.stderr), (Some(1), refused));
+    assert!(fx.lines(".git").contains(&asked), "{:?}", fx.lines(".git"));
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    for (commit, path) in [(&tree, "bundle.rs/inner.rs"), (&file, "bundle.rs")] {
+        let [blob, away] = lost(
+            &fx.repo,
+            &fx.git(&["rev-parse", &format!("{commit}:{path}")]),
+        );
+        let unprinted = sentence(fx.command("git"), &printing(commit, path));
+        let run = fx.push(&[(&file, &tree)]);
+        assert_eq!(
+            (run.code, run.stderr),
+            (Some(2), format!("pre-push: {unprinted}\n")),
+            "{path}"
+        );
+        fs::rename(&away, &blob).expect("the blob is put back");
+    }
+}
+
+/// A line that adds two Rust files and removes two starts, behind the registry's listing, exactly two
+/// listings: the base's with the two paths the tip adds, then the tip's with the two paths it removes.
+#[test]
+fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_each() {
+    let fx = Fixture::new();
+    let two = fx.commit(&[
+        ("crates/r1.rs", "fn a() {}\n"),
+        ("crates/r2.rs", "fn b() {}\n"),
+    ]);
+    fx.git(&["rm", "-q", "--", "crates/r1.rs", "crates/r2.rs"]);
+    let tip = fx.commit(&[
+        ("crates/a1.rs", "fn c() {}\n"),
+        ("crates/a2.rs", "fn d() {}\n"),
+    ]);
+    fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
+    let run = fx.push(&[(&tip, &two)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    let mut listed = fx.lines(".git");
+    listed.retain(|read| read.contains(" ls-tree -z "));
+    let both = |commit: &str, one: &str, other: &str| {
+        format!("{} :(literal){other}", listing(commit, one))
+    };
+    let expected = [
+        listing(&tip, REGISTRY),
+        both(&two, "crates/a1.rs", "crates/a2.rs"),
+        both(&tip, "crates/r1.rs", "crates/r2.rs"),
+    ];
+    assert_eq!(listed, expected);
+}
+
+/// The bytes of the second read reach the selector: where the batch read answers `missing` for the
+/// tip's Rust file, which holds a new ignore attribute, and `git cat-file blob` prints the file, the
+/// push runs the selection checks.
+#[test]
+fn a_rust_file_the_batch_read_misses_is_read_again_and_its_ignore_selects_the_checks() {
+    let fx = Fixture::new();
+    let tip = fx.commit(&[("crates/plain.rs", IGNORED)]);
+    fx.wrap_git_around(&format!(
+        "if [ \"$1 $2\" = 'cat-file --batch' ]; then\n\
+         while IFS= read -r name; do\n\
+         if [ \"$name\" = '{tip}:crates/plain.rs' ]; then printf '%s missing\\n' \"$name\"\n\
+         else printf '%s\\n' \"$name\" | \"${{0%/*}}/../delegate/git\" cat-file --batch; fi\n\
+         done; exit 0; fi"
+    ));
+    let run = fx.push(&[(&tip, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        fx.ran(),
+        ["test-select-tests.py", "verify-receipts.py admit"]
+    );
+}
+
+/// `stored` is `bytes` as a zlib stream of one stored block, the form of a loose object's file.
+fn stored(bytes: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(bytes.len()).expect("the object fits one stored block");
+    let (mut low, mut high) = (1u32, 0u32);
+    for byte in bytes {
+        low = (low + u32::from(*byte)) % 65521;
+        high = (high + low) % 65521;
+    }
+    let mut stream = vec![0x78, 0x01, 0x01];
+    stream.extend(length.to_le_bytes());
+    stream.extend((!length).to_le_bytes());
+    stream.extend(bytes);
+    stream.extend(((high << 16) | low).to_be_bytes());
+    stream
+}
+
+/// An admission script whose loose object ends before the size its header declares, at a point ahead
+/// of the quoted base option, ends the push with exit 2 and the batch read's refusal of the short
+/// reply, and no check starts. The control is the same push with the object whole, which admits with
+/// the base.
+#[test]
+fn an_admission_script_shorter_than_its_declared_size_ends_the_push() {
+    let fx = Fixture::new();
+    let script = taught();
+    let taught = fx.commit(&[(SCRIPT, &script)]);
+    let head = fx.commit(&[("scripts/test-inventory.json", "[]")]);
+    let run = fx.push(&[(&head, &taught)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), admitted(&fx.base));
+    fx.clear();
+    let blob = fx.git(&["rev-parse", &format!("{head}:{SCRIPT}")]);
+    let [file, away] = lost(&fx.repo, &blob);
+    let mut object = format!("blob {}\0", script.len()).into_bytes();
+    object.extend(STUB.as_bytes());
+    assert!(script.starts_with(STUB) && !STUB.contains("--base"));
+    fs::write(&file, stored(&object)).expect("the short object is written");
+    let run = fx.push(&[(&head, &taught)]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    let last = run.stderr.lines().last().unwrap_or_default();
+    let refused = "pre-push: git cat-file --batch: the reply ends before its answer";
+    assert!(last.starts_with(refused), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    fs::rename(&away, &file).expect("the object is put back");
 }

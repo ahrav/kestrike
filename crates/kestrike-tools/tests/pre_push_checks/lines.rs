@@ -951,7 +951,7 @@ fn probed_plan(lines: &[OsString], failing: usize) -> Option<Failure> {
 /// A probe that reports `Err` once any read of a plan returns ends the plan as [`Failure::Cancelled`]
 /// with its code and starts no later Git read, for the reads this fixture's plan makes: a line with no
 /// comparison base, a line whose remote commit the clone lacks so the merge base is read, a changed Rust
-/// file whose ignore spans are read in a batch, each line's read of the admission's script, and the
+/// file whose ignore spans are read in a batch, each line's batch read of the admission's script, and the
 /// guard's batch read of a chaos record the pushed tip holds. In the plan with no failing call, each probe
 /// call finds one more Git command in the trace than the call before it, but for the call that follows the
 /// skipped-scan note, which finds the same count, and no Git command follows the last call. A Git read of
@@ -978,8 +978,8 @@ fn a_probe_that_reports_err_at_any_read_ends_the_plan_and_starts_no_later_read()
                 .filter(|line| line.contains("trace: built-in: git cat-file --batch"))
                 .count();
         assert_eq!(
-            batches, 2,
-            "the ignore spans and the guard each read a batch"
+            batches, 4,
+            "the ignore spans, each line's admission script and the guard each read a batch"
         );
         assert_eq!(NOTES.load(Ordering::SeqCst), 1, "the unbased line is noted");
         assert_eq!(

@@ -76,23 +76,28 @@ enum Entry {
 /// `:(literal)<path>`, so a path that starts with `:` is read as a name. The answer for a path is `None`
 /// where the listing holds no record for it, as for a path the tree lacks and for a tree that holds
 /// another path of `paths`, and where its record is a submodule's, whose object belongs to another
-/// repository.
+/// repository. For a tree that holds another path of `paths` Git lists each entry below the tree, and
+/// `entries` passes over the records of the entries that `paths` leaves out. The listing starts with
+/// [`AS_WRITTEN`], so Git on macOS asks for each path in the spelling the batch read's name has.
 ///
 /// # Errors
 ///
 /// A listing that exits nonzero, as it does where this clone lacks `commit` or a tree on the way to a
-/// path, is [`Failure::Git`] with the command, which names `commit` and each path, and Git's error. A
+/// path, is [`Failure::Git`] with the command, which names `commit` and each path, and Git's error, and
+/// a listing whose bytes are no UTF-8 is [`Failure::Git`] with the library's sentence for such output. A
 /// listing is [`Failure::Form`] unless each of its records ends in a NUL and is a mode, a kind and a
-/// full object id, a tab and one of `paths`, each path at most once, the mode and the kind those of a
-/// blob, a tree or a submodule. Git that cannot start or a recorded signal ends the plan.
+/// full object id, a tab and a path, the mode and the kind those of a blob, a tree or a submodule, and
+/// the path one of `paths`, each at most once, or a path below one of `paths`. Git that cannot start or
+/// a recorded signal ends the plan.
 fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option<Entry>>, Failure> {
-    let mut args = vec![
-        OsString::from("ls-tree"),
+    let mut args: Vec<OsString> = AS_WRITTEN.map(OsString::from).to_vec();
+    args.extend([
+        "ls-tree".into(),
         "-z".into(),
         "--full-tree".into(),
         argument(commit),
         "--".into(),
-    ];
+    ]);
     args.extend(paths.iter().map(|path| format!("{LITERAL}{path}").into()));
     let listed = git(reads, &args)?;
     let other = || form("ls-tree", commit, &listed);
@@ -112,8 +117,13 @@ fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option
             _ => return Err(other()),
         };
         let at = paths.iter().position(|path| *path == name);
+        let below = |path: &&str| {
+            name.strip_prefix(*path)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
         match at.map(|at| &mut found[at]) {
             Some(slot @ None) => *slot = Some(entry),
+            None if paths.iter().any(below) => {}
             _ => return Err(other()),
         }
     }
@@ -204,11 +214,16 @@ const ADMISSION_SCRIPT: &str = "scripts/verify-receipts.py";
 /// The option's spelling between double quotes, as the script's parser declares it.
 const QUOTED_BASE_OPTION: &[u8] = b"\"--base\"";
 
-/// `admission_base` returns [`main_base`] of `tip` when [`shown_file`] gives bytes of the tip's
-/// [`ADMISSION_SCRIPT`] that hold [`QUOTED_BASE_OPTION`], and `None` otherwise. The function propagates
-/// errors from [`shown_file`] and [`main_base`].
+/// `admission_base` returns [`main_base`] of `tip` when the tip's [`ADMISSION_SCRIPT`] holds
+/// [`QUOTED_BASE_OPTION`], and `None` otherwise. It reads the script with the batch read, which refuses
+/// a body shorter than the size Git declares, and settles a miss through [`unread`]. The function
+/// propagates errors from both reads and from [`main_base`].
 pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text>, Failure> {
-    let script = shown_file(reads, tip, ADMISSION_SCRIPT)?;
+    let tip_id = tip.to_str().expect("a tip of the plan is a full object id");
+    let script = match blob_bytes(reads, &[format!("{tip_id}:{ADMISSION_SCRIPT}")])?.pop() {
+        Some(Some(bytes)) => Some(bytes),
+        _ => unread(reads, tip, &[ADMISSION_SCRIPT])?.pop().flatten(),
+    };
     let takes_base = script.is_some_and(|bytes| {
         bytes
             .windows(QUOTED_BASE_OPTION.len())
@@ -222,15 +237,17 @@ pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text
 
 /// `printed` runs `git cat-file blob <commit>:<path>` and returns the blob bytes on success, or for a
 /// nonzero exit the [`GitError::Failed`] with that command and Git's error. The command exits nonzero
-/// for a missing path, a tree, or a submodule entry that names a commit. Git resolves the path to an
-/// object id and prints the blob of that id, so an entry of a submodule's mode whose id names a blob in
-/// this clone prints as that blob.
+/// for a missing path, a tree, or a submodule entry that names a commit or no object of this clone. Git
+/// resolves the path to an object id and prints the blob of that id, so a submodule's entry whose id
+/// names a blob in this clone prints as that blob. The command starts with [`AS_WRITTEN`].
 fn printed(
     reads: Reads<'_>,
     commit: &Text,
     path: &str,
 ) -> Result<Result<Vec<u8>, GitError>, Failure> {
     let args = [
+        AS_WRITTEN[0].into(),
+        AS_WRITTEN[1].into(),
         OsString::from("cat-file"),
         "blob".into(),
         revision(commit, &format!(":{path}")),
@@ -262,8 +279,16 @@ fn shown_file(reads: Reads<'_>, commit: &Text, path: &str) -> Result<Option<Vec<
 /// The pathspec magic that makes Git read the path behind it as a name.
 const LITERAL: &str = ":(literal)";
 
+/// The options ahead of a Git command that takes a path as an argument: with
+/// `core.precomposeUnicode` true, `git cat-file` on macOS composes path arguments, and the batch
+/// read takes its names on standard input as they are written.
+const AS_WRITTEN: [&str; 2] = ["-c", "core.precomposeUnicode=false"];
+
 /// `unread` budgets [`LISTED`] bytes per listing, counting [`LITERAL`] for each path. [`unread`] lists
-/// a path alone if its prefixed length exceeds [`LISTED`].
+/// a path alone if its prefixed length exceeds [`LISTED`]. Linux takes 131,072 bytes in one argument
+/// and macOS 1,048,576 bytes in a command's arguments and environment together. A tree and a path below
+/// it can fall into two listings; the tree's own record then reads as no blob, as the tree without a
+/// record does in one listing.
 const LISTED: usize = 1 << 16;
 
 /// `unread` settles the distinct `paths` of `commit` for which a batch read gave no bytes. It calls
@@ -397,7 +422,8 @@ pub(super) fn spans<'t>(
 /// batch name cannot carry, holds without a read. Each file is read with every byte sequence outside UTF-8
 /// replaced by U+FFFD. [`unread`] resolves batch misses with one listing per commit with a batch miss:
 /// a path the commit's tree lacks and an entry other than a blob read as an empty text, and a blob Git
-/// fails to print ends the plan.
+/// fails to print ends the plan. A submodule's entry whose id names a blob in this clone reads as that
+/// blob's text.
 pub(super) fn changes_ignore(
     reads: Reads<'_>,
     base: &Text,

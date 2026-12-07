@@ -120,18 +120,20 @@ fn a_tip_without_a_base_asks_git_once_whether_it_holds_the_registry() {
     fx.wrap_git_around("printf '%s\\n' \"$*\" >> \"$STUB_LOG.git\"");
     let asked = || -> Vec<String> {
         let mut named = fx.lines(".git");
-        named.retain(|line| line.ends_with(REGISTRY));
+        named.retain(|line| line.contains(REGISTRY));
         named
     };
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    let printed = format!("cat-file blob {head}:{REGISTRY}");
+    let printed = format!("-c core.precomposeUnicode=false cat-file blob {head}:{REGISTRY}");
     assert_eq!(asked(), [printed], "with a base");
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     fx.clear();
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    let listed = format!("ls-tree -z --full-tree {head} -- :(literal){REGISTRY}");
+    let listed = format!(
+        "-c core.precomposeUnicode=false ls-tree -z --full-tree {head} -- :(literal){REGISTRY}"
+    );
     assert_eq!(asked(), [listed], "without a base");
 }
 
