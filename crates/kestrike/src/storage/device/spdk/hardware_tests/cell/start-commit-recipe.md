@@ -152,7 +152,12 @@ included, so the later block needs nothing of the first block's shell. Its subsh
 the shell it is pasted into with their attributes, so each block first unsets `IFS` and every name that it
 assigns or exports outside a command's prefix, first as a name reference and then as a variable: a
 lower-case, upper-case or integer attribute or a name reference that the caller's shell declared on one of
-them changes no value the block stores, and a read-only one ends the block at that line. With them it removes
+them changes no value the block stores, and a read-only one ends the block at that line. `unset -v` removes
+the variable of the nearest scope alone: where the block runs inside a function, a name that the function
+declares stays declared, and a name that two calling scopes declare then shows the outer declaration with its
+attributes. Behind the two unsets the block therefore ends, with a message, where `declare -p` still prints
+one of those names, and behind its unset of `GIT_NO_REPLACE_OBJECTS` it ends the same way for that name. A
+block is pasted at a shell's top level, or run in a function that declares none of its names. With them it removes
 a name reference, and no ordinary variable, from `GIT_NO_REPLACE_OBJECTS`, `KESTRIKE_MEASURE_INSTALL_RUN` and
 the five names it sets as a command's prefix: an assignment or an export through a name reference sets the
 variable it refers to, and the command gets no variable of the name the block wrote. Behind its refusal of
@@ -172,6 +177,7 @@ set -- IFS name exported names start head cell measure volume parent overlay pro
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
   CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT
 unset -v "$@"
+test -z "$(declare -p "$@" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
 for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
@@ -190,6 +196,7 @@ for name in $names; do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
 done
 unset -v GIT_NO_REPLACE_OBJECTS
+test -z "$(declare -p GIT_NO_REPLACE_OBJECTS 2>/dev/null)" || { echo "a calling scope declares GIT_NO_REPLACE_OBJECTS" >&2; false; }
 export GIT_NO_REPLACE_OBJECTS=1
 test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
 case "$(pwd -P)" in *[{}]*) echo "the checkout's path holds a brace" >&2; false ;; esac
@@ -465,6 +472,7 @@ set -- IFS name exported names start head cell measure volume parent overlay pro
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
   CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT
 unset -v "$@"
+test -z "$(declare -p "$@" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
 for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
@@ -483,6 +491,7 @@ for name in $names; do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
 done
 unset -v GIT_NO_REPLACE_OBJECTS
+test -z "$(declare -p GIT_NO_REPLACE_OBJECTS 2>/dev/null)" || { echo "a calling scope declares GIT_NO_REPLACE_OBJECTS" >&2; false; }
 export GIT_NO_REPLACE_OBJECTS=1
 test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
 case "$(pwd -P)" in *[{}]*) echo "the checkout's path holds a brace" >&2; false ;; esac
@@ -689,9 +698,10 @@ holds the receipt of that pair's publishing block:
 (
 trap '' PIPE
 set -e -o pipefail
-set -- "$kind" "$trees" "$into" "$receipt"
-unset -n IFS kind trees into receipt measure binder pair name rows given held
-unset -v IFS kind trees into receipt measure binder pair name rows given held
+set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held
+unset -n "${@:5}"
+unset -v "${@:5}"
+test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 kind="$1" trees="$2" into="$3" receipt="$4"
 test -n "$kind"; test -n "$trees"; test -n "$into"; test -n "$receipt"
 [[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }
@@ -736,7 +746,9 @@ The block's subshell inherits the variables of the shell it is pasted into with 
 the inputs and every name it assigns, first as a name reference and then as a variable, and sets the inputs
 again from the values it took: a name reference or a lower-case, upper-case or integer attribute that the
 caller's shell declared on one of those names changes no value the block stores, and a read-only one ends the
-block at that line. The block takes the lock a writer holds on the kind's directory, `flock` on `$kind/.publish.lock`, shared
+block at that line. `unset -v` removes the variable of the nearest scope alone, so behind the two unsets the
+block ends, with a message, where `declare -p` still prints one of those names, as a publishing block does:
+the inputs are variables of the shell's top level or of its environment. The block takes the lock a writer holds on the kind's directory, `flock` on `$kind/.publish.lock`, shared
 and without waiting, ahead of its read of the pair file, and holds it to its end, behind the check of the
 copies: it ends, with a message, while a publishing block, the first block or a later build, holds that
 lock, and a publishing block ends while a reader holds it. Two readers do not refuse each other. Under the

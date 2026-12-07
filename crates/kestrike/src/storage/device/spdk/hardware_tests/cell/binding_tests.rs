@@ -994,7 +994,7 @@ const BUILT: &str = "  cargo test --locked -p kestrike --lib --no-run 2>&1 | bui
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 ";
 const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
 const MEASURED_TAIL: &str = "  2>&1 | units)\"";
-const CLEARED: [&str; 7] = [
+const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \\",
     "  listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \\",
     "  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
@@ -1002,7 +1002,10 @@ const CLEARED: [&str; 7] = [
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
     "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT",
     r#"unset -v "$@""#,
+    DECLARED,
 ];
+const DECLARED: &str = r#"test -z "$(declare -p "$@" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }"#;
+const REPLACING: &str = r#"test -z "$(declare -p GIT_NO_REPLACE_OBJECTS 2>/dev/null)" || { echo "a calling scope declares GIT_NO_REPLACE_OBJECTS" >&2; false; }"#;
 const AMBIENT: &str = "for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do";
 const NAMES: &str = r#"exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&2; false; }"#;
 const EXCEPTED: &str = "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG";
@@ -1277,6 +1280,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }"#,
         "done",
         "unset -v GIT_NO_REPLACE_OBJECTS",
+        REPLACING,
         "export GIT_NO_REPLACE_OBJECTS=1",
         r#"test "$(git rev-parse --show-toplevel)" = "$(pwd -P)""#,
         r#"case "$(pwd -P)" in *[{}]*) echo "the checkout's path holds a brace" >&2; false ;; esac"#,
@@ -1535,6 +1539,13 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ("for name in $names; do", "for name in; do", key),
         ("export GIT_NO_REPLACE_OBJECTS=1\n", "", key),
         ("unset -v GIT_NO_REPLACE_OBJECTS\n", "", key),
+        (format!("{DECLARED}\n").as_str(), "", key),
+        (format!("{REPLACING}\n").as_str(), "", key),
+        (
+            "test -z \"$(declare -p \"$@\" 2>/dev/null)\" || {",
+            "test -z \"$(declare -p \"$@\" 2>/dev/null)\" || true || {",
+            key,
+        ),
         (toplevel, "", key),
         ("in *[{}]*) echo", "in *[}]*) echo", key),
         (BUILT, profiled, key),
@@ -2231,9 +2242,10 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "(",
         "trap '' PIPE",
         "set -e -o pipefail",
-        r#"set -- "$kind" "$trees" "$into" "$receipt""#,
-        "unset -n IFS kind trees into receipt measure binder pair name rows given held",
-        "unset -v IFS kind trees into receipt measure binder pair name rows given held",
+        r#"set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held"#,
+        r#"unset -n "${@:5}""#,
+        r#"unset -v "${@:5}""#,
+        r#"test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }"#,
         r#"kind="$1" trees="$2" into="$3" receipt="$4""#,
         r#"test -n "$kind"; test -n "$trees"; test -n "$into"; test -n "$receipt""#,
         r#"[[ "$trees" =~ ^[0-9a-f]{40}([0-9a-f]{24})?-[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "trees is not two object ids joined by -" >&2; false; }"#,
@@ -2703,6 +2715,39 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
                 let found = ran(dir, &inherited, &[(planted, os("1"))]);
                 assert_eq!(found, refused, "{held}, {planted}, the first block: {own}");
             }
+        }
+        let scoped = "a calling scope declares a name this block sets\n";
+        let refused = "the environment sets CARGO_INCREMENTAL\n";
+        for (row, above, within, unguarded) in [
+            (
+                "a lower-case name in two calling scopes",
+                "declare -l name\ng() { local name; h; }\n",
+                "",
+                (Some(0), "passed\n"),
+            ),
+            (
+                "a lower-case name in the calling function",
+                "g() { h; }\n",
+                "local -l name\n",
+                (Some(1), refused),
+            ),
+        ] {
+            let nested = format!("{above}h() {{\n{within}{script}}}\ng\n");
+            let set = [("CARGO_INCREMENTAL", os("1"))];
+            let found = ran(dir, &nested, &set);
+            assert_eq!(
+                found,
+                (Some(1), scoped.to_owned()),
+                "{row}, the first block: {own}"
+            );
+            let open = nested.replacen(&format!("{DECLARED}\n"), "", 1);
+            assert_ne!(open, nested, "{row}");
+            let found = ran(dir, &open, &set);
+            assert_eq!(
+                (found.0, found.1.as_str()),
+                unguarded,
+                "{row}, the check taken out, the first block: {own}"
+            );
         }
         for prefix in [
             "KESTRIKE_MEASURE_INSTALL_RUN",
@@ -3618,6 +3663,24 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         "{row}: {output}"
     );
     assert!(quiet(&output), "{row}: {output}");
+    let nested = format!(
+        "declare -l rows\ng() {{ local rows; h; }}\nh() {{\n{}\n}}\ng\n",
+        reader()
+    );
+    let scoped = "a calling scope declares a name this block sets\n";
+    let found = (ran(&renames, &nested, &set), held_by(&into));
+    let row = "a lower-case rows in two calling scopes and a pair file of upper-case names";
+    assert_eq!(found, ((Some(1), scoped.to_owned()), Vec::new()), "{row}");
+    let guard = nested.lines().find(|line| line.contains("declare -p"));
+    let open = nested.replacen(guard.expect("the reader's check"), "", 1);
+    let (code, output) = ran(&renames, &open, &set);
+    assert_eq!(
+        (code, held_by(&into).len()),
+        (Some(0), 2),
+        "{row}, the check taken out: {output}"
+    );
+    let _ = std::fs::remove_dir_all(&into);
+    std::fs::create_dir(&into).unwrap();
     std::fs::write(kind.join(PAIR), &rows).unwrap();
 
     let stored = |build: &str| {
@@ -4309,6 +4372,27 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             (ended, output.as_str()),
             (Some(0), "real\nGIT_NO_REPLACE_OBJECTS=1\n"),
             "{form}, an inherited empty array of the name GIT_NO_REPLACE_OBJECTS"
+        );
+        let nested = format!(
+            concat!(
+                "declare -a GIT_NO_REPLACE_OBJECTS=()\n",
+                "g() {{ local -a GIT_NO_REPLACE_OBJECTS=(); h; }}\nh() {{\n{}{}}}\ng\n"
+            ),
+            script, exported
+        );
+        let (ended, output) = ran(&repo, &nested, &[]);
+        assert_eq!(
+            (ended, output.as_str()),
+            (Some(1), "a calling scope declares GIT_NO_REPLACE_OBJECTS\n"),
+            "{form}, an empty array of the name GIT_NO_REPLACE_OBJECTS in two calling scopes"
+        );
+        let open = nested.replacen(&format!("{REPLACING}\n"), "", 1);
+        assert_ne!(open, nested, "{form}");
+        let (ended, output) = ran(&repo, &open, &[]);
+        assert_eq!(
+            (ended, output.as_str()),
+            (Some(1), "forged\n"),
+            "{form}, that array with the check taken out"
         );
         let split = format!("IFS=$'_\\n'\n{script}");
         let set = [
