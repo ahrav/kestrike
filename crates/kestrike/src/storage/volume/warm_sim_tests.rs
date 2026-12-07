@@ -1036,6 +1036,20 @@ pub(crate) type Successor<'s, 'a> = Volume<'s, 'a, TestPlatform, Reserving>;
 pub(super) fn takeover<R>(
     records: &Shared,
     store: &Media,
+    successor: (
+        crate::failover::records::Host,
+        &mut Card,
+        &restart_tests::Stored,
+    ),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> R {
+    takeover_with(1, records, store, successor, body)
+}
+
+pub(crate) fn takeover_with<R>(
+    commands: u32,
+    records: &Shared,
+    store: &Media,
     (host, card, local): (
         crate::failover::records::Host,
         &mut Card,
@@ -1054,8 +1068,16 @@ pub(super) fn takeover<R>(
     let (authority, fencing) =
         crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
     assert!(fencing.coverage().is_some(), "every page is fenced");
-    let storage = storage(1);
-    let buffers = super::super::gate_fixture::arena_with(4, 9);
+    let storage = storage_shaped(commands, None, None, (65, [32, 32]), |config| {
+        config.volume.read_commands -= commands - 1;
+    });
+    let buffers = crate::storage::volume_fixture::pools_maintained(
+        TestPlatform::heap(4096),
+        (4, crate::storage::volume_fixture::BUFFER),
+        (9, crate::storage::volume_fixture::BUFFER),
+        (commands, 4096),
+        2,
+    );
     let (mut volume, control, _) = attach_successor(&storage, &buffers, store, authority, own);
     PARK.with(|park| park.set(true));
     let result = body(&storage, &mut volume, &control);

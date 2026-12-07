@@ -6,6 +6,12 @@ use super::super::config::IO_UNIT;
 /// Largest command the driver issues.
 pub(crate) const MAX_COMMAND: u32 = 256 << 10;
 
+/// The completion headroom of a PCIe qpair of `entries` entries.
+#[inline]
+pub(crate) fn completion_cap(entries: u32) -> u32 {
+    (entries / 4).clamp(1, 128)
+}
+
 /// What SPDK reports for the selected namespace and qpair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NamespaceFacts {
@@ -61,8 +67,8 @@ impl NamespaceFacts {
     /// requests when the namespace reports a boundary, each holding a tracker,
     /// plus its parent request; the depth is capped so every accepted command
     /// fits the PCIe qpair's trackers and the request pool. The qpair keeps
-    /// `clamp(entries / 4, 1, 128)` entries as completion headroom, so it has
-    /// `entries - clamp(entries / 4, 1, 128)` trackers.
+    /// [`completion_cap`] entries as completion headroom, so it has that many
+    /// fewer trackers than entries.
     ///
     /// # Errors
     ///
@@ -101,10 +107,8 @@ impl NamespaceFacts {
                     (children, children.saturating_add(1))
                 }
             };
-        let trackers = self.max_queue_size
-            - (self.max_queue_size / 4)
-                .clamp(1, 128)
-                .min(self.max_queue_size);
+        let trackers =
+            self.max_queue_size - completion_cap(self.max_queue_size).min(self.max_queue_size);
         let depth = requested.min(trackers / trackers_per);
         if depth == 0 {
             return Err(LimitsError::Depth);
