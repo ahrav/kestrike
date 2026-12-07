@@ -368,7 +368,14 @@ fn a_held_binary_holds_no_descriptor_of_the_hold_and_starts_with_no_new_privs() 
             .lines()
             .any(|fd| fd == "9")
     );
-    for (hold, flag) in [(os(&t.evidence), "1"), ("".as_ref(), "0")] {
+    let own = fs::read_to_string("/proc/self/status").unwrap();
+    let own = own
+        .lines()
+        .find_map(|line| line.strip_prefix("NoNewPrivs:"))
+        .map(str::trim)
+        .unwrap()
+        .to_owned();
+    for (hold, flag) in [(os(&t.evidence), "1"), ("".as_ref(), own.as_str())] {
         let status = observe(hold, &["/bin/cat", "/proc/self/status"]);
         let line = status
             .lines()

@@ -175,9 +175,12 @@ fn ruleset() -> io::Result<OwnedFd> {
     unsafe {
         let made = libc::syscall(
             libc::SYS_landlock_create_ruleset,
-            &raw const attr,
-            size_of::<RulesetAttr>(),
-            0 as libc::c_uint,
+            (&raw const attr) as libc::c_long,
+            size_of::<RulesetAttr>() as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
         );
         if made < 0 {
             return Err(io::Error::last_os_error());
@@ -196,10 +199,12 @@ fn add_rule(ruleset: &OwnedFd, file: &OwnedFd, allowed: u64) -> io::Result<()> {
     let added = unsafe {
         libc::syscall(
             libc::SYS_landlock_add_rule,
-            ruleset.as_raw_fd(),
-            PATH_BENEATH,
-            &raw const attr,
-            0 as libc::c_uint,
+            ruleset.as_raw_fd() as libc::c_long,
+            PATH_BENEATH as libc::c_long,
+            (&raw const attr) as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
         )
     };
     if added != 0 {
@@ -213,7 +218,12 @@ fn opened(directory: Option<&OwnedFd>, path: &CStr, flags: libc::c_int) -> io::R
     // SAFETY: `path` is a NUL-terminated string that outlives the call and `base` is open or
     // `AT_FDCWD`. A nonnegative result is a new descriptor that this function alone owns.
     unsafe {
-        let made = libc::openat(base, path.as_ptr(), flags | libc::O_CLOEXEC);
+        let made = libc::openat(
+            base,
+            path.as_ptr(),
+            flags | libc::O_CLOEXEC,
+            0 as libc::c_uint,
+        );
         if made < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -229,6 +239,18 @@ fn is_directory(file: &OwnedFd) -> io::Result<bool> {
         return Err(io::Error::last_os_error());
     }
     Ok(status.st_mode & libc::S_IFMT == libc::S_IFDIR)
+}
+
+fn nonblocking(reader: &PipeReader) -> io::Result<()> {
+    let fd = reader.as_raw_fd();
+    // SAFETY: `fd` is open while `reader` lives, and `fcntl` takes integer arguments by value.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 fn listed(directory: &OsStr) -> io::Result<Vec<OsString>> {
@@ -295,6 +317,7 @@ impl Hold {
         let ruleset = ruleset().map_err(|error| system("landlock_create_ruleset", &error))?;
         rules(&ruleset, directory)?;
         let (reader, writer) = io::pipe().map_err(|error| system("pipe", &error))?;
+        nonblocking(&reader).map_err(|error| system("fcntl", &error))?;
         Ok(Self {
             ruleset,
             reader,
@@ -349,8 +372,12 @@ impl Held {
                 Some(0)
             } else if libc::syscall(
                 libc::SYS_landlock_restrict_self,
-                self.ruleset,
-                0 as libc::c_uint,
+                self.ruleset as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
             ) != 0
             {
                 Some(1)
@@ -382,7 +409,10 @@ impl Held {
 
 fn reported(mut reader: PipeReader) -> io::Result<Reported> {
     let mut bytes = Vec::new();
-    reader.read_to_end(&mut bytes)?;
+    match reader.read_to_end(&mut bytes) {
+        Err(error) if error.kind() != io::ErrorKind::WouldBlock => return Err(error),
+        _ => {}
+    }
     Ok(match <[u8; 8]>::try_from(bytes.as_slice()) {
         _ if bytes.is_empty() => Reported::Nothing,
         Ok([a, b, c, d, e, f, g, h]) => Reported::Call(
@@ -490,12 +520,14 @@ pub fn try_create(path: &CStr) -> Tried {
     let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
     // SAFETY: `path` is NUL-terminated and outlives both calls.
     unsafe {
-        if libc::open(path.as_ptr(), flags, 0o777 as libc::c_uint) < 0 {
+        let made = libc::open(path.as_ptr(), flags, 0o777 as libc::c_uint);
+        if made < 0 {
             return match io::Error::last_os_error().raw_os_error().unwrap_or(0) {
                 libc::EACCES | libc::EPERM => Tried::Refused,
                 errno => Tried::Failed(errno),
             };
         }
+        libc::close(made);
         if libc::unlink(path.as_ptr()) != 0 {
             return Tried::Failed(io::Error::last_os_error().raw_os_error().unwrap_or(0));
         }
@@ -530,7 +562,8 @@ fn ended(pid: libc::pid_t, forked: Instant, bound: Duration) -> io::Result<Optio
         // returns it.
         match unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) } {
             0 => {}
-            got if got == pid => return Ok(Some(status)),
+            got if got == pid && ended_status(status) => return Ok(Some(status)),
+            got if got == pid => {}
             _ => {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
@@ -552,13 +585,20 @@ fn ended(pid: libc::pid_t, forked: Instant, bound: Duration) -> io::Result<Optio
     loop {
         // SAFETY: as for the poll above, without `WNOHANG`.
         if unsafe { libc::waitpid(pid, &raw mut status, 0) } == pid {
-            return Ok(None);
+            if ended_status(status) {
+                return Ok(None);
+            }
+            continue;
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
         }
     }
+}
+
+fn ended_status(status: i32) -> bool {
+    libc::WIFEXITED(status) || libc::WIFSIGNALED(status)
 }
 
 fn answer(
@@ -612,7 +652,9 @@ fn answer(
 /// # Safety
 ///
 /// `step` runs in a child forked from a process that may hold other threads. It calls only
-/// async-signal-safe functions, allocates nothing, takes no lock and runs no destructor.
+/// async-signal-safe functions, allocates nothing, takes no lock, runs no destructor and does not
+/// panic. From the call to its return, the caller keeps SIGCHLD waitable and makes no other wait
+/// that can reap the forked child, so the id `probe` signals stays that child's.
 pub unsafe fn probe(directory: &OsStr, bound: Duration, step: Step) -> u8 {
     let directory = directory.as_bytes();
     if let Err(reason) = process::refuse_ignored_sigchld() {

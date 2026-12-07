@@ -186,10 +186,14 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
     drop(child);
     let ended = collected(leave_group(), || waited(pid))?;
     let opened = open_record(record.as_deref().unwrap_or_default());
-    if opened.is_ok() && str::from_utf8(name).is_err() {
-        return Err("binary basename is not UTF-8".into());
-    }
-    if let Err(e) = opened.and_then(|file| append(file, crate::fixtures::close, name, ended)) {
+    let appended = match opened {
+        Ok(file) if str::from_utf8(name).is_err() => match crate::fixtures::close(file) {
+            Ok(()) => return Err("binary basename is not UTF-8".into()),
+            Err(e) => Err(e),
+        },
+        opened => opened.and_then(|file| append(file, crate::fixtures::close, name, ended)),
+    };
+    if let Err(e) = appended {
         let label = record
             .as_deref()
             .map_or_else(|| "None".into(), |s| Text::from_os(s).repr());

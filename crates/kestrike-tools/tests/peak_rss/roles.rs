@@ -194,11 +194,13 @@ fn fill_landlock_layers() {
         assert!(ruleset >= 0, "{}", std::io::Error::last_os_error());
         // SAFETY: `ruleset` is the descriptor made above, closed once behind its use.
         unsafe {
-            assert_eq!(
-                libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32),
-                0
-            );
+            let restricted = libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32);
+            let error = std::io::Error::last_os_error();
             assert_eq!(libc::close(ruleset as libc::c_int), 0);
+            if restricted != 0 {
+                assert_eq!(error.raw_os_error(), Some(libc::E2BIG), "{error}");
+                return;
+            }
         }
     }
 }

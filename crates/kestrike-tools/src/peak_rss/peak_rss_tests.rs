@@ -213,6 +213,11 @@ fn every_descriptor_of_a_built_hold_closes_on_exec() {
     for descriptor in hold.descriptors() {
         // SAFETY: `descriptor` stays open while `hold` lives.
         let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+        assert!(
+            flags >= 0,
+            "{descriptor}: {}",
+            std::io::Error::last_os_error()
+        );
         assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{descriptor}");
     }
 }
