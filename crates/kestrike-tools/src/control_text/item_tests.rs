@@ -299,28 +299,48 @@ fn violation_text_binds_to_the_named_control_not_its_module() {
 fn recorded_item_rows_bind_the_definitions_they_exercise() {
     let d = doc();
     let header = field(&d, "item_recording");
-    let path = "scripts/verify-receipts.py";
-    assert_eq!(string(field(header, "script")), path);
-    let source = fs::read_to_string(checkout().join(path)).unwrap();
-    let digests = object(field(header, "functions"));
-    assert_eq!(digests.len(), 25);
-    for (name, digest) in digests.iter() {
-        let prefix = format!("def {name}(");
-        let mut matches = source
-            .match_indices(&prefix)
-            .filter(|(i, _)| *i == 0 || source.as_bytes()[i - 1] == b'\n');
-        let (i, _) = matches.next().unwrap_or_else(|| panic!("missing {name}"));
-        assert!(matches.next().is_none(), "duplicate {name}");
-        let mut lines = source[i..].split_inclusive('\n');
-        let size = lines.next().unwrap().len()
-            + lines
-                .take_while(|l| l.starts_with([' ', '\t', '\n']))
-                .map(str::len)
-                .sum::<usize>();
-        assert_eq!(
-            crate::python::hexdigest(&source.as_bytes()[i..i + size]),
-            string(digest),
-            "{name}"
-        );
+    use super::recorded_tests::{Pinned, pinned_text};
+    let verifier = "scripts/verify-receipts.py";
+    assert_eq!(string(field(header, "script")), verifier);
+    let texts = field(header, "texts");
+    assert_eq!(field(header, "commit"), field(texts, "commit"));
+    for (path, counts, line_count) in [
+        (verifier, [25, 10, 2], 8),
+        ("scripts/judge-rc11.py", [1, 2, 0], 1),
+    ] {
+        let source = fs::read_to_string(checkout().join(path)).unwrap();
+        let pins = field(texts, path);
+        let kinds = [
+            ("functions", Pinned::Function),
+            ("assignments", Pinned::Assignment),
+            ("classes", Pinned::Class),
+        ];
+        for ((member, kind), count) in kinds.into_iter().zip(counts) {
+            let digests = object(field(pins, member));
+            assert_eq!(digests.len(), count);
+            for (name, digest) in digests.iter() {
+                let body = pinned_text(&source, kind, name.to_str().unwrap());
+                assert_eq!(
+                    crate::python::hexdigest(body.as_bytes()),
+                    string(digest),
+                    "{path}: {name}"
+                );
+            }
+        }
+        let lines = object(field(pins, "lines"));
+        assert_eq!(lines.len(), line_count);
+        for (line, digest) in lines.iter() {
+            let expected = format!("{line}\n");
+            let mut found = source.split_inclusive('\n').filter(|s| *s == expected);
+            let bytes = found
+                .next()
+                .unwrap_or_else(|| panic!("missing {line} in {path}"));
+            assert!(found.next().is_none(), "duplicate {line} in {path}");
+            assert_eq!(
+                crate::python::hexdigest(bytes.as_bytes()),
+                string(digest),
+                "{path}: {line}"
+            );
+        }
     }
 }
