@@ -16,7 +16,8 @@ pub enum Failure {
     /// A failed Git read; `Display` writes the read's own text.
     Git(GitError),
     /// Git returned an unrecognized tree entry or raw diff record, listed a path outside the requested
-    /// set or a requested path twice, or answered `git merge-base`, with a commit or no shared history,
+    /// set that lies below no path of it, or a requested path twice, or answered `git merge-base`, with a
+    /// commit or no shared history,
     /// for a ref name outside the plan's ref listing.
     Form(String),
     /// A ref line whose sent commits the plan cannot bound, or that takes the push's sent commits past

@@ -597,7 +597,8 @@ pub(super) fn spans<'t>(
 /// precedes, at `base` against `local`. A renamed ignored test changes its span as an edited attribute
 /// does, and an edit elsewhere in a file leaves each span equal. A Rust path that holds a line feed, which a
 /// batch name cannot carry, holds without a read. Each file is read with every byte sequence outside UTF-8
-/// replaced by U+FFFD. [`unread`] resolves batch misses with one listing per commit with a batch miss:
+/// replaced by U+FFFD. [`unread`] resolves the batch misses of a commit with one listing for each run of
+/// at most 65,536 bytes of path arguments, a longer path listed alone:
 /// a path the commit's tree lacks and an entry other than a blob read as an empty text, and a blob Git
 /// fails to print ends the plan. A submodule's entry whose id names a blob in this clone reads as that
 /// blob's text.
