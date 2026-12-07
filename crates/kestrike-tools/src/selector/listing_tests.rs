@@ -49,6 +49,8 @@ const RULES: [(&str, &[&str]); 10] = [
             "a footer with a blank behind it",
             "footers of each number",
             "a footer with leading zeros",
+            "a footer whose benchmark count is no decimal",
+            "a footer whose benchmark count passes 4300 digits",
             "a footer of 4300 digits",
             "two doc-tests footers that sum to 4300 digits",
         ],
@@ -62,6 +64,7 @@ const RULES: [(&str, &[&str]); 10] = [
             "a doc-tests target with three footers",
             "a doc-tests target with two footers",
             "a sum past 4300 digits, then two footers",
+            "a doubled footer of the supervisor",
         ],
     ),
     (
@@ -135,6 +138,7 @@ const RULES: [(&str, &[&str]); 10] = [
             "the ignored listing of a build without a module",
             "a loom ignored listing of one name",
             "the ordinary ignored listing of the registry cases",
+            "one name once in each of two targets",
         ],
     ),
     (
