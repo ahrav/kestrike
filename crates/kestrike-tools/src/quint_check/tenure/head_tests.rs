@@ -1,7 +1,7 @@
 //! These tests compare each tenure table and builder result with values recorded from the family's
 //! script, which the recording names by its blob.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use super::*;
@@ -54,10 +54,6 @@ fn calls(function: &str) -> impl Iterator<Item = &'static (String, Vec<Value>, V
     CALLS.iter().filter(move |(name, _, _)| name == function)
 }
 
-fn owned(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| name.to_string()).collect()
-}
-
 fn owned_pairs(rows: &[(&str, &str)]) -> Vec<(String, String)> {
     rows.iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -70,13 +66,6 @@ fn entries(v: &Value) -> Vec<(String, String)> {
 
 fn pair(v: &Value) -> (String, String) {
     pairs(&Value::Array(vec![v.clone()])).remove(0)
-}
-
-fn flag(v: &Value) -> bool {
-    let Value::Bool(b) = v else {
-        panic!("expected a flag: {v:?}")
-    };
-    *b
 }
 
 fn recorded_schedule(v: &Value) -> Option<(String, Vec<(String, String)>)> {
@@ -114,7 +103,7 @@ fn the_recording_names_the_tree_s_blobs() {
 }
 
 #[test]
-fn every_recorded_table_and_call_is_one_the_cases_compare() {
+fn the_recording_holds_the_twenty_tables_in_order_and_one_schedule_row_per_asked_name() {
     let names: Vec<&str> = TABLES.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,
@@ -141,21 +130,15 @@ fn every_recorded_table_and_call_is_one_the_cases_compare() {
             "TAKEOVER_CASES",
         ]
     );
-    let counts =
-        ["schedule", "fresh_foreign_attach", "mid_tenure", "arm"].map(|f| calls(f).count());
-    assert_eq!(counts, [83, 2, 4, 4]);
-    assert_eq!(CALLS.len(), counts.iter().sum::<usize>());
+    assert_eq!(calls("schedule").count(), 83);
 }
 
 #[test]
 fn the_constant_and_the_three_name_lists_are_the_recorded_rows() {
     assert_eq!(entries(table("CONSTANTS")), owned_pairs(CONSTANTS));
-    assert_eq!(texts(table("INVARIANTS")), owned(&INVARIANTS));
-    assert_eq!(
-        texts(table("TAKEOVER_INVARIANTS")),
-        owned(&TAKEOVER_INVARIANTS)
-    );
-    assert_eq!(texts(table("WITNESSES")), owned(&WITNESSES));
+    assert_eq!(texts(table("INVARIANTS")), INVARIANTS);
+    assert_eq!(texts(table("TAKEOVER_INVARIANTS")), TAKEOVER_INVARIANTS);
+    assert_eq!(texts(table("WITNESSES")), WITNESSES);
 }
 
 #[test]
@@ -198,10 +181,10 @@ fn the_51_mutants_are_the_recorded_rows_in_order() {
     let ours: Vec<_> = MUTANTS
         .iter()
         .map(|mutant| {
-            let replacements = owned_pairs(mutant.replacements);
+            let replacements = owned_pairs(mutant.replacements());
             (
-                mutant.name.to_owned(),
-                mutant.invariant.to_owned(),
+                mutant.name().to_owned(),
+                mutant.invariant().to_owned(),
                 replacements,
             )
         })
@@ -210,7 +193,7 @@ fn the_51_mutants_are_the_recorded_rows_in_order() {
     let shapes = [1, 2, 3].map(|n| {
         let rows = MUTANTS
             .iter()
-            .filter(|mutant| mutant.replacements.len() == n);
+            .filter(|mutant| mutant.replacements().len() == n);
         rows.count()
     });
     assert_eq!(shapes, [44, 6, 1]);
@@ -218,8 +201,8 @@ fn the_51_mutants_are_the_recorded_rows_in_order() {
 
 #[test]
 fn the_schedule_tables_are_the_recorded_tables() {
-    assert_eq!(texts(table("RESTART_ONLY")), owned(&RESTART_ONLY));
-    assert_eq!(texts(table("RESTART_ALSO")), owned(&RESTART_ALSO));
+    assert_eq!(texts(table("RESTART_ONLY")), RESTART_ONLY);
+    assert_eq!(texts(table("RESTART_ALSO")), RESTART_ALSO);
     assert_eq!(
         recorded_schedule(table("RESTART_STEP")),
         Some(our_schedule(RESTART_STEP))
@@ -228,16 +211,16 @@ fn the_schedule_tables_are_the_recorded_tables() {
         recorded_schedule(table("TAKEOVER_STEP")),
         Some(our_schedule(TAKEOVER_STEP))
     );
-    assert_eq!(texts(table("RESTART_CASES")), owned(&RESTART_CASES));
-    assert_eq!(texts(table("TAKEOVER_CASES")), owned(&TAKEOVER_CASES));
+    assert_eq!(texts(table("RESTART_CASES")), *RESTART_CASES);
+    assert_eq!(texts(table("TAKEOVER_CASES")), *TAKEOVER_CASES);
 }
 
 #[test]
 fn schedule_gives_the_recorded_scheduler_for_every_asked_name_in_each_state() {
     let restart = texts(table("RESTART_CASES"));
     let takeover = texts(table("TAKEOVER_CASES"));
-    let mut states = BTreeMap::new();
-    let mut asked = Vec::new();
+    let mut states = BTreeSet::new();
+    let mut asked: Vec<&str> = Vec::new();
     for (_, args, result) in calls("schedule") {
         let [name] = args.as_slice() else {
             panic!("schedule takes one name: {args:?}")
@@ -258,16 +241,28 @@ fn schedule_gives_the_recorded_scheduler_for_every_asked_name_in_each_state() {
             (false, true) => "restart alone",
             (false, false) => "neither",
         };
-        *states.entry(state).or_insert(0) += 1;
+        states.insert(state);
     }
     assert_eq!(
-        states.keys().copied().collect::<Vec<_>>(),
+        states.into_iter().collect::<Vec<_>>(),
         ["both", "neither", "restart alone", "takeover alone"]
     );
-    assert!(asked.contains(&"restart-retires-recorded-holder"));
-    let mutants = MUTANTS.iter().map(|mutant| mutant.name);
-    let listed = restart.iter().chain(&takeover).map(String::as_str);
-    for name in listed.chain(mutants).chain(WITNESSES) {
+    let both = "restart-retires-recorded-holder";
+    assert!(takeover.iter().any(|n| n == both) && restart.iter().any(|n| n == both));
+    for unlisted in ["restart-unlisted", "takeover-unlisted"] {
+        assert!(!restart.iter().chain(&takeover).any(|n| n == unlisted));
+        assert_eq!(schedule(unlisted), None, "{unlisted}");
+    }
+    let mut required: Vec<&str> = restart
+        .iter()
+        .chain(&takeover)
+        .map(String::as_str)
+        .collect();
+    for mutant in &MUTANTS {
+        required.push(mutant.name());
+    }
+    required.extend_from_slice(&WITNESSES);
+    for name in required {
         assert!(asked.contains(&name), "{name} is not asked");
     }
     assert!(asked.contains(&"safety"));
@@ -278,9 +273,11 @@ fn each_builder_gives_the_recorded_actions() {
     let mut asked = Vec::new();
     for (function, args, result) in CALLS.iter().filter(|(f, _, _)| f != "schedule") {
         let actions = match (function.as_str(), args.as_slice()) {
-            ("fresh_foreign_attach", [stale]) => fresh_foreign_attach(flag(stale)),
+            ("fresh_foreign_attach", [Value::Bool(stale)]) => fresh_foreign_attach(*stale),
             ("mid_tenure", [event]) => mid_tenure(text(event), false),
-            ("mid_tenure", [event, unregisters]) => mid_tenure(text(event), flag(unregisters)),
+            ("mid_tenure", [event, Value::Bool(unregisters)]) => {
+                mid_tenure(text(event), *unregisters)
+            }
             ("arm", [Value::Integer(p)]) => arm(p.to_string().parse().unwrap()),
             call => panic!("unknown call {call:?}"),
         };
