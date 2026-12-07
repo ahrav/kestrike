@@ -90,7 +90,13 @@ fn place(top: &Path, path: &Path, spec: &Value) {
         .create(parent)
         .expect("the parents are made");
     if let Value::Object(link) = spec {
-        let target = utf8(at(link, "link")).replace("{top}", &top.display().to_string());
+        let mut target = std::ffi::OsString::new();
+        for (index, part) in utf8(at(link, "link")).split("{top}").enumerate() {
+            if index > 0 {
+                target.push(top.as_os_str());
+            }
+            target.push(part);
+        }
         symlink(target, path).expect("the link is made");
         return;
     }
@@ -288,9 +294,15 @@ fn mismatch_under(row: &Object, parent: &Path) -> Option<String> {
     let mut found = Vec::new();
     for (function, ours) in observed(row, parent) {
         let ours = stated(ours, differs);
+        let raw = recorded(at(row, function));
+        if differs == Some("s") && matches!(raw, Seen::Refused(_)) {
+            found.push(format!(
+                "{function}: the row of difference s records {raw:?}"
+            ));
+        }
         let script = match differs {
             Some("u") => rust_side(function),
-            _ => stated(recorded(at(row, function)), differs),
+            _ => stated(raw, differs),
         };
         if ours != script {
             found.push(format!(
@@ -323,6 +335,18 @@ fn rust_side(function: &str) -> Seen {
 fn the_raw_prefix_behind_a_later_letter_differs_as_stated() {
     let row = row("map-later-letter-ahead-of-a-raw-prefix");
     assert_eq!(mismatch(row), None);
+    let script = Seen::Map(vec![
+        (
+            "arithmetic".to_owned(),
+            "{top}/crates/kestrike/src/arithmetic.rs".to_owned(),
+        ),
+        (
+            "proof".to_owned(),
+            "{top}/verification/verus/src/proof.rs".to_owned(),
+        ),
+    ]);
+    assert_eq!(recorded(at(row, "module_files")), script);
+    assert_eq!(recorded(at(row, "check_items")), Seen::Passed);
     for function in ["module_files", "check_items"] {
         assert_ne!(
             recorded(at(row, function)),
@@ -374,6 +398,25 @@ fn a_path_outside_utf8_is_written_as_the_functions_write_it() {
     for name in ["map-missing-root", "names-base-package-passes"] {
         assert_eq!(mismatch_under(row(name), &parent), None, "{name}");
     }
+}
+
+#[test]
+fn a_surrogate_and_its_literal_escape_are_recorded_apart_and_refused_alike() {
+    let words = |name: &str| recorded(at(row(name), "check_items"));
+    let escaped = r"pro\udc80of::lemma names missing public module pro\udc80of".to_owned();
+    assert_eq!(
+        words("names-surrogate-in-the-module"),
+        Seen::Surrogate(escaped.clone())
+    );
+    assert_eq!(
+        words("names-literal-escape-in-the-module"),
+        Seen::Refused(escaped)
+    );
+    let parent = std::env::temp_dir().canonicalize().expect("resolves");
+    assert_eq!(
+        observed(row("names-surrogate-in-the-module"), &parent),
+        observed(row("names-literal-escape-in-the-module"), &parent)
+    );
 }
 
 #[test]
@@ -545,6 +588,7 @@ const RULES: &[(&str, &[&str])] = &[
             "names-missing-module",
             "names-empty-module",
             "names-surrogate-in-the-module",
+            "names-literal-escape-in-the-module",
             "map-empty-root-and-a-credited-name",
             "names-lone-colon-stays-in-the-module",
             "names-lone-colon-ahead-of-the-separator",
