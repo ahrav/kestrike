@@ -93,7 +93,7 @@ fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option
         argument(commit),
         "--".into(),
     ];
-    args.extend(paths.iter().map(|path| format!(":(literal){path}").into()));
+    args.extend(paths.iter().map(|path| format!("{LITERAL}{path}").into()));
     let listed = git(reads, &args)?;
     let other = || form("ls-tree", commit, &listed);
     let mut found: Vec<Option<Option<Entry>>> = vec![None; paths.len()];
@@ -222,7 +222,9 @@ pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text
 
 /// `printed` runs `git cat-file blob <commit>:<path>` and returns the blob bytes on success, or for a
 /// nonzero exit the [`GitError::Failed`] with that command and Git's error. The command exits nonzero
-/// for a tree and for a submodule's entry as for a path the commit lacks.
+/// for a missing path, a tree, or a submodule entry that names a commit. Git resolves the path to an
+/// object id and prints the blob of that id, so an entry of a submodule's mode whose id names a blob in
+/// this clone prints as that blob.
 fn printed(
     reads: Reads<'_>,
     commit: &Text,
@@ -257,15 +259,33 @@ fn shown_file(reads: Reads<'_>, commit: &Text, path: &str) -> Result<Option<Vec<
     }
 }
 
-/// `unread` settles the distinct `paths` of `commit` for which a batch read gave no bytes, with one
-/// call to [`entries`]: [`printed`] reads each listed blob, and its failure is the plan's failure.
-/// Every other path is `None`.
+/// The pathspec magic that makes Git read the path behind it as a name.
+const LITERAL: &str = ":(literal)";
+
+/// `unread` budgets [`LISTED`] bytes per listing, counting [`LITERAL`] for each path. [`unread`] lists
+/// a path alone if its prefixed length exceeds [`LISTED`].
+const LISTED: usize = 1 << 16;
+
+/// `unread` settles the distinct `paths` of `commit` for which a batch read gave no bytes. It calls
+/// [`entries`] once per run, listing an over-budget path alone. [`printed`] reads each listed blob, and
+/// its failure is the plan's failure. Every other path is `None`.
 fn unread(
     reads: Reads<'_>,
     commit: &Text,
     paths: &[&str],
 ) -> Result<Vec<Option<Vec<u8>>>, Failure> {
-    let listed = entries(reads, commit, paths)?;
+    let mut listed = Vec::with_capacity(paths.len());
+    let mut rest = paths;
+    while !rest.is_empty() {
+        let mut bytes = 0;
+        let fitting = rest.iter().take_while(|path| {
+            bytes += LITERAL.len() + path.len();
+            bytes <= LISTED
+        });
+        let (run, after) = rest.split_at(fitting.count().max(1));
+        listed.extend(entries(reads, commit, run)?);
+        rest = after;
+    }
     let mut settled = Vec::with_capacity(paths.len());
     for (path, entry) in paths.iter().zip(listed) {
         settled.push(match entry {

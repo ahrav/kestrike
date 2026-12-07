@@ -115,7 +115,8 @@ type Unread<'a> = (
 /// ends as [`Failure::Git`] with the read the row names, the listing or the `git cat-file blob` command,
 /// and the error Git prints for that command in the row's repository. The last row's Rust file has a
 /// name that starts with a colon, which Git reads as a path. A worktree entry named
-/// `<tip>:<path>` stands beside each read, and no read takes it for the tip's file. The control puts
+/// `<tip>:<path>` stands beside each read, in a checkout of a commit Git reads whole, and no read takes
+/// it for the tip's file. The control puts
 /// the object back, and the same line plans the row's checks, with the admission's base where the
 /// script takes one.
 #[test]
@@ -191,6 +192,7 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
         repository.commit(kept);
         let base = repository.commit(&[(changed, before)]);
         let head = repository.commit(&[(changed, after)]);
+        repository.git(&["checkout", "-q", "--detach", &main]);
         let named = repository.top.join(format!("{head}:{file}"));
         directory(named.parent().expect("a file has a parent"), 0o755);
         fs::write(named, "{}").expect("the worktree entry is written");
@@ -220,7 +222,8 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
 /// a tip without a registry, with a comparison base and without one: an
 /// unrelated change plans nothing over its parent, and the same tip as a new branch with no
 /// `origin/main` plans the checks of every such tip and the judges' test its tree holds, without the
-/// links check. A tree at the registry's path plans the links check for an unrelated change.
+/// links check. With a comparison base the same holds for an entry that names a commit the clone
+/// lacks. A tree at the registry's path plans the links check for an unrelated change.
 #[test]
 fn the_entry_at_a_path_and_not_its_bytes_decides_what_a_tip_holds() {
     if child().is_some() {
@@ -244,6 +247,8 @@ fn the_entry_at_a_path_and_not_its_bytes_decides_what_a_tip_holds() {
     let link = repository.commit(&[(SOURCE, "e\n")]);
     let registered = gitlink(REGISTRY, &main);
     let unrelated = repository.commit(&[("crates/plain.rs", "edited\n")]);
+    let dangling = gitlink(REGISTRY, &"1".repeat(40));
+    let beside = repository.commit(&[("crates/plain.rs", "more\n")]);
     repository.git(&["rm", "-q", "--cached", "--", REGISTRY]);
     let directory = repository.commit(&[(&format!("{REGISTRY}/inner"), "x\n")]);
     let under = repository.commit(&[("crates/plain.rs", "again\n")]);
@@ -279,6 +284,7 @@ fn the_entry_at_a_path_and_not_its_bytes_decides_what_a_tip_holds() {
             (&link, &pointed),
             (&unrelated, &registered),
             (&unrelated, ZERO),
+            (&beside, &dangling),
             (&under, &directory),
         ],
         &format!("{expected:?}"),
@@ -353,6 +359,7 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     let added = fx.commit(&[("crates/t.rs", IGNORED)]);
     let held = fx.commit(&[(JUDGES, STUB)]);
     let head = fx.commit(&[(SOURCE, "b\n")]);
+    fx.git(&["checkout", "-q", "--detach", &fx.base]);
     let named = fx.repo.join(format!("{older}:{REGISTRY}"));
     directory(named.parent().expect("a file has a parent"), 0o755);
     fs::write(named, "{}").expect("the worktree entry is written");
@@ -462,4 +469,33 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
         let formed = run.stderr.starts_with(&form) && run.stderr.ends_with(" has another form\n");
         assert!(formed, "{printed}: {}", run.stderr);
     }
+}
+
+/// A push that adds Rust files whose path arguments together pass 65,536 bytes passes with no check and
+/// starts two listings of its base, which together name each added path once. The control is the push of
+/// the case above that adds one Rust file and starts one listing.
+#[test]
+fn a_push_lists_the_rust_files_it_adds_in_runs_of_bounded_length() {
+    let fx = Fixture::new();
+    let long = "d".repeat(200);
+    let count = 110;
+    for at in 0..count {
+        let path = fx
+            .repo
+            .join(format!("crates/{long}/{long}/{long}{at:03}.rs"));
+        directory(path.parent().expect("a file has a parent"), 0o755);
+        fs::write(path, "fn f() {}\n").expect("the file is written");
+    }
+    fx.git(&["add", "--", "crates"]);
+    let head = fx.commit(&[]);
+    fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    let mut listed = fx.lines(".git");
+    listed.retain(|read| read.starts_with("ls-tree -z ") && read.contains(&long));
+    let named = |read: &String| read.matches(":(literal)").count();
+    assert_eq!(listed.iter().map(named).collect::<Vec<_>>(), [104, 6]);
+    let base = format!("ls-tree -z --full-tree {} -- ", fx.base);
+    assert!(listed.iter().all(|read| read.starts_with(&base)));
 }

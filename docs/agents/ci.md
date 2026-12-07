@@ -3593,11 +3593,14 @@ inventory, the registry and the admission script each with one
 `git cat-file blob TIP:PATH`, and the Rust files a line changes with one
 `git cat-file --batch`. Where `git cat-file blob` exits nonzero, or the batch
 gives no bytes for a file, the tool lists the entry at the file's path in
-that commit's tree with `git ls-tree -z --full-tree COMMIT -- :(literal)PATH`,
-one listing for each commit with every such path: a tree with no blob at the
-path reads as an absent file, while a listed blob that Git fails to print,
-which ends the push with the `git cat-file blob` command and Git's error, a
-listing that exits nonzero, Git
+that commit's tree with `git ls-tree -z --full-tree COMMIT -- :(literal)PATH`:
+one listing behind each `git cat-file blob` that exits nonzero, and for the
+Rust files one listing for each commit with every such path, or one for each
+65,536 bytes of those paths. A tree with no blob at the path reads as an
+absent file, and a directory at the path of the inventory or the registry
+runs that file's check on any change, while a listed blob that Git fails to
+print, which ends the push with the `git cat-file blob` command and Git's
+error, a listing that exits nonzero, Git
 that cannot start,
 output that cannot be read and a recorded signal end the plan: an absent inventory names no
 source, an absent registry names the registry alone at every tip, an absent

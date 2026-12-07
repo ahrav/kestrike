@@ -33,8 +33,11 @@
 //! line against the tip's merge base with `origin/main`. The tool reads the Verus inventory, the links
 //! registry and the admission script with `git cat-file blob`, and a changed Rust file with one batch
 //! read. If `git cat-file blob` exits nonzero or the batch returns no bytes for a file, the tool lists
-//! the file's entry in that commit's tree with `git ls-tree`: a listing with no blob there reads as an
-//! absent file, a listed blob that `git cat-file blob` fails to print is the refusal with that
+//! the file's entry in that commit's tree with `git ls-tree`: a listing with no blob or tree there reads
+//! as an absent file, and so does a tree at a Rust file's path. With a tree at the inventory's or the
+//! registry's path the tool selects that file's check on any change, and with a tree at the admission
+//! script's path the admission takes no base. A listed blob that `git cat-file blob` fails to print is
+//! the refusal with that
 //! command, and a listing that exits nonzero is the refusal with its own command, as it is where the
 //! tool asks whether a tip holds a row's file. The tool warns if `git worktree remove` exits nonzero.
 //! The tool
