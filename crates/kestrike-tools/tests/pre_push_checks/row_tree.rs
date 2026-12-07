@@ -12,7 +12,7 @@ use kestrike_tools::text::Text;
 
 use super::chaos_checks::HOST_STOP_CASES;
 use super::push::{
-    Fixture, Run, Tool, directory, finished, fresh, scratch_root, signal, signal_tool,
+    Fixture, Run, Tool, directory, finished, fresh, probed_root, signal, signal_tool,
     spawn_with_input, waited,
 };
 use super::row_place::{INPUT, ROW_TREE, entries, own, row, row_tree_at, set_mode, volumes};
@@ -423,7 +423,7 @@ fn a_row_path_that_cannot_be_made_ends_the_push_with_exit_1_and_its_path() {
 #[test]
 fn cargo_calls_a_unit_fresh_whose_changed_source_keeps_its_earlier_time() {
     let cargo = std::env::var_os("CARGO").expect("Cargo names itself to a test");
-    let root = fresh(scratch_root(), "cargo-times-");
+    let root = fresh(probed_root(), "cargo-times-");
     directory(&root.join("src"), 0o755);
     fs::write(
         root.join("Cargo.toml"),
