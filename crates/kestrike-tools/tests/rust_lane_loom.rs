@@ -66,6 +66,7 @@ fn the_loom_lane_builds_the_crate_that_holds_its_module() {
     }
 }
 
+/// The search includes the recorded flags: ` test ` in a flag also counts as a build call.
 #[test]
 fn the_loom_lane_refuses_a_module_no_crate_holds() {
     for module in ["absent_model", "credit_model"] {
