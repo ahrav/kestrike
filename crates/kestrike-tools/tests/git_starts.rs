@@ -32,7 +32,7 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 28] = [
+const MAKERS: [(&str, &str); 29] = [
     // `started_by` is the body of `process::spawned`: it names each command by one candidate's
     // path, and by the bare program on the hook path. The second row is the command for a
     // target other than Linux.
@@ -58,6 +58,10 @@ const MAKERS: [(&str, &str); 28] = [
     // own, or a fixed one.
     ("src/fis_controller/judge.rs", "judge"),
     ("src/host_stop/launch.rs", "command"),
+    (
+        "src/restart/guard.rs",
+        "a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry",
+    ),
     ("src/restart/guard.rs", "passes_under"),
     ("src/restart/guard.rs", "ran"),
     (

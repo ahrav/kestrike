@@ -55,15 +55,15 @@ pub use facts::{
 pub use judge::{InputRefusal, Unfound, encode, judge, package_digest, parse_input};
 pub use layout::{LAYOUT, REQUEST, VERSION, VERSION_FIELDS, layout};
 pub use listing::{entries, open_dir};
-pub use order::{ends_observation, later, ordered};
+pub use order::{ends_observation, later, must_be_sealed, ordered};
 pub use package::{FleetBounds, check_package};
 pub use parse::{decode, parsed};
 pub use reach::roles_reach;
 pub use read::{ReadError, read_file};
 pub(crate) use read::{SyncSteps, read_file_with};
 pub use record::{
-    Command, FileId, RecordFiles, Standing, Target, Unrecorded, check_target, command, run,
-    write_record,
+    Command, FileId, RecordFiles, Standing, Target, Unrecorded, check_target, command,
+    link_outcome, run, write_record,
 };
 pub use refusal::{Refusal, need};
 pub(crate) use schema::calendar;

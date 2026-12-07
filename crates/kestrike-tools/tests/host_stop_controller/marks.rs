@@ -14,7 +14,7 @@ use super::steps::{Step, errno, syncs};
 use super::{COPY, Case, Output, listing, set};
 use crate::host_stop_support::{START, TARGET, json, met, tree, value};
 
-fn request(time: f64) -> Value {
+pub(crate) fn request(time: f64) -> Value {
     value(&format!(
         r#"{{"identity": "arn:aws:sts::account:assumed-role/gameday-operator/gd2-run",
              "instance": "{TARGET}", "time": {time:?}}}"#
