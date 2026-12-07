@@ -332,7 +332,8 @@ fn strays(peer: &Value, address: &Text) -> Result<Option<String>, Refusal> {
 }
 
 /// `hardware_identity` pairs the text `toolchain` with `toolchain` and then each placement's key with
-/// its hardware.
+/// its hardware. `admit` passes placements of distinct keys, as `keyed` gives them, behind its
+/// refusal of a role named `toolchain`, so the first pair alone holds that key.
 fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, Value)> {
     let mut identity = vec![(Value::String(Text::from("toolchain")), toolchain.clone())];
     for place in places {
@@ -351,6 +352,8 @@ fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, 
 /// reads each receipt once, in the run's order, and asks `lane` once, with every decoded receipt.
 /// Each role's section must name `id`, the run's id that the caller supplies beside `run`, as its
 /// `episode`, and `admit` refuses a section of another episode as `run <id> ran in another episode`.
+/// `admit` holds each receipt's role to `unreserved`. The caller holds the manifest's roles to it
+/// by passing a manifest that [`super::check`] took.
 ///
 /// # Errors
 ///

@@ -166,12 +166,12 @@ pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
 /// first role of the qualification's `interface.roles`, in document order, whose cases hold its
 /// `cell`.
 ///
-/// A receipt of another candidate binds no run and adds its reason. A cell with a role other than
-/// `toolchain` and `dependencies` on an instance that no admitted host names binds none of its runs
-/// and adds a reason for that role. Where two or more hosts of `hosts` hold one instance, the last
-/// of them gives that instance's admission, name and clock. A digest that two or more runs of the
-/// receipt carry binds none, and adds its reason only where a run would bind it. The binding
-/// checks each role other than `toolchain` and `dependencies` of a cell with runs, and adds a
+/// A receipt of another candidate binds no run and adds its reason. A cell with a role on an
+/// instance that no admitted host names binds none of its runs and adds a reason for that role.
+/// Where two or more hosts of `hosts` hold one instance, the last of them gives that instance's
+/// admission, name and clock. A digest that two or more runs of the receipt carry binds none, and
+/// adds its reason only where a run would bind it. The binding checks each role of a cell with
+/// runs, which is each member of the cell's identity outside [`hit_gate::RECORDS`], and adds a
 /// reason where the client role among them ran on an admitted host whose clock differs from
 /// `trusted`.
 ///
@@ -525,7 +525,7 @@ fn held(
 ) -> Result<bool, Refusal> {
     let mut admitted = true;
     for (role, value) in identity.iter() {
-        if *role == "toolchain" || *role == "dependencies" {
+        if hit_gate::RECORDS.iter().any(|record| *role == *record) {
             continue;
         }
         let what = text!("role ", role, " of hit-gate cell ", key);

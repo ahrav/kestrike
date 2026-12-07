@@ -385,12 +385,12 @@ const STATED: [&str; 11] = [
 
 /// The rows whose interface names a role `toolchain` or `dependencies`: the binding refuses the
 /// name and the recorder met a result.
-const NAMED: [&str; 2] = [
+const REFUSED_BY_NAME: [&str; 2] = [
     "client role named toolchain",
     "client role named dependencies",
 ];
 
-fn holds_stated(row: &Object, found: &Result<(Value, Object), Refusal>) {
+fn holds_stated_refusal(row: &Object, found: &Result<(Value, Object), Refusal>) {
     let label = string(at(row, "label"));
     let stated = string(at(members(at(row, "stated")), "refused"));
     let refusal = found
@@ -824,8 +824,8 @@ fn each_row_holds(found: impl Fn(&Object) -> Result<(Value, Object), Refusal>) {
         if label == QUOTED {
             holds_unescaped(row, &found(row));
             held += 1;
-        } else if NAMED.contains(&label.as_str()) {
-            holds_stated(row, &found(row));
+        } else if REFUSED_BY_NAME.contains(&label.as_str()) {
+            holds_stated_refusal(row, &found(row));
             held += 1;
         } else if !STATED.contains(&label.as_str()) {
             holds_recorded(row, &found(row));
@@ -1734,7 +1734,7 @@ fn a_client_role_named_toolchain_or_dependencies_is_refused_and_another_name_is_
     for name in ["toolchain", "dependencies"] {
         let row = row(&format!("client role named {name}"));
         let found = found(row);
-        holds_stated(row, &found);
+        holds_stated_refusal(row, &found);
         assert_eq!(
             found.expect_err(name).to_string(),
             format!(
@@ -1764,30 +1764,94 @@ fn a_client_role_named_toolchain_or_dependencies_is_refused_and_another_name_is_
     assert!(bound.is_empty(), "{bound:?}");
 }
 
-#[test]
-fn a_role_of_either_name_behind_the_client_is_refused_and_another_name_binds() {
-    let taken = row("2057 fail");
-    let added = |name: &str| {
-        let path = ["interface", "roles", name].map(word).to_vec();
-        let edit = vec![Value::Array(path), Value::Array(Vec::new())];
-        let mut row = taken.clone();
-        row.insert("edits", Value::Array(vec![Value::Array(edit)]));
-        found(&row)
-    };
-    for name in ["toolchain", "dependencies"] {
-        let refusal = added(name).expect_err(name);
-        assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
-        assert_eq!(
-            refusal.to_string(),
-            format!(
-                "the interface's role {name} has the name of the gate's own record in a cell's \
-                 identity"
-            )
-        );
+/// `with_role` returns the outcome of the row `2057 fail` under an interface that holds one more
+/// role, `name`, with no case: ahead of the manifest's roles where `first` holds, behind them
+/// otherwise.
+fn with_role(name: &str, first: bool) -> Result<(Value, Object), Refusal> {
+    let filled = filled();
+    let interface = members(at(
+        members(at(members(&filled), "qualification")),
+        "interface",
+    ));
+    let mut roles = Object::new();
+    if first {
+        roles.insert(name, Value::Array(Vec::new()));
     }
-    let (result, bound) = added("reader").expect("a role named reader");
-    assert_eq!((result, bound.clone()), outcome("2057 fail"));
-    assert_eq!(bound.len(), 4);
+    for (role, cases) in members(at(interface, "roles")).iter() {
+        roles.insert(role.clone(), cases.clone());
+    }
+    if !first {
+        roles.insert(name, Value::Array(Vec::new()));
+    }
+    let path = ["interface", "roles"].map(word).to_vec();
+    let edit = vec![Value::Array(path), Value::Object(roles)];
+    let mut row = row("2057 fail").clone();
+    row.insert("edits", Value::Array(vec![Value::Array(edit)]));
+    found(&row)
+}
+
+fn refused_role(found: Result<(Value, Object), Refusal>, name: &str) {
+    let refusal = found.expect_err(name);
+    assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "the interface's role {name} has the name of the gate's own record in a cell's identity"
+        )
+    );
+}
+
+#[test]
+fn a_role_of_either_name_ahead_of_or_behind_the_client_is_refused_and_another_name_binds() {
+    for first in [true, false] {
+        for name in ["toolchain", "dependencies"] {
+            refused_role(with_role(name, first), name);
+        }
+        let (result, bound) = with_role("reader", first).expect("a role named reader");
+        assert_eq!((result, bound.clone()), outcome("2057 fail"), "{first}");
+        assert_eq!(bound.len(), 4);
+    }
+}
+
+/// Each row is `2057 fail` with one more member of its cell's identity, a record's name over the
+/// instance `i-stranger`, which no host names.
+#[test]
+fn each_of_the_gates_records_is_passed_over_in_an_identity_and_refused_as_a_role() {
+    assert_eq!(hit_gate::RECORDS, ["toolchain", "dependencies"]);
+    for record in hit_gate::RECORDS {
+        let mut row = row("2057 fail").clone();
+        let Some(Value::Object(receipt)) = row.get_mut("receipt") else {
+            panic!("the row holds a receipt");
+        };
+        let Some(Value::Object(cells)) = receipt.get_mut("cells") else {
+            panic!("the receipt holds cells");
+        };
+        let Some(Value::Object(identity)) = cell_mut(cells, CELL).get_mut("identity") else {
+            panic!("the cell holds an identity");
+        };
+        let mut stranger = Object::new();
+        stranger.insert("instance", word("i-stranger"));
+        identity.insert(record, Value::Object(stranger));
+        let (result, bound) = found(&row).expect(record);
+        assert_eq!(verdict_and_reasons(&result), ("fail".into(), vec![]));
+        assert_eq!(bound.len(), 4, "{record}");
+        refused_role(with_role(record, false), record);
+    }
+}
+
+#[test]
+fn a_receipt_of_another_candidate_gives_its_reason_ahead_of_a_roles_name() {
+    let mut row = row("client role named toolchain").clone();
+    row.insert("commit", word(&"e".repeat(40)));
+    let (result, bound) = found(&row).expect("the candidate's comparison comes first");
+    assert_eq!(
+        verdict_and_reasons(&result),
+        (
+            "inconclusive".into(),
+            vec!["the hit gate judged another candidate than the commit".into()]
+        )
+    );
+    assert!(bound.is_empty(), "{bound:?}");
 }
 
 /// Each manifest names its client role `toolchain`, `dependencies` or `driver`, and the role runs

@@ -5,8 +5,8 @@ use std::sync::LazyLock;
 use super::{Admitted, admit};
 use crate::hit_gate::run_support::{
     Arranged, EPISODE, LARGE, address, as_object_mut, as_text, assert_prefix, assert_refusal,
-    assert_samples, at, at_mut, escaped_path, integer_value, own_plan, parsed, printed_hits,
-    recorded_records, stand_in, strata, text,
+    assert_samples, at, at_mut, client_named, escaped_path, integer_value, own_plan, parsed,
+    printed_hits, recorded_records, stand_in, strata, text,
 };
 use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, SEED, document};
@@ -1398,12 +1398,13 @@ fn every_peer_of_the_client_is_held_to_the_route() {
 
 const RECORDS_NAME: &str = " has the name of the gate's own record in a cell's identity";
 
-fn owner_named(name: &'static str) -> impl Fn(&mut Object, &Arranged) {
-    move |_, run| {
-        run.edit_receipt(EPISODE, "owner", |hardware| {
-            as_object_mut(hardware).insert("role", text(name));
-        });
-    }
+fn refused_name(result: Result<Admitted, Refusal>, id: &str, name: &str) {
+    let refusal = result.expect_err(name);
+    assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!("run {id} role {name}{RECORDS_NAME}")
+    );
 }
 
 /// The recorded row's `identity` holds the role's hardware under `toolchain`, and its `stated`
@@ -1412,15 +1413,10 @@ fn owner_named(name: &'static str) -> impl Fn(&mut Object, &Arranged) {
 fn a_role_named_toolchain_or_dependencies_is_refused_and_another_name_is_admitted() {
     for name in ["toolchain", "dependencies"] {
         let (result, _) = arranged(&Setup {
-            run: &owner_named(name),
+            edit: &set("owner", "role", text(name)),
             ..SETUP
         });
-        let refusal = result.expect_err(name);
-        assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
-        assert_eq!(
-            refusal.sentence().to_string(),
-            format!("run r0 role {name}{RECORDS_NAME}")
-        );
+        refused_name(result, "r0", name);
     }
     let row = recorded("a_role_named_toolchain_takes_the_toolchains_entry");
     assert_eq!(
@@ -1439,7 +1435,7 @@ fn a_role_named_toolchain_or_dependencies_is_refused_and_another_name_is_admitte
         )
     );
     let (result, _) = arranged(&Setup {
-        run: &owner_named("standby"),
+        edit: &set("owner", "role", text("standby")),
         ..SETUP
     });
     let admitted = result.expect("a role named standby is admitted");
@@ -1456,6 +1452,67 @@ fn a_role_named_toolchain_or_dependencies_is_refused_and_another_name_is_admitte
         .identity_of(&text("standby"))
         .expect("the identity holds the role");
     assert_eq!(*at(standby, "instance"), text("i-owner"));
+}
+
+#[test]
+fn a_second_receipts_role_of_either_name_is_refused_and_another_name_is_admitted() {
+    let under = |name: &str| {
+        let mut run = Arranged::new();
+        client_named(&mut run.document, name);
+        arranged_in(run, &SETUP).0
+    };
+    for name in ["toolchain", "dependencies"] {
+        refused_name(under(name), "r0", name);
+    }
+    let admitted = under("driver").expect("a client named driver is admitted");
+    let keys: Vec<&Value> = admitted.identity().iter().map(|(key, _)| key).collect();
+    assert_eq!(keys, [&text("toolchain"), &text("owner"), &text("driver")]);
+}
+
+#[test]
+fn a_roles_name_is_refused_behind_the_lane_and_the_keying_and_ahead_of_the_episode() {
+    let named = set("owner", "role", text("toolchain"));
+    let (result, _) = arranged(&Setup {
+        written: CANDIDATE,
+        edit: &named,
+        ..SETUP
+    });
+    let refusal = result.expect_err("the lane's reason comes first");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!("run r0 is uncredited: receipts name ['{CANDIDATE}']")
+    );
+    let unkeyed = set("client", "role", parsed("[]"));
+    let both = |run: &mut Arranged| {
+        named(run);
+        unkeyed(run);
+    };
+    let (result, _) = arranged(&Setup {
+        edit: &both,
+        ..SETUP
+    });
+    let refusal = result.expect_err("the keying's fault comes first");
+    assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "receipt 1.hardware.role is no key: list"
+    );
+    let (result, _) = arranged(&Setup {
+        id: "r1",
+        edit: &named,
+        ..SETUP
+    });
+    refused_name(result, "r1", "toolchain");
+    let (result, _) = arranged(&Setup {
+        id: "r1",
+        edit: &set("owner", "role", text("standby")),
+        ..SETUP
+    });
+    let refusal = result.expect_err("the episode's test stands behind the name's");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "run r1 ran in another episode"
+    );
 }
 
 #[test]

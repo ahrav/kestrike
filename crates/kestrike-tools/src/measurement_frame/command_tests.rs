@@ -842,12 +842,12 @@ fn a_manifest_whose_large_object_ceiling_leaves_r6_is_refused() {
 }
 
 #[test]
-fn each_command_refuses_a_client_role_named_toolchain_or_dependencies_ahead_of_the_records() {
+fn each_command_refuses_a_client_role_named_toolchain_or_dependencies_ahead_of_a_refused_record() {
     let scratch = Scratch::new("command-role-names");
     let tree = Tree::committed(&[], &[]);
-    let (mut sources, starts) = watched(&tree);
-    let replies = tree.unread();
-    assert!(!replies.is_empty());
+    let mut sources = tree.sources();
+    let records = scratch.0.join("absent");
+    let records = records.to_str().expect("a scratch path is UTF-8");
     let commands: [&[&str]; 4] = [
         &["check"],
         &["floors", "--requests", "10"],
@@ -874,7 +874,7 @@ fn each_command_refuses_a_client_role_named_toolchain_or_dependencies_ahead_of_t
             let args: Vec<&str> = command
                 .iter()
                 .copied()
-                .chain(["--manifest", path])
+                .chain(["--manifest", path, "--records", records])
                 .collect();
             ran(&args, &mut sources)
         })
@@ -894,13 +894,18 @@ fn each_command_refuses_a_client_role_named_toolchain_or_dependencies_ahead_of_t
                 "{name}: {command:?}"
             );
         }
-        assert_eq!(tree.unread(), replies, "{name}");
-        assert_eq!(starts.lines(), Vec::<String>::new(), "{name}");
     }
     for (found, command) in ran_over("driver").into_iter().zip(commands) {
-        assert!(!found.err.contains("role driver"), "{command:?}: {found:?}");
+        assert_eq!((found.exit, found.out.as_str()), (2, ""), "{command:?}");
+        assert!(
+            found
+                .err
+                .starts_with("measurement-frame: refused: frame PosixPath('")
+                && found.err.contains("/absent/frame.json') is unreadable: "),
+            "{command:?}: {}",
+            found.err
+        );
     }
-    assert_ne!(tree.unread(), replies);
 }
 
 #[test]

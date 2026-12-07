@@ -1680,7 +1680,7 @@ fn granted_in_idle(arranged: &Arranged, campaign: &Value, grants: usize) -> (Val
             result
         })
     };
-    let open_items = check(&arranged.document, &IDS).expect("the arranged manifest passes check");
+    let open_items = open_items(arranged);
     let campaign_shape =
         shaped(campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
     let receipt = judged(
@@ -1913,23 +1913,7 @@ fn roles_that_hold_no_cell_case_are_the_cells_one_fault() {
     let campaign = campaign(&arranged);
     let roles = as_object_mut(at_mut(at_mut(arranged.q_mut(), "interface"), "roles"));
     roles.insert("client", parsed(r#"["another case"]"#));
-    let document = arranged.document.clone();
-    let digest = Text::from(DIGEST);
-    let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
-        judge_runs(&stand_in, &document, &digest, cell, runs, pair)
-    };
-    let campaign_shape =
-        shaped(&campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
-    let receipt = judged(
-        &document,
-        &digest,
-        &campaign_shape,
-        Vec::new(),
-        &cells,
-        None,
-        &Text::from(JUDGE),
-    )
-    .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"));
+    let receipt = unchecked(&arranged, &campaign, Vec::new());
     let idle = cell(&receipt, IDLE);
     assert_eq!(
         texts(at(idle, "reasons")),
@@ -2977,7 +2961,7 @@ fn open_items(arranged: &Arranged) -> Vec<Text> {
 }
 
 #[test]
-fn a_role_named_toolchain_with_an_instance_that_is_no_text_is_the_cells_fault() {
+fn a_role_named_toolchain_is_refused_and_its_entry_that_is_no_text_is_the_unchecked_cells_fault() {
     let name = "faults_the_public_judge_reaches";
     let mut arranged = Arranged::new();
     let campaign = campaign(&arranged);
@@ -2999,12 +2983,6 @@ fn a_role_named_toolchain_with_an_instance_that_is_no_text_is_the_cells_fault() 
     let row = "a role named toolchain on a first run of the client alone";
     let receipt = behind_the_check(&arranged, &campaign, &open, row);
     seen_in_idle(&receipt, &seen, row);
-    assert!(
-        texts(at(&receipt, "reasons"))
-            .iter()
-            .all(|reason| !reason.contains('7')),
-        "{receipt:?}"
-    );
     let script = recorded(name, row);
     assert_eq!(*at(at(script, "cell"), "bound"), parsed("[7]"));
     assert_eq!(
