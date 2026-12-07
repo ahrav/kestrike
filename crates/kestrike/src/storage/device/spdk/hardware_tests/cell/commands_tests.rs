@@ -3844,15 +3844,19 @@ fn an_unproven_stop_whose_mark_is_unwritten_holds_the_owner_under_its_lock_until
 
 /// When `/dev/full` rejects the diagnostic for `Stopped::Unproven`, `yielded` still calls `hold(dir)`, so the stop
 /// mark stands when the owner's process ends. A child whose hold reads no boot id cannot write the mark: its pause
-/// panics at the first failed write, so the child ends with a failed status and no mark.
+/// exits with `PAUSED` on the first failed mark attempt, identifying the `unwritten` path.
 #[test]
 fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop() {
     const STATE: &str = "KESTRIKE_CELL_CASE_UNPROVEN_STATE";
     const UNMARKED: &str = "KESTRIKE_CELL_CASE_UNPROVEN_UNMARKED";
+    const PAUSED: i32 = 86;
     if let Some(dir) = std::env::var_os(STATE) {
         let dir = Path::new(&dir);
         let lock = OwnerLock::acquire(dir).unwrap();
         let unwritten = || {
+            if std::env::var_os(UNMARKED).is_some() {
+                std::process::exit(PAUSED);
+            }
             panic!(
                 "an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop: the stop mark's write failed"
             )
@@ -3915,8 +3919,8 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
     });
     assert_eq!(
         (ended.code(), custody_held(unmarked.path(), BOOT)),
-        (Some(101), false),
-        "a child whose stop mark cannot be written ends by itself, failed and with no mark: {ended}"
+        (Some(PAUSED), false),
+        "a child whose stop mark cannot be written ends from its pause, with that status and no mark: {ended}"
     );
     let source = include_str!("commands.rs");
     let body = |name: &str| {
