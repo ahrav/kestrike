@@ -10496,7 +10496,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
 /// that is neither the entry's own nor a spent one. An entry that binds an instance is `end_ready`'s alone.
 #[test]
 fn end_binds_admits_an_unbound_attach_for_a_free_instance_and_refuses_where_end_ready_refuses() {
-    use crate::failover::reconcile::{end_binds, end_ready};
+    use crate::failover::reconcile::{end_binds, end_ready, end_unbound};
     use crate::failover::records::attachment_key;
     use crate::failover::sim::instance_of_host;
     let active = record().active;
@@ -10565,6 +10565,197 @@ fn end_binds_admits_an_unbound_attach_for_a_free_instance_and_refuses_where_end_
         }
         assert_eq!(end_ready(&named_instance, of), None, "{what}");
         assert_eq!(end_binds(held, of, own), None, "{what}");
+    }
+
+    // `end_unbound`, which the end step builds from, is `end_binds` for an instance no entry binds, on each
+    // record above.
+    let free = instance_of_host(host(98));
+    let records = [
+        (&base, third, "the entry that binds none"),
+        (&ended, third, "beside an ended entry"),
+        (&gone, third, "beside a gone entry"),
+        (&bound, third, "an entry that binds an instance"),
+        (&closed, third, "a latest entry that is ended"),
+        (&pinned, third, "a pair under a foreign key"),
+        (&base, 99, "a host with no entry"),
+    ];
+    for (held, of, what) in records {
+        let admitted = end_binds(held, host(of), free);
+        assert_eq!(end_unbound(held, host(of)), admitted, "{what}");
+    }
+}
+
+/// The binding end writes exactly where `end_binds` admits the entry, so the plan, which asks `end_binds` of the
+/// surveyed record, and the step, whose write the successor rule judges, cannot differ: one record for each
+/// clause of `end_binds`, the step run on a store that holds it. Where `end_binds` refuses, the step writes
+/// nothing, the record stands and no store error returns; where it admits, the one write ends the entry under
+/// the instance.
+#[test]
+fn the_binding_end_writes_exactly_where_end_binds_admits() {
+    use crate::failover::reconcile::end_binds;
+    use crate::failover::records::attachment_key;
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (named, third) = (SPARE, SPARE + 1);
+    let mut base = stored_volume(&standby_world(&[named, third], &[]), active);
+    let entry = base.live(host(third)).unwrap();
+    let at = |held: &VolumeRecord, seq: u32| held.events.iter().position(|e| e.seq == seq).unwrap();
+    let unbound = at(&base, entry);
+    base.events[unbound].instance = None;
+    let peer = at(&base, base.live(host(named)).unwrap());
+    let (own, other) = (instance_of_host(host(third)), instance_of_host(host(named)));
+    let with = |at: usize, kind: EventKind| {
+        let mut held = base.clone();
+        held.events[at].kind = kind;
+        held
+    };
+    let mut pinned = base.clone();
+    pinned.pairs.push(RecordedPair {
+        host: host(third),
+        attach: entry,
+        pair: Pair {
+            exhid: crate::failover::evidence_tests::exhid(third as u8),
+            key: attachment_key(entry + 4).unwrap(),
+        },
+    });
+    let cases = [
+        (base.clone(), third, own, true, "a free instance"),
+        (
+            pinned,
+            third,
+            own,
+            false,
+            "a pair under a key a later attach would take",
+        ),
+        (base.clone(), third, other, false, "a live attach binds it"),
+        (
+            with(peer, EventKind::Ended),
+            third,
+            other,
+            false,
+            "an ended entry binds it",
+        ),
+        (
+            with(peer, EventKind::Gone),
+            third,
+            other,
+            true,
+            "a gone entry held it",
+        ),
+        (base.clone(), 99, own, false, "a host with no entry"),
+        (
+            with(unbound, EventKind::Ended),
+            third,
+            own,
+            false,
+            "a latest entry that is ended",
+        ),
+    ];
+    for (held, of, lookup, admitted, what) in cases {
+        let admits = end_binds(&held, host(of), lookup);
+        assert_eq!(admits, admitted.then_some(entry), "{what}");
+        let store = seeded_with(held.clone());
+        let before = commits(&store, Key::Volume(active));
+        let ended = reconciler(&store).end_attach_bound(
+            &gate,
+            sid(),
+            active,
+            host(of),
+            entry,
+            Some(lookup),
+        );
+        let wrote = commits(&store, Key::Volume(active)) - before;
+        assert_eq!(wrote, usize::from(admitted), "{what}: {ended:?}");
+        let stored = stored_volume(&store, active);
+        if admitted {
+            assert_eq!(ended.map(drop), Ok(()), "{what}");
+            let event = stored.event(entry).unwrap();
+            assert_eq!(
+                (event.kind, event.instance),
+                (EventKind::Ended, Some(lookup)),
+                "{what}"
+            );
+        } else {
+            let store_error = matches!(ended, Err(ReconcileError::Store(_)));
+            assert!(!store_error, "{what}: {ended:?}");
+            assert_eq!(stored, held, "{what}");
+        }
+    }
+}
+
+/// A record whose attach and ended entries already share an instance takes no standby attach, though the new
+/// entry's instance is free: the successor rule judges the instances a write gives and leaves the record's own
+/// pairs to the step. Control: the same record with the two entries on their own instances takes the attach.
+#[test]
+fn a_standby_attach_refuses_a_record_whose_own_entries_share_an_instance() {
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (named, third, fresh) = (SPARE, SPARE + 1, SPARE + 2);
+    let apart = stored_volume(&standby_world(&[named], &[]), active);
+    let mut shared = apart.clone();
+    let seq = shared.push(EventKind::Ended, host(third), ERA).unwrap();
+    let twin = shared.events.iter_mut().find(|event| event.seq == seq);
+    twin.unwrap().instance = Some(instance_of_host(host(named)));
+    let mut own = shared.clone();
+    let twin = own.events.iter_mut().find(|event| event.seq == seq);
+    twin.unwrap().instance = Some(instance_of_host(host(third)));
+    for (held, taken, what) in [
+        (
+            shared,
+            false,
+            "an ended entry shares a live attach's instance",
+        ),
+        (own, true, "each entry binds its own instance"),
+    ] {
+        let store = seeded_with(held.clone());
+        let before = commits(&store, Key::Volume(active));
+        let binding = crate::failover::sim::binding(host(fresh));
+        let recorded = reconciler(&store)
+            .record_standby(&gate, sid(), active, host(fresh), ERA, &wide(), &binding)
+            .map(drop);
+        let wrote = commits(&store, Key::Volume(active)) - before;
+        if taken {
+            assert_eq!((recorded, wrote), (Ok(()), 1), "{what}");
+        } else {
+            assert_eq!(
+                (recorded, wrote),
+                (Err(ReconcileError::Conflict), 0),
+                "{what}"
+            );
+            assert_eq!(stored_volume(&store, active), held, "{what}");
+        }
+    }
+}
+
+/// `binding_refusal` reads one refusal as the step's own `Conflict`: the successor rule's refusal of the events
+/// where the step's walk finds the shared instance. That refusal with no shared instance stays the store's error,
+/// and so does every other error, which the walk is not asked about.
+#[test]
+fn binding_refusal_reads_the_rules_refusal_of_a_shared_instance_as_a_conflict() {
+    use crate::failover::reconcile::binding_refusal;
+    use crate::failover::records::SuccessorRule;
+    let events = StoreError::Successor(SuccessorRule::Events);
+    assert_eq!(binding_refusal(events, || true), ReconcileError::Conflict);
+    assert_eq!(
+        binding_refusal(events, || false),
+        ReconcileError::Store(events)
+    );
+    let others = [
+        StoreError::Successor(SuccessorRule::Pairs),
+        StoreError::Refused(Refusal::Condition),
+        StoreError::Unknown,
+        StoreError::Withdrawn,
+    ];
+    for other in others {
+        let unasked =
+            || -> bool { panic!("the walk runs behind the rule's refusal of the events alone") };
+        assert_eq!(
+            binding_refusal(other, unasked),
+            ReconcileError::Store(other),
+            "{other:?}"
+        );
     }
 }
 

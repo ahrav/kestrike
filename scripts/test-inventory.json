@@ -682,6 +682,8 @@
             "failover::records::tests::format_4_encodes_every_record_that_names_a_shard_and_no_other",
             "failover::records::tests::negative_control_a_strict_raise_pair_rule_refuses_two_ended_pair_drops",
             "failover::records::tests::negative_control_a_writer_without_the_key_rule_enrolls_the_earlier_attachs_key",
+            "failover::records::tests::new_events_take_the_numbers_from_the_prior_next_in_order",
+            "failover::records::tests::no_write_gives_an_entry_an_instance_another_attach_or_ended_entry_binds",
             "failover::records::tests::older_and_newer_formats_refuse_each_other",
             "failover::records::tests::page_successors_keep_fence_and_saturation",
             "failover::records::tests::recorded_pairs_leave_only_with_a_fence",

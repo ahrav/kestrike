@@ -2,7 +2,8 @@
 //! against [`Reconciler::end_attach_bound`], [`Reconciler::end_attach`],
 //! [`Reconciler::detachable`] and [`Reconciler::release_attach`] over the
 //! simulated store, and its other writers' proposals against the volume
-//! record's successor rule through [`Client::replace`].
+//! record's successor rule through [`Client::replace`]: the rule gives a
+//! live attach no instance that another attach or ended entry binds.
 //!
 //! # Threads
 //!
@@ -50,7 +51,8 @@
 //! `detachable` and its `moved` that of `release_attach`; its `gone` and
 //! `found` are `Ok`, rendered `ok` with the model number of the witness's
 //! instance, which must equal the instance the model's process holds as
-//! its witness.
+//! its witness. No state of the model reaches `moved` (`WitnessHolds`), so
+//! no trace holds it.
 //!
 //! # Reach
 //!
@@ -581,12 +583,13 @@ fn fixture(name: &str) -> &'static str {
 /// Every committed trace replays with each request, each result and the stored volume record equal to the model's
 /// at every state. The directed traces alone reach `init` and every event `act` the five actions of the model's
 /// `step` record, `request` as `read` and `write` and `unknown` as `commit`, `lost` and `hold`; they end each
-/// operation with every result the model gives it, the four refusals of an end among them; an end's write gives
-/// an entry its first instance (the binding end) and ends one as it stands; a held write of each operation is
-/// delivered and refused; and another writer's proposal is admitted as the entry stays an attach and in the
-/// write that ends it, and refused for each kind it proposes. A model change that moves the seeded runs leaves
-/// that coverage standing. The model's `step` is pinned, so a model whose `step` chooses among other actions
-/// fails here.
+/// operation with every result the model reaches for it, the four refusals of an end among them; an end's write
+/// gives an entry its first instance (the binding end) and ends one as it stands; a held write of each operation
+/// is delivered and refused; and another writer's proposal is admitted as the entry stays an attach and in the
+/// write that ends it, and refused for each kind it proposes. The gone mark's `moved` is absent from the pinned
+/// outcomes: the successor rule gives no attach the instance a detach witness names, so no trace reaches it. A
+/// model change that moves the seeded runs leaves that coverage standing. The model's `step` is pinned, so a
+/// model whose `step` chooses among other actions fails here.
 #[test]
 fn committed_endbind_traces_replay_and_reach_every_step_choice() {
     let mut reached = BTreeSet::new();
@@ -657,7 +660,6 @@ fn committed_endbind_traces_replay_and_reach_every_step_choice() {
             ("read", "end", "volume", "norow", false),
             ("read", "end", "volume", "taken", false),
             ("read", "gone", "volume", "found", false),
-            ("read", "gone", "volume", "moved", false),
             ("read", "gone", "volume", "nowitness", false),
             ("write", "end", "volume", "", true),
             ("write", "end", "volume", "condition", false),
@@ -829,6 +831,26 @@ fn negative_control_an_altered_endbind_trace_fails_at_the_altered_state() {
     assert_eq!(
         altered("other_writers_proposals", 5, "/ev/inst", number(9)),
         "event inst"
+    );
+    // gone_mark_meets_a_shared_instance: the witnessed instance, which host 2's ended entry binds, is refused
+    // for host 3's live attach at state 3 and admitted at state 9, once the gone mark of state 8 has freed it.
+    assert_eq!(
+        altered(
+            "gone_mark_meets_a_shared_instance",
+            3,
+            "/ev/res",
+            text("admitted")
+        ),
+        "bind at 3: proposal refused, modeled admitted"
+    );
+    assert_eq!(
+        altered(
+            "gone_mark_meets_a_shared_instance",
+            9,
+            "/ev/res",
+            text("refused")
+        ),
+        "bind at 9: proposal admitted, modeled refused"
     );
     assert_eq!(
         altered("binding_end", 1, "/ev/op", text("other")),

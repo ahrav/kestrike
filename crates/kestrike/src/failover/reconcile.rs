@@ -221,8 +221,8 @@ use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
-    LayoutRefusal, Lineage, MAX_EVENTS, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
-    attachment_key,
+    LayoutRefusal, Lineage, MAX_EVENTS, Reach, ShardRecord, SuccessorRule, VolumeId, VolumeRecord,
+    VolumeState, attachment_key,
 };
 use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
@@ -892,7 +892,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let next = standby_successor(held, host, era, binding).ok_or(ReconcileError::Conflict)?;
-        let written = self.client.replace(&read, next)?;
+        // BIND-AT-ATTACH: the successor rule judges each instance this write gives an entry, so the write that
+        // commits walks the successor for it once. Behind the rule's refusal the step judges the whole successor
+        // itself and refuses as it does for a record whose own entries share an instance.
+        let twice_bound =
+            || standby_successor(held, host, era, binding).is_none_or(|next| !bindings_hold(&next));
+        let written = (self.client.replace(&read, next))
+            .map_err(|refused| binding_refusal(refused, twice_bound))?;
         if standby_serving(&mut self.client, shard, written.value(), host)? != Standing::Serving {
             return Err(ReconcileError::Conflict);
         }
@@ -1024,13 +1030,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     ended.is_some_and(|ended| ended.instance.is_some())
                 };
                 if end_ready(held, host).is_none() {
-                    let bound = lookup.and_then(|lookup| ended_bound(held, host, lookup));
-                    let next = bound.ok_or(ReconcileError::Conflict)?;
+                    let lookup = lookup.ok_or(ReconcileError::Conflict)?;
+                    let next = ended_bound(held, host, lookup).ok_or(ReconcileError::Conflict)?;
                     debug_assert!(
                         names_instance(&next),
                         "END-BINDS: an end binds its instance"
                     );
-                    self.client.replace(&read, next)?;
+                    // The successor rule judges whether another attach or ended entry binds `lookup`, so the
+                    // write that commits walks the record for it once. Behind the rule's refusal the step asks
+                    // the clause of `end_binds` itself and refuses as `end_binds` does.
+                    (self.client.replace(&read, next))
+                        .map_err(|refused| binding_refusal(refused, || bound(held, lookup)))?;
                 } else {
                     let next =
                         moved(held, seq, EventKind::Ended).ok_or(ReconcileError::Conflict)?;
@@ -2258,9 +2268,13 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 /// The result is `None` in each of these cases:
 /// - `binding.listing` holds a row that fails [`InstanceId::new`] or equals `binding.instance`;
 /// - `binding.unbound` names zero instances, or two different ones, for a live attach without an instance;
-/// - two attach or ended entries of the successor bind one instance;
+/// - two attach or ended entries of `held` bind one instance, an instance `binding.unbound` gives among them;
 /// - `held.next` is `u32::MAX`;
 /// - `held` has `MAX_EVENTS` entries and `binding.listing` is absent or leaves no gone entry to remove.
+///
+/// The pushed entry may bind an instance that another attach or ended entry of the successor binds: the successor
+/// rule refuses that write (`VolumeRecord::succeeds`), and [`Reconciler::record_standby`] reads the refusal as
+/// its own ([`binding_refusal`]).
 fn standby_successor(
     held: &VolumeRecord,
     host: Host,
@@ -2297,8 +2311,10 @@ fn standby_successor(
             entry.instance = Some(instance);
         }
     }
-    let successor = |shed: Option<usize>| {
-        let mut next = bound.clone();
+    if !bindings_hold(&bound) {
+        return None;
+    }
+    let successor = |mut next: VolumeRecord, shed: Option<usize>| {
         if let Some(at) = shed {
             next.events.remove(at);
         }
@@ -2307,10 +2323,10 @@ fn standby_successor(
             .iter_mut()
             .rfind(|event| event.seq == seq)?
             .instance = Some(binding.instance);
-        bindings_hold(&next).then_some(next)
+        Some(next)
     };
     if held.events.len() < MAX_EVENTS {
-        return successor(None);
+        return successor(bound, None);
     }
     let listed = listed?;
     held.removable_gone(host)
@@ -2319,12 +2335,14 @@ fn standby_successor(
                 .instance
                 .is_some_and(|gone| !listed.contains(&gone))
         })
-        .find_map(|at| successor(Some(at)))
+        .find_map(|at| successor(bound.clone(), Some(at)))
 }
 
 /// BIND-AT-ATTACH over the whole of `held`: every live attach binds an instance, and instance bindings are unique
-/// across the attach and ended entries. Every successor [`standby_successor`] returns passes. The retry of
-/// [`Reconciler::record_standby`] and the zone loop's attach request each require it of the record they read.
+/// across the attach and ended entries. Every successor [`Reconciler::record_standby`] writes passes: the step
+/// asks it of the record it read with each live attach bound, ahead of the entry it pushes, and the successor rule
+/// asks the instance of each entry the write binds. The retry of [`Reconciler::record_standby`] and the zone
+/// loop's attach request each require it of the record they read.
 pub(crate) fn bindings_hold(held: &VolumeRecord) -> bool {
     let live_bound = held.live_attaches().all(|(seq, _)| {
         held.event(seq)
@@ -2343,6 +2361,21 @@ pub(crate) fn bindings_hold(held: &VolumeRecord) -> bool {
             .is_none_or(|instance| (at + 1..entries).all(|later| bound(later) != Some(instance)))
     });
     live_bound && unique
+}
+
+/// The error of a write that gives an entry an instance, for the step that made it. The successor rule refuses
+/// such a write where another attach or ended entry of the successor binds the instance, ahead of any request. The
+/// step returns [`ReconcileError::Conflict`] for that, as for each of its own refusals, so `twice_bound` is the step's
+/// own walk for the shared instance: it runs behind the rule's refusal alone, and a refusal it does not explain
+/// stays the store's error, as every other error does.
+pub(crate) fn binding_refusal(
+    refused: StoreError,
+    twice_bound: impl FnOnce() -> bool,
+) -> ReconcileError {
+    match refused {
+        StoreError::Successor(SuccessorRule::Events) if twice_bound() => ReconcileError::Conflict,
+        refused => ReconcileError::Store(refused),
+    }
 }
 
 /// What the shard record `tenure` and the volume record `held` decide of [`enroll_standby`]'s precondition for
@@ -2499,6 +2532,15 @@ pub(crate) fn end_binds(held: &VolumeRecord, host: Host, lookup: InstanceId) -> 
     (unbound && !foreign_key(held, host, seq) && !bound(held, lookup)).then_some(seq)
 }
 
+/// The clauses of [`end_binds`] that the entry alone decides, for the step that leaves the last one to the
+/// successor rule: the number of `host`'s latest entry in `held` when it is a live attach that binds no instance
+/// and that no foreign key pins. It is `end_binds` for an instance that no attach or ended entry binds.
+pub(crate) fn end_unbound(held: &VolumeRecord, host: Host) -> Option<u32> {
+    let (seq, event) = held.latest(host)?;
+    let unbound = event.kind == EventKind::Attach && event.instance.is_none();
+    (unbound && !foreign_key(held, host, seq)).then_some(seq)
+}
+
 /// Whether an attach or ended entry of `held` binds `instance`. A gone entry binds none for this rule: two settled
 /// listings showed its instance detached.
 fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
@@ -2509,13 +2551,15 @@ fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
     held.events.iter().any(binds)
 }
 
-/// END-BINDS: `held` with the entry [`end_binds`] admits for `host` ended and bound to `lookup`, `None` where it
-/// admits none.
+/// END-BINDS: `held` with the entry [`end_unbound`] admits for `host` ended and bound to `lookup`, `None` where
+/// it admits none. Whether an attach or ended entry of `held` binds `lookup`, the last clause of [`end_binds`],
+/// is the successor rule's to judge of the write (`VolumeRecord::succeeds`), and [`Reconciler::end_attach_bound`]
+/// reads its refusal as its own ([`binding_refusal`]).
 fn ended_bound(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<VolumeRecord> {
-    let seq = end_binds(held, host, lookup)?;
-    let mut next = moved(held, seq, EventKind::Ended)?;
+    let seq = end_unbound(held, host)?;
+    let mut next = held.clone();
     let entry = next.events.iter_mut().find(|entry| entry.seq == seq)?;
-    entry.instance = Some(lookup);
+    (entry.kind, entry.instance) = (EventKind::Ended, Some(lookup));
     Some(next)
 }
 
