@@ -267,3 +267,20 @@ fn a_bounded_read_counts_its_limit_from_the_files_position() {
     let over = Unread::Refused("it holds more than 1 bytes".into());
     assert_eq!(bounded_read(at_one(), 1), Err(over));
 }
+
+#[test]
+fn a_relative_path_is_spelled_as_pathlib_spells_it() {
+    for (given, opened) in [
+        ("", "."),
+        (".", "."),
+        ("./", "."),
+        ("./target.json", "target.json"),
+        ("a/./b/", "a/b"),
+        ("none//x/", "none/x"),
+        ("target.json/.", "target.json"),
+        ("//x", "/x"),
+    ] {
+        let spelled = super::shared::spelled(Path::new(given));
+        assert_eq!(spelled, Path::new(opened), "{given:?}");
+    }
+}

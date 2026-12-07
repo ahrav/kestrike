@@ -98,7 +98,7 @@ pub(super) fn depth(value: &Value) -> usize {
 
 /// `spelled` drops every `.` component and every empty one, a trailing slash included, and spells
 /// an empty result as `.`, as Python's `pathlib` spells a path before it opens it.
-fn spelled(path: &Path) -> PathBuf {
+pub(super) fn spelled(path: &Path) -> PathBuf {
     let parts: PathBuf = path
         .components()
         .filter(|part| !matches!(part, Component::CurDir))
