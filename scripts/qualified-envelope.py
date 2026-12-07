@@ -9,6 +9,7 @@ Usage:
       --host-kernel TEXT --host-machine TEXT --runner NAME --accel kvm|tcg
       --inputs FILE --executable FILE --initrd FILE --cpus N --memory-mib N --backing-mib N
       --handshake-minutes N --run-minutes N
+  qualified-envelope.py minutes LANE STEP
 
 Both domains share the envelope's core: the domain, the run and its attempt
 (`GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`, or `local` outside Actions, so
@@ -59,6 +60,13 @@ judges a run.
 `measurement_gaps` and
 `deadline_gaps` state these rules once; `scripts/verify-receipts.py` applies
 them to the envelope it credits.
+
+`minutes` prints the deadline, in whole minutes, of a step of `STEPS` whose
+deadline its lane reads from the measurement and holds as no constant: the
+factor of the step's kind times the seconds the lane's measurement records
+for that step, rounded up. A measurement that is no basis for the lane, or
+that holds no figure for the step, is a refusal: a step nobody measured has
+no deadline, and its lane stops before it builds.
 """
 
 import argparse
@@ -78,6 +86,9 @@ OUTPUTS = ROOT / "crates/spdk-sys/src/generated/outputs"
 FACTORS = {"build": 4, "handshake": 4, "run": 10}
 # Each domain's deadlines, in the order its lane applies them.
 DEADLINES = {"asan": ("build", "run"), "qemu": ("handshake", "run")}
+# The steps whose deadline a lane reads from its measurement: per domain and step, the figure that holds the step's
+# measured seconds and the deadline whose factor it takes.
+STEPS = {"asan": {"build-failover": ("build_failover_seconds", "build")}}
 ARTIFACT_FIELDS = ("target", "rustflags", "generated", "header_digest", "generator_digest", "archives", "install", "source")
 # The QEMU accelerators the guest lane runs under; a measurement holds under the one it was taken with.
 ACCELERATORS = ("kvm", "tcg")
@@ -220,6 +231,23 @@ def deadline_gaps(measured, deadlines, domain):
             members = f" plus the namespace members' {added} s" if added else ""
             gaps.append(f"the {name} deadline {minutes}m is below {factor} times the measured {seconds} s{members} ({least}m)")
     return gaps
+
+
+def step_minutes(measured, domain, step):
+    """Return the deadline in whole minutes of `domain`'s `step`, one of `STEPS`: its factor times the seconds a
+    valid measurement `measured` records for it, rounded up. Raise `Refusal` where the measurement holds no figure
+    for the step or one that is not a positive number below `FIGURE_BOUND`: an unmeasured step has no deadline."""
+    if step not in STEPS[domain]:
+        raise Refusal(f"the {domain} lane reads no deadline of a step {step!r} from its measurement")
+    figure, name = STEPS[domain][step]
+    if figure not in measured:
+        raise Refusal(f"the measurement lacks {figure}: the {step} step is unmeasured and has no deadline")
+    seconds = measured[figure]
+    if not positive(seconds):
+        raise Refusal(f"the measurement records {figure} as {seconds!r}; a positive number is required")
+    if not seconds < FIGURE_BOUND:
+        raise Refusal(f"the measurement records {figure} as {seconds!r}; a figure below {FIGURE_BOUND} is required")
+    return math.ceil(seconds * FACTORS[name] / 60)
 
 
 def host_gaps(measured, host):
@@ -403,13 +431,19 @@ def parser():
         qemu.add_argument(f"--{name.replace('_', '-')}", type=int, required=True)
     qemu.add_argument("--handshake-minutes", type=int, required=True)
     qemu.add_argument("--run-minutes", type=int, required=True)
+    minutes = domains.add_parser("minutes")
+    minutes.add_argument("lane", choices=sorted(STEPS))
+    minutes.add_argument("step")
     return parser
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        print(json.dumps(envelope(args), indent=2, sort_keys=True))
+        if args.domain == "minutes":
+            print(step_minutes(measurement(measurement_path(args.lane), args.lane), args.lane, args.step))
+        else:
+            print(json.dumps(envelope(args), indent=2, sort_keys=True))
     except Refusal as refusal:
         print(f"qualified-envelope: {refusal}", file=sys.stderr)
         return 1

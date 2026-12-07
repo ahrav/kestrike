@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::ffi::OsStr;
 
 use super::aws::words;
+use super::constants::MULTI_ATTACH_ONE;
 use super::deadline::{Deadlines, now};
 use super::failure::Failure;
 use super::mappings::mapped_volume;
@@ -63,9 +64,17 @@ pub fn least_latency(profiles: &Value) -> Result<Value, Failure> {
     Ok(member(minimum, "default", "bounds.latency_min_ms")?.clone())
 }
 
-fn member<'v>(value: &'v Value, key: &str, of: &str) -> Result<&'v Value, Failure> {
-    index(value, &Value::String(Text::from(key)))
-        .ok_or_else(|| Failure::Unreadable(text!(of, " holds no ", key)))
+/// The member `key` of the object `value`, which a failure's sentence names as `of`.
+///
+/// # Errors
+///
+/// [`Failure::Unreadable`] where `value` is no object or holds no member `key`.
+pub(super) fn member<'v>(value: &'v Value, key: &str, of: &str) -> Result<&'v Value, Failure> {
+    match value {
+        Value::Object(members) => members.get(key),
+        _ => None,
+    }
+    .ok_or_else(|| Failure::Unreadable(text!(of, " holds no ", key)))
 }
 
 fn index<'v>(container: &'v Value, key: &Value) -> Option<&'v Value> {
@@ -342,7 +351,7 @@ impl<'a> Holding<'a> {
                     None
                 }
             }
-            Value::String(mode) if *mode == "multi-attach-one" => {
+            Value::String(mode) if *mode == MULTI_ATTACH_ONE => {
                 if !matches!(multi, Some(Value::Bool(true))) {
                     Some(text!(
                         vid,

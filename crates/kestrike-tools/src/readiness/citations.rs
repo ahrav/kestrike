@@ -245,6 +245,11 @@ pub fn untagged(text: &str) -> String {
 /// prefix before the first `:` if it starts with an ASCII letter and contains only ASCII letters,
 /// digits, `+`, `-` and `.`. After a leading `//`, the host ends at the first `/`, `?` or `#`. The
 /// path ends at the first `?` or `#`, whichever comes earlier.
+/// [`linked_source`] writes each character from U+0000 through U+0020 as a percent escape before
+/// calling `urlsplit`, so every input from the runbook and README checks passes the strip and the
+/// filter unchanged. Both steps apply to unescaped destinations passed directly to `urlsplit`. The
+/// recorded rows of `citations_recorded.json` call `urlsplit` directly, exercise both steps and
+/// specify the expected results.
 fn urlsplit(target: &str) -> Option<String> {
     let url: String = target
         .trim_start_matches(|c: char| c <= ' ')
@@ -1013,6 +1018,9 @@ fn built(
 /// where `anchored` holds it, and otherwise where [`production`] accepts it. A call can start Git's
 /// listing of the tracked files, the Cargo build of the lister and the lister, under the conditions
 /// [`production`] states.
+/// The runbook and README checks hold a document to each reading of [`source_readings`], which they
+/// take through [`cited_readings`] and [`check_sections`](super::check_sections). `source_citations`
+/// returns the first reading alone, which the recorded rows of `citations_recorded.json` exercise.
 ///
 /// # Errors
 ///
@@ -1073,20 +1081,6 @@ pub fn source_readings(
         false => None,
     };
     Ok((first, second))
-}
-
-/// `second_reading` returns the second reading of [`source_readings`], where `content` has one.
-///
-/// # Errors
-///
-/// `second_reading` propagates each refusal and fault of [`source_readings`].
-pub fn second_reading(
-    content: &str,
-    anchored: &[Text],
-    folder: &str,
-    sources: &mut Sources,
-) -> Result<Option<Citations>, Refusal> {
-    Ok(source_readings(content, anchored, folder, sources)?.1)
 }
 
 /// The numbers of the visible lines of a text that handles fences, with their plain-form texts.
@@ -1237,6 +1231,10 @@ fn reading<'a>(
 /// `anchored`, and the unchanged [`Citations`] from [`source_citations`]. A call can start Git's
 /// listing of the tracked files, the Cargo build of the lister and the lister, under the conditions
 /// [`production`] states.
+/// The runbook and README checks hold a document to each reading of [`source_readings`], which they
+/// take through [`cited_readings`] and [`check_sections`](super::check_sections). `cited_sources`
+/// returns the unanchored citation keys of the first reading paired with that reading. The rows of
+/// `citations_recorded.json` exercise this result.
 ///
 /// # Errors
 ///

@@ -225,12 +225,14 @@ const MIXED: &[&str] = &[
     "a late old-session ACK moved the successor's receipt",
     "a lost RESULT ended the upload as a failure",
     "a lost fragment's source was released before its receipt",
+    "a lost session's CANCEL was sent under its successor",
     "a peer's charge left its live requests or its share",
     "a peer's share was charged with another peer's work",
     "a pressured request outlived its one deadline",
     "a pressured upload outlived its one deadline",
     "a proven stop kept a command on the device",
     "a qualified GET missed the visible version's exact bytes",
+    "a ready fill was published on a lost volume",
     "a refused GET's wire identity stayed unsettled",
     "a rejected upload erased the incumbent",
     "a relaunch replaced the shared media",
@@ -311,6 +313,12 @@ const CLUSTER: &[&str] = &[
     "an owner reported removing an allocation its index did not bind",
 ];
 
+/// The violations a fleet profile's run raises from the fleet's report.
+const FLEET: &[&str] = &[
+    // `fleet-standby-across-flip`: the fleet scenario's rule for a step's row that advanced.
+    "a standby's attach record returned its witness on a volume a flip displaced",
+];
+
 /// The violations the single-owner world raises itself, outside its
 /// scripted histories: a subset of the oracle's and the mixed world's
 /// texts.
@@ -367,6 +375,7 @@ const HISTORY_SHARED: &[&str] = &[
     "an attempt took one fragment into two source slots",
     "expiry removed a label before its deadline",
     "an exclusive custodian retook an incarnation it had returned",
+    "retransmission retention ended before the receipt base passed its fragment",
 ];
 
 /// The cluster checker and the tenure-binding history steps raise the same
@@ -379,7 +388,8 @@ pub(crate) const RULES: u32 = 1;
 /// Every cataloged rule with the check that raises it: `boundary` for the
 /// stopped-boundary and teardown observer, which judges every single-owner
 /// and cluster run; `world` for the single-owner world's own checks;
-/// `cluster` for the cluster checker; `history` for a scripted history's
+/// `cluster` for the cluster checker; `fleet` for a fleet profile's judgment
+/// of the fleet's report; `history` for a scripted history's
 /// own checks; and `oracle` for the oracle over recorded rows. A text the
 /// single-owner world raises beside the oracle appears under `world` and
 /// `oracle`, and a text of [`HISTORY_SHARED`] under `history` and
@@ -393,6 +403,7 @@ pub(crate) fn scoped() -> impl Iterator<Item = (&'static str, &'static str)> {
     scope("boundary", OBSERVER)
         .chain(scope("world", WORLD))
         .chain(scope("cluster", CLUSTER))
+        .chain(scope("fleet", FLEET))
         .chain(
             MIXED
                 .iter()
@@ -416,7 +427,7 @@ pub(crate) fn listing() -> String {
 
 /// Every cataloged rule.
 pub(crate) fn texts() -> impl Iterator<Item = &'static str> {
-    [OBSERVER, ORACLE, MIXED, CLUSTER]
+    [OBSERVER, ORACLE, MIXED, CLUSTER, FLEET]
         .into_iter()
         .flatten()
         .copied()
