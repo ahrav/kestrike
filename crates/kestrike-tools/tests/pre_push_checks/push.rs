@@ -1143,8 +1143,15 @@ pub fn overflow_id(bytes: &[u8]) -> Option<u32> {
         .filter(|id| *id != u32::MAX)
 }
 
-/// `signal` sends `signal` to `pid`.
+/// `signal` sends `signal` to the one process `pid`. `kill` reads id 0 as the caller's process
+/// group.
+///
+/// # Panics
+///
+/// `signal` panics before calling `kill` if `pid` is zero or exceeds `libc::pid_t::MAX`. It also
+/// panics if `kill` returns an error.
 pub fn signal(pid: u32, signal: i32) {
+    assert_ne!(pid, 0, "id 0 names the caller's process group");
     let pid = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `kill` takes two integers and touches no memory of the caller.
     assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal is sent");
