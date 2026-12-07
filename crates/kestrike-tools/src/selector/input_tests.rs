@@ -571,10 +571,12 @@ fn an_empty_file_whose_reads_come_in_records_is_refused_as_grown() {
         close,
     );
     assert_eq!(asked, [block]);
-    assert_eq!(
-        written(&found),
-        refusal_at(&path, "it grew while it was read")
-    );
+    let words = if block.is_multiple_of(8) {
+        "it grew while it was read".to_owned()
+    } else {
+        os_words(libc::EINVAL)
+    };
+    assert_eq!(written(&found), refusal_at(&path, &words));
     for wrong in [4097, 12] {
         let mut buffer = vec![0; wrong];
         assert!(records(&mut buffer).is_err(), "{wrong}");

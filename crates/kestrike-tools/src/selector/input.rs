@@ -134,8 +134,8 @@ fn ansi_length(bytes: &[u8]) -> Option<usize> {
     matches!(bytes.get(end), Some(b'@'..=b'~')).then_some(end + 1)
 }
 
-/// `bytes_of` reads at most `status.size + 1` bytes through `reading` and refuses the file if more than
-/// `status.size` bytes arrive.
+/// `bytes_of` keeps at most `status.size + 1` bytes from `reading` and refuses the file if it keeps more
+/// than `status.size`. On `Failure::Memory`, `bytes_of` drops `bytes` before calling `unfit`.
 fn bytes_of(
     path: &Path,
     status: &Status,
@@ -152,10 +152,14 @@ fn bytes_of(
     let wanted =
         usize::try_from(status.size.saturating_add(1)).map_err(|error| unreadable(path, error))?;
     let mut bytes = zeroed(wanted).ok_or_else(|| unfit(path, wanted))?;
-    let filled = in_blocks(&mut reading, &mut bytes, block).map_err(|failure| match failure {
-        Failure::Read(error) => unreadable(path, error),
-        Failure::Memory => unfit(path, block),
-    })?;
+    let filled = match in_blocks(&mut reading, &mut bytes, block) {
+        Ok(filled) => filled,
+        Err(Failure::Read(error)) => return Err(unreadable(path, error)),
+        Err(Failure::Memory) => {
+            drop(bytes);
+            return Err(unfit(path, block));
+        }
+    };
     if u64::try_from(filled).map_or(true, |read| read > status.size) {
         return Err(refused(path, "it grew while it was read"));
     }
