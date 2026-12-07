@@ -1,7 +1,9 @@
 //! Dropping a [`Lane`] kills a sleeper that carries its marker in a session of its own and leaves
 //! a sleeper of another `Lane`'s marker running, and panics where its directory cannot be removed
 //! outside an unwinding case; a lane's command carries the lane's environment, and [`Lane::run`]
-//! and [`Lane::start`] refuse a command of no `Lane` or of another.
+//! and [`Lane::start`] refuse a command of no `Lane` or of another. [`scanned`] passes over a
+//! process that ended before its read and one whose `environ` is closed to the test process, and
+//! returns the error of a read that found no free descriptor.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -14,7 +16,7 @@ use std::time::{Duration, Instant};
 use super::{Lane, carries, led_by, numbered, removed, scanned};
 use crate::pre_push_checks::push::signal;
 use crate::process_support::Stat;
-use crate::restart::waitable;
+use crate::restart::{Start, bounded, started_again, waitable};
 
 /// A child the case holds unreaped. Its drop kills and reaps the child, so a case that fails an
 /// assertion leaves no sleeper running.
@@ -241,6 +243,109 @@ fn scanned_refuses_an_empty_marker_and_lists_no_process_for_an_unused_one() {
     assert_eq!(empty.kind(), std::io::ErrorKind::InvalidInput);
     let lane = Lane::new();
     assert_eq!(scanned(lane.marker()).expect("/proc lists"), Vec::new());
+}
+
+/// `barred` is the id of a process whose `environ` this process may not read, where `/proc` lists
+/// one.
+fn barred() -> Option<libc::pid_t> {
+    let denied = |pid: &libc::pid_t| {
+        fs::read(format!("/proc/{pid}/environ"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+    };
+    let listed = fs::read_dir("/proc").expect("/proc lists");
+    listed
+        .filter_map(|entry| numbered(&entry.ok()?.file_name()))
+        .find(denied)
+}
+
+/// The shell repeatedly forks short-lived subshells, so a scan can list a PID whose `environ` is
+/// gone by the time the scan reads it. Each of 200 scans beside that shell returns a list. Where
+/// the host runs a process whose `environ` this process may not read, that process has the same
+/// PID in both `barred()` checks. The test checks the endpoints only.
+#[test]
+fn scanned_passes_over_a_process_that_ended_before_its_read_and_one_it_may_not_read() {
+    waitable().unwrap_or_else(|reason| panic!("the forking shell's exit is read: {reason}"));
+    let lane = Lane::new();
+    let unreadable = barred();
+    let mut command = lane.command("bash");
+    command
+        .args(["-c", "while :; do (:); done"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let forking = Held(command.spawn().expect("the forking shell starts"));
+    let pid = libc::pid_t::try_from(forking.0.id()).expect("a process id fits pid_t");
+    let begun = Instant::now();
+    while !scanned(lane.marker()).expect("/proc lists").contains(&pid) {
+        assert!(
+            begun.elapsed() < Duration::from_secs(10),
+            "within 10 s the scan lists the forking shell {pid}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for scan in 0..200 {
+        let found = scanned(lane.marker());
+        assert!(found.is_ok(), "scan {scan}: {found:?}");
+    }
+    match unreadable {
+        Some(pid) => assert_eq!(barred(), Some(pid), "the unreadable process stands"),
+        None => println!("skipped: this process may read the environ of every process"),
+    }
+    drop(forking);
+}
+
+/// `FULL` names the environment variable for the descriptor-exhaustion child's directory.
+const FULL: &str = "KESTRIKE_TOOLS_RUST_LANE_SCAN_FULL";
+
+/// The child holds up to `OPENED` descriptors and skips the assertions if one more open succeeds.
+const OPENED: usize = 1 << 20;
+
+/// The case starts the test executable again for this case alone. The started process opens
+/// `/dev/null` repeatedly. On `EMFILE`, it frees one descriptor, which the scan's listing of
+/// `/proc` takes. The scan's first `environ` read then fails with `EMFILE`, and the scan returns
+/// that error with the file's path.
+#[test]
+fn scanned_returns_the_error_of_an_environ_read_that_finds_no_free_descriptor() {
+    if started_again(FULL).is_some() {
+        let mut held = Vec::new();
+        let full = loop {
+            match fs::File::open("/dev/null") {
+                Ok(file) if held.len() < OPENED => held.push(file),
+                Ok(_) => break None,
+                Err(error) => break Some(error),
+            }
+        };
+        held.pop();
+        let scan = scanned("lane-test-no-process-carries-this");
+        drop(held);
+        let Some(full) = full else {
+            println!("skipped: {OPENED} descriptors opened and the table took more");
+            return;
+        };
+        assert_eq!(full.raw_os_error(), Some(libc::EMFILE), "{full}");
+        let error = scan.expect_err("a scan without a free descriptor returns its error");
+        let shown = error.to_string();
+        assert!(
+            shown.starts_with("/proc/") && shown.ends_with(&format!("/environ: {full}")),
+            "{shown}"
+        );
+        return;
+    }
+    let case = crate::case_id(
+        module_path!(),
+        "scanned_returns_the_error_of_an_environ_read_that_finds_no_free_descriptor",
+    );
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
+    command.args(["--exact", &case, "--test-threads", "1"]);
+    let start = Start::of(&mut command, FULL);
+    let output = bounded(command, Duration::from_secs(120));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed") && start.taken(),
+        "{}: {stdout}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

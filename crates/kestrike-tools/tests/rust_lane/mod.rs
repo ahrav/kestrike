@@ -349,14 +349,16 @@ impl Drop for Lane {
 
 /// `scanned` scans `/proc` once and returns the id of each process whose `environ` holds the whole
 /// entry `RUNNER_TRACKING_ID=<marker>` and whose `stat` record shows no zombie. `scanned` passes
-/// over a process whose `environ` cannot be read and one whose `stat` shows it gone; a process
-/// whose `stat` read fails otherwise stays listed, and [`Pinned::carrying`] decides whether it gets
-/// a signal.
+/// over a process whose `environ` read fails with `ENOENT` or `ESRCH`, the errors of a process that
+/// has gone, or with `EACCES` or `EPERM`, the errors of a process the test process may not read,
+/// and one whose `stat` shows it gone; a process whose `stat` read fails otherwise stays listed,
+/// and [`Pinned::carrying`] decides whether it gets a signal.
 ///
 /// # Errors
 ///
-/// `scanned` returns the error of a failed listing of `/proc`, and `InvalidInput` for an empty
-/// `marker`, which every process with an empty `RUNNER_TRACKING_ID` would match.
+/// `scanned` returns the error of a failed listing of `/proc`, any other error of an `environ`
+/// read with the file's path, and `InvalidInput` for an empty `marker`, which every process with
+/// an empty `RUNNER_TRACKING_ID` would match.
 pub(crate) fn scanned(marker: &str) -> io::Result<Vec<libc::pid_t>> {
     if marker.is_empty() {
         return Err(io::Error::new(
@@ -371,8 +373,21 @@ pub(crate) fn scanned(marker: &str) -> io::Result<Vec<libc::pid_t>> {
         let Some(pid) = numbered(&entry.file_name()) else {
             continue;
         };
-        let Ok(environ) = fs::read(entry.path().join("environ")) else {
-            continue;
+        let path = entry.path().join("environ");
+        let environ = match fs::read(&path) {
+            Ok(environ) => environ,
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOENT | libc::ESRCH | libc::EACCES | libc::EPERM)
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => {
+                let named = format!("{}: {error}", path.display());
+                return Err(io::Error::new(error.kind(), named));
+            }
         };
         if !carries(&environ, &token) {
             continue;
