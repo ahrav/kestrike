@@ -69,7 +69,7 @@ pub(super) fn compile(word: &OsStr) -> Result<Regex, String> {
         ));
     }
     RegexBuilder::new(&format!(r"\A(?:{name})\z"))
-        // A valid NAME may require an automaton larger than the builder's default budget.
+        // Successive atoms add compile memory even when the expression stays in the admitted grammar.
         .size_limit(usize::MAX)
         .build()
         .map_err(|e| diagnostic("cannot compile", &e.to_string().replace('\n', " ")))

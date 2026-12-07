@@ -56,7 +56,9 @@ fn a_start_failure_is_distinct_from_a_binary_that_exits_one() {
         ("./.", "Permission denied"),
         ("./..", "Permission denied"),
     ] {
-        let out = run(command(&dir.0, &["run", word]));
+        let mut cmd = command(&dir.0, &["run", word]);
+        cmd.env("CHILD_REAP_MODE", "caught");
+        let out = run(cmd);
         assert_eq!(out.status.code(), Some(1));
         assert_eq!(
             out.stderr,
@@ -82,9 +84,11 @@ fn a_bare_name_stops_at_a_loop_before_a_runnable_candidate() {
     };
     let failed = invoke();
     assert_eq!(failed.status.code(), Some(1));
+    let message = std::io::Error::from_raw_os_error(libc::ELOOP).to_string();
+    let reason = message.split(" (os error ").next().unwrap();
     assert_eq!(
         failed.stderr,
-        b"peak-rss: 'probe': Too many levels of symbolic links\n"
+        format!("peak-rss: 'probe': {reason}\n").as_bytes()
     );
     assert!(!dir.0.join("peak-rss.txt").exists());
     fs::remove_file(dir.0.join("probe")).unwrap();

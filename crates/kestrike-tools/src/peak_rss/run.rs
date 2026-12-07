@@ -56,12 +56,14 @@ fn leave_group() -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn terminal(status: i32) -> io::Result<i32> {
-    if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
-        Ok(process::exit_code(ExitStatus::from_raw(status)))
-    } else {
-        Err(io::Error::other(format!("nonterminal status {status}")))
+pub(super) fn terminal(status: i32, peak: libc::c_long) -> io::Result<(i32, libc::c_long)> {
+    if !(libc::WIFEXITED(status) || libc::WIFSIGNALED(status)) {
+        return Err(io::Error::other(format!("nonterminal status {status}")));
     }
+    if peak < 0 {
+        return Err(io::Error::other("missing peak resident memory"));
+    }
+    Ok((process::exit_code(ExitStatus::from_raw(status)), peak))
 }
 
 pub(super) fn waited(pid: libc::pid_t) -> io::Result<(i32, libc::c_long)> {
@@ -73,11 +75,7 @@ pub(super) fn waited(pid: libc::pid_t) -> io::Result<(i32, libc::c_long)> {
     if unsafe { libc::wait4(pid, &raw mut status, 0, &raw mut usage) } != pid {
         return Err(io::Error::last_os_error());
     }
-    let end = terminal(status)?;
-    if usage.ru_maxrss < 0 {
-        return Err(io::Error::other("missing peak resident memory"));
-    }
-    Ok((end, usage.ru_maxrss))
+    terminal(status, usage.ru_maxrss)
 }
 
 pub(super) fn collected<T>(

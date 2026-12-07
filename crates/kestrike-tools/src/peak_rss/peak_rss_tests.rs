@@ -55,11 +55,12 @@ fn the_wait_retries_interruptions_and_only_a_terminal_status_supplies_an_end() {
     let this = i32::try_from(std::process::id()).unwrap();
     assert_eq!(waited(this).unwrap_err().raw_os_error(), Some(libc::ECHILD));
     for (raw, end) in [(7 << 8, 7), (libc::SIGTERM, -libc::SIGTERM)] {
-        assert_eq!(terminal(raw).unwrap(), end);
+        assert_eq!(terminal(raw, 0).unwrap(), (end, 0));
+        assert!(terminal(raw, -1).is_err());
     }
     for raw in [(libc::SIGSTOP << 8) | 0x7f, 0xffff] {
         assert_eq!(
-            terminal(raw).unwrap_err().to_string(),
+            terminal(raw, 0).unwrap_err().to_string(),
             format!("nonterminal status {raw}")
         );
     }
@@ -81,16 +82,12 @@ fn the_wait_retries_interruptions_and_only_a_terminal_status_supplies_an_end() {
                 }
             });
             assert_eq!(calls, 2);
-            if denied {
-                assert_eq!(
-                    result.unwrap_err(),
-                    "process group: Operation not permitted"
-                );
-            } else if unavailable {
-                assert_eq!(result.unwrap_err(), "wait4: No child processes");
-            } else {
-                assert_eq!(result.unwrap(), (7, 8192));
-            }
+            let expected = match (denied, unavailable) {
+                (true, _) => Err("process group: Operation not permitted".into()),
+                (false, true) => Err("wait4: No child processes".into()),
+                _ => Ok((7, 8192)),
+            };
+            assert_eq!(result, expected);
         }
     }
 }

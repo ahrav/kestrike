@@ -26,7 +26,8 @@ fn fields(line: &str) -> Option<(u64, &str, &str)> {
 
 /// `record` supplies a basename for diagnostics. NAME admits literal characters and positive
 /// classes, each optionally followed by `?`, `*` or `+`. A refused NAME takes precedence (2).
-/// Callers accepting an external pattern must bound its size before compilation.
+/// Compilation uses an unrestricted size budget. Callers accepting an external pattern must
+/// bound its size before compilation.
 /// Every row must be valid. Among whole-name matches the greatest (peak KiB, basename, end)
 /// decides: its peak rounded up to MiB at or below `bound` gives 0. Other judgments give 1.
 /// An absent label means "the library's test process"; an empty label stays empty.

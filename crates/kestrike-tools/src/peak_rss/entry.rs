@@ -10,7 +10,8 @@ const USAGE: &str =
 
 /// Call in a dedicated process with stable standard descriptors, SIGPIPE ignored and the
 /// file-size signal handler installed. A failed verdict write returns 120. Usage and refused
-/// patterns return 2; other check failures return 1.
+/// patterns return 2; other check failures return 1. Bound externally supplied NAME text
+/// before `check`: compilation allocates for the supplied expression.
 ///
 /// The runner must be the child's sole waiter from spawn through the terminal wait, including
 /// during a failed exec. Ignored SIGCHLD and automatic reaping cause a refusal before spawn.

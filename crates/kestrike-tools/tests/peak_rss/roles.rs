@@ -28,20 +28,17 @@ fn arguments(role: &str) -> Option<(PathBuf, Vec<OsString>)> {
 }
 
 fn child_reaping(mode: &str) {
-    if mode == "auto" {
-        crate::fis_support::window::nocldwait();
-    } else {
-        let action = match mode {
-            "default" => libc::SIG_DFL,
-            "ignore" => libc::SIG_IGN,
-            _ => panic!("unknown child mode"),
-        };
-        // SAFETY: the dedicated runner sets its own disposition before starting its child.
-        assert_ne!(
-            unsafe { libc::signal(libc::SIGCHLD, action) },
-            libc::SIG_ERR
-        );
-    }
+    extern "C" fn caught(_: libc::c_int) {}
+    let action = match mode {
+        "auto" => return crate::fis_support::window::nocldwait(),
+        "default" => libc::SIG_DFL,
+        "ignore" => libc::SIG_IGN,
+        "caught" => caught as extern "C" fn(_) as libc::sighandler_t,
+        _ => panic!("unknown child mode"),
+    };
+    // SAFETY: the empty handler is async-signal-safe; the disposition belongs to the runner.
+    let old = unsafe { libc::signal(libc::SIGCHLD, action) };
+    assert_ne!(old, libc::SIG_ERR);
 }
 
 #[test]
