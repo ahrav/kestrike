@@ -98,6 +98,9 @@ impl Pattern {
                 }
             }
             std::mem::swap(&mut live, &mut next);
+            if live.is_empty() {
+                return false;
+            }
         }
         live.iter()
             .any(|&state| matches!(self.states[state], State::Match))

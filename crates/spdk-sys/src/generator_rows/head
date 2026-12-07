@@ -111,7 +111,7 @@ preprocessor-white-space/in/all.h 9ed27cb57c5e918fcae3e59e6700e7c3117f16b3
 probe-line-reset/in/all.h cfb1e482b56107a2a11b0d34c1a7cfa98472ce4f
 repeated-definition/in/all.h 4f5379ae1b7df40a52c3e9ce08899ecd789f9c99
 stderr-filled-before-input-is-read/in/all.h 9ed27cb57c5e918fcae3e59e6700e7c3117f16b3
-text-non-ascii-outside-directives/in/all.h 1903c3d546c0af744022cfdbb819a272d6eacb55
+text-non-ascii-outside-directives/in/all.h 9cc988cb7975e8d94cbb71978a5a0f6ed4ceac8a
 too-few-arguments/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 word-non-ascii-pragma/in/all.h b48380b36b7bd88cb3bea1f2c7c60eac31d741a0
 In a traceback the directory of the interpreter's library reads <python library>.

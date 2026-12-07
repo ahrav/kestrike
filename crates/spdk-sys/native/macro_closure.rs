@@ -281,12 +281,14 @@ fn quoted(text: &str) -> String {
 
 fn continues_outside(line: &str) -> bool {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let numbered = line.strip_prefix("# ").is_some_and(|rest| {
+    if let Some(rest) = line.strip_prefix("# ") {
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        outside(&rest[digits..])
-    });
+        if digits > 0 || outside(rest) {
+            return outside(&rest[digits..]);
+        }
+    }
     let named = |(at, c): (usize, char)| word(c) && outside(&line[at + 1..]);
-    line.starts_with('#') && (numbered || line.char_indices().any(named))
+    line.starts_with('#') && line.char_indices().any(named)
 }
 
 fn marker(line: &str) -> Option<&str> {
