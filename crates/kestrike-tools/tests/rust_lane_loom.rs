@@ -1,6 +1,7 @@
 //! Each case but the last starts `bash scripts/rust-lane.sh loom <module>` in the checkout under
 //! the stand-ins of [`Lane`], and reads the record the stand-in Cargo writes inside the case's
-//! scratch directory.
+//! scratch directory. [`SCRIPT`], [`lines_of`], [`git_lines`], [`units`] and [`cleared`] also
+//! serve the fuzz lane's cases.
 
 #![cfg(target_os = "linux")]
 
@@ -10,14 +11,19 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use crate::pre_push_checks::push::top;
 use crate::restart::bounded;
 use crate::rust_lane::{LIMIT, Lane};
+use kestrike_tools::git::REPOSITORY_VARIABLES;
 use kestrike_tools::text::Text;
 
+/// The lane script, relative to the checkout.
 pub(crate) const SCRIPT: &str = "scripts/rust-lane.sh";
 
+/// `lines_of` splits `text` at every line boundary of [`Text::splitlines`], a `\r\n` pair as one
+/// boundary, and returns no empty line behind a final boundary.
 pub(crate) fn lines_of(text: &str) -> Vec<String> {
     Text::from(text)
         .splitlines()
@@ -33,6 +39,24 @@ fn calls_of(text: &str, needles: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// `git_lines` runs Git with `args` in the checkout under `limit`, with each variable of
+/// [`REPOSITORY_VARIABLES`] removed, and returns the lines of its standard output. A failed run
+/// panics with Git's standard error.
+pub(crate) fn git_lines(args: &[&str], limit: Duration) -> Vec<String> {
+    let mut command = Command::new("git");
+    command.args(args).current_dir(top());
+    for name in REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
+    let output = bounded(command, limit);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{}: {stderr}", output.status);
+    let stdout = String::from_utf8(output.stdout).expect("Git prints UTF-8");
+    lines_of(&stdout)
+}
+
+/// `units` returns the value of every `LIBRARY_TEST_UNITS=<digits>` line of the lane script; each
+/// caller requires exactly one.
 pub(crate) fn units() -> Vec<String> {
     let script = fs::read_to_string(top().join(SCRIPT)).expect("the lane script reads");
     let line = regex::Regex::new(r"(?m)^LIBRARY_TEST_UNITS=(\d+)$").expect("the pattern compiles");
@@ -90,17 +114,19 @@ fn the_loom_lane_builds_the_crate_that_holds_its_module() {
         ];
         let mut command = loom(&lane, module, &env);
         command.env_remove("CARGO_ENCODED_RUSTFLAGS");
-        lane.run(command);
-        let text = lane.read("cargo-calls");
+        let step = lane.run(command);
+        let text = fs::read_to_string(&calls)
+            .unwrap_or_else(|error| panic!("{module}: {error}: {}{}", step.stdout, step.stderr));
         let tree = format!(
             "encoded unset +1.99.0 tree --locked -p {krate} -i loom --target all --depth 0 --prefix none"
         );
-        assert_eq!(calls_of(&text, &[" tree "]), [tree], "{module}");
+        let streams = format!("{module}: {}{}", step.stdout, step.stderr);
+        assert_eq!(calls_of(&text, &[" tree "]), [tree], "{streams}");
         let listed = format!(
             "encoded unset +1.99.0 test --locked -p {krate} --lib --release {module} -- --list"
         );
         let ignored = format!("{listed} --ignored");
-        assert_eq!(calls_of(&text, &[" test "]), [listed, ignored], "{module}");
+        assert_eq!(calls_of(&text, &[" test "]), [listed, ignored], "{streams}");
     }
 }
 
@@ -114,7 +140,12 @@ fn the_loom_lane_refuses_a_module_no_crate_holds() {
         ("STUB_EXIT", OsStr::new("0")),
         ("STUB_ENV", calls.as_os_str()),
     ];
-    let step = lane.run(loom(&lane, "absent_model", &env));
+    let started = |module| {
+        let mut command = loom(&lane, module, &env);
+        command.env_remove("CARGO_ENCODED_RUSTFLAGS");
+        lane.run(command)
+    };
+    let step = started("absent_model");
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let failure = lane.read("evidence/failure.txt");
     assert!(
@@ -124,13 +155,15 @@ fn the_loom_lane_refuses_a_module_no_crate_holds() {
     let text = lane.read("cargo-calls");
     let built = calls_of(&text, &[" test ", " tree "]);
     assert!(built.is_empty(), "{built:?}");
-    let control = lane.run(loom(&lane, "credit_model", &env));
+    let control = started("credit_model");
     let text = lane.read("cargo-calls");
     let built = calls_of(&text, &[" test ", " tree "]);
     assert!(!built.is_empty(), "{}", control.stderr);
 }
 
-/// Under `STUB_EXIT=124` the stand-in Cargo fails the first listing, the lane's first release
+/// The lane's release build of the library test target runs at `LIBRARY_TEST_UNITS` codegen units
+/// whatever count the environment names, and `pins.txt`, which the lane's receipt binds, names the
+/// count. Under `STUB_EXIT=124` the stand-in Cargo fails the first listing, the lane's first release
 /// build, so `cargo-env.txt` holds the environment of that build.
 #[test]
 fn the_loom_lane_builds_at_its_unit_count_and_names_it_in_its_pins() {
@@ -159,22 +192,17 @@ fn the_loom_lane_builds_at_its_unit_count_and_names_it_in_its_pins() {
     assert!(pins.contains(named), "{pins}");
 }
 
+/// A documented Loom command builds what the Loom lane builds, so it sets the lane's codegen-unit
+/// count beside `--cfg loom`: `--release` alone builds one unit.
+///
 /// The search reads every tracked file under `crates/`, this one among them, so the pattern and the
 /// expected text use escaped quotes to keep this file's lines out of the search's results.
 #[test]
 fn every_documented_loom_command_names_the_lanes_unit_count() {
     let units = units();
     assert_eq!(units.len(), 1, "{units:?}");
-    let mut command = Command::new("git");
     let pattern = "RUSTFLAGS=\"--cfg loom\" .*cargo test .*--release";
-    command
-        .args(["grep", "-n", "-E", pattern, "--", "crates"])
-        .current_dir(top());
-    let output = bounded(command, LIMIT);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{}: {stderr}", output.status);
-    let stdout = String::from_utf8(output.stdout).expect("the search prints UTF-8");
-    let found = lines_of(&stdout);
+    let found = git_lines(&["grep", "-n", "-E", pattern, "--", "crates"], LIMIT);
     assert!(found.len() >= 14, "{found:?}");
     let named = format!(
         "RUSTFLAGS=\"--cfg loom\" CARGO_PROFILE_RELEASE_CODEGEN_UNITS={} cargo test ",
