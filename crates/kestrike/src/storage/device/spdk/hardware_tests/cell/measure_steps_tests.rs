@@ -1959,25 +1959,36 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
 #[test]
 fn a_custody_mark_that_another_file_replaced_is_refused_and_left_in_place() {
     use super::binding::RecordStep;
-    let scratch = Scratch::new();
-    let dir = scratch.path().to_owned();
-    let (marker, staged) = (dir.join("cell-unstopped"), dir.join("cell-unstopped.tmp"));
-    let observe = Box::new(move |at| {
-        if at == RecordStep::Rename {
-            std::fs::remove_file(&staged).unwrap();
-            std::fs::write(&staged, "another\n").unwrap();
-        }
-    });
-    let begin = || custody_begun(&dir, "b1", true);
-    let (begun, reached) = super::owner_tests::scripted(Vec::new(), observe, begin);
-    assert!(reached.iter().any(|(at, _)| *at == RecordStep::Rename));
-    let refused = begun.unwrap_err();
-    assert!(!refused.is_marked(), "{refused:?}");
-    assert_eq!(refused.why(), "cell-unstopped: Other");
-    let kept = std::fs::read_to_string(&marker).ok();
-    assert_eq!(kept.as_deref(), Some("another\n"), "the other file is kept");
-    let blocked = marked(&dir, "b1").unwrap_err();
-    assert!(blocked.contains("holds no boot's id"), "{blocked}");
+    let rows = [
+        ("b1", "unproven in this boot"),
+        ("another\n", "holds no boot's id"),
+    ];
+    for (bytes, read) in rows {
+        let scratch = Scratch::new();
+        let dir = scratch.path().to_owned();
+        let (marker, staged) = (dir.join("cell-unstopped"), dir.join("cell-unstopped.tmp"));
+        let planted = Planted::default();
+        let held = std::rc::Rc::clone(&planted);
+        let observe = Box::new(move |at| {
+            if at == RecordStep::Rename {
+                std::fs::remove_file(&staged).unwrap();
+                std::fs::write(&staged, bytes).unwrap();
+                held.set(Some(identity_of(&staged)));
+            }
+        });
+        let begin = || custody_begun(&dir, "b1", true);
+        let (begun, reached) = super::owner_tests::scripted(Vec::new(), observe, begin);
+        assert!(reached.iter().any(|(at, _)| *at == RecordStep::Rename));
+        let refused = begun.unwrap_err();
+        assert!(!refused.is_marked(), "{refused:?}");
+        assert_eq!(refused.why(), "cell-unstopped: Other", "{bytes:?}");
+        let kept = std::fs::read_to_string(&marker).ok();
+        assert_eq!(kept.as_deref(), Some(bytes), "the other file is kept");
+        let entry = Some(identity_of(&marker));
+        assert_eq!(entry, planted.get(), "{bytes:?}: by its inode");
+        let blocked = marked(&dir, "b1").unwrap_err();
+        assert!(blocked.contains(read), "{blocked}");
+    }
 }
 
 pub(crate) type Planted = std::rc::Rc<Cell<Option<(u64, u64)>>>;
@@ -2026,6 +2037,7 @@ fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_
     let (begun, reached) = super::owner_tests::scripted(unsynced(), Box::new(|_| {}), begin);
     let refused = begun.unwrap_err();
     assert!(refused.why().starts_with("cell-unstopped: "), "{refused:?}");
+    assert!(!refused.why().contains(" stays"), "{refused:?}");
     assert_eq!(unlinks(&reached), 1, "the owner's own mark: {reached:?}");
     assert!(!marker.exists(), "the owner's own mark is removed");
 
@@ -2035,6 +2047,8 @@ fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_
     let refused = begun.unwrap_err();
     assert!(!refused.is_marked(), "{refused:?}");
     assert!(refused.why().starts_with("cell-unstopped: "), "{refused:?}");
+    let told = refused.why().ends_with("; cell-unstopped stays: Other");
+    assert!(told, "the cleanup that left another file: {refused:?}");
     assert_eq!(unlinks(&reached), 0, "another file: {reached:?}");
     let kept = std::fs::read_to_string(&marker).ok();
     assert_eq!(kept.as_deref(), Some("another\n"), "the other file is kept");
