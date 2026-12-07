@@ -999,7 +999,7 @@ const CLEARED: [&str; 7] = [
     "  listed whole lane held release measured copy kept pair staged paired earlier summed counted digest binder \\",
     "  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE",
-    r#"unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \"#,
+    "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
     "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT",
     r#"unset -v "$@""#,
 ];
@@ -1012,7 +1012,7 @@ const SCANNED: &str = r#"done <<<"$exported""#;
 const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted""#;
 const PRINTED: &str = r#"printf '%s  codegen-units=1\n' "${counts%% *}""#;
 const COUNTS: &str = concat!(
-    r#"counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \"#,
+    "counts=\"$(sha256sum < \"$copy\")\" && cmp -s -- \"$copy.units\" - <<<\"${counts%% *}  codegen-units=1\" \\",
     "\n",
     r#"  || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }"#,
 );
@@ -2443,7 +2443,7 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         ran(dir, script, &[("LINES", os(&lines))]).0 != Some(0)
     };
     let unchecked = script.replacen(
-        r#"if (sub(/`$/, "", path) != 1 || path ~ /[[:space:]\047"`]/)"#,
+        "if (sub(/`$/, \"\", path) != 1 || path ~ /[[:space:]\\047\"`]/)",
         "if (0)",
         1,
     );
