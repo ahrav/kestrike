@@ -12,12 +12,15 @@ mod transcription;
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
+use kestrike_tools::genmc::read_text;
+use kestrike_tools::genmc::transcription::transcription_drift;
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::paths::confined;
 use kestrike_tools::temp_dir::make_temp_dir;
-use kestrike_tools::text::{Text, newlines};
+use kestrike_tools::text::Text;
 
 use crate::scratch_support::scratch_root;
 
@@ -33,11 +36,21 @@ pub(crate) static ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
 pub(crate) static EXPECTED: LazyLock<Value> = LazyLock::new(|| parsed(DECLARATION));
 
 /// `read_repo` decodes the file at `path` under the checkout as UTF-8 and reads `\r\n` and a lone `\r`
-/// as `\n`.
+/// as `\n`; empty and `.` components of `path`, a trailing `/` among them, name nothing.
 pub(crate) fn read_repo(path: &str) -> String {
-    fs::read_to_string(ROOT.join(path))
-        .map(newlines)
+    read_text(&ROOT.join(Path::new(path).components().collect::<PathBuf>()))
         .unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// `joined` resolves a relative `file` against `package` and takes an absolute `file` as it stands,
+/// dropping empty and `.` components, as the judge joins a kernel or strength file to the package.
+pub(crate) fn joined(package: &str, file: &str) -> String {
+    let path: PathBuf = Path::new(package)
+        .join(file)
+        .components()
+        .filter(|component| *component != Component::CurDir)
+        .collect();
+    path.to_str().expect("a path of UTF-8").to_owned()
 }
 
 pub(crate) fn parsed(path: &str) -> Value {
@@ -114,28 +127,35 @@ pub(crate) fn entries() -> Vec<(&'static str, &'static Value)> {
         .collect()
 }
 
+/// `entry` is the last binding entry named `id`, the one a map keyed by id keeps.
 pub(crate) fn entry(id: &str) -> &'static Value {
     entries()
         .into_iter()
+        .rev()
         .find_map(|(name, entry)| (name == id).then_some(entry))
         .unwrap_or_else(|| panic!("no binding entry {id}"))
 }
 
 /// `transcription_files` returns the sorted, deduplicated checkout paths that `transcription_drift`
-/// reads for `declared`: strength and kernel paths carry the `package` prefix, and production paths
-/// are the declared values.
+/// reads for `declared`: strength and kernel paths are [`joined`] to the `package`, production paths
+/// are the declared values, and a side that is missing or null names no file.
 pub(crate) fn transcription_files(declared: &Value) -> Vec<String> {
     let package = string(member(declared, "package"));
     let mut files: Vec<String> = array(member(declared, "strengths"))
         .iter()
-        .map(|strength| format!("{package}/{}", string(member(strength, "file"))))
+        .map(|strength| joined(package, string(member(strength, "file"))))
         .collect();
+    fn site<'v>(binding: &'v Value, side: &str) -> Option<&'v Value> {
+        object(binding)
+            .get(side)
+            .filter(|site| !matches!(site, Value::Null))
+    }
     for binding in array(member(declared, "bindings")) {
-        if let Some(site) = object(binding).get("production") {
+        if let Some(site) = site(binding, "production") {
             files.push(string(member(site, "file")).to_owned());
         }
-        if let Some(site) = object(binding).get("kernel") {
-            files.push(format!("{package}/{}", string(member(site, "file"))));
+        if let Some(site) = site(binding, "kernel") {
+            files.push(joined(package, string(member(site, "file"))));
         }
     }
     files.sort_unstable();
@@ -143,21 +163,19 @@ pub(crate) fn transcription_files(declared: &Value) -> Vec<String> {
     files
 }
 
-/// `Scratch::new` creates a mode-0700 directory under the scratch root and stores its canonical path.
-/// `Drop` attempts recursive removal and ignores cleanup errors.
+/// `Scratch::new` creates a mode-0700 directory under the canonical path of the scratch root, so the
+/// stored path is canonical. `Drop` attempts recursive removal and ignores cleanup errors.
 pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
     pub(crate) fn new(label: &str) -> Self {
-        let made = make_temp_dir(&format!("kestrike-tools-genmc-{label}-"), scratch_root())
-            .expect("the scratch directory is made");
-        match made.canonicalize() {
-            Ok(canonical) => Self(canonical),
-            Err(error) => {
-                let _ = fs::remove_dir(&made);
-                panic!("{}: {error}", made.display());
-            }
-        }
+        let root = scratch_root()
+            .canonicalize()
+            .expect("the scratch root resolves");
+        Self(
+            make_temp_dir(&format!("kestrike-tools-genmc-{label}-"), &root)
+                .expect("the scratch directory is made"),
+        )
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -165,8 +183,16 @@ impl Scratch {
     }
 
     /// `write` creates missing parent directories with mode 0700 and writes `bytes` to the file at
-    /// `relative`; path normalization skips empty and `.` components of `relative`.
+    /// `relative`; path normalization skips empty and `.` components of `relative`. `write` panics
+    /// before creating directories or writing bytes if `relative` is absolute or contains `..`.
     pub(crate) fn write(&self, relative: &str, bytes: &[u8]) {
+        let inside = Path::new(relative)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
+        assert!(
+            inside,
+            "{relative} names a file outside the scratch directory"
+        );
         let path: PathBuf = self.0.join(relative).components().collect();
         let parent = path.parent().expect("a file has a directory");
         DirBuilder::new()
@@ -184,8 +210,9 @@ impl Drop for Scratch {
     }
 }
 
-/// `Checkout` copies each requested checkout file to the same relative path under the scratch root
-/// and retains its original bytes for restoration.
+/// `Checkout` copies each requested checkout file to the same relative path under its own scratch
+/// directory and retains its original bytes for restoration. `Checkout` reads a source only when
+/// [`confined`] places it under the checkout.
 pub(crate) struct Checkout {
     scratch: Scratch,
     files: Vec<(String, Vec<u8>)>,
@@ -197,8 +224,9 @@ impl Checkout {
         let files: Vec<(String, Vec<u8>)> = files
             .iter()
             .map(|file| {
-                let bytes =
-                    fs::read(ROOT.join(file)).unwrap_or_else(|error| panic!("{file}: {error}"));
+                let source = confined(&ROOT, Path::new(file))
+                    .unwrap_or_else(|refusal| panic!("{file}: {refusal}"));
+                let bytes = fs::read(source).unwrap_or_else(|error| panic!("{file}: {error}"));
                 scratch.write(file, &bytes);
                 (file.clone(), bytes)
             })
@@ -206,21 +234,18 @@ impl Checkout {
         Self { scratch, files }
     }
 
-    pub(crate) fn root(&self) -> &Path {
-        self.scratch.path()
-    }
-
-    /// `edited` writes `text` over the copy of `file`, calls `check` with the scratch root, and writes
-    /// the retained original bytes of `file` back before it returns the value of `check`.
-    pub(crate) fn edited<T>(&self, file: &str, text: &str, check: impl FnOnce(&Path) -> T) -> T {
+    /// `drift` writes `text` over the copy of `file`, reads the drift of the declaration under the
+    /// scratch directory, and writes the retained original bytes of `file` back before it returns the
+    /// drift or panics on a failed read.
+    pub(crate) fn drift(&self, file: &str, text: &str) -> Vec<String> {
         let (_, original) = self
             .files
             .iter()
             .find(|(copied, _)| copied == file)
             .unwrap_or_else(|| panic!("{file} is no file the scratch checkout copies"));
         self.scratch.write(file, text.as_bytes());
-        let checked = check(self.root());
+        let drift = transcription_drift(&EXPECTED, self.scratch.path());
         self.scratch.write(file, original);
-        checked
+        drift.expect("the sources read")
     }
 }

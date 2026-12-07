@@ -1,17 +1,20 @@
 use kestrike_tools::genmc::case::check_line;
+use kestrike_tools::python::str_of;
 use kestrike_tools::text::Text;
 
-use super::{EXPECTED, ROOT, array, member, members, object, package, read_repo, string};
+use super::{EXPECTED, ROOT, array, joined, member, members, object, package, read_repo, string};
 
 /// `falsifier_line` is the line of the `check!(` that carries the `check`th declared message of the
 /// case `case`: the nearest line at or above the first line that holds the message as a C string
 /// literal, with the kernel's lines split as Python's `str.splitlines` splits them.
 fn falsifier_line(case: &str, check: usize) -> usize {
     let declared = member(member(&EXPECTED, "cases"), case);
-    let file = format!("{}/{}", package(), string(member(declared, "file")));
+    let file = joined(package(), string(member(declared, "file")));
     let source = Text::from(read_repo(&file)).splitlines();
-    let message = string(&array(member(declared, "checks"))[check]);
-    let quoted = Text::from(format!("c\"{message}\""));
+    let message = str_of(&array(member(declared, "checks"))[check]);
+    let mut quoted = Text::from("c\"");
+    quoted.push_text(&message);
+    quoted.push_str("\"");
     let at = source
         .iter()
         .position(|line| line.contains(&quoted))

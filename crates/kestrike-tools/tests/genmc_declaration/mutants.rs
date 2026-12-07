@@ -57,14 +57,23 @@ pub(crate) fn table() -> Vec<(&'static str, Vec<Mutant>)> {
         .collect()
 }
 
-/// `mutated` returns the checkout's file at `path` with each replacement applied in order, each to
-/// a text that occurs once at its turn, and, when `keep` holds, the replaced texts appended in a
-/// trailing item `kept_elsewhere`, which stands outside every declared scope.
-pub(crate) fn mutated(path: &str, replacements: &[(&str, &str)], keep: bool) -> String {
+/// `mutated` returns the checkout's file at `path` with each replacement applied in order, each to a
+/// text that occurs exactly once at that step. On the first mismatch, `mutated` returns an error
+/// naming the old text, its match count and `path`. When `keep` is true, `mutated` appends the old
+/// texts in a trailing item `kept_elsewhere`, outside the mutated entry's item, so a check that only
+/// searched for the text would accept the mutant; a file-scoped entry passes `keep` false, since the
+/// trailer would add an occurrence inside its scope.
+pub(crate) fn mutated(
+    path: &str,
+    replacements: &[(&str, &str)],
+    keep: bool,
+) -> Result<String, String> {
     let mut text = read_repo(path);
     for (old, new) in replacements {
         let count = text.matches(old).count();
-        assert_eq!(count, 1, "{old:?} occurs {count} times in {path}");
+        if count != 1 {
+            return Err(format!("{old:?} occurs {count} times in {path}"));
+        }
         text = text.replace(old, new);
     }
     if keep {
@@ -74,7 +83,7 @@ pub(crate) fn mutated(path: &str, replacements: &[(&str, &str)], keep: bool) -> 
         }
         text.push_str("\n}\n");
     }
-    text
+    Ok(text)
 }
 
 #[test]
@@ -143,10 +152,13 @@ fn every_binding_entry_holds_and_each_of_its_mutants_drifts() {
                 .filter_map(|side| object(binding).get(side))
                 .filter(|site| truthy(site))
                 .all(|site| truthy(member(site, "scope")));
-            let changed = mutated(mutant.file, &mutant.replacements, scoped);
-            let drift = checkout.edited(mutant.file, &changed, |root| {
-                transcription_drift(&EXPECTED, root).expect("the sources read")
-            });
+            let drift = match mutated(mutant.file, &mutant.replacements, scoped) {
+                Ok(changed) => checkout.drift(mutant.file, &changed),
+                Err(stale) => {
+                    undrifted.push(format!("{name} {}: {stale}", mutant.kind));
+                    continue;
+                }
+            };
             let (_, symptom) = SYMPTOM
                 .iter()
                 .find(|(kind, _)| *kind == mutant.kind)

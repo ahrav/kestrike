@@ -4,14 +4,16 @@ use std::fs;
 use kestrike_tools::json::Value;
 
 use super::{
-    EXPECTED, ROOT, array, entries, entry, has, member, members, package, parsed, read_repo,
-    string, text, texts,
+    EXPECTED, ROOT, array, entries, entry, has, joined, member, members, package, parsed,
+    read_repo, string, text, texts,
 };
 
-fn expectations<'n>(pairs: impl IntoIterator<Item = (String, &'n str)>) -> BTreeMap<String, Value> {
+fn expectations<'n, N: Into<String>>(
+    pairs: impl IntoIterator<Item = (N, &'n str)>,
+) -> BTreeMap<String, Value> {
     pairs
         .into_iter()
-        .map(|(name, expect)| (name, text(expect)))
+        .map(|(name, expect)| (name.into(), text(expect)))
         .collect()
 }
 
@@ -33,16 +35,13 @@ fn the_declaration_names_the_pinned_route_and_cases() {
         &texts(&["-rc11", "--disable-estimation"])
     );
     let cases = member(&EXPECTED, "cases");
-    let qualification = expectations(
-        [
-            ("sb_sc", "positive"),
-            ("sb_prior_rmw", "positive"),
-            ("sb_relaxed", "violation"),
-            ("intrinsic_boundaries", "positive"),
-            ("wrap_falsifier", "violation"),
-        ]
-        .map(|(name, expect)| (name.to_owned(), expect)),
-    );
+    let qualification = expectations([
+        ("sb_sc", "positive"),
+        ("sb_prior_rmw", "positive"),
+        ("sb_relaxed", "violation"),
+        ("intrinsic_boundaries", "positive"),
+        ("wrap_falsifier", "violation"),
+    ]);
     let declared: BTreeMap<String, Value> = qualification
         .keys()
         .map(|name| (name.clone(), member(member(cases, name), "expect").clone()))
@@ -81,29 +80,23 @@ fn the_declaration_names_the_pinned_route_and_cases() {
     for name in ["grace1-claimmisencoded", "grace2-claimmisencoded"] {
         grace.insert(name.to_owned(), text("violation"));
     }
-    let cutoff = expectations(
-        [
-            ("cutoff-pinfirst", "positive"),
-            ("cutoff-cutofffirst", "violation"),
-            ("cutoff-admitted", "violation"),
-            ("cutoff-refused", "violation"),
-            ("cutoff-refusalkeeps", "violation"),
-            ("terminal-own", "positive"),
-            ("terminal-none", "violation"),
-            ("terminal-observed", "violation"),
-        ]
-        .map(|(name, expect)| (name.to_owned(), expect)),
-    );
-    let join = expectations(
-        [
-            ("join-production", "positive"),
-            ("join-relaxedobserve", "violation"),
-            ("join-relaxeddepart", "violation"),
-            ("join-earlydetach", "violation"),
-            ("join-ignoresobservers", "violation"),
-        ]
-        .map(|(name, expect)| (name.to_owned(), expect)),
-    );
+    let cutoff = expectations([
+        ("cutoff-pinfirst", "positive"),
+        ("cutoff-cutofffirst", "violation"),
+        ("cutoff-admitted", "violation"),
+        ("cutoff-refused", "violation"),
+        ("cutoff-refusalkeeps", "violation"),
+        ("terminal-own", "positive"),
+        ("terminal-none", "violation"),
+        ("terminal-observed", "violation"),
+    ]);
+    let join = expectations([
+        ("join-production", "positive"),
+        ("join-relaxedobserve", "violation"),
+        ("join-relaxeddepart", "violation"),
+        ("join-earlydetach", "violation"),
+        ("join-ignoresobservers", "violation"),
+    ]);
     let declared: BTreeMap<String, Value> = members(cases)
         .into_iter()
         .map(|(name, case)| (name.to_owned(), member(case, "expect").clone()))
@@ -175,7 +168,7 @@ fn the_declaration_names_the_pinned_route_and_cases() {
 #[test]
 fn the_kernel_stand_in_keeps_the_production_terminal_era() {
     let config = read_repo("crates/kestrike/src/storage/config.rs");
-    let stand_in = read_repo(&format!("{}/src/storage.rs", package()));
+    let stand_in = read_repo(&joined(package(), "src/storage.rs"));
     let line = "pub(crate) const ERA_TERMINAL: u64 = 1 << 63;";
     assert!(config.contains(line));
     assert!(stand_in.contains(line));

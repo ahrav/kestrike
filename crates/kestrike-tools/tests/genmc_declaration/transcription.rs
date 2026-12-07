@@ -3,23 +3,23 @@ use kestrike_tools::genmc::transcription::{check_transcription, transcription_dr
 use kestrike_tools::genmc::{bodies, normalized, read_decoded};
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::orderings::sites::SourceRefusal;
-use kestrike_tools::text::LONE_RETURN;
 
 use super::mutants::table;
 use super::{
-    Checkout, EXPECTED, ROOT, Scratch, array, member_mut, object_mut, package, read_repo,
+    Checkout, EXPECTED, ROOT, Scratch, array, joined, member_mut, object_mut, package, read_repo,
     transcription_files,
 };
 
 const REGISTER: &str = "crates/kestrike/src/storage/register.rs";
 const SEQUENCE: &str = "crates/kestrike/src/index/sequence.rs";
+const LONE_RETURN: &str = "a carriage return with no line feed behind it";
 
 fn kernel() -> String {
-    format!("{}/src/grace_kernel.rs", package())
+    joined(package(), "src/grace_kernel.rs")
 }
 
 fn cutoff() -> String {
-    format!("{}/src/cutoff_kernel.rs", package())
+    joined(package(), "src/cutoff_kernel.rs")
 }
 
 fn drift(declared: &Value) -> Vec<String> {
@@ -48,7 +48,10 @@ fn the_cutoff_control_is_the_production_entry_with_the_cutoff_read_first() {
         .iter()
         .find(|(name, _)| *name == "entry-cutoff-load")
         .expect("the entry entry-cutoff-load has mutants");
+    // The second mutant of `entry-cutoff-load` is the kernel edit that moves the cutoff load ahead of
+    // the pin; the production entrant with that edit and with `refusal_cfg` removed is the control.
     let (old, new) = list[1].replacements[0];
+    assert!(production[0].contains(&normalized(old)), "{old}");
     let refusal_cfg = normalized("#[cfg(not(refusal = \"keeps\"))]");
     let expected = production[0]
         .replace(&normalized(old), &normalized(new))
@@ -60,11 +63,7 @@ fn the_cutoff_control_is_the_production_entry_with_the_cutoff_read_first() {
 fn an_unbound_strength_a_wrong_kind_or_a_production_file_outside_the_transcribed_list_drifts() {
     let kernel = kernel();
     let checkout = Checkout::new("unbound", &transcription_files(&EXPECTED));
-    let edited = |file: &str, text: &str| {
-        checkout.edited(file, text, |root| {
-            transcription_drift(&EXPECTED, root).expect("the sources read")
-        })
-    };
+    let edited = |file: &str, text: &str| checkout.drift(file, text);
     let cutoff = read_repo(&kernel).replacen(
         "    const COMMIT: Ordering = Ordering::SeqCst;\n",
         "    const COMMIT: Ordering = Ordering::SeqCst;\n    const CUTOFF: Ordering = Ordering::SeqCst;\n",
@@ -136,7 +135,11 @@ fn an_unbound_strength_a_wrong_kind_or_a_production_file_outside_the_transcribed
         "    S::fence_claim();\n    // SLOT.claimed.load(S::CLAIM_LOAD);\n",
         1,
     );
+    assert_ne!(commented, read_repo(&kernel));
     assert_eq!(edited(&kernel, &commented), Vec::<String>::new());
+    // Quote, comment and bracket delimiters inside char and string literals are literal contents: the
+    // lexer consumes each literal whole, so the bound store and the scope and argument list that hold
+    // it stay intact.
     let store = "        sequence.store(stable + 1, Ordering::SeqCst);\n";
     let sequence = read_repo(SEQUENCE);
     let literals = sequence.replacen(
@@ -149,6 +152,9 @@ fn an_unbound_strength_a_wrong_kind_or_a_production_file_outside_the_transcribed
     );
     assert_ne!(literals, sequence);
     assert_eq!(edited(SEQUENCE, &literals), Vec::<String>::new());
+    // After a char literal with a `\x` or `\u{...}` escape, or after a lifetime such as `'r`, the lexer
+    // reads the following quoted string as one literal, so its `/*` is text and the bound store stays
+    // visible to the drift check.
     for prefix in [
         r#"let _ = ['\x41','"']; let _ = "/*";"#,
         r#"let _ = ['\u{0_41}','"']; let _ = "/*";"#,
