@@ -343,9 +343,10 @@ the Python file at `<path>`, and touches no other row file. By the row files the
 tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
 the file's row file as it is; the row files are lowered to the tip's counts by a change of their own.
 Beside the case, the tool `python-rise` fails a range of commits in which a commit adds a Python file or
-adds more lines to one than it removes, unless that commit sets the file's row file to the file's count,
-so the room a shrunk file leaves under its row file takes no later lines;
-[The Python rise check](#the-python-rise-check) states its rule.
+adds more lines to one than it removes, unless that commit sets the file's row file to the file's count.
+It holds the ranges it is run on: a caller starts it by hand with the range to judge, and a workflow,
+a lane or a hook that starts it is a change of its own. [The Python rise check](#the-python-rise-check)
+states its rule.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
@@ -804,7 +805,11 @@ Git resolves to one commit, and a `BASE` that the walk from the head along first
 is refused. Git finds the repository from the caller's working directory and Git environment. The tool
 reads commits, and of the work tree only the attributes by which Git decides whether it counts a path's
 lines: an attribute that marks a `.py` path as binary makes its change fail as one Git counts no lines
-for. In a commit, a path whose name ends in `.py` fails in three cases:
+for. A merge commit is compared with its first parent, so what the merge brings in from its other
+parents is judged as the merge's own change. The base to name is a commit on the head's first-parent
+line: for a merge of a branch into its target, the target's tip ahead of the merge, which is the
+merge's first parent; for a branch that merged its target into itself, the point on the branch's own
+first-parent line where it left the target. In a commit, a path whose name ends in `.py` fails in three cases:
 
 - The commit adds the path. The difference is read with renames turned off, so a renamed file is a
   deleted path and an added one.
@@ -826,9 +831,9 @@ that the change's entry names grants it is the reviewers' to read.
 
 | Exit | Cause | Output |
 | --- | --- | --- |
-| 0 | No commit of the range holds a fault | One line on standard output: `python-rise: BASE..HEAD: N commits read, M Python files changed`, with both full ids, the count of commits on the line and the count of distinct `.py` paths they add, change or delete |
-| 1 | A commit of the range holds a fault | One line on standard error for each failing file of each commit, oldest commit first and by path within a commit: `python-rise: COMMIT PATH: +A -R lines: FAULT`, with the commit's full id and, where the commit sets the row file without lifting the fault, the row file and what it holds |
-| 2 | `BASE` or `HEAD` names no single commit, `BASE` is off the head's first-parent line, Git does not start or exits with a failure, or a reply of Git has another form than the tool reads; a refused command line | One line on standard error, `python-rise: REASON`; for a refused command line the usage and `python-rise: error: REASON` |
+| 0 | No commit of the range holds a fault | One line on standard output: `python-rise: BASE..HEAD: N commits read, M Python files changed`, with both full ids, the count of commits on the line and the count of distinct `.py` paths they add, change or delete; a count of one reads `1 commit read` and `1 Python file changed` |
+| 1 | A commit of the range holds a fault | One line on standard error for each failing file of each commit, oldest commit first and by path within a commit: `python-rise: COMMIT PATH: +A -R lines: FAULT`, with the commit's full id, or `python-rise: COMMIT PATH: lines not counted, Git reads the file as binary: FAULT` where Git counts none. Where the commit sets the row file without lifting the fault, the line goes on with the row file's path and its count beside the file's, its bytes where they are no count, that it holds more than 64 bytes, or that it or the Python file is no regular file |
+| 2 | `BASE` or `HEAD` names no single commit, `BASE` is off the head's first-parent line, Git does not start or exits with a failure, or a reply of Git has another form than the tool reads, a Git that exits 0 included; a refused command line | One line on standard error, `python-rise: REASON`; for a refused command line the usage and `python-rise: error: REASON` |
 | 120 | A write to standard output or standard error fails | The error on standard error, where that stream takes it |
 
 Every fault of the range is named in one run. A path's control characters and bytes that are no UTF-8

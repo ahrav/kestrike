@@ -7,6 +7,9 @@
 /// The directory of the row files, from the checkout's top level, with its closing slash.
 pub const ROWS: &str = "crates/kestrike-tools/tests/python_lines/rows/";
 
+/// The most bytes a row file holds. A ceiling of 64 bits takes 20 digits and one line feed.
+pub const ROW_BYTES: u64 = 64;
+
 /// `row_path` returns the checkout-relative row-file path for `python`.
 pub fn row_path(python: &[u8]) -> Vec<u8> {
     [ROWS.as_bytes(), python, b".lines"].concat()

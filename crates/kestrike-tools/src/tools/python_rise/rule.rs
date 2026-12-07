@@ -5,7 +5,7 @@
 //! only where the commit sets it and its count equals the file's count of line feed bytes at the
 //! commit.
 
-use super::rows::ceiling;
+use super::rows::{ROW_BYTES, ceiling};
 
 /// `Some((added, removed))` holds Git's line counts; `None` means Git omitted the counts, as it
 /// does for binary files.
@@ -59,6 +59,12 @@ pub fn fault(change: &Change) -> Option<String> {
         Row::Kept => String::new(),
         Row::Irregular => {
             format!("; the row file {row} or the Python file is no regular file at the commit")
+        }
+        Row::Set { held, .. } if u64::try_from(held.len()).is_ok_and(|size| size > ROW_BYTES) => {
+            format!(
+                "; the row file {row} holds more than {ROW_BYTES} bytes at the commit, where a \
+                 count of lines and one line feed take 21 at most"
+            )
         }
         Row::Set { held, lines } => match ceiling(held) {
             Some(count) if count == *lines => return None,

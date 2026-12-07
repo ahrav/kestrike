@@ -87,6 +87,10 @@ fn a_first_parent_listing_or_a_commit_s_name_of_another_form_is_refused() {
         format!("{head} {base} x\n"),
         format!("{head}  {base}\n"),
         format!("{head} {other}\n{base}\n"),
+        format!("{head} {base}\n{base}"),
+        format!("{head} {base}\r\n{base}\r\n"),
+        format!("{head} {base}\n{base}\nx\n"),
+        format!("{head} {base}\n{base} {other}\n{base}\n"),
     ] {
         let environ = stood_in(&repo, "rev-list", reply.as_bytes(), "", 0);
         assert_eq!(
@@ -144,31 +148,34 @@ fn a_blob_git_does_not_read_and_a_git_child_that_fails_are_refused() {
             "{reply:?}"
         );
     }
+    let compared = "diff-tree -r -z --no-renames --no-relative --ignore-submodules=none";
     for (word, command) in [
         (
             "rev-parse",
-            "rev-parse --verify --end-of-options".to_owned(),
+            format!("rev-parse --verify --end-of-options {base}^{{commit}}"),
         ),
         (
             "rev-list",
-            format!("rev-list --first-parent --parents {head}"),
+            format!("rev-list --first-parent --parents {head} --"),
         ),
         (
             "--raw",
-            "diff-tree -r -z --no-renames --no-relative".to_owned(),
+            format!("{compared} --raw --no-abbrev {base} {head} --"),
         ),
         (
             "--numstat",
-            "diff-tree -r -z --no-renames --no-relative".to_owned(),
+            format!(
+                "{compared} --numstat --no-textconv --no-ext-diff --diff-algorithm=myers {base} \
+                 {head} --"
+            ),
         ),
         ("cat-file", "cat-file --batch".to_owned()),
     ] {
         let environ = stood_in(&repo, word, b"", "fatal: no\nobject\n", 3);
-        let refusal = read_in(&environ, &base, &head).expect_err("the Git child fails");
-        assert!(
-            refusal.starts_with(&format!("git {command}"))
-                && refusal.ends_with(": fatal: no\nobject"),
-            "{word}: {refusal}"
+        assert_eq!(
+            read_in(&environ, &base, &head),
+            Err(format!("git {command}: fatal: no\nobject")),
+            "{word}: the refusal names every word of the command"
         );
     }
 }

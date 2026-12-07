@@ -4,7 +4,10 @@
 use kestrike_tools::tools::python_rise::ROWS;
 
 use super::history::{row, started, stood_in};
-use crate::pre_push_checks::push::{BINARY, finished, spawn_with_input};
+use std::fs::File;
+use std::process::Stdio;
+
+use crate::pre_push_checks::push::{BINARY, Tool, finished, spawn_with_input};
 use crate::scan_research_artifacts::Repo;
 
 const FILE: &str = "scripts/a.py";
@@ -224,8 +227,38 @@ fn a_git_error_of_two_lines_is_one_line_on_standard_error() {
             Some(2),
             "",
             format!(
-                "python-rise: git rev-list --first-parent --parents {head}: fatal: no\\nobject\n"
+                "python-rise: git rev-list --first-parent --parents {head} --: fatal: \
+                 no\\nobject\n"
             )
         )
     );
+}
+
+#[test]
+fn a_failed_write_of_the_verdict_or_of_a_fault_exits_120() {
+    let (repo, base) = held("unwritten");
+    let start = |stdout: Stdio, stderr: Stdio| {
+        let mut command = repo.command(BINARY);
+        command
+            .arg(&repo.temp)
+            .arg("python-rise")
+            .args(["--base", &base])
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr);
+        finished(Tool::from(command.spawn().expect("the tool starts")))
+    };
+    let read_only = || Stdio::from(File::open("/dev/null").expect("the null device opens"));
+    let passing = start(read_only(), Stdio::piped());
+    assert_eq!(passing.code, Some(120), "{}", passing.stderr);
+    assert!(
+        passing.stderr.starts_with("python-rise: standard output: "),
+        "{}",
+        passing.stderr
+    );
+    repo.commit(&[("scripts/new.py", "a = 1\n")]);
+    let failing = start(Stdio::piped(), read_only());
+    assert_eq!((failing.code, failing.stdout.as_str()), (Some(120), ""));
+    let control = start(Stdio::piped(), Stdio::piped());
+    assert_eq!(control.code, Some(1), "{}", control.stderr);
 }

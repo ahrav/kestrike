@@ -13,5 +13,5 @@ mod rule;
 
 pub use command::run;
 pub use range::{Range, Refusal, read};
-pub use rows::{ROWS, ceiling, feeds, row_path};
+pub use rows::{ROW_BYTES, ROWS, ceiling, feeds, row_path};
 pub use rule::{Change, Counts, Row, fault, shown};

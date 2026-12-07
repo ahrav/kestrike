@@ -7,7 +7,7 @@
 //! completely.
 
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 
 use super::rows::{feeds, row_path};
@@ -102,32 +102,44 @@ fn commit(environ: &Environ, option: &str, rev: &OsStr) -> Result<String, Refusa
 ///
 /// # Errors
 ///
-/// `line` refuses a `base` that the walk from `head` along first parents does not reach, a
-/// listing whose next commit is not the first parent of the one before, and a line that holds a
-/// word other than a full object id.
+/// `line` refuses a `base` that the walk from `head` along first parents does not reach. It
+/// refuses a listing, read to its end, whose last line lacks its line feed, whose next commit is
+/// not the first parent of the one before, or that holds a word other than a full object id.
 fn line(environ: &Environ, base: &str, head: &str) -> Result<Vec<(String, String)>, Refusal> {
-    let listed = git::git(environ, &["rev-list", "--first-parent", "--parents", head])?;
+    let args = ["rev-list", "--first-parent", "--parents", head, "--"];
+    let listed = git::git(environ, &args)?;
+    let form = || {
+        Refusal::Input(format!(
+            "git rev-list --first-parent --parents {head}: a line has another form"
+        ))
+    };
+    let rows = match listed.strip_suffix('\n') {
+        Some(rows) => rows.split('\n').collect(),
+        None if listed.is_empty() => Vec::new(),
+        None => return Err(form()),
+    };
     let mut pairs = Vec::new();
-    let mut next = head;
-    for row in listed.lines() {
+    let mut next = Some(head);
+    let mut reached = false;
+    for row in rows {
         let mut ids = row.split(' ');
         let commit = ids.next().unwrap_or_default();
-        if commit != next || !row.split(' ').all(is_object_id) {
-            return Err(Refusal::Input(format!(
-                "git rev-list --first-parent --parents {head}: a line has another form"
-            )));
+        if next != Some(commit) || !row.split(' ').all(is_object_id) {
+            return Err(form());
         }
-        if commit == base {
-            pairs.reverse();
-            return Ok(pairs);
+        reached |= commit == base;
+        next = ids.next();
+        if let (false, Some(parent)) = (reached, next) {
+            pairs.push((parent.to_owned(), commit.to_owned()));
         }
-        let Some(parent) = ids.next() else { break };
-        pairs.push((parent.to_owned(), commit.to_owned()));
-        next = parent;
     }
-    Err(Refusal::Input(format!(
-        "the base {base} is not on the first-parent line of the head {head}"
-    )))
+    if !reached {
+        return Err(Refusal::Input(format!(
+            "the base {base} is not on the first-parent line of the head {head}"
+        )));
+    }
+    pairs.reverse();
+    Ok(pairs)
 }
 
 fn stdout(environ: &Environ, args: &[&str]) -> Result<Vec<u8>, Refusal> {
@@ -169,7 +181,7 @@ fn entries(
     commit: &str,
 ) -> Result<HashMap<Vec<u8>, Entry>, Refusal> {
     let mut args = COMPARED.to_vec();
-    args.extend(["--raw", "--no-abbrev", parent, commit]);
+    args.extend(["--raw", "--no-abbrev", parent, commit, "--"]);
     let reply = stdout(environ, &args)?;
     let refused = || other("--raw", parent, commit);
     let fields = records(&reply).ok_or_else(refused)?;
@@ -220,6 +232,7 @@ fn counts(
         "--diff-algorithm=myers",
         parent,
         commit,
+        "--",
     ]);
     let reply = stdout(environ, &args)?;
     let refused = || other("--numstat", parent, commit);
@@ -285,7 +298,9 @@ fn row(
 /// `read` judges the commits on the first-parent line from `base`, excluded, to `head`,
 /// included, each against its first parent, with every Git child started in `environ`. It
 /// counts the lines of a commit only where the commit adds or changes a path ending in `.py`,
-/// and reads a row file only for a change that fails without it.
+/// and reads a row file only for a change that fails without it. Each child gets an empty
+/// `GIT_GRAFT_FILE`, a path that names no file, so Git reads each commit's stored parents, and
+/// `--` behind the revisions of each listing keeps a file named as a commit's id out of them.
 ///
 /// # Errors
 ///
@@ -293,6 +308,9 @@ fn row(
 /// off the first-parent line of `head`, for a Git child that does not start or exits with a
 /// failure, and for a reply of another form than its reader takes.
 pub fn read(environ: &Environ, base: &OsStr, head: &OsStr) -> Result<Range, Refusal> {
+    let mut ungrafted = environ.clone();
+    crate::environ::set(&mut ungrafted, "GIT_GRAFT_FILE", OsString::new());
+    let environ = &ungrafted;
     let base = commit(environ, "--base", base)?;
     let head = commit(environ, "--head", head)?;
     let pairs = line(environ, &base, &head)?;

@@ -48,14 +48,14 @@ fn help() -> String {
          lines to it than it removes, and where Git counts no lines for it, as for a file Git\n\
          reads as binary. A commit passes for the Python file at PATH where it also adds the row\n\
          file {ROWS}PATH.lines\n\
-         or changes its bytes, and that row file holds, at the commit, the file's count of line\n\
-         feed bytes at the commit.\n\n\
+         or changes its bytes, both are regular files at the commit, and that row file holds\n\
+         the file's count of line feed bytes at the commit.\n\n\
          Exit 0 with one line on standard output: the base, the head, the count of commits read\n\
          and the count of Python files they add, change or delete. Exit 1 with one line on\n\
          standard error for each failing file of each commit: the commit, the path, the lines\n\
          added and removed, and the fault. Exit 2 with one line on standard error where BASE or\n\
-         HEAD names no single commit, where BASE is off the first-parent line of HEAD, and where\n\
-         Git fails.\n\n\
+         HEAD names no single commit, where BASE is off the first-parent line of HEAD, where Git\n\
+         fails, and where a reply of Git has another form than the tool reads.\n\n\
          optional arguments:\n  \
          -h, --help   show this help message and exit\n  \
          --base BASE  the commit ahead of the first commit read\n  \

@@ -13,15 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use kestrike_tools::tools::python_rise::{ROWS, feeds};
+use kestrike_tools::tools::python_rise::{ROW_BYTES, ROWS, feeds};
 
 use super::rule::{Row, faults};
 
 /// `tracked` requires Git's listing to contain this path.
 const ANCHOR: &str = "crates/kestrike-tools/tests/python_lines/mod.rs";
-
-/// The most bytes a row file holds. A ceiling of 64 bits takes 20 digits and one line feed.
-const ROW_BYTES: u64 = 64;
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

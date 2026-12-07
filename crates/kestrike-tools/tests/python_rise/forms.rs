@@ -99,7 +99,7 @@ fn a_python_path_or_a_row_file_that_is_a_link_or_a_gitlink_gets_no_exception() {
     let commit = repo.git(&["rev-parse", "HEAD"]);
     repo.stage("160000", &commit, b"vendored.py");
     repo.git(&["config", "diff.ignoreSubmodules", "all"]);
-    let vendored = repo.commit(&[("crates/demo/src/lib.rs", "// one\n")]);
+    let vendored = repo.commit(&[(row("vendored.py").as_str(), "1\n")]);
     let count = repo.blob(b"1\n");
     repo.stage("120000", &count, row("scripts/new.py").as_bytes());
     let rowed = repo.commit(&[("scripts/new.py", "a = 1\n")]);
@@ -117,7 +117,10 @@ fn a_python_path_or_a_row_file_that_is_a_link_or_a_gitlink_gets_no_exception() {
                 "{linked} scripts/link.py: +1 -0 lines: {}",
                 irregular("scripts/link.py")
             ),
-            format!("{vendored} vendored.py: +1 -0 lines: the commit adds the file"),
+            format!(
+                "{vendored} vendored.py: +1 -0 lines: {}",
+                irregular("vendored.py")
+            ),
             format!(
                 "{rowed} scripts/new.py: +1 -0 lines: {}",
                 irregular("scripts/new.py")
@@ -214,5 +217,50 @@ fn a_path_an_attribute_marks_as_binary_fails_where_it_changes() {
         faults(&repo, &head, &nul),
         [] as [&str; 0],
         "under an attribute that marks the path as text Git counts the lines of a file with a NUL"
+    );
+}
+
+#[test]
+fn a_graft_and_a_file_named_as_a_commit_leave_the_range_as_the_commits_store_it() {
+    let (repo, base) = held("stored");
+    let shrunk = repo.commit(&[(FILE, "one\n")]);
+    let grown = repo.commit(&[(FILE, "one\ntwo\nthree\n")]);
+    let plain = faults(&repo, &base, &grown);
+    assert_eq!(
+        plain,
+        [format!(
+            "{grown} {FILE}: +2 -0 lines: the commit adds more lines than it removes"
+        )]
+    );
+    repo.write(b".git/info/grafts", format!("{grown} {base}\n").as_bytes());
+    let listed = repo.git(&["rev-list", "--first-parent", &format!("{base}..{grown}")]);
+    assert_eq!(
+        listed, grown,
+        "under the graft Git's own walk leaves the shrinking commit {shrunk} out"
+    );
+    assert_eq!(faults(&repo, &base, &grown), plain, "the graft is unread");
+    for id in [&grown, &shrunk, &base] {
+        repo.write(id.as_bytes(), b"");
+    }
+    assert_eq!(
+        faults(&repo, &base, &grown),
+        plain,
+        "a file of the work tree named as a commit's id stays out of the revisions"
+    );
+}
+
+#[test]
+fn a_row_file_past_the_bound_lifts_no_fault_and_is_named_by_the_bound() {
+    let (repo, base) = held("long");
+    let long = "4".repeat(100_000);
+    let head = repo.commit(&[(FILE, "one\n2\n2b\nthree\n"), (row(FILE).as_str(), &long)]);
+    assert_eq!(
+        faults(&repo, &base, &head),
+        [format!(
+            "{head} {FILE}: +2 -1 lines: the commit adds more lines than it removes; the row \
+             file {} holds more than 64 bytes at the commit, where a count of lines and one \
+             line feed take 21 at most",
+            row(FILE)
+        )]
     );
 }
