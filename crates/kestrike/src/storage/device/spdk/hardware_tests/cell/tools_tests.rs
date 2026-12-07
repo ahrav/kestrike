@@ -172,6 +172,7 @@ const FULL_FILL: &str = "storage::device::spdk::hardware_tests::cell::commands_t
 const NO_IOMMU_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit";
 const DIGEST_MISMATCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_exits_1_with_no_open_line_where_its_owner_confirms_another_workload_than_start_read";
 const DIGEST_MATCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_opens_where_its_owner_confirms_the_workload_start_read";
+const DIGEST_HELD: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_digest_case_reads_its_child_s_result_from_its_captured_output_and_the_descriptor_it_made";
 const IDENTITY: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::each_command_forwards_the_process_s_own_identity_to_its_guard";
 const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
 const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
@@ -234,6 +235,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (NO_IOMMU_LAUNCH, 3),
         (DIGEST_MISMATCH, 1),
         (DIGEST_MATCH, 1),
+        (DIGEST_HELD, 2),
         (IDENTITY, 5),
         (UNFINISHED, 2),
     ];

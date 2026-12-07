@@ -7823,31 +7823,57 @@ fn owner_confirmed(
 }
 
 const DIGEST_LAUNCH: &str = "KESTRIKE_CELL_CASE_DIGEST_LAUNCH";
+const ENDED: &str = "ENDED";
+const ERR_BYTES: u64 = 1 << 20;
 
 fn confirmed_in_child(case: &str, loaded: &str) -> Option<(String, String, String)> {
-    if let Some(dir) = std::env::var_os(DIGEST_LAUNCH) {
+    confirmed_in_child_behind(case, loaded, |_| ())
+}
+
+fn confirmed_in_child_behind(
+    case: &str,
+    loaded: &str,
+    behind: impl FnOnce(&Path),
+) -> Option<(String, String, String)> {
+    use std::io::{Read, Seek};
+    if std::env::var_os(DIGEST_LAUNCH).is_some() {
         let _quiet = super::binding::spawn_quiet();
         let (bound, steps) = (Bound::on("nvme"), Steps::default());
         let (exit, shown, stopped) = owner_confirmed(&bound, &steps, loaded, 0);
         let released = released_steps(&steps);
         let standing = bound.record().is_some();
         let ended = format!("{exit} {shown} {stopped:?} {released:?} {standing}");
-        super::owner_tests::put(&Path::new(&dir).join("ended"), ended.as_bytes()).unwrap();
+        super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &ended).unwrap();
         return None;
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
-    let err = std::fs::File::create_new(scratch.path().join("err")).unwrap();
+    let mut created = std::fs::OpenOptions::new();
+    let created = created.read(true).write(true).create_new(true);
+    let err = created.open(scratch.path().join("err")).unwrap();
+    let mut kept = err.try_clone().unwrap();
     let (ended, out) = child_read(
         case,
         |child| {
-            child.env(DIGEST_LAUNCH, scratch.path()).stderr(err);
+            child.env(DIGEST_LAUNCH, "1").stderr(err);
         },
         true,
     );
     assert!(ended.success(), "{case}: {ended}");
-    let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).unwrap();
-    Some((read("ended"), out, read("err")))
+    behind(scratch.path());
+    let prefix = format!("{ENDED} ");
+    let lines = out.lines().filter_map(|line| line.strip_prefix(&prefix));
+    let lines: Vec<&str> = lines.collect();
+    let [ended] = lines[..] else {
+        panic!("{case}: one {ENDED} line: {out}")
+    };
+    let ended = ended.to_owned();
+    let size = kept.metadata().unwrap().len();
+    assert!(size <= ERR_BYTES, "{case}: {size} bytes of error stream");
+    let mut err = String::new();
+    kept.rewind().unwrap();
+    kept.read_to_string(&mut err).unwrap();
+    Some((ended, out, err))
 }
 
 fn open_lines(out: &str) -> Vec<&str> {
@@ -7856,23 +7882,55 @@ fn open_lines(out: &str) -> Vec<&str> {
         .collect()
 }
 
+fn unwound_with_no_open_line((ended, out, err): &(String, String, String)) {
+    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release whole\"] false");
+    assert_eq!(*ended, unwound, "{err}");
+    assert_eq!(open_lines(out), Vec::<&str>::new(), "{out}");
+    let named = "KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload";
+    assert_eq!(err.matches(named).count(), 1, "{err}");
+}
+
+fn changed_digest() -> String {
+    let changed = include_str!("fixtures/workload.json").replace("[1, 3]", "[3, 1]");
+    let loaded = super::tools::sha256_of(changed.as_bytes());
+    assert_ne!(loaded, loaded_digest());
+    loaded
+}
+
 #[test]
 fn start_exits_1_with_no_open_line_where_its_owner_confirms_another_workload_than_start_read() {
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "start_exits_1_with_no_open_line_where_its_owner_confirms_another_workload_than_start_read",
     );
-    let changed = include_str!("fixtures/workload.json").replace("[1, 3]", "[3, 1]");
-    let loaded = super::tools::sha256_of(changed.as_bytes());
-    assert_ne!(loaded, loaded_digest());
-    let Some((ended, out, err)) = confirmed_in_child(case, &loaded) else {
+    let Some(read) = confirmed_in_child(case, &changed_digest()) else {
         return;
     };
-    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release whole\"] false");
-    assert_eq!(ended, unwound, "{err}");
-    assert_eq!(open_lines(&out), Vec::<&str>::new(), "{out}");
-    let named = "KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload";
-    assert_eq!(err.matches(named).count(), 1, "{err}");
+    unwound_with_no_open_line(&read);
+}
+
+/// A decoy `ended` file and an empty file renamed over `err`, both made after the child exits, leave the case's result unchanged.
+#[test]
+fn a_digest_case_reads_its_child_s_result_from_its_captured_output_and_the_descriptor_it_made() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_digest_case_reads_its_child_s_result_from_its_captured_output_and_the_descriptor_it_made",
+    );
+    let replaced = |scratch: &Path| {
+        for (name, decoy) in [("ended", "0 0 [] [] true"), ("err", "")] {
+            let planted = scratch.join(format!("{name}.decoy"));
+            super::owner_tests::put(&planted, decoy.as_bytes()).unwrap();
+            std::fs::rename(planted, scratch.join(name)).unwrap();
+        }
+    };
+    let loaded = changed_digest();
+    for behind in [None, Some(&replaced)] {
+        let between = |scratch: &Path| behind.into_iter().for_each(|replaced| replaced(scratch));
+        let Some(read) = confirmed_in_child_behind(case, &loaded, between) else {
+            return;
+        };
+        unwound_with_no_open_line(&read);
+    }
 }
 
 #[test]
