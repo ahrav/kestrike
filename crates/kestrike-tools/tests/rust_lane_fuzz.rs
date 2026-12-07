@@ -1,0 +1,327 @@
+//! Each frame run gets a fresh worker build record. A record with build flags shows that
+//! the lane reached the worker build even when the lane exits with a failure.
+
+#![cfg(target_os = "linux")]
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::Path;
+use std::time::Duration;
+
+use kestrike_tools::json::{self, Value};
+
+use crate::fis_support::member;
+use crate::pre_push_checks::push::{Run, top};
+use crate::restart::executable;
+use crate::rust_lane::Lane;
+use crate::rust_lane_loom::library_test_units;
+
+const LIMIT: Duration = Duration::from_secs(120);
+
+const PLANNED: &str = r#"#!/usr/bin/env bash
+set -eu
+if [[ $1 == --seeds ]]; then
+  names=(one)
+  if [[ -f $STUB_FUZZ_PLAN/$2.seeds ]]; then mapfile -t names < "$STUB_FUZZ_PLAN/$2.seeds"; fi
+  for name in "${names[@]}"; do printf %s "$name" > "$3/$name.input"; done
+  exit 0
+fi
+target=$2
+while [[ $1 != -- ]]; do shift; done
+shift
+if [[ $target == planted ]]; then
+  printf '%s\n' 'fuzz: audited and tore down planted: planted: complete violation' '==1== ERROR: libFuzzer: deadly signal' >&2
+  exit 1
+fi
+for arg do
+  if [[ $arg == -max_total_time=* ]]; then
+    shopt -s nullglob dotglob
+    entries=("${!#}"/*)
+    printf 'INFO: seed corpus: files: %s min: 1b max: 1b\nDone 500 runs in 20 second(s)\n' "${#entries[@]}" >&2
+    cat "$STUB_FUZZ_PLAN/$target.line" >&2
+    exit 0
+  fi
+done
+printf 'fuzz: %s executed=%s pass=%s unsuccessful=0 invalid=0 incomplete=0 unsupported=0 failure=0\n' "$target" "$#" "$#" >&2
+"#;
+
+#[derive(Default)]
+struct Answers {
+    build_exit: u8,
+    worker_exit: u8,
+    fuzz_exit: u8,
+    frame_exit: u8,
+    seeds_only: bool,
+    worker: Option<&'static str>,
+}
+
+fn campaign(lane: &Lane, answers: Answers, env: &[(&str, &OsStr)]) -> (Run, String) {
+    let mut git = lane.command("git");
+    git.current_dir(top())
+        .args(["-C", "crates/kestrike/fuzz", "ls-files", "corpus/frame"]);
+    let listed = lane.run_within(git, LIMIT);
+    assert_eq!(listed.code, Some(0), "{listed:?}");
+    let seeds = listed.stdout.lines().count();
+    let runs = if answers.seeds_only { seeds + 1 } else { 1000 };
+    let run = lane.path("run");
+    fs::write(
+        &run,
+        format!(
+            "INFO: seed corpus: files: {seeds} min: 1b max: 1b\nDone {runs} runs in 61 second(s)\n"
+        ),
+    )
+    .unwrap();
+    let worker = lane.bin().join("sim_worker");
+    let default = format!(
+        "#!/usr/bin/env bash\ncase \"$1\" in\n  --seeds) touch \"$3/upload.input\"; exit {} ;;\n  --fuzz) exit {} ;;\nesac\nexit 0\n",
+        answers.worker_exit, answers.fuzz_exit
+    );
+    executable(&worker, answers.worker.unwrap_or(&default));
+    let path = json::line(&Value::String(worker.to_str().unwrap().into())).replace('\'', "'\\''");
+    let cargo = format!(
+        r#"#!/usr/bin/env bash
+case " $* " in
+  *" fuzz --version "*) echo "cargo-fuzz $CARGO_FUZZ"; exit 0 ;;
+  *" --test sim_worker "*)
+    if [ -n "${{CARGO_ENCODED_RUSTFLAGS+set}}" ]; then echo "encoded=[$CARGO_ENCODED_RUSTFLAGS] RUSTFLAGS=[$RUSTFLAGS]"; else echo "encoded unset RUSTFLAGS=[$RUSTFLAGS]"; fi > "$STUB_BUILD_ENV"
+    echo "units=[${{CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}}]" >> "$STUB_BUILD_ENV"
+    echo '{{"reason": "compiler-artifact", "target": {{"name": "sim_worker"}}, "executable": {path}}}'; exit {} ;;
+  *" fuzz run "*" frame "*) [ -z "${{STUB_FRAME_ARGS:-}}" ] || printf '%s\n' "$@" > "$STUB_FRAME_ARGS"; cat "$STUB_RUN"; exit {} ;;
+  *) cat "$STUB_RUN"; exit 0 ;;
+esac
+"#,
+        answers.build_exit, answers.frame_exit
+    );
+    executable(&lane.bin().join("cargo"), &cargo);
+    executable(
+        &lane.bin().join("nm"),
+        "#!/usr/bin/env bash\nprintf '0000 T __asan_init\\n0000 T LLVMFuzzerRunDriver\\n'\n",
+    );
+    let record = lane.path("campaign-build-env.txt");
+    let mut command = lane.lane(top(), Path::new("scripts/rust-lane.sh"), &["fuzz"]);
+    command
+        .envs(env.iter().copied())
+        .env("STUB_RUN", run)
+        .env("STUB_BUILD_ENV", &record);
+    let step = lane.run_within(command, LIMIT);
+    let recorded = match fs::read_to_string(&record) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        Err(e) => panic!("{}: {e}", record.display()),
+    };
+    (step, recorded)
+}
+
+#[test]
+fn a_worker_target_credits_only_with_a_generated_pass() {
+    for (changed, checkpoint) in [
+        ("", ""),
+        ("campaign", " nonseed_pass=0"),
+        ("record", " nonseed_pass=0"),
+        ("wire", ""),
+    ] {
+        let lane = Lane::new();
+        let plan = lane.path("plan");
+        fs::DirBuilder::new().mode(0o700).create(&plan).unwrap();
+        for (target, whole) in [
+            ("campaign", " nonseed_pass=3"),
+            ("record", " nonseed_pass=7"),
+            ("wire", " nonseed_pass=9"),
+        ] {
+            let suffix = if target == changed { checkpoint } else { whole };
+            fs::write(plan.join(format!("{target}.line")), format!("fuzz: {target} executed=500 pass=300 unsuccessful=0 invalid=200 incomplete=0 unsupported=0 failure=0{suffix}\n")).unwrap();
+        }
+        let (step, _) = campaign(
+            &lane,
+            Answers {
+                worker: Some(PLANNED),
+                ..Default::default()
+            },
+            &[("STUB_FUZZ_PLAN", plan.as_os_str())],
+        );
+        if changed.is_empty() {
+            assert_eq!(step.code, Some(0), "{step:?}");
+            let record = json::parse(&lane.read("evidence/fuzz.json")).unwrap();
+            assert_eq!(
+                member(&record, &["campaign", "nonseed_pass"]),
+                &Value::Integer(3_u64.into())
+            );
+            assert_eq!(
+                member(&record, &["parsers", "record", "nonseed_pass"]),
+                &Value::Integer(7_u64.into())
+            );
+        } else {
+            assert_eq!(step.code, Some(1), "{changed}: {step:?}");
+            assert_eq!(
+                lane.read("evidence/failure.txt"),
+                format!(
+                    "the {changed} run earned no credit: no generated input passed the oracle\n"
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn the_frame_run_passes_the_tracked_dictionary_and_its_nonzero_exit_fails_the_lane() {
+    for frame_exit in [1, 0] {
+        let lane = Lane::new();
+        let args = lane.path("frame-args.txt");
+        let (step, recorded) = campaign(
+            &lane,
+            Answers {
+                frame_exit,
+                ..Default::default()
+            },
+            &[("STUB_FRAME_ARGS", args.as_os_str())],
+        );
+        if frame_exit == 0 {
+            assert!(!recorded.is_empty(), "{step:?}");
+            continue;
+        }
+        let args = fs::read_to_string(args).unwrap_or_else(|e| panic!("frame args: {e}; {step:?}"));
+        let lines: Vec<_> = args.lines().collect();
+        let dicts: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, arg)| arg.strip_prefix("-dict=").map(|path| (i, Path::new(path))))
+            .collect();
+        assert_eq!(dicts.len(), 1, "{args}");
+        let (at, path) = dicts[0];
+        let separator = lines
+            .iter()
+            .position(|arg| *arg == "--")
+            .expect("frame args contain --");
+        assert!(at > separator, "{args}");
+        assert!(path.is_absolute(), "{path:?}");
+        let stat = fs::metadata(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        let tracked = fs::metadata(top().join("crates/kestrike/fuzz/frame.dict")).unwrap();
+        assert_eq!(
+            (stat.dev(), stat.ino()),
+            (tracked.dev(), tracked.ino()),
+            "{path:?}"
+        );
+        assert_eq!(step.code, Some(1), "{step:?}");
+        assert_eq!(lane.read("evidence/exit.txt"), "1\n");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            "the fuzz run exited 1; crash inputs are in artifacts/\n"
+        );
+        assert_eq!(recorded, "");
+    }
+}
+
+#[test]
+fn a_frame_run_with_no_input_past_its_seeds_fails_the_lane() {
+    for seeds_only in [true, false] {
+        let lane = Lane::new();
+        let (step, recorded) = campaign(
+            &lane,
+            Answers {
+                seeds_only,
+                ..Default::default()
+            },
+            &[],
+        );
+        if seeds_only {
+            assert_ne!(step.code, Some(0), "{step:?}");
+            assert!(
+                lane.read("evidence/failure.txt")
+                    .contains("the run executed no input past its")
+            );
+            assert_eq!(recorded, "");
+        } else {
+            assert!(!recorded.is_empty(), "{step:?}");
+        }
+    }
+}
+
+#[test]
+fn the_instrumented_worker_builds_without_ambient_encoded_rustflags() {
+    let lane = Lane::new();
+    let (step, recorded) = campaign(
+        &lane,
+        Answers {
+            worker_exit: 1,
+            ..Default::default()
+        },
+        &[("CARGO_ENCODED_RUSTFLAGS", OsStr::new("--cfg\x1fx"))],
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        lane.read("evidence/failure.txt")
+            .contains("the worker wrote no campaign seeds")
+    );
+    assert!(!recorded.is_empty());
+    assert!(
+        recorded.starts_with("encoded unset RUSTFLAGS=[-Zsanitizer=address "),
+        "{recorded}"
+    );
+}
+
+#[test]
+fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it() {
+    let units = library_test_units();
+    let lane = Lane::new();
+    let (step, recorded) = campaign(
+        &lane,
+        Answers {
+            worker_exit: 1,
+            ..Default::default()
+        },
+        &[("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", OsStr::new("1"))],
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        lane.read("evidence/failure.txt")
+            .contains("the worker wrote no campaign seeds")
+    );
+    assert_eq!(
+        recorded.lines().skip(1).collect::<Vec<_>>(),
+        [format!("units=[{units}]")]
+    );
+    assert!(lane.read("evidence/pins.txt").contains(&format!("- release codegen units {units} (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build\n")));
+}
+
+#[test]
+fn an_interrupted_campaign_step_records_its_exit() {
+    for (build_exit, worker_exit, failure) in [
+        (124, 0, "the instrumented worker build exited 124"),
+        (0, 124, "the worker wrote no campaign seeds"),
+    ] {
+        let lane = Lane::new();
+        let (step, _) = campaign(
+            &lane,
+            Answers {
+                build_exit,
+                worker_exit,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert_eq!(step.code, Some(1), "{step:?}");
+        assert!(lane.read("evidence/failure.txt").contains(failure));
+        assert_eq!(lane.read("evidence/exit.txt"), "124\n");
+    }
+}
+
+#[test]
+fn a_seed_pass_without_a_counts_line_fails_with_its_exit_code() {
+    let lane = Lane::new();
+    let (step, _) = campaign(
+        &lane,
+        Answers {
+            fuzz_exit: 2,
+            ..Default::default()
+        },
+        &[],
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        lane.read("evidence/failure.txt")
+            .contains("the campaign seed pass exited 2 without passing all 1 seeds")
+    );
+    assert_eq!(lane.read("evidence/exit.txt"), "2\n");
+}

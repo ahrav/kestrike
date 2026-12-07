@@ -398,33 +398,6 @@ def trace(request, pid, data=0):
         raise OSError(ctypes.get_errno(), f"ptrace({request:#x}) of {pid}: {os.strerror(ctypes.get_errno())}")
 
 
-# A worker the fuzz lane drives: `--seeds` writes the plan's seeds, the planted control audits and aborts, a seed
-# pass passes every seed it names, and a timed run loads its seeds and prints the plan's counts line for its target.
-FUZZ_WORKER = textwrap.dedent("""\
-    #!/usr/bin/env python3
-    import json, os, sys
-    from pathlib import Path
-    plan, args = json.loads(os.environ["STUB_FUZZ_PLAN"]), sys.argv[1:]
-    if args[0] == "--seeds":
-        for name in plan["seeds"].get(args[1], ["one"]):
-            (Path(args[2]) / f"{name}.input").write_text(name)
-        sys.exit(0)
-    target, rest = args[1], args[args.index("--") + 1:]
-    if target == "planted":
-        print("fuzz: audited and tore down planted: planted: complete violation", file=sys.stderr)
-        print("==1== ERROR: libFuzzer: deadly signal", file=sys.stderr)
-        sys.exit(1)
-    if any(arg.startswith("-max_total_time=") for arg in rest):
-        seeds = len(list(Path(rest[-1]).iterdir()))
-        print(f"INFO: seed corpus: files: {seeds} min: 1b max: 1b", file=sys.stderr)
-        print("Done 500 runs in 20 second(s)", file=sys.stderr)
-        print(plan["lines"][target], file=sys.stderr)
-    else:
-        print(f"fuzz: {target} executed={len(rest)} pass={len(rest)} unsuccessful=0 invalid=0 incomplete=0 "
-              "unsupported=0 failure=0", file=sys.stderr)
-""")
-
-
 class LaneCancellation(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-lane-")
@@ -3544,36 +3517,6 @@ class LaneCancellation(unittest.TestCase):
         listing = (self.dir / "evidence" / "native-archives.txt").read_text()
         self.assertEqual([line.split()[1] for line in listing.splitlines()], sorted(spdk) + sorted(rte), step.stderr)
 
-    def test_the_loom_lane_builds_the_crate_that_holds_its_module(self):
-        """The lane's version query and its two listings name the crate whose library target the module's
-        inventory entry declares, so a module outside `kestrike` builds its own crate."""
-        calls = self.dir / "cargo-calls"
-        for module, crate in (("credit_model", "kestrike"), ("kept_model", "kept-threads")):
-            with self.subTest(module):
-                calls.unlink(missing_ok=True)
-                shutil.rmtree(self.dir / "evidence", ignore_errors=True)
-                subprocess.run(["bash", "scripts/rust-lane.sh", "loom", module], cwd=ROOT,
-                               env=dict(self.env, STUB_EXIT="0", STUB_ENV=str(calls)),
-                               capture_output=True, text=True, timeout=60)
-                lines = calls.read_text().splitlines()
-                self.assertEqual([line for line in lines if " tree " in line],
-                                 [f"encoded unset +1.99.0 tree --locked -p {crate} -i loom --target all --depth 0 --prefix none"])
-                listings = [line for line in lines if " test " in line]
-                self.assertEqual(listings, [
-                    f"encoded unset +1.99.0 test --locked -p {crate} --lib --release {module} -- --list",
-                    f"encoded unset +1.99.0 test --locked -p {crate} --lib --release {module} -- --list --ignored",
-                ])
-
-    def test_the_loom_lane_refuses_a_module_no_crate_holds(self):
-        """A module the inventory does not declare has no crate, and the lane fails before it builds one."""
-        calls = self.dir / "cargo-calls"
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "loom", "absent_model"], cwd=ROOT,
-                              env=dict(self.env, STUB_EXIT="0", STUB_ENV=str(calls)),
-                              capture_output=True, text=True, timeout=60)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("no crate holds Loom module absent_model", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertFalse([line for line in calls.read_text().splitlines() if " test " in line or " tree " in line])
-
     def test_cancelled_loom_step_leaves_no_process(self):
         evidence = self.dir / "evidence"
         evidence.mkdir()
@@ -3582,24 +3525,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("      MODULE: ${{ matrix.module }}\n", workflow_jobs(WORKFLOW.read_text())["loom"])
         self.assertEqual(self.cancel("loom", self.commands["loom"]), [])
         self.assertIn("- loom v0.7.2", self.pins_written())
-
-    def test_the_loom_lane_builds_at_its_unit_count_and_names_it_in_its_pins(self):
-        """The loom lane's release build of the library test target runs at `LIBRARY_TEST_UNITS` codegen units,
-        whatever count the step's environment names, and `pins.txt`, which the lane's receipt binds, holds the
-        count. The stub cargo fails the listing, the lane's first release build, and its environment is the one
-        dumped last."""
-        dump = self.dir / "cargo-env.txt"
-        step = subprocess.run(
-            ["bash", "scripts/rust-lane.sh", "loom", "credit_model"], cwd=ROOT,
-            env=dict(self.env, STUB_EXIT="124", STUB_ENV_DUMP=str(dump), CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1"),
-            capture_output=True, text=True, timeout=60,
-        )
-        self.assertEqual(step.returncode, 1, step.stderr)
-        evidence = self.dir / "evidence"
-        self.assertIn("list failed", (evidence / "failure.txt").read_text())
-        build_env = env_dump(dump)
-        self.assertEqual((build_env["RUSTFLAGS"], build_env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]), ("--cfg loom", "16"))
-        self.assertIn("- release codegen units 16 (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)\n", (evidence / "pins.txt").read_text())
 
     def test_every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count(self):
         """The lanes' count is `LIBRARY_TEST_UNITS` of rust-lane.sh; the tag comparison's judge and the tools that
@@ -3622,18 +3547,6 @@ class LaneCancellation(unittest.TestCase):
         for name, body in releasing.items():
             with self.subTest(function=name):
                 self.assertRegex(body, r'CARGO_PROFILE_RELEASE_CODEGEN_UNITS="?\$LIBRARY_TEST_UNITS\b')
-
-    def test_every_documented_loom_command_names_the_lanes_unit_count(self):
-        """A loom command that a manifest or a model's text gives builds what the loom lane builds: it sets
-        the lane's codegen-unit count beside `--cfg loom`, since `--release` alone builds one unit."""
-        units = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)
-        self.assertEqual(len(units), 1, units)
-        found = subprocess.run(["git", "grep", "-n", "-E", r'RUSTFLAGS="--cfg loom" .*cargo test .*--release', "--", "crates"],
-                               cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
-        self.assertGreaterEqual(len(found), 14, found)
-        for line in found:
-            with self.subTest(line=line):
-                self.assertIn(f'RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS={units[0]} cargo test ', line)
 
     def test_cancelled_miri_step_leaves_no_process(self):
         self.assertEqual(self.cancel("miri", self.commands["miri"]), [])
@@ -6818,149 +6731,6 @@ class LaneCancellation(unittest.TestCase):
                 self.pids.unlink(missing_ok=True)
                 self.assertEqual(self.cancel(lane, self.commands[lane]), [])
                 self.assertIn("cargo-fuzz 0.13.2", self.pins_written())
-
-    def campaign_fuzz(self, build_exit=0, worker_exit=0, fuzz_exit=0, frame_runs: Optional[int] = 1000, frame_exit=0, worker_script=None, **env):
-        """Run the fuzz lane past the frame smoke into `campaign_fuzz` with a stubbed instrumented worker.
-
-        The cargo stub records the environment of the instrumented build and exits `build_exit`; the
-        stubbed worker it names writes one seed and exits `worker_exit` on `--seeds`, and exits
-        `fuzz_exit` on `--fuzz` with no output, unless `worker_script` replaces it. The frame run reports
-        `frame_runs` runs and exits `frame_exit`; when `STUB_FRAME_ARGS` names a file, the stub writes the
-        frame run's arguments there, one per line. Return the step and the build's recorded environment.
-        """
-        seeds = len(subprocess.run(["git", "-C", "crates/kestrike/fuzz", "ls-files", "corpus/frame"], cwd=ROOT,
-                                   capture_output=True, text=True, check=True).stdout.splitlines())
-        (self.dir / "run").write_text(f"INFO: seed corpus: files: {seeds} min: 1b max: 1b\nDone {frame_runs or seeds + 1} runs in 61 second(s)\n")
-        worker = self.dir / "bin" / "sim_worker"
-        worker.write_text(worker_script or (
-            "#!/usr/bin/env bash\n"
-            f'case "$1" in\n  --seeds) touch "$3/upload.input"; exit {worker_exit} ;;\n  --fuzz) exit {fuzz_exit} ;;\nesac\nexit 0\n'
-        ))
-        worker.chmod(0o755)
-        build = {"reason": "compiler-artifact", "target": {"name": "sim_worker"}, "executable": str(worker)}
-        (self.dir / "bin" / "cargo").write_text(
-            "#!/usr/bin/env bash\n"
-            'case " $* " in\n'
-            '  *" fuzz --version "*) echo "cargo-fuzz $CARGO_FUZZ"; exit 0 ;;\n'
-            '  *" --test sim_worker "*)\n'
-            '    if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then echo "encoded=[$CARGO_ENCODED_RUSTFLAGS] RUSTFLAGS=[$RUSTFLAGS]"; '
-            'else echo "encoded unset RUSTFLAGS=[$RUSTFLAGS]"; fi > "$STUB_BUILD_ENV"\n'
-            '    echo "units=[${CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}]" >> "$STUB_BUILD_ENV"\n'
-            f"    echo '{json.dumps(build)}'; exit {build_exit} ;;\n"
-            '  *" fuzz run "*" frame "*) [ -z "${STUB_FRAME_ARGS:-}" ] || printf \'%s\\n\' "$@" > "$STUB_FRAME_ARGS"; '
-            f'cat "$STUB_RUN"; exit {frame_exit} ;;\n'
-            '  *) cat "$STUB_RUN"; exit 0 ;;\n'
-            "esac\n"
-        )
-        (self.dir / "bin" / "nm").write_text("#!/usr/bin/env bash\nprintf '0000 T __asan_init\\n0000 T LLVMFuzzerRunDriver\\n'\n")
-        (self.dir / "bin" / "nm").chmod(0o755)
-        recorded = self.dir / "campaign-build-env.txt"
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fuzz"], cwd=ROOT, capture_output=True, text=True, timeout=120, check=False,
-                              env=dict(self.env, **env, STUB_RUN=str(self.dir / "run"), STUB_BUILD_ENV=str(recorded)))
-        return step, recorded.read_text() if recorded.exists() else ""
-
-    def test_a_worker_target_credits_only_with_a_generated_pass(self):
-        """Each worker target's timed run must report a positive non-seed pass count; seed passes and executions
-        past the seeds earn nothing."""
-        def line(target, *checkpoint):
-            head = f"fuzz: {target} executed=500 pass=300 unsuccessful=0 invalid=200 incomplete=0 unsupported=0 failure=0"
-            return " ".join([head, *checkpoint])
-
-        whole = {"campaign": line("campaign", "nonseed_pass=3"), "record": line("record", "nonseed_pass=7"),
-                 "wire": line("wire", "nonseed_pass=9")}
-        cases = (
-            ("every target passes a generated input", {}, None),
-            ("a campaign without a generated pass", {"campaign": line("campaign", "nonseed_pass=0")},
-             "the campaign run earned no credit: no generated input passed the oracle"),
-            ("a parser without a generated pass", {"record": line("record", "nonseed_pass=0")},
-             "the record run earned no credit: no generated input passed the oracle"),
-            ("a counts line without the checkpoint", {"wire": line("wire")},
-             "the wire run earned no credit: no generated input passed the oracle"),
-        )
-        for name, lines, failure in cases:
-            with self.subTest(name):
-                shutil.rmtree(self.dir / "evidence", ignore_errors=True)
-                plan = {"seeds": {}, "lines": {**whole, **lines}}
-                step, _ = self.campaign_fuzz(worker_script=FUZZ_WORKER, STUB_FUZZ_PLAN=json.dumps(plan))
-                evidence = self.dir / "evidence"
-                if failure is None:
-                    self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-                    recorded = json.loads((evidence / "fuzz.json").read_text())
-                    self.assertEqual(recorded["campaign"]["nonseed_pass"], 3)
-                    self.assertEqual(recorded["parsers"]["record"]["nonseed_pass"], 7)
-                else:
-                    self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-                    self.assertEqual((evidence / "failure.txt").read_text(), failure + "\n")
-
-    def test_the_frame_run_passes_the_tracked_dictionary_and_its_nonzero_exit_fails_the_lane(self):
-        """The lane names the fuzz directory relative to the checkout, so the frame run's `-dict` must name
-        the tracked dictionary by an absolute path that resolves to it, after the `--` that hands it to libFuzzer.
-        libFuzzer exits 1 for a dictionary it cannot read or parse, so the lane must fail on the frame run's
-        nonzero exit, with passing seed and run counts, before the campaign build starts."""
-        args = self.dir / "frame-args.txt"
-        step, recorded = self.campaign_fuzz(frame_exit=1, STUB_FRAME_ARGS=str(args))
-        self.assertTrue(args.exists(), step.stdout + step.stderr)
-        lines = args.read_text().splitlines()
-        dicts = [(at, arg.removeprefix("-dict=")) for at, arg in enumerate(lines) if arg.startswith("-dict=")]
-        self.assertEqual(len(dicts), 1, dicts)
-        at, path = dicts[0]
-        self.assertIn("--", lines)
-        self.assertGreater(at, lines.index("--"), lines)
-        self.assertTrue(os.path.isabs(path), path)
-        self.assertTrue(os.path.exists(path), path)
-        self.assertTrue(os.path.samefile(path, ROOT / "crates/kestrike/fuzz/frame.dict"), path)
-        evidence = self.dir / "evidence"
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "exit.txt").read_text(), "1\n")
-        self.assertEqual((evidence / "failure.txt").read_text(), "the fuzz run exited 1; crash inputs are in artifacts/\n")
-        self.assertEqual(recorded, "", "the campaign build never starts")
-
-    def test_a_frame_run_with_no_input_past_its_seeds_fails_the_lane(self):
-        step, recorded = self.campaign_fuzz(frame_runs=None)
-        self.assertNotEqual(step.returncode, 0, step.stdout)
-        self.assertIn("the run executed no input past its", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertEqual(recorded, "", "the campaign build never starts")
-
-    def test_the_instrumented_worker_builds_without_ambient_encoded_rustflags(self):
-        """Cargo reads CARGO_ENCODED_RUSTFLAGS before RUSTFLAGS, so an ambient value would replace the
-        sanitizer and coverage flags the campaign build sets."""
-        step, recorded = self.campaign_fuzz(worker_exit=1, CARGO_ENCODED_RUSTFLAGS="--cfg\x1fx")
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("the worker wrote no campaign seeds", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertTrue(recorded, "the instrumented build never ran")
-        self.assertTrue(recorded.startswith("encoded unset RUSTFLAGS=[-Zsanitizer=address "), recorded)
-
-    def test_the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it(self):
-        """The worker's target holds Kestrike's module tree, so its instrumented release build runs at
-        `LIBRARY_TEST_UNITS` codegen units, whatever count the step's environment names, and `pins.txt`, which
-        the lane's receipt binds, holds the count."""
-        units = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)
-        self.assertEqual(len(units), 1, units)
-        step, recorded = self.campaign_fuzz(worker_exit=1, CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1")
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("the worker wrote no campaign seeds", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertEqual(recorded.splitlines()[1:], [f"units=[{units[0]}]"], recorded)
-        self.assertIn(f"- release codegen units {units[0]} (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build\n",
-                      (self.dir / "evidence" / "pins.txt").read_text())
-
-    def test_an_interrupted_campaign_step_records_its_exit(self):
-        """The frame run records exit 0 before the campaign; a campaign step that passes its deadline must
-        record 124 so the receipt reads a timeout, not a tool failure."""
-        for name, kwargs, failure in (("build", {"build_exit": 124}, "the instrumented worker build exited 124"),
-                                      ("seeds", {"worker_exit": 124}, "the worker wrote no campaign seeds")):
-            with self.subTest(step=name):
-                step, _ = self.campaign_fuzz(**kwargs)
-                self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertIn(failure, (self.dir / "evidence" / "failure.txt").read_text())
-                self.assertEqual((self.dir / "evidence" / "exit.txt").read_text(), "124\n")
-
-    def test_a_seed_pass_without_a_counts_line_fails_with_its_exit_code(self):
-        """A worker that exits before its counts line, refused or killed, leaves nothing for `grep` to
-        match; the lane's failure still names the seed pass and its exit code."""
-        step, _ = self.campaign_fuzz(fuzz_exit=2)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("the campaign seed pass exited 2 without passing all 1 seeds", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertEqual((self.dir / "evidence" / "exit.txt").read_text(), "2\n")
 
     def verus_cache(self):
         """Stub the Verus release fetch under this test's HOME and return the release's cache directory and the fetch log."""
