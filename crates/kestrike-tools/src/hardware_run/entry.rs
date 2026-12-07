@@ -1,5 +1,6 @@
-//! Input refusals use the requested identity even when the manifest declares a different role.
+//! Role preflight records refusals under the requested identity even when the manifest lacks that role.
 
+use std::cell::LazyCell;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -20,6 +21,8 @@ use crate::test_run::{Request, Run};
 use crate::text::{Text, text};
 use crate::{paths, shell};
 
+/// Supply mount directories for `proc_root` and `sys_root` and a file path for `boot`.
+#[derive(Clone, Copy, Debug)]
 pub struct RoleHost<'a> {
     pub proc_root: &'a Path,
     pub sys_root: &'a Path,
@@ -37,6 +40,8 @@ fn observer(args: &Options) -> Observer {
     )
 }
 
+/// The caller must verify that `value` is a `Value::Object`.
+#[track_caller]
 pub(super) fn object(value: &Value) -> &Object {
     let Value::Object(o) = value else {
         unreachable!("checked manifest object")
@@ -44,6 +49,8 @@ pub(super) fn object(value: &Value) -> &Object {
     o
 }
 
+/// Validation establishes that the role's `cases` array holds case objects.
+#[track_caller]
 pub(super) fn cases(role: &Object) -> &[Value] {
     let Some(Value::Array(entries)) = role.get("cases") else {
         unreachable!("checked nonempty case list")
@@ -51,21 +58,19 @@ pub(super) fn cases(role: &Object) -> &[Value] {
     entries
 }
 
-fn readiness_wait(args: &Options, roles: &Object, role: &Value) -> f64 {
+/// Each predecessor can publish readiness during its last case, after waiting for its own predecessors.
+fn readiness_wait(profile: &Text, name: &Text, roles: &Object, role: &Value) -> f64 {
+    // Each case budgets five lock waits: one each for the final readiness poll, acknowledgement, start, readiness and exit.
     const OBSERVER_OPERATIONS_PER_CASE: f64 = 5.0;
     let mut wait = 0.0;
-    hl::predecessors(&args.profile, roles, &args.role, role, |ancestor| {
+    hl::predecessors(profile, roles, name, role, |ancestor| {
         wait += cases(object(ancestor))
             .iter()
             .map(|case| {
-                let seconds = match object(case).get("deadline") {
-                    Some(Value::Integer(n)) => n
-                        .to_string()
-                        .parse::<f64>()
-                        .expect("checked finite deadline"),
-                    Some(Value::Float(n)) => *n,
-                    _ => unreachable!("checked numeric deadline"),
-                };
+                let seconds = object(case)
+                    .get("deadline")
+                    .and_then(|d| crate::measurement_frame::finite(d, false))
+                    .expect("checked finite deadline");
                 seconds + OBSERVER_OPERATIONS_PER_CASE * hl::OBSERVER_SECONDS
             })
             .sum::<f64>();
@@ -102,12 +107,14 @@ fn receipt(args: &Options, manifest: Text, file: Value) -> Object {
     ])
 }
 
+#[cfg_attr(not(test), expect(dead_code))]
 struct Prepared<'a> {
-    _wait: f64,
-    _environment: Environ,
-    _run: Run<'a>,
+    wait: f64,
+    environment: Environ,
+    run: Run<'a>,
     observer: Observer,
-    _receipt: Object,
+    receipt: Object,
+    manifest: Object,
 }
 
 #[derive(Debug)]
@@ -125,6 +132,9 @@ impl From<Text> for Failure {
 /// A resolver fault carries `Other`; its opening words distinguish a link loop or a nesting limit from a refused input.
 fn artifact_error(error: io::Error) -> Failure {
     let reason = error.to_string();
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return Failure::ResolutionFault(reason);
+    }
     if error.kind() == io::ErrorKind::Other {
         if let Some(path) = reason.strip_prefix("symlink loop from ") {
             return Failure::ResolutionFault(format!(
@@ -142,7 +152,7 @@ fn artifact_error(error: io::Error) -> Failure {
 fn prepare<'a>(
     args: &Options,
     interrupt: &'a Interrupt,
-    ambient: &'a mut Environ,
+    ambient: impl FnOnce() -> &'a Environ,
 ) -> Result<Prepared<'a>, Failure> {
     let (document, digest) = hl::read_checked(&args.manifest, close).map_err(|e| match e {
         hl::Error::System(err) => text!(
@@ -152,7 +162,7 @@ fn prepare<'a>(
             err.to_string()
         ),
         hl::Error::Refused(reason) => reason,
-        hl::Error::NoNumber => unreachable!("manifest errors are system errors or refusals"),
+        other => Text::from(other.to_string()),
     })?;
     let roles = object(document.get("profiles").expect("checked profiles"))
         .get_text(&args.profile)
@@ -193,8 +203,8 @@ fn prepare<'a>(
             return Err(Text::from("--controller names no command").into());
         }
     }
-    let wait = readiness_wait(args, roles, role);
-    *ambient = std::env::vars_os().collect();
+    let wait = readiness_wait(&args.profile, &args.role, roles, role);
+    let ambient = ambient();
     let mut environment = ambient.clone();
     let file = match &args.environment {
         Some(path) => {
@@ -208,24 +218,43 @@ fn prepare<'a>(
         }
         None => Value::Null,
     };
-    let request = Request {
+    let run = Run::new(request(args)?, interrupt, ambient);
+    Ok(Prepared {
+        wait,
+        environment,
+        run,
+        observer: observer(args),
+        receipt: receipt(args, digest, file),
+        manifest: document,
+    })
+}
+
+fn request(args: &Options) -> Result<Request, Failure> {
+    if args.artifacts.as_os_str().as_bytes().contains(&0) {
+        return Err(Text::from("the artifacts path contains NUL").into());
+    }
+    Ok(Request {
         test: args.role.clone(),
         package: Text::from("kestrike"),
         cargo: args.cargo.clone(),
         artifacts: paths::resolve(&args.artifacts).map_err(artifact_error)?,
         run_id: args.run_id.clone(),
         lane: format!("hardware-{}-{}", args.profile, args.role),
-    };
-    Ok(Prepared {
-        _wait: wait,
-        _environment: environment,
-        _run: Run::new(request, interrupt, ambient),
-        observer: observer(args),
-        _receipt: receipt(args, digest, file),
     })
 }
 
-/// The caller trusts the named directories and ignores `SIGXFSZ` for observer writes.
+fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Result<u8> {
+    stream.write_all(bytes)?;
+    stream.flush()?;
+    Ok(code)
+}
+
+/// Pass the words after `run`. Help returns 0 on `out`; usage faults return 2 on `err`.
+/// Artifact resolution requires a calling stack large enough for [`paths::DEPTH`] nested links.
+/// A resolver loop or nesting fault returns 1 on `err`. Other preparation errors attempt an `end`
+/// with status 2 before writing the refusal to `out`.
+/// The manifest, role file and existing observer log must fit in memory. The caller trusts their
+/// directories and ignores `SIGXFSZ` for observer writes. The observer timeout bounds the lock wait.
 /// A successful preparation ends with a refusal before the run directory opens.
 ///
 /// # Errors
@@ -241,29 +270,19 @@ pub fn run<E>(
 ) -> io::Result<u8> {
     let args = match read(top, arguments) {
         Parsed::Run(args) => args,
-        Parsed::Help(help) => {
-            out.write_all(help.as_bytes())?;
-            out.flush()?;
-            return Ok(0);
-        }
-        Parsed::Refused { code, text } => {
-            err.write_all(text.as_bytes())?;
-            err.flush()?;
-            return Ok(code);
-        }
+        Parsed::Help(help) => return written(out, help.as_bytes(), 0),
+        Parsed::Refused { code, text } => return written(err, text.as_bytes(), code),
     };
-    let mut ambient = Environ::new();
+    let ambient = LazyCell::new(|| std::env::vars_os().collect());
     let interrupt = Interrupt::new();
-    let (observer, reason) = match prepare(&args, &interrupt, &mut ambient) {
+    let (observer, reason) = match prepare(&args, &interrupt, || &ambient) {
         Ok(lane) => (
             lane.observer,
             Text::from("this library does not run a role past its lane yet"),
         ),
         Err(Failure::Refused(reason)) => (observer(&args), reason),
         Err(Failure::ResolutionFault(reason)) => {
-            writeln!(err, "hardware-lane: {reason}")?;
-            err.flush()?;
-            return Ok(1);
+            return written(err, format!("hardware-lane: {reason}\n").as_bytes(), 1);
         }
     };
     let status = fields([("status", Value::Integer(2_u64.into()))]);
@@ -275,11 +294,13 @@ pub fn run<E>(
     );
     let line = text!("rejected input: ", reason, "\n");
     match line.to_os() {
-        Some(bytes) => out.write_all(bytes.as_bytes())?,
-        None => out.write_all(line.to_string().as_bytes())?,
+        Some(bytes) => written(out, bytes.as_bytes(), 2),
+        None => written(
+            err,
+            b"hardware-lane: the refusal line is not encodable\n",
+            1,
+        ),
     }
-    out.flush()?;
-    Ok(2)
 }
 
 #[cfg(test)]

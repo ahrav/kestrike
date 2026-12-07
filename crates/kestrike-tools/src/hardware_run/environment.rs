@@ -18,6 +18,7 @@ pub(super) struct Assignments {
     pub digest: Text,
 }
 
+/// The role's checked case objects supply iterable input names. Only the file can satisfy them.
 pub(super) fn assignments(path: &Path, role: &Object, label: &Text) -> Result<Assignments, Text> {
     let at = text!("role environment ", Text::from_os(path.as_os_str()));
     if !path.is_absolute() {

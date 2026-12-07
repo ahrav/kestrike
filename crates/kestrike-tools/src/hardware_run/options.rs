@@ -54,10 +54,11 @@ const OPTIONS: &[Opt] = &[
     option(&["--run-id"], false, any),
 ];
 
+#[cfg_attr(not(test), expect(dead_code))]
 pub(super) struct Options {
     pub manifest: PathBuf,
     pub artifacts: PathBuf,
-    pub _custody: PathBuf,
+    pub custody: PathBuf,
     pub cargo: OsString,
     pub platform: Option<Text>,
     pub profile: Text,
@@ -66,16 +67,16 @@ pub(super) struct Options {
     pub observer: OsString,
     pub controller: Option<Text>,
     pub environment: Option<PathBuf>,
-    pub _controller_seconds: f64,
+    pub controller_seconds: f64,
     pub run_id: Option<Text>,
 }
 
-fn local_episode() -> OsString {
-    let ns = SystemTime::now().duration_since(UNIX_EPOCH).map_or_else(
+pub(super) fn local_episode(now: SystemTime, pid: u32) -> OsString {
+    let ns = now.duration_since(UNIX_EPOCH).map_or_else(
         |before| format!("-{}", before.duration().as_nanos()),
         |after| after.as_nanos().to_string(),
     );
-    format!("local-{}-{ns}", std::process::id()).into()
+    format!("local-{pid}-{ns}").into()
 }
 
 pub(super) fn read(top: &Path, arguments: &[OsString]) -> Parsed<Options> {
@@ -87,7 +88,7 @@ pub(super) fn read(top: &Path, arguments: &[OsString]) -> Parsed<Options> {
             Options {
                 manifest: path("--manifest").unwrap_or_else(|| hl::manifest_path(top)),
                 artifacts: path("--artifacts").unwrap_or_else(|| "target/hardware".into()),
-                _custody: path("--custody").unwrap_or_else(|| hl::CUSTODY_DIR.into()),
+                custody: path("--custody").unwrap_or_else(|| hl::CUSTODY_DIR.into()),
                 cargo: v.get("--cargo").unwrap_or(OsStr::new("cargo")).into(),
                 platform: text("--platform").or_else(|| {
                     std::env::var_os("KESTRIKE_HARDWARE_PLATFORM")
@@ -96,13 +97,14 @@ pub(super) fn read(top: &Path, arguments: &[OsString]) -> Parsed<Options> {
                 }),
                 profile: text("--profile").expect("required profile"),
                 role: text("--role").expect("required role"),
-                episode: v
-                    .get("--episode")
-                    .map_or_else(local_episode, OsStr::to_owned),
+                episode: v.get("--episode").map_or_else(
+                    || local_episode(SystemTime::now(), std::process::id()),
+                    OsStr::to_owned,
+                ),
                 observer: v.get("--observer").unwrap_or_default().into(),
                 controller: text("--controller"),
                 environment: path("--environment").filter(|p| !p.as_os_str().is_empty()),
-                _controller_seconds: text("--controller-seconds")
+                controller_seconds: text("--controller-seconds")
                     .map_or(hl::CONTROLLER_SECONDS, |t| {
                         seconds(&t).expect("validated seconds")
                     }),
