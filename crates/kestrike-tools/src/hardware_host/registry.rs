@@ -240,7 +240,8 @@ pub fn registry_rows_under(
     })
 }
 
-/// A late receive can take a queued result. `None` means the write succeeded in full.
+/// A late receive can take a queued result. The record read after the last receive gives a signal
+/// delivered during that receive priority over the writer's result. `None` means the write succeeded.
 fn wait_written(
     record: &mut Record<'_>,
     now: impl Fn() -> Instant,
