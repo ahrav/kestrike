@@ -3145,6 +3145,94 @@ fn a_suffix_recorded_longer_than_the_delta_region_refuses_unreadable_ahead_of_a_
     );
 }
 
+#[test]
+fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_read_missed() {
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
+    use super::super::super::recovery::LoadCause;
+    let (store, _, named, layout, session, _) = checkpointed(3);
+    let blocks = super::super::super::recovery::delta::blocks(&layout);
+    let region = (layout.units - blocks) * IO_UNIT as u64;
+    let at = |lsn: u64| region + lsn * IO_UNIT as u64;
+    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+    let short = Fault::Short { units: 0 };
+    let saved = Some(LoadCause::Saved);
+    let cases = [
+        (blocks + 1, vec![], (1, 0, 1), saved),
+        (blocks + 1, vec![(at(1), failed)], (2, 1, 1), saved),
+        (blocks + 1, vec![(at(1), short)], (2, 1, 1), saved),
+        (
+            blocks + 1,
+            vec![(at(0), failed), (at(2), short)],
+            (3, 2, 1),
+            saved,
+        ),
+        (blocks, vec![(at(1), failed)], (1, 1, 0), None),
+    ];
+    let before = store.borrow().clone();
+    for (case, (end, faults, counts, cause)) in cases.into_iter().enumerate() {
+        let suffix = Suffix {
+            session,
+            start: 0,
+            certified: 0,
+            end,
+        };
+        let source = naming(named, layout, vec![suffix]);
+        relaunch_sourced(&store, 1, source, |storage, volume, control| {
+            let mut faulted = Vec::new();
+            for _ in 0..128 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                for (token, start) in slot_submitted(control) {
+                    let fault = faults.iter().find(|(at, _)| *at == start);
+                    if let (Some(&(_, fault)), false) = (fault, faulted.contains(&start)) {
+                        control.fault(token, fault);
+                        faulted.push(start);
+                    }
+                }
+                super::tests::tick(volume, control);
+            }
+            let planned: Vec<u64> = faults.iter().map(|(at, _)| *at).collect();
+            assert_eq!(
+                faulted, planned,
+                "case {case}: each planned read is faulted"
+            );
+            let starts = slot_starts(control);
+            let read = |lsn: u64| starts.iter().filter(|&&start| start == at(lsn)).count();
+            assert!(
+                (0..blocks).all(|lsn| read(lsn) == 1),
+                "case {case}: each block of the region is read once, alone: {starts:?}"
+            );
+            let refusal = LoadRefusal::Unreadable;
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unloadable(refusal),
+                "case {case}"
+            );
+            let warm = volume.recovery_report().warm;
+            assert_eq!(
+                (warm.suffix_unread, warm.suffix_missed, warm.suffix_overlong),
+                counts,
+                "case {case}: unread, missed and overlong"
+            );
+            assert_eq!(warm.cause, cause, "case {case}");
+            let printed = match cause {
+                Some(cause) => format!("LoadRefusal::{refusal:?} cause={cause:?}"),
+                None => format!("LoadRefusal::{refusal:?}"),
+            };
+            assert_eq!(volume.open_reason().to_string(), printed, "case {case}");
+            assert_eq!(volume.readiness(), State::Withheld, "case {case}");
+            assert_eq!(writes(control), 0, "case {case}");
+            assert_eq!(resident(storage), 0, "case {case}: nothing installed");
+        });
+        assert!(
+            *store.borrow() == before,
+            "case {case}: the media is unchanged"
+        );
+    }
+}
+
 /// The restart at `E = 1` of an attachment with no hold, over a record that names a checkpoint: the authentic
 /// recovery, whose warm source is the name. The same record under a standing hold refuses `Unconfirmed` first, with
 /// no device call and no bump.
