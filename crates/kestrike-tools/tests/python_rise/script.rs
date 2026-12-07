@@ -113,6 +113,26 @@ fn a_file_s_kind_is_read_from_its_path_and_its_first_line() {
         ("tools/run", "#!/usr/bin/env -i PATH=/bin dash\n", shell),
         ("tools/run", "#!/bin/zsh -f\r\n", shell),
         ("tools/run", "#!/bin/sh", shell),
+        // A piece of the first line, split at white space, `/`, `=` and quote marks, ends in `sh`.
+        ("tools/run", "#!/usr/bin/env -S bash -e\n", shell),
+        ("tools/run", "#!/usr/bin/env 'bash'\n", shell),
+        ("tools/run", "#!/usr/bin/env -S FOO='a b' bash\n", shell),
+        (
+            "tools/run",
+            "#!/usr/bin/env -S ruby --with-ksh=yes\n",
+            shell,
+        ),
+        ("tools/run", "#!/opt/zsh/bin/tool\n", shell),
+        (
+            "tools/run",
+            "#!/usr/bin/env -iSbash\npython3 a.py\n",
+            counted(1, shell),
+        ),
+        // Refused by design: `wish` ends in `sh`.
+        ("tools/run", "#!/usr/bin/wish\n", shell),
+        ("tools/run", "#!/usr/bin/env -S ruby --flush\n", shell),
+        ("tools/run", "#!/bin/SH\n", none),
+        ("tools/run", "#!/usr/share/shed/tool\n", none),
         ("tools/run", "#!/usr/bin/python3\nimport os\n", python),
         ("tools/run", "#!/usr/bin/env python3\n", python),
         ("tools/run", "#!/usr/bin/env python\n", python),
@@ -185,7 +205,7 @@ fn a_file_s_kind_is_read_from_its_path_and_its_first_line() {
         ("tools/run", "#!/usr/bin/env -u ENV sh\n", shell),
         ("tools/run", "#!/usr/bin/env --chdir /tmp dash\n", shell),
         ("tools/run", "#!/usr/bin/env -Sbash -e\n", shell),
-        ("tools/run", "#!/usr/bin/env -C sh perl\n", none),
+        ("tools/run", "#!/usr/bin/env -C sh perl\n", shell),
         ("tools/run", "#!/usr/bin/env -u\n", none),
         ("tools/run", "#!/usr/bin/env -S\n", none),
         ("tools/run", "#!/opt/python3/bin/python3.12", python),
@@ -194,7 +214,17 @@ fn a_file_s_kind_is_read_from_its_path_and_its_first_line() {
             "#!/usr/bin/perl\nsystem('python3 a.py');\n",
             counted(1, none),
         ),
-        ("tools/run", "#!/usr/bin/env\npython3 a.py\n", none),
+        (
+            "tools/run",
+            "#!/usr/bin/env node\npython3 a.py\n",
+            counted(1, none),
+        ),
+        (
+            "tools/run",
+            "#!/usr/bin/env\npython3 a.py\n",
+            counted(1, none),
+        ),
+        ("tools/run", "#! \npython3 a.py\n", none),
         ("tools/run", "#!\npython3 a.py\n", none),
         (
             "src/lib.rs",
@@ -203,7 +233,7 @@ fn a_file_s_kind_is_read_from_its_path_and_its_first_line() {
         ),
         (
             "src/lib.rs",
-            "#![cfg(feature = \"python\")]\nconst A: u8 = 0;\n",
+            "#![cfg(feature = \"python\")]\nconst A: &str = \"python3 a.py\";\n",
             none,
         ),
         (

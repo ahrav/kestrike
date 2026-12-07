@@ -1,76 +1,26 @@
 //! [`faults`] judges one changed file that is no `.py` file by what [`kind`] reads of it at the
 //! commit and at the commit's first parent.
 
-/// The names by which a first line names a shell.
-const SHELLS: [&[u8]; 10] = [
-    b"sh", b"bash", b"dash", b"ash", b"zsh", b"ksh", b"mksh", b"csh", b"tcsh", b"fish",
-];
-
 /// What the rule reads of one file at one commit. The default is a path that holds no file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Kind {
-    /// The path ends in `.sh`, or the first line opens with `#!` and starts a shell.
+    /// The path ends in `.sh`, or the first line is a script's and a piece of it, cut at white
+    /// space, `/`, `=` and quote marks, ends in `sh`.
     pub shell: bool,
-    /// The first line starts with `#!` and contains `python` in any ASCII case, except when the
-    /// first word after `#!` begins with `[`.
+    /// The first line is a script's and contains `python` in any ASCII case.
     pub python: bool,
     /// The count of lines that [`starts`] takes, in a file whose path ends in `.sh`, whose path
-    /// stands under `.github/` and ends in `.yml` or `.yaml`, or whose first line opens with
-    /// `#!` and starts a program; 0 in every other file.
+    /// stands under `.github/` and ends in `.yml` or `.yaml`, or whose first line is a
+    /// script's; 0 in every other file.
     pub starts: u64,
 }
 
-/// `python` tells whether the first line `first` starts with `#!` and contains `python` in any
-/// ASCII case. It searches all bytes after `#!`, the first word included, and rejects a first
-/// word beginning with `[`, as a Rust attribute has.
-fn python(first: &[u8]) -> bool {
-    let letters = |held: &[u8]| held.eq_ignore_ascii_case(b"python");
-    let rest = first.strip_prefix(b"#!").unwrap_or_default();
-    !rest.trim_ascii_start().starts_with(b"[") && rest.windows(6).any(letters)
-}
-
-/// `interpreter` returns the name of the program that the first line `first` starts: the last
-/// component of the first word behind `#!`, and behind `env` that of the first later word that
-/// is no option, no option's operand and no assignment. The options `-u`, `-C`, `-P`, `--unset`
-/// and `--chdir` consume the next word. `interpreter` reads text joined to `-S` or to
-/// `--split-string=` as a word of its own, so `-Spython3` names `python3` and `-SFOO=bar` is an
-/// assignment. From that option on it strips one pair of matching quotes around a word, so
-/// `-S 'bash'` names `bash`. A first line with no word behind `#!`, or whose first word opens
-/// with `[` as a Rust attribute does, starts no program.
-fn interpreter(first: &[u8]) -> Option<&[u8]> {
-    let words = first.strip_prefix(b"#!")?.split(u8::is_ascii_whitespace);
-    let mut words = words.filter(|word| !word.is_empty()).peekable();
-    if words.peek()?.starts_with(b"[") {
-        return None;
-    }
-    fn last(word: &[u8]) -> Option<&[u8]> {
-        word.rsplit(|&byte| byte == b'/').next()
-    }
-    let program = words.next().and_then(last)?;
-    if program != b"env" {
-        return Some(program);
-    }
-    let mut split = false;
-    let mut words = words.filter_map(|word| {
-        let text = match word {
-            [b'-', b'S', text @ ..] => Some(text),
-            _ => word.strip_prefix(b"--split-string="),
-        };
-        split |= text.is_some();
-        let word = match text.unwrap_or(word) {
-            [b'\'', inner @ .., b'\''] | [b'"', inner @ .., b'"'] if split => inner,
-            word => word,
-        };
-        (!word.is_empty()).then_some(word)
-    });
-    while let Some(word) = words.next() {
-        match word {
-            b"-u" | b"-C" | b"-P" | b"--unset" | b"--chdir" => drop(words.next()),
-            _ if word.starts_with(b"-") || word.contains(&b'=') => {}
-            _ => return last(word),
-        }
-    }
-    None
+/// `script` returns the bytes after `#!` of the first line `first` where a word follows `#!`
+/// and does not begin with `[`, as a Rust attribute does.
+fn script(first: &[u8]) -> Option<&[u8]> {
+    let rest = first.strip_prefix(b"#!")?;
+    let word = rest.trim_ascii_start();
+    (!word.is_empty() && !word.starts_with(b"[")).then_some(rest)
 }
 
 /// `starts` tells whether `line` starts a Python interpreter by the tool's one pattern: the line
@@ -106,16 +56,19 @@ pub fn starts(line: &[u8]) -> bool {
 pub fn kind(path: &[u8], held: Option<&[u8]>) -> Kind {
     let mut lines = held.unwrap_or_default().split(|&byte| byte == b'\n');
     let first = lines.next().unwrap_or_default();
-    let name = interpreter(first);
+    let script = script(first);
     let workflow =
         path.starts_with(b".github/") && (path.ends_with(b".yml") || path.ends_with(b".yaml"));
-    let counted = path.ends_with(b".sh") || workflow || name.is_some();
+    let counted = path.ends_with(b".sh") || workflow || script.is_some();
     let count = std::iter::once(first)
         .chain(lines)
         .filter(|line| counted && starts(line));
+    let cut = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'=' | b'\'' | b'"');
+    let shell = |line: &[u8]| line.split(cut).any(|piece| piece.ends_with(b"sh"));
+    let letters = |held: &[u8]| held.eq_ignore_ascii_case(b"python");
     Kind {
-        shell: path.ends_with(b".sh") || name.is_some_and(|name| SHELLS.contains(&name)),
-        python: python(first),
+        shell: path.ends_with(b".sh") || script.is_some_and(shell),
+        python: script.is_some_and(|line| line.windows(6).any(letters)),
         starts: u64::try_from(count.count()).unwrap_or(u64::MAX),
     }
 }
