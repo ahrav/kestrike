@@ -320,6 +320,33 @@ pub(crate) fn relative(path: &Path) -> Option<&Path> {
     (normal && path.components().next().is_some()).then_some(path)
 }
 
+/// `overlaid` is a recorded document's shared `top` with a row's `edits`: an edit replaces a file's
+/// spec, and `null` removes the file; the files stand in the order of their names.
+pub(crate) fn overlaid<'a>(top: &'a Object, edits: &'a Object) -> Vec<(&'a Text, &'a Value)> {
+    let mut files: Vec<(&Text, &Value)> = top.iter().map(|(name, spec)| (name, spec)).collect();
+    for (name, spec) in edits.iter() {
+        files.retain(|(kept, _)| *kept != name);
+        if !matches!(spec, Value::Null) {
+            files.push((name, spec));
+        }
+    }
+    files.sort_unstable_by(|left, right| left.0.cmp(right.0));
+    files
+}
+
+/// `environ_of` is the row's `env` with each value's placeholders expanded in their plain form.
+pub(crate) fn environ_of(row: &Object, places: &Places) -> Environ {
+    members(at(row, "env"))
+        .iter()
+        .map(|(name, value)| {
+            (
+                OsString::from(name.to_str().expect("a name is UTF-8")),
+                OsString::from_vec(places.expand(utf8(value).as_bytes(), false)),
+            )
+        })
+        .collect()
+}
+
 /// `listing` returns the recorded value for `path`: `null` for a missing path, a file's contents, or a
 /// directory's entries by name. `listing` follows a directory symlink at `path` itself, which must lead
 /// under `top`, and panics on a special file ahead of any open.
@@ -606,10 +633,7 @@ pub(crate) fn edited(text: &[u8]) -> Vec<u8> {
         let pair = items(edit);
         text = text.replace(utf8(&pair[0]), utf8(&pair[1]));
     }
-    for (from, to) in crate::genmc::command::tests::SEVEN {
-        text = text.replace(from, to);
-    }
-    text.into_bytes()
+    crate::genmc::command::tests::seven(text.as_bytes())
 }
 
 /// `errno_at` is the number of an `[Errno N]` that opens `rest`, the script's words behind a row's kept

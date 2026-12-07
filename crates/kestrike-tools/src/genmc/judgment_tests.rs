@@ -10,8 +10,8 @@ use super::{Evidence, Lane, derive, receipt as composed};
 use crate::environ::Environ;
 use crate::genmc::command::command;
 use crate::genmc::identity::tests::{
-    Ended, Places, argument, at, bytes, denies, ended, items, members, one_line, place, relative,
-    utf8,
+    Ended, Places, argument, at, bytes, denies, ended, environ_of, items, members, one_line,
+    overlaid, place, relative, utf8,
 };
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -44,18 +44,7 @@ fn row(name: &str) -> &'static Object {
 /// `files` is the shared top of the document with the row's edits: an edit replaces a file's spec, and
 /// `null` removes the file.
 fn files(row: &Object) -> Vec<(&Text, &Value)> {
-    let mut files: Vec<(&Text, &Value)> = members(at(head(), "top"))
-        .iter()
-        .map(|(name, spec)| (name, spec))
-        .collect();
-    for (name, spec) in members(at(row, "edits")).iter() {
-        files.retain(|(kept, _)| *kept != name);
-        if !matches!(spec, Value::Null) {
-            files.push((name, spec));
-        }
-    }
-    files.sort_unstable_by(|left, right| left.0.cmp(right.0));
-    files
+    overlaid(members(at(head(), "top")), members(at(row, "edits")))
 }
 
 /// `Run` records a row's outcome: the exit and streams, the bytes of `report.json` and `receipt.json`
@@ -121,18 +110,6 @@ fn placed(row: &Object) -> Option<(Scratch, PathBuf, Places)> {
         denied &= denies(&path, spec);
     }
     denied.then_some((scratch, top, places))
-}
-
-fn environ_of(row: &Object, places: &Places) -> Environ {
-    members(at(row, "env"))
-        .iter()
-        .map(|(name, value)| {
-            (
-                OsString::from(name.to_str().expect("a name is UTF-8")),
-                OsString::from_vec(places.expand(utf8(value).as_bytes(), false)),
-            )
-        })
-        .collect()
 }
 
 fn entered(row: &Object) -> Option<Run> {

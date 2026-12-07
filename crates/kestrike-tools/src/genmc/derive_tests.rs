@@ -7,10 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::command;
-use crate::environ::Environ;
 use crate::genmc::identity::tests::{
-    Ended, Places, argument, at, count, denies, edited, ended, items, members, one_line, place,
-    relative, utf8,
+    Ended, Places, argument, at, bytes, count, denies, edited, ended, environ_of, items, members,
+    one_line, overlaid, place, relative, utf8,
 };
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -47,18 +46,7 @@ fn row(name: &str) -> &'static Object {
 /// `files` is the shared top of the document with the row's edits: an edit replaces a file's spec, and
 /// `null` removes the file.
 fn files(row: &Object) -> Vec<(&Text, &Value)> {
-    let mut files: Vec<(&Text, &Value)> = members(at(head(), "top"))
-        .iter()
-        .map(|(name, spec)| (name, spec))
-        .collect();
-    for (name, spec) in members(at(row, "edits")).iter() {
-        files.retain(|(kept, _)| *kept != name);
-        if !matches!(spec, Value::Null) {
-            files.push((name, spec));
-        }
-    }
-    files.sort_unstable_by(|left, right| left.0.cmp(right.0));
-    files
+    overlaid(members(at(head(), "top")), members(at(row, "edits")))
 }
 
 /// `snapshot` adds each entry under `directory` by its path's bytes, with a file's bytes or the kind of
@@ -95,8 +83,11 @@ struct Run {
 
 /// `placed` makes a scratch top with the row's files and returns `None` where a mode-0 file of the row
 /// opens under this process's credentials.
-fn placed(row: &Object) -> Option<(Scratch, PathBuf, Places)> {
-    let scratch = Scratch::new("genmc-derive");
+fn placed(row: &Object, parent: Option<&Path>) -> Option<(Scratch, PathBuf, Places)> {
+    let scratch = parent.map_or_else(
+        || Scratch::new("genmc-derive"),
+        |parent| Scratch::under(parent, "genmc-derive"),
+    );
     let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
     let places = Places::new(&top);
     let mut denied = true;
@@ -127,20 +118,14 @@ fn placed(row: &Object) -> Option<(Scratch, PathBuf, Places)> {
     denied.then_some((scratch, top, places))
 }
 
-fn environ_of(row: &Object, places: &Places) -> Environ {
-    members(at(row, "env"))
-        .iter()
-        .map(|(name, value)| {
-            (
-                OsString::from(name.to_str().expect("a name is UTF-8")),
-                OsString::from_vec(places.expand(utf8(value).as_bytes(), false)),
-            )
-        })
-        .collect()
-}
-
-fn entered(row: &Object, args: &[Value], out: &mut dyn Write, err: &mut dyn Write) -> Option<Run> {
-    let (scratch, top, places) = placed(row)?;
+fn entered(
+    row: &Object,
+    parent: Option<&Path>,
+    args: &[Value],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Option<Run> {
+    let (scratch, top, places) = placed(row, parent)?;
     let mut before = Vec::new();
     snapshot(&top, &mut before);
     let args: Vec<OsString> = args
@@ -168,9 +153,15 @@ fn entered(row: &Object, args: &[Value], out: &mut dyn Write, err: &mut dyn Writ
     })
 }
 
-fn streamed(row: &Object) -> Option<Run> {
+fn streamed(row: &Object, parent: Option<&Path>) -> Option<Run> {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let mut run = entered(row, items(at(row, "args")), &mut stdout, &mut stderr)?;
+    let mut run = entered(
+        row,
+        parent,
+        items(at(row, "args")),
+        &mut stdout,
+        &mut stderr,
+    )?;
     run.ended.stdout = stdout;
     run.ended.stderr = stderr;
     Some(run)
@@ -203,9 +194,16 @@ fn digested(text: &[u8], top: &Path) -> Vec<u8> {
 
 fn recorded(outcome: &Object, places: &Places) -> Ended {
     let ended = ended(outcome, places);
+    let stdout = at(outcome, "stdout");
+    let array = matches!(stdout, Value::String(text) if text.to_str().is_some_and(|text| text.starts_with('[')));
+    let stdout = if array {
+        bytes(stdout, places, true)
+    } else {
+        ended.stdout
+    };
     Ended {
         exit: ended.exit,
-        stdout: digested(&ended.stdout, places.top()),
+        stdout: digested(&stdout, places.top()),
         stderr: ended.stderr,
     }
 }
@@ -329,6 +327,20 @@ fn holds(row: &Object, run: &Run) -> bool {
     held && line
 }
 
+fn is_pair(stdout: &[u8]) -> bool {
+    let Some(line) = std::str::from_utf8(stdout)
+        .ok()
+        .and_then(|text| text.strip_suffix('\n'))
+    else {
+        return false;
+    };
+    let Ok(Value::Object(pair)) = json::parse_unique(line) else {
+        return false;
+    };
+    let keys: Vec<&Text> = pair.iter().map(|(key, _)| key).collect();
+    !line.contains('\n') && keys == [&Text::from("receipt"), &Text::from("report")]
+}
+
 /// For each row of `case` that `streamed` runs, `replayed` checks the end against the row, compares
 /// `run.probed` with the row's `probed` where present, and requires `run.kept`.
 fn replayed(case: &str) {
@@ -337,7 +349,7 @@ fn replayed(case: &str) {
     let mut failed = Vec::new();
     for row in named {
         let name = utf8(at(row, "name"));
-        let Some(run) = streamed(row) else {
+        let Some(run) = streamed(row, None) else {
             assert!(
                 crate::ownership::real_uid() == 0,
                 "the row {name} binds no planted mode outside root"
@@ -348,7 +360,9 @@ fn replayed(case: &str) {
         let probed = row
             .get("probed")
             .is_none_or(|probed| matches!(probed, Value::Bool(probed) if *probed == run.probed));
-        if !(holds(row, &run) && probed && run.kept) {
+        let paired =
+            run.ended.exit != 0 || utf8(at(members(at(row, "call")), "function")) != "derive";
+        if !(holds(row, &run) && probed && run.kept && (paired || is_pair(&run.ended.stdout))) {
             let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
             failed.push(format!(
                 "{name}: exit {} probed {} kept {}\nstdout {}\nstderr {}",
@@ -393,7 +407,7 @@ fn texts(words: &[&str]) -> Vec<Value> {
 #[test]
 fn a_judgment_away_from_the_host_starts_no_child_where_the_host_judgment_starts_one() {
     let row = row("credited-without-the-toolchain");
-    let away = streamed(row).expect("the row places no planted mode");
+    let away = streamed(row, None).expect("the row places no planted mode");
     assert_eq!((away.ended.exit, away.probed, away.kept), (0, false, true));
     let judge = texts(&[
         "judge",
@@ -407,8 +421,8 @@ fn a_judgment_away_from_the_host_starts_no_child_where_the_host_judgment_starts_
         "0000000000000000000000000000000000000000",
     ]);
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let host =
-        entered(row, &judge, &mut stdout, &mut stderr).expect("the row places no planted mode");
+    let host = entered(row, None, &judge, &mut stdout, &mut stderr)
+        .expect("the row places no planted mode");
     assert!(host.probed, "the host's judgment starts the stand-in");
     assert!(!host.kept, "the host's judgment writes its report");
     assert_eq!(host.ended.exit, 2);
@@ -418,33 +432,8 @@ fn a_judgment_away_from_the_host_starts_no_child_where_the_host_judgment_starts_
     );
 }
 
-/// `Closed::write` returns an error and `Stalled::write` returns `Ok(0)`. While its buffer is empty,
-/// `Half` stores the first `bytes.len() / 2` bytes; once its buffer holds a byte, `Half::write` returns
-/// `Ok(0)`.
-struct Closed;
-
-impl Write for Closed {
-    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(std::io::Error::other("the stream is closed"))
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-struct Stalled;
-
-impl Write for Stalled {
-    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Ok(0)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
+/// While its buffer is empty, `Half` stores the first `bytes.len() / 2` bytes; once its buffer holds a
+/// byte, `Half::write` returns `Ok(0)`.
 struct Half(Vec<u8>);
 
 impl Write for Half {
@@ -468,9 +457,12 @@ impl Write for Half {
 fn a_failed_or_short_write_of_the_pair_ends_derive_with_120() {
     let row = row("credited");
     for (out, words) in [
-        (&mut Closed as &mut dyn Write, "the stream is closed"),
         (
-            &mut Stalled as &mut dyn Write,
+            &mut super::tests::Refusing as &mut dyn Write,
+            "the stream is closed",
+        ),
+        (
+            &mut super::tests::Short as &mut dyn Write,
             "failed to write whole buffer",
         ),
         (
@@ -479,7 +471,8 @@ fn a_failed_or_short_write_of_the_pair_ends_derive_with_120() {
         ),
     ] {
         let mut stderr = Vec::new();
-        let run = entered(row, items(at(row, "args")), out, &mut stderr).expect("no planted mode");
+        let run =
+            entered(row, None, items(at(row, "args")), out, &mut stderr).expect("no planted mode");
         assert_eq!(run.ended.exit, 120);
         assert_eq!(
             String::from_utf8_lossy(&stderr),
@@ -489,7 +482,7 @@ fn a_failed_or_short_write_of_the_pair_ends_derive_with_120() {
 }
 
 /// `CENSUS` gives the count of rows of each stated difference; `-` counts the rows with none.
-const CENSUS: [(&str, usize); 6] = [("-", 35), ("d", 5), ("l", 1), ("n", 1), ("o", 3), ("w", 3)];
+const CENSUS: [(&str, usize); 6] = [("-", 42), ("d", 5), ("l", 1), ("n", 1), ("o", 3), ("w", 5)];
 
 #[test]
 fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
@@ -539,18 +532,14 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
 /// again.
 #[test]
 fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
-    use sha1::{Digest, Sha1};
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scripts = members(at(head(), "scripts"));
     assert_eq!(scripts.iter().count(), 2);
     for (name, recorded) in scripts.iter() {
         let name = name.to_str().expect("a file name is UTF-8");
         let bytes = fs::read(top.join(name)).expect("the file reads");
-        let mut blob = Sha1::new();
-        blob.update(format!("blob {}\0", bytes.len()).as_bytes());
-        blob.update(&bytes);
         assert_eq!(
-            crate::python::hex(&blob.finalize()),
+            crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
             utf8(recorded),
             "{name} differs from the blob the recorded rows name; record them again"
         );
@@ -570,29 +559,32 @@ fn each_python_case_of_the_document_has_its_rust_case() {
 }
 
 #[test]
-fn each_derived_pair_is_one_object_of_two_keys_and_one_line_feed() {
-    let mut pairs = 0;
-    for row in rows().filter(|row| utf8(at(members(at(row, "call")), "function")) == "derive") {
-        let run = streamed(row).expect("the row places no planted mode");
-        let Ok(stdout) = std::str::from_utf8(&run.ended.stdout) else {
-            panic!("{}: the pair is UTF-8", utf8(at(row, "name")));
-        };
-        if stdout.is_empty() {
-            continue;
-        }
-        let (line, rest) = stdout.split_once('\n').expect("a pair ends in a line feed");
-        assert!(rest.is_empty(), "{}", utf8(at(row, "name")));
-        let Value::Object(pair) =
-            json::parse_unique(line).expect("a pair is JSON with unique keys")
-        else {
-            panic!("a pair is an object");
-        };
-        let keys: Vec<&str> = pair
-            .iter()
-            .map(|(key, _)| key.to_str().expect("UTF-8"))
-            .collect();
-        assert_eq!(keys, ["receipt", "report"]);
-        pairs += 1;
+fn each_derived_pair_the_document_records_is_one_object_of_two_keys_and_one_line_feed() {
+    let pairs: Vec<&Object> = rows()
+        .filter(|row| utf8(at(members(at(row, "call")), "function")) == "derive")
+        .filter(|row| !utf8(at(row, "stdout")).is_empty())
+        .collect();
+    for row in &pairs {
+        assert!(
+            is_pair(utf8(at(row, "stdout")).as_bytes()),
+            "{}",
+            utf8(at(row, "name"))
+        );
     }
-    assert_eq!(pairs, 27);
+    assert_eq!(pairs.len(), 33);
+}
+
+#[test]
+fn rows_replay_under_a_top_whose_path_needs_quoting() {
+    let scratch = Scratch::new("genmc-derive-quoted");
+    let parent = scratch.0.join("a b'\"\\\u{e9}");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the parent is made");
+    for name in ["credited", "declared"] {
+        let row = row(name);
+        let run = streamed(row, Some(&parent)).expect("the row places no planted mode");
+        assert!(holds(row, &run) && run.kept, "{name}: {:?}", run.ended);
+    }
 }

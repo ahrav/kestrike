@@ -17,13 +17,18 @@ use crate::python::{equal, repr, str_of};
 
 const OPTION: &str = "--dump-error-graph=";
 
-/// The rule [`check_command`] applies to the graph and manifest arguments of a recorded command.
+/// The rule [`check_command`] applies to the graph and manifest arguments of a recorded command:
+/// [`Site::Lane`] where the judgment runs on the host that ran the lane, [`Site::Away`] on another host,
+/// where [`check_command`] compares the recorded graph file name and manifest suffix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Site {
-    /// Each argument, resolved, equals the resolved path the case names.
+    /// The graph argument, resolved, equals the resolved graph path, and the manifest argument,
+    /// resolved, equals the manifest: the declared text for an absolute package, and the declared
+    /// path joined to the resolved checkout root for a relative one.
     Lane,
     /// The graph argument's file name equals that of the resolved graph path, and the manifest
-    /// argument's last parts equal the manifest's parts under the checkout root.
+    /// argument's last parts equal the manifest's parts under the checkout root. The comparison is of
+    /// names; the caller compares the recorded graph and checkout roots across cases.
     Away,
 }
 
@@ -208,7 +213,7 @@ pub(super) fn lookup_error(error: io::Error) -> Error {
 }
 
 /// `ran_declared` returns the roots when `argv` matches the declared command under `site`'s rule and
-/// `None` on mismatch. `tail` holds the manifest's parts under the checkout root, and an empty `tail`
+/// `None` on mismatch. `under` holds the manifest's parts under the checkout root, and an empty `under`
 /// gives an empty checkout.
 fn ran_declared(
     argv: &[String],
@@ -216,7 +221,7 @@ fn ran_declared(
     options: &Value,
     graph: &Path,
     manifest: &Path,
-    tail: &[&str],
+    under: &[&str],
     site: Site,
 ) -> Result<Option<Roots>, Error> {
     let [head @ .., graph_option, manifest_argument] = argv else {
@@ -236,10 +241,10 @@ fn ran_declared(
         .filter(|root| !root.is_empty())
         .chain(names)
         .collect();
-    let kept = if tail.is_empty() {
+    let kept = if under.is_empty() {
         0
     } else {
-        written.len().saturating_sub(tail.len())
+        written.len().saturating_sub(under.len())
     };
     let declared = match site {
         Site::Lane => {
@@ -248,7 +253,7 @@ fn ran_declared(
         }
         Site::Away => {
             let graph_name = parts_os(graph.as_os_str().as_bytes()).1.last().copied();
-            name(path).as_bytes() == graph_name.unwrap_or_default() && written[kept..] == *tail
+            name(path).as_bytes() == graph_name.unwrap_or_default() && written[kept..] == *under
         }
     };
     if !declared {

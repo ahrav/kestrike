@@ -237,9 +237,12 @@ fn judge(
     _: Option<&OsStr>,
     _: &Environ,
 ) -> Result<Done, Error> {
-    Err(super::refusal::tool_failure(
-        "the command judge is served on Linux alone".to_owned(),
-    ))
+    Err(linux_alone("judge"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_alone(word: &str) -> Error {
+    super::refusal::tool_failure(format!("the command {word} is served on Linux alone"))
 }
 
 /// `derive` judges `evidence` under [`Site::Away`] and returns `{"receipt": ..., "report": ...}` as one
@@ -304,18 +307,14 @@ fn declared(top: &Path) -> Result<Vec<u8>, Error> {
 /// interfaces.
 #[cfg(not(target_os = "linux"))]
 fn derive(_: &Path, _: &OsStr, _: &OsStr, _: &OsStr, _: &Environ) -> Result<Vec<u8>, Error> {
-    Err(super::refusal::tool_failure(
-        "the command derive is served on Linux alone".to_owned(),
-    ))
+    Err(linux_alone("derive"))
 }
 
 /// `declared` on a host other than Linux refuses the command, whose listing rests on Linux's file
 /// interfaces.
 #[cfg(not(target_os = "linux"))]
 fn declared(_: &Path) -> Result<Vec<u8>, Error> {
-    Err(super::refusal::tool_failure(
-        "the command declared-sources is served on Linux alone".to_owned(),
-    ))
+    Err(linux_alone("declared-sources"))
 }
 
 /// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
@@ -432,9 +431,7 @@ fn stored(spelled: Option<&OsStr>) -> Value {
 /// process and file interfaces.
 #[cfg(not(target_os = "linux"))]
 fn identity(_: &Path, _: &OsStr, _: &OsStr, _: &Environ) -> Result<Vec<u8>, Error> {
-    Err(super::refusal::tool_failure(
-        "the command identity is served on Linux alone".to_owned(),
-    ))
+    Err(linux_alone("identity"))
 }
 
 /// `listing` returns the UTF-8 bytes of `names`, one to a line, each line ending in a line feed, and a

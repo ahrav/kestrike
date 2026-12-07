@@ -1,6 +1,7 @@
 //! The identity of a provisioned GenMC toolchain. The provisioning recipe writes `identity.json` inside the
-//! toolchain directory; [`check_identity`] holds that record to the declaration and to the files of the
-//! lane's host, and [`identity`] writes the record and its pin lines into the evidence directory. Each
+//! toolchain directory; [`check_identity`] holds that record to the declaration and, under
+//! [`Host::Lane`], to the files of the lane's host, and [`identity`] writes the record and its pin lines
+//! into the evidence directory. Each
 //! digest check hashes the bytes of one pass through one open descriptor. The children `rustc -vV` and
 //! `ldd` start with the environment the caller hands in and run with no deadline.
 //!

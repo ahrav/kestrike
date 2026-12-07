@@ -257,10 +257,10 @@ fn with_top(text: &[u8], top: &Path) -> Vec<u8> {
 
 fn edited(text: &[u8]) -> Vec<u8> {
     let mut text = String::from_utf8(text.to_vec()).expect("a usage text is UTF-8");
-    for (from, to) in EDITS.into_iter().chain(SEVEN) {
+    for (from, to) in EDITS {
         text = text.replace(from, to);
     }
-    text.into_bytes()
+    seven(text.as_bytes())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -352,9 +352,7 @@ fn usage_edited(stderr: &[u8]) -> Vec<u8> {
     let (block, last) = stderr.split_at(at);
     let mut out = edited(block);
     out.extend_from_slice(b"judge-genmc: error: ");
-    let words = String::from_utf8_lossy(&last[prefix.len() - 1..]).into_owned();
-    let (from, to) = SEVEN[1];
-    out.extend_from_slice(words.replace(from, to).as_bytes());
+    out.extend_from_slice(&seven(&last[prefix.len() - 1..]));
     out
 }
 
@@ -565,7 +563,7 @@ fn errno(stderr: &[u8]) -> Option<&str> {
     std::str::from_utf8(&stderr[at..at + digits]).ok()
 }
 
-struct Refusing;
+pub(super) struct Refusing;
 
 impl Write for Refusing {
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -577,7 +575,7 @@ impl Write for Refusing {
     }
 }
 
-struct Short;
+pub(super) struct Short;
 
 impl Write for Short {
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -829,29 +827,44 @@ fn judge_refuses_each_usage_fault_in_the_parsers_order() {
 
 #[cfg(not(target_os = "linux"))]
 #[test]
-fn judge_is_refused_off_linux() {
+fn judge_derive_and_declared_sources_are_refused_off_linux() {
     let (_scratch, top) = declared();
-    let words = [
-        "judge",
-        "--profile",
-        "pr",
-        "--toolchain",
-        "/nowhere",
-        "--evidence",
-        "/nowhere",
+    let commands: [&[&str]; 3] = [
+        &[
+            "judge",
+            "--profile",
+            "pr",
+            "--toolchain",
+            "/nowhere",
+            "--evidence",
+            "/nowhere",
+        ],
+        &[
+            "derive",
+            "--profile",
+            "pr",
+            "--evidence",
+            "/nowhere",
+            "--revision",
+            "0",
+        ],
+        &["declared-sources"],
     ];
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let exit = command(
-        &top,
-        &arguments(&words),
-        &Vec::new(),
-        &mut stdout,
-        &mut stderr,
-    );
-    assert_eq!(exit, 2);
-    assert!(stdout.is_empty());
-    assert_eq!(
-        stderr,
-        b"judge-genmc: the command judge is served on Linux alone\n"
-    );
+    for words in commands {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = command(
+            &top,
+            &arguments(words),
+            &Vec::new(),
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 2);
+        assert!(stdout.is_empty());
+        let line = format!(
+            "judge-genmc: the command {} is served on Linux alone\n",
+            words[0]
+        );
+        assert_eq!(stderr, line.as_bytes());
+    }
 }

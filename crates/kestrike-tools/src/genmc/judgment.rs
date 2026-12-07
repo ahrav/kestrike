@@ -1,5 +1,6 @@
 //! `judge` evaluates one GenMC lane run on the lane's host and writes its report and the receipt that
-//! the report supports. It reads each entry of the evidence directory once and judges those bytes.
+//! the report supports; [`derived`] judges a run away from the lane's host and returns the two. It
+//! reads each entry of the evidence directory once and judges those bytes.
 //! Each rule reads the declaration, litmus tests, recipe, patches and declared sources it names;
 //! [`inputs`] reads them again to hash them.
 //!
@@ -367,7 +368,8 @@ impl Evidence {
 }
 
 /// `Lane` holds the checkout's top, the command's arguments as spelled and the environment its
-/// children start with.
+/// children start with. `site` selects the rules of [`check_command`] and of the identity check;
+/// only a judgment under [`Site::Lane`] reads `toolchain`.
 pub(super) struct Lane<'a> {
     pub(super) top: &'a Path,
     pub(super) profile: &'a OsStr,
@@ -714,6 +716,15 @@ fn inputs(top: &Path, evidence: &Evidence) -> Result<Object, Error> {
     Ok(digests)
 }
 
+/// `counted` is the receipt's `executions`: the sum [`executions`] gives for a credited judgment, and 0
+/// for every other code.
+fn counted(ended: &Ended) -> Result<Integer, Error> {
+    match ended.code {
+        0 => executions(&ended.results),
+        _ => Ok(Integer::from(0_u64)),
+    }
+}
+
 /// `executions` sums `max(count, 1)` over the cases' `executions` counts.
 fn executions(results: &Object) -> Result<Integer, Error> {
     let one = Integer::from(1_u64);
@@ -846,17 +857,13 @@ fn revision(top: &Path, environ: &Environ) -> Result<Value, Error> {
 ///
 /// # Errors
 ///
-/// `derived` propagates the errors of the receipt's construction and the error of a sum of executions
-/// past the digit limit.
+/// `derived` propagates the errors of the evidence's listing, of a link loop met by the judgment, of
+/// the receipt's construction and of a sum of executions past the digit limit.
 pub(super) fn derived(lane: &Lane<'_>, revision: &Value) -> Result<(Value, Value), Error> {
     let evidence = Evidence::new(lane.evidence)?;
     let ended = derive(lane, &evidence)?;
     let mut receipt = receipt(lane, &evidence, revision, &ended)?;
-    let executions = match ended.code {
-        0 => executions(&ended.results)?,
-        _ => Integer::from(0_u64),
-    };
-    receipt.insert("executions", Value::Integer(executions));
+    receipt.insert("executions", Value::Integer(counted(&ended)?));
     Ok((ended.report(lane.profile), Value::Object(receipt)))
 }
 
@@ -893,11 +900,7 @@ pub(super) fn judge(lane: &Lane<'_>, revision: Option<&OsStr>) -> Result<Report,
     text.push('\n');
     write(&evidence.path("report.json"), &text)?;
     fs::File::open(evidence.path("report.json")).map_err(Error::Os)?;
-    let executions = match ended.code {
-        0 => executions(&ended.results)?,
-        _ => Integer::from(0_u64),
-    };
-    receipt.insert("executions", Value::Integer(executions));
+    receipt.insert("executions", Value::Integer(counted(&ended)?));
     let Some(Value::Object(inputs)) = receipt.get_mut("inputs") else {
         unreachable!("the receipt holds its inputs");
     };

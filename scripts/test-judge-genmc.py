@@ -645,7 +645,6 @@ class JudgeGenmc(unittest.TestCase):
         self.assertEqual((healthy["code"], healthy["verdict"]), (0, "credited"), healthy)
 
 
-
 class CheckLine(unittest.TestCase):
     """`check_line` over the recorded inputs that the tools crate's `genmc::case` tests read too."""
 
