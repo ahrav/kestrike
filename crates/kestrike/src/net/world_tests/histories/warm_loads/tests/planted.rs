@@ -734,8 +734,298 @@ fn a_covered_warm_successor_holds_a_fresh_invalidate() {
     }
 }
 
+thread_local! {
+    static OWNER_STARTED: Cell<bool> = const { Cell::new(true) };
+}
+
+fn note_owner(world: &Mixed<'_, '_, '_>) {
+    OWNER_STARTED.with(|started| started.set(!world.closed));
+}
+
+fn relaunch_wide_under_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |_| true);
+    let ran = relaunched_under(world, now, CAPPED);
+    note_owner(world);
+    ran
+}
+
+static REFUSED_OPEN: [Step; 16] = replaced(
+    WL3_WIDE,
+    "relaunch-capped",
+    step("relaunch-capped", relaunchable, relaunch_wide_under_capped),
+);
+
+#[test]
+fn a_refused_open_of_an_earlier_tenures_checkpoint_fails_the_loss_rule_before_the_owner_starts() {
+    let lost = Expect::Violation(Obligation::Restart, LOST);
+    for root in ROOTS {
+        let first = run("refused-open", &REFUSED_OPEN, lost, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "refused-open at {root}");
+        assert_eq!(first, Ok(lost.failure()), "refused-open at {root}");
+        assert!(!OWNER_STARTED.with(Cell::get), "refused-open at {root}");
+    }
+}
+
+thread_local! {
+    static COVERED: Cell<Option<(bool, bool, bool)>> = const { Cell::new(None) };
+}
+
+fn relaunch_covering_key_1(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    relaunched_covering_key_1(world, now, None)
+}
+
+fn relaunch_covering_key_1_clocked(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    match load_clock(world, -30 * SECOND_I64, SUCCESSOR_TICK) {
+        Some(clock) => relaunched_covering_key_1(world, now, Some(clock)),
+        None => premised(world, false, DEADLINE_READ),
+    }
+}
+
+fn relaunched_covering_key_1(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    clock: Option<LoadClock>,
+) -> u64 {
+    plant_once(world, |_| true);
+    let Some((record, session)) = bumped(world) else {
+        return premised(world, false, RELAUNCHED);
+    };
+    let layout = warm_state(world).layout;
+    let coverage = crate::storage::volume_fixture::fenced(&[key(1)]);
+    let inputs = (clock, Some(&coverage));
+    let open = relaunched_covered(world, now, (&record, layout, session), inputs);
+    note_owner(world);
+    let started = world.history.marks.contains(&LOADED_OPEN);
+    let kept = resident_keys(world)(world.storage());
+    let warm = world.history.warm.as_ref().expect("the warm-load state");
+    let agreed = warm.probe_kept.as_ref() == Some(&kept);
+    COVERED.with(|covered| covered.set(Some((started, agreed, kept.contains(&1)))));
+    open
+}
+
+static COVERING: [Step; 12] = replaced(
+    WL2_KEPT,
+    "relaunch",
+    step("relaunch-covering", relaunchable, relaunch_covering_key_1),
+);
+
+static COVERING_CLOCKED: [Step; 12] = replaced(
+    WL2_KEPT,
+    "relaunch",
+    step(
+        "relaunch-covering-clocked",
+        relaunchable,
+        relaunch_covering_key_1_clocked,
+    ),
+);
+
+#[test]
+fn a_probe_under_the_successors_coverage_keeps_the_keys_the_successor_keeps() {
+    for (name, script) in [("covering", &COVERING), ("clocked", &COVERING_CLOCKED)] {
+        for root in ROOTS {
+            COVERED.with(|covered| covered.set(None));
+            OWNER_STARTED.with(|started| started.set(false));
+            let expect = Expect::Violation(Obligation::Restart, LOST);
+            let first = run(name, script, expect, &[], 1, root);
+            assert!(PLANTED.with(Cell::get), "{name} at {root}");
+            assert!(OWNER_STARTED.with(Cell::get), "{name} at {root}");
+            assert_eq!(
+                COVERED.with(Cell::get),
+                Some((true, true, false)),
+                "{name} at {root}"
+            );
+            assert_eq!(first, Ok(expect.failure()), "{name} at {root}");
+        }
+    }
+}
+
+fn relaunch_over_a_cleared_record(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        let warm = warm_state(world);
+        let Some(read) = warm.read.take() else {
+            return false;
+        };
+        let later = (warm.host.bump(&read).ok()).map(|bumped| bumped.committed().clone());
+        let cleared = later.as_ref().and_then(|later| {
+            let record = later.value();
+            let named = record.checkpoint?;
+            (warm.host.drop_checkpoint(later, Own::of(record), named)).ok()
+        });
+        let planted = cleared.is_some();
+        warm.read = cleared.or(later).or(Some(read));
+        planted
+    });
+    let ran = relaunch_warm(world, now);
+    note_owner(world);
+    ran
+}
+
+static CLEARED_RECORD: [Step; 12] = replaced(
+    WL2_KEPT,
+    "relaunch",
+    step(
+        "relaunch-unnamed",
+        relaunchable,
+        relaunch_over_a_cleared_record,
+    ),
+);
+
+#[test]
+fn a_bumped_record_that_names_no_checkpoint_ends_unsuccessful_with_no_relaunch() {
+    let expect = Expect::Unsuccessful(LOADED_OPEN);
+    for root in ROOTS {
+        OWNER_STARTED.with(|started| started.set(true));
+        let first = run("unnamed", &CLEARED_RECORD, expect, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "unnamed at {root}");
+        assert_eq!(first, Ok(expect.failure()), "unnamed at {root}");
+        assert!(!OWNER_STARTED.with(Cell::get), "unnamed at {root}");
+    }
+}
+
+type Routed = (Option<u64>, Option<u64>);
+type Probing = (Option<u64>, Option<Routed>, Option<u64>, u64);
+
+thread_local! {
+    static CLAMPED: Cell<Option<(bool, bool)>> = const { Cell::new(None) };
+    static ROUTED: Cell<Option<Probing>> = const { Cell::new(None) };
+    static PROBE_TICK: Cell<Option<(Option<u64>, u64)>> = const { Cell::new(None) };
+}
+
+const NEAR_CLAMP: u64 = (u32::MAX as u64 - 2) * SECOND_NS;
+
+fn relaunch_near_the_clamp(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |_| true);
+    let Some(clock) = load_clock(world, -5 * SECOND_I64, NEAR_CLAMP) else {
+        return premised(world, false, DEADLINE_READ);
+    };
+    let Some((record, session)) = bumped(world) else {
+        return premised(world, false, RELAUNCHED);
+    };
+    let layout = warm_state(world).layout;
+    let probed = |world: &Mixed<'_, '_, '_>, clock| {
+        let session = crate::storage::session_at(record.generation.get(), record.attempts - 1);
+        let held = |storage: &Storage<TestPlatform>| resident_unit(storage, 2).is_some();
+        world.probe_warm(now, (&record, layout, session), (Some(clock), None), held)
+    };
+    let early = LoadClock {
+        monotonic_ns: SECOND_NS,
+        ..clock
+    };
+    let opened = probed(world, early) == Some(Ok(true));
+    let refusal = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+    let refused = probed(world, clock) == Some(Err(refusal));
+    CLAMPED.with(|clamped| clamped.set(Some((opened, refused))));
+    let ran = relaunched_covered(world, now, (&record, layout, session), (Some(clock), None));
+    note_owner(world);
+    ran
+}
+
+static NEAR_THE_CLAMP: [Step; 10] = replaced(
+    WL4_KEPT,
+    "relaunch-expired",
+    step("relaunch-near-clamp", relaunchable, relaunch_near_the_clamp),
+);
+
+#[test]
+fn a_load_refused_at_the_successors_sample_fails_the_loss_rule_before_the_owner_starts() {
+    let lost = Expect::Violation(Obligation::Restart, LOST);
+    for root in ROOTS {
+        CLAMPED.with(|clamped| clamped.set(None));
+        OWNER_STARTED.with(|started| started.set(true));
+        let first = run("near-clamp", &NEAR_THE_CLAMP, lost, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "near-clamp at {root}");
+        assert_eq!(
+            CLAMPED.with(Cell::get),
+            Some((true, true)),
+            "near-clamp at {root}"
+        );
+        assert_eq!(first, Ok(lost.failure()), "near-clamp at {root}");
+        assert!(!OWNER_STARTED.with(Cell::get), "near-clamp at {root}");
+    }
+}
+
+fn relaunch_probing_key_2(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |_| true);
+    let first = key_2_fingerprint(world);
+    let Some((record, session)) = bumped(world) else {
+        return premised(world, false, RELAUNCHED);
+    };
+    let layout = warm_state(world).layout;
+    let probe = crate::storage::session_at(record.generation.get(), record.attempts - 1);
+    let routed = |storage: &Storage<TestPlatform>| {
+        let fingerprint = storage.fingerprint_of(&key(2)).map(|route| route.2);
+        (
+            fingerprint,
+            crate::storage::owner_fixture::last_sample(storage),
+        )
+    };
+    let probed = world.probe_warm(now, (&record, layout, probe), (None, None), routed);
+    let probed = probed.and_then(Result::ok);
+    let ran = relaunched_covered(world, now, (&record, layout, session), (None, None));
+    let successor = key_2_fingerprint(world);
+    ROUTED.with(|routed| routed.set(Some((first, probed, successor, ticks(now)))));
+    ran
+}
+
+static PROBING: [Step; 12] = replaced(
+    WL2_KEPT,
+    "relaunch",
+    step("relaunch-probing", relaunchable, relaunch_probing_key_2),
+);
+
+#[test]
+fn a_probe_routes_a_restored_key_under_the_successors_hasher_at_the_relaunchs_tick() {
+    for root in ROOTS {
+        ROUTED.with(|routed| routed.set(None));
+        let first = run("probing", &PROBING, Expect::Pass, &[], 1, root);
+        assert_eq!(first, Ok(None), "probing at {root}");
+        let Some((first, Some((probed, sampled)), successor, tick)) = ROUTED.with(Cell::get) else {
+            panic!("probing at {root}: {:?}", ROUTED.with(Cell::get));
+        };
+        assert!(probed.is_some() && probed == successor, "probing at {root}");
+        assert_ne!(probed, first, "probing at {root}");
+        assert_eq!(sampled, Some(tick), "probing at {root}");
+    }
+}
+
+fn relaunch_after_an_unfinished_probe(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |_| true);
+    let Some((record, session)) = bumped(world) else {
+        return premised(world, false, RELAUNCHED);
+    };
+    let layout = warm_state(world).layout;
+    let unfinished = Some(Err(MetadataOutcome::Bootstrapping));
+    let named = (&record, layout, session);
+    let ran = relaunched_after(world, now, named, (None, None), unfinished);
+    note_owner(world);
+    ran
+}
+
+static UNFINISHED: [Step; 12] = replaced(
+    WL2_KEPT,
+    "relaunch",
+    step(
+        "relaunch-unfinished",
+        relaunchable,
+        relaunch_after_an_unfinished_probe,
+    ),
+);
+
+#[test]
+fn a_probe_that_ends_in_no_refusal_and_no_open_ends_unsuccessful_with_no_relaunch() {
+    let expect = Expect::Unsuccessful(LOADED_OPEN);
+    for root in ROOTS {
+        OWNER_STARTED.with(|started| started.set(true));
+        let first = run("unfinished", &UNFINISHED, expect, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "unfinished at {root}");
+        assert_eq!(first, Ok(expect.failure()), "unfinished at {root}");
+        assert!(!OWNER_STARTED.with(Cell::get), "unfinished at {root}");
+    }
+}
+
 fn probe_record_changed(
     world: &mut Mixed<'_, '_, '_>,
+    now: u64,
     change: fn(&mut crate::failover::records::NamedCheckpoint),
 ) -> u64 {
     let mut probing = probing_session(world, true);
@@ -745,15 +1035,15 @@ fn probe_record_changed(
             .and_then(|probing| probing.0.checkpoint.as_mut());
         named.map(change).is_some()
     });
-    probe_under(world, true, probing)
+    probe_under(world, now, true, probing)
 }
 
-fn probe_past_generation(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    probe_record_changed(world, |named| named.session += 1 << 32)
+fn probe_past_generation(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    probe_record_changed(world, now, |named| named.session += 1 << 32)
 }
 
-fn probe_below_epoch(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    probe_record_changed(world, |named| named.session |= 0xFFFF_FFFE)
+fn probe_below_epoch(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    probe_record_changed(world, now, |named| named.session |= 0xFFFF_FFFE)
 }
 
 static NEXT_PAST_GENERATION: [Step; 14] = replaced(
@@ -807,10 +1097,10 @@ fn an_open_probe_ends_unsuccessful_under_the_refusal_witness() {
 /// `g`, then replaces the recorded probe's session and cut with those of
 /// the generation `g + 1` session. The change is planted when the load kept
 /// keys 1 and 2 resident.
-fn probe_opened_as_next(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+fn probe_opened_as_next(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let next = probing_session(world, true);
     let same = probing_session(world, false);
-    let ran = probe_under(world, false, same);
+    let ran = probe_under(world, now, false, same);
     plant_once(world, |world| {
         let probe = warm_state(world).probe.as_mut();
         let (Some((_, cut, session)), Some(probe)) = (next, probe) else {
@@ -846,15 +1136,45 @@ fn a_next_generation_probe_that_kept_keys_resident_fails_by_the_restore_rule() {
     }
 }
 
+fn probe_same_generation_sampled(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |_| true);
+    let ran = probe_generation(world, now, false);
+    let sampled = warm_state(world).probe_sampled;
+    PROBE_TICK.with(|tick| tick.set(Some((sampled, ticks(now)))));
+    ran
+}
+
+static SAME_SAMPLED: [Step; 14] = replaced(
+    WL6_SAME,
+    "probe-same-generation",
+    step("probe-sampled", relaunchable, probe_same_generation_sampled),
+);
+
+#[test]
+fn a_same_generation_probe_loads_at_its_steps_tick() {
+    for root in ROOTS {
+        PROBE_TICK.with(|tick| tick.set(None));
+        let witnessed = (&SAME_SAMPLED[..], WL6_SAME_WITNESSES);
+        let first = run_witnessed("probe-sampled", witnessed, Expect::Pass, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "probe-sampled at {root}");
+        assert_eq!(first, Ok(None), "probe-sampled at {root}");
+        let Some((sampled, tick)) = PROBE_TICK.with(Cell::get) else {
+            panic!("probe-sampled at {root}: the step did not run");
+        };
+        assert!(tick > 0, "probe-sampled at {root}");
+        assert_eq!(sampled, Some(tick), "probe-sampled at {root}");
+    }
+}
+
 /// `probe_capped` probes under the family's own bump of generation `g` with
 /// a layout whose entry cap of 1 lies below the two published keys.
-fn probe_capped(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+fn probe_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     warm_state(world).layout = Layout {
         entries: 1,
         ..LAYOUT
     };
     let probing = probing_session(world, false);
-    let Some((reader, probed)) = probe_loaded(world, false, probing) else {
+    let Some((reader, probed)) = probe_loaded(world, now, false, probing) else {
         return 0;
     };
     let refused = Some(Err(MetadataOutcome::Unloadable(LoadRefusal::Entries)));

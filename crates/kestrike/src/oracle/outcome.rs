@@ -146,3 +146,18 @@ impl VisibilityCause {
         Self::GraceEnd,
     ];
 }
+
+/// A `Dropped` row records its `LoadCause` in `load_cause`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LoadCause {
+    Saved,
+    Limit,
+    Clock,
+}
+
+impl LoadCause {
+    /// Returns whether a `Dropped` row with this cause counts as a drop of its cut.
+    pub(crate) const fn counts(self) -> bool {
+        matches!(self, Self::Saved | Self::Limit)
+    }
+}

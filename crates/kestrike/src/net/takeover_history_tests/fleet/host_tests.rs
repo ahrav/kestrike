@@ -6102,6 +6102,85 @@ fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
+#[test]
+fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_no_roll() {
+    let mut script = Scenario::LostAlone.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
+        scope: Vec::new(),
+        action: Action::Drop(Vec::new()),
+        heal: None,
+    });
+    let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
+    assert_eq!(hosts::checkpoint_outcome(&report), None);
+    assert_eq!(hosts::unscripted_exit(&report), None);
+    let shard = hosts::FAULTED as u32 + 1;
+    let (id, stored) = &report.evidence.shard_versions[hosts::FAULTED];
+    assert_eq!(id.get(), shard);
+    assert_eq!(
+        stored.len(),
+        report.evidence.histories[hosts::FAULTED].1.len()
+    );
+    let unpublished = Some(Verdict::Fail(hosts::CHECKPOINT, format!("shard {shard}")));
+    type Edit = fn(&mut Report);
+    let unpaired: [(&str, Edit); 3] = [
+        ("a second version row of the shard", |report| {
+            let row = report.evidence.shard_versions[hosts::FAULTED].clone();
+            report.evidence.shard_versions.push(row);
+        }),
+        ("a gap ahead of the last store version", |report| {
+            let stored = &mut report.evidence.shard_versions[hosts::FAULTED].1;
+            *stored.last_mut().expect("a store version") += 1;
+        }),
+        ("a store version more than the history holds", |report| {
+            let stored = &mut report.evidence.shard_versions[hosts::FAULTED].1;
+            let next = stored.last().expect("a store version") + 1;
+            stored.push(next);
+        }),
+    ];
+    let mut proved = Vec::new();
+    for (name, edit) in unpaired {
+        let mut edited = report.clone();
+        edit(&mut edited);
+        let published = hosts::checkpoint_outcome(&edited);
+        if published != unpublished {
+            proved.push(format!("{name}: the checkpoint rule reads {published:?}"));
+        }
+        let rolled = hosts::unscripted_exit(&edited).and_then(|verdict| verdict.rule());
+        if rolled != Some(hosts::DUTY_EXIT) {
+            proved.push(format!("{name}: the duty-exit rule reads {rolled:?}"));
+        }
+    }
+    let mut shifted = report.clone();
+    for version in &mut shifted.evidence.shard_versions[hosts::FAULTED].1 {
+        *version += 1;
+    }
+    let published = hosts::checkpoint_outcome(&shifted);
+    if published != unpublished {
+        proved.push(format!(
+            "a list that starts above the store's first version: {published:?}"
+        ));
+    }
+    assert!(proved.is_empty(), "{proved:#?}");
+    let versions = &report.evidence.histories[hosts::FAULTED].1;
+    let third = versions
+        .iter()
+        .position(|version| version.checkpoint.is_some_and(|named| named.capture == 3))
+        .expect("a version that names capture 3");
+    let mut short = report.clone();
+    short.evidence.shard_versions[hosts::FAULTED]
+        .1
+        .truncate(third);
+    let mut behind = report.clone();
+    behind.evidence.shard_versions[hosts::FAULTED].1.pop();
+    for (edited, name) in [(short, "ahead of"), (behind, "behind")] {
+        let ends = format!("a version list that ends {name} the Publish of capture 3");
+        assert_eq!(hosts::checkpoint_outcome(&edited), unpublished, "{ends}");
+        let rolled = hosts::unscripted_exit(&edited).and_then(|verdict| verdict.rule());
+        assert_eq!(rolled, Some(hosts::DUTY_EXIT), "{ends}");
+    }
+}
+
 /// Whether s3's replacement has a tenure that followed a planned exit: a tenure of the cell ended its duties
 /// `Rerun(Planned)`, and the restart at `(g 4, a 4)` served.
 fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
@@ -6151,9 +6230,9 @@ fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
 /// and the run meets it: each of its captures landed below the version that publishes it. Capture 2's row with
 /// its landing at its Publish, one store version above the run's, fails both rules, and so do capture 3's row
 /// with its landing one version behind its Publish, below the restart's version that names it too, and that row
-/// with no landing; the run's record with no store version from capture 3's Publish on fails the checkpoint rule,
-/// and with no store version of the restart's version alone, which names capture 3 behind its Publish, it passes
-/// both rules: the bound reads the store version of the Publish and of no later version. The
+/// with no landing. The run's record with no store version from capture 3's Publish on fails the checkpoint rule.
+/// A version list one shorter than the history fails both rules: pairing history entries with store versions
+/// requires equal list lengths. The
 /// recorded capture of capture 3 under another slot or other units fails both rules, and capture 3 in a slot past
 /// the layout's fails the duty-exit rule. One copy passes: the exit's turn at the first version that names
 /// capture 3.
@@ -6689,16 +6768,17 @@ fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_w
         Some(lost),
         "a Publish of no store version"
     );
-    // The run's record under a report that holds no store version of its last version, the restart's, which names
-    // capture 3 behind its Publish: the bound reads the store version of the Publish alone, and a later version
-    // that names the checkpoint stands behind it by the order of the history, so the copy passes both rules.
     let restart_unstored: fn(&mut Report) = |report| {
         let stored = &mut report.evidence.shard_versions[hosts::FAULTED].1;
         assert!(stored.pop().is_some(), "the restart's store version");
     };
-    let behind = "a version behind the Publish of no store version";
-    assert_eq!(judged(restart_unstored), None, "{behind}");
-    assert_eq!(checked(restart_unstored), None, "{behind}");
+    let behind = "a version list one shorter than the history";
+    assert_eq!(judged(restart_unstored), Some(hosts::DUTY_EXIT), "{behind}");
+    assert_eq!(
+        checked(restart_unstored),
+        Some(hosts::CHECKPOINT),
+        "{behind}"
+    );
     let unlanded: fn(&mut Report) = |report| {
         let captures = &mut report.evidence.captures[hosts::FAULTED];
         let third = captures.iter_mut().find(|(named, ..)| named.capture == 3);
@@ -15136,12 +15216,15 @@ enum Cut {
     /// An unknown-reply run, which has no reconciler and names no witness that reads the cut row. Its fault is the
     /// duty shard's, so the host rules fail the cut by its shard rows ahead of crediting the fault.
     Faulted,
+    /// `Stalled` cuts the stalled shard's row from an impairment run. `hosts::moved_in_stall` reads the stall
+    /// window's history through that row, so the stall rule fails the report ahead of the witnesses.
+    Stalled,
 }
 
 /// A report cut to fewer shards and as many shard rows holds its shape's rows (`oracles::listed`), so the host
 /// rules build its witnesses ahead of the dependency-fault judgment, with one rule of the cut in front of them,
 /// the unknown-reply cell's below. A witness that reads a shard's row finds none at a place the cut removed, and
-/// reads as unreached: the restart and the warm restart of the stalled shard in the two impairment scenarios,
+/// reads as unreached:
 /// s2's takeover of the quorum loss, the reclaimed attach of the closed attach's cell, the spare's service of
 /// the earlier format's s3, the rerun of the duty cell in the two regression scenarios and the namespace
 /// scenario, and the recovery of the handed shard in the handoffs, the planned ones and a withdrawn transfer's
@@ -15149,24 +15232,16 @@ enum Cut {
 /// witnesses read the duties and the hosts' log, and its fault is the duty shard's: cut below that shard's row
 /// it fails by its shard rows (`oracles::SHARD_ROWS`), and cut to five rows, which keeps the row, it passes. The
 /// earlier format's, the planned handoffs' and the withdrawn transfer's cuts also drop the histories of the cut
-/// shards: with those histories the checkpoint rule fails the report ahead of the witnesses.
+/// shards: with those histories the checkpoint rule fails the report ahead of the witnesses. An impairment
+/// scenario's cut removes the stalled shard's row, and the stall rule (`hosts::MOVED_TWICE`) fails the report
+/// before and after the settled rows are cut.
 #[test]
 fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreached() {
     use super::handoff_faults::HandoffFault;
     let withdrawn = Config::handoff_fault(1, HandoffFault::TransferRefused);
     let mut cells = vec![
-        (
-            Config::impaired(1),
-            false,
-            3,
-            Cut::Repairs(hosts::RESTART_AFTER_STALL),
-        ),
-        (
-            Config::impaired_brief(1),
-            false,
-            3,
-            Cut::Repairs(hosts::WARM_AFTER_STALL),
-        ),
+        (Config::impaired(1), false, 3, Cut::Stalled),
+        (Config::impaired_brief(1), false, 3, Cut::Stalled),
         (
             Config::quorum_loss(1),
             false,
@@ -15273,6 +15348,13 @@ fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreac
                 Cut::Faulted => {
                     let at = format!("missing duty shard {}", hosts::DUTY_SHARD);
                     Verdict::Fail(oracles::SHARD_ROWS, at)
+                }
+                Cut::Stalled => {
+                    let at = format!("shard {} holds no single history", absent + 1);
+                    let unfiled = Verdict::Fail(hosts::MOVED_TWICE, at);
+                    assert_eq!(hosts::expected(&short), unfiled, "{id:?} {keep}");
+                    short.evidence.settled.truncate(keep);
+                    unfiled
                 }
             };
             assert_eq!(hosts::expected(&short), expected, "{id:?} {keep}");
