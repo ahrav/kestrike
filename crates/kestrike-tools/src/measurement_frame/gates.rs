@@ -1,7 +1,8 @@
 //! [`parent_gates`] decides whether a Rust file is test-only: every `mod` line that declares it
 //! carries a `test` gate, on the line or on a module above it. The walk takes each declaring
-//! line's gate from the build of that line's own row: a chain of lines whose rows the lister
-//! leaves ungated answers ungated, whatever `cfg` conditions the lines of the chain carry.
+//! line's gate independently from that row's build: a chain of lines whose rows the lister leaves
+//! ungated answers ungated where it reaches a crate root, whatever `cfg` conditions the lines of
+//! the chain carry.
 //!
 //! The walk reads the tracked files above the target (`mod.rs`, `lib.rs`, `main.rs` and the file
 //! named for the directory) and the tracked Rust files beside it, and recurses into each file whose
@@ -31,7 +32,7 @@ use std::sync::{Arc, LazyLock};
 use regex::Regex;
 
 use super::lister::{Declaration, rust_declarations};
-use super::manifest::{Roots, STACK, on_stack, roots_on};
+use super::manifest::{Roots, manifest_roots, on_stack};
 use super::patterns::PATHED;
 use super::repository::{Sources, Tracked, tracked};
 use super::spelled::components;
@@ -132,8 +133,11 @@ struct Walk<'s> {
     sources: &'s mut Sources,
     listed: Arc<Tracked>,
     root: Place,
-    reader: usize,
+    reader: Reader,
 }
+
+/// The function a walk calls with the text of each manifest it has read.
+type Reader = fn(&str) -> Result<Roots, Refusal>;
 
 impl Walk<'_> {
     fn entered(&self, below: Option<&Trail<'_>>) -> Result<(), Refusal> {
@@ -321,14 +325,13 @@ impl From<Refusal> for Stopped {
 impl Walk<'_> {
     /// `roots` returns the crate roots selected by the tracked `Cargo.toml` in `directory`, or
     /// `Roots::none()` when `held` returns `Ok(None)`. It decodes the manifest's bytes as UTF-8 with
-    /// U+FFFD for each ill-formed sequence, and [`roots_on`] reads that text on a thread with a
-    /// stack of `self.reader` bytes, which starts after the manifest's read returns its bytes.
+    /// U+FFFD for each ill-formed sequence and calls `self.reader` with that text.
     ///
     /// # Errors
     ///
     /// `roots` prefixes a refusal of the manifest's read with `its manifest <path>: `, where `<path>`
     /// is the manifest's path below the walk's root. A fault of `held`, of the read or of
-    /// [`roots_on`] passes through.
+    /// `self.reader` passes through.
     fn roots(&self, directory: &Place) -> Result<Roots, Refusal> {
         let manifest = directory.joined(&Text::from("Cargo.toml"));
         let Some(file) = self.held(&manifest)? else {
@@ -337,7 +340,7 @@ impl Walk<'_> {
         let data = self
             .read(&file, "manifest")
             .map_err(|error| self.wrapped("its manifest ", &manifest, error))?;
-        roots_on(self.reader, &String::from_utf8_lossy(&data))
+        (self.reader)(&String::from_utf8_lossy(&data))
     }
 
     fn matched_once(&self, directory: &Place, places: &[String], inner: &Text) -> bool {
@@ -597,23 +600,24 @@ impl Walk<'_> {
 ///
 /// A file that a binary's name alone places (automatic discovery off, and a `bin` table with that
 /// name and without a `path`) is a crate root when it is the only tracked file the name matches.
-/// The walk skips a declaring file that is already on its current trail. When no tracked file
-/// stands above `target` and the directory of its module holds a tracked `Cargo.toml`, the walk
-/// leaves that manifest unread and returns `Ok(false)` unless a `#[path]` line of a file beside
-/// `target` declares it.
+/// The walk skips a declaring file that is already on its current trail. A file with no tracked
+/// regular file above it answers `Ok(false)` at the end of its walk when the directory of its
+/// module holds a tracked regular `Cargo.toml`, which the walk leaves unread, and the scan of the
+/// files beside it added no gate, kept no refusal and returned no error.
 ///
 /// `target` is a path below `sources.root()`, and the walk takes it by the text its bytes decode to.
 /// The call lists the tracked files through `sources`, builds and starts the lister for the sources
-/// it lists, and runs the walk on a thread of its own with a stack of [`WALK_STACK`] bytes. Each
-/// manifest the walk reads gets its own [`STACK`]-byte thread for root selection. The walk converts
-/// the bytes to UTF-8 text before calling `roots_on`.
+/// it lists, and runs the walk on a thread of its own, for which it requests a stack of 16 MiB.
+/// After a manifest's read returns, the walk decodes the manifest's bytes as UTF-8 with U+FFFD for
+/// each ill-formed sequence and reads the roots from that text on a further thread, for which it
+/// requests a stack of 64 MiB.
 ///
 /// # Errors
 ///
 /// `parent_gates` returns a refusal when neither a line nor a crate root places `target`, and when
 /// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns the
-/// refusal `its parent module <path>: the bytes are not UTF-8 from byte <offset>` for a file that
-/// is not UTF-8 among the files the walk decodes. For `target` and each declaring file it recurses
+/// refusal `its parent module <path>: the bytes are not UTF-8 from byte <offset>` for a Rust source
+/// that is not UTF-8 among the sources the walk decodes. For `target` and each declaring file it recurses
 /// into, the walk decodes every tracked candidate above that file, declaring or not, and each file
 /// beside it that [`PATHED`] matches; the walk reads the files beside a file other than `mod.rs`
 /// while every declaring line above it is gated. A refusal of the read or of the lister of a file
@@ -648,11 +652,12 @@ pub(super) fn spelled_gates(sources: &mut Sources, target: &Text) -> Result<bool
 /// says whether the walk completed its search and found no placement for `target` among the
 /// declarations and crate roots it checks.
 pub(super) fn stopped_gates(sources: &mut Sources, target: &Text) -> Result<bool, Stopped> {
-    started(WALK_STACK, STACK, sources, target)
+    started(WALK_STACK, manifest_roots, sources, target)
 }
 
-/// `started` runs the walk for `target` on a thread with a stack of `walk` bytes, and that walk
-/// passes `reader` to [`roots_on`] as the thread stack size in bytes for each manifest it reads.
+/// `started` runs the walk for `target` on a thread for which it requests a stack of `walk` bytes.
+/// The walk lists the tracked files on that thread and calls `reader` with the text of each
+/// manifest it reads.
 ///
 /// # Errors
 ///
@@ -660,32 +665,31 @@ pub(super) fn stopped_gates(sources: &mut Sources, target: &Text) -> Result<bool
 /// not start, and each refusal and fault of the walk.
 fn started(
     walk: usize,
-    reader: usize,
+    reader: Reader,
     sources: &mut Sources,
     target: &Text,
 ) -> Result<bool, Stopped> {
     on_stack(walk, "the walk's thread", || {
-        walked(reader, sources, target)
+        let listed = tracked(sources)?;
+        let root = Place::new(&Text::from_os(sources.root().as_os_str()));
+        let mut walk = Walk {
+            sources,
+            listed,
+            root,
+            reader,
+        };
+        walk.gates(&Place::new(target), None)
     })?
 }
 
+/// The stack size that [`stopped_gates`] requests for the walk's thread. That thread holds the
+/// walk's deepest nesting: [`DEPTH`] files on a trail. `started` calls `gates` for the target;
+/// recursive calls to `gates` pass through `placed` and, for a file beside, through `beside`.
 const WALK_STACK: usize = 16 << 20;
 
 #[cfg(test)]
 static READS: std::sync::Mutex<Vec<(PathBuf, PathBuf, &'static str)>> =
     std::sync::Mutex::new(Vec::new());
-
-fn walked(reader: usize, sources: &mut Sources, target: &Text) -> Result<bool, Stopped> {
-    let listed = tracked(sources)?;
-    let root = Place::new(&Text::from_os(sources.root().as_os_str()));
-    let mut walk = Walk {
-        sources,
-        listed,
-        root,
-        reader,
-    };
-    walk.gates(&Place::new(target), None)
-}
 
 #[cfg(test)]
 #[path = "gates_tests.rs"]

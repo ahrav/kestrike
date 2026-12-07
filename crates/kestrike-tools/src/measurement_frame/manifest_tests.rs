@@ -4,7 +4,7 @@ use toml::de::DeTable;
 
 use super::{Roots, manifest_roots};
 use crate::json::Value;
-use crate::measurement_frame::replay::recorded;
+use crate::measurement_frame::replay::{manifest, recorded};
 
 const DIFFERENCES: [&str; 18] = [
     "toml11_escape_x_bin",
@@ -41,56 +41,37 @@ fn texts(value: &Value) -> Vec<String> {
 }
 
 fn row(name: &str) -> (String, Option<Roots>) {
-    let Value::Array(rows) = recorded("manifest_roots") else {
-        panic!("the recorded manifests are an array");
-    };
-    for row in rows {
-        let Value::Array(row) = row else {
-            panic!("a recorded manifest is an array");
-        };
-        let [
-            Value::String(given),
-            Value::String(text),
-            Value::Object(roots),
-        ] = &row[..]
-        else {
-            panic!("a recorded manifest is a name, a text and its roots");
-        };
-        if *given != name {
-            continue;
-        }
-        let text = text
-            .to_str()
-            .expect("a recorded manifest is UTF-8")
-            .to_owned();
-        if let Some(raised) = roots.get("raises") {
-            assert!(
-                matches!(raised, Value::String(class) if *class == "RecursionError")
-                    && roots.len() == 1,
-                "{name} records one raise of RecursionError, not {roots:?}"
-            );
-            return (text, None);
-        }
-        let flag = |key: &str| match roots.get(key) {
-            Some(Value::Bool(flag)) => *flag,
-            other => panic!("{key} is a boolean, not {other:?}"),
-        };
-        let inferred = match roots.get("inferred") {
-            Some(Value::Array(places)) => places.iter().map(texts).collect(),
-            other => panic!("inferred is an array, not {other:?}"),
-        };
-        let named = texts(roots.get("named").expect("the roots hold named"));
-        return (
-            text,
-            Some(Roots {
-                library: flag("library"),
-                autobins: flag("autobins"),
-                named: named.into_iter().collect(),
-                inferred,
-            }),
+    let (text, roots) = manifest(name);
+    let text = text
+        .to_str()
+        .expect("a recorded manifest is UTF-8")
+        .to_owned();
+    if let Some(raised) = roots.get("raises") {
+        assert!(
+            matches!(raised, Value::String(class) if *class == "RecursionError")
+                && roots.len() == 1,
+            "{name} records one raise of RecursionError, not {roots:?}"
         );
+        return (text, None);
     }
-    panic!("the recorded manifests hold {name}");
+    let flag = |key: &str| match roots.get(key) {
+        Some(Value::Bool(flag)) => *flag,
+        other => panic!("{key} is a boolean, not {other:?}"),
+    };
+    let inferred = match roots.get("inferred") {
+        Some(Value::Array(places)) => places.iter().map(texts).collect(),
+        other => panic!("inferred is an array, not {other:?}"),
+    };
+    let named = texts(roots.get("named").expect("the roots hold named"));
+    (
+        text,
+        Some(Roots {
+            library: flag("library"),
+            autobins: flag("autobins"),
+            named: named.into_iter().collect(),
+            inferred,
+        }),
+    )
 }
 
 fn agreed(name: &str) -> Roots {
@@ -323,13 +304,6 @@ fn only_autobins() -> Roots {
     }
 }
 
-fn only_autobins_and_library() -> Roots {
-    Roots {
-        library: true,
-        ..only_autobins()
-    }
-}
-
 #[test]
 fn a_form_of_toml_1_1_alone_gives_its_roots_where_the_interpreter_s_reader_gives_none() {
     for name in [
@@ -490,17 +464,31 @@ fn signed_and_radix_integers_pass_and_a_prefix_without_digits_anywhere_gives_no_
 }
 
 #[test]
-fn a_prefix_without_digits_behind_a_valid_integer_of_a_table_gives_no_root() {
-    let (malformed, valid) = (
-        "integer_behind_valid_key_of_table",
-        "integer_behind_valid_key_of_table_valid",
-    );
-    let text = row(malformed).0;
-    assert!(text.ends_with("[x]\na = 1\nb = 0x\n"), "{text}");
-    assert_eq!(row(valid).0, text.replacen("b = 0x\n", "b = 0x1\n", 1));
-    assert!(DeTable::parse(&text).is_ok());
-    assert_eq!(agreed(malformed), Roots::none());
-    assert_eq!(agreed(valid), only_autobins_and_library());
+fn a_prefix_without_digits_between_valid_integers_of_a_table_or_an_array_gives_no_root() {
+    for (malformed, valid, integers) in [
+        (
+            "integer_between_valid_keys_of_table",
+            "integer_between_valid_keys_of_table_valid",
+            "[x]\na = 1\nb = 0x\nc = 2\n",
+        ),
+        (
+            "integer_between_valid_items_of_array",
+            "integer_between_valid_items_of_array_valid",
+            "x = [1, [2, 0x, 3]]\n",
+        ),
+    ] {
+        let text = row(malformed).0;
+        assert_eq!(text.matches(integers).count(), 1, "{text}");
+        assert_eq!(row(valid).0, text.replacen("0x", "0x1", 1), "{valid}");
+        assert!(DeTable::parse(&text).is_ok(), "{malformed}");
+        assert_eq!(agreed(malformed), Roots::none(), "{malformed}");
+        let roots = agreed(valid);
+        assert!(roots.library() && roots.autobins(), "{valid}");
+        assert!(
+            roots.named().is_empty() && roots.inferred().is_empty(),
+            "{valid}"
+        );
+    }
 }
 
 #[test]
@@ -594,6 +582,7 @@ fn a_thread_that_does_not_start_is_a_fault_that_names_it() {
         "{refusal:?}"
     );
     assert_eq!(super::roots_on(1 << 20, "").ok(), Some(agreed("empty")));
+    assert_eq!(super::STACK, 64 << 20);
 }
 
 #[test]

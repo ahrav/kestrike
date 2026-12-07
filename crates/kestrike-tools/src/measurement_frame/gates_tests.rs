@@ -4,12 +4,13 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::{
-    READS, STACK, Stopped, WALK_STACK, parent_gates, spelled_gates, started, stopped_gates,
+    READS, Roots, Stopped, WALK_STACK, parent_gates, spelled_gates, started, stopped_gates,
 };
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
-use crate::measurement_frame::replay::{recorded, replay};
+use crate::measurement_frame::manifest::{STARTS, manifest_roots, roots_on};
+use crate::measurement_frame::replay::{manifest, recorded, replay};
 use crate::measurement_frame::tracked_tree::{environ, git, output, sources, starts, tracked_tree};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -283,9 +284,9 @@ fn walked(name: &str, files: &[(Vec<u8>, Vec<u8>)], rows: &[(&[u8], &str)]) -> W
 }
 
 /// `Moved` describes a case whose answer or reads differ from the recording because the walk keeps
-/// the first refusal above a file that declares its target and reads on. The recorded file
-/// captures the answer and reads at that refusal; the row gives the continuing walk's expectations
-/// for them. `value` is the walk's answer, and `None` where the
+/// the first refusal above a file that declares its target and reads on. The recording holds a
+/// run in which that refusal ends the walk that met it; the row gives the answer and the reads of
+/// the walk that reads on. `value` is the walk's answer, and `None` where the
 /// recorded answer stands. `reads` names each read in order by its path below the root, a manifest's
 /// with `=manifest` behind it. `why` says what moved the case.
 struct Moved {
@@ -483,27 +484,30 @@ fn first(mut listed: Vec<String>) -> Vec<String> {
     listed
 }
 
-/// `stated_listing` returns the recorded digests of `name`, then the digest of the recorded
-/// source of each path in the matching row of [`LISTED_BEHIND`].
-fn stated_listing(name: &str) -> Vec<String> {
+fn content_of<'f>(files: &'f [(Vec<u8>, Vec<u8>)], path: &str) -> &'f [u8] {
+    match files.iter().find(|(file, _)| file == path.as_bytes()) {
+        Some((_, content)) => content,
+        None => panic!("the tree holds {path}"),
+    }
+}
+
+/// `stated_listing` returns the recorded digests of `name`, then the digest of the source in
+/// `files` of each path in the matching row of [`LISTED_BEHIND`].
+fn stated_listing(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Vec<String> {
     let mut digests = listed(name);
     let behind = LISTED_BEHIND.iter().find(|(case, _)| *case == name);
     for path in behind.map_or(&[][..], |(_, paths)| paths) {
-        let files = recorded_files(name);
-        let (_, source) = files
-            .iter()
-            .find(|(file, _)| file == path.as_bytes())
-            .unwrap_or_else(|| panic!("{name} holds {path}"));
-        digests.push(hexdigest(source));
+        digests.push(hexdigest(content_of(files, path)));
     }
     digests
 }
 
 fn differing(name: &str) -> Outcome {
-    let walked = walked(name, &recorded_files(name), &[]);
+    let files = recorded_files(name);
+    let walked = walked(name, &files, &[]);
     assert_eq!(
         first(walked.listed),
-        stated_listing(name),
+        stated_listing(name, &files),
         "the sources {name} lists"
     );
     assert_eq!(walked.read, stated_reads(name), "the files {name} reads");
@@ -568,6 +572,9 @@ fn each_case_the_kept_refusal_moves_gives_its_stated_answer_and_reads() {
             row.name
         );
         assert_eq!(differing(row.name), answer, "{}: {}", row.name, row.why);
+    }
+    for (name, _) in &LISTED_BEHIND {
+        assert!(moved(name).is_some(), "{name} is a row of MOVED");
     }
 }
 
@@ -1615,12 +1622,11 @@ fn chain(beside: bool, count: usize) -> Chain {
         let place = root.join(path);
         let directory = place.parent().expect("a file has a directory");
         fs::create_dir_all(directory).expect("its directory is made");
-        directories.extend(
-            directory
-                .ancestors()
-                .take_while(|above| *above != root)
-                .map(Path::to_path_buf),
-        );
+        for above in directory.ancestors().take_while(|above| *above != root) {
+            if !directories.insert(above.to_path_buf()) {
+                break;
+            }
+        }
         fs::write(&place, data).expect("the file is written");
     }
     tracked_tree(&root);
@@ -1699,7 +1705,13 @@ struct Stops {
 
 fn deepest_walks(beside: bool, stops: &Stops) {
     let recorded = depths(if beside { "beside" } else { "above" });
-    let mut answered = Vec::new();
+    let counts: Vec<usize> = recorded.iter().map(|depth| depth.count).collect();
+    let stated = stops.answered.iter().copied();
+    let stated: Vec<usize> = stated
+        .chain(stops.past.iter().map(|(count, _, _)| *count))
+        .collect();
+    assert_eq!(counts, stated);
+    let mut answered: Vec<(usize, Vec<(Text, Text)>)> = Vec::new();
     let mut past = Vec::new();
     for depth in recorded {
         let count = depth.count;
@@ -1716,7 +1728,7 @@ fn deepest_walks(beside: bool, stops: &Stops) {
         if matches!(depth.script, Outcome::Value(_)) {
             assert_eq!(walk.found, depth.script, "{count}");
             assert_eq!(walk.read.len(), depth.reads, "{count}");
-            answered.push(count);
+            answered.push((count, walk.read));
             continue;
         }
         assert_eq!(
@@ -1724,15 +1736,23 @@ fn deepest_walks(beside: bool, stops: &Stops) {
             Outcome::Raises(Text::from("RecursionError")),
             "{count}"
         );
-        if count <= 512 {
+        let (_, shorter) = answered
+            .iter()
+            .rfind(|(short, _)| !beside || short % 2 == count % 2)
+            .expect("a shorter chain of the same shape was answered");
+        let tail = if count <= 512 {
             assert_eq!(walk.found, Outcome::Value(false), "{count}");
+            &shorter[..]
         } else {
             let fault = format!("the walk above {} is deeper than 512 modules", walk.target);
             assert_eq!(walk.found, Outcome::Raises(Text::from(fault)), "{count}");
-        }
+            &shorter[..shorter.len() - 1]
+        };
+        assert!(walk.read.ends_with(tail), "{count}");
         let last = walk.read.last().expect("the walk reads a file");
         past.push((count, walk.read.len(), last.0.clone()));
     }
+    let answered: Vec<usize> = answered.iter().map(|(count, _)| *count).collect();
     assert_eq!(answered, stops.answered);
     let stated: Vec<(usize, usize, Text)> = stops
         .past
@@ -1955,6 +1975,16 @@ fn a_path_attribute_under_cfg_attr_places_nothing() {
         (b"src/side.rs".to_vec(), PATHLINE.as_bytes().to_vec())
     );
     assert_eq!((&files[..3], files.len()), (&control[..3], 4));
+    let under_attribute = "#[cfg_attr(feature = \"x\", path = \"helper.rs\")]\nmod support;\n";
+    assert_eq!(
+        files[3],
+        (b"src/side.rs".to_vec(), under_attribute.as_bytes().to_vec())
+    );
+    assert_eq!(*reply(under_attribute), "production\titem\tmod support\n");
+    assert_eq!(
+        *reply(PATHLINE),
+        "production\titem\tmod support\nproduction\tpath\tmod support = helper.rs\n"
+    );
     assert_eq!(agreed(under), Outcome::Value(true));
     assert_eq!(agreed(plain), Outcome::Value(false));
 }
@@ -2005,8 +2035,7 @@ fn a_file_above_that_cannot_be_listed_refuses_at_once_and_a_refused_walk_above_o
     let read = |path: &str| (text!("<root>/", path), Text::from("source"));
     let (files, moved) = (recorded_files(direct), recorded_files(above));
     let file = |files: &[(Vec<u8>, Vec<u8>)], path: &str| {
-        let found = files.iter().find(|(file, _)| file == path.as_bytes());
-        String::from_utf8(found.expect("the tree holds the file").1.clone()).expect("UTF-8")
+        String::from_utf8(content_of(files, path).to_vec()).expect("UTF-8")
     };
     assert_eq!(file(&files, "src/bin.rs"), "mod tool;\n");
     assert_eq!(file(&files, "src/bin/tool/mod.rs"), "mod a;\nfn (\n");
@@ -2028,8 +2057,10 @@ fn a_file_above_that_cannot_be_listed_refuses_at_once_and_a_refused_walk_above_o
         refused(&format!("its parent module src/bin.rs: {unparsed}"))
     );
     assert_eq!(agreed(above), Outcome::Value(false));
+    let walk = walked(above, &moved, &[]);
+    assert_eq!(walk.found, Outcome::Value(false));
     assert_eq!(
-        stated_reads(above)[..3],
+        walk.read[..3],
         [
             read("src/bin/tool/mod.rs"),
             read("src/bin.rs"),
@@ -2047,30 +2078,44 @@ fn a_workspace_manifest_with_no_package_leaves_src_lib_rs_a_root() {
     );
 }
 
-fn without_autobins(kept: &str, control: &str) {
-    let (kept, control) = (recorded_files(kept), recorded_files(control));
-    assert_eq!(kept[0].0, b"Cargo.toml");
-    assert_eq!(kept[1..], control[1..]);
-    let manifest = String::from_utf8(kept[0].1.clone()).expect("the manifest is UTF-8");
+/// `without_autobins` holds the row `kept` to `manifest` and `target`, and the row `control` to the
+/// same tree with `autobins = false` ahead of the manifest's `[[bin]]`. The walk answers ungated
+/// for `kept` with the manifest as its one read, and gated for `control`.
+fn without_autobins(kept: &str, control: &str, manifest: &str, target: &str) {
+    for name in [kept, control] {
+        assert_eq!(
+            spec(name).get("target"),
+            Some(&Value::String(Text::from(target))),
+            "{name}"
+        );
+    }
+    let (files, twin) = (recorded_files(kept), recorded_files(control));
+    assert_eq!(
+        files[0],
+        (b"Cargo.toml".to_vec(), manifest.as_bytes().to_vec())
+    );
+    assert_eq!(files[1..], twin[1..]);
     let binary = "[[bin]]\n";
     assert_eq!(manifest.matches(binary).count(), 1, "{manifest}");
+    assert!(!manifest.contains("autobins"), "{manifest}");
     let off = manifest.replacen(binary, &format!("autobins = false\n{binary}"), 1);
-    assert_eq!(control[0], (b"Cargo.toml".to_vec(), off.into_bytes()));
-}
-
-#[test]
-fn an_absent_autobins_finds_binaries_in_a_package_of_edition_2015_that_lists_a_binary() {
-    let (kept, control) = (
-        "autobins_absent_edition_2015",
-        "autobins_false_edition_2015",
-    );
-    without_autobins(kept, control);
+    assert_eq!(twin[0], (b"Cargo.toml".to_vec(), off.into_bytes()));
     assert_eq!(agreed(kept), Outcome::Value(false));
     assert_eq!(
         recorded_reads(kept),
         [(Text::from("<root>/Cargo.toml"), Text::from("manifest"))]
     );
     assert_eq!(agreed(control), Outcome::Value(true));
+}
+
+#[test]
+fn an_absent_autobins_finds_binaries_in_a_package_of_edition_2015_that_lists_a_binary() {
+    without_autobins(
+        "autobins_absent_edition_2015",
+        "autobins_false_edition_2015",
+        "[package]\nname = \"p\"\nedition = \"2015\"\n[[bin]]\nname = \"selected\"\npath = \"src/bin/selected.rs\"\n",
+        "src/bin/helper.rs",
+    );
 }
 
 /// The walk recognizes `src/bin/tool.rs` as an inferred binary root after reading only
@@ -2078,14 +2123,12 @@ fn an_absent_autobins_finds_binaries_in_a_package_of_edition_2015_that_lists_a_b
 /// `autobins = false`, `src/bin/tool.rs` takes the gate on `mod tool;` in `src/bin/main.rs`.
 #[test]
 fn a_file_of_src_bin_is_a_root_though_an_explicit_binary_takes_its_name() {
-    let (kept, control) = ("inferred_name_taken", "inferred_name_taken_no_autobins");
-    without_autobins(kept, control);
-    assert_eq!(agreed(kept), Outcome::Value(false));
-    assert_eq!(
-        recorded_reads(kept),
-        [(Text::from("<root>/Cargo.toml"), Text::from("manifest"))]
+    without_autobins(
+        "inferred_name_taken",
+        "inferred_name_taken_no_autobins",
+        "[package]\nname = \"p\"\n[[bin]]\nname = \"tool\"\npath = \"src/bin/real.rs\"\n",
+        "src/bin/tool.rs",
     );
-    assert_eq!(agreed(control), Outcome::Value(true));
 }
 
 #[test]
@@ -2170,6 +2213,8 @@ fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_r
     let last = (Text::from("<root>/src/bin.rs"), Text::from("source"));
     assert_eq!(kept.read[1], last);
     assert_eq!(kept.read.len(), 4);
+    let started = [hexdigest(b"mod a;\n"), hexdigest(unparsed)];
+    assert_eq!(kept.listed, started);
     let faulted = walked(name, &files, &[(&unparsed[..], "production\tmodule\n")]);
     assert_eq!(
         faulted.found,
@@ -2178,6 +2223,7 @@ fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_r
         ))
     );
     assert_eq!(faulted.read, kept.read[..2]);
+    assert_eq!(faulted.listed, started);
 
     let above = |length: usize| {
         let long = "d".repeat(length);
@@ -2195,7 +2241,8 @@ fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_r
         let mut built = built("plain_line", &files);
         built.target = built.root.join(format!("src/{long}/d/a.rs"));
         let found = outcome(built.gated(), &built.root);
-        (found, reads_of(&built.root), long)
+        let root = Text::from_os(built.root.as_os_str());
+        (found, reads_of(&built.root), long, root)
     };
     let read = |long: &str, file: &str| {
         (
@@ -2203,7 +2250,7 @@ fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_r
             Text::from("source"),
         )
     };
-    let (found, reads, long) = above(252);
+    let (found, reads, long, _) = above(252);
     assert_eq!(
         found,
         refused(&format!(
@@ -2211,12 +2258,16 @@ fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_r
         ))
     );
     assert_eq!(reads[..2], [read(&long, "mod.rs"), read(&long, "main.rs")]);
-    let (found, reads, long) = above(253);
+    let (found, reads, long, root) = above(253);
     let Outcome::Raises(sentence) = found else {
         panic!("a name of 256 bytes faults, not {found:?}");
     };
-    let prefix = format!("'<root>/src/{long}.rs': File name too long");
-    assert!(sentence.starts_with(&Text::from(prefix)), "{sentence:?}");
+    let named = Text::from(text!(&root, "/src/", long.as_str(), ".rs").repr());
+    let prefix = text!(
+        named.replace(&root, &Text::from("<root>")),
+        ": File name too long"
+    );
+    assert!(sentence.starts_with(&prefix), "{sentence:?}");
     assert_eq!(reads, [read(&long, "mod.rs")]);
 }
 
@@ -2482,73 +2533,102 @@ fn a_refusal_from_a_walk_above_or_beside_the_target_ends_the_walk_as_other() {
     }
 }
 
-/// The manifest of `deepest_manifest_moved` is the text of the manifest row `deepest_tree`: 80
-/// inline tables, each under a key of 80 parts, with a `lib` whose `path` is an integer. The walk
-/// reads it for `src/lib.rs` and refuses the file. Without the `lib` line the same nesting leaves
-/// `src/lib.rs` the library's root, and the walk answers ungated.
+/// The manifest of `nested_manifest_moved` is the text of the manifest row `deepest_tree`: a `lib`
+/// whose `path` is an integer, and under `at` 80 nested inline tables that each hold one key of 80
+/// parts. The walk reads it for `src/lib.rs` and refuses the file. Without the `lib` line the same
+/// nesting leaves `src/lib.rs` the library's root, and the walk answers ungated. With `0x` in the
+/// place of the innermost integer of that second manifest the walk refuses the file again.
 #[test]
-fn the_deepest_manifest_the_reader_admits_is_decoded_behind_the_walk_s_read() {
-    let (root, moved) = ("deepest_manifest_root", "deepest_manifest_moved");
-    let Value::Array(rows) = recorded("manifest_roots") else {
-        panic!("the recorded manifests are an array");
-    };
-    let deepest = rows
-        .iter()
-        .find_map(|row| match row {
-            Value::Array(row) => match &row[..] {
-                [Value::String(name), Value::String(text), _] if *name == "deepest_tree" => {
-                    Some(text.as_bytes().to_vec())
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("the recorded manifests hold deepest_tree");
-    let moved_files = recorded_files(moved);
-    assert_eq!(moved_files[0], (b"Cargo.toml".to_vec(), deepest.clone()));
+fn a_manifest_of_80_nested_tables_with_keys_of_80_parts_is_decoded_behind_the_walk_s_read() {
+    let (root, moved, leaf) = (
+        "nested_manifest_root",
+        "nested_manifest_moved",
+        "nested_manifest_invalid_leaf",
+    );
+    let nested = manifest("deepest_tree").0.as_bytes().to_vec();
+    let mut files = recorded_files(moved);
+    assert_eq!(files[0], (b"Cargo.toml".to_vec(), nested.clone()));
     let line = b"lib = { path = 1 }\n";
-    let mut files = moved_files.clone();
-    files[0].1 = deepest.strip_prefix(line).expect("a lib line").to_vec();
+    files[0].1 = nested.strip_prefix(line).expect("a lib line").to_vec();
     assert_eq!(recorded_files(root), files);
-    let manifest = [(Text::from("<root>/Cargo.toml"), Text::from("manifest"))];
-    for name in [root, moved] {
-        assert_eq!(recorded_reads(name), manifest, "{name}");
+    let text = String::from_utf8(files[0].1.clone()).expect("the manifest is UTF-8");
+    assert_eq!(text.matches(" = 1 }").count(), 1);
+    files[0].1 = text.replacen(" = 1 }", " = 0x }", 1).into_bytes();
+    assert_eq!(recorded_files(leaf), files);
+    let read = [(Text::from("<root>/Cargo.toml"), Text::from("manifest"))];
+    for name in [root, moved, leaf] {
+        assert_eq!(recorded_reads(name), read, "{name}");
     }
     assert_eq!(agreed(root), Outcome::Value(false));
-    assert_eq!(
-        agreed(moved),
-        refused("no file above src/lib.rs declares it, and it is no crate root")
-    );
+    for name in [moved, leaf] {
+        assert_eq!(
+            agreed(name),
+            refused("no file above src/lib.rs declares it, and it is no crate root"),
+            "{name}"
+        );
+    }
 }
 
-/// `on` runs the walk of the row `lib_root` with `walk` bytes of stack for the walk's thread and
-/// `reader` bytes for the thread of each manifest, and returns the outcome beside the walk's reads.
-fn on(walk: usize, reader: usize) -> (Outcome, Vec<(Text, Text)>) {
-    let name = "lib_root";
+#[test]
+fn a_walk_of_more_than_512_entries_on_a_trail_of_two_files_answers() {
+    let name = "wide_path_rows";
+    let files = recorded_files(name);
+    let lines = String::from_utf8(content_of(&files, "d/lib.rs").to_vec()).expect("UTF-8");
+    assert_eq!(lines.matches("#[path = \"x.rs\"]\nmod m").count(), 513);
+    assert_eq!(agreed(name), Outcome::Value(false));
+    let reads = recorded_reads(name);
+    let probe = (Text::from("<root>/d/probe.rs"), Text::from("source"));
+    assert_eq!(reads.iter().filter(|read| **read == probe).count(), 513);
+    assert_eq!(reads.len(), 515);
+}
+
+fn unstartable(manifest: &str) -> Result<Roots, Refusal> {
+    roots_on(1 << 62, manifest)
+}
+
+/// `on` runs `started` on row `name`. The first tuple member is `Some(refusal.kind())` for
+/// `Err(Stopped::Other(refusal))` and `None` otherwise. The remaining members hold the walk's
+/// outcome and its reads.
+fn on(
+    name: &str,
+    walk: usize,
+    reader: fn(&str) -> Result<Roots, Refusal>,
+) -> (Option<Kind>, Outcome, Vec<(Text, Text)>) {
     let mut built = built(name, &recorded_files(name));
     let target = Text::from_os(built.target.as_os_str());
-    let found = started(walk, reader, &mut built.sources, &target).map_err(Stopped::refusal);
-    (outcome(found, &built.root), reads_of(&built.root))
+    let found = started(walk, reader, &mut built.sources, &target);
+    let other = match &found {
+        Err(Stopped::Other(refusal)) => Some(refusal.kind()),
+        _ => None,
+    };
+    let found = outcome(found.map_err(Stopped::refusal), &built.root);
+    (other, found, reads_of(&built.root))
 }
 
 #[test]
 fn a_walk_whose_thread_does_not_start_is_a_fault_ahead_of_every_read() {
-    let (found, reads) = on(1 << 62, STACK);
+    let (other, found, reads) = on("lib_root", 1 << 62, manifest_roots);
+    assert_eq!(other, Some(Kind::Fault));
     let Outcome::Raises(sentence) = found else {
         panic!("a stack of 2^62 bytes starts no thread, not {found:?}");
     };
     let prefix = Text::from("the walk's thread does not start: ");
     assert!(sentence.starts_with(&prefix), "{sentence:?}");
     assert_eq!(reads, []);
-    let (found, reads) = on(WALK_STACK, STACK);
+    let (other, found, reads) = on("lib_root", WALK_STACK, manifest_roots);
+    assert_eq!(other, None);
     assert_eq!(found, expected("lib_root"));
     assert_eq!(found, Outcome::Value(false));
     assert_eq!(reads, recorded_reads("lib_root"));
 }
 
+/// A reader that starts no thread faults the walk of `lib_root` with the manifest's read as its one
+/// read. The same reader leaves the three other walks as recorded: one holds its manifest unread,
+/// one holds an untracked manifest, and one is refused the manifest's read.
 #[test]
 fn a_reader_thread_that_does_not_start_is_a_fault_behind_the_manifest_s_read() {
-    let (found, reads) = on(WALK_STACK, 1 << 62);
+    let (other, found, reads) = on("lib_root", WALK_STACK, unstartable);
+    assert_eq!(other, Some(Kind::Fault));
     let Outcome::Raises(sentence) = found else {
         panic!("a stack of 2^62 bytes starts no thread, not {found:?}");
     };
@@ -2557,4 +2637,52 @@ fn a_reader_thread_that_does_not_start_is_a_fault_behind_the_manifest_s_read() {
     let manifest = [(Text::from("<root>/Cargo.toml"), Text::from("manifest"))];
     assert_eq!(reads, manifest);
     assert_eq!(recorded_reads("lib_root"), manifest);
+    for name in [
+        "orphan_beside_manifest",
+        "manifest_untracked",
+        "manifest_over_limit",
+    ] {
+        let (_, found, reads) = on(name, WALK_STACK, unstartable);
+        assert_eq!(found, expected(name), "{name}");
+        assert_eq!(reads, recorded_reads(name), "{name}");
+    }
+}
+
+/// Through `parent_gates`, the calling thread starts one thread with a request of 16 MiB, and
+/// that thread starts one thread with a request of 64 MiB for the manifest it reads in `lib_root`
+/// and none in the three other rows.
+#[test]
+fn a_walk_requests_16_mib_for_its_thread_and_64_mib_for_a_manifest_it_reads() {
+    for (name, readers) in [
+        ("lib_root", 1),
+        ("orphan_beside_manifest", 0),
+        ("manifest_untracked", 0),
+        ("manifest_over_limit", 0),
+    ] {
+        let mut built = built(name, &recorded_files(name));
+        let found = outcome(built.gated(), &built.root);
+        assert_eq!(found, expected(name), "{name}");
+        reads_of(&built.root);
+        let caller = std::thread::current().id();
+        let mut starts = STARTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let walks: Vec<_> = starts
+            .iter()
+            .filter(|(from, _, _)| *from == caller)
+            .copied()
+            .collect();
+        let [(_, walk, stack)] = walks[..] else {
+            panic!("{name} starts one walk thread, not {walks:?}");
+        };
+        assert_eq!(stack, 16 << 20, "{name}");
+        let sizes: Vec<usize> = starts
+            .iter()
+            .filter(|(from, _, _)| *from == walk)
+            .map(|(_, _, stack)| *stack)
+            .collect();
+        assert_eq!(sizes, vec![64 << 20; readers], "{name}");
+        starts.retain(|(from, _, _)| *from != caller && *from != walk);
+    }
+    assert_eq!(WALK_STACK, 16 << 20);
 }

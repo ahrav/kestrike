@@ -3,8 +3,8 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::{recorded, replay};
-use crate::json::{self, Value};
+use super::{recorded, replay, replayed};
+use crate::json::{self, Object, Value};
 use crate::measurement_frame::lister::rust_declarations;
 use crate::measurement_frame::tracked_tree::{sources, starts};
 use crate::paths::tests::{Scratch, names_in};
@@ -106,4 +106,52 @@ fn one_listing_runs_through_stand_ins_built_under_a_name_with_quotes_and_a_backs
         Some(&Value::String(Text::from(listed.as_str())))
     );
     assert_eq!(starts(&directory.join("rust/listed.log")), [digest]);
+}
+
+/// `replayed` panics before writing any files if a `rows` or `refused` key fails the 64-digit
+/// lowercase hexadecimal check. With a valid digest key, `replayed` writes the reply.
+#[test]
+fn a_reply_keyed_by_another_text_than_a_digest_is_written_nowhere() {
+    let scratch = Scratch::new("replay-keys");
+    let digest = hexdigest(b"mod a;\n");
+    let document = |member: &str, key: &str| {
+        let mut document = Object::new();
+        for name in ["rows", "refused"] {
+            let mut replies = Object::new();
+            if name == member {
+                replies.insert(key, Value::String(Text::from("reply\n")));
+            }
+            document.insert(name, Value::Object(replies));
+        }
+        document
+    };
+    let upper = digest.to_uppercase();
+    for (at, (member, suffix)) in [("rows", ""), ("refused", ".refused")]
+        .into_iter()
+        .enumerate()
+    {
+        for (turn, key) in ["../escaped", "/escaped", &digest[1..], upper.as_str()]
+            .into_iter()
+            .enumerate()
+        {
+            let directory = scratch.0.join(format!("refused-{at}-{turn}"));
+            DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .expect("the directory is made");
+            let malformed = document(member, key);
+            let caught = std::panic::catch_unwind(|| replayed(&directory, &malformed));
+            assert!(caught.is_err(), "{member} keyed by {key:?}");
+            assert!(names_in(&directory).is_empty(), "{member} keyed by {key:?}");
+            assert!(!scratch.0.join(format!("escaped{suffix}")).exists());
+        }
+        let directory = scratch.0.join(format!("written-{at}"));
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .expect("the directory is made");
+        replayed(&directory, &document(member, &digest));
+        let reply = fs::read(directory.join(format!("rust/{digest}{suffix}")));
+        assert_eq!(reply.expect("the reply stands"), b"reply\n");
+    }
 }
