@@ -3422,8 +3422,8 @@ require:
   the checkout. A writer commits the script's change and runs each recorder
   with `python3 -I -B` from the top of the clean checkout, under Python
   3.9.25, the release each head names as `python`, with standard output
-  written outside the checkout. All four recorders refuse another interpreter
-  release. Once every recorder has run, the outputs
+  written outside the checkout. Every recorder, the runner's four and the
+  judge's one, refuses another interpreter release. Once every recorder has run, the outputs
   take the documents' places; a recorder
   refuses a checkout that holds a change,
   so an output written over its document fails the next recorder. A
@@ -3432,9 +3432,12 @@ require:
   changes the assertion in the saved file ahead of the run, and the new
   document holds the changed recorder as its `command`. A change of a base
   configuration alone owes the same recording of
-  `configuration_recorded.json`, the one document whose `inputs` name the
-  bases; `verification/tlc/expected.json` stands in no document, and the
-  cases compare it with the declared cases. A change confined to one of the
+  `configuration_recorded.json`, the one runner document whose `inputs` name
+  the bases. The runner's documents hold no part of
+  `verification/tlc/expected.json`, and their cases compare it with the
+  declared cases; the judge's document holds the registry's and the bases'
+  texts and blobs as the record of its recording commit, and its cases read
+  neither file of the tree. A change confined to one of the
   eight models requires a new recording of `definitions_recorded.json`; for a
   registered model, its `Safety` conjuncts must match the ordered list under
   `models` in `verification/tlc/expected.json`. The row
@@ -3477,12 +3480,13 @@ four files those cases read from the tree: the selection judge and the
 inventory, the registry and the catalog that judge loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
-which no row names. The row of the TLC runner's library module runs with
-`--lib` and names the module's directory and the files its cases read
-from the tree; its cases start no test executable again, so it names neither
+which no row names. The row of the TLC runner's and the TLC judge's library modules runs with
+`--lib` and names both modules' directories and the files their cases read
+from the tree; their cases start no test executable again, so it names neither
 directory of that helper. A case of
-`crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the script
-and the inputs each recorded document names and the base of each declared
+`crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the
+runner's script and the inputs each recorded document of the runner's module
+names, adds the judge's script, the registry and the base of each declared
 case, and fails where one of them does not select the row; it holds the
 files as a list of its own too, so a new file is added to that list and to
 the row's. A library
