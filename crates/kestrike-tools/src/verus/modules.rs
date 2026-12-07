@@ -62,7 +62,8 @@ static PATH_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
 /// masked
 /// text holds a `'`, or an inner attribute's holds the word `path`, `cfg` or `cfg_attr`; a kept
 /// attribute other than a path attribute holds one of those words; a module has two path attributes
-/// or a name the map holds; a path value holds a NUL, or [`resolve`] of a candidate returns an error;
+/// or a name the map holds; `resolved` of a path value returns an error, as for a NUL its walk reads
+/// or its resolved path keeps, or [`resolve`] of a default candidate returns an error;
 /// `sources` holds both candidates; text other than white space follows the last item; or a kept
 /// attribute remains behind the last item.
 pub fn module_files(top: &Path, sources: &Sources) -> Result<Vec<(String, PathBuf)>, Error> {
