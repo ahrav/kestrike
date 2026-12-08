@@ -4,6 +4,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::chaos_harness::alone_support::alone;
 use crate::paths::tests::Scratch;
 
 /// A directory tree in a scratch directory that stands in for a delegated cgroup root: each group
@@ -251,6 +252,11 @@ fn restore_takes_a_group_of_an_earlier_name_under_a_new_inode_as_the_sweeps_own(
 
 #[test]
 fn restore_counts_nothing_without_a_sweep_group_and_leaves_the_groups_under_a_held_lock() {
+    let name =
+        "restore_counts_nothing_without_a_sweep_group_and_leaves_the_groups_under_a_held_lock";
+    if !alone(module_path!(), name) {
+        return;
+    }
     let tree = Tree::new();
     let root = tree.root().expect("the root");
     assert_eq!(
@@ -274,6 +280,10 @@ fn restore_counts_nothing_without_a_sweep_group_and_leaves_the_groups_under_a_he
 
 #[test]
 fn restore_kills_every_group_it_opened_behind_a_count_it_cannot_make() {
+    let name = "restore_kills_every_group_it_opened_behind_a_count_it_cannot_make";
+    if !alone(module_path!(), name) {
+        return;
+    }
     let tree = Tree::new();
     tree.group("root/sweep", 0);
     let root = tree.root().expect("the root");
