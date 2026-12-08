@@ -1,5 +1,6 @@
 //! The checker compares the ledger with its freeze: the rows with a frozen ledger, and for a freeze
-//! commit, the frozen paths' files and the receipts' judge and harness files with that commit's blobs.
+//! commit, the frozen paths' files and the receipts' judge and harness members with that commit's
+//! blobs: a file with its blob, a chaos tool with the blobs of its library.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -273,7 +274,9 @@ impl Checker {
     /// `frozen_paths` compares the files on disk under the freeze commit's frozen paths with the
     /// commit's blobs and modes, passing over the ledger and each entry reached through a symbolic
     /// link, and compares each judge and harness digest a usable run's receipt records with the
-    /// SHA-256 of the commit's blob at its path. It returns after the `no-frozen-paths` finding where
+    /// SHA-256 of the commit's blob at its path, or for a chaos tool's name with the digest
+    /// [`frozen_build`] computes from the commit's blobs of the tool's library. It returns after the
+    /// `no-frozen-paths` finding where
     /// every path of the commit's project file lies outside the repository. [`Checker::baseline`]
     /// calls it with `ledger` and `project` relative to `root` after it checks the commit's id.
     ///
