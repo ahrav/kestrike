@@ -8,6 +8,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -56,14 +57,37 @@ fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 /// `store` returns plants from `verification/plants/` directories whose names are valid UTF-8.
 /// Each directory must contain a `plant.json` that reads as
 /// a JSON object with a list `files` and a text `proof`, and the plants stand in the order of the
-/// directories' names. `store` skips unreadable records.
-fn store(top: &Path) -> Vec<Plant> {
-    let mut names: Vec<String> = fs::read_dir(top.join(STORE))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
+/// directories' names. `store` skips unreadable records. `store` returns an empty list if the
+/// store path is missing, is not a directory, or yields `EACCES` or `EPERM` during listing.
+///
+/// # Errors
+///
+/// `store` also returns an empty list when `read_dir` fails with `ELOOP` or `EBADF`. For all
+/// remaining listing errors, `store` returns `Err` with the store path and error message.
+fn store(top: &Path) -> Result<Vec<Plant>, String> {
+    let listed = top.join(STORE);
+    let failed = |error: io::Error| format!("{}: {error}", listed.display());
+    let empty = |error: &io::Error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::NotFound
+                | io::ErrorKind::NotADirectory
+                | io::ErrorKind::PermissionDenied
+        ) || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EBADF))
+    };
+    let listing = match fs::read_dir(&listed) {
+        Ok(listing) => listing,
+        Err(error) if empty(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut names = Vec::new();
+    for entry in listing {
+        match entry {
+            Ok(entry) => names.extend(entry.file_name().into_string().ok()),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(Vec::new()),
+            Err(error) => return Err(failed(error)),
+        }
+    }
     names.sort();
     let mut plants = Vec::new();
     for name in names {
@@ -90,7 +114,7 @@ fn store(top: &Path) -> Vec<Plant> {
             });
         }
     }
-    plants
+    Ok(plants)
 }
 
 /// `normpath` is `os.path.normpath` of a POSIX path: `.` parts and repeated separators leave. A
@@ -165,13 +189,20 @@ fn named(top: &Path, tree: &Path, cargo: &str) -> Result<Option<Value>, String> 
 /// # Errors
 ///
 /// `place` returns an error message when the walk reports a fault other than `Unreadable`, when
-/// the reached file's path lacks the `tree` prefix, or when the selected target's entry in
-/// `roots` is anything other than a two-element array.
+/// the reached file's path lacks the `tree` prefix, when the selected target's entry in
+/// `roots` is anything other than a two-element array, or, for a plant with a text target, when
+/// `roots` is a truthy value other than an object.
 fn place(plant: &Plant, tree: &Path, roots: Option<&Value>) -> Result<Place, String> {
     let (root, sound) = match &plant.target {
         Some(Value::String(target)) => {
             let held = match roots {
                 Some(Value::Object(roots)) => roots.get_text(target).cloned(),
+                Some(other) if crate::python::truthy(other) => {
+                    return Err(format!(
+                        "plant-runner roots gave {}, no object of targets",
+                        json::line(other)
+                    ));
+                }
                 _ => None,
             };
             match held {
@@ -387,11 +418,16 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
     let top = resolved.as_path();
     let range = format!("{base}...HEAD");
     let listed = git(top, &["diff", "--name-only", "--no-renames", "-z", &range])?;
-    let listed =
-        String::from_utf8(listed).map_err(|error| format!("git diff printed no UTF-8: {error}"))?;
-    let mut changed: Vec<&str> = listed.split('\0').collect();
-    changed.pop();
-    let store = store(top);
+    let mut pieces: Vec<&[u8]> = listed.split(|&byte| byte == 0).collect();
+    pieces.pop();
+    let changed: Vec<(String, bool)> = pieces
+        .iter()
+        .map(|piece| match std::str::from_utf8(piece) {
+            Ok(path) => (path.to_owned(), true),
+            Err(_) => (String::from_utf8_lossy(piece).into_owned(), false),
+        })
+        .collect();
+    let store = store(top)?;
     let roots = named(top, top, cargo)?;
     let mut proofs: Vec<Vec<Place>> = Vec::new();
     for plant in &store {
@@ -400,7 +436,7 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
     let mut shifted: Vec<(usize, String)> = Vec::new();
     if changed
         .iter()
-        .any(|path| path.starts_with(&format!("{LIBRARY}/")))
+        .any(|(path, _)| path.starts_with(&format!("{LIBRARY}/")))
     {
         let held = git(top, &["merge-base", base, "HEAD"])?;
         let held = String::from_utf8_lossy(&held).trim().to_owned();
@@ -433,7 +469,10 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
     let mut due: Vec<Vec<String>> = vec![Vec::new(); store.len()];
     let mut named = vec![false; store.len()];
     let index = |name: &str| store.iter().position(|plant| plant.name == name);
-    for &path in &changed {
+    for (at_path, (path, utf8)) in changed.iter().enumerate() {
+        let path = path.as_str();
+        let pushed = (whole.len(), due.iter().map(Vec::len).sum::<usize>());
+        let real = std::ffi::OsStr::from_bytes(pieces[at_path]);
         let split = parts(path);
         let in_store = split.len() >= 2 && split[0] == "verification" && split[1] == "plants";
         let wide = store_wide.iter().any(|name| {
@@ -448,7 +487,7 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
         } else if let Some(at) = in_store.then(|| index(split[2])).flatten() {
             due[at].push(path.to_owned());
             named[at] = true;
-        } else if in_store && (top.join(path).exists() || top.join(STORE).join(split[2]).is_dir()) {
+        } else if in_store && (top.join(real).exists() || top.join(STORE).join(split[2]).is_dir()) {
             whole.push(path);
         }
         for (at, plant) in store.iter().enumerate() {
@@ -466,6 +505,12 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
                 due[at].push(path.to_owned());
                 named[at] = true;
             }
+        }
+        if !utf8 && pushed != (whole.len(), due.iter().map(Vec::len).sum::<usize>()) {
+            return Err(format!(
+                "the changed path {} is no UTF-8 and stands in a line to print",
+                Text::from_os(real).repr()
+            ));
         }
     }
     for (at, reason) in shifted {

@@ -342,10 +342,17 @@ impl ModuleWalk {
         &self,
         state: &State,
         names: &[&str],
+        total: usize,
         inline: &[String],
         mut way: Vec<String>,
         visit: &mut dyn FnMut(Walked) -> bool,
     ) -> Result<bool, Fault> {
+        if total - names.len() > WALK_NAMES {
+            return Err(Fault::new(
+                "RecursionError",
+                format!("a module path of {total} names holds more than {WALK_NAMES}"),
+            ));
+        }
         let read = &state.read;
         let opening = read.items.scope_opening(&state.scope);
         way.extend(cfg_predicates(read, opening));
@@ -365,7 +372,7 @@ impl ModuleWalk {
                     let entered: Vec<String> =
                         inline.iter().cloned().chain([name.to_owned()]).collect();
                     for inner in places {
-                        if !self.walk(&inner, rest, &entered, below(), visit)? {
+                        if !self.walk(&inner, rest, total, &entered, below(), visit)? {
                             return Ok(false);
                         }
                     }
@@ -385,7 +392,7 @@ impl ModuleWalk {
                     }
                     for (path, owns, _) in values.into_iter().chain(default) {
                         let next = self.file_scope(path, *owns)?;
-                        if !self.walk(&next, rest, &[], below(), visit)? {
+                        if !self.walk(&next, rest, total, &[], below(), visit)? {
                             return Ok(false);
                         }
                     }
@@ -402,17 +409,9 @@ impl ModuleWalk {
         owner: bool,
         visit: &mut dyn FnMut(Walked) -> bool,
     ) -> Result<(), Fault> {
-        if names.len() > WALK_NAMES {
-            return Err(Fault::new(
-                "RecursionError",
-                format!(
-                    "a module path of {} names holds more than {WALK_NAMES}",
-                    names.len()
-                ),
-            ));
-        }
         let state = self.file_scope(root, owner)?;
-        self.walk(&state, names, &[], Vec::new(), visit).map(|_| ())
+        self.walk(&state, names, names.len(), &[], Vec::new(), visit)
+            .map(|_| ())
     }
 
     /// Every way the module path `names` leads from the file `root` to a scope, once for each
@@ -421,8 +420,8 @@ impl ModuleWalk {
     ///
     /// # Errors
     ///
-    /// The `Unreadable` fault of a file on a way, and a `RecursionError` fault for more than
-    /// [`WALK_NAMES`] names.
+    /// The `Unreadable` fault of a file on a way, and a `RecursionError` fault for a way that
+    /// descends through more than [`WALK_NAMES`] declared modules.
     pub fn module_walks(
         &self,
         root: &Path,
