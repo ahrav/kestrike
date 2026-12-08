@@ -8000,7 +8000,6 @@ fn confirmed_in_child(case: &str, loaded: &str) -> Option<(String, String, Strin
     confirmed_in_child_behind(case, loaded, |_| ())
 }
 
-/// `digest_child_ended` calls `released` once, from the first clock read after `steps` holds a release step.
 fn digest_child_ended(loaded: &str, released: &dyn Fn()) -> String {
     let _quiet = super::binding::spawn_quiet();
     let (bound, steps) = (Bound::on("nvme"), Steps::default());
@@ -8016,6 +8015,18 @@ fn digest_child_ended(loaded: &str, released: &dyn Fn()) -> String {
     let released = released_steps(&steps);
     let standing = bound.record().is_some();
     format!("{exit} {shown} {stopped:?} {released:?} {standing}")
+}
+
+#[test]
+fn the_digest_child_marks_the_unwind_once_and_accepts_a_match_without_a_mark() {
+    for (loaded, expected_exit, expected_calls) in
+        [(loaded_digest(), "0", 0), (changed_digest(), "1", 1)]
+    {
+        let calls = std::cell::Cell::new(0);
+        let ended = digest_child_ended(&loaded, &|| calls.set(calls.get() + 1));
+        assert_eq!(ended.split_once(' ').unwrap().0, expected_exit, "{ended}");
+        assert_eq!(calls.get(), expected_calls, "release callback: {ended}");
+    }
 }
 
 fn confirmed_in_child_behind(
