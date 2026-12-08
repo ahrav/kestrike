@@ -308,7 +308,11 @@ fn the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept() {
             "  previous=$argument\ndone\n",
             "artifacts=$(realpath --relative-to=. \"$artifacts\") || exit 1\n",
             "status=$(git status --porcelain --untracked-files=all) || exit 1\n",
-            "stray=$(printf '%s\\n' \"$status\" | sed -n 's/^?? //p' | grep -v \"^$artifacts/\" || true)\n",
+            "stray=\nwhile IFS= read -r line; do\n",
+            "  [[ $line == '?? '* ]] || continue\n",
+            "  path=${line:3}\n",
+            "  [[ $path == \"$artifacts/\"* ]] || stray+=$path$'\\n'\n",
+            "done <<< \"$status\"\nstray=${stray%$'\\n'}\n",
             "echo \"stray [$stray]\"\n[ -z \"$stray\" ]\n",
         ));
         for args in [
