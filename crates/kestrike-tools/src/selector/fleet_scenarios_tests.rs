@@ -6,9 +6,8 @@
 //! script's reasons or the class of the exception it raised.
 
 use std::panic::AssertUnwindSafe;
-use std::sync::LazyLock;
 use std::slice;
-
+use std::sync::LazyLock;
 
 use super::{closing_line, counts_of, judge_fleet_scenarios};
 use crate::json::{self, Integer, Object, Value};
