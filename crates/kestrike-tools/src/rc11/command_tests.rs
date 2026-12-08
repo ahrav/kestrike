@@ -469,3 +469,52 @@ fn identity_on_a_litmus_directory_it_cannot_look_up_exits_2_and_writes_nothing()
     let identity = fs::read_to_string(written.join("identity.json")).expect("reads");
     assert!(identity.contains("\"tests\": {}"), "{identity}");
 }
+
+#[test]
+fn judge_on_an_identity_json_it_cannot_read_exits_2_with_the_error_and_writes_nothing() {
+    // SAFETY: `geteuid` takes no argument, reads no memory of the caller and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("a file of mode 0 is readable to root; the case is left out");
+        return;
+    }
+    let top = Top::new("rc11-command-unreadable-identity");
+    top.evidence_for(&|_, text| text);
+    let evidence = top.evidence.display().to_string();
+    let args = [
+        "judge",
+        "--evidence",
+        &evidence,
+        "--revision",
+        "0000000000000000000000000000000000000000",
+    ];
+    let identity = top.evidence.join("identity.json");
+    let (report, receipt) = (
+        top.evidence.join("report.json"),
+        top.evidence.join("receipt.json"),
+    );
+    fs::set_permissions(&identity, fs::Permissions::from_mode(0o0)).expect("sets");
+    let unreadable = ran(&top.path, &args, &Environ::new());
+    let written = (report.exists(), receipt.exists());
+    fs::set_permissions(&identity, fs::Permissions::from_mode(0o644)).expect("sets");
+    assert_eq!(
+        unreadable,
+        (
+            2,
+            String::new(),
+            format!(
+                "judge-rc11: [Errno 13] Permission denied: '{}'\n",
+                identity.display()
+            )
+        )
+    );
+    assert_eq!(written, (false, false));
+    let (code, _, err) = ran(&top.path, &args, &Environ::new());
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(report.exists() && receipt.exists());
+    let bytes = fs::read(&identity).expect("reads");
+    let receipt = fs::read_to_string(&receipt).expect("reads");
+    assert!(
+        receipt.contains(&format!("\"identity.json\": \"{}\"", hexdigest(&bytes))),
+        "{receipt}"
+    );
+}

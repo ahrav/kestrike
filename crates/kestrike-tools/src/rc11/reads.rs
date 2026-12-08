@@ -2,7 +2,7 @@
 //! text a judgment checks come from the same bytes. [`exists`] and [`listing`] answer a lookup and a
 //! directory listing as Python's `Path.exists` and `Path.glob` answer them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -12,12 +12,19 @@ use crate::plants::files::strerror;
 use crate::python::hexdigest;
 use crate::text::Text;
 
-/// The bytes of each path read so far, keyed by the path as the caller named it, and each path whose
-/// [`Reads::unlinked`] call failed.
+/// The bytes of each path read so far, keyed by the path as the caller named it, and the [`Refusal`]
+/// of each path whose [`Reads::unlinked`] call failed.
 #[derive(Default)]
 pub struct Reads {
     files: BTreeMap<PathBuf, Vec<u8>>,
-    refused: BTreeSet<PathBuf>,
+    refused: BTreeMap<PathBuf, Option<(io::ErrorKind, String)>>,
+}
+
+/// The failure of a [`Reads::unlinked`] call: `Linked` for `ELOOP`, and `Failed` with the error in
+/// the words of [`os_words`] for every other error.
+pub enum Refusal {
+    Linked,
+    Failed(io::Error),
 }
 
 impl Reads {
@@ -57,9 +64,13 @@ impl Reads {
         self.files.keys().map(PathBuf::as_path)
     }
 
-    /// `refused` tells whether a call of [`Reads::unlinked`] on `path` has returned an error.
-    pub fn refused(&self, path: &Path) -> bool {
-        self.refused.contains(path)
+    /// `refusal` gives the [`Refusal`] of the last failed [`Reads::unlinked`] call on `path`, and
+    /// `None` where no such call has failed.
+    pub fn refusal(&self, path: &Path) -> Option<Refusal> {
+        self.refused.get(path).map(|failed| match failed {
+            None => Refusal::Linked,
+            Some((kind, words)) => Refusal::Failed(io::Error::new(*kind, words.clone())),
+        })
     }
 
     /// `unlinked` returns cached bytes for `path`. On a cache miss it opens `path` with `O_NOFOLLOW`
@@ -67,7 +78,8 @@ impl Reads {
     ///
     /// # Errors
     ///
-    /// On a cache miss `unlinked` records `path` as refused when the open or the read fails. It wraps
+    /// On a cache miss `unlinked` records the [`Refusal`] of `path` when the open or the read fails. It
+    /// wraps
     /// `ELOOP`, the error of an open whose final component is a symbolic link, in an error holding
     /// [`Linked`], and formats every other error with [`os_words`].
     pub fn unlinked(&mut self, path: &Path) -> io::Result<&[u8]> {
@@ -79,12 +91,14 @@ impl Reads {
                 .open(path)
                 .and_then(|mut file| file.read_to_end(&mut bytes))
                 .map_err(|error| {
-                    self.refused.insert(path.to_path_buf());
-                    if error.raw_os_error() == Some(libc::ELOOP) {
-                        io::Error::other(Linked)
+                    let (failed, error) = if error.raw_os_error() == Some(libc::ELOOP) {
+                        (None, io::Error::other(Linked))
                     } else {
-                        os_words(&error, path)
-                    }
+                        let error = os_words(&error, path);
+                        (Some((error.kind(), error.to_string())), error)
+                    };
+                    self.refused.insert(path.to_path_buf(), failed);
+                    error
                 })?;
             self.files.insert(path.to_path_buf(), bytes);
         }

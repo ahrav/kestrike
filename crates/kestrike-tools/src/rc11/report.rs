@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::identity::litmus_names;
 use super::judgment::{Failure, Judged, judge, linked, member_path, member_path_os, read_json};
-use super::reads::{Reads, exists, is_linked, listing};
+use super::reads::{Reads, Refusal, exists, is_linked, listing};
 use super::{EXPECTED, LITMUS};
 use crate::environ::Environ;
 use crate::genmc::refusal::Code;
@@ -161,8 +161,13 @@ struct Record<'r> {
 /// `inputs` gives the digests a receipt binds: `identity.json`, `pins.txt`, `report.json` and each
 /// `herd-*` entry of `evidence` in name order, under its name, from the bytes `reads` holds for it or
 /// else where it is a regular file with links followed. A name whose [`Reads::unlinked`] call failed,
-/// and a `pins.txt` for which [`pinned`] gives `None`, get no digest. The committed files, the
-/// declaration and each litmus file follow under their repository paths.
+/// and a `pins.txt` for which [`pinned`] gives `None`, get no digest.
+/// The committed files, the declaration and each litmus file follow under their repository paths.
+///
+/// # Errors
+///
+/// `inputs` returns [`Failure::Os`] with the error of a [`Refusal::Failed`] name that is a regular
+/// file with links followed.
 fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Failure> {
     let mut names: Vec<Vec<u8>> = ["identity.json", "pins.txt", "report.json"]
         .into_iter()
@@ -189,11 +194,15 @@ fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Fail
     let mut digests = Object::new();
     for name in names {
         let path = member_path_os(evidence, OsStr::from_bytes(&name));
+        let is_file = |path: &Path| crate::genmc::is_file(path).map_err(Failure::Os);
         let held = if name == b"pins.txt" {
             pinned(reads, &path)?.is_some()
         } else {
-            reads.holds(&path)
-                || (!reads.refused(&path) && crate::genmc::is_file(&path).map_err(Failure::Os)?)
+            match reads.refusal(&path) {
+                None => reads.holds(&path) || is_file(&path)?,
+                Some(Refusal::Failed(error)) if is_file(&path)? => return Err(Failure::Os(error)),
+                Some(_) => false,
+            }
         };
         if held {
             let digest = digest(reads, &path)?;

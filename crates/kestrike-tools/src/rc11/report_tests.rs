@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 use super::{Derived, derive};
 use crate::environ::Environ;
@@ -448,16 +447,4 @@ fn a_refused_evidence_name_gets_no_digest_in_the_receipt() {
         member(&receipt, &["inputs", "herd-L1-both-fences.exit"]),
         &string(&hexdigest(&bytes))
     );
-    // SAFETY: `geteuid` takes no argument, reads no memory of the caller and cannot fail.
-    if unsafe { libc::geteuid() } != 0 {
-        fs::set_permissions(&identity, fs::Permissions::from_mode(0o0)).expect("sets");
-        let refused = derive(&top.path, &top.evidence, None, true, &Environ::new());
-        fs::set_permissions(&identity, fs::Permissions::from_mode(0o644)).expect("sets");
-        let Derived { code, receipt, .. } = refused.unwrap_or_else(|failure| panic!("{failure}"));
-        assert_eq!(code, 2);
-        let Value::Object(inputs) = member(&receipt, &["inputs"]) else {
-            panic!("the inputs are an object");
-        };
-        assert_eq!(inputs.get("identity.json"), None);
-    }
 }
