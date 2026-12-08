@@ -839,13 +839,15 @@ fn exported() -> PathBuf {
     exported
 }
 
-/// The corpus cases the launcher replay copies: a passing and a refusing run of each word the lane
-/// starts through `scripts/tool.sh`.
-const COMMANDS: [&str; 4] = [
+/// The corpus cases the launcher replay copies: a passing and a refusing run of each word that
+/// `scripts/tool.sh judge-tlc` serves for the lane and the script served on its command line.
+const COMMANDS: [&str; 6] = [
     "lane: identity with the pinned JDK's java and the jar",
     "generated: identity with a jar that is no zip",
     "lane: judge --profile pr with no --revision, as the lane starts it",
     "generated: judge on an empty evidence directory",
+    "JudgeTlc.test_pins_prints_the_committed_entry_of_each_case_of_the_run#0",
+    "JudgeTlc.test_pins_prints_no_entry_for_a_run_the_judge_refuses#0",
 ];
 
 /// `compared` names each of the exit, standard output, standard error and the written files where
