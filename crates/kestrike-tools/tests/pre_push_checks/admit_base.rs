@@ -11,8 +11,8 @@ use super::repository::{child, id};
 use super::sent::tracks_an_unrelated_root;
 
 pub(super) const SCRIPT: &str = "scripts/verify-receipts.py";
-const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
-const EVERY: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
+const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
+const EVERY: [&str; 1] = ["verify-receipts.py admit"];
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const REFUSED: &str = "echo 'fatal: refused by the stand-in' >&2; exit 128";
 
@@ -33,10 +33,7 @@ pub(super) fn words(base: &str) -> String {
 }
 
 pub(super) fn admitted(base: &str) -> Vec<String> {
-    vec![
-        "test-select-tests.py".to_owned(),
-        format!("verify-receipts.py admit --base {base}"),
-    ]
+    vec![format!("verify-receipts.py admit --base {base}")]
 }
 
 fn first_and_head(fx: &Fixture) -> (String, String) {

@@ -11,7 +11,12 @@ use super::push::{Fixture, STUB, ZERO};
 use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
-const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
+/// A Rust source the judges' test reads: its change runs the test at a tip that holds [`JUDGES_TEST`].
+pub const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
+/// The judges' test, which the hook starts as `python3 -I chaos/tests/test_judges.py`.
+pub const JUDGES_TEST: &str = "chaos/tests/test_judges.py";
+/// The line the stand-in logs for a start of [`JUDGES_TEST`].
+pub const JUDGES_RAN: &str = "test_judges.py";
 
 pub const RUN: &str =
     "{\"system_build\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n";
@@ -210,7 +215,7 @@ const SUITE_RUN: &str =
 #[test]
 fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     let fx = Fixture::new();
-    let input = "scripts/test-inventory.json";
+    let input = "scripts/test-registry.json";
     let target = fs::canonicalize(&fx.top)
         .expect("the checkout's top resolves")
         .join("target/tools")
@@ -600,7 +605,7 @@ fn a_failing_contract_check_or_judges_test_fails_the_push() {
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let fx = Fixture::new();
-    let every = ["test-select-tests.py", "verify-receipts.py admit"];
+    let every = ["verify-receipts.py admit"];
     let base = contract(&fx);
     let mut tips = vec![base.clone()];
     let mut expected: Vec<String> = every.iter().map(|line| (*line).to_owned()).collect();
