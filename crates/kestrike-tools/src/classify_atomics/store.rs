@@ -1,0 +1,234 @@
+//! A census trusts its caller's source tree. Each spelling identifies one reading for the store's lifetime.
+
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::json::Value;
+use crate::paths::pure_bytes;
+use crate::production_text::{Analysis, analyzed};
+use crate::python;
+use crate::text::{Text, newlines, words};
+
+use super::spans::{Span, enclosing_fns};
+
+/// A terminal census error. Any refusals delivered before the error remain in the sink.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// An array or object cannot enter the set of requested paths.
+    UnhashablePath,
+    /// A surrogate in a source name has no filesystem byte representation.
+    PathEncoding,
+    /// NUL ends the source lookup before the filesystem can report absence.
+    PathNul,
+    /// Buffer allocation failure ends the census; filesystem errors leave a path unreadable.
+    SourceMemory,
+    /// The source file contains invalid UTF-8.
+    SourceEncoding,
+    /// Span lookup requires a readable source, including for an empty span list.
+    MissingSpanSource,
+    /// The requested list of paths contains a non-text glob entry.
+    GlobEntry,
+    /// Wildcards require a relative path; a literal absolute entry passes through.
+    AbsoluteGlob,
+    /// An embedded `**` or descending bracket range ends expansion before lookup.
+    GlobPattern,
+    /// `path` identifies the status check or listing that stopped traversal.
+    GlobIo {
+        path: PathBuf,
+        kind: io::ErrorKind,
+        errno: Option<i32>,
+    },
+    /// The rejected entry identifies which traversal reached the depth limit.
+    GlobDepth { entry: Text, limit: usize },
+    /// An entry without object members ends iteration after any earlier refusals.
+    WordEntry,
+}
+
+/// Newline-normalized UTF-8 source and its byte-aligned production and scanned views.
+pub struct Source {
+    pub original: String,
+    pub analysis: Analysis,
+    spans: OnceCell<Vec<Span>>,
+}
+
+impl Source {
+    pub fn spans(&self) -> &[Span] {
+        self.spans
+            .get_or_init(|| enclosing_fns(self.analysis.scanned()))
+    }
+}
+
+/// One census over caller-trusted paths, including absolute paths, links and paths outside the top.
+/// A source read continues to EOF.
+pub struct Store {
+    pub(super) top: PathBuf,
+    files: HashMap<Text, Result<Option<Source>, End>>,
+    other: Vec<Value>,
+    pub(super) globs: HashMap<Vec<Text>, Arc<[Text]>>,
+}
+
+/// Production text includes comments and literals; scanned text blanks their bytes.
+#[derive(Clone, Copy)]
+pub enum View {
+    Production,
+    Scanned,
+}
+
+pub fn flat(text: &str) -> String {
+    words(text).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static FAIL_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static STATUS_ERROR: std::cell::Cell<Option<io::Error>> = const { std::cell::Cell::new(None) };
+    pub(super) static READ_ERROR: std::cell::Cell<Option<io::Error>> = const { std::cell::Cell::new(None) };
+}
+
+fn close_source(file: File) -> io::Result<()> {
+    crate::fixtures::close(file)?;
+    #[cfg(test)]
+    if FAIL_CLOSE.replace(false) {
+        return Err(io::Error::other("source close"));
+    }
+    Ok(())
+}
+
+pub(super) fn read_complete(read: io::Result<usize>, close: io::Result<()>) -> Result<bool, End> {
+    match (read, close) {
+        (Ok(_), Ok(())) => Ok(true),
+        (Err(e), Ok(()))
+            if e.kind() == io::ErrorKind::OutOfMemory && e.raw_os_error().is_none() =>
+        {
+            Err(End::SourceMemory)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn read(top: &Path, name: &Text) -> Result<Option<Source>, End> {
+    let os = name.to_os().ok_or(End::PathEncoding)?;
+    if os.as_bytes().contains(&0) {
+        return Err(End::PathNul);
+    }
+    let path = pure_bytes(os.as_bytes());
+    #[cfg(test)]
+    OPENS.set(OPENS.get() + 1);
+    let Ok(file) = File::open(top.join(OsStr::from_bytes(&path))) else {
+        return Ok(None);
+    };
+    read_opened(file)
+}
+
+pub(super) fn read_opened(mut file: File) -> Result<Option<Source>, End> {
+    let mut bytes = Vec::new();
+    let status = file.metadata();
+    #[cfg(test)]
+    let status = STATUS_ERROR.take().map_or(status, Err);
+    let read = (|| {
+        match status {
+            Ok(meta) if meta.is_dir() => return Err(io::ErrorKind::IsADirectory.into()),
+            Err(err) if err.raw_os_error() == Some(libc::EBADF) => return Err(err),
+            _ => (),
+        }
+        #[cfg(test)]
+        if let Some(err) = READ_ERROR.take() {
+            return Err(err);
+        }
+        file.read_to_end(&mut bytes)
+    })();
+    if !read_complete(read, close_source(file))? {
+        return Ok(None);
+    }
+    let original = newlines(String::from_utf8(bytes).map_err(|_| End::SourceEncoding)?);
+    Ok(Some(Source {
+        analysis: analyzed(&original),
+        original,
+        spans: OnceCell::new(),
+    }))
+}
+
+impl Store {
+    pub fn new(top: &Path) -> Self {
+        Self {
+            top: top.into(),
+            files: HashMap::new(),
+            other: Vec::new(),
+            globs: HashMap::new(),
+        }
+    }
+
+    /// Set members have no defined order. Text paths retain their original spellings.
+    pub fn seen(&self) -> impl Iterator<Item = Value> + '_ {
+        self.files
+            .keys()
+            .cloned()
+            .map(Value::String)
+            .chain(self.other.iter().cloned())
+    }
+
+    /// The first reading of a spelling, including an unreadable file, lasts for this census.
+    pub fn load(&mut self, path: &Value) -> Result<Option<&Source>, End> {
+        match path {
+            Value::String(name) => {
+                if !self.files.contains_key(name) {
+                    self.files.insert(name.clone(), read(&self.top, name));
+                }
+                self.files[name]
+                    .as_ref()
+                    .map(Option::as_ref)
+                    .map_err(Clone::clone)
+            }
+            Value::Object(_) | Value::Array(_) => Err(End::UnhashablePath),
+            _ => {
+                if !self.other.iter().any(|v| python::same(v, path)) {
+                    self.other.push(path.clone());
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn text(&mut self, path: &Value) -> Result<Option<&str>, End> {
+        Ok(self.load(path)?.map(|s| s.analysis.production()))
+    }
+    pub fn code(&mut self, path: &Value) -> Result<Option<&str>, End> {
+        Ok(self.load(path)?.map(|s| s.analysis.scanned()))
+    }
+    pub fn scanned(&mut self, path: &Value) -> Result<&str, End> {
+        Ok(self.code(path)?.unwrap_or(""))
+    }
+    pub fn spans(&mut self, path: &Value) -> Result<&[Span], End> {
+        let source = self.load(path)?.ok_or(End::MissingSpanSource)?;
+        Ok(source.spans())
+    }
+    /// Tests a nonblank needle after folding whitespace in both texts. Scanned text masks literals and comments.
+    pub fn holds(&mut self, path: &Value, needle: &Value, view: View) -> Result<bool, End> {
+        let source = match view {
+            View::Production => self.text(path)?,
+            View::Scanned => self.code(path)?,
+        };
+        let Value::String(s) = needle else {
+            return Ok(false);
+        };
+        Ok(source.zip(s.to_str()).is_some_and(|(src, s)| {
+            let s = flat(s);
+            !s.is_empty() && flat(src).contains(&s)
+        }))
+    }
+    #[cfg(test)]
+    pub(crate) fn parsed(&self, name: &Text) -> bool {
+        self.files
+            .get(name)
+            .and_then(|r| r.as_ref().ok())
+            .and_then(Option::as_ref)
+            .is_some_and(|s| s.spans.get().is_some())
+    }
+}
