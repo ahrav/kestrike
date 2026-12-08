@@ -17,7 +17,6 @@ use super::super::{CaseFields, DISPATCH, Family, InputTexts, recorded_tests};
 use super::*;
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
-use crate::restart::{Start, started_again};
 
 const DOCUMENT: &str = include_str!("traces_recorded.json");
 const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
@@ -1122,7 +1121,8 @@ const EMPTY_ROWS: Dispatch = Dispatch(&[("loss", &EMPTY)]);
 
 #[test]
 fn an_empty_trace_directory_beside_a_one_component_source_lists_the_working_directory() {
-    if started_again(EMPTY_DIRECTORY_ROLE).is_some() {
+    let parent = std::os::unix::process::parent_id().to_string();
+    if std::env::var_os(EMPTY_DIRECTORY_ROLE).is_some_and(|started| started == *parent) {
         let names = ": fixture names differ from the declaration";
         let found = EMPTY_ROWS.inputs(&replay("loss-replay"), Path::new("quint"));
         let code = match found {
@@ -1146,14 +1146,13 @@ fn an_empty_trace_directory_beside_a_one_component_source_lists_the_working_dire
         if stray {
             fs::write(scratch.0.join("v.itf.json"), "{}").unwrap();
         }
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([name.as_str(), "--exact", "--test-threads=1"])
+            .env(EMPTY_DIRECTORY_ROLE, std::process::id().to_string())
             .current_dir(&scratch.0)
-            .stdin(std::process::Stdio::null());
-        let start = Start::of(&mut command, EMPTY_DIRECTORY_ROLE);
-        let output = command.output().unwrap();
-        start.expect_taken();
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         (output.status.code(), stderr)
     };
