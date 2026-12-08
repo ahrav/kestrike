@@ -344,13 +344,15 @@ def first_tool_call():
     env = dict(os.environ, PEAK_RSS_RECORD=os.devnull, RUSTUP_AUTO_INSTALL="0", **caller_homes())
     try:
         launcher = subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "peak-rss", "run", "true"], cwd=ROOT, env=env,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                    start_new_session=True)
     except OSError as error:
         return None, None, f"the launcher's first call of peak-rss did not start: {error}"
     try:
         _, stderr = launcher.communicate(timeout=1800)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-        os.killpg(launcher.pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(launcher.pid, signal.SIGKILL)
         try:
             launcher.communicate(timeout=60)
         except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -366,8 +368,8 @@ def first_tool_call():
         return None, None, f"the launcher's first call of peak-rss ended {launcher.returncode}: {stderr}"
     stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', WORKFLOW.read_text()).group(1)
     try:
-        probe = subprocess.run(["rustc", f"+{stable}", "-vV"], env=env, capture_output=True, text=True, timeout=60,
-                               check=False)
+        probe = subprocess.run(["rustc", f"+{stable}", "-vV"], env=env, capture_output=True, text=True,
+                               errors="replace", timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         return None, None, f"rustc +{stable} -vV gave no host target: {error}"
     host = re.search(r"(?m)^host: (\S+)$", probe.stdout)
