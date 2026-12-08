@@ -10,7 +10,9 @@ use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
-use crate::verus::command::tests::{CUT, at, count, items, members, script_blob, utf8};
+use crate::verus::command::tests::{
+    CUT, at, committed_blob, count, items, members, script_blob, utf8,
+};
 use crate::verus::inventory::{Given, check_held, read_document};
 
 /// The files the recorder takes from the commit its document names, in the order its head names them.
@@ -460,11 +462,60 @@ fn each_row_belongs_to_a_case_and_names_a_stated_difference() {
             assert!(differs.get(utf8(letter)).is_some(), "{name}: {letter:?}");
         }
     }
-    assert_eq!(counts.len(), CASES.len(), "{counts:?}");
+    assert_eq!(
+        counts.into_iter().collect::<Vec<_>>(),
+        [
+            ("builds and tree", 17),
+            ("command and UTF-8", 13),
+            ("credit", 25),
+            ("declaration and record", 16),
+            ("digests", 9),
+            ("exit and results", 39),
+            ("inventory", 7),
+            ("order", 9),
+            ("outside the scan", 5),
+        ],
+        "the rows of each case are the reviewed count"
+    );
 }
 
-/// When the checkout holds `scripts/judge-verus.py`, it also holds `scripts/judge-rc11.py`, whose blob
-/// matches the document's head.
+#[test]
+fn a_row_altered_in_one_observation_fails() {
+    let row = |name: &str| {
+        rows()
+            .find(|row| name_of(row) == name)
+            .unwrap_or_else(|| panic!("the document holds {name}"))
+            .clone()
+    };
+    let altered = |row: &Object, path: [&str; 2], value: Value| {
+        let mut row = row.clone();
+        let mut result = members(at(&row, "result")).clone();
+        match path {
+            [member, ""] => result.insert(member, value),
+            [member, inner] => {
+                let mut nested = members(at(&result, member)).clone();
+                nested.insert(inner, value);
+                result.insert(member, Value::Object(nested));
+            }
+        }
+        row.insert("result", Value::Object(result));
+        row
+    };
+    let credited = row("credit-complete-run");
+    assert_eq!(checked(&credited), Ok(()));
+    let count = Value::Integer(8u64.into());
+    assert!(checked(&altered(&credited, ["value", "verified"], count)).is_err());
+    let refused = row("exit-124");
+    assert_eq!(checked(&refused), Ok(()));
+    let words = Value::String(Text::from("the run was interrupted (exit 125)"));
+    assert!(checked(&altered(&refused, ["words", ""], words)).is_err());
+    let code = Value::Integer(2u64.into());
+    assert!(checked(&altered(&refused, ["code", ""], code)).is_err());
+}
+
+/// Each recorded blob is the blob of its path at the commit the head names. When the checkout holds
+/// `scripts/judge-verus.py`, it also holds `scripts/judge-rc11.py`, whose blob matches the document's
+/// head.
 #[test]
 fn the_recorded_rc11_blob_is_the_checkout_s_while_the_cut_script_stands() {
     let scripts = members(at(head(), "scripts"));
@@ -472,6 +523,8 @@ fn the_recorded_rc11_blob_is_the_checkout_s_while_the_cut_script_stands() {
     assert!(top.join("scripts").is_dir());
     let mut present = Vec::new();
     for script in SCRIPTS {
+        let committed = committed_blob(utf8(at(head(), "commit")), script);
+        assert_eq!(committed, utf8(at(scripts, script)), "{script}");
         let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
         if let Some(blob) = blob.as_ref().filter(|_| script != CUT) {
             assert_eq!(blob, utf8(at(scripts, script)), "{script}");
