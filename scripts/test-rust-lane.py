@@ -709,10 +709,9 @@ class LaneCancellation(unittest.TestCase):
         sleep = shutil.which("sleep")
         stubs = {
             "python3": '#!/usr/bin/env bash\ncase "${1:-} ${2:-}" in\n'
-                       f'  "scripts/judge-tlc.py identity") exec {sleep} {identity} ;;\n'
-                       f'  "scripts/judge-tlc.py judge") exec {sleep} {judgment} ;;\n'
                        f'  tla/check.py\\ *) {run} ;;\n'
                        f'esac\nexec {shutil.which("python3")} "$@"\n',
+            "bash": f'#!{shutil.which("bash")}\ncase "${{1:-}} ${{2:-}} ${{3:-}}" in\n  "scripts/tool.sh judge-tlc identity") exec {sleep} {identity} ;;\n  "scripts/tool.sh judge-tlc judge") exec {sleep} {judgment} ;;\nesac\nexec {shutil.which("bash")} "$@"\n',
             "sleep": f'#!/usr/bin/env bash\n{shutil.which("date")} +%s >> "$STUB_TIMER"\n'
                      f'printf "%s\\n" "$1" >> "$STUB_LIMITS"\nexec {sleep} "$@"\n',
         }

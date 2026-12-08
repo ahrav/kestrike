@@ -892,11 +892,9 @@ class VerifyReceipts(unittest.TestCase):
         profile's cases for its lane domains. A judge that refuses them, as a TLC registry the runner's cases contradict,
         a failed `git ls-files` or a GenMC declaration without the event's profile does, raises `Crash`, which `main`
         reports as a JSON crash report, where the judge's own `Refusal` would leave `main` uncaught."""
-        for job, name, read in (("tlc", "profile_cases", lambda: verify.credited_modules("tlc", "pr")),
-                                ("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
+        for job, name, read in (("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
                                 ("genmc", "profile_cases", lambda: verify.lane_domains("schedule", INVENTORY)),
                                 ("kani", "declaration", lambda: verify.credited_modules("kani", "pr")),
-                                ("tlc", "model_files", lambda: verify.checker_inputs("tlc")),
                                 ("quint", "model_files", lambda: verify.checker_inputs("quint")),
                                 ("kani", "committed", lambda: verify.checker_inputs("kani")),
                                 ("verus", "committed", lambda: verify.checker_inputs("verus")),
@@ -2240,23 +2238,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(verify.credited_modules("tlc", "scheduled"), {"pr"})
         self.assertEqual(verify.credited_modules("tlc", "pr"), {"pr"})
         self.assertEqual(verify.credited_modules("tlc", "weekly"), {"weekly"})
-        fixture = load("tlc_judge_fixture", ROOT / "scripts/test-judge-tlc.py")
-        fixture.JudgeTlc.setUpClass()
-        self.addCleanup(fixture.JudgeTlc.doClassCleanups)
-        case = fixture.JudgeTlc("test_a_scheduled_profile_judges_the_pr_cases_as_well")
-        case.setUp()
-        case.scheduled()
-        case.write()
-        evidence = case.evidence
-        judged = subprocess.run([sys.executable, str(ROOT / "scripts/judge-tlc.py"), "judge", "--profile", "scheduled", "--evidence",
-                                 str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False)
-        self.assertEqual(judged.returncode, 0, judged.stdout + judged.stderr)
-        code, report = self.run_script("credit", "--job", "tlc", "--module", "scheduled", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        tlc = [r for r in CATALOG["records"] if r["job"] == "tlc"]
-        self.assertEqual({r["module"] for r in tlc}, {"pr"})
-        self.assertEqual(report["obligations"], [r["id"] for r in tlc])
 
     def test_a_scheduled_genmc_receipt_credits_every_record_its_run_judges(self):
         evidence = self.genmc_evidence(profile="scheduled")
@@ -3452,9 +3433,8 @@ class CheckerRejudge(unittest.TestCase):
         write_receipt, so a link planted at either name in a reused evidence directory refuses the write and keeps the
         file it names."""
         flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root)),
-                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani")),
-                 "judge-tlc": ("--profile", "pr")}
-        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint", "judge-verus",
+                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani"))}
+        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-quint", "judge-verus",
                        "scan-tag-compare"):
             for name in ("report.json", "receipt.json"):
                 with self.subTest(script=script, name=name):

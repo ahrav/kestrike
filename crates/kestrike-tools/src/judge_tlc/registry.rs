@@ -160,6 +160,12 @@ fn named(part: &OsStr) -> io::Result<CString> {
     CString::new(part.as_bytes()).map_err(io::Error::from)
 }
 
+/// `read_evidence` returns the bytes of the regular file at `below` under the directory `top`, read as
+/// [`read_json`] reads its file, up to [`READ_BOUND`] bytes, or the words of the refusal.
+pub(super) fn read_evidence(top: &Path, below: &Path) -> Result<Vec<u8>, String> {
+    read_below(top, below, READ_BOUND)
+}
+
 fn retried(open: impl Fn() -> io::Result<OwnedFd>) -> io::Result<OwnedFd> {
     loop {
         match open() {

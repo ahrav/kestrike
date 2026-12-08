@@ -166,7 +166,7 @@ checker lanes through `--receipt`, and the GenMC judge's `correspondence
 drift`, a kernel that no longer transcribes production, refuses credit as
 `correspondence-drift`. The RC11, GenMC, Verus, Kani, TLC and Quint
 lanes are checker lanes: `scripts/judge-rc11.py`, `scripts/judge-genmc.py`,
-`scripts/judge-verus.py`, `scripts/judge-kani.py`, `scripts/judge-tlc.py` and
+`scripts/judge-verus.py`, `scripts/judge-kani.py`, the tool `judge-tlc` and
 `scripts/judge-quint.py` write their receipts, and their tests are the litmus
 names, case names, verified items or harness names each declaration lists. A GenMC, Kani or TLC
 record and receipt name a profile as their module, as a Loom one names its module, and a record cites only its
@@ -478,7 +478,7 @@ CHECKER_JOBS = {
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
 CHECKER_JUDGES = {name: ROOT / ("scripts/scan-tag-compare.py" if name in TAG_COMPARE else f"scripts/judge-{name}.py")
-                  for name in CHECKER_JOBS}
+                  for name in CHECKER_JOBS if name != "tlc"}
 TLC_RUNNER = ROOT / "tla/check.py"
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
@@ -613,6 +613,14 @@ def judge_call(job, call):
         raise Crash(str(error)) from error
 
 
+def judge_tlc(*words):
+    """Return the standard output of `bash scripts/tool.sh judge-tlc` with `words`; any other end is a `Crash`."""
+    done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "judge-tlc", *map(str, words)], capture_output=True, check=False)
+    if done.returncode or done.stderr:
+        raise Crash(f"judge-tlc {words[0]} exited {done.returncode}: {done.stderr.decode(errors='replace').strip()}")
+    return done.stdout.decode()
+
+
 def load_select_tests():
     return load_script("select_tests", ROOT / "scripts/select-tests.py")
 
@@ -635,9 +643,13 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     judges the shard runs of `ci`, the run and attempt the caller expects, and with no `ci` those of the run the
     environment names, a GitHub run and attempt or a host run.
     """
-    judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
-    report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
-                                   **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
+    if job == "tlc":
+        pair = strict_json(judge_tlc("derive", "--profile", module, "--evidence", evidence, *(["--revision", revision] if revision else [])))
+        report, derived = pair["report"], pair["receipt"]
+    else:
+        judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
+        report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
+                                       **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
     return derived, same_json(report, read_json(Path(evidence) / "report.json"))
 
 
@@ -655,7 +667,8 @@ def credited_modules(job, module):
     if module not in expected["profiles"] and not (
             job == "tlc" and module in load_tlc_runner().PROFILES):
         return {module}
-    judged = set(judge_call(job, lambda judge: judge.profile_cases(expected, module)))
+    judged = (set(judge_tlc("profile-cases", "--profile", module).splitlines()) if job == "tlc" else
+              set(judge_call(job, lambda judge: judge.profile_cases(expected, module))))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
 
@@ -717,7 +730,8 @@ def checker_inputs(job):
     if job in ("verus", "kani"):
         return judge_call(job, lambda judge: judge.committed())
     if job in ("tlc", "quint"):
-        return [CHECKER_JOBS[job], *judge_call(job, lambda judge: judge.model_files())]
+        return [CHECKER_JOBS[job], *(map(ROOT.joinpath, judge_tlc("model-files").splitlines()) if job == "tlc" else
+                                     judge_call(job, lambda judge: judge.model_files()))]
     if job in TAG_COMPARE:
         return [CHECKER_JOBS[job], CHECKER_JUDGES[job], ROOT / "scripts/scan-barriers.py"]
     declaration = CHECKER_JOBS[job]
