@@ -2775,7 +2775,7 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
             "a final link with a trailing separator",
         ),
         (
-            root.join("state/../state"),
+            root.join(MATRIX_PARENT_STEP),
             "no parent step",
             "a parent step",
         ),
@@ -6841,36 +6841,67 @@ fn fill_and_check_as_the_successor_of_a_former_peer_write_and_read_above_its_ver
     assert_eq!(tagged(&out, "RESULT").unwrap()["reason_code"], "check:6");
 }
 
-fn private_scratch_fits(root: &Path) -> bool {
-    super::binding::private_state_dir(root, euid()).is_ok()
-        && std::os::unix::net::SocketAddr::from_pathname(root.join("state").join(SOCKET)).is_ok()
+const MATRIX_PARENT_STEP: &str = "state/../state";
+
+fn matrix_socket_room(root: &Path) -> Result<(), String> {
+    let socket = root.join(MATRIX_PARENT_STEP).join(SOCKET);
+    std::os::unix::net::SocketAddr::from_pathname(&socket)
+        .map(drop)
+        .map_err(|why| format!("owner socket {}: {why}", socket.display()))
+}
+
+fn scratch_admitted(root: &Path) -> Result<(), String> {
+    if !root.is_absolute() {
+        return Err(format!("state path {} must be absolute", root.display()));
+    }
+    ruled_by(&base(root), euid())?;
+    matrix_socket_room(root)
 }
 
 fn private_scratch() -> Scratch {
     let scratch = Scratch::new();
-    if private_scratch_fits(scratch.path()) {
-        return scratch;
-    }
+    let temporary = match scratch_admitted(scratch.path()) {
+        Ok(()) => return scratch,
+        Err(why) => format!("{}: {why}", scratch.path().display()),
+    };
     let executable = std::env::current_exe().unwrap();
-    let scratch = Scratch::under(executable.parent().unwrap());
-    assert!(
-        private_scratch_fits(scratch.path()),
-        "no private scratch directory with room for the owner socket under the temporary directory or beside the test executable"
-    );
-    scratch
+    let beside = Scratch::under(executable.parent().unwrap());
+    scratch_admitted(beside.path()).unwrap_or_else(|why| {
+        panic!(
+            "no usable scratch directory: temporary {temporary}; beside executable {}: {why}",
+            beside.path().display()
+        )
+    });
+    beside
 }
 
 #[test]
-fn private_scratch_rejects_a_state_path_too_long_for_the_owner_socket() {
-    let short = private_scratch();
-    assert!(private_scratch_fits(short.path()));
-    let long = short.path().join("x".repeat(128));
-    super::owner_tests::private(&long);
-    assert!(super::binding::private_state_dir(&long, euid()).is_ok());
-    assert!(
-        !private_scratch_fits(&long),
-        "a private directory must also have room for state/owner.sock"
-    );
+fn private_scratch_reserves_room_for_the_longest_matrix_socket() {
+    use std::os::unix::net::SocketAddr;
+
+    assert_eq!(matrix_socket_room(Path::new("/short")), Ok(()));
+    let root = Path::new("/").join("x".repeat(87));
+    assert!(SocketAddr::from_pathname(root.join("state").join(SOCKET)).is_ok());
+    let why = matrix_socket_room(&root).expect_err("the longest matrix socket must fit");
+    assert!(why.contains(MATRIX_PARENT_STEP), "{why}");
+}
+
+#[test]
+fn private_scratch_applies_state_path_admission_to_its_candidate() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let scratch = Scratch::new();
+    for (name, reason) in [
+        (OsStr::new("white space"), "no white space"),
+        (OsStr::new("control\u{7f}"), "no control character"),
+        (OsStr::from_bytes(b"non-utf8-\xff"), "UTF-8 text"),
+    ] {
+        let path = scratch.path().join(name);
+        super::owner_tests::private(&path);
+        let why = scratch_admitted(&path).expect_err("refuse the candidate at selection");
+        assert!(why.contains(reason), "{path:?}: {why}");
+    }
 }
 
 fn launchable() -> (Scratch, HashMap<String, String>) {
