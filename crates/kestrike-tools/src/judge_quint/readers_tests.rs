@@ -2,7 +2,7 @@ use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -597,6 +597,40 @@ fn resolved_returns_the_path_with_its_links_resolved() {
 #[test]
 fn a_path_that_holds_a_nul_is_a_value_error() {
     replayed("nul");
+}
+
+#[test]
+fn a_nul_behind_a_link_loop_is_refused_only_where_the_walk_reads_it() {
+    let scratch = Scratch::new("judge-quint-readers");
+    let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    symlink("loop", top.join("loop")).expect("the self-link");
+    File::create(top.join("f")).expect("the file");
+    let at = |below: &[u8]| {
+        let mut path = top.as_os_str().as_bytes().to_vec();
+        path.extend_from_slice(below);
+        PathBuf::from(OsString::from_vec(path))
+    };
+    let looped = at(b"/loop/a\0b/..");
+    match resolved(&looped) {
+        Err(Error::Refusal(refusal)) => {
+            assert_eq!(refusal.code(), Code::ToolFailure);
+            let lead = format!("{} cannot be resolved: ", Text::from_os(looped.as_os_str()));
+            let words = format!("symlink loop from {}", top.join("loop").display());
+            assert_eq!(refusal.reason(), format!("{lead}{words}"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(resolved(&at(b"/loop/a\0b/../..")).ok(), Some(top.clone()));
+    assert_eq!(
+        resolved(&at(b"/loop/a\0b/../../f")).ok(),
+        Some(top.join("f"))
+    );
+    for read in [&b"/a\0b"[..], b"/loop/a\0b"] {
+        match resolved(&at(read)) {
+            Err(Error::Value(said)) => assert_eq!(said, "embedded null byte"),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 #[test]
