@@ -959,7 +959,6 @@ fn marked(row: &Object) -> Result<(), String> {
             Ok(())
         }
         (Some("attribute"), (Some("AttributeError"), Some("TypeError"))) => Ok(()),
-        (Some("digits"), (None, Some("ValueError"))) => Ok(()),
         (said, classes) => Err(format!("{said:?} stands for no row of {classes:?}")),
     }
 }

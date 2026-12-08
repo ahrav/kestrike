@@ -5169,11 +5169,8 @@
    },
    "digest": "afebf31ab80bc168f112654405a7345dc7c2286f59360daefd0dd812eed7f66f",
    "common": false,
-   "difference": "digits",
-   "library": {
-    "class": "ValueError",
-    "sentence": "invalid literal for int() with base 10: '\uff14\uff10\uff10'"
-   }
+   "difference": null,
+   "library": null
   },
   {
    "step": "simulate",

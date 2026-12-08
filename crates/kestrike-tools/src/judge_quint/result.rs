@@ -8,8 +8,8 @@
 //! [`check_result`] returns [`Error::Type`] for a member read from a value that is no object, for
 //! an action count that is no number, for witnessed names that cannot be iterated or sorted, and for
 //! a `states` fact that is a number, a boolean or null. It reads the view's sample count with
-//! [`int`], which takes ASCII digits: a count in other decimal digits, such as fullwidth `４００`, is
-//! [`Error::Value`]. The runner's count is the ASCII text `400`.
+//! [`int`] behind [`ascii_digits`], so a count in other decimal digits, such as fullwidth `４００`,
+//! reads as its value.
 
 use std::io;
 use std::path::Path;
@@ -17,7 +17,7 @@ use std::path::Path;
 use super::readers::{finite, read_below};
 use crate::genmc::refusal::{self, Code, Error, Refusal, listed, lookup, tool_failure, unordered};
 use crate::json::{Integer, Object, Value};
-use crate::python::{equal, hexdigest, int, less, repr, sorted, str_of, truthy};
+use crate::python::{ascii_digits, equal, hexdigest, int, less, repr, sorted, str_of, truthy};
 use crate::quint_check::{Case, Command, Expected};
 use crate::text::{Text, newlines};
 
@@ -466,7 +466,11 @@ fn simulation(
     let stated = |key: &str| result.get(key).unwrap_or(ABSENT);
     let empty = Value::Object(Object::new());
     let witnessed = or(stated("witnessed"), &empty);
-    let samples = int(&Value::String(view.samples().into())).map_err(Error::Value)?;
+    let counted = view.samples();
+    let read = |digits: &str| int(&Value::String(digits.into()));
+    let samples = read(&ascii_digits(&counted))
+        .or_else(|_| read(&counted))
+        .map_err(Error::Value)?;
     let names = || -> Result<bool, Error> {
         let found = listed(witnessed, "witnessed")?;
         let mut declared = view.witnesses();
