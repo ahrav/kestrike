@@ -1,0 +1,152 @@
+//! The state of one check of a chaos contract: the ledger, the arguments, the findings in the order they
+//! are added, and the rows each later check reads.
+
+use std::path::PathBuf;
+
+use crate::chaos_contract::values::{
+    Parameters, Rows, Table, as_dict, get, number, out_of_range, rows_by_id, text,
+};
+use crate::json::{Object, Text, Value};
+use crate::text::text;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Arguments {
+    pub ledger: Option<Text>,
+    pub root: Option<Text>,
+    pub project: Option<Text>,
+    pub receipts: Option<Text>,
+    pub build: Option<Text>,
+    pub freeze_commit: Option<Text>,
+    pub frozen: Option<Text>,
+}
+
+#[derive(Debug)]
+pub struct Checker {
+    pub(super) doc: Object,
+    pub(super) args: Arguments,
+    /// `root` preserves the argument's path spelling and holds `None` for an absent or empty argument.
+    pub(super) root: Option<PathBuf>,
+    pub(super) findings: Vec<Text>,
+    pub(super) invariants: Rows,
+    pub(super) scenarios: Rows,
+    /// A scenario's id and its summary, in the order the summaries are written.
+    pub(super) summaries: Vec<(Text, Text)>,
+    pub(super) frozen: Vec<Text>,
+}
+
+impl Checker {
+    pub fn new(doc: Object, args: Arguments) -> Self {
+        let root = args
+            .root
+            .as_ref()
+            .filter(|root| !root.is_empty())
+            .and_then(Text::to_os)
+            .map(PathBuf::from);
+        let invariants = rows_by_id(get(&doc, "invariants"));
+        let scenarios = rows_by_id(get(&doc, "scenarios"));
+        Self {
+            doc,
+            args,
+            root,
+            findings: Vec::new(),
+            invariants,
+            scenarios,
+            summaries: Vec::new(),
+            frozen: Vec::new(),
+        }
+    }
+
+    pub fn findings(&self) -> &[Text] {
+        &self.findings
+    }
+
+    pub fn doc(&self) -> &Object {
+        &self.doc
+    }
+
+    pub fn args(&self) -> &Arguments {
+        &self.args
+    }
+
+    pub fn root(&self) -> Option<&PathBuf> {
+        self.root.as_ref()
+    }
+
+    pub fn invariants(&self) -> &Rows {
+        &self.invariants
+    }
+
+    pub fn scenarios(&self) -> &Rows {
+        &self.scenarios
+    }
+
+    pub fn summaries(&self) -> &[(Text, Text)] {
+        &self.summaries
+    }
+
+    pub fn frozen(&self) -> &[Text] {
+        &self.frozen
+    }
+
+    pub fn add(&mut self, row: Option<&Text>, code: &str, detail: Text) {
+        let row = row
+            .filter(|row| !row.is_empty())
+            .cloned()
+            .unwrap_or_else(|| Text::from("ledger"));
+        self.findings.push(text!(row, ": ", code, ": ", detail));
+    }
+
+    /// `unknown` adds one `unknown-field` finding for each member of `value` that `table` does not name,
+    /// in code point order of the names.
+    pub fn unknown(&mut self, row: Option<&Text>, table: Table, value: &Object) {
+        let mut extra: Vec<&Text> = value
+            .iter()
+            .map(|(name, _)| name)
+            .filter(|name| !table.fields().iter().any(|field| **name == *field))
+            .collect();
+        extra.sort();
+        for name in extra {
+            let detail = text!(
+                table.name(),
+                " field ",
+                name.repr(),
+                " is not part of the schema"
+            );
+            self.add(row, "unknown-field", detail);
+        }
+    }
+
+    /// `parameters` checks a parameter object in document order: a member that
+    /// [`Parameters::text_keys`] names holds [`text`], and every other member is a [`number`] that
+    /// satisfies the key's range check. For any other non-null `value`, `parameters` adds one
+    /// `bad-parameter` finding.
+    pub fn parameters(&mut self, row: Option<&Text>, which: Parameters, value: &Value) {
+        let name = which.name();
+        if !matches!(value, Value::Null | Value::Object(_)) {
+            self.add(row, "bad-parameter", text!(name, " must be an object"));
+        }
+        for (key, item) in as_dict(value).iter() {
+            let detail = if which.text_keys().iter().any(|text_key| *key == *text_key) {
+                (!text(item)).then(|| text!(name, ".", key, " must be text"))
+            } else if !number(item) {
+                let keys = match which.text_keys() {
+                    [] => "no field".to_owned(),
+                    keys => keys.join(", "),
+                };
+                Some(text!(
+                    name,
+                    ".",
+                    key,
+                    " must be a number; only ",
+                    keys,
+                    " may hold text"
+                ))
+            } else {
+                out_of_range(key, item).map(|sentence| text!(name, ".", key, " ", sentence))
+            };
+            if let Some(detail) = detail {
+                self.add(row, "bad-parameter", detail);
+            }
+        }
+    }
+}
