@@ -187,7 +187,7 @@ fn a_kani_deadline_is_a_positive_base_10_count() {
         .split_once("\nseconds_of() {")
         .expect("the lane script defines seconds_of");
     let body = rest.split_once("\n}\n").map_or(rest, |(body, _)| body);
-    let rows: [(&str, Option<&str>); 13] = [
+    let rows: [(&str, Option<&str>); 14] = [
         ("45", Some("45")),
         ("6s", Some("6")),
         ("30m", Some("1800")),
@@ -199,6 +199,7 @@ fn a_kani_deadline_is_a_positive_base_10_count() {
         ("0m", None),
         ("1.5m", None),
         ("10d", None),
+        ("999999", Some("999999")),
         ("1234567", None),
         ("", None),
     ];
