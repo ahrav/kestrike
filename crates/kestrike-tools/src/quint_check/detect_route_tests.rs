@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
@@ -5,14 +6,14 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use super::super::case_tests::{array, object, text};
+use super::super::dispatch::Dispatch;
 use super::super::recorded_tests;
 use super::*;
 use crate::paths::tests::Scratch;
+use crate::python;
 use crate::quint_check::DISPATCH;
-use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("traces_recorded.json");
-const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
 
 fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
@@ -38,7 +39,7 @@ fn argv(case: &Case) -> Result<Vec<OsString>, Refusal> {
 }
 
 fn recorded(member: &str) -> Vec<Value> {
-    recorded_tests::rows(RECORDED, &blob_id::<sha1::Sha1>(SCRIPT), member).unwrap()
+    recorded_tests::rows(RECORDED, member).unwrap()
 }
 
 fn get<'a>(row: &'a Value, key: &str) -> &'a Value {
@@ -223,6 +224,129 @@ fn a_replay_named_for_the_detect_witnesses_binds_the_witness_traces_in_every_fam
     }
 }
 
+thread_local! {
+    static READS: Cell<usize> = const { Cell::new(0) };
+}
+
+const MADE_MODEL: &[u8] = b"module burst {}\n";
+const MADE_ROWS: [(&str, usize); 2] = [("detect", 3), ("owner", 5)];
+
+fn made_declaration(row: &str, steps: usize) -> Result<Declaration, Refusal> {
+    let mut metadata = Object::new();
+    metadata.insert("steps", Value::Integer(Integer::from(steps)));
+    let trace = Trace::new(row, "burst.qnt", metadata)?;
+    Declaration::new(format!("made/{row}"), "k", vec![trace])
+}
+
+const OWNER: Family = Family {
+    constants: &[],
+    module: &Module {
+        witness_model: None,
+        cases: |_| Ok(Vec::new()),
+    },
+    inputs: |case, _| {
+        READS.set(READS.get() + 1);
+        Ok(vec![("read".into(), case.fields().name.clone())])
+    },
+    argv: |_, _, _, _, _| Ok(Vec::new()),
+    binds_traces: Traces::Bound(|_| made_declaration("owner", 5)),
+};
+const WITNESSES: Family = Family {
+    binds_traces: Traces::Bound(|_| made_declaration("detect", 3)),
+    ..OWNER
+};
+
+fn staged(top: &Path, rows: &[(&str, usize)]) -> PathBuf {
+    let quint = made_dirs(top, "quint");
+    put(&quint.join("burst.qnt"), MADE_MODEL);
+    let digest = python::hexdigest(MADE_MODEL);
+    let made = made_dirs(top, "made");
+    for &(row, steps) in rows {
+        let states = vec!["0"; steps + 1].join(",");
+        let trace = format!(
+            r##"{{"#meta":{{"k":{{"model_sha256":"{digest}","steps":{steps}}}}},"states":[{states}]}}"##
+        );
+        let path = made_dirs(&made, row).join(format!("{row}.itf.json"));
+        put(&path, trace.as_bytes());
+    }
+    quint
+}
+
+#[test]
+fn the_reserved_replay_takes_the_detect_row_s_declaration_and_is_refused_where_that_row_binds_none()
+{
+    const BOTH: Dispatch = Dispatch(&[("burst", &OWNER), ("detect", &WITNESSES)]);
+    const UNBOUND: Family = Family {
+        binds_traces: Traces::None,
+        ..OWNER
+    };
+    const PENDING: Family = Family {
+        binds_traces: Traces::Pending,
+        ..OWNER
+    };
+    const WITHOUT: [Dispatch; 3] = [
+        Dispatch(&[("burst", &OWNER)]),
+        Dispatch(&[("burst", &OWNER), ("detect", &UNBOUND)]),
+        Dispatch(&[("burst", &OWNER), ("detect", &PENDING)]),
+    ];
+    let replay = |name: &str| {
+        Case::try_from(CaseFields {
+            command: Command::Replay,
+            ..fields("burst", name.into())
+        })
+        .unwrap()
+    };
+    // The reserved name selects the `detect` row's declaration; an ordinary replay keeps its owner's.
+    let replays = [replay(WITNESS_REPLAY), replay("burst-replay")];
+    for (case, (row, steps)) in replays.iter().zip(MADE_ROWS) {
+        let declared = made_declaration(row, steps).unwrap();
+        assert_eq!(BOTH.replay_traces(case).unwrap(), Some(declared), "{row}");
+        let counted = Some(vec![Integer::from(steps)]);
+        assert_eq!(BOTH.replay_steps(case).unwrap(), counted, "{row}");
+    }
+    for present in MADE_ROWS {
+        let top = Scratch::new("detect-witness-owner");
+        let quint = staged(&top.0, &[present]);
+        for (case, (row, _)) in replays.iter().zip(MADE_ROWS) {
+            let name = &case.fields().name;
+            let before = READS.get();
+            let found = BOTH.inputs(case, &quint);
+            if row == present.0 {
+                assert_eq!(found.unwrap(), [("read".to_owned(), name.clone())]);
+            } else {
+                assert_eq!(
+                    found.unwrap_err().to_string(),
+                    format!("{row}: fixture names differ from the declaration"),
+                    "{name}"
+                );
+            }
+            assert_eq!(
+                READS.get(),
+                before + usize::from(row == present.0),
+                "{name}"
+            );
+        }
+    }
+    let top = Scratch::new("detect-witness-unbound");
+    let quint = staged(&top.0, &MADE_ROWS);
+    let [reserved, ordinary] = &replays;
+    let refusal = format!("{WITNESS_REPLAY}: the burst replay requires committed traces");
+    for (at, table) in WITHOUT.iter().enumerate() {
+        let before = READS.get();
+        let refused = [
+            table.replay_traces(reserved).map(drop),
+            table.replay_steps(reserved).map(drop),
+            table.inputs(reserved, &quint).map(drop),
+        ];
+        for found in refused {
+            assert_eq!(found.unwrap_err().to_string(), refusal, "table {at}");
+        }
+        assert_eq!(READS.get(), before, "table {at}");
+        assert!(table.inputs(ordinary, &quint).is_ok(), "table {at}");
+        assert_eq!(READS.get(), before + 1, "table {at}");
+    }
+}
+
 #[test]
 fn every_case_gives_its_texts_and_argv_on_the_tree() {
     let cases = DISPATCH.cases(&source()).unwrap();
@@ -272,6 +396,22 @@ fn every_case_gives_its_texts_and_argv_on_the_tree() {
 }
 
 #[test]
+fn a_source_spelled_with_dot_components_past_the_path_limit_gives_the_same_texts() {
+    let mut spelled = source().into_os_string();
+    for _ in 0..2100 {
+        spelled.push("/.");
+    }
+    assert!(spelled.len() > 4096);
+    let spelled = Path::new(&spelled);
+    let ordinary = case("detect-typecheck");
+    let short = DISPATCH.inputs(&ordinary, &source()).unwrap();
+    assert_eq!(DISPATCH.inputs(&ordinary, spelled).unwrap(), short);
+    let bound = case("route-replay");
+    let short = inputs(&bound, &source()).unwrap();
+    assert_eq!(inputs(&bound, spelled).unwrap(), short);
+}
+
+#[test]
 fn prefixed_schedules_each_action_at_its_turns_and_frees_the_step_from_the_prefix_s_end() {
     assert_eq!(
         prefixed(&[]).unwrap(),
@@ -303,7 +443,7 @@ fn a_setting_that_names_no_constant_of_either_family_refuses_and_bound_reaches_t
                 .to_string(),
             format!("stray: settings ['BOUNDS'] name no {family} constant")
         );
-        for (setting, bound) in [(Some("BOUND"), "9"), (None, BOUND)] {
+        for (setting, bound) in [(Some("BOUND"), "9"), (None, "7")] {
             let texts = DISPATCH.inputs(&stray(setting), &source()).unwrap();
             let import = format!("  import {family}(BOUND = {bound}).* from");
             assert!(texts[1].1.contains(&import), "{family} {setting:?}");

@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// Witness names retain their declaration order and duplicates in the normalized model text.
@@ -218,24 +218,6 @@ pub(super) fn instance(
     bound: &str,
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
-    instance_as(case, source, family, &format!("{family}Case"), bound, frame)
-}
-
-/// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `main`.
-/// `BOUND` takes the case's setting when present and `bound` otherwise.
-///
-/// # Errors
-///
-/// `Refusal` names the model's path when opening, reading, closing or UTF-8 decoding fails, and
-/// carries the [`mutate`] refusal for a mutation target that does not occur exactly once.
-pub(super) fn instance_as(
-    case: &Case,
-    source: &Path,
-    family: &str,
-    main: &str,
-    bound: &str,
-    frame: fn(Option<&[&str]>) -> String,
-) -> Result<InputTexts, Refusal> {
     let bindings = format!("BOUND = {}", setting(case, "BOUND", bound));
     module_texts(case, source, family, main, &bindings, frame)
 }
@@ -256,11 +238,19 @@ pub(super) fn framed(
     bindings: &str,
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
-    let main = format!("{family}Case");
-    module_texts(case, source, family, &main, bindings, frame)
+    instance_as(
+        case,
+        source,
+        family,
+        &format!("{family}Case"),
+        bindings,
+        frame,
+    )
 }
 
-fn module_texts(
+/// `instance_as` is [`framed`] with `case.qnt` for module `main`. [`paths::pure_bytes`] strips `.`
+/// components from `<source>/<family>.qnt` before the model opens.
+pub(super) fn instance_as(
     case: &Case,
     source: &Path,
     family: &str,
@@ -269,7 +259,8 @@ fn module_texts(
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
-    let path = source.join(&file);
+    let joined = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
+    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)));
     let failed = |e| Refusal(format!("{}: {e}", path.display()));
     let mut model = File::open(&path).map_err(failed)?;
     let mut text = String::new();

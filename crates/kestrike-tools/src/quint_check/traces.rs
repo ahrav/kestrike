@@ -1,8 +1,8 @@
-//! Committed replay traces bind to the declaration their family gives a replay case. Binding reads each
-//! distinct declared model once and digests those bytes, then reads each declared trace once and parses
-//! those bytes. Each read opens its file once, refuses a symbolic link at the final path component and
-//! returns at most `LIMIT` bytes. The caller supplies trace and source directories it trusts as part of
-//! the checkout.
+//! Committed replay traces bind to the declaration [`Dispatch::replay_traces`] gives a replay case.
+//! Binding reads each distinct declared model once and digests those bytes, then reads each declared
+//! trace once and parses those bytes. Each read opens its file once, refuses a symbolic link at the
+//! final path component and returns at most `LIMIT` bytes. The caller supplies trace and source
+//! directories it trusts as part of the checkout.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -140,7 +140,8 @@ pub enum Traces {
     /// except a replay named [`DETECT_WITNESS_REPLAY`].
     None,
     /// [`Dispatch::replay_traces`], [`Dispatch::replay_steps`] and [`Dispatch::inputs`] refuse its
-    /// replays.
+    /// replays, except a replay named [`DETECT_WITNESS_REPLAY`] where the table registers `detect` as
+    /// `Bound`.
     Pending,
     /// The function gives a replay case its declaration, which [`Dispatch::inputs`] verifies before the
     /// family reads its input texts. The family `detect` alone binds a replay named
