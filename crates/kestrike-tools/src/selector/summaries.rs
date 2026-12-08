@@ -34,8 +34,8 @@ pub const EXECUTION_MISMATCH: i32 = 4;
 /// form shows that its command ended short or printed lines that the tool cannot judge.
 pub const TOOL_FAILURE: i32 = 2;
 
-/// The code of a refusal that blames the declared tests: the inputs list tests that disagree with the
-/// inventory's declaration.
+/// The code of a refusal that blames the declared tests: a test name that a listing repeats in one target,
+/// or inputs that list tests that disagree with the inventory's declaration.
 pub const INVENTORY_MISMATCH: i32 = 1;
 
 /// The target of the lines above the text's first header.
@@ -108,13 +108,14 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// `Refused` carries a verdict that the caller reports with its code, and `Fault` stops the judgment with
-/// no verdict.
+/// `Refused` carries a refusal: the code its caller exits with and the reason it writes. `Fault` is a
+/// failure whose message names a value the rules cannot judge or a buffer the allocator refuses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Refused(Refusal),
     /// The input holds a value that the function's rules cannot judge, such as a count of more than
-    /// [`MAX_INTEGER_DIGITS`] digits; the message names that value and where it stands.
+    /// [`MAX_INTEGER_DIGITS`] digits, or the allocator refuses a buffer the function asks for; the message
+    /// names the value or the buffer and where it stands.
     Fault(Text),
 }
 

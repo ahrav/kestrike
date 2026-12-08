@@ -59,7 +59,7 @@ fn read_manifest_closing(
 /// # Errors
 ///
 /// The errors of [`read_manifest`].
-pub(super) fn read_checked(
+pub(crate) fn read_checked(
     path: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<(Object, Text), Error> {
@@ -465,8 +465,7 @@ fn check_role<'a>(
             },
         )?;
     }
-    let depth = predecessors(roles, role_name, entry)
-        .map_err(|(holder, fault)| shaped(&text!("role ", name, "/", holder), &fault))?;
+    let depth = predecessors(name, roles, role_name, entry, |_| {})?;
     need(depth.is_some(), || text!(at, " waits on itself"))?;
     let lines = ["ready", "closing"].iter().all(|key| match role.get(key) {
         None => true,
@@ -526,17 +525,22 @@ fn closes_on_sigterm(cases: &Value) -> Result<bool, Fault> {
     Ok(false)
 }
 
-/// `predecessors` counts the roles the role `name` waits on through its `after` chain, or gives `None` once
-/// the count passes the number of roles, which only a loop reaches. A fault comes with the name of the role
-/// whose entry or `after` was read.
-fn predecessors<'a>(
+/// Start with `role`, the entry for `name`. Each successful `after` lookup visits the predecessor
+/// in chain order. `Some(n)` counts the predecessors; a cycle returns `None` after `roles.len()` visits.
+///
+/// # Errors
+/// A failed lookup or field read names the profile and current role. Earlier visits have already run.
+pub(crate) fn predecessors<'a>(
+    profile: &Text,
     roles: &'a Object,
     mut name: &'a Text,
     mut role: &'a Value,
-) -> Result<Option<usize>, (&'a Text, Fault)> {
+    mut visit: impl FnMut(&Value),
+) -> Result<Option<usize>, Error> {
     let mut depth = 0;
     loop {
-        let after = shape::get(role, "after").map_err(|fault| (name, fault))?;
+        let failed = |fault| shaped(&text!("role ", profile, "/", name), &fault);
+        let after = shape::get(role, "after").map_err(failed)?;
         let Some(after) = after.filter(|after| **after != Value::Null) else {
             return Ok(Some(depth));
         };
@@ -544,7 +548,8 @@ fn predecessors<'a>(
         if depth > roles.len() {
             return Ok(None);
         }
-        (name, role) = index_by(roles, after).map_err(|fault| (name, fault))?;
+        (name, role) = index_by(roles, after).map_err(failed)?;
+        visit(role);
     }
 }
 
