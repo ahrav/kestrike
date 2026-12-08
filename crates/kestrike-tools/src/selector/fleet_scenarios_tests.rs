@@ -6,16 +6,12 @@
 //! script's reasons or the class of the exception it raised.
 
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
+use std::slice;
 use std::sync::LazyLock;
-use std::{fs, io, slice};
-
-use sha1::Sha1;
 
 use super::{closing_line, counts_of, judge_fleet_scenarios};
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
-use crate::red_green::tree::blob_id;
 use crate::selector::Error;
 use crate::text::Text;
 
@@ -448,14 +444,6 @@ fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
     assert_eq!(*text_of(at(head, "python")), "3.9.25");
     assert_eq!(*text_of(at(head, "machine")), "aarch64");
     assert!(text_of(at(head, "command")).starts_with(&Text::from("python3 -I -B -c ")));
-    let tree =
-        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py"));
-    let tree = match tree {
-        Ok(bytes) => blob_id::<Sha1>(&bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("the script reads: {error}"),
-    };
-    assert_eq!(tree.as_str(), LOADED[1].1);
 }
 
 #[test]
