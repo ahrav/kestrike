@@ -1,0 +1,428 @@
+//! These tests check the readers and value rules of `shared` against rows from
+//! `shapes_recorded.json`. The tests use the name of each file row to set up its entry in a scratch
+//! directory.
+
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
+use std::path::{Path, PathBuf};
+
+use super::shared::{
+    READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json, same_json,
+};
+use super::test_support::{args, ascii_or_utf8, case, field, items, object, recorded_rows};
+use crate::json::{self, Value};
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+fn returned(row: &Value) -> Option<&Value> {
+    object(row).get("returned")
+}
+
+fn message(row: &Value) -> &str {
+    ascii_or_utf8(field(row, "message"))
+}
+
+fn byte(value: &Value) -> u8 {
+    json::line(value).parse().expect("a byte")
+}
+
+#[test]
+fn same_json_holds_only_for_one_value_of_one_type_at_every_level() {
+    let rows = recorded_rows("same_json");
+    assert_eq!(rows.len(), 63);
+    for row in rows {
+        let [left, right] = args(row) else {
+            panic!("{}: two arguments", case(row))
+        };
+        let Some(Value::Bool(same)) = returned(row) else {
+            panic!("{}: a boolean", case(row))
+        };
+        assert_eq!(same_json(left, right), *same, "{}", case(row));
+    }
+}
+
+#[test]
+fn each_predicate_takes_its_kind_alone() {
+    let mut counted = 0;
+    for (function, rule) in [
+        ("nonblank", nonblank as fn(&Value) -> bool),
+        ("positive", positive),
+    ] {
+        for row in recorded_rows(function) {
+            let Some(Value::Bool(holds)) = returned(row) else {
+                panic!("{}: a boolean", case(row))
+            };
+            assert_eq!(rule(&args(row)[0]), *holds, "{}", case(row));
+            counted += 1;
+        }
+    }
+    for row in recorded_rows("dict_of") {
+        let wanted = returned(row).expect("dict_of returns");
+        let got = Value::Object(dict_of(&args(row)[0]).into_owned());
+        assert_eq!(json::line(&got), json::line(wanted), "{}", case(row));
+        counted += 1;
+    }
+    assert_eq!(counted, 50);
+}
+
+fn private_dir(path: &Path) {
+    DirBuilder::new().mode(0o700).create(path).unwrap();
+}
+
+/// `place` writes a file of the row's `text` or `bytes`, makes a directory of mode 0700, or makes a
+/// symlink to the target named by `link`. For an `absent` or a `named` entry, `place` leaves `path`
+/// unchanged.
+fn place(path: &Path, spec: &Value) {
+    let spec = object(spec);
+    if let Some(text) = spec.get("text") {
+        let Value::String(text) = text else {
+            panic!("a text")
+        };
+        fs::write(path, text.to_str().expect("UTF-8 text")).unwrap();
+    } else if let Some(bytes) = spec.get("bytes") {
+        fs::write(path, items(bytes).iter().map(byte).collect::<Vec<_>>()).unwrap();
+    } else if spec.get("directory").is_some() {
+        private_dir(path);
+    } else if let Some(target) = spec.get("link") {
+        symlink(ascii_or_utf8(target), path).unwrap();
+    } else {
+        let kind = ["absent", "named"]
+            .iter()
+            .any(|kind| spec.get(kind).is_some());
+        assert!(kind, "a known kind of file");
+    }
+}
+
+fn sentence(result: Result<Value, super::shared::Crash>) -> String {
+    let crash = result.expect_err("a crash");
+    crash.sentence().to_str().expect("UTF-8").to_owned()
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_a_crash_that_names_it() {
+    let scratch = Scratch::new("read-json");
+    fs::write(scratch.0.join("target.json"), "{\"x\": 1}").unwrap();
+    let rows = recorded_rows("read_json");
+    assert_eq!(rows.len(), 33);
+    assert_eq!(READ_DEPTH, 256);
+    let mut deep = Vec::new();
+    for row in rows {
+        let name = ascii_or_utf8(&args(row)[0]);
+        let opened = ascii_or_utf8(field(row, "opened"));
+        assert!(!name.split('/').any(|part| part == ".."), "{name}");
+        let rooted = name.strip_prefix("//");
+        let path = match rooted {
+            Some(rest) => PathBuf::from(format!("/{}/{rest}", scratch.0.display())),
+            None => scratch.0.join(name),
+        };
+        place(&path, field(row, "file"));
+        let shown = Text::from_os(path.as_os_str());
+        let prefix = format!("unreadable {shown}: ");
+        let got = read_json(&path);
+        let Some(wanted) = returned(row) else {
+            let reason = sentence(got);
+            let reason = reason
+                .strip_prefix(&prefix)
+                .expect("the crash names the path");
+            let script = message(row)
+                .strip_prefix(&format!("unreadable {name}: "))
+                .unwrap();
+            if let "FileNotFoundError" | "IsADirectoryError" = ascii_or_utf8(field(row, "cause")) {
+                let full = match (opened, opened.strip_prefix("//")) {
+                    (".", _) => scratch.0.clone(),
+                    (_, Some(rest)) => PathBuf::from(format!("/{}/{rest}", scratch.0.display())),
+                    _ => scratch.0.join(opened),
+                };
+                let repr = crate::python::repr_3_9(&Value::String(Text::from_os(full.as_os_str())));
+                let quoted = crate::python::repr_3_9(&Value::String(Text::from(opened)));
+                let named = script.replace(&quoted, &repr);
+                assert_eq!(reason, named, "{}", case(row));
+            }
+            continue;
+        };
+        if object(row).get("difference").is_some() {
+            let refusal = format!("{prefix}it nests deeper than 256 levels");
+            assert_eq!(sentence(got), refusal, "{}", case(row));
+            deep.push(case(row));
+        } else {
+            let value = got.unwrap_or_else(|crash| panic!("{}: {crash}", case(row)));
+            assert_eq!(json::line(&value), json::line(wanted), "{}", case(row));
+        }
+    }
+    assert_eq!(
+        deep,
+        [
+            "arrays nested 257 levels",
+            "objects nested 257 levels",
+            "an object of arrays nested 257 levels"
+        ]
+    );
+}
+
+#[test]
+fn depth_counts_each_level_of_arrays_and_objects() {
+    for (text, levels) in [
+        ("1", 0),
+        ("[]", 1),
+        ("{}", 1),
+        ("[[]]", 2),
+        ("{\"a\": {}}", 2),
+        ("[0, [], [[1]]]", 3),
+        ("\"[[\\\"[\"", 0),
+        ("{\"a\": [[[]]], \"a\": 1}", 4),
+    ] {
+        assert_eq!(super::shared::depth(text), levels, "{text}");
+    }
+}
+
+#[test]
+fn a_deep_value_that_a_repeated_name_replaces_is_refused() {
+    let scratch = Scratch::new("read-replaced");
+    let path = scratch.0.join("replaced.json");
+    let deep = format!("{}{}", "[".repeat(256), "]".repeat(256));
+    fs::write(&path, format!("{{\"a\": {deep}, \"a\": 1}}")).unwrap();
+    let refusal = format!(
+        "unreadable {}: it nests deeper than 256 levels",
+        path.display()
+    );
+    assert_eq!(sentence(read_json(&path)), refusal);
+}
+
+#[test]
+fn a_file_over_the_read_limit_is_a_crash_and_one_at_the_limit_is_decoded() {
+    let scratch = Scratch::new("read-limit");
+    let path = scratch.0.join("sparse.json");
+    let file = File::create(&path).unwrap();
+    let prefix = format!("unreadable {}: ", path.display());
+    let longest = usize::try_from(READ_LIMIT + 1).unwrap();
+    crate::fixtures::fits(longest).expect("RLIMIT_FSIZE admits a file one byte over the limit");
+    file.set_len(READ_LIMIT).unwrap();
+    let at_limit = sentence(read_json(&path));
+    assert_eq!(at_limit, format!("{prefix}expected a value at byte 0"));
+    file.set_len(READ_LIMIT + 1).unwrap();
+    let over = sentence(read_json(&path));
+    assert_eq!(over, format!("{prefix}it holds more than 1073741824 bytes"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_read_limit_is_the_hit_gates() {
+    assert_eq!(READ_LIMIT, crate::hit_gate::READ_LIMIT);
+}
+
+#[test]
+fn a_bounded_read_refuses_what_is_no_regular_file_or_holds_more() {
+    let scratch = Scratch::new("bounded-read");
+    let rows = recorded_rows("bounded_read");
+    assert_eq!(rows.len(), 8);
+    for row in rows {
+        let [name, limit] = args(row) else {
+            panic!("{}: a name and a limit", case(row))
+        };
+        let (name, limit) = (ascii_or_utf8(name), json::line(limit).parse().unwrap());
+        let spec = field(row, "file");
+        let path = if name.starts_with('/') {
+            Path::new(name).to_path_buf()
+        } else {
+            scratch.0.join(name)
+        };
+        let mut options = OpenOptions::new();
+        options.read(true);
+        if object(spec)
+            .get("text")
+            .or(object(spec).get("bytes"))
+            .is_some()
+        {
+            place(&path, spec);
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        } else if object(spec).get("directory").is_some() {
+            place(&path, spec);
+        }
+        let got = bounded_read(options.open(&path).unwrap(), limit);
+        match (returned(row), object(row).get("raised").map(ascii_or_utf8)) {
+            (Some(bytes), _) => {
+                let bytes: Vec<u8> = items(bytes).iter().map(byte).collect();
+                assert_eq!(got, Ok(bytes), "{}", case(row));
+            }
+            (None, Some("ValueError")) => {
+                assert_eq!(
+                    got,
+                    Err(Unread::Refused(message(row).into())),
+                    "{}",
+                    case(row)
+                );
+            }
+            (None, Some("IsADirectoryError")) => {
+                let ours = "[Errno 21] Is a directory";
+                assert_eq!(got, Err(Unread::System(ours.into())), "{}", case(row));
+                let number = message(row).strip_prefix(ours).unwrap().strip_prefix(": ");
+                assert!(
+                    number.is_some_and(|n| n.parse::<u32>().is_ok()),
+                    "{}",
+                    case(row)
+                );
+            }
+            (None, raised) => panic!("{}: {raised:?}", case(row)),
+        }
+    }
+}
+
+#[test]
+fn a_bounded_read_counts_its_limit_from_the_files_position() {
+    use std::io::{Seek, SeekFrom};
+    let scratch = Scratch::new("bounded-position");
+    let path = scratch.0.join("three");
+    fs::write(&path, "abc").unwrap();
+    let at_one = || {
+        let mut file = File::open(&path).unwrap();
+        file.seek(SeekFrom::Start(1)).unwrap();
+        file
+    };
+    assert_eq!(bounded_read(at_one(), 2), Ok(b"bc".to_vec()));
+    let over = Unread::Refused("it holds more than 1 bytes".into());
+    assert_eq!(bounded_read(at_one(), 1), Err(over));
+}
+
+#[test]
+fn a_relative_path_is_spelled_as_pathlib_spells_it() {
+    for (given, opened) in [
+        ("", "."),
+        (".", "."),
+        ("./", "."),
+        ("./target.json", "target.json"),
+        ("a/./b/", "a/b"),
+        ("none//x/", "none/x"),
+        ("target.json/.", "target.json"),
+        ("//x", "//x"),
+        ("///x", "/x"),
+    ] {
+        let spelled = super::shared::spelled(Path::new(given));
+        assert_eq!(
+            spelled.as_os_str().as_bytes(),
+            opened.as_bytes(),
+            "{given:?}"
+        );
+    }
+}
+
+#[test]
+fn the_readers_stop_one_byte_past_the_limit() {
+    use std::io::Seek;
+    let scratch = Scratch::new("read-stop");
+    let path = scratch.0.join("six");
+    fs::write(&path, "abcdef").unwrap();
+    let mut file = File::open(&path).unwrap();
+    assert_eq!(super::shared::read_at_most(&file, 2).unwrap(), None);
+    assert_eq!(file.stream_position().unwrap(), 3);
+    let mut file = File::open(&path).unwrap();
+    assert_eq!(
+        super::shared::read_at_most(&file, 6).unwrap(),
+        Some(b"abcdef".to_vec())
+    );
+    assert_eq!(file.stream_position().unwrap(), 6);
+}
+
+#[test]
+fn a_buffer_that_finds_no_room_is_a_crash_and_a_system_refusal() {
+    let scratch = Scratch::new("read-room");
+    let path = scratch.0.join("wide.json");
+    fs::write(&path, format!("\"{}\"", "a".repeat(1 << 20))).unwrap();
+    let read = crate::heap::limited(1 << 18, || read_json(&path));
+    let reason = sentence(read);
+    let prefix = format!("unreadable {}: ", path.display());
+    assert!(reason.starts_with(&prefix), "{reason}");
+    assert!(
+        reason.ends_with("more bytes do not fit in memory"),
+        "{reason}"
+    );
+    let file = File::open(&path).unwrap();
+    let bounded = crate::heap::limited(1 << 18, || bounded_read(file, 1 << 21));
+    let Err(Unread::System(text)) = bounded else {
+        panic!("a system refusal: {bounded:?}")
+    };
+    assert!(text.ends_with("more bytes do not fit in memory"), "{text}");
+}
+
+#[test]
+fn a_read_that_fails_is_the_systems_error() {
+    let scratch = Scratch::new("read-fails");
+    let path = scratch.0.join("three");
+    fs::write(&path, "abc").unwrap();
+    let file = OpenOptions::new().write(true).open(&path).unwrap();
+    let bad = format!("[Errno {}] Bad file descriptor", libc::EBADF);
+    assert_eq!(bounded_read(file, 3), Err(Unread::System(bad)));
+    let nul = scratch.0.join("a\0b");
+    let reason = sentence(read_json(&nul));
+    let shown = Text::from_os(nul.as_os_str());
+    let named = format!("unreadable {shown}: file name contained an unexpected NUL byte: ");
+    assert!(reason.starts_with(&named), "{reason}");
+}
+
+#[test]
+fn a_failed_close_outranks_every_outcome_but_a_directorys() {
+    use super::shared::{Unclosed, closed_over, settled};
+    use std::io;
+    let os = |code| io::Error::from_raw_os_error(code);
+    let directory = settled::<()>(Err(os(libc::EISDIR)), Err(os(libc::EIO)));
+    assert!(
+        matches!(directory, Err(Unclosed::Directory(error)) if error.raw_os_error() == Some(libc::EISDIR))
+    );
+    let read = settled::<()>(Err(os(libc::ENXIO)), Err(os(libc::EIO)));
+    assert!(
+        matches!(read, Err(Unclosed::Failed(error)) if error.raw_os_error() == Some(libc::EIO))
+    );
+    let read = settled::<()>(Err(os(libc::ENXIO)), Ok(()));
+    assert!(
+        matches!(read, Err(Unclosed::Failed(error)) if error.raw_os_error() == Some(libc::ENXIO))
+    );
+    let closing = settled(Ok(7), Err(os(libc::EIO)));
+    assert!(
+        matches!(closing, Err(Unclosed::Failed(error)) if error.raw_os_error() == Some(libc::EIO))
+    );
+    assert!(matches!(settled(Ok(7), Ok(())), Ok(7)));
+    let eio = format!("[Errno {}] Input/output error", libc::EIO);
+    let refused = Err::<(), _>(Unread::Refused("it is no regular file".into()));
+    assert_eq!(
+        closed_over(refused.clone(), Err(os(libc::EIO))),
+        Err(Unread::System(eio.clone()))
+    );
+    assert_eq!(
+        closed_over(Ok(7), Err(os(libc::EIO))),
+        Err(Unread::System(eio))
+    );
+    assert_eq!(closed_over(refused.clone(), Ok(())), refused);
+}
+
+#[test]
+fn the_longest_number_is_counted_outside_strings() {
+    use super::shared::{NUMBER_BYTES, longest_number};
+    for (text, bytes) in [
+        ("[]", 0),
+        ("[1, 22, -3.5e+10]", 8),
+        ("\"123456789\"", 0),
+        ("{\"12345\": 1.25, \"\\\"99999\": 7}", 4),
+        ("0.0000000000", 12),
+    ] {
+        assert_eq!(longest_number(text), bytes, "{text}");
+    }
+    assert_eq!(NUMBER_BYTES, 999_999_000);
+}
+
+#[test]
+fn a_file_with_a_number_over_the_bound_is_a_crash() {
+    use super::shared::{NUMBER_BYTES, read_json_within};
+    let scratch = Scratch::new("read-number");
+    let path = scratch.0.join("number.json");
+    fs::write(&path, "[0.12345, \"0.123456789\"]").unwrap();
+    let prefix = format!("unreadable {}: ", path.display());
+    let within = read_json_within(&path, READ_LIMIT, 7).unwrap();
+    assert_eq!(json::line(&within), "[0.12345, \"0.123456789\"]");
+    let over = sentence(read_json_within(&path, READ_LIMIT, 6));
+    assert_eq!(
+        over,
+        format!("{prefix}it holds a number of more than 6 bytes")
+    );
+    let long = sentence(read_json_within(&path, 5, NUMBER_BYTES));
+    assert_eq!(long, format!("{prefix}it holds more than 5 bytes"));
+}

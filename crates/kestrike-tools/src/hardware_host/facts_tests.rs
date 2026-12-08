@@ -828,3 +828,12 @@ fn a_tree_changes_nothing_behind_a_link_entry() {
     assert_eq!(kept.permissions().mode() & 0o7777, 0o500);
     assert!(control.root().join("kept/inner").is_dir());
 }
+
+#[test]
+fn the_words_of_uname_alone_are_the_words_the_kernel_read_joins() {
+    let words = Kernel::words().expect("uname answers");
+    let kernel = Kernel::read().expect("the kernel's values read");
+    assert_eq!(Text::join(" ", &words), kernel.uname());
+    assert_eq!(&words[4], kernel.machine());
+    assert_eq!(&words[5], kernel.processor());
+}

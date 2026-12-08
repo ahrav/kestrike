@@ -454,7 +454,7 @@ pub(super) fn probe_unbound_replay(name: &str) {
     let quint = checkout_quint();
     let safety = safety(name).unwrap();
     let entry = super::DISPATCH.family_checks(&safety).unwrap();
-    assert!(!entry.binds_traces, "{name}");
+    assert!(matches!(entry.binds_traces, super::Traces::None), "{name}");
     let wanted = super::DISPATCH.inputs(&safety, &quint).unwrap();
     let named = |case: &str, command| {
         let mut f = safety.fields().clone();

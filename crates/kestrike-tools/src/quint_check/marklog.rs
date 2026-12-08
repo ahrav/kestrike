@@ -3,7 +3,7 @@
 //! from a named row of [`MUTANTS`]. Each marklog case's `case.qnt` holds one recipe branch per turn.
 
 use super::dispatch::Module;
-use super::{Case, CaseFields, Expected, Family, Refusal, forms};
+use super::{Case, CaseFields, Expected, Family, Refusal, Traces, forms};
 use crate::fixtures::case::turned;
 use crate::tools::marklog_fixtures::RECIPES;
 
@@ -134,5 +134,5 @@ pub(super) const FAMILY: Family = Family {
     argv: |case, quint, directory, port, _| {
         forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
     },
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
