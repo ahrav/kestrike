@@ -1,3 +1,7 @@
+//! The tests compare the endbind cases, input texts, argv and trace declaration against the recorded rows.
+//! They compare model copy digests only when both the blob id and the SHA-256 of `quint/endbind.qnt` match
+//! the recording.
+
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -55,14 +59,26 @@ fn selected(op: &str, n: usize) -> Vec<Value> {
     assert_eq!(group.len(), n);
     group
 }
+fn hex(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn pair(row: &Value) -> (&str, &str) {
+    let [name, digest] = array(row) else {
+        panic!("an input pair")
+    };
+    let digest = text(digest);
+    assert!(hex(digest), "{digest}");
+    (text(name), digest)
+}
 fn digests(texts: &[(String, String)], expected: &[Value]) {
     assert_eq!(texts.len(), expected.len());
-    for ((file, body), pair) in texts.iter().zip(expected) {
-        let [name, digest] = array(pair) else {
-            panic!("an input pair")
-        };
-        assert_eq!(file, text(name));
-        assert_eq!(hexdigest(body.as_bytes()), text(digest), "{file}");
+    for ((file, body), row) in texts.iter().zip(expected) {
+        let (name, digest) = pair(row);
+        assert_eq!(file, name);
+        assert_eq!(hexdigest(body.as_bytes()), digest, "{file}");
     }
 }
 
@@ -110,23 +126,14 @@ fn compare(model: &[u8], mut notices: impl Write) {
         .into_iter()
         .collect();
     assert_eq!(ids.len(), 1);
+    let recorded_sha = head("model_sha256");
+    assert!(hex(text(&recorded_sha)));
     let same = blob_id::<sha1::Sha1>(model) == ids["quint/endbind.qnt"];
-    assert_eq!(same, hexdigest(model) == text(&head("model_sha256")));
+    assert_eq!(same, hexdigest(model) == text(&recorded_sha));
     let cases = cases().unwrap();
     let recorded = rows("inputs");
     assert_eq!(recorded.len(), 60);
-    let written = if same {
-        model.to_vec()
-    } else {
-        let mut targets: Vec<&str> = Vec::new();
-        for (old, _) in cases.iter().flat_map(|c| &c.fields().mutations) {
-            if !targets.contains(&old.as_str()) {
-                targets.push(old);
-            }
-        }
-        targets.join("\n").into_bytes()
-    };
-    fs::write(dir.0.join(MODEL), written).unwrap();
+    fs::write(dir.0.join(MODEL), model).unwrap();
     for (case, input) in cases.iter().zip(&recorded) {
         let name = &case.fields().name;
         assert_eq!(name, text(get(input, "name")));
@@ -147,7 +154,7 @@ fn compare(model: &[u8], mut notices: impl Write) {
             digests(&actual, expected);
         } else {
             digests(&actual[1..], &expected[1..]);
-            assert_eq!(actual[0].0, text(&array(&expected[0])[0]));
+            assert_eq!(actual[0].0, pair(&expected[0]).0);
             writeln!(notices, "{name}: skipped endbind.qnt digest").unwrap();
         }
     }
@@ -155,11 +162,12 @@ fn compare(model: &[u8], mut notices: impl Write) {
 
 #[test]
 fn recorded_argv_and_texts_hold_and_model_copy_digests_hold_under_the_recorded_model_alone() {
-    let mut passed = Vec::new();
-    compare(&fs::read(source().join(MODEL)).unwrap(), &mut passed);
-    eprint!("{}", String::from_utf8(passed).unwrap());
+    let model = fs::read(source().join(MODEL)).unwrap();
+    compare(&model, std::io::stderr());
+    let mut changed = model;
+    changed.push(b'\n');
     let mut notices = Vec::new();
-    compare(b"other\r\n", &mut notices);
+    compare(&changed, &mut notices);
     let expected: Vec<_> = cases()
         .unwrap()
         .iter()
@@ -171,6 +179,56 @@ fn recorded_argv_and_texts_hold_and_model_copy_digests_hold_under_the_recorded_m
             .lines()
             .collect::<Vec<_>>(),
         expected
+    );
+    let well_formed = Value::Array(vec![
+        Value::String("case.qnt".into()),
+        Value::String("0".repeat(64).as_str().into()),
+    ]);
+    assert_eq!(pair(&well_formed), ("case.qnt", "0".repeat(64).as_str()));
+    for malformed in [
+        Value::Array(vec![Value::String("endbind.qnt".into())]),
+        Value::Array(vec![
+            Value::String("endbind.qnt".into()),
+            Value::String("A".repeat(64).as_str().into()),
+        ]),
+        Value::Array(vec![
+            Value::String("endbind.qnt".into()),
+            Value::String("0".repeat(63).as_str().into()),
+        ]),
+    ] {
+        assert!(std::panic::catch_unwind(|| pair(&malformed)).is_err());
+    }
+}
+
+#[test]
+fn each_mutation_names_one_unique_text_of_the_model() {
+    let model = newlines(fs::read_to_string(source().join(MODEL)).unwrap());
+    let mut n = 0;
+    for case in cases()
+        .unwrap()
+        .iter()
+        .filter(|c| !c.fields().mutations.is_empty())
+    {
+        let f = case.fields();
+        assert_eq!(f.mutations.len(), 1, "{}", f.name);
+        assert_eq!(model.matches(&f.mutations[0].0).count(), 1, "{}", f.name);
+        let texts = inputs(case, &source()).unwrap();
+        assert_eq!(texts[0].0, MODEL);
+        assert_ne!(texts[0].1, model, "{}", f.name);
+        n += 1;
+    }
+    assert_eq!(n, 15);
+    let case = case_named("endbind-mutant-end-drops-the-binding");
+    let altered = Scratch::new("endbind-altered");
+    let target = &case.fields().mutations[0].0;
+    fs::write(
+        altered.0.join(MODEL),
+        model.replace(target, &target.replace("inst:", "inst :")),
+    )
+    .unwrap();
+    assert_eq!(
+        inputs(&case, &altered.0).unwrap_err().to_string(),
+        "endbind-mutant-end-drops-the-binding: mutation target is not unique"
     );
 }
 
@@ -192,10 +250,6 @@ fn the_declaration_is_the_recorded_one_entry_by_entry_in_order() {
         };
         let expected = Trace::new(text(name), text(model), object(metadata).clone()).unwrap();
         assert_eq!(trace, &expected, "{}", trace.name());
-        assert_eq!(
-            json::line(&Value::Object(trace.metadata().clone())),
-            json::line(metadata)
-        );
     }
 }
 
@@ -203,14 +257,7 @@ fn the_declaration_is_the_recorded_one_entry_by_entry_in_order() {
 fn the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts() {
     let declared = declaration().unwrap();
     let directory = top().join(declared.directory());
-    let traces = fs::read_dir(&directory)
-        .unwrap()
-        .filter(|e| {
-            let name = e.as_ref().unwrap().file_name();
-            name.to_str().unwrap().ends_with(".itf.json")
-        })
-        .count();
-    assert_eq!(traces, 27);
+    assert_eq!(declared.traces().len(), 27);
     verify_fixtures(&directory, &source(), declared.key(), declared.traces()).unwrap();
     let changed = Scratch::new("endbind-model");
     let mut model = fs::read(source().join(MODEL)).unwrap();
@@ -265,6 +312,7 @@ fn a_mutation_target_absent_or_repeated_refuses_and_a_later_target_counts_in_the
 
 #[test]
 fn an_unset_bound_or_root_takes_its_constant() {
+    assert_eq!(CONSTANTS, [("BOUND", "9"), ("ROOT", "1")]);
     for row in selected("settings", 4) {
         let case = Case::try_from(fields(get(&row, "fields"))).unwrap();
         let [pair] = array(get(&row, "output")) else {
@@ -312,6 +360,62 @@ fn an_unset_port_is_an_endpoint_and_an_unset_invariant_refuses() {
         seen,
         [Command::Tlc, Command::Simulate, Command::Tlc, Command::Tlc]
     );
+}
+
+/// `swapped` gives a recorded argv with `quint` replaced by `/opt/other/quint`, the port `9999` by `4321`
+/// and `/evidence` by `/elsewhere`.
+fn swapped(recorded: &[Value]) -> Vec<OsString> {
+    recorded
+        .iter()
+        .map(|v| match text(v) {
+            "quint" => "/opt/other/quint".into(),
+            "127.0.0.1:9999" => "127.0.0.1:4321".into(),
+            "/evidence/tlc.json" => "/elsewhere/tlc.json".into(),
+            word => word.into(),
+        })
+        .collect()
+}
+
+#[test]
+fn the_executable_port_and_directory_reach_the_argv() {
+    let recorded = rows("inputs");
+    let mut checked = Vec::new();
+    for name in ["endbind-typecheck", "endbind-stuck-safety"] {
+        let input = recorded
+            .iter()
+            .find(|r| text(get(r, "name")) == name)
+            .unwrap();
+        let expected = swapped(array(get(input, "argv")));
+        assert_ne!(expected, recorded_argv(array(get(input, "argv"))));
+        let argv = command(
+            &case_named(name),
+            OsStr::new("/opt/other/quint"),
+            Path::new("/elsewhere"),
+            Some(4321),
+        )
+        .unwrap();
+        assert_eq!(argv, expected, "{name}");
+        checked.push(argv.len());
+    }
+    assert_eq!(checked[0], 3);
+    assert!(checked[1] > 3);
+}
+
+#[test]
+fn an_empty_invariant_stands_as_an_empty_argument() {
+    let row = selected("command", 4).pop().unwrap();
+    let (last, given) = array(get(&row, "output")).split_last().unwrap();
+    assert_eq!(last, &Value::Null);
+    let mut expected = recorded_argv(given);
+    expected.push(OsString::new());
+    for command_kind in [Command::Tlc, Command::Simulate] {
+        let mut f = fields(get(&row, "fields"));
+        f.invariant = Some(String::new());
+        f.command = command_kind;
+        let case = Case::try_from(f).unwrap();
+        let argv = command(&case, OsStr::new("quint"), Path::new("/evidence"), None).unwrap();
+        assert_eq!(argv, expected, "{command_kind:?}");
+    }
 }
 
 #[test]
@@ -378,21 +482,31 @@ fn a_missing_or_undecodable_model_names_its_path() {
 }
 
 #[test]
+fn a_failed_close_replaces_the_reads_outcome() {
+    let dir = Scratch::new("endbind-close");
+    let path = dir.0.join(MODEL);
+    let failing = |file| {
+        crate::fixtures::close(file)?;
+        Err(std::io::Error::other("close failed"))
+    };
+    let refused = format!("{}: close failed", path.display());
+    fs::write(&path, "a\r\nb").unwrap();
+    assert_eq!(read(&path, crate::fixtures::close).unwrap(), "a\nb");
+    assert_eq!(read(&path, failing).unwrap_err().to_string(), refused);
+    fs::write(&path, [0xff]).unwrap();
+    let decode = read(&path, crate::fixtures::close).unwrap_err().to_string();
+    assert_ne!(decode, refused);
+    assert_eq!(read(&path, failing).unwrap_err().to_string(), refused);
+}
+
+#[test]
 fn the_recorded_head_names_the_history_commit_and_its_two_blobs_beside_the_tree_model() {
     let history = head("history");
-    let id = |v: &Value| {
-        let id = text(v);
-        assert!(id.len() == 40 && crate::git::is_object_id(id), "{id}");
-        id.to_owned()
-    };
     assert_eq!(
-        id(get(&history, "commit")),
+        text(get(&history, "commit")),
         "6cba7cd51b7b9d869d373e3296f01ca84f9152b4"
     );
-    let blobs: Vec<_> = object(get(&history, "blobs"))
-        .iter()
-        .map(|(path, blob)| (path.to_str().unwrap().to_owned(), id(blob)))
-        .collect();
+    let blobs = object(get(&history, "blobs"));
     let expected = [
         (
             "quint/endbind_check.py",
@@ -405,9 +519,9 @@ fn the_recorded_head_names_the_history_commit_and_its_two_blobs_beside_the_tree_
     ];
     assert_eq!(blobs.len(), expected.len());
     for ((path, blob), (want, id)) in blobs.iter().zip(expected) {
-        assert_eq!((path.as_str(), blob.as_str()), (want, id));
-        let absent = fs::symlink_metadata(top().join(path)).unwrap_err();
-        assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{path}");
+        assert_eq!((path.to_str(), text(blob)), (Some(want), id));
+        let absent = fs::symlink_metadata(top().join(want)).unwrap_err();
+        assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{want}");
     }
     let tree: Vec<_> = recorded_tests::blobs(DOCUMENT)
         .unwrap()

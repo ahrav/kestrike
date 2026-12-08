@@ -5,7 +5,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -20,11 +20,13 @@ use crate::text::{Text, newlines};
 #[path = "endbind_tests.rs"]
 mod tests;
 
-pub const FAMILY: &str = "endbind";
+pub const NAME: &str = "endbind";
 pub const MODEL: &str = "endbind.qnt";
 pub const CONSTANTS: &[(&str, &str)] = &[("BOUND", "9"), ("ROOT", "1")];
 #[rustfmt::skip]
 const ROOTS: &[(&str, &str)] = &[("stuck", "1"), ("free", "2"), ("stored", "3"), ("ended", "4")];
+// `free` and `stored` start with more entries that take an instance, so each step has more successors, and
+// their searches take one step less.
 #[rustfmt::skip]
 const BOUNDS: &[(&str, &str)] = &[("stuck", "9"), ("free", "8"), ("stored", "8"), ("ended", "9")];
 
@@ -42,12 +44,15 @@ fn row(table: &[(&str, &'static str)], key: &str) -> &'static str {
         .expect("the table holds the row its caller names")
 }
 
-fn end(proc: u32, host: u32, inst: u32, requests: usize) -> Recipe {
-    let mut steps = vec![format!(r#"begin({proc}, "end", {host}, {inst})"#)];
+/// `end` gives the steps of one end of `host`'s latest entry with the directory's instance `lookup`: its
+/// `begin` and `requests` requests.
+fn end(proc: u32, host: u32, lookup: u32, requests: usize) -> Recipe {
+    let mut steps = vec![format!(r#"begin({proc}, "end", {host}, {lookup})"#)];
     steps.extend(std::iter::repeat_n(format!("request({proc})"), requests));
     steps
 }
 
+/// `gone` gives the steps of one gone mark of `host`'s latest entry: its `begin` and `requests` requests.
 fn gone(proc: u32, host: u32, requests: usize) -> Recipe {
     let mut steps = vec![format!(r#"begin({proc}, "gone", {host}, 0)"#)];
     steps.extend(std::iter::repeat_n(format!("request({proc})"), requests));
@@ -115,6 +120,9 @@ static WITNESSES: LazyLock<Witnesses> = LazyLock::new(|| {
             r#"{ending}st.entries.indices().exists(e => {BOUND_NOW} and st.entries.indices().exists(g => st.entries[g].kind == "gone" and st.entries[g].inst == st.entries[e].inst))"#)),
         ("FirstInstanceAGoneEntryHeld", over("admitted", "gone")),
     ];
+    // `InstanceRefusedOnAHiddenAttach` also holds for a refused bind on host 3's live attach,
+    // `EndFoundAStoredEntry` for a found end on host 3, and `HiddenAttachStaysAsTheLiveOneEnds` for an end
+    // write refused on its condition.
     let stored = vec![
         ("InstanceRefusedOnAnEndedEntry", bind("refused", &format!(r#"{NAMED}.kind == "ended" and {NAMED}.inst == 0"#))),
         ("InstanceRefusedOnAHiddenAttach", bind("refused", &format!(r#"{NAMED}.kind == "attach" and {NAMED}.inst == 0"#))),
@@ -246,7 +254,7 @@ fn rooted(bound: &str, root: &str) -> Settings {
 
 fn declared(name: String, settings: Settings, invariant: &str, expected: Expected) -> CaseFields {
     CaseFields {
-        family: FAMILY.into(),
+        family: NAME.into(),
         settings,
         invariant: Some(invariant.into()),
         expected,
@@ -261,7 +269,7 @@ fn declared(name: String, settings: Settings, invariant: &str, expected: Expecte
 ///
 /// `cases` propagates the first refusal of [`Case::try_from`].
 pub fn cases() -> Result<Vec<Case>, Refusal> {
-    let mut cases = vec![forms::typecheck(FAMILY)?];
+    let mut cases = vec![forms::typecheck(NAME)?];
     for &(root, number) in ROOTS {
         let settings = rooted(row(BOUNDS, root), number);
         let name = format!("endbind-{root}-safety");
@@ -276,7 +284,7 @@ pub fn cases() -> Result<Vec<Case>, Refusal> {
     }
     for (name, root, recipe, outcome) in RUNS.iter() {
         let recipe: Vec<&str> = recipe.iter().map(String::as_str).collect();
-        for run in forms::directed(FAMILY, name, &recipe, outcome)? {
+        for run in forms::directed(NAME, name, &recipe, outcome)? {
             let mut fields = run.fields().clone();
             fields
                 .settings
@@ -307,13 +315,14 @@ pub fn cases() -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
-/// `read` decodes the model as strict UTF-8 and translates `\r\n` and `\r` to `\n`.
-fn read(path: &Path) -> Result<String, Refusal> {
+/// `read` decodes the model as strict UTF-8 and translates `\r\n` and `\r` to `\n`. A failed `close`
+/// replaces the read's outcome.
+fn read(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Result<String, Refusal> {
     let failed = |e| Refusal(format!("{}: {e}", path.display()));
     let mut file = File::open(path).map_err(failed)?;
     let mut text = String::new();
     let read = file.read_to_string(&mut text);
-    fixtures::close(file).map_err(failed)?;
+    close(file).map_err(failed)?;
     read.map(|_| newlines(text)).map_err(failed)
 }
 
@@ -334,13 +343,13 @@ fn setting<'c>(case: &'c Case, name: &str) -> &'c str {
 /// A failed read or decode of `<source>/endbind.qnt` names that path; a mutation target that stands other
 /// than once gives `<case>: mutation target is not unique`.
 pub fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let model = forms::mutate(case, read(&source.join(MODEL))?)?;
+    let model = forms::mutate(case, read(&source.join(MODEL), fixtures::close)?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = format!("{}{}", f.extra, fixtures::case::grouped(Some(&recipe)));
     let (bound, root) = (setting(case, "BOUND"), setting(case, "ROOT"));
     let bindings = format!("BOUND = {bound}, ROOT = {root}");
-    let instance = fixtures::case::module("endbindCase", FAMILY, &bindings, &extra);
+    let instance = fixtures::case::module("endbindCase", NAME, &bindings, &extra);
     Ok(vec![(MODEL.into(), model), ("case.qnt".into(), instance)])
 }
 
@@ -349,7 +358,8 @@ pub fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
 ///
 /// # Errors
 ///
-/// A replay case and a verify case whose invariant is unset return a refusal that names the case.
+/// A replay case and a verify case whose invariant is `None` return a refusal that names the case; an
+/// empty invariant stands as an empty argument after `--invariant`.
 pub fn command(
     case: &Case,
     quint: &OsStr,
@@ -378,6 +388,7 @@ pub fn command(
 pub const FIXTURES: &str = "crates/kestrike/src/failover/endbind_replay_fixtures";
 const STEPS: usize = 24;
 const SEED: usize = 0x3154;
+const SEEDED: usize = 0x3155;
 
 /// Each directed trace is its name, its root and its recipe: the runs of [`RUNS`], then seven recipes of
 /// their own.
@@ -427,9 +438,10 @@ fn metadata(root: &str, seed: usize, steps: usize) -> Object {
     metadata
 }
 
-/// `declaration` gives the traces under [`FIXTURES`] by the `#meta` key `endbind`: each directed trace of
-/// [`RECIPES`] under the seed `0x3154` with its recipe, then for the root at index `at` of [`ROOTS`] the
-/// four seeded traces `step_<root>_<seed in hex>` from the seed `0x3155 + 32 * at`, each of 24 steps.
+/// `declaration` gives the traces under [`FIXTURES`] by the `#meta` key `endbind`: each directed trace, the
+/// four runs and then seven traces of their own, under the seed `0x3154` with its recipe, then for the roots
+/// `stuck`, `free`, `stored` and `ended` at index `at` the four seeded traces `step_<root>_<seed in hex>` from
+/// the seed `0x3155 + 32 * at`, each of 24 steps.
 ///
 /// # Errors
 ///
@@ -445,11 +457,11 @@ pub fn declaration() -> Result<Declaration, Refusal> {
         traces.push(Trace::new(name.clone(), MODEL, declared)?);
     }
     for (at, &(root, _)) in ROOTS.iter().enumerate() {
-        let first = SEED + 1 + 32 * at;
+        let first = SEEDED + 32 * at;
         for seed in first..first + 4 {
             let name = format!("step_{root}_{seed:x}");
             traces.push(Trace::new(name, MODEL, metadata(root, seed, STEPS))?);
         }
     }
-    Declaration::new(FIXTURES, FAMILY, traces)
+    Declaration::new(FIXTURES, NAME, traces)
 }
