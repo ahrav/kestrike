@@ -23,7 +23,13 @@ fn rows(member: &str) -> Vec<Value> {
 }
 
 fn case(row: &Value) -> Case {
-    Case::try_from(recorded_fields(object(row).get("fields").unwrap())).unwrap()
+    let fields = object(row).get("fields").unwrap();
+    assert_eq!(
+        object(fields).iter().count(),
+        16,
+        "a recorded case holds every field"
+    );
+    Case::try_from(recorded_fields(fields)).unwrap()
 }
 
 fn pairs(value: &Value) -> InputTexts {
@@ -124,10 +130,20 @@ fn a_mutation_target_must_occur_once_and_a_model_that_cannot_be_read_is_refused(
         } else if let Some(refusal) = row.get("refusal") {
             assert_eq!(outcome.unwrap_err().to_string(), text(refusal), "{label}");
         } else {
-            let refusal = outcome.unwrap_err().to_string();
-            let prefix = format!("{}: ", model.display());
-            assert!(refusal.starts_with(&prefix), "{label}: {refusal}");
+            let error = match text(row.get("raises").unwrap()) {
+                "FileNotFoundError" => fs::read(&model).unwrap_err().to_string(),
+                "UnicodeDecodeError" => fs::read_to_string(&model).unwrap_err().to_string(),
+                other => panic!("{label}: no rule for {other}"),
+            };
+            assert_eq!(
+                outcome.unwrap_err().to_string(),
+                format!("{}: {error}", model.display()),
+                "{label}"
+            );
         }
+        let outcomes = ["inputs", "refusal", "raises"];
+        let given = outcomes.iter().filter(|key| row.get(key).is_some()).count();
+        assert_eq!(given, 1, "{label}: one outcome a row");
     }
     let expected = [
         "never",
@@ -158,4 +174,58 @@ fn a_verify_without_an_invariant_is_refused_and_a_typecheck_names_the_model() {
         .command(&typecheck, OsStr::new("q"), Path::new("/e"), None, None)
         .unwrap();
     assert_eq!(argv, ["q", "typecheck", "read.qnt"].map(OsString::from));
+}
+
+#[test]
+fn a_row_that_lacks_a_field_is_refused() {
+    let row = rows("cases").remove(0);
+    let Value::Object(mut fields) = object(&row).get("fields").unwrap().clone() else {
+        panic!("the fields are an object")
+    };
+    fields.remove("deadline");
+    let mut short = object(&row).clone();
+    short.insert("fields", Value::Object(fields));
+    assert!(std::panic::catch_unwind(|| case(&Value::Object(short))).is_err());
+    case(&row);
+}
+
+#[test]
+fn a_line_end_inside_a_mutation_target_is_read_as_a_line_feed_before_the_mutation() {
+    let mutant = family_case("read-mutant-OneDone-chunk-after-done");
+    let (old, new) = &mutant.fields().mutations[0];
+    assert!(old.contains('\n'));
+    for end in ["\r\n", "\r"] {
+        let scratch = Scratch::new("read-line-ends");
+        let model = format!("a\n{old}\nb\n").replace('\n', end);
+        fs::write(scratch.0.join("read.qnt"), model).unwrap();
+        let inputs = DISPATCH.inputs(&mutant, &scratch.0).unwrap();
+        assert_eq!(
+            inputs[0],
+            ("read.qnt".into(), format!("a\n{new}\nb\n")),
+            "{end:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_close_of_the_model_is_refused_ahead_of_its_read_and_gives_no_input_text() {
+    let case = family_case("read-safety");
+    let failing = |file: fs::File| {
+        drop(file);
+        Err(std::io::Error::other("close failed"))
+    };
+    for bytes in [&b"module read {}\n"[..], &[0xff]] {
+        let scratch = Scratch::new("read-close");
+        let model = scratch.0.join("read.qnt");
+        fs::write(&model, bytes).unwrap();
+        let refusal = inputs_closing(&case, &scratch.0, failing).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            format!("{}: close failed", model.display())
+        );
+    }
+    let scratch = Scratch::new("read-close");
+    fs::write(scratch.0.join("read.qnt"), "module read {}\n").unwrap();
+    let inputs = inputs_closing(&case, &scratch.0, crate::fixtures::close).unwrap();
+    assert_eq!(inputs[0].1, "module read {}\n");
 }

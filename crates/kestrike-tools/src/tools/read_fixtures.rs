@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::fixtures::args::Flag;
 use crate::fixtures::{self, Model, Style, Trace};
 use crate::json::{Integer, Value};
-use crate::quint_check::read::{self, DEEP_RUNS, RUNS};
+use crate::quint_check::read;
 
 pub const NAME: &str = "read_fixtures";
 
@@ -24,7 +24,7 @@ pub(crate) const MODEL: Model = Model {
     limit: Duration::from_secs(60),
 };
 
-const DEEP: Flag = Flag {
+const DEEP_FLAG: Flag = Flag {
     name: &["--deep"],
     help: "write the deep instance's traces",
 };
@@ -45,20 +45,12 @@ pub const WALK: &str = "  action walk = {
 ";
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    fixtures::write_flagged(&MODEL, &DEEP, top, args, traces, fixtures::keep)
-}
-
-fn recipe(runs: &[read::Run], name: &str) -> &'static [&'static str] {
-    runs.iter()
-        .find(|run| run.0 == name)
-        .map(|run| run.1)
-        .expect("the family declares the run")
+    fixtures::write_flagged(&MODEL, &DEEP_FLAG, top, args, traces, fixtures::keep)
 }
 
 #[rustfmt::skip]
-fn recipes() -> [(&'static str, &'static [&'static str]); 13] {
-    [
-        ("complete", recipe(&RUNS, "read-run-complete")),
+const RECIPES: [(&str, &[&str]); 13] = [
+        ("complete", read::COMPLETE),
         ("ahead_first", &["admit", "grant", "grant", "terminal(2, true)", "terminal(1, true)", "grant", "terminal(3, true)"]),
         ("kept_merged", &[
             "admit", "grant", "grant", "grant", "terminal(1, true)", "terminal(2, true)", "grant", "terminal(3, true)",
@@ -66,7 +58,7 @@ fn recipes() -> [(&'static str, &'static [&'static str]); 13] {
         ]),
         ("cancel_two_out", &["admit", "grant", "cancel", "terminal(1, true)", "terminal(2, true)", "grant"]),
         ("cancel_after_chunk", &["admit", "grant", "terminal(1, true)", "cancel", "terminal(2, true)"]),
-        ("failed_ahead", recipe(&RUNS, "read-run-failed-ahead")),
+        ("failed_ahead", read::FAILED_AHEAD),
         ("failed_ahead_kept", &["admit", "grant", "grant", "terminal(2, false)", "terminal(1, true)"]),
         ("failed_current", &["admit", "grant", "grant", "terminal(1, false)", "terminal(2, true)"]),
         ("failed_last", &["admit", "grant", "terminal(1, true)", "terminal(2, true)", "grant", "terminal(3, false)"]),
@@ -74,13 +66,11 @@ fn recipes() -> [(&'static str, &'static [&'static str]); 13] {
         ("newest_first_tail", &["admit", "grant", "terminal(1, true)", "grant", "terminal(3, true)", "terminal(2, true)"]),
         ("one_at_a_time", &["admit", "terminal(1, true)", "grant", "terminal(2, true)", "grant", "terminal(3, true)"]),
         ("failed_first", &["admit", "terminal(1, false)", "grant", "cancel"]),
-    ]
-}
+];
 
 #[rustfmt::skip]
-fn deep_recipes() -> [(&'static str, &'static [&'static str]); 9] {
-    [
-        ("complete", recipe(&DEEP_RUNS, "read-deep-run-complete")),
+const DEEP_RECIPES: [(&str, &[&str]); 9] = [
+        ("complete", read::DEEP_COMPLETE),
         ("handed_full", &[
             "admit", "grant", "grant", "grant", "grant", "grant", "grant", "grant", "grant", "terminal(8, true)",
             "terminal(7, true)", "terminal(6, true)", "terminal(5, true)", "terminal(4, true)", "terminal(3, true)",
@@ -120,24 +110,24 @@ fn deep_recipes() -> [(&'static str, &'static [&'static str]); 9] {
             "terminal(2, true)", "terminal(1, true)", "terminal(4, true)", "terminal(5, true)", "terminal(6, true)",
             "terminal(7, true)", "terminal(8, true)", "terminal(9, true)",
         ]),
-    ]
-}
+];
 
 fn traces(deep: bool) -> Vec<Trace> {
+    let [_, (_, commands), (_, ahead)] = read::CONSTANTS;
     let (recipes, seeds, steps, [commands, ahead], step, extra) = if deep {
         let [(_, commands), (_, ahead)] = read::DEEP;
+        let counts = [commands, ahead];
         (
-            deep_recipes().to_vec(),
+            &DEEP_RECIPES[..],
             &DEEP_SEEDS[..],
             DEEP_STEPS,
-            [commands, ahead],
+            counts,
             "walk",
             WALK,
         )
     } else {
-        let [_, (_, commands), (_, ahead)] = read::CONSTANTS;
         (
-            recipes().to_vec(),
+            &RECIPES[..],
             &SEEDS[..],
             STEPS,
             [commands, ahead],
@@ -145,16 +135,14 @@ fn traces(deep: bool) -> Vec<Trace> {
             "",
         )
     };
-    let instance = |name: &str| -> Value {
-        Value::Integer(Integer::from(
-            name.parse::<u64>()
-                .expect("an instance's constant is a count"),
-        ))
+    let count = |value: &str| -> Value {
+        let count: u64 = value.parse().expect("an instance's constant is a count");
+        Value::Integer(Integer::from(count))
     };
-    let closing = vec![("commands", instance(commands)), ("ahead", instance(ahead))];
+    let closing = vec![("commands", count(commands)), ("ahead", count(ahead))];
     let directed = recipes
-        .into_iter()
-        .map(|(name, recipe)| (name, RECIPE_SEED, Some(recipe)));
+        .iter()
+        .map(|&(name, recipe)| (name, RECIPE_SEED, Some(recipe)));
     let seeded = seeds.iter().map(|&(name, seed)| (name, seed, None));
     directed
         .chain(seeded)

@@ -204,3 +204,18 @@ fn a_flag_is_absent_or_present_once_twice_or_by_a_prefix_and_refuses_a_value() {
         refused("unrecognized arguments: --deep")
     );
 }
+
+#[test]
+fn a_flag_named_as_an_option_of_the_writer_or_past_the_help_column_is_refused_before_any_argument()
+{
+    let refused = |name: &'static [&'static str; 1]| {
+        let flag = Flag { name, help: "h" };
+        let args = [OsString::from("--help")];
+        std::panic::catch_unwind(|| parse_flagged("tool", "About.", &flag, &args)).is_err()
+    };
+    for name in [&["--help"], &["--quint"], &["--output"], &["-h"], &["--"]] {
+        assert!(refused(name), "{name:?}");
+    }
+    assert!(refused(&["--sixteen-bytes-"]));
+    assert!(!refused(&["--fifteen-bytes"]));
+}

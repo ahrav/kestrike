@@ -1461,11 +1461,7 @@ fn an_output_value_of_two_dashes_names_a_directory_of_the_working_directory() {
             writer.tool,
             stderr(&result)
         );
-        for trace in committed(writer) {
-            let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
-                .expect("the trace is written");
-            assert!(written == trace.bytes, "{}: {}", writer.tool, trace.name);
-        }
+        assert_written(writer, &output);
     }
 }
 
@@ -1485,11 +1481,7 @@ fn an_output_path_with_a_sequence_template_holds_each_trace_byte_for_byte() {
             writer.tool,
             stderr(&result)
         );
-        for trace in committed(writer) {
-            let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
-                .expect("the trace is written");
-            assert!(written == trace.bytes, "{}: {}", writer.tool, trace.name);
-        }
+        assert_written(writer, &output);
     }
 }
 
@@ -1829,10 +1821,11 @@ const DEEP: &Writer = &WRITERS[11];
 fn assert_written(writer: &Writer, output: &Path) {
     for trace in committed(writer) {
         let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
-            .unwrap_or_else(|error| panic!("{}: {error}", trace.name));
+            .unwrap_or_else(|error| panic!("{}: {}: {error}", writer.tool, trace.name));
         assert!(
             written == trace.bytes,
-            "{} differs from its committed trace",
+            "{}: {} differs from its committed trace",
+            writer.tool,
             trace.name
         );
     }
@@ -1866,6 +1859,24 @@ fn a_read_trace_that_is_no_json_or_absent_exits_1_as_unreadable() {
     assert_eq!(
         stderr(&result),
         "read_fixtures: complete: the trace is unreadable: No such file or directory (os error 2)\n"
+    );
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let bytes = scratch.0.join("bytes");
+    write_script(
+        &bytes,
+        "#!/bin/sh\nfor out in \"$@\"; do :; done\nprintf '\\377' > \"$out\"\n",
+    );
+    let words = String::from_utf8(vec![0xff]).expect_err("the byte is no UTF-8");
+    let result = write_traces(BASE, &bytes, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        format!("read_fixtures: complete: the trace is unreadable: {words}\n")
+    );
+    assert_eq!(
+        fs::read(output.join("complete.itf.json")).expect("Quint's bytes stay"),
+        [0xff]
     );
 }
 
@@ -1949,4 +1960,104 @@ fn a_deep_run_behind_a_base_run_exits_1_at_its_first_trace() {
         )
     );
     assert_written(BASE, &output);
+    assert!(
+        !scratch.0.join("deep/replies/calls").exists(),
+        "the refused deep run starts no Quint"
+    );
+    for name in [
+        "handed_full",
+        "walk_a",
+        "handed_full.itf.json",
+        "walk_a.itf.json",
+    ] {
+        assert!(!output.join(name).exists(), "{name}");
+    }
+    let entries = fs::read_dir(&output).expect("the output lists").count();
+    assert_eq!(entries, 2 * BASE.count, "the base run's entries alone");
+}
+
+#[test]
+fn every_read_case_binds_its_records_steps_and_instance_and_holds_its_action() {
+    for writer in [BASE, DEEP] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, reply);
+        let result = write_traces(writer, &quint, &output);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+        let mut bounds = Vec::new();
+        for trace in committed(writer) {
+            let record = object(object(trace.data.get("#meta"), "#meta").get("read"), "read");
+            let count = |key: &str| match record.get(key) {
+                Some(Value::Integer(count)) => count.to_string(),
+                other => panic!("{}: {key} is {other:?}", trace.name),
+            };
+            let directed = matches!(record.get("recipe"), Some(Value::Array(r)) if !r.is_empty());
+            let action = match (directed, writer.step()) {
+                (true, _) => "  action recipe = any {\n",
+                (false, "walk") => "  action walk = {\n",
+                (false, _) => "",
+            };
+            let head = format!(
+                "module readCase {{\n  import read(BOUND = {}, COMMANDS = {}, AHEAD = {}).* from \"./read\"\n{action}",
+                count("steps"),
+                count("commands"),
+                count("ahead")
+            );
+            let case = fs::read_to_string(output.join(&trace.name).join("case.qnt"))
+                .expect("case.qnt reads");
+            assert!(case.starts_with(&head), "{}: {case}", trace.name);
+            assert_eq!(
+                case.contains("action walk"),
+                action.contains("walk"),
+                "{}",
+                trace.name
+            );
+            assert_eq!(case.contains("action recipe"), directed, "{}", trace.name);
+            bounds.push(count("steps"));
+        }
+        assert_eq!(bounds.len(), writer.count);
+        assert!(
+            bounds.iter().any(|bound| bound != "10"),
+            "a bound other than the default"
+        );
+    }
+}
+
+#[test]
+fn a_read_trace_one_state_short_or_long_exits_1_at_that_trace_and_keeps_the_reply() {
+    for writer in [BASE, DEEP] {
+        for long in [false, true] {
+            let scratch = Scratch::new();
+            let output = scratch.0.join("out");
+            let second = writer.recipes[1];
+            let quint = stand_in(&scratch.0, writer, &output, |trace| {
+                let mut data = parsed(&reply(trace));
+                if trace.name == second
+                    && let Some(Value::Array(states)) = data.get_mut("states")
+                {
+                    let last = states.pop().expect("a trace has states");
+                    if long {
+                        states.extend([last.clone(), last.clone()]);
+                    }
+                }
+                json::text(&Value::Object(data))
+            });
+            let result = write_traces(writer, &quint, &output);
+            assert_eq!(result.status.code(), Some(1), "{long}");
+            assert_eq!(
+                stderr(&result),
+                format!("read_fixtures: {second}: the trace stopped before its final action\n")
+            );
+            let first = committed_trace(writer, writer.recipes[0]);
+            let kept =
+                fs::read(output.join(format!("{}.itf.json", first.name))).expect("the first stays");
+            assert!(kept == first.bytes, "the first trace is complete");
+            assert_eq!(
+                fs::read(output.join(format!("{second}.itf.json"))).expect("the reply stays"),
+                fs::read(scratch.0.join(format!("replies/{second}.reply")))
+                    .expect("the reply reads")
+            );
+            assert!(!output.join(writer.recipes[2]).exists());
+        }
+    }
 }

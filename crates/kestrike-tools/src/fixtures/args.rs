@@ -44,7 +44,8 @@ const OPTIONS: [Opt; 3] = [
 
 /// The writer's root checks whether its flag appeared before building traces.
 pub struct Flag {
-    /// One long name of at most 15 bytes, so that its help starts in the column of the other options' help.
+    /// One long name that differs from `--help`, `--quint` and `--output`. A name of at most 15 bytes keeps
+    /// its help in the column of the other options' help.
     pub name: &'static [&'static str; 1],
     pub help: &'static str,
 }
@@ -55,6 +56,11 @@ pub fn parse(tool: &str, about: &str, args: &[OsString]) -> Parsed {
 
 /// `parse_flagged` reads the command line as [`parse`] does, with `flag` behind `--output` in the table, the
 /// usage and the help, and returns beside the options whether the flag appeared.
+///
+/// # Panics
+///
+/// `parse_flagged` panics if the flag's name is `--help`, `--quint` or `--output`, is no long option name,
+/// or is longer than 15 bytes.
 pub fn parse_flagged(
     tool: &str,
     about: &str,
@@ -74,6 +80,10 @@ fn read(
     let (usage, line) = match flag {
         Some(flag) => {
             let [name] = flag.name;
+            assert!(
+                name.len() <= 15,
+                "the flag {name} is longer than the help's column"
+            );
             options.push(Opt {
                 names: flag.name,
                 kind: Kind::Flag,

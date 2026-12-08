@@ -75,7 +75,7 @@ pub struct Trace {
     recipe: Option<&'static [&'static str]>,
     case: String,
     meta: Vec<(&'static str, Value)>,
-    step: &'static str,
+    step: Option<&'static str>,
     closing: Vec<(&'static str, Value)>,
     unreadable: bool,
 }
@@ -107,10 +107,7 @@ impl Trace {
         let recipe = recipe.filter(|recipe| !recipe.is_empty());
         let steps = recipe.map_or(steps, <[_]>::len);
         for (key, _) in &meta {
-            assert!(
-                !RECORD.contains(key),
-                "the writer's record sets {key} itself"
-            );
+            own(key);
         }
         Self {
             case: case(steps, recipe),
@@ -119,7 +116,7 @@ impl Trace {
             steps,
             recipe,
             meta,
-            step: "step",
+            step: None,
             closing: Vec::new(),
             unreadable: false,
         }
@@ -130,7 +127,7 @@ impl Trace {
     }
 
     pub fn stepping(mut self, step: &'static str) -> Self {
-        self.step = step;
+        self.step = Some(step);
         self
     }
 
@@ -140,11 +137,10 @@ impl Trace {
     ///
     /// `closing` panics if `fields` contains one of the keys that [`Trace::new`] refuses in `meta`.
     pub fn closing(mut self, fields: Vec<(&'static str, Value)>) -> Self {
-        for (key, _) in &fields {
-            assert!(
-                !RECORD.contains(key),
-                "the writer's record sets {key} itself"
-            );
+        for (at, (key, _)) in fields.iter().enumerate() {
+            own(key);
+            let taken = self.meta.iter().chain(&fields[..at]).any(|(k, _)| k == key);
+            assert!(!taken, "the writer's record holds {key} once");
         }
         self.closing = fields;
         self
@@ -154,6 +150,13 @@ impl Trace {
         self.unreadable = true;
         self
     }
+}
+
+fn own(key: &str) {
+    assert!(
+        !RECORD.contains(&key),
+        "the writer's record sets {key} itself"
+    );
 }
 
 /// The traces of a model whose `case.qnt` sets `BOUND` alone: each recipe under `recipe_seed`, then a seeded
@@ -289,7 +292,7 @@ pub(crate) fn generate(
         let args = arguments(model, trace, &Path::new("..").join(&leaf));
         quint::run(quint, &args, &directory, model.style.stdout(), model.limit)
             .map_err(|failure| format!("{}: {failure}", trace.name))?;
-        let (mut data, mode) = read_trace(&file, trace)?;
+        let (mut data, mode) = read_trace(&file, trace, close)?;
         let states = data
             .get("states")
             .ok_or_else(|| format!("{}: the trace has no key 'states'", file.display()))?;
@@ -373,14 +376,15 @@ fn actions(recipe: &[&str]) -> Value {
 }
 
 /// `arguments` returns the `quint run` vector for `trace`, which writes the trace to `out`.
-fn arguments(model: &Model, trace: &Trace, out: &Path) -> Vec<OsString> {
+pub(crate) fn arguments(model: &Model, trace: &Trace, out: &Path) -> Vec<OsString> {
     let main = format!("{}Case", model.name);
     let seed = format!("{:#x}", trace.seed);
     let steps = trace.steps.to_string();
-    let step: &[&str] = match (trace.recipe, model.style) {
-        (Some(_), _) => &["--step", "recipe"],
-        (None, Style::Record) => &["--step", trace.step],
-        (None, Style::Format | Style::FormatRecord) => &[],
+    let step: &[&str] = match (trace.recipe, trace.step, model.style) {
+        (Some(_), _, _) => &["--step", "recipe"],
+        (None, Some(step), _) => &["--step", step],
+        (None, None, Style::Record) => &["--step", "step"],
+        (None, None, Style::Format | Style::FormatRecord) => &[],
     };
     let head = ["run", "case.qnt", "--main", &main];
     let tail = [
@@ -430,7 +434,11 @@ fn clear(file: &Path) -> io::Result<()> {
 }
 
 /// `read_trace` returns the trace at `file` with the permission bits (`0o777`) of the file it read.
-fn read_trace(file: &Path, trace: &Trace) -> Result<(Object, u32), String> {
+pub(crate) fn read_trace(
+    file: &Path,
+    trace: &Trace,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<(Object, u32), String> {
     let unreadable = |error: &dyn fmt::Display| {
         if trace.unreadable {
             format!("{}: the trace is unreadable: {error}", trace.name)
@@ -446,7 +454,9 @@ fn read_trace(file: &Path, trace: &Trace) -> Result<(Object, u32), String> {
         .mode()
         & 0o777;
     let mut bytes = Vec::new();
-    opened.read_to_end(&mut bytes).map_err(|e| unreadable(&e))?;
+    let read = opened.read_to_end(&mut bytes);
+    close(opened).map_err(|e| unreadable(&e))?;
+    read.map_err(|e| unreadable(&e))?;
     let text = String::from_utf8(bytes).map_err(|e| unreadable(&e))?;
     match json::parse(&text).map_err(|e| unreadable(&e))? {
         Value::Object(data) => Ok((data, mode)),

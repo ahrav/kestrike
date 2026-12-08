@@ -1,7 +1,8 @@
 //! Deep cases bind `DEEP` before `BOUND`.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 
 use super::dispatch::{Family, InputTexts, Module};
@@ -39,28 +40,34 @@ const WITNESSES: [&str; 12] = [
 const DEEP_WITNESSES: [&str; 4] = ["witnessHeldFull", "witnessCancelledFull", "witnessHandedFull", "witnessComplete"];
 
 /// A directed run: its name, its recipe and the outcome its last turn holds.
-pub(crate) type Run = (&'static str, &'static [&'static str], &'static str);
+type Run = (&'static str, &'static [&'static str], &'static str);
 
 #[rustfmt::skip]
-pub(crate) const RUNS: [Run; 4] = [
-    ("read-run-complete", &["admit", "grant", "terminal(1, true)", "grant", "terminal(2, true)", "terminal(3, true)"],
-     "witnessComplete and drained and st.chunks == 3"),
+pub(crate) const COMPLETE: &[&str] =
+    &["admit", "grant", "terminal(1, true)", "grant", "terminal(2, true)", "terminal(3, true)"];
+pub(crate) const FAILED_AHEAD: &[&str] =
+    &["admit", "grant", "terminal(2, false)", "terminal(1, true)"];
+#[rustfmt::skip]
+pub(crate) const DEEP_COMPLETE: &[&str] = &[
+    "admit", "grant", "grant", "grant", "grant", "grant", "grant", "grant", "terminal(1, true)", "grant",
+    "terminal(2, true)", "terminal(3, true)", "terminal(4, true)", "terminal(5, true)", "terminal(6, true)",
+    "terminal(7, true)", "terminal(8, true)", "terminal(9, true)",
+];
+
+#[rustfmt::skip]
+const RUNS: [Run; 4] = [
+    ("read-run-complete", COMPLETE, "witnessComplete and drained and st.chunks == 3"),
     ("read-run-ahead-first", &["admit", "grant", "grant", "terminal(2, true)", "terminal(1, true)", "terminal(3, true)"],
      "witnessComplete and drained"),
     ("read-run-cancel-two-out", &["admit", "grant", "cancel", "terminal(1, true)", "terminal(2, true)"],
      "witnessDrainedAfterCancel and st.chunks == 0"),
-    ("read-run-failed-ahead", &["admit", "grant", "terminal(2, false)", "terminal(1, true)"],
-     "witnessAheadFailed and st.ev.handed == List(1) and drained"),
+    ("read-run-failed-ahead", FAILED_AHEAD, "witnessAheadFailed and st.ev.handed == List(1) and drained"),
 ];
 
 /// Each deep recipe opens with the admission and seven grants: eight commands outstanding.
 #[rustfmt::skip]
-pub(crate) const DEEP_RUNS: [Run; 5] = [
-    ("read-deep-run-complete", &[
-        "admit", "grant", "grant", "grant", "grant", "grant", "grant", "grant", "terminal(1, true)", "grant",
-        "terminal(2, true)", "terminal(3, true)", "terminal(4, true)", "terminal(5, true)", "terminal(6, true)",
-        "terminal(7, true)", "terminal(8, true)", "terminal(9, true)",
-    ], "witnessComplete and drained and st.chunks == 9"),
+const DEEP_RUNS: [Run; 5] = [
+    ("read-deep-run-complete", DEEP_COMPLETE, "witnessComplete and drained and st.chunks == 9"),
     ("read-deep-run-handed-full", &[
         "admit", "grant", "grant", "grant", "grant", "grant", "grant", "grant", "grant", "terminal(8, true)",
         "terminal(7, true)", "terminal(6, true)", "terminal(5, true)", "terminal(4, true)", "terminal(3, true)",
@@ -207,10 +214,21 @@ pub(crate) fn instance(values: [&str; 3], extra: &str, recipe: &[&str]) -> Strin
 
 /// `inputs` rejects invalid UTF-8 in `read.qnt` and includes the file path in the refusal.
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+    inputs_closing(case, source, crate::fixtures::close)
+}
+
+fn inputs_closing(
+    case: &Case,
+    source: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<InputTexts, Refusal> {
     let path = source.join("read.qnt");
-    let failed = |error: &dyn std::fmt::Display| Refusal(format!("{}: {error}", path.display()));
-    let bytes = fs::read(&path).map_err(|e| failed(&e))?;
-    let text = String::from_utf8(bytes).map_err(|e| failed(&e))?;
+    let failed = |error: io::Error| Refusal(format!("{}: {error}", path.display()));
+    let mut file = File::open(&path).map_err(failed)?;
+    let mut text = String::new();
+    let read = file.read_to_string(&mut text);
+    close(file).map_err(failed)?;
+    read.map_err(failed)?;
     let text = forms::mutate(case, newlines(text))?;
     let f = case.fields();
     let values = CONSTANTS.map(|(name, default)| {

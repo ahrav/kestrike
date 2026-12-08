@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::fixtures::quint::{Failure, run};
-use crate::fixtures::{Model, Style, Trace, case, generate, keep, replace};
+use crate::fixtures::{Model, Style, Trace, arguments, case, generate, keep, read_trace, replace};
 use crate::json::{Value, parse};
 use crate::paths::tests::Scratch;
 use crate::tools;
@@ -626,4 +626,81 @@ fn a_failed_rename_removes_the_new_file_and_names_the_trace() {
         fs::read_to_string(file.join("kept")).expect("the file stays"),
         "kept"
     );
+}
+
+#[test]
+fn a_record_key_a_meta_key_and_a_repeated_key_are_refused_as_closing_fields() {
+    let one = || Value::Integer(1u64.into());
+    let own = |meta: &'static str| {
+        let meta = vec![(meta, one())];
+        Trace::new("t".to_owned(), 1, None, 0, case::gate, meta)
+    };
+    for key in ["model_sha256", "seed", "steps", "recipe"] {
+        assert!(
+            std::panic::catch_unwind(|| own(key)).is_err(),
+            "{key} as meta"
+        );
+        let closed = std::panic::catch_unwind(|| seeded("t", 0).closing(vec![(key, one())]));
+        assert!(closed.is_err(), "{key} as a closing field");
+    }
+    let twice = || seeded("t", 0).closing(vec![("commands", one()), ("commands", one())]);
+    assert!(std::panic::catch_unwind(twice).is_err());
+    let held = || own("volume").closing(vec![("volume", one())]);
+    assert!(std::panic::catch_unwind(held).is_err());
+    own("volume").closing(vec![("commands", one()), ("ahead", one())]);
+}
+
+#[test]
+fn a_named_step_follows_step_for_a_seeded_trace_of_every_style() {
+    for model in models() {
+        let step = |trace: &Trace| {
+            let args = arguments(&model, trace, Path::new("../t.itf.json"));
+            let at = args.iter().position(|arg| arg == "--step");
+            at.map(|at| args[at + 1].clone())
+        };
+        let default = match model.style {
+            Style::Record => Some(OsString::from("step")),
+            Style::Format | Style::FormatRecord => None,
+        };
+        assert_eq!(step(&seeded("t", 3)), default, "{}", model.tool);
+        let walk = Some(OsString::from("walk"));
+        assert_eq!(
+            step(&seeded("t", 3).stepping("walk")),
+            walk,
+            "{}",
+            model.tool
+        );
+        let recipe: &'static [&'static str] = &["a"];
+        let directed = Trace::new("t".to_owned(), 1, Some(recipe), 3, case::gate, Vec::new());
+        let recipe = Some(OsString::from("recipe"));
+        assert_eq!(step(&directed.stepping("walk")), recipe, "{}", model.tool);
+    }
+}
+
+#[test]
+fn a_failed_close_of_the_raw_trace_is_reported_ahead_of_the_read() {
+    let scratch = Scratch::new("trace-close");
+    let file = scratch.0.join("t.itf.json");
+    fs::write(&file, "{}").expect("the trace is written");
+    let failing = |opened: fs::File| {
+        drop(opened);
+        Err(std::io::Error::other("close failed"))
+    };
+    assert_eq!(
+        read_trace(&file, &seeded("t", 0), failing).unwrap_err(),
+        format!("{}: close failed", file.display())
+    );
+    assert_eq!(
+        read_trace(&file, &seeded("t", 0).unreadable(), failing).unwrap_err(),
+        "t: the trace is unreadable: close failed"
+    );
+    fs::write(&file, [0xff]).expect("the trace is written");
+    assert_eq!(
+        read_trace(&file, &seeded("t", 0).unreadable(), failing).unwrap_err(),
+        "t: the trace is unreadable: close failed"
+    );
+    fs::write(&file, "{}").expect("the trace is written");
+    let (data, _) = read_trace(&file, &seeded("t", 0), crate::fixtures::close)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(data.iter().next().is_none());
 }
