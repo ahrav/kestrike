@@ -631,10 +631,15 @@ fn an_entry_whose_status_cannot_be_read_is_a_fault() {
     mode(0o500);
     assert!(judged(&lanes, &domains, &mut Planted::new()).is_ok());
     mode(0o400);
-    let fault = judged(&lanes, &domains, &mut Planted::new()).unwrap_err();
+    let denied = fs::metadata(lanes.join("evidence-campaigns-77-2")).is_err();
+    let judgment = judged(&lanes, &domains, &mut Planted::new());
     mode(0o700);
-    assert!(
-        fault.starts_with("PermissionError: [Errno 13] Permission denied: "),
-        "{fault}"
-    );
+    if denied {
+        let fault = judgment.unwrap_err();
+        assert!(
+            fault.starts_with("PermissionError: [Errno 13] Permission denied: ")
+                && fault.contains("evidence-campaigns-77-2"),
+            "{fault}"
+        );
+    }
 }

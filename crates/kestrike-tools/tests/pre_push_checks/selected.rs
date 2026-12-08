@@ -755,13 +755,13 @@ fn a_judge_script_change_runs_selection_checks() {
     admitted_alone(&fx, &fx.push(&[(&head, &fx.base)]));
 }
 
-/// Each listed input triggers receipt admission. Only `verification/verus/inventory.json` also
-/// triggers reconciliation.
+/// Each listed input triggers receipt admission. `verification/verus/inventory.json` also triggers
+/// reconciliation, and `crates/kestrike-tools/src/tools/classify_atomics.rs` also triggers the links
+/// check.
 #[test]
 fn each_admission_input_runs_its_checks() {
     let fx = Fixture::admitting();
-    let cases: [(&str, &str, bool); 6] = [
-        ("scripts/classify-atomics.py", "x = 1\n", false),
+    let cases: [(&str, &str, bool); 5] = [
         ("tla/check.py", "x = 1\n", false),
         ("quint/check.py", "x = 1\n", false),
         (
@@ -786,6 +786,19 @@ fn each_admission_input_runs_its_checks() {
         assert_eq!(run.failures(), [ADMIT], "{path}: {}", run.stderr);
         assert_eq!(ahead(&run, &head), reconciles, "{path}: {}", run.stderr);
         assert_eq!(fx.ran(), &[RECONCILE][..usize::from(reconciles)], "{path}");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        fx.clear();
+        fx.git(&["checkout", "-q", "--detach", &fx.base]);
+        let base = links(&fx);
+        let path = "crates/kestrike-tools/src/tools/classify_atomics.rs";
+        let head = fx.commit(&[(path, "fn x() {}\n")]);
+        let run = fx.push(&[(&head, &base)]);
+        assert_eq!(run.code, Some(1), "{path}: {}", run.stderr);
+        run.admitted(&[ADMIT]);
+        assert_eq!(run.failures(), [ADMIT], "{path}: {}", run.stderr);
+        assert_eq!(fx.ran(), LINKS, "{path}");
     }
 }
 

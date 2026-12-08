@@ -89,6 +89,30 @@ const QEMU: [(&str, Admissible); 5] = [
 /// The harness's name for the outcome of a guest run that passed.
 const GUEST_PASS: &str = "qualified pass";
 
+/// The fields an envelope's credit reads: the names of [`ENVELOPE`], each enveloped domain with
+/// the names it adds behind them, and the members of the guest lane's `artifact` record.
+pub type Enveloped = (
+    Vec<&'static str>,
+    Vec<(&'static str, Vec<&'static str>)>,
+    &'static [&'static str],
+);
+
+/// `enveloped_fields` returns the [`Enveloped`] fields of [`ENVELOPE`], [`ASAN`] and [`QEMU`].
+pub fn enveloped_fields() -> Enveloped {
+    let names = |fields: &[(&'static str, Admissible)]| -> Vec<&'static str> {
+        fields.iter().map(|(name, _)| *name).collect()
+    };
+    let artifact = match QEMU[0] {
+        ("artifact", Admissible::Record(members)) => members,
+        _ => &[],
+    };
+    (
+        names(&ENVELOPE),
+        vec![("asan", names(&ASAN)), ("qemu", names(&QEMU))],
+        artifact,
+    )
+}
+
 /// The directory of the committed install records, below the top level.
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 

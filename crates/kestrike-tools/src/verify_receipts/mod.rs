@@ -108,8 +108,8 @@ pub use domains::{Domain, LaneKey, lane_domains};
 pub use entry::{run, serve};
 #[cfg(target_os = "linux")]
 pub use envelope::{
-    basis_gaps, console_gaps, envelope_gaps, guest_gaps, lineage_gaps, namespace_ids,
-    qualification_gaps, required_controls,
+    Enveloped, basis_gaps, console_gaps, envelope_gaps, enveloped_fields, guest_gaps, lineage_gaps,
+    namespace_ids, qualification_gaps, required_controls,
 };
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
@@ -128,6 +128,7 @@ pub use models::{Models, model_gap};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 #[cfg(target_os = "linux")]
 pub use peak::peak_gap;
+pub use policy::PENDING_JOBS;
 pub use ratchet::ratchet_judgment;
 #[cfg(target_os = "linux")]
 pub use receipt::{LaneRun, build_receipt, ci_of, declared_lanes, selection_args};
@@ -163,7 +164,7 @@ mod census_tests;
 mod checker_inputs_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod checker_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod contract_tests;
 #[cfg(test)]
 mod controls_tests;
@@ -187,7 +188,7 @@ mod intake_tests;
 mod items_tests;
 #[cfg(test)]
 mod lane_listings_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod lane_tests;
 #[cfg(test)]
 mod models_tests;
@@ -199,8 +200,6 @@ mod peak_tests;
 mod policy_tests;
 #[cfg(test)]
 mod ratchet_tests;
-#[cfg(test)]
-mod recorded_tests;
 #[cfg(test)]
 mod register_tests;
 #[cfg(test)]
@@ -217,8 +216,6 @@ mod shared_tests;
 mod source_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod starts_tests;
-#[cfg(test)]
-mod table_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

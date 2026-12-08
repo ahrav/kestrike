@@ -1034,12 +1034,22 @@ fn a_link_outside_the_sources_in_the_merge_base_ends_no_run() {
     );
 }
 
+/// A proof's module path of 129 names through a module that declares itself descends past the
+/// walk's bound of 128 modules and ends the run with the walk's fault on standard error. The
+/// control arm keeps the same path where the second module stands undeclared, and the walk ends
+/// there with a verdict.
 #[test]
 fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() {
     let test = "#[test]\nfn more() {}\n";
     let deep = format!("{}::more", vec!["a"; 129].join("::"));
+    let chained = |checkout: &Checkout| {
+        checkout.append(
+            "crates/kestrike/src/a/mod.rs",
+            "#[path = \"mod.rs\"]\nmod a;\n",
+        );
+    };
     let faulted = |checkout: &Checkout, name: &str| {
-        let (code, out, _) = checkout.ran(|checkout| {
+        let (code, out, err) = checkout.ran(|checkout| {
             checkout.append(LIBRARY_PROOF, test);
             checkout.append(TARGET_PROOF, test);
         });
@@ -1049,18 +1059,54 @@ fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() 
             matches!(lines[..], [line] if line.starts_with("::error::rust-lane.sh failed at line ")),
             "{name}: {out}"
         );
+        assert!(
+            err.contains("RecursionError: a module path of 129 names holds more than 128"),
+            "{name}: {err}"
+        );
     };
     let library = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        chained(checkout);
         let path = checkout.path("verification/plants/p-library/plant.json");
         write(&path, record("p-library", &deep, None));
     });
     faulted(&library, "the library's walk");
     let alone = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        chained(checkout);
         checkout.remove("verification/plants/p-library");
         let path = checkout.path("verification/plants/p-target/plant.json");
         write(&path, record("p-target", &deep, Some("failover_unit")));
     });
     faulted(&alone, "the walk from a target's root");
+    let undeclared = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        let path = checkout.path("verification/plants/p-library/plant.json");
+        write(&path, record("p-library", &deep, None));
+    });
+    let (code, out, err) = undeclared.ran(|checkout| checkout.append(LIBRARY_PROOF, test));
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(!err.contains("RecursionError"), "{err}");
+}
+
+/// By its text the link `leaving` stays in the merge base's tree: `src/hop/../../outside` is
+/// `crates/kestrike/outside`. In the extracted tree `hop` is the `crates` directory, so `leaving`
+/// names `outside` beside the extraction's directory.
+#[test]
+fn a_link_out_of_the_merge_base_s_tree_through_another_link_ends_the_run_with_no_verdict() {
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        checkout.link("crates/kestrike/src/hop", "../..");
+        checkout.link("crates/kestrike/src/leaving", "hop/../../outside");
+    });
+    let (code, out, err) = checkout.ran(library);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        matches!(lines[..], [line] if line.starts_with("::error::rust-lane.sh failed at line ")),
+        "{out}"
+    );
+    let refusal = "plants-due: 'crates/kestrike/src/leaving' is a link to 'hop/../../outside', \
+                   which resolves outside the extraction's directory\n";
+    assert_eq!(err, refusal);
+    let left = fs::read_dir(checkout.scratch.join("tmp")).expect("the directory lists");
+    assert_eq!(left.count(), 0, "the extraction's directory is removed");
 }
 
 #[test]
@@ -1635,4 +1681,72 @@ fn a_proof_module_outside_the_crate_and_a_root_with_a_carriage_return_name_their
         not_due(),
         "the library's root beside it"
     );
+}
+
+/// A roots reply that reads as a truthy value other than an object ends the run with exit 1 and
+/// the reply on standard error. The control arms answer with an empty list and an empty object,
+/// each of which leaves the target with no root and exit 0.
+#[test]
+fn a_roots_reply_that_is_no_object_ends_the_run_where_it_is_truthy() {
+    let answering = |reply: &str| {
+        Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+            let launcher = format!("#!/bin/sh\n{}echo '{reply}'\n", forwarded());
+            write(&checkout.path("scripts/tool.sh"), launcher);
+        })
+    };
+    let (code, out, err) = answering("[1]").ran(note);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("plants-due: plant-runner roots gave [1], no object of targets"),
+        "{err}"
+    );
+    for reply in ["[]", "{}"] {
+        let (code, out, err) = answering(reply).ran(note);
+        assert_eq!(code, Some(0), "{reply}: {out}{err}");
+    }
+}
+
+/// A changed path whose name is no UTF-8 gives the verdict `not due` where it reaches no plant,
+/// and ends the run with exit 1 under the store, where its line would be printed.
+#[test]
+fn a_changed_path_that_is_no_utf_8_ends_the_run_only_where_it_is_printed() {
+    use std::os::unix::ffi::OsStrExt;
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let named = |relative: &[u8]| checkout.root.join(std::ffi::OsStr::from_bytes(relative));
+    let (code, out, err) = checkout.ran(|_| write(&named(b"docs/\xff.md"), "x\n"));
+    assert_eq!(
+        (code, out.lines().collect::<Vec<_>>()),
+        (Some(0), vec![NOT_DUE]),
+        "{err}"
+    );
+    let (code, out, err) = checkout.ran(|_| write(&named(b"verification/plants/\xff"), "x\n"));
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("plants-due: the changed path 'verification/plants/\\udcff' is no UTF-8"),
+        "{err}"
+    );
+}
+
+/// A store whose listing fails with `EACCES` holds no plant, so a change of a file a plant names
+/// gives `not due`; the control arm lists the store and makes its plant due.
+#[test]
+fn a_store_whose_listing_is_refused_holds_no_plant() {
+    use std::os::unix::fs::PermissionsExt;
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let store = checkout.path(STORE);
+    let file = "crates/kestrike/src/a/p-library.rs";
+    let mode = |bits: u32| fs::set_permissions(&store, fs::Permissions::from_mode(bits)).unwrap();
+    let readable = checkout.due(|checkout| write(&checkout.path(file), ITEM));
+    assert_eq!(readable, due_plant("p-library", file));
+    mode(0o300);
+    let denied = fs::read_dir(&store).is_err();
+    let (code, out, err) = checkout.lane(&["base"]);
+    mode(0o755);
+    if denied {
+        assert_eq!(
+            (code, out.lines().collect::<Vec<_>>()),
+            (Some(0), vec![NOT_DUE]),
+            "{err}"
+        );
+    }
 }

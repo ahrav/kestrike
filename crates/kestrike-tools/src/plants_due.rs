@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::symlink;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -16,6 +16,8 @@ use crate::json::{self, Value};
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
 use crate::verify_receipts::{Fault, ModuleWalk};
+
+mod base_tree;
 
 const STORE: &str = "verification/plants";
 const LIBRARY: &str = "crates/kestrike";
@@ -56,14 +58,37 @@ fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 /// `store` returns plants from `verification/plants/` directories whose names are valid UTF-8.
 /// Each directory must contain a `plant.json` that reads as
 /// a JSON object with a list `files` and a text `proof`, and the plants stand in the order of the
-/// directories' names. `store` skips unreadable records.
-fn store(top: &Path) -> Vec<Plant> {
-    let mut names: Vec<String> = fs::read_dir(top.join(STORE))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
+/// directories' names. `store` skips unreadable records. `store` returns an empty list if the
+/// store path is missing, is not a directory, or yields `EACCES` or `EPERM` during listing.
+///
+/// # Errors
+///
+/// `store` also returns an empty list when `read_dir` fails with `ELOOP` or `EBADF`. For all
+/// remaining listing errors, `store` returns `Err` with the store path and error message.
+fn store(top: &Path) -> Result<Vec<Plant>, String> {
+    let listed = top.join(STORE);
+    let failed = |error: io::Error| format!("{}: {error}", listed.display());
+    let empty = |error: &io::Error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::NotFound
+                | io::ErrorKind::NotADirectory
+                | io::ErrorKind::PermissionDenied
+        ) || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EBADF))
+    };
+    let listing = match fs::read_dir(&listed) {
+        Ok(listing) => listing,
+        Err(error) if empty(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut names = Vec::new();
+    for entry in listing {
+        match entry {
+            Ok(entry) => names.extend(entry.file_name().into_string().ok()),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(Vec::new()),
+            Err(error) => return Err(failed(error)),
+        }
+    }
     names.sort();
     let mut plants = Vec::new();
     for name in names {
@@ -90,35 +115,7 @@ fn store(top: &Path) -> Vec<Plant> {
             });
         }
     }
-    plants
-}
-
-/// `normpath` is `os.path.normpath` of a POSIX path: `.` parts and repeated separators leave. A
-/// `..` component cancels a preceding ordinary component. Relative paths retain unmatched `..`
-/// components; absolute paths stop at the root. Exactly two leading slashes remain two.
-fn normpath(path: &str) -> String {
-    let leading = match path.bytes().take_while(|&byte| byte == b'/').count() {
-        0 => "",
-        2 => "//",
-        _ => "/",
-    };
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." if !leading.is_empty() && parts.is_empty() => {}
-            ".." if parts.last().is_some_and(|last| *last != "..") => {
-                parts.pop();
-            }
-            part => parts.push(part),
-        }
-    }
-    let joined = format!("{leading}{}", parts.join("/"));
-    if joined.is_empty() {
-        ".".into()
-    } else {
-        joined
-    }
+    Ok(plants)
 }
 
 /// `named` returns each test target of the library in `tree` as Cargo names it, the object
@@ -165,13 +162,20 @@ fn named(top: &Path, tree: &Path, cargo: &str) -> Result<Option<Value>, String> 
 /// # Errors
 ///
 /// `place` returns an error message when the walk reports a fault other than `Unreadable`, when
-/// the reached file's path lacks the `tree` prefix, or when the selected target's entry in
-/// `roots` is anything other than a two-element array.
+/// the reached file's path lacks the `tree` prefix, when the selected target's entry in
+/// `roots` is anything other than a two-element array, or, for a plant with a text target, when
+/// `roots` is a truthy value other than an object.
 fn place(plant: &Plant, tree: &Path, roots: Option<&Value>) -> Result<Place, String> {
     let (root, sound) = match &plant.target {
         Some(Value::String(target)) => {
             let held = match roots {
                 Some(Value::Object(roots)) => roots.get_text(target).cloned(),
+                Some(other) if crate::python::truthy(other) => {
+                    return Err(format!(
+                        "plant-runner roots gave {}, no object of targets",
+                        json::line(other)
+                    ));
+                }
                 _ => None,
             };
             match held {
@@ -227,128 +231,6 @@ fn walked_fault(fault: &Fault) -> String {
     format!("the module walk ended: {fault}")
 }
 
-/// `blobs` returns the bytes of each object `ids` names, in that order, through one
-/// `git cat-file --batch`.
-fn blobs(top: &Path, ids: &[String]) -> Result<Vec<Vec<u8>>, String> {
-    let mut child = Command::new("git")
-        .current_dir(top)
-        .args(["cat-file", "--batch"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("git cat-file --batch cannot start: {error}"))?;
-    let mut input = child
-        .stdin
-        .take()
-        .ok_or("git cat-file --batch has no input")?;
-    let request: Vec<u8> = ids
-        .iter()
-        .flat_map(|id| format!("{id}\n").into_bytes())
-        .collect();
-    let writer = std::thread::spawn(move || input.write_all(&request));
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("git cat-file --batch: {error}"))?;
-    let written = writer
-        .join()
-        .map_err(|_| "git cat-file --batch: the writer ended".to_owned())?;
-    written.map_err(|error| format!("git cat-file --batch: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("git cat-file --batch ended with {}", output.status));
-    }
-    let mut rest = &output.stdout[..];
-    let mut found = Vec::new();
-    for id in ids {
-        let end = rest
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .ok_or("git cat-file --batch ended early")?;
-        let header = String::from_utf8_lossy(&rest[..end]).into_owned();
-        let size: usize = header
-            .rsplit(' ')
-            .next()
-            .and_then(|size| size.parse().ok())
-            .filter(|_| header.starts_with(id.as_str()))
-            .ok_or_else(|| format!("git cat-file --batch answered {header:?} for {id}"))?;
-        let body = rest
-            .get(end + 1..)
-            .and_then(|body| body.get(..size))
-            .ok_or("git cat-file --batch ended early")?;
-        found.push(body.to_vec());
-        rest = (end + 1)
-            .checked_add(size)
-            .and_then(|at| rest.get(at + 1..))
-            .unwrap_or_default();
-    }
-    Ok(found)
-}
-
-/// `materialize` writes the library's tree at `commit` under `before`, each regular file with
-/// its bytes.
-///
-/// # Errors
-///
-/// `materialize` returns an error for a link under `src/` whose target is absolute or leads out of
-/// `before`, and for a failed write.
-fn materialize(top: &Path, commit: &str, before: &Path) -> Result<(), String> {
-    let Ok(listed) = git(
-        top,
-        &["ls-tree", "-r", "-z", "--full-tree", commit, "--", LIBRARY],
-    ) else {
-        return Ok(());
-    };
-    let mut entries = Vec::new();
-    for entry in listed
-        .split(|&byte| byte == 0)
-        .filter(|entry| !entry.is_empty())
-    {
-        let entry = String::from_utf8_lossy(entry).into_owned();
-        let Some((head, path)) = entry.split_once('\t') else {
-            continue;
-        };
-        let fields: Vec<&str> = head.split(' ').collect();
-        if let [mode, "blob", id] = fields[..] {
-            entries.push((mode.to_owned(), id.to_owned(), path.to_owned()));
-        }
-    }
-    let source = format!("{LIBRARY}/src/");
-    entries.retain(|(mode, _, path)| mode != "120000" || path.starts_with(&source));
-    let ids: Vec<String> = entries.iter().map(|(_, id, _)| id.clone()).collect();
-    for ((mode, _, path), bytes) in entries.iter().zip(blobs(top, &ids)?) {
-        let placed = before.join(path);
-        if let Some(parent) = placed.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
-        if mode == "120000" {
-            let target = String::from_utf8_lossy(&bytes).into_owned();
-            let parent = Path::new(path)
-                .parent()
-                .map_or(String::new(), |parent| parent.display().to_string());
-            if target.starts_with('/') || normpath(&format!("{parent}/{target}")).starts_with("..")
-            {
-                return Err(format!(
-                    "{path} is a link to {target:?}, outside the extraction's directory"
-                ));
-            }
-            symlink(&target, &placed).map_err(|error| format!("{}: {error}", placed.display()))?;
-        } else {
-            fs::write(&placed, &bytes).map_err(|error| format!("{}: {error}", placed.display()))?;
-        }
-    }
-    Ok(())
-}
-
-fn parts(path: &str) -> Vec<&str> {
-    let lead = path.starts_with('/').then_some("/");
-    lead.into_iter()
-        .chain(
-            path.split('/')
-                .filter(|part| !part.is_empty() && *part != "."),
-        )
-        .collect()
-}
-
 fn moved(plant: &Plant, was: &Place, now: &Place) -> Option<String> {
     let target = plant.target.as_ref()?;
     if !(crate::python::truthy(&was.sound) && crate::python::truthy(&now.sound)) {
@@ -387,11 +269,16 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
     let top = resolved.as_path();
     let range = format!("{base}...HEAD");
     let listed = git(top, &["diff", "--name-only", "--no-renames", "-z", &range])?;
-    let listed =
-        String::from_utf8(listed).map_err(|error| format!("git diff printed no UTF-8: {error}"))?;
-    let mut changed: Vec<&str> = listed.split('\0').collect();
-    changed.pop();
-    let store = store(top);
+    let mut pieces: Vec<&[u8]> = listed.split(|&byte| byte == 0).collect();
+    pieces.pop();
+    let changed: Vec<(String, bool)> = pieces
+        .iter()
+        .map(|piece| match std::str::from_utf8(piece) {
+            Ok(path) => (path.to_owned(), true),
+            Err(_) => (String::from_utf8_lossy(piece).into_owned(), false),
+        })
+        .collect();
+    let store = store(top)?;
     let roots = named(top, top, cargo)?;
     let mut proofs: Vec<Vec<Place>> = Vec::new();
     for plant in &store {
@@ -400,14 +287,14 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
     let mut shifted: Vec<(usize, String)> = Vec::new();
     if changed
         .iter()
-        .any(|path| path.starts_with(&format!("{LIBRARY}/")))
+        .any(|(path, _)| path.starts_with(&format!("{LIBRARY}/")))
     {
         let held = git(top, &["merge-base", base, "HEAD"])?;
         let held = String::from_utf8_lossy(&held).trim().to_owned();
         let before =
             make_temp_dir("tmp", &std::env::temp_dir()).map_err(|error| error.to_string())?;
         let judged = (|| {
-            materialize(top, &held, &before)?;
+            base_tree::materialize(top, &held, &before)?;
             let tree = before
                 .canonicalize()
                 .map_err(|error| format!("{}: {error}", before.display()))?;
@@ -433,9 +320,12 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
     let mut due: Vec<Vec<String>> = vec![Vec::new(); store.len()];
     let mut named = vec![false; store.len()];
     let index = |name: &str| store.iter().position(|plant| plant.name == name);
-    for &path in &changed {
-        let split = parts(path);
-        let in_store = split.len() >= 2 && split[0] == "verification" && split[1] == "plants";
+    for (at_path, (path, utf8)) in changed.iter().enumerate() {
+        let path = path.as_str();
+        let pushed = (whole.len(), due.iter().map(Vec::len).sum::<usize>());
+        let real = std::ffi::OsStr::from_bytes(pieces[at_path]);
+        let (root, split) = crate::paths::parts(path);
+        let in_store = root.is_empty() && split.starts_with(&["verification", "plants"]);
         let wide = store_wide.iter().any(|name| {
             if name.ends_with('/') {
                 path.starts_with(name.as_str())
@@ -448,7 +338,7 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
         } else if let Some(at) = in_store.then(|| index(split[2])).flatten() {
             due[at].push(path.to_owned());
             named[at] = true;
-        } else if in_store && (top.join(path).exists() || top.join(STORE).join(split[2]).is_dir()) {
+        } else if in_store && (top.join(real).exists() || top.join(STORE).join(split[2]).is_dir()) {
             whole.push(path);
         }
         for (at, plant) in store.iter().enumerate() {
@@ -466,6 +356,12 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
                 due[at].push(path.to_owned());
                 named[at] = true;
             }
+        }
+        if !utf8 && pushed != (whole.len(), due.iter().map(Vec::len).sum::<usize>()) {
+            return Err(format!(
+                "the changed path {} is no UTF-8 and stands in a line to print",
+                Text::from_os(real).repr()
+            ));
         }
     }
     for (at, reason) in shifted {

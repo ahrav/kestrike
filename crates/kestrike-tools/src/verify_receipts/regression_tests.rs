@@ -152,8 +152,13 @@ fn each_way_an_id_names_no_test_of_its_file_has_its_sentence() {
     assert!(lost.starts_with(head), "{lost}");
     assert!(lost.contains("missing.rs cannot be read: "), "{lost}");
     let long = vec!["inline"; 130].join("::");
-    let fault = regressions
+    let named = regressions
         .regression_gap(&target(root), &id(&long))
-        .unwrap_err();
-    assert_eq!(fault.class(), "RecursionError");
+        .unwrap();
+    assert_eq!(
+        named.map(|text| text.to_string()),
+        Some(format!(
+            "fix.regression 'crates/demo/src/lib.rs' declares no #[test] fn '{long}'"
+        ))
+    );
 }

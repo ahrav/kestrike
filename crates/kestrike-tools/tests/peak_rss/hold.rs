@@ -14,7 +14,7 @@ use std::{
 
 /// `landlock_refusal` returns `None` for a Landlock ABI of 3 or more, and otherwise the line that
 /// names the ABI or the error of the version query.
-fn landlock_refusal() -> Option<String> {
+pub(super) fn landlock_refusal() -> Option<String> {
     // SAFETY: a null attribute with size 0 and flag 1 asks the kernel for its Landlock ABI version.
     let abi = unsafe {
         libc::syscall(
@@ -57,7 +57,7 @@ macro_rules! domain_or_skip {
 
 /// `unlisted_ancestor` searches from the physical scratch root upward, returning the first directory
 /// that `read_dir` refuses; each case's hold lists those directories.
-fn unlisted_ancestor() -> Option<std::path::PathBuf> {
+pub(super) fn unlisted_ancestor() -> Option<std::path::PathBuf> {
     let root = fs::canonicalize(crate::scratch_support::scratch_root()).unwrap();
     root.ancestors()
         .find(|above| fs::read_dir(above).is_err())
