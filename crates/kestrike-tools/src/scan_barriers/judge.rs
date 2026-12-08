@@ -320,7 +320,29 @@ pub fn judge(extents: &Value, sites: &[Site]) -> Result<Judgment, Malformed> {
         || !matches!(record.get("sha256"), Some(Value::String(text))
             if text.to_str().is_some_and(|text| SHA256.is_match(text)))
     {
-        let shown = machine.map_or_else(|| "None".to_owned(), repr);
+        let shown = match machine {
+            None => "None".to_owned(),
+            Some(Value::String(name)) => {
+                let first = Text::from_code_points(name.code_points().take(64))
+                    .expect("the code points of a text form a text");
+                let first = repr(&Value::String(first));
+                if name.len() > 64 {
+                    format!("{first} of {} characters", name.len())
+                } else {
+                    first
+                }
+            }
+            Some(value) => {
+                let whole = repr(value);
+                let count = whole.chars().count();
+                if count > 64 {
+                    let first: String = whole.chars().take(64).collect();
+                    format!("{first} of {count} characters")
+                } else {
+                    whole
+                }
+            }
+        };
         return Err(Malformed::Sentence(text!(
             "the extents record names machine ",
             shown,

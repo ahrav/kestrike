@@ -631,6 +631,38 @@ fn the_first_bad_word_is_named_and_word_value_reads_each_form() {
 }
 
 #[test]
+fn the_machine_sentence_shows_the_first_64_characters_of_a_longer_machine() {
+    let sentence = |machine: &str| {
+        let extents = json::parse(&format!(r#"{{"machine": {machine}, "sites": {{}}}}"#))
+            .expect("the record is JSON");
+        match judge(&extents, &[]) {
+            Err(Malformed::Sentence(sentence)) => sentence,
+            other => panic!("{other:?}"),
+        }
+    };
+    let shown = |preview: &str| {
+        Text::from(format!(
+            "the extents record names machine {preview} and no AArch64 executable digest"
+        ))
+    };
+    let exact = "x".repeat(64);
+    assert_eq!(
+        sentence(&format!("\"{exact}\"")),
+        shown(&format!("'{exact}'"))
+    );
+    assert_eq!(
+        sentence(&format!("\"{}\"", "x".repeat(70))),
+        shown(&format!("'{exact}' of 70 characters"))
+    );
+    let list = format!("[{}]", vec!["1"; 40].join(", "));
+    assert_eq!(
+        sentence(&list),
+        shown(&format!("{} of 120 characters", &list[..64]))
+    );
+    assert_eq!(sentence("[1, 2]"), shown("[1, 2]"));
+}
+
+#[test]
 fn a_declaration_path_reads_its_parent_component_through_the_file_system() {
     let scratch = Scratch::new("scan-barriers-parent");
     let real = scratch.0.join("real");

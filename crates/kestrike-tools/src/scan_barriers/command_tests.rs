@@ -354,7 +354,12 @@ fn an_executable_refused_before_its_extents_exits_2_with_a_report_and_no_extents
             case.plant("id.json", identity.as_bytes());
             extra = vec!["--identity", id.as_str()];
         }
-        let (exit, _, err) = case.scanned(bytes, demangler, &extra);
+        let named = if demangler == "absent-stand-in" {
+            case.arg(demangler)
+        } else {
+            demangler.to_owned()
+        };
+        let (exit, _, err) = case.scanned(bytes, &named, &extra);
         assert_eq!(exit, 2, "{label}: {err}");
         assert!(
             err.starts_with("scan-barriers: refused: ") && err.contains(reason),
@@ -633,15 +638,6 @@ fn judge_prints_one_document_for_each_outcome() {
             );
         }
     }
-    let (exit, out, err) = case.run(&["judge", "--extents=-run/extents.json"]);
-    let document = json::parse(&out).expect("judge prints one JSON document");
-    assert_eq!((exit, err.as_str()), (1, ""));
-    assert!(
-        string(get(&document, "unread")).starts_with("unreadable -run/extents.json: [Errno 2] "),
-        "{out}"
-    );
-    let (exit, out, err) = case.run(&["judge", "--extents", "-run/extents.json"]);
-    assert_eq!((exit, out.as_str()), (2, ""), "{err}");
     fs::write(
         case.path("verification/barriers/expected.json"),
         br#"{"sites": []}"#,

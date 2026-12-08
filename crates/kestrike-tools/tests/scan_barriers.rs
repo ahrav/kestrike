@@ -5,8 +5,9 @@
 //! scratch directory through [`bounded`], with the test process's environment less each `GIT_`
 //! variable.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,7 +19,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use sha1::Sha1;
 
-use crate::hit_gate::{LIMIT, ran as ran_help, sized};
+use crate::hit_gate::{LIMIT, headroom, ran as ran_help, sized};
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
@@ -34,19 +35,21 @@ fn tree() -> PathBuf {
 }
 
 /// `Scratch` owns a directory under the scratch root. On drop, it attempts to unlink each file
-/// named in [`WRITTEN`], then attempts to remove the directory. Any remaining entry keeps the
-/// directory in place.
+/// named in [`WRITTEN`], then attempts to remove the subdirectory `-run` and the directory. Any
+/// remaining entry keeps its directory in place.
 struct Scratch(PathBuf);
 
-const WRITTEN: [&str; 12] = [
+const WRITTEN: [&str; 14] = [
     "demangler",
     "kestrike-1",
+    "kestrike-\u{e9}",
     "build.json",
     "pins.txt",
     "identity.json",
     "record",
     "report.json",
     "extents.json",
+    "-run/extents.json",
     "limited",
     "limited.err",
     "control",
@@ -75,6 +78,7 @@ impl Drop for Scratch {
         for name in WRITTEN {
             let _ = fs::remove_file(self.0.join(name));
         }
+        let _ = fs::remove_dir(self.0.join("-run"));
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -322,10 +326,86 @@ fn judge_prints_the_recorded_document_for_each_recorded_extents_record() {
     }
 }
 
+#[test]
+fn judge_reads_a_dash_path_attached_to_its_option_and_refuses_it_as_the_next_word() {
+    let recorded = parsed(&tree().join("scripts/scan-tool-fixtures/barrier-judgments.json"));
+    let Value::Array(rows) = member(&recorded, "rows") else {
+        panic!("the rows are a list")
+    };
+    let row = rows
+        .iter()
+        .find(|row| {
+            matches!(member(row, "document"), Value::Object(document)
+                if document.get("credited") == Some(&Value::Bool(true)))
+        })
+        .expect("a recorded row is credited");
+    let scratch = Scratch::new();
+    DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.0.join("-run"))
+        .expect("the directory -run is made");
+    fs::write(
+        scratch.0.join("-run/extents.json"),
+        json::text(member(row, "extents")),
+    )
+    .expect("the record is written");
+    let none: &[(&str, &str)] = &[];
+    let (code, out, err) = ran(
+        &scratch,
+        &[],
+        none,
+        &["judge", "--extents=-run/extents.json"],
+    );
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let document = json::parse(&out).expect("judge prints one JSON document");
+    assert_eq!(
+        json::text_sorted(&document),
+        json::text_sorted(member(row, "document"))
+    );
+    let (code, out, err) = ran(
+        &scratch,
+        &[],
+        none,
+        &["judge", "--extents", "-run/extents.json"],
+    );
+    assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+}
+
+#[test]
+fn select_writes_a_non_ascii_path_as_its_bytes_whatever_the_encoding_names() {
+    let scratch = Scratch::new();
+    let executable_path = scratch.0.join("kestrike-\u{e9}");
+    fs::write(&executable_path, b"MZ").expect("the executable is written");
+    let quoted = json::text(&Value::String(Text::from_os(executable_path.as_os_str())));
+    let message = format!(
+        r#"{{"reason": "compiler-artifact", "executable": {quoted}, "profile": {{"test": true}}, "target": {{"name": "kestrike", "kind": ["lib"]}}}}"#
+    );
+    fs::write(scratch.0.join("build.json"), format!("{message}\n")).expect("written");
+    let mut expected = executable_path.as_os_str().as_bytes().to_vec();
+    expected.push(b'\n');
+    for env in [
+        [("LC_ALL", "C"), ("PYTHONIOENCODING", "ascii")],
+        [("LC_ALL", "C.UTF-8"), ("PYTHONIOENCODING", "latin-1")],
+    ] {
+        let (code, out, err) = ran(
+            &scratch,
+            &[],
+            &env,
+            &["select", "--cargo-json", "build.json"],
+        );
+        assert_eq!(
+            (code, out.into_bytes(), err),
+            (Some(0), expected.clone(), String::new()),
+            "{env:?}"
+        );
+    }
+}
+
 /// The limited arm gives the binary a soft file size limit of [`LIMIT`] and a standard output of that
 /// length opened for append; the control arm keeps the test process's limit.
 #[test]
 fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
+    headroom();
     let scratch = Scratch::new();
     let limited = scratch.0.join("limited");
     let (status, err) = ran_help(
