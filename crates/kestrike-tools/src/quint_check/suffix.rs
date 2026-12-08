@@ -274,7 +274,6 @@ pub(super) fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> 
 }
 
 /// A run's safety case and its `-reached` twin share the recipe and `settings`. The twin checks `unreached`.
-/// When `trace` specifies a state count, the twin's violating trace has that many states.
 fn run_cases(
     name: &str,
     recipe: &[&str],
