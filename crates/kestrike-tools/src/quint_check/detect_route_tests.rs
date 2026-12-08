@@ -132,7 +132,7 @@ fn each_replay_binds_the_committed_traces_and_gives_its_model_whole() {
     let tests = [
         "failover::detect_route_replay_tests::generated_detect_traces_replay",
         "failover::detect_route_replay_tests::generated_route_traces_replay",
-        WITNESS_REPLAY_TEST,
+        "failover::detect_route_replay_tests::witness::generated_detect_witness_traces_replay",
     ];
     for ((name, _, family), test) in REPLAYS.into_iter().zip(tests) {
         let replay = case(name);
@@ -187,6 +187,38 @@ fn a_drifted_committed_trace_refuses_the_replay() {
         assert_eq!(
             DISPATCH.inputs(&replay, &quint).unwrap_err().to_string(),
             format!("{edited}: fixture model, recipe or bounds drifted")
+        );
+    }
+}
+
+#[test]
+fn a_replay_named_for_the_detect_witnesses_binds_the_witness_traces_in_every_family() {
+    let witness = DISPATCH.replay_traces(&case(WITNESS_REPLAY)).unwrap();
+    assert_eq!(
+        witness.as_ref().map(Declaration::directory),
+        Some(WITNESS_FIXTURES)
+    );
+    for &(name, family) in DISPATCH.0 {
+        let replay = Case::try_from(CaseFields {
+            command: Command::Replay,
+            ..fields(name, WITNESS_REPLAY.into())
+        })
+        .unwrap();
+        assert_eq!(DISPATCH.replay_traces(&replay).unwrap(), witness, "{name}");
+        let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+        assert_eq!(steps.is_empty(), name != "detect", "{name}");
+        let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+        assert_eq!(
+            texts,
+            (family.inputs)(&replay, &source()).unwrap(),
+            "{name}"
+        );
+        let top = Scratch::new("detect-witness-family");
+        let quint = made_dirs(&top.0, "quint");
+        assert_eq!(
+            DISPATCH.inputs(&replay, &quint).unwrap_err().to_string(),
+            "detect_witness_fixtures: fixture names differ from the declaration",
+            "{name}"
         );
     }
 }

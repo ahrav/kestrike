@@ -12,6 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use super::dispatch::DETECT_WITNESS_REPLAY;
 use super::{Case, Command, Dispatch, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
@@ -135,7 +136,8 @@ impl Declaration {
 /// The `Bound` function takes the case because one family's replays can name distinct directories.
 #[derive(Clone, Copy, Debug)]
 pub enum Traces {
-    /// [`Dispatch::replay_traces`] and [`Dispatch::replay_steps`] return `Ok(None)` for its replays.
+    /// [`Dispatch::replay_traces`] and [`Dispatch::replay_steps`] return `Ok(None)` for its replays,
+    /// except a replay named [`DETECT_WITNESS_REPLAY`].
     None,
     /// [`Dispatch::replay_traces`], [`Dispatch::replay_steps`] and [`Dispatch::inputs`] refuse its
     /// replays.
@@ -146,18 +148,30 @@ pub enum Traces {
 }
 
 impl Dispatch {
-    /// For non-replay cases, `replay_traces` returns `Ok(None)` before family lookup.
+    /// For non-replay cases, `replay_traces` returns `Ok(None)` before family lookup. A replay named
+    /// [`DETECT_WITNESS_REPLAY`] takes its declaration from the `Bound` function of the family
+    /// registered as `detect`, whatever family owns the case.
     ///
     /// # Errors
     ///
-    /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function, and refuses a
-    /// `Traces::Pending` family.
+    /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function. A replay named
+    /// [`DETECT_WITNESS_REPLAY`] requires committed traces unless the table registers `detect` as
+    /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`.
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
             return Ok(None);
         }
-        match self.family_checks(case)?.binds_traces {
+        let family = self.family_checks(case)?;
+        let traces = if f.name == DETECT_WITNESS_REPLAY {
+            match self.registered("detect").map(|detect| detect.binds_traces) {
+                Some(bound @ Traces::Bound(_)) => bound,
+                _ => Traces::Pending,
+            }
+        } else {
+            family.binds_traces
+        };
+        match traces {
             Traces::None => Ok(None),
             Traces::Pending => Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",

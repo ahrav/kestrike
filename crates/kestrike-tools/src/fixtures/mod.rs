@@ -16,6 +16,7 @@
 
 pub mod args;
 pub mod case;
+pub mod loss;
 pub mod quint;
 
 #[cfg(test)]
