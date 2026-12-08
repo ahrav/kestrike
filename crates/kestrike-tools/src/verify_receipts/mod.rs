@@ -92,8 +92,10 @@ pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure
 pub use world_tests::rule_texts;
 
 #[cfg(all(test, target_os = "linux"))]
-mod checker_tests;
 #[cfg(all(test, target_os = "linux"))]
+mod catalog_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod checker_tests;
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]

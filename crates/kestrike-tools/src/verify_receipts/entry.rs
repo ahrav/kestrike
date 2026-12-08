@@ -2,7 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
@@ -21,8 +21,7 @@ fn deliver(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
-fn judged(top: &Path, values: &Values, environ: &Environ) -> Output {
-    let results = environ::get(environ, "RESULTS").map(|value| value.as_bytes());
+fn judged(top: &Path, values: &Values, environ: &Environ, results: Option<&[u8]>) -> Output {
     match values.get("command").and_then(OsStr::to_str) {
         #[cfg(target_os = "linux")]
         Some("admit") => admit::admit(top, values.get("--base"), environ),
@@ -48,8 +47,19 @@ pub fn serve(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> u8 {
+    let results = environ::get(environ, "RESULTS").map(|value| value.as_bytes());
+    delivered(top, args, (environ, results), stdout, stderr)
+}
+
+fn delivered(
+    top: &Path,
+    args: &[OsString],
+    (environ, results): (&Environ, Option<&[u8]>),
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
     let output = match arguments::parse(args) {
-        Parsed::Run(values) => judged(top, &values, environ),
+        Parsed::Run(values) => judged(top, &values, environ, results),
         Parsed::Help(stdout) => Output {
             code: 0,
             stdout,
@@ -72,9 +82,11 @@ pub fn run(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> u8 {
-    let mut environ = Environ::new();
-    if let Some(results) = results {
-        environ.push(("RESULTS".into(), OsString::from_vec(results.to_vec())));
-    }
-    serve(Path::new(""), args, &environ, stdout, stderr)
+    delivered(
+        Path::new(""),
+        args,
+        (&Environ::new(), results),
+        stdout,
+        stderr,
+    )
 }

@@ -191,7 +191,7 @@ impl Lookups for Sources<'_> {
 /// `quint_blocks` returns the crash of an unreadable declaration, a `Crash` fault for a `blocked`
 /// mapping that names an undeclared case or an empty gate, and a `KeyError` fault for a catalog or
 /// a record that lacks a member it reads.
-pub(super) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
+pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
     let declared = read_json(&path(top, QUINT))?;
     let empty = Value::Object(Object::new());
     let blocked = members(&declared)?.get("blocked").unwrap_or(&empty);

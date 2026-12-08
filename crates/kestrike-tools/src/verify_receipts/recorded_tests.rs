@@ -62,7 +62,7 @@ fn every_recorded_command_has_its_exit_and_streams() {
         assert_eq!(out, expected.1, "{name}: stdout");
         assert_eq!(err, expected.2, "{name}: stderr");
     }
-    assert_eq!(names.len(), 133);
+    assert_eq!(names.len(), 128);
 }
 
 #[test]

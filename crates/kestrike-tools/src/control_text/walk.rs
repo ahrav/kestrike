@@ -134,15 +134,23 @@ pub(crate) enum Input {
 /// yields no scopes before selector validation. Discovery faults other than the absences
 /// and denials above, and faults checking or reading a root or module file, report their path.
 pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<Scope>, PathError> {
+    scopes_with(top, test, crate_name, &mut Declared::default())
+}
+
+pub(super) fn scopes_with(
+    top: &Path,
+    test: &str,
+    crate_name: &OsStr,
+    declared: &mut Declared,
+) -> Result<Vec<Scope>, PathError> {
     let mut names: Vec<_> = test.split("::").collect();
     names.pop();
     let mut scopes = Vec::new();
-    let mut declared = Declared::default();
     for package in packages(top, crate_name)? {
         let source = package.join("src");
         for (root, body) in crate_roots(&package)? {
             let first = Input::Body(body, source.clone(), source.join(root));
-            for text in walk(first, &names, &mut declared)? {
+            for text in walk(first, &names, declared)? {
                 scopes.push(Scope {
                     crate_name: package
                         .file_name()

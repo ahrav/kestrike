@@ -20,9 +20,9 @@ use super::starts::{REJUDGE, Starts};
 use super::values::{member, members};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
-use crate::control_text::{control_text, declares_test};
+use crate::control_text::Reader;
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::quint_check::{DISPATCH, Expected};
+use crate::quint_check::{DISPATCH, Expected, forms};
 use crate::selector::selection_of;
 use crate::text::text;
 use crate::{python, tla_check};
@@ -182,6 +182,21 @@ fn names(value: &Value) -> Result<HashSet<Text>, Fault> {
     Ok(names)
 }
 
+/// `unregistered` returns a `Crash` fault for a Quint case name whose first `-`-separated word
+/// names a family the Quint dispatch reports as unregistered, so the case's outcome stays unknown.
+fn unregistered(name: &str) -> Result<(), Fault> {
+    let family = name.split('-').next().unwrap_or(name);
+    let probe =
+        forms::typecheck(family).and_then(|probe| DISPATCH.family_checks(&probe).map(|_| ()));
+    match probe {
+        Err(refusal) if refusal.to_string().ends_with(" is not registered") => Err(Fault::new(
+            "Crash",
+            format!("quint/check.py cannot give the outcome of {name}: {refusal}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn text_of(value: Option<&Value>) -> Option<&Text> {
     match value {
         Some(Value::String(text)) => Some(text),
@@ -215,6 +230,7 @@ pub(super) struct Catalog<'a> {
     runners: HashMap<&'static str, HashMap<String, String>>,
     texts: HashMap<(String, String), String>,
     tests: HashMap<(String, String), bool>,
+    reader: Reader<'a>,
 }
 
 impl<'a> Catalog<'a> {
@@ -235,6 +251,7 @@ impl<'a> Catalog<'a> {
             runners: HashMap::new(),
             texts: HashMap::new(),
             tests: HashMap::new(),
+            reader: Reader::new(top),
         }
     }
 
@@ -424,11 +441,13 @@ impl<'a> Catalog<'a> {
     ) -> Result<String, Fault> {
         let name = test.to_str().unwrap_or_default();
         if let Some(runner) = ["tlc", "quint"].into_iter().find(|runner| *runner == job) {
-            return Ok(self
-                .runner_cases(runner)?
-                .get(name)
-                .cloned()
-                .unwrap_or_default());
+            if let Some(text) = self.runner_cases(runner)?.get(name) {
+                return Ok(text.clone());
+            }
+            if runner == "quint" {
+                unregistered(name)?;
+            }
+            return Ok(String::new());
         }
         if TAG_COMPARE.contains(&job) {
             let declared = self.checker_declaration(job)?;
@@ -451,7 +470,7 @@ impl<'a> Catalog<'a> {
         if let Some(text) = self.texts.get(&key) {
             return Ok(text.clone());
         }
-        let text = control_text(self.top, name, OsStr::new(&key.1))?;
+        let text = self.reader.control_text(name, OsStr::new(&key.1))?;
         self.texts.insert(key, text.clone());
         Ok(text)
     }
@@ -464,7 +483,7 @@ impl<'a> Catalog<'a> {
         if let Some(&declared) = self.tests.get(&key) {
             return Ok(declared);
         }
-        let declared = declares_test(self.top, &key.0, OsStr::new(&key.1))?;
+        let declared = self.reader.declares_test(&key.0, OsStr::new(&key.1))?;
         self.tests.insert(key, declared);
         Ok(declared)
     }
