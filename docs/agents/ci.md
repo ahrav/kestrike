@@ -1234,9 +1234,11 @@ added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 
 `.github/workflows/hardware.yml` starts when a scheduled or manual
 `agent-checks` run completes and runs at that revision only when its
-comment-policy, preflight and workspace succeeded. The comment-policy job runs
-the hardware harness self-tests, so live devices run only a revision whose
-fault matrix passed. All three jobs are outside the gate. The hardware job runs
+comment-policy, preflight and workspace succeeded. The workspace job's suite runs
+the tools crate's cases of the lane's library, under
+`crates/kestrike-tools/src/hardware_host/`,
+`crates/kestrike-tools/src/hardware_lane/` and
+`crates/kestrike-tools/src/hardware_run/`. All three jobs are outside the gate. The hardware job runs
 `scripts/hardware-lane.py sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
 names from `scripts/hardware-profiles.json`; the FIS job runs
 `bash scripts/tool.sh fis-controller campaign` over the profiles
