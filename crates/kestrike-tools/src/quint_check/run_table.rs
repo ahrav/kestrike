@@ -9,6 +9,7 @@ pub const RUN_TABLE: &[&str] = &[
     "fill",
     "mint",
     "overlap",
+    "pool",
     "prefix",
     "preserve",
     "put",
