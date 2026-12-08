@@ -81,6 +81,14 @@ const TABLE: [Opt; 11] = [
     },
 ];
 
+/// The opening words of the fault of a supervised group that cannot be stopped.
+const UNSTOPPED: &str = "supervise: the group of ";
+
+/// `unstopped` holds for a fault of a supervised group that cannot be stopped.
+fn unstopped(stopped: &Result<(), Stop>) -> bool {
+    matches!(stopped, Err(Stop::Fault(words)) if words.starts_with(&Text::from(UNSTOPPED)))
+}
+
 const BOUNDS: &str =
     "--attempts must be positive and --watchdog a positive finite number of seconds";
 
@@ -223,7 +231,7 @@ pub fn reproduce(
     } else {
         steps(&mut run, process, &attempts, watchdog)
     };
-    let fault = matches!(stopped, Err(Stop::Fault(_)));
+    let fault = unstopped(&stopped);
     let (code, message) = match stopped {
         Ok(()) => (
             NOT_REPRODUCED,
@@ -278,8 +286,8 @@ fn interrupted(signal: i32) -> Stop {
 
 /// `ending` reads the signal record after `quiet` returns. It passes [`REJECTED`] to [`finish`] if
 /// `quiet` fails; if `quiet` succeeds, a recorded signal overrides the supplied code and message
-/// only when `code != INTERRUPTED` and the ending is no fault, so a fault such as a group that
-/// cannot be stopped keeps its code 2 and its words.
+/// only when `code != INTERRUPTED` and `fault` is false, so a group-stop fault keeps its code 2 and
+/// the stop's words.
 fn ending(
     run: &mut Run<'_>,
     process: &Process<'_>,

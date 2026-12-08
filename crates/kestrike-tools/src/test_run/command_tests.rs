@@ -62,6 +62,12 @@ fn a_recorded_signal_keeps_a_fault_and_interrupts_a_refusal() {
         fallback: &fallback,
         host: &host,
     };
+    let unstopped = super::Stop::Fault(Text::from(
+        "supervise: the group of 7 cannot be stopped: EPERM",
+    ));
+    let unstarted = super::Stop::Fault(Text::from("metadata: cargo cannot start: No such file"));
+    assert!(super::unstopped(&Err(unstopped)));
+    assert!(!super::unstopped(&Err(unstarted)));
     let fault = Text::from("rejected input: supervise: the group of 7 cannot be stopped");
     for (fault_ending, exit, line) in [
         (true, 2, fault.to_string()),

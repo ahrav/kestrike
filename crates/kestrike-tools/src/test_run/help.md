@@ -53,7 +53,8 @@ ignored, so a write past the file size limit fails and ends the run as
 rejected input. A signal stops the child that runs, its whole process group,
 by SIGTERM and then SIGKILL; a signal that lands between two children takes
 effect before the next step. Either ends the run with exit 5 and
-`interruption: interrupted by signal N`. The three signals are ignored once
+`interruption: interrupted by signal N`, except that a group that cannot be
+stopped ends the run as rejected input with the stop's words. The three signals are ignored once
 the run reaches its ending. The command trusts `--artifacts`, each directory
 above it and the Cargo program: it creates and writes the run's entries
 there with the invoking user's authority.
