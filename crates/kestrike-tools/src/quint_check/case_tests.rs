@@ -4,12 +4,9 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::json::{Integer, Object, Value};
-use crate::red_green::tree::blob_id;
 
-static ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
-    recorded_tests::rows(include_str!("case_recorded.json"), &blob, "refusals").unwrap()
-});
+static ROWS: LazyLock<Vec<Value>> =
+    LazyLock::new(|| recorded_tests::rows(include_str!("case_recorded.json"), "refusals").unwrap());
 
 pub(super) fn object(v: &Value) -> &Object {
     let Value::Object(o) = v else {
@@ -29,10 +26,10 @@ pub(super) fn text(v: &Value) -> &str {
     };
     t.to_str().unwrap()
 }
-fn texts(v: &Value) -> Vec<String> {
+pub(super) fn texts(v: &Value) -> Vec<String> {
     array(v).iter().map(|v| text(v).into()).collect()
 }
-fn pairs(v: &Value) -> Vec<(String, String)> {
+pub(super) fn pairs(v: &Value) -> Vec<(String, String)> {
     array(v)
         .iter()
         .map(|v| {
@@ -43,7 +40,7 @@ fn pairs(v: &Value) -> Vec<(String, String)> {
         })
         .collect()
 }
-fn settings(v: &Value) -> Settings {
+pub(super) fn settings(v: &Value) -> Settings {
     let mut result = Settings::default();
     for (key, v) in object(v).iter() {
         result.insert(key.to_str().unwrap().into(), text(v).into());
@@ -53,7 +50,7 @@ fn settings(v: &Value) -> Settings {
 fn maybe_text(v: &Value) -> Option<String> {
     (v != &Value::Null).then(|| text(v).into())
 }
-fn count(v: &Value) -> Option<Integer> {
+pub(super) fn count(v: &Value) -> Option<Integer> {
     match v {
         Value::Null => None,
         Value::Integer(n) => Some(n.clone()),
@@ -104,7 +101,7 @@ pub(super) fn fields(v: &Value) -> CaseFields {
     }
     f
 }
-fn projection(v: &Value) -> Projection {
+pub(super) fn projection(v: &Value) -> Projection {
     let obj = object(v);
     let get = |k| obj.get(k).unwrap();
     let constants = get("settings");
@@ -202,6 +199,90 @@ fn a_case_that_declares_an_invariant_and_a_temporal_property_refuses() {
 #[test]
 fn a_tlc_case_without_one_named_property_refuses() {
     check("property", 9);
+}
+#[test]
+fn a_case_of_every_command_that_names_true_or_false_as_its_property_refuses() {
+    let commands = [
+        (
+            Command::Tlc,
+            "a tlc case names one property, a model definition, as its invariant or temporal property, not {}",
+        ),
+        (
+            Command::Simulate,
+            "the property {} of a simulate case holds only Boolean literals, no model definition",
+        ),
+        (
+            Command::Typecheck,
+            "the property {} of a typecheck case holds only Boolean literals, no model definition",
+        ),
+        (
+            Command::Replay,
+            "the property {} of a replay case holds only Boolean literals, no model definition",
+        ),
+    ];
+    let declared = |command, invariant: Option<&str>, temporal: Option<&str>| {
+        let mut f = CaseFields::new("stray");
+        f.command = command;
+        f.invariant = invariant.map(Into::into);
+        f.temporal = temporal.map(Into::into);
+        f
+    };
+    for (command, sentence) in commands {
+        for word in ["true", "false"] {
+            let expected = format!("stray: {}", sentence.replace("{}", &format!("'{word}'")));
+            for f in [
+                declared(command, Some(word), None),
+                declared(command, None, Some(word)),
+            ] {
+                let seen = Case::try_from(f).unwrap_err().to_string();
+                assert_eq!(seen, expected, "{command:?} {word}");
+            }
+        }
+        for near in ["True", "FALSE", "true_", "trueish", "safety"] {
+            let f = declared(command, Some(near), None);
+            assert!(Case::try_from(f).is_ok(), "{command:?} {near}");
+        }
+        if command == Command::Tlc {
+            continue;
+        }
+        for list in ["true,true", "true,false", "false,true", "false,false,true"] {
+            let expected = format!("stray: {}", sentence.replace("{}", &format!("'{list}'")));
+            for f in [
+                declared(command, Some(list), None),
+                declared(command, None, Some(list)),
+            ] {
+                let seen = Case::try_from(f).unwrap_err().to_string();
+                assert_eq!(seen, expected, "{command:?} {list}");
+            }
+        }
+        for list in ["safety,true", "true,safety", "true,safety,false"] {
+            for f in [
+                declared(command, Some(list), None),
+                declared(command, None, Some(list)),
+            ] {
+                assert!(Case::try_from(f).is_ok(), "{command:?} {list}");
+            }
+        }
+    }
+
+    let mut recipe = declared(Command::Simulate, Some("true"), None);
+    recipe.recipe = vec!["x".into()];
+    assert_eq!(
+        Case::try_from(recipe).unwrap_err().to_string(),
+        "stray: a recipe applies only to a family case, whose command steps under it"
+    );
+    let mut family = declared(Command::Simulate, Some("true"), None);
+    family.family = "burst".into();
+    family.recipe = vec!["x".into()];
+    assert_eq!(
+        Case::try_from(family).unwrap_err().to_string(),
+        "stray: the property 'true' of a simulate case holds only Boolean literals, no model definition"
+    );
+    let both = declared(Command::Simulate, Some("false"), Some("t"));
+    assert_eq!(
+        Case::try_from(both).unwrap_err().to_string(),
+        "stray: a case checks one property, an invariant or a temporal property"
+    );
 }
 #[test]
 fn a_recipe_on_a_session_case_refuses() {

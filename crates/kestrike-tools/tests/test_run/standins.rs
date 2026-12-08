@@ -4,8 +4,9 @@
 //!
 //! A stand-in writes the bytes and exits with the status that `replay.json` of its state directory gives
 //! its call: `version`, `metadata` and `build` for `cargo`, `rustc` for `rustc`. The stand-in asserts the
-//! arguments of each call, those of `build` being the `argv` of its answer where the answer holds one
-//! and the library build's otherwise, and appends the call and the codegen units it was given to
+//! arguments of each call. For `metadata` and `build`, the stand-in expects the replay answer's `argv`
+//! when present and the library's default arguments otherwise. It appends the call and its codegen
+//! units to
 //! `units.log`. When `hang` names the call, the stand-in runs `hung`. A stand-in that panics
 //! after its role's check writes its role, its arguments and the panic to `standin.failed`.
 
@@ -92,7 +93,9 @@ fn role() {
     let passed: Vec<String> = match call {
         "rustc" => words(&["-vV"]),
         "version" => words(&["-V"]),
-        "metadata" => words(&["metadata", "--format-version", "1"]),
+        "metadata" => {
+            built(answer.as_ref()).unwrap_or_else(|| words(&["metadata", "--format-version", "1"]))
+        }
         _ => built(answer.as_ref()).unwrap_or_else(|| {
             words(&[
                 "test",
@@ -154,7 +157,7 @@ fn words(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_owned()).collect()
 }
 
-/// `built` is the `argv` of the call's answer, the build's arguments behind the Cargo
+/// `built` is the `argv` of the call's answer, the call's arguments behind the Cargo
 /// program, or `None` where the replay holds no answer or the answer no `argv`.
 fn built(answer: Option<&Object>) -> Option<Vec<String>> {
     let answer = answer?;

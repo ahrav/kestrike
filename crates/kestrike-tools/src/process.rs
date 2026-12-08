@@ -50,16 +50,14 @@
 //! directly ahead of the start.
 //!
 //! A start without a hook that hands in the child's environment and names its program by a bare
-//! name goes through [`spawned`]: the starts of `git::spawned` and the measurement frame's runner.
+//! name goes through [`spawned`]: the starts of `git::spawned`, the measurement frame's runner, the
+//! programs of the GenMC identity check and the `cargo` of `plants::roots`.
 //! It tries the same candidate paths in the same order by one start of the standard library each,
 //! so a program is found by one spelling of its path behind a hook and through `spawned`, on
 //! every C library, and where the library starts a command named by a path through `posix_spawn`
 //! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
-//! run. Seven starts with the
-//! inherited environment keep the standard library's search of this process's `PATH`:
-//! `suite-with-selection`'s four, the Quint program of `fixtures::quint`, the first word of the
-//! FIS controller's AWS command and the program `--qemu` names for the guest binder.
+//! run.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -1243,25 +1241,41 @@ pub(crate) fn held(pid: u32) -> io::Result<Held> {
 /// `waitid` fails with an error other than `ECHILD` or `EINTR`.
 fn waited(kind: libc::idtype_t, id: libc::id_t, wait: libc::c_int) -> io::Result<Held> {
     loop {
-        // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to a
-        // local that outlives the call; `si_status` reads the field `waitid` set for a child, or the
-        // zero it left.
-        let (found, signal, code, status) = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let options = libc::WEXITED | libc::WNOWAIT | wait;
-            let found = libc::waitid(kind, id, &mut info, options);
-            (found, info.si_signo, info.si_code, info.si_status())
-        };
-        if found == 0 {
-            return Ok(reported(signal, code, status));
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::ECHILD) => return Ok(Held::Gone),
-            Some(libc::EINTR) => {}
-            _ => return Err(error),
+        match answered(kind, id, wait) {
+            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
+            answer => return answer,
         }
     }
+}
+
+/// `answered` makes one `waitid` call with the options of [`waited`] and returns `EINTR` to the
+/// caller. [`waited`] retries on every `EINTR`.
+///
+/// # Errors
+///
+/// `waitid` fails with an error other than `ECHILD`.
+pub(crate) fn answered(
+    kind: libc::idtype_t,
+    id: libc::id_t,
+    wait: libc::c_int,
+) -> io::Result<Held> {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to a
+    // local that outlives the call; `si_status` reads the field `waitid` set for a child, or the
+    // zero it left.
+    let (found, signal, code, status) = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOWAIT | wait;
+        let found = libc::waitid(kind, id, &mut info, options);
+        (found, info.si_signo, info.si_code, info.si_status())
+    };
+    if found == 0 {
+        return Ok(reported(signal, code, status));
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ECHILD) {
+        return Ok(Held::Gone);
+    }
+    Err(error)
 }
 
 /// `reported` reads the `si_signo`, `si_code` and `si_status` that a `waitid` left for a child. A
@@ -1535,7 +1549,7 @@ const ZERO: Word = 0;
 /// # Errors
 ///
 /// The kernel's error.
-fn pidfd(pid: u32) -> io::Result<OwnedFd> {
+pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `pidfd_open` takes a process id and a flag word by value and touches no memory of the
     // caller. The arguments are six long words for musl's `syscall`; the kernel's `pidfd_open`
@@ -1647,26 +1661,36 @@ impl Identity {
         let Some(descriptor) = &self.0 else {
             return Err(io::Error::from_raw_os_error(libc::ESRCH));
         };
-        // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flag word by value and
-        // a zero word in the place of its `siginfo_t` pointer, which it reads as absent.
-        // `descriptor` stays open across the call. The arguments are six long words for musl's
-        // `syscall`; the kernel's `pidfd_send_signal` reads the first four.
-        let sent = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                Word::from(descriptor.as_raw_fd()),
-                Word::from(libc::SIGKILL),
-                ZERO,
-                ZERO,
-                ZERO,
-                ZERO,
-            )
-        };
-        if sent == 0 {
-            return Ok(());
-        }
-        Err(io::Error::last_os_error())
+        killed_through(descriptor)
     }
+}
+
+/// `killed_through` sends SIGKILL with `pidfd_send_signal` to the process that `descriptor`, a
+/// process descriptor, names, whatever process its id names by then.
+///
+/// # Errors
+///
+/// The `pidfd_send_signal` error, including `ESRCH` after the process is reaped.
+pub(crate) fn killed_through(descriptor: &OwnedFd) -> io::Result<()> {
+    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flag word by value and
+    // a zero word in the place of its `siginfo_t` pointer, which it reads as absent.
+    // `descriptor` stays open across the call. The arguments are six long words for musl's
+    // `syscall`; the kernel's `pidfd_send_signal` reads the first four.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            Word::from(descriptor.as_raw_fd()),
+            Word::from(libc::SIGKILL),
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
+    };
+    if sent == 0 {
+        return Ok(());
+    }
+    Err(io::Error::last_os_error())
 }
 
 /// When leader identity acquisition fails, `unstopped` preserves `error.kind()`. The message

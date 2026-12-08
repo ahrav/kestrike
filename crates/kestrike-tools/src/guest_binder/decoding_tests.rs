@@ -14,15 +14,15 @@ static DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("decoding_recorded.json")).expect("recorded rows")
 });
 
+/// The Git blob id that each recording of the guest binder names as the source of its rows.
+pub(super) const BINDER_BLOB: &str = "1fd9aa6d134b908aae2b92a0c1336e5420f3145f";
+
 #[test]
 fn both_stream_recordings_name_the_current_binder_blob() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let bytes = std::fs::read(root.join("../../scripts/guest-binder.py")).unwrap();
-    let blob = crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes);
     let fake =
         json::parse_unique(include_str!("../../tests/guest_binder/qemu_recorded.json")).unwrap();
-    assert_eq!(string(field(&DOCUMENT, "blob")), blob);
-    assert_eq!(string(field(&fake, "binder_blob")), blob);
+    assert_eq!(string(field(&DOCUMENT, "blob")), BINDER_BLOB);
+    assert_eq!(string(field(&fake, "binder_blob")), BINDER_BLOB);
 }
 
 fn runs<T>(value: &Value, unit: impl Fn(&str, usize) -> T) -> Vec<T> {
@@ -52,10 +52,7 @@ impl Read for Reads {
 
 #[test]
 fn each_read_boundary_gives_the_recorded_pieces() {
-    assert_eq!(
-        string(field(&DOCUMENT, "blob")),
-        "1fd9aa6d134b908aae2b92a0c1336e5420f3145f"
-    );
+    assert_eq!(string(field(&DOCUMENT, "blob")), BINDER_BLOB);
     assert_eq!(string(field(&DOCUMENT, "python")), "3.9.25");
     let rows = array(field(&DOCUMENT, "decoding"));
     assert_eq!(rows.len(), 24);

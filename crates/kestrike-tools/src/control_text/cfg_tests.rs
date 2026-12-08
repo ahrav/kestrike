@@ -5,12 +5,11 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
 
-use crate::json::{self, Object, Value};
+use crate::json::{self, Value};
 
 use super::cfg::{Node, name_of};
-use super::recorded_tests::{Pinned, pinned_text};
+use super::recorded_tests::{Pinned, array, checkout, field, object, pinned_text, string};
 use super::{Formula, Refusal, cfg_formula, cfg_truth};
 
 const SCRIPT: &str = "scripts/verify-receipts.py";
@@ -23,33 +22,6 @@ type Pair = (String, Option<String>);
 
 fn recorded() -> Value {
     json::parse_unique(RECORDED).unwrap()
-}
-
-fn object(value: &Value) -> &Object {
-    let Value::Object(members) = value else {
-        panic!("expected an object: {value:?}")
-    };
-    members
-}
-
-fn array(value: &Value) -> &[Value] {
-    let Value::Array(items) = value else {
-        panic!("expected an array: {value:?}")
-    };
-    items
-}
-
-fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
-    object(value)
-        .get(name)
-        .unwrap_or_else(|| panic!("no {name} in {value:?}"))
-}
-
-fn string(value: &Value) -> &str {
-    let Value::String(text) = value else {
-        panic!("expected a string: {value:?}")
-    };
-    text.to_str().unwrap()
 }
 
 fn rows<'a>(doc: &'a Value, member: &str) -> impl Iterator<Item = &'a Value> {
@@ -84,14 +56,6 @@ fn node_json(node: &Node) -> Value {
             value.as_deref().map_or(Value::Null, word),
         ],
     })
-}
-
-fn checkout() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
 }
 
 fn check_formula(row: &Value) {
@@ -311,11 +275,25 @@ const PINNED: [(&str, Pinned, &[&str]); 3] = [
     ("classes", Pinned::Class, &["Unparsed"]),
 ];
 
+fn pins<'a>(pinned: &'a Value, member: &str) -> Vec<(&'a str, &'a str)> {
+    let held = field(pinned, member);
+    let names = array(field(held, "names"));
+    let digests = array(field(held, "digests"));
+    assert_eq!(names.len(), digests.len(), "{member}");
+    names
+        .iter()
+        .map(string)
+        .zip(digests.iter().map(string))
+        .collect()
+}
+
 fn changed_in(doc: &Value, source: &str) -> Vec<String> {
     let pinned = field(field(field(doc, "recording"), "texts"), SCRIPT);
     let mut changed = Vec::new();
     for (member, kind, names) in PINNED {
+        let held = pins(pinned, member);
         for &name in names {
+            let (_, recorded) = held.iter().find(|(pin, _)| *pin == name).unwrap();
             let item = pinned_text(source, kind, name);
             let decorated = source[..source.find(item).unwrap()]
                 .lines()
@@ -323,9 +301,7 @@ fn changed_in(doc: &Value, source: &str) -> Vec<String> {
                 .find(|line| !(line.trim().is_empty() || line.starts_with(['#', ' ', '\t'])))
                 .is_some_and(|line| line.starts_with('@'));
             let digest = crate::python::hexdigest(item.as_bytes());
-            if digest != string(field(field(pinned, member), name))
-                || kind == Pinned::Class && decorated
-            {
+            if digest != *recorded || decorated {
                 changed.push(name.to_owned());
             }
         }
@@ -366,9 +342,9 @@ fn the_script_s_cfg_texts_hold_their_recorded_digests() {
         .collect();
     let mut held: Vec<&str> = Vec::new();
     for (member, _, names) in PINNED {
-        let mut recorded: Vec<_> = object(field(pinned, member))
-            .iter()
-            .map(|(name, _)| name.to_str().unwrap())
+        let mut recorded: Vec<_> = pins(pinned, member)
+            .into_iter()
+            .map(|(name, _)| name)
             .collect();
         recorded.sort_unstable();
         assert_eq!(recorded, names, "{member}");
@@ -395,6 +371,11 @@ fn the_script_s_cfg_texts_hold_their_recorded_digests() {
     }
     let decorated = source.replacen("class Unparsed(", "@final\n# kept\nclass Unparsed(", 1);
     assert_eq!(changed_in(&doc, &decorated), ["Unparsed"]);
+    for gap in ["# kept\n", "\n"] {
+        let decorated =
+            source.replacen("def cfg_value(", &format!("@cache\n{gap}def cfg_value("), 1);
+        assert_eq!(changed_in(&doc, &decorated), ["cfg_value"], "{gap:?}");
+    }
     let other = format!("{source}\ndef unpinned_probe():\n    return 0\n");
     assert_eq!(changed_in(&doc, &other), Vec::<String>::new());
 }

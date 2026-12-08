@@ -1,0 +1,60 @@
+Run one Rust test by exact ID, serially, until it fails or N attempts pass.
+
+Usage:
+  bash scripts/tool.sh reproduce-test --package NAME --target lib|INTEGRATION
+      --test ID --attempts N [--watchdog SECONDS] [--artifacts DIR]
+      [--run-id ID] [--lane NAME] [--cargo PATH] [--release]
+
+The tree is the working directory. The command reads `--attempts` as Python's
+`int` reads a text and `--watchdog` as Python's `float` does: white space
+around the value, `_` between two digits and a decimal digit of any script
+are read, and so are `inf`, `infinity` and `nan` in any case. It rejects an
+`--attempts` below 1, a `--watchdog` that is not a positive finite number of
+seconds and a doc-test ID, a test ID that holds ` - ` and later `(line N)`,
+each as rejected input with no directory made; a lane that holds a byte that
+is no UTF-8, a host whose `uname` cannot be read and a signal recorded ahead
+of the run directory end with no directory made too. Every other run makes a
+new directory `ARTIFACTS/RUN-ATTEMPT-LANE`, where ARTIFACTS is `--artifacts`
+(default `target/reproduce`), RUN is `--run-id`, else `GITHUB_RUN_ID`, else
+`local-`, the wall clock's whole seconds, `-` and the process ID, ATTEMPT is
+`GITHUB_RUN_ATTEMPT` or `1` and LANE is `--lane` (default `local`); a taken
+name gets `.2`, `.3` and so on. The three parts are joined as given, so a part
+that holds `/` or `..` places the directory elsewhere; the command trusts
+them as it trusts `--artifacts`. The directory holds `artifact.json` and the
+output of every child the run starts: the tree's Git probes, `cargo metadata
+--format-version 1 --locked`, `rustc -vV` (`RUSTC` where it is set),
+`CARGO -V`, the build `cargo test -p NAME --lib|--test INTEGRATION
+[--release] --locked --no-run --message-format=json`, the two listings of the
+test executable and each attempt. A `--release` run sets
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` for every child, the loom lane's
+count. The run resolves the package root from `cargo metadata`, the test
+executable from the build's one compiler artifact of the target, and the ID
+from exactly one `--list --exact` line, a matching `--list --ignored --exact`
+line marking it ignored. Each listing and attempt runs the executable from
+the package root in its own session, an attempt with `--exact ID
+--test-threads=1`, `--ignored` for an ignored ID, and under the watchdog. An
+attempt passes only on exit 0 with exactly one summary
+`1 passed; 0 failed; 0 ignored` and one `ok` outcome, the requested ID's.
+
+The verdict is the one line on standard output, and every run that made its
+directory names `artifact: DIR/artifact.json` on standard error once the
+record holds its ending, at exit 0 as well. After N passing attempts the
+verdict is `not reproduced in N attempts`; otherwise it is the result's name,
+`: ` and the reason. Exit 0 is not reproduced, 1 reproduced, 2 rejected input
+(a check above, a `cargo metadata` that fails, as `--locked` makes it fail for
+a tree whose `Cargo.lock` is absent or does not satisfy its manifests, a
+package, build or listing that names other than exactly one, a child that
+cannot start, an unreadable output, a record that cannot be written), 3 a build failure, 4 a crash, 5 an interruption and
+6 a watchdog expiry; 120 is a verdict that cannot be written. Argument errors
+exit 2 with the usage and `reproduce-test: error: MESSAGE` on standard error.
+
+SIGINT, SIGTERM and SIGHUP are recorded from the start, and SIGXFSZ is
+ignored, so a write past the file size limit fails and ends the run as
+rejected input. A signal stops the child that runs, its whole process group,
+by SIGTERM and then SIGKILL; a signal that lands between two children takes
+effect before the next step. Either ends the run with exit 5 and
+`interruption: interrupted by signal N`, except that a group that cannot be
+stopped ends the run as rejected input with the stop's words. The three signals are ignored once
+the run reaches its ending. The command trusts `--artifacts`, each directory
+above it and the Cargo program: it creates and writes the run's entries
+there with the invoking user's authority.

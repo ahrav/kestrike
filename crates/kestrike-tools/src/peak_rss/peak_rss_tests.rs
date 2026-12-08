@@ -24,17 +24,24 @@ fn every_record_has_its_observed_code_and_line() {
 }
 
 #[test]
-fn the_checkout_script_matches_the_recorded_blob() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/peak-rss.py");
-    let blob = crate::red_green::tree::blob_id::<sha1::Sha1>(&std::fs::read(path).unwrap());
-    let Value::Object(doc) = crate_json::parse_unique(fixture::DOCUMENT).unwrap() else {
-        panic!()
-    };
-    let Some(Value::Object(meta)) = doc.get("recorded") else {
-        panic!()
-    };
-    assert_eq!(meta.get("blob"), Some(&Value::String(blob.into())));
+fn the_verifier_holds_the_verdict_of_the_recorded_blob() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/verify-receipts.py"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let head = "def verdict(data, record, name, bound_mib, what=\"the library's test process\"):\n";
+    let starts: Vec<_> = text.match_indices(head).map(|(at, _)| at).collect();
+    assert_eq!(starts.len(), 1, "{head}");
+    let block: String = text[starts[0]..].split_inclusive('\n').take(34).collect();
+    assert_eq!(crate::python::hexdigest(block.as_bytes()), VERDICT_SHA256);
+    assert_eq!(text.matches("\ndef verdict(").count(), 1);
 }
+
+/// The SHA-256 of the verifier's 34 lines of `verdict`: lines 194 to 227 of the blob that the
+/// recorded document's `blob` names, with three lines of the docstring naming the credit as this
+/// function's caller and `peak-rss check` as the lane's check.
+const VERDICT_SHA256: &str = "09139a0b281abc8d918ee423c3b6d783c82bee4b0339c6c4667cb72418728a0f";
 
 #[test]
 fn a_recording_identifies_its_source_interpreter_and_recorder() {
@@ -190,4 +197,229 @@ fn only_literal_atoms_and_greedy_repetitions_of_them_are_admitted() {
     for refused in syntax.into_iter().chain(classes).chain(escapes) {
         assert!(compile(refused.as_ref()).is_err(), "{refused}");
     }
+}
+
+fn built_hold() -> Option<super::hold::Hold> {
+    // SAFETY: a null attribute with size 0 and flag 1 asks the kernel for its Landlock ABI version.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            1 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+        )
+    };
+    if abi < 3 {
+        eprintln!("skipped: this kernel offers no Landlock ABI 3, {abi}");
+        return None;
+    }
+    let crate_dir =
+        crate::paths::realpath(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let directory = crate_dir.join("src");
+    if let Some(above) = crate_dir
+        .ancestors()
+        .find(|above| std::fs::read_dir(above).is_err())
+    {
+        eprintln!(
+            "skipped: the hold lists {}, which this user cannot list",
+            above.display()
+        );
+        return None;
+    }
+    let tmpdir = crate_dir.join("tests");
+    let hold = super::hold::Hold::build(
+        directory.as_os_str().as_encoded_bytes(),
+        Some(tmpdir.as_os_str()),
+        None,
+    )
+    .unwrap_or_else(|reason| panic!("{}", String::from_utf8_lossy(&reason)));
+    Some(hold)
+}
+
+#[test]
+fn every_descriptor_of_a_built_hold_closes_on_exec() {
+    let Some(hold) = built_hold() else {
+        return;
+    };
+    for descriptor in hold.descriptors() {
+        // SAFETY: `descriptor` stays open while `hold` lives.
+        let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+        assert!(
+            flags >= 0,
+            "{descriptor}: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{descriptor}");
+    }
+}
+
+/// With `copy`, a second writer of the report pipe, open through each read, the nonblocking reader
+/// reads an empty pipe as no refusal and 8 bytes as `Reported::Call(1, 7)`.
+#[test]
+fn a_report_read_ends_at_the_bytes_the_pipe_holds_while_a_writer_copy_stays_open() {
+    use super::hold::{Reported, reported, start_refused};
+    use std::os::fd::{FromRawFd, OwnedFd};
+    for bytes in [
+        None,
+        Some([1u32.to_ne_bytes(), 7i32.to_ne_bytes()].concat()),
+    ] {
+        let Some(hold) = built_hold() else {
+            return;
+        };
+        let [_, reader, writer] = hold.descriptors();
+        // SAFETY: `reader` stays open while `hold` lives, and `fcntl` takes integers by value.
+        let flags = unsafe { libc::fcntl(reader, libc::F_GETFL) };
+        assert_eq!(flags & libc::O_NONBLOCK, libc::O_NONBLOCK, "{flags}");
+        // SAFETY: `writer` stays open while `hold` lives; a nonnegative result is a new descriptor
+        // that `copy` alone owns.
+        let copy = unsafe { libc::fcntl(writer, libc::F_DUPFD_CLOEXEC, 3) };
+        assert!(copy >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `copy` is the open descriptor made above, owned here alone.
+        let mut copy = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(copy) });
+        match bytes {
+            None => assert!(!start_refused(hold)),
+            Some(bytes) => {
+                std::io::Write::write_all(&mut copy, &bytes).unwrap();
+                let report = reported(hold.started()).unwrap();
+                assert_eq!(report, Reported::Call(1, 7));
+            }
+        }
+        drop(copy);
+    }
+}
+
+/// For a basename outside UTF-8, `recorded` closes the opened record and refuses with no row where
+/// the close succeeds, and gives the close's error where it fails; a UTF-8 basename gets its row.
+#[test]
+fn a_record_beside_a_non_utf8_basename_is_closed_and_its_close_error_kept() {
+    use super::run::recorded;
+    use std::io;
+    let closed = |result: io::Result<()>| move |_: Vec<u8>| result;
+    let odd = b"a\xff";
+    let refused = recorded(Ok(Vec::new()), closed(Ok(())), odd, (0, 1));
+    assert_eq!(refused.unwrap_err(), "binary basename is not UTF-8");
+    let failed = recorded(
+        Ok(Vec::new()),
+        closed(Err(io::ErrorKind::Other.into())),
+        odd,
+        (0, 1),
+    );
+    assert_eq!(failed.unwrap().unwrap_err().kind(), io::ErrorKind::Other);
+    let unopened = recorded::<Vec<u8>>(
+        Err(io::ErrorKind::NotFound.into()),
+        closed(Ok(())),
+        odd,
+        (0, 1),
+    );
+    assert_eq!(
+        unopened.unwrap().unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    let mut row = Vec::new();
+    let mut kept = |file: &mut Vec<u8>| -> io::Result<()> {
+        row.extend_from_slice(file);
+        Ok(())
+    };
+    let appended = recorded(Ok(Vec::new()), |mut file| kept(&mut file), b"bin", (3, 9));
+    assert!(matches!(appended, Ok(Ok(()))));
+    assert_eq!(row, b"bin\texit 3\t9\n");
+}
+
+#[test]
+fn the_parents_of_a_path_are_its_own_prefixes_nearest_first() {
+    use super::hold::parents;
+    type Pairs = &'static [(&'static [u8], &'static [u8])];
+    let rows: [(&[u8], Pairs); 4] = [
+        (b"/", &[]),
+        (b"/a", &[(b"/", b"a")]),
+        (b"//x", &[(b"//", b"x")]),
+        (
+            b"/a/bc/d",
+            &[(b"/a/bc", b"d"), (b"/a", b"bc"), (b"/", b"a")],
+        ),
+    ];
+    for (path, expected) in rows {
+        assert_eq!(parents(path).collect::<Vec<_>>(), expected, "{path:?}");
+    }
+    let names = 15_000;
+    let deep = b"/x".repeat(names);
+    let mut count = 0;
+    for (index, (parent, name)) in parents(&deep).enumerate() {
+        let end = (2 * (names - 1 - index)).max(1);
+        assert_eq!(parent.as_ptr(), deep.as_ptr());
+        assert_eq!(parent, &deep[..end]);
+        assert_eq!(name, b"x");
+        count += 1;
+    }
+    assert_eq!(count, names);
+}
+
+#[test]
+fn a_refused_kill_names_the_send_and_waits_for_the_child_no_longer_than_its_grace() {
+    use super::hold::stopped;
+    use std::io;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let start = |program: &str, args: &[&str]| {
+        let child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        (child, pid)
+    };
+    let refused = |_| Err(io::Error::from_raw_os_error(libc::EPERM));
+    let grace = Duration::from_millis(200);
+    let (mut child, ended) = start("/bin/true", &[]);
+    let (call, error) = stopped(ended, refused, Duration::from_secs(60)).unwrap_err();
+    assert_eq!((call, error.raw_os_error()), ("kill", Some(libc::EPERM)));
+    assert_eq!(child.wait().unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    let (mut child, running) = start("/bin/sleep", &["600"]);
+    let began = Instant::now();
+    let (call, _) = stopped(running, refused, grace).unwrap_err();
+    assert_eq!(call, "kill");
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(child.try_wait().unwrap(), None);
+    child.kill().unwrap();
+    assert!(child.wait().is_ok());
+    let (mut child, running) = start("/bin/sleep", &["600"]);
+    let killed = |pid| {
+        // SAFETY: `pid` names `child`, which stays unreaped until `stopped` waits for it.
+        if unsafe { libc::kill(pid, libc::SIGKILL) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    assert_eq!(stopped(running, killed, grace).unwrap(), None);
+    assert_eq!(child.wait().unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    let (call, error) = stopped(1, refused, grace).unwrap_err();
+    assert_eq!(
+        (call, error.raw_os_error()),
+        ("waitpid", Some(libc::ECHILD))
+    );
+}
+
+#[test]
+fn a_report_descriptor_that_cannot_be_read_is_named_the_report() {
+    use super::hold::{reason, reported};
+    use std::os::fd::OwnedFd;
+    let directory = std::fs::File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let reader = std::io::PipeReader::from(OwnedFd::from(directory));
+    let error = reported(reader).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EISDIR));
+    assert_eq!(
+        reason(Err(error)),
+        Some(b"the report: Is a directory".to_vec())
+    );
 }

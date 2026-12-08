@@ -3,13 +3,18 @@
 #![cfg(target_os = "linux")]
 
 mod checks;
+mod corpus;
 mod errors;
 mod fixture;
 mod group;
+mod hold;
 mod raw;
+mod recorder;
+mod replay;
 mod roles;
 mod runs;
 mod start;
+mod tool;
 
 use crate::{
     restart::{bounded, executable, shell_token, shell_word},
@@ -29,7 +34,7 @@ const PLACE: &str = "KESTRIKE_PEAK_CASE";
 
 fn files() -> Scratch {
     let root = Scratch::new("peak");
-    for role in ["runner", "memory"] {
+    for role in ["runner", "memory", "prober", "changer"] {
         let script = format!(
             "#!/bin/sh\n{PLACE}={}\nexport {PLACE}\n{}: > \"${{{PLACE}}}/{role}.args\" || exit 125\nfor arg do printf '%s\\0' \"$arg\" >> \"${{{PLACE}}}/{role}.args\" || exit 125; done\nexec {} --exact peak_rss::roles::{role} --nocapture 3>&1 >/dev/null\n",
             shell_word(&root.0),

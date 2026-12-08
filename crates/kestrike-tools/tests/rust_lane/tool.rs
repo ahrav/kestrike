@@ -1,0 +1,126 @@
+//! [`host`] starts `bash scripts/tool.sh peak-rss run true` once for the test executable, as the
+//! workspace lane's step `tool` does, with its record at the null device and up to [`BUILD`] for
+//! the launcher's build, and then reads the pinned stable's host target with `rustc -vV`. The
+//! cases whose lane lines start the tool through the launcher reuse the binary under
+//! `target/tools/<host>/debug/` of this tree. Every start here and in those lines takes
+//! `RUSTUP_HOME` and `CARGO_HOME` from [`homes`], so a lane line under a scratch `HOME` finds the
+//! caller's toolchains.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use crate::pre_push_checks::push::top;
+use crate::restart::bounded;
+use crate::rust_lane::suite::first;
+use crate::rust_lane_workflows::workflow::{WORKFLOW, read};
+
+/// The bound of the launcher's call, which can hold a cold build of the tools' binary.
+const BUILD: Duration = Duration::from_secs(1800);
+
+/// The bound of the `rustc -vV` that names the host target.
+const PROBE: Duration = Duration::from_secs(60);
+
+/// The launcher's last line where it exits 127 for a missing `rustup` or pinned toolchain.
+const MISSING: &str = r"\Atool\.sh: (?:no rustup on PATH|the pinned toolchain \S+ is not installed; install it with: rustup toolchain install \S+)\z";
+
+/// `FOUND` caches this result of the launcher's call and the probe for the test executable.
+enum Found {
+    /// The host target that names the binary's directory.
+    Host(String),
+    /// The launcher's line for a missing toolchain or `rustup`.
+    Missing(String),
+    /// A diagnostic: the exit code and standard error of a failed launcher call, or the standard
+    /// error of a probe that named no host target.
+    Failed(String),
+}
+
+static FOUND: OnceLock<Found> = OnceLock::new();
+
+/// `homes` is `RUSTUP_HOME` and `CARGO_HOME` as this test process resolves them, each an absolute
+/// path: the variable's value, or `.rustup` and `.cargo` under `HOME` where it is unset or empty,
+/// joined to the working directory where it is relative.
+///
+/// # Panics
+///
+/// `homes` panics if `HOME` is unset and either variable is unset or empty, or if the working
+/// directory cannot be read.
+pub(crate) fn homes() -> [(&'static str, PathBuf); 2] {
+    let at = std::env::current_dir().expect("the working directory reads");
+    [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")].map(|(name, default)| {
+        let value = std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let home = std::env::var_os("HOME").expect("the test process has a HOME");
+                PathBuf::from(home).join(default)
+            });
+        (name, at.join(value))
+    })
+}
+
+fn found() -> Found {
+    let mut launcher = Command::new("bash");
+    launcher
+        .arg(top().join("scripts/tool.sh"))
+        .args(["peak-rss", "run", "true"])
+        .current_dir(top())
+        .env("PEAK_RSS_RECORD", "/dev/null")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .envs(homes())
+        .stdin(Stdio::null());
+    let ended = bounded(launcher, BUILD);
+    let stderr = String::from_utf8_lossy(&ended.stderr).into_owned();
+    let last = stderr.lines().last().unwrap_or_default();
+    let missing = regex::Regex::new(MISSING).expect("the pattern compiles");
+    match ended.status.code() {
+        Some(0) => {}
+        Some(127) if missing.is_match(last) => return Found::Missing(last.to_owned()),
+        code => {
+            return Found::Failed(format!(
+                "the launcher's first call of peak-rss ended {code:?}: {stderr}"
+            ));
+        }
+    }
+    let stable = first(r#"(?m)^  STABLE: "([^"\n]+)"$"#, &read(WORKFLOW))[1].to_owned();
+    let mut probe = Command::new("rustc");
+    probe
+        .arg(OsString::from(format!("+{stable}")))
+        .arg("-vV")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .envs(homes())
+        .stdin(Stdio::null());
+    let probed = bounded(probe, PROBE);
+    let text = String::from_utf8_lossy(&probed.stdout);
+    let host = regex::Regex::new(r"(?m)^host: (\S+)$").expect("the pattern compiles");
+    match host.captures(&text) {
+        Some(named) if probed.status.success() => Found::Host(named[1].to_owned()),
+        _ => Found::Failed(format!(
+            "rustc +{stable} -vV gave no host target: {}",
+            String::from_utf8_lossy(&probed.stderr)
+        )),
+    }
+}
+
+/// `host` is the host target of the tools' binary that the launcher's call built, or `None` with
+/// a `skipped:` line on standard output where the launcher found no `rustup` or no pinned
+/// toolchain.
+///
+/// # Panics
+///
+/// `host` panics where the launcher's call or the probe failed another way, with its output, and
+/// where either did not end inside its bound.
+pub(crate) fn host() -> Option<String> {
+    match FOUND.get_or_init(found) {
+        Found::Host(host) => Some(host.clone()),
+        Found::Missing(line) => {
+            println!(
+                "skipped: the lane's lines start the tool peak-rss through the launcher: {line}"
+            );
+            None
+        }
+        Found::Failed(output) => panic!("{output}"),
+    }
+}

@@ -52,14 +52,14 @@ enum Streams {
     Null,
 }
 
-fn lane_script() -> String {
+pub(crate) fn lane_script() -> String {
     let path = top().join("scripts/rust-lane.sh");
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 /// `cut` returns each function `names` lists, in that order, from the text `\nNAME() {` of
 /// `script` through the next `\n}\n`. It panics if either delimiter is missing.
-fn cut(script: &str, names: &[&str]) -> String {
+pub(crate) fn cut(script: &str, names: &[&str]) -> String {
     names
         .iter()
         .map(|name| {
@@ -298,13 +298,13 @@ fn listed(
     Some(Text::from(text).strip().to_string())
 }
 
-/// `await_untracked` looks every [`LOOK`] until [`scanned`] finds no process with `lane`'s marker
-/// or [`HANG`] has passed on the monotonic clock from its first look. A process sent `TERM` or
-/// `KILL` can stand in `/proc` for as long as the host takes to run it once, so the caller judges
-/// the processes that remain behind this wait.
-pub(crate) fn await_untracked(lane: &Lane) {
+/// `await_untracked` looks every [`LOOK`] until [`scanned`] finds at most `left` processes with
+/// `lane`'s marker or [`HANG`] has passed on the monotonic clock from its first look. A process sent
+/// `TERM` or `KILL` can stand in `/proc` for as long as the host takes to run it once, so the caller
+/// judges the processes that remain behind this wait.
+pub(crate) fn await_untracked(lane: &Lane, left: usize) {
     let begun = Instant::now();
-    while !scanned(lane.marker()).expect("/proc lists").is_empty() && begun.elapsed() < HANG {
+    while scanned(lane.marker()).expect("/proc lists").len() > left && begun.elapsed() < HANG {
         thread::sleep(LOOK);
     }
 }
@@ -458,7 +458,7 @@ fn a_stop_between_a_leader_s_reap_and_its_drain_kills_the_group_at_once() {
         "the stop waited for a leader already reaped, or left the group's member running",
     );
     assert_eq!(ran.code, Some(143), "{}", ran.stderr);
-    await_untracked(&lane);
+    await_untracked(&lane, 0);
     assert_eq!(lane.read("exit.txt"), "143\n");
     assert_eq!(tracked(&lane), [], "the group's member survived the stop");
 }
@@ -498,7 +498,7 @@ fn a_stop_whose_term_ends_the_leader_ahead_of_the_wait_for_it_sits_out_no_grace(
         !ran.stderr.contains("no such job"),
         "the handler waited for a process ID that named no job"
     );
-    await_untracked(&lane);
+    await_untracked(&lane, 0);
     assert_eq!(lane.read("exit.txt"), "143\n");
     assert_eq!(tracked(&lane), [], "a process of the stopped lane remains");
 }
@@ -641,7 +641,7 @@ fn a_stop_while_a_deadline_starts_its_command_and_its_timer_leaves_neither() {
             lane.path("stopped").exists(),
             "{started}: the stop handler sent the command no TERM"
         );
-        await_untracked(&lane);
+        await_untracked(&lane, 0);
         assert_eq!(
             tracked(&lane),
             [],
@@ -786,7 +786,7 @@ fn each_arm_of_a_drained_deadline_cleans_the_group_once_and_sends_nothing_to_it_
     );
     // `deadline` sends the timer `TERM` and returns at once, so the scan can still list the timer
     // here; the timer's limit is longer than the wait.
-    await_untracked(&lane);
+    await_untracked(&lane, 0);
     assert_eq!(
         tracked(&lane),
         [],
