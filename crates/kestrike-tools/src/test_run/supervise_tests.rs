@@ -1012,6 +1012,11 @@ fn timed_in(
     )
 }
 
+/// The leader is a shell that ignores SIGTERM and writes the wait status of its child, a `sleep`
+/// with SIGTERM at its default, to `ended` in the scratch directory. The stop's SIGTERM reaches
+/// both. A status of 128 plus SIGTERM shows that this signal ended the `sleep`, and the file shows
+/// that the shell survived SIGTERM long enough to record the status. A `sleep` that outlives the
+/// SIGTERM holds the shell in its wait until the group's SIGKILL ends both, which leaves no file.
 #[test]
 fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
     let scratch = Scratch::new("test-run-expiry");
@@ -1021,19 +1026,19 @@ fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
         &scratch,
         &Interrupt::new(),
         &words(&[
-            "/usr/bin/env",
-            "--default-signal=TERM",
-            "/usr/bin/sleep",
-            "60",
+            "/bin/sh",
+            "-c",
+            "trap '' TERM; /usr/bin/env --default-signal=TERM /usr/bin/sleep 60; echo \"$?\" > ended",
         ]),
         Some(Duration::from_millis(200)),
         &mut |child| pinned = Some(Pinned::child(child)),
     );
     assert!(matches!(outcome, Ok(super::Timed::Expired)), "{outcome:?}");
     assert!(begun.elapsed() >= Duration::from_millis(200));
-    assert!(
-        begun.elapsed() < super::GRACE,
-        "SIGTERM ends the sleep at once"
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("ended")).ok(),
+        Some(format!("{}\n", 128 + libc::SIGTERM)),
+        "SIGTERM ends the sleep, and the shell exits with no SIGKILL"
     );
     assert!(
         pinned.expect("the hook ran").reaped(),
