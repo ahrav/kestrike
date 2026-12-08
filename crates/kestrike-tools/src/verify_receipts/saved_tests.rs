@@ -6,6 +6,7 @@ use std::os::unix::fs::symlink;
 use super::{open_evidence, receipt_report, save_receipt};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
+use crate::verify_receipts::domains::BARRIERS;
 use crate::verify_receipts::receipt::{COMMITTED, LaneRun, ci_of};
 use crate::verify_receipts::shared::{Crash, read_json, same_json};
 
@@ -92,4 +93,41 @@ fn an_evidence_tree_with_a_link_and_a_file_at_the_directorys_name_are_faults() {
         fault.ends_with("is a symbolic link or no directory"),
         "{fault}"
     );
+}
+
+#[test]
+fn a_barrier_receipt_of_no_shape_is_a_crash_and_leaves_no_file() {
+    let scratch = Scratch::new("saved");
+    let declaration = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(BARRIERS);
+    fs::create_dir_all(scratch.0.join(BARRIERS).parent().unwrap()).unwrap();
+    fs::copy(declaration, scratch.0.join(BARRIERS)).unwrap();
+    let evidence = scratch.0.join("evidence");
+    open_evidence(&evidence, true).unwrap();
+    let report = r#"{"credited": false, "identity": {"revision": 3}}"#;
+    fs::write(evidence.join("report.json"), report).unwrap();
+    let inventory = json::parse(INVENTORY).unwrap();
+    let (job, revision, ci) = (Text::from("barriers"), Text::from("r1"), ci_of(|_| None));
+    let lane = LaneRun {
+        top: &scratch.0,
+        inventory: &inventory,
+        job: &job,
+        module: None,
+        revision: &revision,
+        ci: &ci,
+    };
+    let fault = save_receipt(&lane, &evidence, &no_gap).unwrap_err();
+    assert_eq!(
+        fault.to_string(),
+        "Crash: the receipt derived from the barrier lane's evidence: the receipt's revision is int, not str or NoneType"
+    );
+    assert!(!evidence.join("receipt.json").exists());
+    // A scan with a text revision writes the derived receipt and returns the scan's refusals.
+    let report = report.replace("3", r#""r1""#);
+    fs::write(evidence.join("report.json"), report).unwrap();
+    let (receipt, scanned) = save_receipt(&lane, &evidence, &no_gap).unwrap();
+    assert_eq!(scanned[0].code, "raw-failed");
+    let read = read_json(&evidence.join("receipt.json")).unwrap();
+    assert!(same_json(&read, &receipt));
 }
