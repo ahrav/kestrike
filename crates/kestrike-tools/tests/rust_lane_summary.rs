@@ -106,12 +106,41 @@ fn absent(path: &Path) {
 }
 
 #[track_caller]
-fn revision(lane: &Lane) -> String {
+fn revision(lane: &Lane, root: &Path) -> String {
     let mut command = lane.command("git");
-    command.args(["rev-parse", "HEAD"]).current_dir(top());
+    command.args(["rev-parse", "HEAD"]).current_dir(root);
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{step:?}");
     step.stdout.trim().to_owned()
+}
+
+#[track_caller]
+fn committed_checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
+    let root = checkout(lane, sources);
+    for words in [
+        &["init", "-q"][..],
+        &["add", "-A"][..],
+        &[
+            "-c",
+            "user.name=case",
+            "-c",
+            "user.email=case@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "case",
+        ][..],
+    ] {
+        let mut command = lane.command("git");
+        command
+            .args(words)
+            .current_dir(&root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null");
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(0), "{words:?}: {step:?}");
+    }
+    root
 }
 
 fn checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
@@ -291,10 +320,11 @@ fn workspace_report(verdict: &str, reason: &str, put_tests: Option<u32>) -> Stri
 #[test]
 fn the_workspace_summary_names_the_executed_witnesses() {
     let lane = Lane::new();
+    let root = committed_checkout(&lane, &[]);
     let evidence = evidence_dir(&lane);
     let report = evidence.join("report.json");
     write(&report, &workspace_report("credited", "null", Some(36)));
-    let credited = summarized(&lane, top(), &["workspace"]);
+    let credited = summarized(&lane, &root, &["workspace"]);
     holds(&credited, "### Workspace suite: selection credited");
     let per_crate = concat!(
         "- 1696 executed; ignored per crate: 0 campaign-monitor, 0 campaign-supervisor, ",
@@ -302,7 +332,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
         "0 kept-threads, 0 source-anchors, 0 spdk-sys",
     );
     holds(&credited, per_crate);
-    let revision = revision(&lane);
+    let revision = revision(&lane, &root);
     let census = format!("- revision {revision}; census baseline {BASELINE}");
     holds(&credited, &census);
     let witnessed = concat!(
@@ -319,7 +349,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
     let trap = "rust-lane.sh failed at line 246: bash scripts/tool.sh select-tests run";
     write(&failure, &format!("{trap}\n"));
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["workspace"]);
+    let summary = summarized(&lane, &root, &["workspace"]);
     holds(
         &summary,
         "### Workspace suite: selection execution mismatch",
@@ -334,7 +364,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
     unlink(&report, false);
     unlink(&failure, false);
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["workspace"]);
+    let summary = summarized(&lane, &root, &["workspace"]);
     holds(
         &summary,
         &format!("### Workspace suite: red\n- revision {revision}\n- listing not reached"),
@@ -344,7 +374,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
     write(&failure, &format!("{trap}\n"));
     write(&report, &workspace_report("credited", "null", None));
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["workspace"]);
+    let summary = summarized(&lane, &root, &["workspace"]);
     holds(&summary, "### Workspace suite: red\n");
     whole(&summary, &format!("- reason: {trap}"));
     write(
@@ -352,7 +382,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
         &workspace_report("execution mismatch", r#""the run exited 101""#, Some(35)),
     );
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["workspace"]);
+    let summary = summarized(&lane, &root, &["workspace"]);
     holds(
         &summary,
         "### Workspace suite: selection execution mismatch",
@@ -366,7 +396,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
     );
     unlink(&report, false);
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["workspace"]);
+    let summary = summarized(&lane, &root, &["workspace"]);
     holds(
         &summary,
         &format!(
@@ -391,12 +421,19 @@ fn loom_report(module: &str, count: u32) -> String {
 #[test]
 fn the_loom_summary_names_the_registry_ignores() {
     let lane = Lane::new();
+    let credit_model =
+        fs::read_to_string(top().join("crates/kestrike/src/storage/credit_model.rs"))
+            .expect("the module reads");
+    let root = committed_checkout(
+        &lane,
+        &[("crates/kestrike/src/storage/credit_model.rs", &credit_model)],
+    );
     let evidence = evidence_dir(&lane);
     write(
         &evidence.join("report.json"),
         &loom_report("credit_model", 8),
     );
-    let summary = summarized(&lane, top(), &["loom", "credit_model"]);
+    let summary = summarized(&lane, &root, &["loom", "credit_model"]);
     let ignored = member(committed(), "loom")
         .and_then(|loom| member(loom, "credit_model"))
         .and_then(|module| member(module, "ignored"))
@@ -521,6 +558,7 @@ fn the_genmc_summary_names_the_records_its_receipt_credits() {
 #[test]
 fn the_miri_summary_states_its_detectors_and_limits() {
     let lane = Lane::new();
+    let root = committed_checkout(&lane, &[]);
     let evidence = evidence_dir(&lane);
     let inventory = top().join("scripts/test-inventory.json");
     let text = fs::read_to_string(&inventory)
@@ -545,7 +583,7 @@ fn the_miri_summary_states_its_detectors_and_limits() {
     let control = "storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter";
     let controls = evidence.join("controls.txt");
     write(&controls, &format!("{control}\t1\tfound\n"));
-    let credited = summarized(&lane, top(), &["miri"]);
+    let credited = summarized(&lane, &root, &["miri"]);
     for line in [
         "### Miri ownership corpus: selection credited".to_owned(),
         format!(
@@ -571,7 +609,7 @@ fn the_miri_summary_states_its_detectors_and_limits() {
         ),
     );
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["miri"]);
+    let summary = summarized(&lane, &root, &["miri"]);
     holds(&summary, "### Miri ownership corpus: red");
     holds(
         &summary,
@@ -590,7 +628,7 @@ fn the_miri_summary_states_its_detectors_and_limits() {
     );
     unlink(&evidence.join("failure.txt"), false);
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["miri"]);
+    let summary = summarized(&lane, &root, &["miri"]);
     let heading = summary.split('\n').next().unwrap_or_default();
     holds(heading, "credited");
 }
@@ -624,8 +662,9 @@ fn fuzz_record(runs: u32, campaign: bool, parsers: Option<&[&str]>) -> String {
 #[test]
 fn the_fuzz_summary_names_the_revision_on_both_verdicts() {
     let lane = Lane::new();
+    let root = committed_checkout(&lane, &[]);
     let evidence = evidence_dir(&lane);
-    let revision = revision(&lane);
+    let revision = revision(&lane, &root);
     let both: &[&str] = &["record", "wire"];
     let full = fuzz_record(1000, true, Some(both));
     let unfinished = "- reason: the run did not finish";
@@ -677,7 +716,7 @@ fn the_fuzz_summary_names_the_revision_on_both_verdicts() {
             write(&evidence.join("failure.txt"), "the fuzz run exited 1\n");
         }
         unlink(&lane.path("summary.md"), true);
-        let summary = summarized_as(&lane, top(), &["fuzz"], &row);
+        let summary = summarized_as(&lane, &root, &["fuzz"], &row);
         let heading =
             format!("### Frame, campaign and parser fuzz: {verdict}\n- revision {revision}\n");
         assert!(
