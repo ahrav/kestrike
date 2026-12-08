@@ -91,6 +91,7 @@ pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 pub const DISPATCH: Dispatch = Dispatch(&[
     ("mint", &super::mint::FAMILY),
     ("overlap", &super::overlap::FAMILY),
+    ("session", &super::session::FAMILY),
 ]);
 
 /// Ordered cases and the normalized witness texts from their load.

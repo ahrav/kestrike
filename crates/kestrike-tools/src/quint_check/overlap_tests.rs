@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
-use super::super::{Command, DISPATCH, recorded_tests};
+use super::super::{Command, DISPATCH, Dispatch, mint, recorded_tests};
 use super::*;
 use crate::json::Value;
 use crate::red_green::tree::blob_id;
@@ -300,22 +300,23 @@ fn an_empty_or_unclosed_model_text_or_none_refuses_ahead_of_every_case() {
         "overlap: the cases read the witnesses of overlap.qnt"
     );
     let root = crate::paths::tests::Scratch::new("overlap-entry");
+    const BOTH: Dispatch = Dispatch(&[("mint", &mint::FAMILY), ("overlap", &FAMILY)]);
     std::fs::write(root.0.join("overlap.qnt"), "\"").unwrap();
-    let entry = DISPATCH.cases(&root.0).unwrap_err().to_string();
+    let entry = BOTH.cases(&root.0).unwrap_err().to_string();
     assert!(
         entry.starts_with(&format!("{}: ", root.0.join("mint.qnt").display())),
         "{entry}"
     );
     std::fs::remove_file(root.0.join("overlap.qnt")).unwrap();
     std::fs::copy(source().join("mint.qnt"), root.0.join("mint.qnt")).unwrap();
-    let entry = DISPATCH.cases(&root.0).unwrap_err().to_string();
+    let entry = BOTH.cases(&root.0).unwrap_err().to_string();
     assert!(
         entry.starts_with(&format!("{}: ", root.0.join("overlap.qnt").display())),
         "{entry}"
     );
     std::fs::write(root.0.join("overlap.qnt"), "\"").unwrap();
     assert_eq!(
-        DISPATCH.cases(&root.0).unwrap_err().to_string(),
+        BOTH.cases(&root.0).unwrap_err().to_string(),
         "overlap: line 1: an unclosed string or comment"
     );
 }

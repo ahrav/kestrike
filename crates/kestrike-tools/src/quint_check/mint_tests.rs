@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::super::case_tests::{array, fields, object, text};
-use super::super::{DISPATCH, recorded_tests};
+use super::super::{DISPATCH, Dispatch, recorded_tests};
 use super::*;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
@@ -55,6 +55,11 @@ fn generated() -> Vec<Case> {
         .collect();
     assert_eq!(cases, cases_with(Some(&model()), MUTANTS).unwrap());
     cases
+}
+
+fn mint_dispatch() -> Dispatch {
+    let entry = DISPATCH.0.iter().find(|(name, _)| *name == "mint").unwrap();
+    Dispatch(std::slice::from_ref(entry))
 }
 
 #[test]
@@ -276,9 +281,12 @@ fn the_model_copy_takes_each_mutation_target_once_and_reads_strict_utf8() {
     let path = root.0.join("mint.qnt");
     let error = std::fs::read_to_string(&path).unwrap_err();
     assert_eq!(invalid, format!("{}: {error}", path.display()));
-    assert_eq!(DISPATCH.cases(&root.0).unwrap_err().to_string(), invalid);
+    assert_eq!(
+        mint_dispatch().cases(&root.0).unwrap_err().to_string(),
+        invalid
+    );
     std::fs::remove_file(root.0.join("mint.qnt")).unwrap();
-    let entry = DISPATCH.cases(&root.0).unwrap_err().to_string();
+    let entry = mint_dispatch().cases(&root.0).unwrap_err().to_string();
     assert!(
         entry.starts_with(&format!("{}: ", root.0.join("mint.qnt").display())),
         "{entry}"
@@ -343,13 +351,7 @@ fn the_witnesses_are_the_model_lines_of_the_pattern_in_file_order() {
     assert_eq!(reach_names(&made), want);
     let root = Scratch::new("mint-witnesses");
     std::fs::write(root.0.join("mint.qnt"), MADE).unwrap();
-    std::fs::copy(source().join("overlap.qnt"), root.0.join("overlap.qnt")).unwrap();
-    let listed: Vec<_> = DISPATCH
-        .cases(&root.0)
-        .unwrap()
-        .into_iter()
-        .filter(|c| c.fields().family == "mint")
-        .collect();
+    let listed = mint_dispatch().cases(&root.0).unwrap();
     assert_eq!(listed, made);
 }
 
