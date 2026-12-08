@@ -7,19 +7,11 @@ use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::run::{Reading, Run};
 use crate::chaos_contract::values::{Rows, as_dict, as_list, get, is_string, row_id, text, under};
 use crate::json::{Integer, Object, Text, Value};
-use crate::python::{equal, repr_3_9, str_of};
+use crate::python::{equal, repr_3_9, str_3_9, str_of};
 use crate::text::text;
 
-/// `shown` is Python's `str` of `value` with a container's members written by [`repr_3_9`].
-pub(super) fn shown(value: &Value) -> Text {
-    match value {
-        Value::String(text) => text.clone(),
-        other => Text::from(repr_3_9(other)),
-    }
-}
-
 pub(super) fn detail(receipt: &Object) -> Text {
-    receipt.get("detail").map(shown).unwrap_or_default()
+    receipt.get("detail").map(str_3_9).unwrap_or_default()
 }
 
 pub(super) fn outcome(receipt: &Object, word: &str) -> bool {
@@ -225,7 +217,7 @@ impl Checker {
             })
             .collect();
         let valid: Vec<&Run> = every.iter().copied().filter(|run| valid(run)).collect();
-        let expect = shown(get(control, "expect"));
+        let expect = str_3_9(get(control, "expect"));
         let met = valid
             .iter()
             .copied()
@@ -257,7 +249,7 @@ impl Checker {
                     || (valid(run)
                         && outcome(receipt, "held")
                         && text(&expect)
-                        && detail(receipt).contains(&shown(&expect)))
+                        && detail(receipt).contains(&str_3_9(&expect)))
             });
         if !witnessed {
             let detail = text!(
@@ -275,7 +267,7 @@ impl Checker {
         if every {
             let detail = text!(
                 "no control run of ",
-                shown(get(&control, "scenario")),
+                str_3_9(get(&control, "scenario")),
                 " with the row's defect has a receipt for this invariant. A run started without its defect \
                  records mode live and counts as a witness"
             );
