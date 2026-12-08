@@ -4943,6 +4943,20 @@ class Aggregate(unittest.TestCase):
         self.assertFalse(complete)
         self.assertIn("which the schedule event does not select", lanes["barriers"]["reason"])
 
+    def test_a_fork_whose_fault_cannot_be_written_ends_by_os_exit(self):
+        class Unwritten(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+        marker = Path(self.tmp.name) / "ended-normally"
+        def call():
+            atexit.register(marker.touch)
+            raise Unwritten()
+        with self.assertRaises(verify.Crash) as raised:
+            verify.contained(call, "an unwritten fault")
+        self.assertEqual(("ended with wait status 256 and no result" in str(raised.exception), marker.exists()), (True, False))
+        subprocess.run([sys.executable, "-c", f"import atexit, pathlib; atexit.register(pathlib.Path({str(marker)!r}).touch)"], check=True)
+        self.assertTrue(marker.exists())
+
     def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
         self.fast()
         self.barriers()
