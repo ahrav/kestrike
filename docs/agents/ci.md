@@ -56,9 +56,16 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it, `scripts/peak-rss.py` and
    `scripts/select-tests.py`. A held process mounts nothing, not in a
-   user namespace of its own either, so the one case of the suite that
+   user namespace of its own either, so the one case of the kernel
+   crate's suite that
    mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
-   its body. The lane therefore runs that case outside the hold in every
+   its body. The six cases of
+   `crates/kestrike-tools/tests/rust_lane/group_number.rs` that start a
+   PID namespace with a `/proc` of its own print `not run` under the
+   hold and pass without their bodies too; no step runs them outside it.
+   The test harness keeps the output of a passing case, so `run.txt`
+   shows each of the six as `ok` with no `not run` line.
+   The lane therefore runs `MOUNT_CASE` outside the hold in every
    run, held or not, ahead of the suite and so ahead of the suite's
    evidence, fails where that run changed, removed or replaced a file
    that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
@@ -768,7 +775,8 @@ when the step's test selection or the nightly pin changes.
   other records do: a
   lineage names one build's archives, and the build script and the lanes
   refuse an install that measures other archives, the stub installs of
-  `scripts/test-rust-lane.py` among them. `install.sh build` ends by writing
+  `scripts/test-rust-lane.py` and of
+  `crates/kestrike-tools/tests/rust_lane_native.rs` among them. `install.sh build` ends by writing
   its build's lineage into the checkout's record; leave that change
   uncommitted. A change of the install's headers needs the record made again
   with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
@@ -3385,39 +3393,52 @@ require:
   a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`.
   On a host other than Linux the row prints that the cases run on Linux alone
   and runs nothing;
-- the unit cases of the TLC runner's library module,
-  `cargo test --locked --package kestrike-tools --lib -- tla_check::`,
+- the unit cases of the TLC runner's library module and of the TLC judge's,
+  `cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::`,
   built into `target/tools` as the host stop controller's row above is, last
-  in the run order. Each recorded document of the module
-  (`case_recorded.json`, `configuration_recorded.json` and
-  `log_recorded.json` under `crates/kestrike-tools/src/tla_check/`) names the
+  in the run order. Each recorded document of the runner's module
+  (`archive_recorded.json`, `case_recorded.json`,
+  `configuration_recorded.json`, `definitions_recorded.json`,
+  `kill_recorded.json` and `log_recorded.json` under
+  `crates/kestrike-tools/src/tla_check/`) names the
   blob of `tla/check.py` it was recorded from, and of each other file its
   rows read, and the cases refuse a tree that holds another blob, so an edit
-  of the script fails them until each document is recorded again. A change
-  at or under `crates/kestrike-tools/src/tla_check/`, which holds the module,
-  its cases and the recorded documents, runs them at any tip; at a tip that
+  of the script fails them until each document is recorded again. Each
+  recorded document of the judge's module (`registry_recorded.json` under
+  `crates/kestrike-tools/src/judge_tlc/`) names under `blobs` the blob of
+  `scripts/judge-tlc.py` and of `tla/check.py`, and its cases refuse a tree
+  that holds another blob of either. A change
+  at or under `crates/kestrike-tools/src/tla_check/` or
+  `crates/kestrike-tools/src/judge_tlc/`, which hold the two modules,
+  their cases and the recorded documents, runs them at any tip; at a tip that
   holds the tools crate and lacks the cases, the library's test executable
   builds and the filter matches no case, and at a tip cut before the crate
   the row fails, as each Cargo row that runs at any tip does. A change to
-  `tla/check.py`, to
+  `scripts/judge-tlc.py`, to `tla/check.py`, to
   one of the four base configurations the generated configurations start
   from (`tla/Device.cfg`, `tla/Identity.cfg`, `tla/Lifecycle.cfg`,
-  `tla/Recovery.cfg`) or to `verification/tlc/expected.json`, the checker's
+  `tla/Recovery.cfg`), to one of the eight model files named by
+  `crates/kestrike-tools/src/tla_check/definitions_recorded.json`, or to
+  `verification/tlc/expected.json`, the checker's
   declaration of its cases, runs them at a tip that holds
   `crates/kestrike-tools/src/tla_check/mod.rs`, so a branch cut before the
   module runs nothing for this row. Where the row's command exits other than
   0, its entry in the list of failures holds the command and behind it what a
   change of the script owes:
-  `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
+  `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ and crates/kestrike-tools/src/judge_tlc/ again, and a change of scripts/judge-tlc.py each under crates/kestrike-tools/src/judge_tlc/, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
   The recorder of a document is the string its head holds as
   `recorded.command`, decoded from the JSON and saved alone as a file outside
-  the checkout. A writer commits the script's change and runs each of the
-  three files as `python3 -I -B` from the top of the clean checkout, under
-  Python 3.9.25, the release each head names as `python`, with its standard
-  output written outside the checkout. The recorders of the configuration
-  and of the log refuse another release; the recorder of the cases checks
-  none and writes the release it ran under into its head. Once every
-  recorder has run, the three outputs take the documents' places; a recorder
+  the checkout. A writer commits the script's change and runs each recorder
+  with `python3 -I -B` from the top of the clean checkout, under Python
+  3.9.25, the release each head names as `python`, with standard output
+  written outside the checkout, as a user whose file and directory modes
+  bind it: the judge's recorder records rows whose reads a mode of 0 denies
+  on a file, a listing and a search, so a process with `CAP_DAC_OVERRIDE` or
+  `CAP_DAC_READ_SEARCH`, root among them, records other results. Every
+  recorder, the runner's six and the judge's one, refuses another interpreter
+  release; the recorder of the archive also refuses another `zipfile.py` than
+  the one its text names by digest and another zlib than 1.2.11. Once every
+  recorder has run, the outputs take the documents' places; a recorder
   refuses a checkout that holds a change,
   so an output written over its document fails the next recorder. A
   recorder asserts what it expects of the script, the counts of its cases
@@ -3425,9 +3446,16 @@ require:
   changes the assertion in the saved file ahead of the run, and the new
   document holds the changed recorder as its `command`. A change of a base
   configuration alone owes the same recording of
-  `configuration_recorded.json`, the one document whose `inputs` name the
-  bases; `verification/tlc/expected.json` stands in no document, and the
-  cases compare it with the declared cases. The row
+  `configuration_recorded.json` and `kill_recorded.json`, the runner
+  documents whose `inputs` name the bases. The runner's documents hold no part
+  of `verification/tlc/expected.json`, and their cases compare it with the
+  declared cases; the judge's document holds the registry's and the bases'
+  texts and blobs as the record of its recording commit, and its cases read
+  neither file of the tree. A change confined to one of the eight models
+  requires a new recording of `definitions_recorded.json` and
+  `kill_recorded.json`; for a
+  registered model, its `Safety` conjuncts must match the ordered list under
+  `models` in `verification/tlc/expected.json`. The row
   prints the same sentence for a failure with another cause, as a case that
   a change of the module itself breaks. On a host other than Linux the row
   prints that the hook runs the cases on Linux alone and runs nothing, so a
@@ -3467,13 +3495,14 @@ four files those cases read from the tree: the selection judge and the
 inventory, the registry and the catalog that judge loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
-which no row names. The row of the TLC runner's library module runs with
-`--lib` and names the module's directory and the six files its cases read
-from the tree; its cases start no test executable again, so it names neither
+which no row names. The row of the TLC runner's and the TLC judge's library modules runs with
+`--lib` and names both modules' directories and the files their cases read
+from the tree; their cases start no test executable again, so it names neither
 directory of that helper. A case of
-`crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the script
-and the inputs each recorded document names and the base of each declared
-case, and fails where one of them does not select the row; it holds the six
+`crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the
+runner's script and the inputs each recorded document of the runner's module
+names, adds the judge's script, the registry and the base of each declared
+case, and fails where one of them does not select the row; it holds the
 files as a list of its own too, so a new file is added to that list and to
 the row's. A library
 module outside those lists that the cases compile against (`text`, `json`,
@@ -3588,19 +3617,50 @@ Git, by the lookup along the `PATH` its child receives that this section's first
 and a refused file ends it with exit 2.
 
 Any other Rust change runs no worktree check here, with three exceptions: a
-tip whose Verus inventory `git show` returns as bytes that are no UTF-8 JSON
+tip whose Verus inventory is a directory or holds bytes that are no UTF-8 JSON
 object, or whose `sources` is a number, a Boolean, `null` or a list holding a
 list or an object, runs reconciliation on any change; a tip whose links
-registry `git show` returns as bytes that are no UTF-8 JSON object, that lack
+registry is a directory or holds bytes that are no UTF-8 JSON object, that lack
 `models` or `rows`, or whose models, rows or anchors cannot be iterated or
 hold an item of another shape than the selector reads, runs the links check
 on any change; and a
 changed Rust path that holds a line feed runs the selection and admission
 checks. The first two apply on any nonempty diff from the comparison base,
-whatever path changed, and the third to `.rs` paths alone. A `git show` that
-runs and exits nonzero reads as an absent file, while Git that cannot start,
-output that cannot be read and a recorded signal end the plan: an absent inventory names no
-source, and an absent registry names the registry alone at every tip. The
+whatever path changed, and the third to `.rs` paths alone. A line with a
+comparison base reads the inventory and the registry each with one
+`git -c core.precomposeUnicode=false cat-file blob TIP:PATH`. A line whose
+checks hold the admission reads the admission script, and a line with a
+comparison base the Rust files it changes, with one `git cat-file --batch`
+each. Where `git cat-file blob` exits nonzero, or the batch gives no bytes for
+a file, the tool lists the entry at the file's path in that commit's tree with
+`git -c core.precomposeUnicode=false ls-tree -z --full-tree COMMIT -- :(literal)PATH`.
+The inventory, the registry and the admission script each get a listing of
+their own; the Rust files get one listing for each of the line's two commits
+with every such path of that commit, the base's ahead of the tip's, and where
+those paths pass the count one listing for each run, in runs of at most 65,536
+bytes of path arguments, each path counted with its `:(literal)` prefix and a
+longer path listed alone. Both commands carry `core.precomposeUnicode=false`, so Git on macOS
+asks for a path in the spelling the batch read's name has. A path with no
+entry in that tree reads as an absent file, and so do a submodule's entry
+whose id names no blob of this clone and a directory at the path of the
+admission script or of a Rust file; a submodule's entry whose id names a blob
+of this clone reads as that blob, since both reads print by the entry's id. A
+directory at the path of the inventory or the registry gives no bytes, on
+which a line with a nonempty diff selects reconciliation or the links check.
+A listed blob that Git fails to print ends the push with the
+`git cat-file blob` command and Git's error, and a listing that exits
+nonzero, Git
+that cannot start,
+output that cannot be read and a recorded signal end the plan too: an absent inventory names no
+source, an absent registry names the registry alone at every tip, an absent
+admission script admits with no base, and an absent Rust file reads as an
+empty text. A line so starts one more Git command for each file it reads this
+way that the commit lacks: the inventory and the registry on a line with a
+comparison base, the admission script on a line whose checks hold the
+admission, and for the Rust files one listing for each run of each commit's
+missed paths, as where the push adds or removes one. A line with no comparison
+base lists the registry once and reads neither file's bytes, and a changed
+Rust path that holds a line feed selects the checks ahead of the batch read. The
 selector reads no further schema:
 an inventory with no `sources`, or whose `sources` is an object or a string,
 names the keys or the code points it iterates to, and a number, a Boolean or
@@ -3678,7 +3738,13 @@ judges' test, the game-day judge's cases, the host stop controller's cases,
 the suite tool's cases and the cases of the TLC runner's library module each
 only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
-line is skipped.
+line is skipped. The tool asks whether a tip holds a row's file with
+`git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH`,
+which reads the trees on the way to the path and counts a blob or a tree
+there, and where Git exits nonzero, as in a clone that lacks the tip's commit
+or one of those trees, the push ends with exit 2 and
+`pre-push: git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH: `
+before Git's error, ahead of every scan and check.
 
 Behind the weakened-test scans and before the guard, the tool scans each
 commit the push sends with the research-artifact scan of
@@ -3774,7 +3840,9 @@ and the later scans, the guard and the worktree checks still run behind it;
 [the scan's guide](tools.md#the-research-artifact-scan) gives its codes. A
 failed write of the tool's own announcement ends the push with 120, as for
 the weakened-test scan. A Git read of the sent commits that exits nonzero ends
-the push with exit 2 and Git's words, as every read of the plan does; with
+the push with exit 2 and Git's words, as the reads of the plan do apart from
+those the list of exit 2 below sets aside, `git remote get-url origin` among
+them; with
 `refs/remotes/origin/main` at an object the clone lacks, that read fails
 where the ref is a bound. A
 scan in flight runs to its end before a recorded signal ends the push with
@@ -3813,7 +3881,10 @@ refuses, a malformed ref
 line, a Git read whose start fails with an error that has no system error
 code, as the standard library gives for an argument it refuses, a Git read
 that exits
-nonzero where the read is not a presence test (Git's own text), Git output
+nonzero, apart from the remote commit's presence test, a `git cat-file blob`,
+a `git merge-base` and `git remote get-url origin` as this paragraph's last
+sentences read them (Git's own
+text), Git output
 that is not UTF-8, a tree entry or a raw diff record of a form Git's manual
 does not give and an answer of `git merge-base` for
 `refs/remotes/origin/main` where the listing holds no line equal to that name
@@ -3822,10 +3893,18 @@ text), and a `git worktree add` that exits nonzero, which exits 1 where Git
 cannot start for the removal; 2 is also signal handlers that cannot be
 installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
-failed checks. A presence read, and a read of the inventory or the registry,
-whose Git command exits nonzero reads as an absent file, a `git merge-base`
-of `refs/remotes/origin/main` and a tip that exits 1 with no output names no
-base where the listing holds that name, and a
+failed checks. The presence test of a line's remote commit,
+`git cat-file -e REMOTE^{commit}`, that exits nonzero reads as a commit this
+clone lacks, the ordinary state of a push over a remote branch that moved, and
+the line then compares against the tip's merge base with `origin/main`; a
+`git cat-file blob` that exits nonzero ends no push where the listing of the
+commit's tree holds no blob at its path, a `git merge-base`
+of `refs/remotes/origin/main` and a tip that exits 1 with no output is Git's
+answer that the two share no commit and names no
+base where the listing holds that name, a `git remote get-url origin` that
+exits nonzero reads as a clone with no remote of that name, and the commits
+the push sends are then bounded by the destination's remote-tracking refs
+beside the line's remote commit, and a
 removal that
 Git refuses is a warning. 120 is a failed write to standard error. Where a
 row that holds the lock of `target/tools` has ended its checks or its

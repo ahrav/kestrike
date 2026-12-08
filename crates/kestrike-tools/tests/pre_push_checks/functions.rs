@@ -298,15 +298,16 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
     }
 }
 
-/// The row of the TLC runner's library module runs the module's unit cases by a `cargo test` filter,
+/// `Check::TlaCheck` runs the unit cases of `tla_check` and `judge_tlc` by two `cargo test` filters,
 /// built into the launcher's target directory, and stands last in the run order. A change at or under
-/// the module's directory runs them at any tip. The files the cases read from the tree run them at a tip
-/// that holds them: the runner script and the inputs that the module's recorded documents name, the
-/// base configuration of each declared case, and the checker's declaration, the one file the cases read
-/// that no document names. The case pins those files as a literal list as well, so a document or a case
-/// that names a new file fails here until both that list and the row's list hold it; a document that
-/// names only files of the list changes nothing here. The models, the runner's guide, the Quint runner
-/// and a library module the cases compile against never run the row.
+/// either module's directory selects the check at any tip. A change to a file the cases read from the
+/// tree selects it where the tip holds `crates/kestrike-tools/src/tla_check/mod.rs`: the runner script
+/// and the inputs that the runner module's recorded documents name, the judge script, whose blob id the
+/// judge module's documents name, the base configuration of each declared case, and the checker's
+/// declaration. The case reads the runner documents' `inputs` and adds the judge script, the declaration
+/// and the bases itself. It pins those files as a literal list as well, so a runner document or a case
+/// that names a new file fails here until both that list and the row's list hold it; a runner document
+/// that names only listed files names inputs both lists already hold.
 #[test]
 fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     assert_eq!(
@@ -320,6 +321,7 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
             "--lib",
             "--",
             "tla_check::",
+            "judge_tlc::",
         ]
     );
     let order = &kestrike_tools::hook::ORDER;
@@ -337,8 +339,13 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/tla_check/case_recorded.json",
         "crates/kestrike-tools/src/tla_check/configuration_recorded.json",
         "crates/kestrike-tools/src/tla_check/log_recorded.json",
+        "crates/kestrike-tools/src/judge_tlc",
+        "crates/kestrike-tools/src/judge_tlc/mod.rs",
+        "crates/kestrike-tools/src/judge_tlc/registry_tests.rs",
+        "crates/kestrike-tools/src/judge_tlc/registry_recorded.json",
     ];
     let mut inputs = recorded_inputs();
+    inputs.insert("scripts/judge-tlc.py".to_owned());
     inputs.insert("verification/tlc/expected.json".to_owned());
     for case in kestrike_tools::tla_check::cases() {
         inputs.insert(format!("tla/{}", case.base));
@@ -347,10 +354,19 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     assert_eq!(
         inputs,
         [
+            "scripts/judge-tlc.py",
             "tla/Device.cfg",
+            "tla/Device.tla",
+            "tla/DeviceMC.tla",
             "tla/Identity.cfg",
+            "tla/Identity.tla",
+            "tla/IdentityMC.tla",
             "tla/Lifecycle.cfg",
+            "tla/Lifecycle.tla",
+            "tla/LifecycleMC.tla",
             "tla/Recovery.cfg",
+            "tla/Recovery.tla",
+            "tla/RecoveryMC.tla",
             "tla/check.py",
             "verification/tlc/expected.json",
         ]
@@ -382,8 +398,8 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         [Check::SelectTests, Check::Admit, Check::TlaCheck]
     );
     for path in [
-        "tla/Lifecycle.tla",
-        "tla/LifecycleMC.tla",
+        "tla/Lifecycle.tla.orig",
+        "tla/OtherMC.tla",
         "tla/README.md",
         "tla/check.py.orig",
         "tla/Lifecycle.cfg.orig",
@@ -398,6 +414,8 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/tla_check_other/mod.rs",
         "crates/kestrike-tools/src/tools/tla_check/mod.rs",
         "crates/kestrike-tools/tests/tla_check/mod.rs",
+        "crates/kestrike-tools/src/judge_tlc.rs",
+        "scripts/test-judge-tlc.py",
     ] {
         assert!(
             !selected(path, Held::default()).contains(&Check::TlaCheck),

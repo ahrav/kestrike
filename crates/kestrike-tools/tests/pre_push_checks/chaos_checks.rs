@@ -270,17 +270,17 @@ const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
 
 /// The line the stand-in `cargo` logs for the row of the TLC runner library's cases.
 #[cfg(target_os = "linux")]
-const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib -- tla_check::";
+const TLA_CHECK_RUN: &str =
+    "cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::";
 
 /// A push that changes the TLC runner script runs the cases of its library module only at a tip that
 /// holds the module, with a base or with none, in the launcher's target directory under the checkout's
 /// top, while the checkout stands at a commit that lacks the module. Their failure fails the push, and
 /// its line in the list of failures, the push's last, holds the command and behind it what a change of
-/// the script owes. A passing run prints no such line. Each of the five other files the cases read
-/// runs the row at that tip when it alone changes. A push that changes a file under the module's
-/// directory runs the row at a tip that lacks the module's root; that push selects the links check as
-/// well, which fails on the fixture's tree without a registry. A push that changes a model, which the
-/// cases do not read, runs no row.
+/// the script owes. Each external input, including a model, selects the library cases only when the
+/// pushed tip holds the module. A push that changes a file under the module's directory runs the row
+/// at a tip that lacks the module's root; that push selects the links check as well, which fails on
+/// the fixture's tree without a registry.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_recording() {
@@ -341,10 +341,19 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     fx.git(&["checkout", "-q", "--detach", &tip]);
     let mut parent = tip;
     for input in [
+        "scripts/judge-tlc.py",
         "tla/Device.cfg",
+        "tla/Device.tla",
+        "tla/DeviceMC.tla",
         "tla/Identity.cfg",
+        "tla/Identity.tla",
+        "tla/IdentityMC.tla",
         "tla/Lifecycle.cfg",
+        "tla/Lifecycle.tla",
+        "tla/LifecycleMC.tla",
         "tla/Recovery.cfg",
+        "tla/Recovery.tla",
+        "tla/RecoveryMC.tla",
         "verification/tlc/expected.json",
     ] {
         fx.clear();
@@ -355,27 +364,29 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         parent = changed;
     }
     fx.clear();
-    let model = fx.commit(&[("tla/Lifecycle.tla", "---- MODULE Lifecycle ----\n")]);
-    let run = fx.push(&[(&model, &parent)]);
+    fx.git(&["checkout", "-q", "--detach", &head]);
+    let model = fx.commit(&[("tla/Lifecycle.tla", "{}\n")]);
+    let run = fx.push(&[(&model, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(cargo_runs(&fx), Vec::<String>::new());
 }
 
-/// `root_reads` pushes `tip` over `base` under a Git trace and returns the count of the trace's
-/// `cat-file` lines that name the module's root, with the lines the stand-in `cargo` logged. The trace
-/// holds the tool's other lookups, which the helper asserts.
+/// `root_reads` pushes `tip` over `base` under a Git trace, asserts the exit `code`, and returns the
+/// count of the Git commands in the trace that name the module's root, with the lines the stand-in
+/// `cargo` logged. The trace holds the tool's other Git commands, which the helper asserts.
 #[cfg(target_os = "linux")]
-fn root_reads(fx: &mut Fixture, tip: &str, base: &str) -> (usize, Vec<String>) {
+fn root_reads(fx: &mut Fixture, tip: &str, base: &str, code: i32) -> (usize, Vec<String>) {
     let trace = fx.temp.join("trace.log");
     let _ = fs::remove_file(&trace);
     fx.clear();
     fx.set("GIT_TRACE", trace.clone());
-    let _ = fx.push(&[(tip, base)]);
+    let run = fx.push(&[(tip, base)]);
+    assert_eq!(run.code, Some(code), "{}", run.stderr);
     fx.unset("GIT_TRACE");
     let text = fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = text
         .lines()
-        .filter(|line| line.contains("cat-file"))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
     assert!(
         !lookups.is_empty(),
@@ -400,11 +411,11 @@ fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_chang
     let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/check.py", "# a\n")]);
     let script = fx.commit(&[("tla/check.py", "# b\n")]);
     assert_eq!(
-        root_reads(&mut fx, &script, &held),
+        root_reads(&mut fx, &script, &held, 0),
         (1, vec![TLA_CHECK_RUN.to_owned()])
     );
     let unrelated = fx.commit(&[("docs/notes.md", "n\n")]);
-    assert_eq!(root_reads(&mut fx, &unrelated, &script), (0, Vec::new()));
+    assert_eq!(root_reads(&mut fx, &unrelated, &script, 0), (0, Vec::new()));
     let both = fx.commit(&[
         ("tla/check.py", "# c\n"),
         (
@@ -413,7 +424,7 @@ fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_chang
         ),
     ]);
     assert_eq!(
-        root_reads(&mut fx, &both, &unrelated),
+        root_reads(&mut fx, &both, &unrelated, 1),
         (0, vec![TLA_CHECK_RUN.to_owned()])
     );
 }
@@ -458,7 +469,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = text
         .lines()
-        .filter(|line| line.contains("cat-file"))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
     assert!(
         !lookups.is_empty(),
@@ -477,7 +488,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     assert!(
         text.lines()
-            .any(|line| line.contains("cat-file") && line.contains(HOST_STOP_CASES)),
+            .any(|line| line.contains("ls-tree") && line.contains(HOST_STOP_CASES)),
         "a push that changes a file the cases read asks Git for the cases' module: {text}"
     );
     assert!(fx.ran().iter().any(|line| line.starts_with("cargo")));

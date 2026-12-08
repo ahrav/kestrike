@@ -3,11 +3,12 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use super::supervise::{Supervised, supervise};
+use super::supervise::{Supervised, Timed, supervise, timed};
 use super::{REJECTED, Stop, metadata};
 use crate::environ::{self, Environ};
-use crate::json::{self, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::process::Interrupt;
 use crate::python::truthy;
@@ -42,6 +43,22 @@ const ENVIRONMENT: [&str; 21] = [
 const ISOLATION: &str =
     "one test by exact ID in one executable, attempts run serially in fresh processes";
 
+/// Release runs use the codegen-unit count that `LIBRARY_TEST_UNITS` in `scripts/rust-lane.sh` gives
+/// the loom lane's release build of the library test target. [`release_units`] sets
+/// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` to this value, and [`Run::open`] checks a release run's
+/// first value of that variable against it.
+pub const LIBRARY_TEST_UNITS: &str = "16";
+
+const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+
+/// `release_units` returns a copy of `environ` that names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` once,
+/// as [`LIBRARY_TEST_UNITS`]. Release runs use that copy.
+pub fn release_units(environ: &Environ) -> Environ {
+    let mut given = environ.clone();
+    environ::set(&mut given, UNITS, OsString::from(LIBRARY_TEST_UNITS));
+    given
+}
+
 /// `open` joins `artifacts` with `<run id>-<attempt>-<lane>`, appending `.2`, `.3`, and so on for
 /// collisions. Separators split the name into path components, and a component equal to `..` refers to
 /// the parent directory. A nonempty `run_id` takes precedence when naming the run directory.
@@ -61,10 +78,22 @@ pub struct Host {
     pub cpu: Text,
 }
 
-/// `Run` records one attempt to run the library target's test executable. [`Run::open`] creates the run
-/// directory and stores its path in `dir`.
+/// [`Run::reproducing`] records the fields as `target`, `attempts_requested`, `watchdog_seconds` and
+/// `release`; [`build`](super::build()) reads `target` and `release`.
+#[derive(Clone, Debug)]
+pub struct Reproduction {
+    pub target: Text,
+    pub attempts: Integer,
+    pub watchdog: f64,
+    pub release: bool,
+}
+
+/// `Run` holds the record of one run and the run directory, which [`Run::open`] creates and stores in
+/// `dir`.
 pub struct Run<'a> {
     request: Request,
+    target: Text,
+    release: bool,
     interrupt: &'a Interrupt,
     environ: &'a Environ,
     record: Object,
@@ -73,20 +102,64 @@ pub struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
+    /// `new` records the target `lib`, one requested attempt, a `null` watchdog and no release build,
+    /// so [`build`](super::build()) builds the library target's test executable at the dev profile.
+    /// [`Run::reproducing`] takes a caller's four values.
     pub fn new(request: Request, interrupt: &'a Interrupt, environ: &'a Environ) -> Self {
+        let target = Text::from("lib");
+        let attempts = 1u64.into();
+        Self::recording(request, target, attempts, None, false, interrupt, environ)
+    }
+
+    /// `reproducing` records the four values of `reproduction` as given. A release
+    /// run's `environ`
+    /// must supply [`LIBRARY_TEST_UNITS`] as the first value of `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`;
+    /// [`Run::open`] checks that value.
+    pub fn reproducing(
+        request: Request,
+        reproduction: Reproduction,
+        interrupt: &'a Interrupt,
+        environ: &'a Environ,
+    ) -> Self {
+        let Reproduction {
+            target,
+            attempts,
+            watchdog,
+            release,
+        } = reproduction;
+        let watchdog = Some(watchdog);
+        Self::recording(
+            request, target, attempts, watchdog, release, interrupt, environ,
+        )
+    }
+
+    fn recording(
+        request: Request,
+        target: Text,
+        attempts: Integer,
+        watchdog: Option<f64>,
+        release: bool,
+        interrupt: &'a Interrupt,
+        environ: &'a Environ,
+    ) -> Self {
         let mut record = Object::new();
         record.insert("test_id", Value::String(request.test.clone()));
         record.insert("package", Value::String(request.package.clone()));
-        record.insert("target", string("lib"));
+        record.insert("target", Value::String(target.clone()));
         record.insert("isolation", string(ISOLATION));
-        record.insert("attempts_requested", Value::Integer(1u64.into()));
-        record.insert("watchdog_seconds", Value::Null);
-        record.insert("release", Value::Bool(false));
+        record.insert("attempts_requested", Value::Integer(attempts));
+        record.insert(
+            "watchdog_seconds",
+            watchdog.map_or(Value::Null, Value::Float),
+        );
+        record.insert("release", Value::Bool(release));
         record.insert("attempts", Value::Array(Vec::new()));
         record.insert("result", Value::Null);
         record.insert("exit", Value::Null);
         Self {
             request,
+            target,
+            release,
             interrupt,
             environ,
             record,
@@ -115,6 +188,14 @@ impl<'a> Run<'a> {
         &self.request
     }
 
+    pub(super) fn target(&self) -> &Text {
+        &self.target
+    }
+
+    pub(super) fn release(&self) -> bool {
+        self.release
+    }
+
     /// `variable` is the first value of `name` in the run's environment.
     fn variable(&self, name: &str) -> Option<Text> {
         environ::get(self.environ, name).map(|value| Text::from_os(value))
@@ -138,9 +219,25 @@ impl<'a> Run<'a> {
     ///
     /// # Errors
     ///
-    /// A directory that cannot be made is a fault, and so is a failed read of a probe's files or a failed
+    /// A release run whose environment names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` first as another value
+    /// than [`LIBRARY_TEST_UNITS`], or not at all, is a fault before the directory is made. A directory
+    /// that cannot be made is a fault, and so is a failed read of a probe's files or a failed
     /// save. A probe's refusal leaves the record as it was when `open` began.
     pub fn open(&mut self, fallback: &Text, host: Host) -> Result<(), Stop> {
+        let units = environ::get(self.environ, UNITS).map(OsString::as_os_str);
+        if self.release && units != Some(OsStr::new(LIBRARY_TEST_UNITS)) {
+            return Err(Stop::Fault(text!(
+                "open: a release run's environment names ",
+                UNITS,
+                " as ",
+                units.map_or_else(
+                    || "no value".to_owned(),
+                    |units| Text::from_os(units).repr()
+                ),
+                ", where release_units names ",
+                LIBRARY_TEST_UNITS
+            )));
+        }
         let run_id = [self.request.run_id.clone(), self.variable("GITHUB_RUN_ID")]
             .into_iter()
             .flatten()
@@ -385,6 +482,47 @@ pub(super) fn exited(run: &Run<'_>, step: &str, argv: &[OsString]) -> Result<(i3
     match started(run, step, argv)? {
         (Supervised::Exited(status), out, _) => Ok((status, out)),
         (Supervised::Unstarted(error), ..) => Err(Stop::Fault(text!(
+            step,
+            ": ",
+            argv.first().map_or(OsStr::new(""), OsString::as_os_str),
+            " cannot start: ",
+            error.to_string()
+        ))),
+    }
+}
+
+/// `within` runs `argv` in `cwd` through [`timed`] under `limit` into `<step>.stdout` and
+/// `<step>.stderr` of the run directory. It returns `Some(status)` for an exit or `None` for the
+/// limit's expiry, beside the path of `<step>.stdout`.
+///
+/// # Errors
+///
+/// `within` propagates the refusals and faults of [`timed`], and returns a fault before [`Run::open`]
+/// and for a program that cannot start.
+pub(super) fn within(
+    run: &Run<'_>,
+    step: &str,
+    argv: &[OsString],
+    cwd: &Path,
+    limit: Option<Duration>,
+) -> Result<(Option<i32>, PathBuf), Stop> {
+    let dir = run.dir_or_fault(step)?;
+    let out = dir.join(format!("{step}.stdout"));
+    let err = dir.join(format!("{step}.stderr"));
+    let ended = timed(
+        run.interrupt,
+        argv,
+        &out,
+        &err,
+        Some(cwd),
+        run.environ,
+        limit,
+        &mut |_| (),
+    )?;
+    match ended {
+        Timed::Within(Supervised::Exited(status)) => Ok((Some(status), out)),
+        Timed::Expired => Ok((None, out)),
+        Timed::Within(Supervised::Unstarted(error)) => Err(Stop::Fault(text!(
             step,
             ": ",
             argv.first().map_or(OsStr::new(""), OsString::as_os_str),

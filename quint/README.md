@@ -7963,6 +7963,70 @@ above (a reservation or release whose shard read precedes a flip and whose
 volume read follows it, 11; a designation whose census read follows a flip
 and a fresh acquisition, 3).
 
+## Binding end model
+
+No lane of this repository checks [endbind.qnt](endbind.qnt), and none holds
+the 27 committed traces under
+`crates/kestrike/src/failover/endbind_replay_fixtures` to it, until the Quint
+checks are ported to Rust. The replay in
+`crates/kestrike/src/failover/endbind_replay_tests.rs` reads those traces
+against the reconciler and not against the model: it compares the digest
+each trace records with the model file's bytes, reads the actions of the
+model's `step` from its text, and runs no state of the model. The model's
+runner cases, and the generator that makes a trace, stand in no file here,
+so `safety` below is the model's statement and no checked result of this
+tree.
+
+The file models the end of a live attach, the detach judge and the gone mark
+over one volume record whose entries bind instances:
+`Reconciler::end_attach_bound` and `end_attach`, `detachable` and
+`release_attach` in `crates/kestrike/src/failover/reconcile.rs`, and the
+instance clause of the volume record's successor rule,
+`VolumeRecord::succeeds` in `failover/records.rs`, one store request per
+step. It restates END-BINDS as that module's documentation states it: every
+entry an end leaves ended names the instance its detach witness and its gone
+mark are judged against.
+
+The record is a list of entries, each a host, a kind (`attach`, `detach`,
+`ended` or `gone`) and the instance it binds, 0 for none; an entry's number
+is its place. Two processes each run one operation at a time, an end or a
+gone mark, one store request a step. A write commits only at the version its
+operation read; a write's reply may be lost with or without its commit.
+`bind` is any other writer: it proposes an instance for an entry, and the
+write commits where the successor rule's instance clause admits it: the
+instance stays, or the entry binds none, is its host's live attach and takes
+an instance that no attach or ended entry binds. The constant `ROOT` chooses
+the record a search starts on, one of four.
+
+The model leaves out, and so the replay of its traces does not show:
+
+- a recorded pair: no entry of the model holds one;
+- a shard record that moves: it is fixed, host 1 owns the shard at `E = 1`
+  and no host stands by;
+- a new entry: no action adds one, so a host's latest entry never moves;
+- the listings of a gone mark: the mark reads the volume record twice and
+  writes, and sees no listing;
+- a second held write: at most one write is held at a time;
+- a write that changes two entries or appends one: each write of the model
+  changes one entry;
+- a root that holds two entries on one instance: none of the four does.
+
+`safety` is the conjunction of eleven invariants:
+
+| Invariant | Statement |
+|---|---|
+| `EndBinds` | Every ended entry that the root did not hold ended names an instance (END-BINDS). |
+| `BindsInTheEndingWrite` | A write of an end changes an entry's instance only as it moves the entry from attach to ended. |
+| `EndBindsAFreeInstance` | The instance a write of an end gives an entry is bound by no other attach or ended entry of the record it lands on. |
+| `NoRowRefuses` | The volume read of an end of a live attach that binds none, with no row for its host, ends the operation there with the record as it was. |
+| `TakenRefuses` | The same where an attach or ended entry binds the listed instance. |
+| `EndedTakesNone` | An ended or gone entry keeps the instance it holds, none included. |
+| `NoLiveAttachTakesNone` | An attach that is not its host's live attach keeps the instance it holds. |
+| `BoundTakesNoSecond` | An entry that binds an instance keeps it. |
+| `GoneNamesItsInstance` | Every gone entry that the root did not hold gone names an instance. |
+| `OneEntryBindsAnInstance` | No two attach or ended entries bind one instance, in every state reached from a root whose record held no such two. |
+| `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
+
 ## Parked table model
 
 [parked.qnt](parked.qnt) models the owner's table of parked GETs, as
