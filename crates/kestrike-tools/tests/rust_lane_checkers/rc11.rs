@@ -27,10 +27,12 @@ fn herd_library(lane: &Lane) -> PathBuf {
 }
 
 fn stems(directory: &Path, suffix: &str) -> Vec<String> {
-    names(directory, "", suffix)
+    let mut stems: Vec<String> = names(directory, "", suffix)
         .into_iter()
         .map(|name| name[..name.len() - suffix.len()].to_owned())
-        .collect()
+        .collect();
+    stems.sort();
+    stems
 }
 
 #[test]
