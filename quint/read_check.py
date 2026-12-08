@@ -113,3 +113,97 @@ def command(case, quint, directory, port):
     return [quint, "verify", "case.qnt", "--main", "readCase", "--server-endpoint", f"127.0.0.1:{port}",
             "--backend", "tlc", "--tlc-config", str(directory / "tlc.json"), "--invariant", case.invariant] + (
                 ["--step", "recipe"] if case.recipe else [])
+
+
+FIXTURES = "crates/kestrike/src/storage/volume/read_replay_fixtures"
+FIXTURE_RECIPES = {
+    "complete": RUNS["read-run-complete"][0],
+    "ahead_first": TWO + ["grant", "terminal(2, true)", "terminal(1, true)", "grant", "terminal(3, true)"],
+    "kept_merged": TWO + ["grant", "grant", "terminal(1, true)", "terminal(2, true)", "grant", "terminal(3, true)", "grant", "cancel"],
+    "cancel_two_out": TWO + ["cancel", "terminal(1, true)", "terminal(2, true)", "grant"],
+    "cancel_after_chunk": TWO + ["terminal(1, true)", "cancel", "terminal(2, true)"],
+    "failed_ahead": RUNS["read-run-failed-ahead"][0],
+    "failed_ahead_kept": TWO + ["grant", "terminal(2, false)", "terminal(1, true)"],
+    "failed_current": TWO + ["grant", "terminal(1, false)", "terminal(2, true)"],
+    "failed_last": TWO + ["terminal(1, true)", "terminal(2, true)", "grant", "terminal(3, false)"],
+    "failed_ahead_last": TWO + ["terminal(1, true)", "grant", "terminal(3, false)", "terminal(2, true)"],
+    "newest_first_tail": TWO + ["terminal(1, true)", "grant", "terminal(3, true)", "terminal(2, true)"],
+    "one_at_a_time": ["admit", "terminal(1, true)", "grant", "terminal(2, true)", "grant", "terminal(3, true)"],
+    "failed_first": ["admit", "terminal(1, false)", "grant", "cancel"],
+}
+# Seeds of the committed traces of the model's own `step`, ten steps each.
+FIXTURE_SEEDS = {"step_a": "0x3b01", "step_b": "0x3b08", "step_c": "0x3b09"}
+STEPS = 10
+# The deep instance's traces, replayed against an object of nine one-command extents on a volume that reads seven ahead.
+DEEP_FIXTURES = "crates/kestrike/src/storage/sequence_replay_fixtures"
+DEEP_FIXTURE_RECIPES = {
+    "complete": DEEP_RUNS["read-deep-run-complete"][0],
+    "handed_full": DEEP_RUNS["read-deep-run-handed-full"][0] + ["terminal(9, true)"],
+    "cancel_full": DEEP_RUNS["read-deep-run-cancel-full"][0] + ["grant"],
+    "failed_ahead": DEEP_RUNS["read-deep-run-failed-ahead"][0] + [f"terminal({k}, true)" for k in range(6, 9)],
+    "failed_current": EIGHT + ["grant", "terminal(1, false)"] + [f"terminal({k}, true)" for k in range(2, 9)],
+    "kept_merged": EIGHT + ["grant", "grant", "terminal(2, true)", "terminal(1, true)", "grant", "cancel"],
+    "one_at_a_time": ["admit"] + [step for k in range(1, 10) for step in (f"terminal({k}, true)", "grant")],
+    "failed_last": EIGHT + [f"terminal({k}, true)" for k in range(1, 9)] + ["grant", "terminal(9, false)"],
+    "kept_failed_ahead": DEEP_RUNS["read-deep-run-kept-failed-ahead"][0] + [f"terminal({k}, true)" for k in range(4, 10)],
+}
+# Seeds of the deep instance's committed traces of `WALK`, which cancels only from step 18 on and fails one
+# terminal in six, so a trace fills the read's eight commands before it ends.
+DEEP_FIXTURE_SEEDS = {"walk_a": "0x3d08", "walk_b": "0x3d0f", "walk_c": "0x3d0a", "walk_d": "0x3d01"}
+DEEP_STEPS = 24
+WALK = """  action walk = {
+    nondet k = 1.to(COMMANDS).oneOf()
+    nondet roll = 1.to(6).oneOf()
+    any {admit, grant, terminal(k, roll > 1), all {turn >= 18, cancel}}
+  }
+"""
+
+
+def generate(quint, output, deep=False):
+    """Write the committed traces of one instance: one per directed recipe and one per seed of `step`, each naming the
+    model's digest and the instance's commands and read-ahead."""
+    import hashlib
+    import json
+    import subprocess
+    from pathlib import Path
+    from types import SimpleNamespace
+    source = Path(__file__).resolve().parent
+    digest = hashlib.sha256((source / "read.qnt").read_bytes()).hexdigest()
+    recipes, seeds, free, instance = (
+        (DEEP_FIXTURE_RECIPES, DEEP_FIXTURE_SEEDS, DEEP_STEPS, DEEP) if deep else (FIXTURE_RECIPES, FIXTURE_SEEDS, STEPS, {}))
+    plans = [(name, recipe, "0x3b00") for name, recipe in recipes.items()] + [(name, [], seed) for name, seed in seeds.items()]
+    for name, recipe, seed in plans:
+        steps = len(recipe) or free
+        scheduler = "recipe" if recipe else "walk" if deep else "step"
+        case = SimpleNamespace(name=name, mutations=[], extra=WALK if scheduler == "walk" else "", recipe=recipe,
+                               settings={**instance, "BOUND": str(steps)})
+        directory = output / name
+        directory.mkdir(parents=True)
+        for filename, text in inputs(case, source).items():
+            (directory / filename).write_text(text)
+        trace = output / (name + ".itf.json")
+        subprocess.run([quint, "run", "case.qnt", "--main", "readCase", "--step", scheduler,
+                        "--backend", "typescript", "--mbt", "--invariant", "safety", "--seed", seed, "--max-samples", "1",
+                        "--max-steps", str(steps), "--n-traces", "1", "--out-itf", str(trace)],
+                       cwd=directory, check=True, timeout=60)
+        try:
+            data = json.loads(trace.read_text())
+        except (OSError, ValueError) as error:
+            raise ValueError(f"{name}: the trace is unreadable: {error}") from error
+        if len(data["states"]) != steps + 1:
+            raise ValueError(f"{name}: the trace stopped before its final action")
+        data["#meta"] = {"read": {"recipe": recipe, "seed": seed, "steps": steps, "model_sha256": digest,
+                                  "commands": int(case.settings.get("COMMANDS", CONSTANTS["COMMANDS"])),
+                                  "ahead": int(case.settings.get("AHEAD", CONSTANTS["AHEAD"]))}}
+        trace.write_text(json.dumps(data, separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+    parser = argparse.ArgumentParser(description=generate.__doc__)
+    parser.add_argument("--quint", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--deep", action="store_true", help="write the deep instance's traces")
+    args = parser.parse_args()
+    generate(args.quint, args.output.resolve(), args.deep)

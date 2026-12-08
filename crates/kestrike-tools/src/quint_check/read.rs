@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use super::dispatch::{Family, InputTexts, Module};
-use super::{Case, CaseFields, Command, Expected, Refusal, Settings, forms};
+use super::{Case, CaseFields, Command, Expected, Refusal, Settings, Traces, forms};
 use crate::fixtures::case;
 use crate::text::newlines;
 
@@ -22,7 +22,7 @@ pub(super) const READ: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 
 pub(crate) const CONSTANTS: [(&str, &str); 3] =
