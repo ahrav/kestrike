@@ -89,7 +89,9 @@ const OUTCOMES: [&str; 14] = [
 
 type Edit = (&'static str, &'static str);
 
-type Broken = (&'static str, &'static str, &'static [Edit], &'static [Edit]);
+type Setting = (&'static str, &'static str);
+
+type Broken = (&'static str, &'static str, &'static [Setting], &'static [Edit]);
 
 const BROKEN: [Broken; 4] = [
     (

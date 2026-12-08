@@ -1044,7 +1044,10 @@ fn a_short_trace_exits_1_naming_the_trace_and_keeps_quints_bytes() {
 
 #[test]
 fn a_short_recipe_trace_exits_1_naming_its_recipe_and_keeps_quints_bytes() {
-    let writer = &WRITERS[10];
+    let writer = WRITERS
+        .iter()
+        .find(|writer| writer.tool == "binder_fixtures")
+        .expect("the binder writer has a row");
     let scratch = Scratch::new();
     let output = scratch.0.join("out");
     let short = |trace: &Committed| {

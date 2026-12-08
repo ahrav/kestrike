@@ -141,6 +141,91 @@ fn a_child_exit_status_reaches_the_caller() {
         limit,
     );
     assert!(matches!(outcome, Err(Failure::Start(_))), "{outcome:?}");
+    let args: Vec<OsString> = ["-c", "sleep 0.3; exit 3"].map(OsString::from).to_vec();
+    let start = Instant::now();
+    let outcome = run(
+        OsStr::new("sh"),
+        &args,
+        &std::env::temp_dir(),
+        Stdio::null(),
+        None,
+    );
+    assert!(
+        matches!(outcome, Err(Failure::Exit(status)) if status.code() == Some(3)),
+        "{outcome:?}"
+    );
+    assert!(start.elapsed() >= Duration::from_millis(300));
+}
+
+#[test]
+fn a_recipe_writer_refuses_a_seeded_trace_and_records_a_directed_one_s_recipe_and_digest() {
+    let model = tools::binder_fixtures::MODEL;
+    let scratch = Scratch::new("recipe-style");
+    let quint = scratch.0.join("quint");
+    script(&quint, &writer("", ""));
+    let output = scratch.0.join("out");
+    let outcome = generate(
+        &model,
+        &checkout(),
+        quint.as_os_str(),
+        &output,
+        &[seeded("first", 0)],
+        keep,
+    );
+    assert_eq!(
+        outcome,
+        Err("first: a trace of this style follows a recipe".to_owned())
+    );
+    assert!(!output.join("first").exists());
+    let directed = Trace::new("first".to_owned(), 1, Some(&[]), 0, case::gate, Vec::new());
+    let outcome = generate(
+        &model,
+        &checkout(),
+        quint.as_os_str(),
+        &output,
+        &[directed],
+        keep,
+    );
+    assert!(
+        outcome.is_err(),
+        "an empty recipe is no recipe: {outcome:?}"
+    );
+    let raw = r##"{"#meta":{"format":"ITF"},"states":[{},{}]}"##;
+    script(
+        &quint,
+        &format!("#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s' '{raw}' > \"$out\"\n"),
+    );
+    let output = scratch.0.join("directed");
+    let one = Trace::new(
+        "one".to_owned(),
+        1,
+        Some(&["act"]),
+        0,
+        case::gate,
+        Vec::new(),
+    );
+    assert_eq!(
+        generate(
+            &model,
+            &checkout(),
+            quint.as_os_str(),
+            &output,
+            &[one],
+            keep
+        ),
+        Ok(())
+    );
+    let model_bytes = fs::read(checkout().join("quint/binder.qnt")).expect("the model reads");
+    let found = record(&output.join("one.itf.json"), "binder");
+    let keys: Vec<&str> = found
+        .iter()
+        .map(|(key, _)| key.to_str().expect("a key holds no surrogate"))
+        .collect();
+    assert_eq!(keys, ["recipe", "model_sha256"]);
+    assert_eq!(
+        found.get("model_sha256"),
+        Some(&Value::String(sha256(&model_bytes).into()))
+    );
 }
 
 #[test]
@@ -218,12 +303,11 @@ fn a_step_count_of_usize_max_fails_the_state_count_check() {
 
 /// The models of one writer of each style: `gate` with `Style::Format`, `grace` with `Style::Record`,
 /// `settle` with `Style::FormatRecord` and `binder` with `Style::Recipe`.
-fn models() -> [Model; 4] {
+fn models() -> [Model; 3] {
     [
         tools::gate_fixtures::MODEL,
         tools::grace_fixtures::MODEL,
         tools::settle_fixtures::MODEL,
-        tools::binder_fixtures::MODEL,
     ]
 }
 

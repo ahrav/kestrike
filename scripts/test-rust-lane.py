@@ -4567,7 +4567,7 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_quint_step_budget_holds_a_cold_tool_install_and_the_run(self):
         """The Quint step's `timeout` holds every deadline the lane may spend in sequence: one fetch per declared
-        archive, the `npm ci` and the run, with the margin the Kani, Miri and workspace steps keep. The run deadline
+        archive, the `npm ci`, the tools' build and the run, with the margin the Kani, Miri and workspace steps keep. The run deadline
         outlasts the longest deadline a case declares, so a slow case stops at its own deadline, which names it."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         install = script.split("\nquint_install() {", 1)[1].split("\n}\n", 1)[0]

@@ -52,11 +52,12 @@ pub enum Style {
     /// (empty for a seeded trace), `seed`, `steps`, the trace's own fields and `model_sha256`. The writer
     /// refuses a trace whose `#meta` holds no `format`.
     FormatRecord,
-    /// As under [`Style::Record`], Quint's standard output reaches the writer's, a seeded trace passes
-    /// `--step step` and `#meta` is replaced by the record alone. The record is `recipe` (empty for a seeded
-    /// trace), the trace's own fields and `model_sha256`, with no `seed` and no `steps`; the `quint run`
-    /// call passes no `--n-traces`; and a trace of another state count is refused with `<name>: recipe
-    /// stopped before its final action`.
+    /// The writer refuses a trace without a recipe, before it makes the trace's directory, with `<name>: a
+    /// trace of this style follows a recipe`. As under [`Style::Record`], Quint's standard output reaches the
+    /// writer's, and the writer replaces `#meta` with the record. The record is `recipe`, the trace's own
+    /// fields and `model_sha256`. The `quint run` call uses Quint's default trace count. The writer returns
+    /// `<name>: recipe stopped before its final action` when the trace's state count differs from the count
+    /// the recipe requires.
     Recipe,
 }
 
@@ -214,6 +215,12 @@ pub(crate) fn generate(
     // its directory exists.
     let copy = io::read_to_string(bytes.as_slice());
     for trace in traces {
+        if model.style == Style::Recipe && trace.recipe.is_none() {
+            return Err(format!(
+                "{}: a trace of this style follows a recipe",
+                trace.name
+            ));
+        }
         let leaf = format!("{}.itf.json", trace.name);
         let file = output.join(&leaf);
         let directory = output.join(&trace.name);
