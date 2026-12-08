@@ -1,0 +1,290 @@
+//! [`Served`] answers questions about the Quint runner's cases from one child process that loads
+//! `quint/check.py` at its first request and reads one JSON request per line from its standard
+//! input. If loading raises an exception, the child loads again at the next request.
+//!
+//! The child ends when its standard input closes, so it ends with this process. Each answer is
+//! subject to the configured timeout on the monotonic clock ([`ANSWER_LIMIT`] for
+//! [`Served::start`]). On timeout or a failed write or read, [`Served`] kills and reaps the child
+//! and every later request fails.
+
+use std::ffi::OsStr;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use crate::environ::Environ;
+use crate::genmc::refusal::Error;
+use crate::json::{self, Integer, Object, Value};
+use crate::process::spawned;
+use crate::text::Text;
+
+/// The script, as a path below the checkout's top.
+const SCRIPT: &str = "quint/check.py";
+
+/// The time one answer may take, the script's load included for the first.
+pub const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+
+/// The program the child runs: it loads the script named by its first argument, answers each
+/// request line with one JSON line containing either `returned` (the result) or `raised` (an
+/// object with `kind` and `sentence` fields), and ends at the end of its input. `kind` holds the
+/// name of the first matching class in `KINDS`, or `other` if none matches.
+const PROGRAM: &str = r#"
+import importlib.util, json, pathlib, sys
+spec = importlib.util.spec_from_file_location("quint_check", sys.argv[1])
+runner = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = runner
+KINDS = (OSError, KeyError, IndexError, ValueError, RuntimeError, TypeError, AttributeError)
+cases = None
+
+def answer(request):
+    global cases
+    if cases is None:
+        spec.loader.exec_module(runner)
+        cases = {}
+        for case in runner.cases():
+            cases.setdefault(case.name, case)
+    word = request["word"]
+    if word == "constants":
+        return {"CONSTANTS": runner.CONSTANTS, "REPLAY_TRACES": runner.REPLAY_TRACES,
+                "REPLAY_ACTIONS": list(runner.REPLAY_ACTIONS), "SAMPLES": runner.SAMPLES,
+                "WITNESSES": list(runner.WITNESSES)}
+    case = cases[request["case"]]
+    if word == "command":
+        return runner.command(case, request["quint"], pathlib.Path(request["directory"]), request["port"])
+    if word == "case":
+        return {"constants": runner.constants(case), "replays": runner.replay_traces(case) is not None}
+    if word == "judge":
+        return runner.judge(case, request["log"], request["returncode"])
+    raise LookupError(word)
+
+for line in sys.stdin:
+    try:
+        reply = json.dumps({"returned": answer(json.loads(line))})
+    except Exception as error:
+        kind = next((kind.__name__ for kind in KINDS if isinstance(error, kind)), "other")
+        reply = json.dumps({"raised": {"kind": kind, "sentence": str(error)}})
+    sys.stdout.write(reply + "\n")
+    sys.stdout.flush()
+"#;
+
+struct Serving {
+    child: Child,
+    requests: ChildStdin,
+    answers: Receiver<io::Result<String>>,
+    reader: JoinHandle<()>,
+}
+
+pub struct Served {
+    serving: Option<Serving>,
+    limit: Duration,
+}
+
+fn failed(words: String) -> Error {
+    Error::Os(io::Error::other(words))
+}
+
+impl Served {
+    /// `start` starts `python3 -I -B -c <program> <top>/quint/check.py` with `environ`, its
+    /// standard input and output as pipes and its standard error as the null device.
+    ///
+    /// # Errors
+    ///
+    /// `start` returns [`Error::Os`] for a start that fails.
+    pub fn start(top: &Path, environ: &Environ) -> Result<Self, Error> {
+        Self::start_within(top, environ, ANSWER_LIMIT)
+    }
+
+    pub(crate) fn start_within(
+        top: &Path,
+        environ: &Environ,
+        limit: Duration,
+    ) -> Result<Self, Error> {
+        let script = top.join(SCRIPT);
+        let mut child = spawned(OsStr::new("python3"), environ, &mut |command| {
+            command
+                .args(["-I", "-B", "-c", PROGRAM])
+                .arg(&script)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            Ok(())
+        })
+        .map_err(Error::Os)?;
+        let (Some(requests), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(failed("the runner's child has no pipes".to_owned()));
+        };
+        let (sender, answers) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                let ended = line.is_err();
+                if sender.send(line).is_err() || ended {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            serving: Some(Serving {
+                child,
+                requests,
+                answers,
+                reader,
+            }),
+            limit,
+        })
+    }
+
+    /// `stop` closes the child's input, kills the child, reaps it and joins the reader thread.
+    fn stop(&mut self) {
+        if let Some(serving) = self.serving.take() {
+            let Serving {
+                mut child,
+                requests,
+                answers,
+                reader,
+            } = serving;
+            drop(requests);
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(answers);
+            let _ = reader.join();
+        }
+    }
+
+    /// `asked` sends `request` as one line and reads one answer line.
+    ///
+    /// # Errors
+    ///
+    /// If the child has already stopped, `asked` returns [`Error::Os`] immediately. `asked` stops
+    /// the child and returns [`Error::Os`] on a write or read failure, an answer timeout
+    /// (`self.limit`), EOF before an answer, or a malformed reply. A valid reply is a JSON object
+    /// containing exactly one of `returned` (any value) and `raised` (an object). `asked` returns
+    /// the runner's error for `raised`: [`Error::Os`], [`Error::Key`], [`Error::Index`],
+    /// [`Error::Value`], [`Error::Runtime`] or [`Error::Type`] by its `kind`, where
+    /// `AttributeError` is [`Error::Type`] and `other` is [`Error::Runtime`].
+    fn asked(&mut self, request: Object) -> Result<Value, Error> {
+        let Some(serving) = self.serving.as_mut() else {
+            return Err(failed("the runner's child was stopped".to_owned()));
+        };
+        let mut line = json::line(&Value::Object(request));
+        line.push('\n');
+        let sent = serving
+            .requests
+            .write_all(line.as_bytes())
+            .and_then(|()| serving.requests.flush());
+        let answer = match sent {
+            Err(error) => Err(failed(format!(
+                "the runner's child takes no request: {error}"
+            ))),
+            Ok(()) => match serving.answers.recv_timeout(self.limit) {
+                Ok(Ok(answer)) => Ok(answer),
+                Ok(Err(error)) => Err(failed(format!(
+                    "the runner's child cannot be read: {error}"
+                ))),
+                Err(RecvTimeoutError::Timeout) => Err(failed(format!(
+                    "the runner's child gave no answer within {} seconds",
+                    self.limit.as_secs()
+                ))),
+                Err(RecvTimeoutError::Disconnected) => Err(failed(
+                    "the runner's child ended without an answer".to_owned(),
+                )),
+            },
+        };
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.stop();
+                return Err(error);
+            }
+        };
+        let parsed = match json::parse(&answer) {
+            Ok(Value::Object(mut reply)) => {
+                match (reply.remove("returned"), reply.remove("raised")) {
+                    (Some(returned), None) => Some(Ok(returned)),
+                    (None, Some(Value::Object(raised))) => Some(Err(raised)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let Some(parsed) = parsed else {
+            self.stop();
+            return Err(failed(
+                "the runner's child gave an answer of another form".to_owned(),
+            ));
+        };
+        parsed.map_err(|raised| {
+            let text = |key: &str| match raised.get(key) {
+                Some(Value::String(text)) => text.to_string(),
+                _ => String::new(),
+            };
+            let sentence = text("sentence");
+            match text("kind").as_str() {
+                "OSError" => failed(sentence),
+                "KeyError" => Error::Key(sentence),
+                "IndexError" => Error::Index(sentence),
+                "ValueError" => Error::Value(sentence),
+                "TypeError" | "AttributeError" => Error::Type(sentence),
+                _ => Error::Runtime(sentence),
+            }
+        })
+    }
+
+    fn request(word: &str, case: Option<&str>) -> Object {
+        let mut request = Object::new();
+        request.insert("word", Value::String(Text::from(word)));
+        if let Some(case) = case {
+            request.insert("case", Value::String(Text::from(case)));
+        }
+        request
+    }
+
+    /// The runner's `CONSTANTS`, `REPLAY_TRACES`, `REPLAY_ACTIONS`, `SAMPLES` and `WITNESSES`, as
+    /// one object under those names.
+    pub fn constants(&mut self) -> Result<Value, Error> {
+        self.asked(Self::request("constants", None))
+    }
+
+    /// The argv the runner gives the case `name` for the Quint path `quint`, the case directory
+    /// `directory` and `port`.
+    pub fn command(
+        &mut self,
+        name: &str,
+        quint: &Text,
+        directory: &Text,
+        port: Option<u16>,
+    ) -> Result<Value, Error> {
+        let mut request = Self::request("command", Some(name));
+        request.insert("quint", Value::String(quint.clone()));
+        request.insert("directory", Value::String(directory.clone()));
+        let port = port.map_or(Value::Null, |port| {
+            Value::Integer(Integer::from(u64::from(port)))
+        });
+        request.insert("port", port);
+        self.asked(request)
+    }
+
+    /// One object with `constants`, the constants the case `name` runs under, and `replays`,
+    /// whether the case replays committed traces.
+    pub fn case(&mut self, name: &str) -> Result<Value, Error> {
+        self.asked(Self::request("case", Some(name)))
+    }
+
+    /// The facts the runner reads from `log` for the case `name` and the exit status `returncode`.
+    pub fn judge(&mut self, name: &str, log: &str, returncode: &Integer) -> Result<Value, Error> {
+        let mut request = Self::request("judge", Some(name));
+        request.insert("log", Value::String(Text::from(log)));
+        request.insert("returncode", Value::Integer(returncode.clone()));
+        self.asked(request)
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
