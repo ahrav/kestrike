@@ -1,0 +1,5 @@
+macro_closure
+all.h
+refused.h
+^(WANT_SUM)$
+false
