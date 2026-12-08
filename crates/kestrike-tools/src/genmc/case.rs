@@ -186,13 +186,13 @@ fn graph_text(
 }
 
 /// The source of a violation's error graph.
-#[derive(Debug)]
 pub enum Graph<'a> {
     /// A path that [`graph_text`] reads.
     At(&'a Path),
-    /// A caller's read of the graph file: its text decoded as `replaced` decodes the file under
-    /// [`Graph::At`], `None` for no nonempty regular file, or its error.
-    Read(Result<Option<String>, Error>),
+    /// A caller's read of the graph file, which [`judge_run`] calls once a violation reaches its graph:
+    /// the text with each ill-formed sequence as U+FFFD and `\r\n` and a lone `\r` as `\n`, `None` for
+    /// no nonempty regular file, or the read's error.
+    Read(&'a dyn Fn() -> Result<Option<String>, Error>),
 }
 
 impl Graph<'_> {
@@ -200,7 +200,7 @@ impl Graph<'_> {
         match self {
             Self::At(graph) => graph_text(name, graph, open_file),
             Self::Read(read) => {
-                read?.ok_or_else(|| tool_failure(format!("{name} left no error graph")))
+                read()?.ok_or_else(|| tool_failure(format!("{name} left no error graph")))
             }
         }
     }
@@ -344,7 +344,8 @@ pub fn judge_case(
 ///
 /// # Errors
 ///
-/// The errors of [`judge_case`], and the error a [`Graph::Read`] holds once a violation reaches its graph.
+/// The errors of [`judge_case`], and the error the closure of a [`Graph::Read`] returns once a
+/// violation reaches its graph.
 pub fn judge_run(
     root: &Path,
     name: &str,

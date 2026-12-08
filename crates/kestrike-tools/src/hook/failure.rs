@@ -15,9 +15,10 @@ pub enum Failure {
     Malformed(Text),
     /// A failed Git read; `Display` writes the read's own text.
     Git(GitError),
-    /// A tree entry or a raw diff record of a form that Git's manual does not give, or an answer of
-    /// `git merge-base`, a commit or no shared history, for a ref name that the plan's listing of
-    /// refs does not hold.
+    /// Git returned an unrecognized tree entry or raw diff record, listed a path outside the requested
+    /// set that lies below no path of it, or a requested path twice, or answered `git merge-base`, with a
+    /// commit or no shared history,
+    /// for a ref name outside the plan's ref listing.
     Form(String),
     /// A ref line whose sent commits the plan cannot bound, or that takes the push's sent commits past
     /// [`super::SENT_LIMIT`]; `Display` writes the sentence, which names the line's tip.
@@ -45,6 +46,14 @@ impl fmt::Display for Failure {
 }
 
 impl std::error::Error for Failure {}
+
+pub(super) fn form(command: &str, commit: &Text, line: &str) -> Failure {
+    Failure::Form(format!(
+        "git {command} at {}: the record {} has another form",
+        short(commit),
+        Text::from(line).repr()
+    ))
+}
 
 /// `argument` is `text` as a Git argument. The texts the plan passes to Git are read from bytes or from
 /// Git's UTF-8 output, so each encodes as bytes.
