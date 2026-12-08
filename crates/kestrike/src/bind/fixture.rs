@@ -196,6 +196,34 @@ pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
     child?.wait()
 }
 
+/// `KESTRIKE_REPLAY_TOOLS` selects the tools binary for replay. When unset, the command uses
+/// `scripts/tool.sh`.
+pub(crate) fn tools(tool: &str) -> Command {
+    tools_from(std::env::var_os("KESTRIKE_REPLAY_TOOLS"), tool)
+}
+
+/// An override binary must accept the canonical checkout root as its first argument and the tool
+/// name as its second.
+pub(super) fn tools_from(binary: Option<std::ffi::OsString>, tool: &str) -> Command {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut command = match binary {
+        Some(binary) => {
+            let top =
+                fs::canonicalize(&top).unwrap_or_else(|error| panic!("{}: {error}", top.display()));
+            let mut command = Command::new(binary);
+            command.arg(top);
+            command
+        }
+        None => {
+            let mut command = Command::new("bash");
+            command.arg(top.join("scripts/tool.sh"));
+            command
+        }
+    };
+    command.arg(tool);
+    command
+}
+
 /// The base for a test's fixture tree. The first call selects `/dev/shm` if it is a directory on a tmpfs that
 /// this process may write to and search, or `std::env::temp_dir()` otherwise. Later calls reuse that path.
 pub(super) fn tmpfs_or_temp_dir() -> PathBuf {

@@ -591,11 +591,8 @@ impl ReplayScratch {
 
     pub(in crate::failover) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
         let scratch = Self::create(&std::env::temp_dir(), name);
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let status = crate::bind::fixture::status_quiet(
-            std::process::Command::new("bash")
-                .arg(root.join("scripts/tool.sh"))
-                .arg(tool)
+            crate::bind::fixture::tools(tool)
                 .args(args)
                 .args(["--quint", "quint"])
                 .arg("--output")

@@ -497,7 +497,7 @@ class LaneCancellation(unittest.TestCase):
         """The join uses the lane's runner deadline. The producer clears old output between writing its identity
         and starting the tools build, so a failed build leaves the new identity without an earlier result."""
         lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nquint() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertRegex(lane, r'\n  step identity [^\n]*\n(?:    [^\n]*\n)*  rm -rf "\$EVIDENCE/quint" "\$EVIDENCE/results\.json"\n  deadline 30m bash scripts/tool\.sh binder_fixtures --help[^\n]*\n  argv=')
+        self.assertRegex(lane, r'\n  step identity [^\n]*\n(?:    [^\n]*\n)*  rm -rf "\$EVIDENCE/quint" "\$EVIDENCE/results\.json"\n(?:  [^\n]*\n){4}  deadline 30m bash scripts/tool\.sh --fresh-build "\$tools" binder_fixtures --help[^\n]*\n(?:  [^\n]*\n){3}  argv=')
         judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
         self.assertEqual(re.findall(r"\n  deadline (\d+)m ", lane), ["30", str(judge.SHARD_DEADLINE_MINUTES)])
 

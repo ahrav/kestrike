@@ -24,6 +24,7 @@
 
 mod group_number;
 mod lock;
+mod quint_tools;
 mod records;
 pub(crate) mod suite;
 mod support;

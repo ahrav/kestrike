@@ -1979,8 +1979,8 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name
-  local -a argv identity=() artifact=()
+  local prefix workers code=0 shard=$1 names name tools
+  local -a argv identity=() artifact=() built
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
@@ -2013,7 +2013,14 @@ quint() {
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
   rm -rf "$EVIDENCE/quint" "$EVIDENCE/results.json"
-  deadline 30m bash scripts/tool.sh binder_fixtures --help > "$EVIDENCE/quint-tools.txt" 2>&1 || fail "the tools binary did not build before the runner; see quint-tools.txt"
+  # A fresh build ties replay results to the checkout's sources.
+  trap 'rm -rf "${tools:-}"; on_signal' TERM INT
+  mkdir -p target
+  tools=$(mktemp -d "$(pwd -P)/target/quint-tools.XXXXXX")
+  deadline 30m bash scripts/tool.sh --fresh-build "$tools" binder_fixtures --help > "$EVIDENCE/quint-tools.txt" 2>&1 \
+    || { rm -rf "$tools"; fail "the tools binary did not build before the runner; see quint-tools.txt"; }
+  built=("$tools"/*/debug/kestrike-tools)
+  export KESTRIKE_REPLAY_TOOLS=${built[0]}
   argv=(python3 quint/check.py --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then
@@ -2021,6 +2028,8 @@ quint() {
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  rm -rf "$tools"
+  trap on_signal TERM INT
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true

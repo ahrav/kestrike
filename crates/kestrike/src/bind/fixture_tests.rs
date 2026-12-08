@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use super::fixture::{
     EXPIRED, LIVE, Live, QUIET, inotify_premise, output_quiet, quiet_noting, quiet_within,
-    spawn_quiet, status_quiet,
+    spawn_quiet, status_quiet, tools_from,
 };
 
 /// How long a test holds its state before it reads what the other thread
@@ -971,4 +971,23 @@ fn entries_under(root: &Path) -> Vec<(PathBuf, bool)> {
     }
     found.sort();
     found
+}
+
+#[test]
+fn a_tools_start_runs_the_named_binary_on_the_checkout_and_the_launcher_where_none_is_named() {
+    let top = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
+    let named = tools_from(Some("/built/kestrike-tools".into()), "binder_fixtures");
+    assert_eq!(named.get_program(), "/built/kestrike-tools");
+    let words: Vec<_> = named.get_args().collect();
+    assert_eq!(words, [top.as_os_str(), "binder_fixtures".as_ref()]);
+
+    let launched = tools_from(None, "binder_fixtures");
+    assert_eq!(launched.get_program(), "bash");
+    let words: Vec<_> = launched.get_args().collect();
+    let [launcher, tool] = words[..] else {
+        panic!("the launcher's words: {words:?}");
+    };
+    let launcher = fs::canonicalize(launcher).unwrap();
+    assert_eq!(launcher, top.join("scripts/tool.sh"));
+    assert_eq!(tool, "binder_fixtures");
 }

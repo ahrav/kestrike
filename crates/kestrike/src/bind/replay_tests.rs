@@ -51,7 +51,7 @@ use super::binder::{BindRequest, Binder, EniRequest, VFIO, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS};
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
-    host_at, status_quiet,
+    host_at, status_quiet, tools,
 };
 use super::kind::DeviceRequest;
 use super::mappings::Mappings;
@@ -983,10 +983,8 @@ fn generated_traces_replay() {
     let out = std::path::absolute(&out).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let status = status_quiet(
-        std::process::Command::new("bash")
+        tools("binder_fixtures")
             .current_dir(&root)
-            .arg(root.join("scripts/tool.sh"))
-            .arg("binder_fixtures")
             .args(["--quint", "quint"])
             .arg("--output")
             .arg(&out),
