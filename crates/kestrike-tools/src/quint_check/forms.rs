@@ -6,7 +6,7 @@ use crate::{classes, fixtures, paths, python, text::newlines};
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -75,43 +75,19 @@ pub fn directed(
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }
 
-/// Applies `mutations` in order and names `case` in the refusal. Each mutation requires one
-/// non-overlapping match in the text produced by earlier mutations.
-pub fn mutate<'m>(
-    case: &str,
-    mut text: String,
-    mutations: impl IntoIterator<Item = &'m (String, String)>,
-) -> Result<String, Refusal> {
-    for (old, new) in mutations {
-        if text.matches(old.as_str()).count() != 1 {
-            return Err(Refusal(format!("{case}: mutation target is not unique")));
+/// Each mutation requires one non-overlapping match in the text produced by earlier mutations.
+pub fn mutate(case: &Case, mut text: String) -> Result<String, Refusal> {
+    let f = case.fields();
+    for (old, new) in &f.mutations {
+        if text.matches(old).count() != 1 {
+            return Err(Refusal(format!(
+                "{}: mutation target is not unique",
+                f.name
+            )));
         }
-        text = text.replace(old.as_str(), new);
+        text = text.replace(old, new);
     }
     Ok(text)
-}
-
-/// Returns the [`newlines`] form of the UTF-8 text at `path`. After the read attempt, `close`
-/// receives the file. A close error takes precedence over a read error.
-///
-/// # Errors
-///
-/// `Refusal` includes `path` and the error message from opening, closing, or reading the file.
-/// Invalid UTF-8 causes a read error.
-pub(super) fn read_model_closing(
-    path: &Path,
-    close: impl FnOnce(File) -> io::Result<()>,
-) -> Result<String, Refusal> {
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut model = File::open(path).map_err(failed)?;
-    let mut text = String::new();
-    let read = model.read_to_string(&mut text);
-    close(model).map_err(failed)?;
-    read.map(|_| newlines(text)).map_err(failed)
-}
-
-pub(super) fn read_model(path: &Path) -> Result<String, Refusal> {
-    read_model_closing(path, fixtures::close)
 }
 
 pub fn typecheck_argv(quint: &OsStr, model_file: &str) -> Vec<OsString> {
@@ -246,8 +222,14 @@ pub(super) fn instance(
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
+    let path = source.join(&file);
+    let failed = |e| Refusal(format!("{}: {e}", path.display()));
+    let mut model = File::open(&path).map_err(failed)?;
+    let mut text = String::new();
+    let read = model.read_to_string(&mut text);
+    fixtures::close(model).map_err(failed)?;
+    let text = mutate(case, read.map(|_| newlines(text)).map_err(failed)?)?;
     let f = case.fields();
-    let text = mutate(&f.name, read_model(&source.join(&file))?, &f.mutations)?;
     let bound = f
         .settings
         .entries()
