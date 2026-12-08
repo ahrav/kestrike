@@ -1,0 +1,759 @@
+//! A lane's receipt is one JSON object derived from the lane's evidence directory and the
+//! committed inventory: the lane's completion, its selection verdict, the names its run executed
+//! and failed, its execution count, and the SHA-256 of every evidence file and committed file the
+//! judgment reads. [`build_receipt`] opens each evidence file by name and rejects a symbolic link
+//! at the last component. The digests are of the files as they stand after the judgment's reads,
+//! so the caller keeps every other writer out of the evidence directory during the call.
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use super::completion::{Completion, interrupted};
+use super::controls::control_runs;
+use super::evidence::{named, opened, read_open};
+use super::fault::Fault;
+use super::fuzz::{count, fuzz_completion};
+use super::shared::{READ_LIMIT, dict_of, positive, read_json, same_json};
+use super::values::{listed, member};
+use crate::json::{self, Integer, Object, Text, Value};
+use crate::text::{newlines, text};
+use crate::{ownership, python, selector};
+
+/// The receipt binds the digest of each listed file present in the lane's evidence directory.
+const INPUTS: [&str; 16] = [
+    "list.txt",
+    "ignored.txt",
+    "run.txt",
+    "report.json",
+    "selection.json",
+    "exit.txt",
+    "fuzz.json",
+    "pins.txt",
+    "failure.txt",
+    "replay.txt",
+    "qualified.json",
+    "controls.txt",
+    "guest.json",
+    "unheld.txt",
+    "contract.txt",
+    "peak-rss.txt",
+];
+
+/// The selection judge reads these raw files.
+const SELECTED: [&str; 4] = ["list.txt", "ignored.txt", "run.txt", "exit.txt"];
+
+/// The logs a fuzz lane's receipt binds beside [`INPUTS`]: each worker target's timed run and
+/// seed pass, and the planted control's run.
+const FUZZ_LOGS: [&str; 7] = [
+    "campaign.txt",
+    "record.txt",
+    "wire.txt",
+    "campaign-seeded.txt",
+    "record-seeded.txt",
+    "wire-seeded.txt",
+    "campaign-control.txt",
+];
+
+/// The members of a selection report in which a saved report can differ from the judged one.
+const VERDICT_FIELDS: [&str; 6] = ["code", "credited", "cfg", "module", "rows", "targets"];
+
+/// The words by which a report's reason or a refused run names a cancelled or timed-out run.
+const CANCELLED: &str = "cancel or timeout marker";
+
+/// The committed files every lane's judgment reads, as paths below the checkout.
+pub(super) const COMMITTED: [&str; 3] =
+    [selector::INVENTORY, selector::REGISTRY, selector::CATALOG];
+
+/// The domains whose receipt carries the lane's `qualified.json`.
+const ENVELOPED: [&str; 2] = ["asan", "qemu"];
+
+/// The receipt records `assumptions(job)` as the scope and conditions of the lane's credit.
+fn assumptions(job: &str) -> &'static [&'static str] {
+    match job {
+        "loom" => &[
+            "covers the shimmed model only",
+            "release profile: debug assertions disabled",
+        ],
+        "fuzz" => &["claims robustness only: parse never panics and accepted frames re-encode"],
+        "fuzz-smoke" => &[
+            "claims robustness only over the smoke budgets: parse never panics and accepted frames re-encode",
+        ],
+        "long-run" => &[
+            "one fixed manifest, crates/kestrike/src/sim/long_run.manifest, pins the churn seed, its key collision and the mixed root; other seeds and roots are outside its evidence",
+            "fixed scaled and suffix manifests: seeds 0 to 11 at 409,600 actions on three geometries; trees to depth 4 by 3 and 7 by 2",
+            "workspace dev profile: opt-level 1, debug assertions and overflow checks on",
+        ],
+        "campaigns" => &["the worker's cases on one thread under the workspace dev profile"],
+        "search" => &[
+            "the pull-request bound: depth 5, one fault and one advance over the fixed two-peer core",
+        ],
+        "search-nightly" => &[
+            "the nightly bound: depth 6, two faults and four advances over the fixed two-peer core",
+            "the seeded bounds: depth 5, two faults and four advances from the pre-final-ACK and completed-held roots, each reached by a fixed prefix from the fresh core",
+            "the reply-pressure bound: depth 7 at a batch of two with no fault and no advance from the fresh core; its staging lookahead polls six times, the other peer queuing every refusal it can draw before each poll",
+        ],
+        "asan" => &[
+            "address sanitizer over the Rust and native code of the spdk-sys and kestrike library tests; leak detection is off and earns no credit",
+            "the sanitized install's compilers and the Rust sanitizer runtime are recorded, and their compatibility is evidenced by the shim overflow control alone",
+            "the unfiltered run attributes the bind, native and index modules; the three stay attributable beside it through the selection report",
+        ],
+        "qemu" => &[
+            "one disposable QEMU guest over an emulated NVMe controller behind the guest IOMMU; physical DMA and containment stay with the hardware lanes",
+            "the guest's test executable and kernel are runner inputs recorded by digest; the host listing at the same revision binds the guest's census",
+            "the portable artifact reference is checked against the committed bindings, and the lane requires its install to select them and to hold the archives it names",
+        ],
+        "miri" => &[
+            "interpreted heap and simulated-device paths only; the SPDK and DPDK pins are build-time inputs",
+            "default Stacked Borrows and detectors, seed 0, one test thread",
+            "one sampled schedule; weak-memory emulation is bounded and incomplete",
+            "integer-to-pointer casts accepted without warning; strict provenance unestablished",
+        ],
+        "sweep" => &[
+            "seeds are samples of the interpreter's schedules and weak-memory outcomes",
+            "SC-fence weakening evidence belongs to the RC11 lanes",
+            "removing the sequence bracket's Release fence went undetected over all 64 seeds",
+            "the publication bracket's physical clock sample lies outside the kernels",
+        ],
+        _ => &[],
+    }
+}
+
+/// The tool a lane's receipt names for a job outside the fuzz lanes.
+fn tool_of(job: &str) -> &'static str {
+    match job {
+        "miri" | "sweep" => "cargo miri test",
+        "asan" => "cargo test -Zbuild-std -Zsanitizer=address",
+        "qemu" => "scripts/guest-binder.py",
+        _ => "cargo test",
+    }
+}
+
+/// `Lane` names one lane and the run whose evidence its receipt derives from.
+#[derive(Clone, Copy, Debug)]
+pub struct Lane<'a> {
+    /// The checkout's top directory, which holds the committed inventory, registry and catalog.
+    pub top: &'a Path,
+    /// The value of the committed inventory file.
+    pub inventory: &'a Value,
+    pub job: &'a Text,
+    /// A Loom lane's module or a checker lane's profile.
+    pub module: Option<&'a Text>,
+    pub revision: &'a Text,
+    /// The run's `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `GITHUB_JOB`, each a text or null.
+    pub ci: &'a Object,
+}
+
+/// `ci_of` reads the three variables of a workflow run from `variable`, each as text or as null
+/// for an unset one.
+pub fn ci_of(variable: impl Fn(&str) -> Option<OsString>) -> Object {
+    let mut ci = Object::new();
+    for name in ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"] {
+        let value = variable(name).map_or(Value::Null, |held| Value::String(Text::from_os(&held)));
+        ci.insert(name, value);
+    }
+    ci
+}
+
+/// `declared_lanes` returns the names of the inventory's `qualified` lanes whose declaration
+/// holds a `target` where `targeted`, and of those that hold none otherwise, in the inventory's
+/// order. A lane with a `target` is a qualified test lane; a lane with none is a fuzz lane.
+///
+/// # Errors
+///
+/// `declared_lanes` returns a fault where the inventory holds no `qualified` object or a lane's
+/// declaration is no object.
+pub fn declared_lanes(inventory: &Value, targeted: bool) -> Result<Vec<&Text>, Fault> {
+    let Value::Object(lanes) = member(inventory, "qualified")? else {
+        return Err(Fault::new(
+            "AttributeError",
+            "the inventory's qualified lanes are no object",
+        ));
+    };
+    let mut names = Vec::new();
+    for (name, declared) in lanes.iter() {
+        let Value::Object(declared) = declared else {
+            return Err(Fault::new(
+                "TypeError",
+                text!("the qualified lane ", name.repr(), " is no object"),
+            ));
+        };
+        if declared.get("target").is_some() == targeted {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// `selection_args` returns the `--cfg` and `--module` words under which the selection judge
+/// judges the lane of `job` and `module`: `qualified` with the job as module for a qualified test
+/// lane, `loom` with `module`, and the job's own cfg for `workspace`, `miri`, `sweep`, `asan` and
+/// `qemu`. It returns `None` for every other job, whose `report.json` comes from another judge.
+///
+/// # Errors
+///
+/// `selection_args` returns the fault of [`declared_lanes`].
+pub fn selection_args(
+    inventory: &Value,
+    job: &Text,
+    module: Option<&Text>,
+) -> Result<Option<Vec<Text>>, Fault> {
+    if declared_lanes(inventory, true)?.contains(&job) {
+        return Ok(Some(vec![
+            Text::from("--cfg=qualified"),
+            text!("--module=", job.clone()),
+        ]));
+    }
+    let cfg = match job.to_str() {
+        Some("workspace") => "ordinary",
+        Some("loom") => {
+            let module = module.map_or_else(|| Text::from("None"), Clone::clone);
+            return Ok(Some(vec![
+                Text::from("--cfg=loom"),
+                text!("--module=", module),
+            ]));
+        }
+        Some("miri") => "miri",
+        Some("sweep") => "miri-sweep",
+        Some("asan") => "asan",
+        Some("qemu") => "qemu",
+        _ => return Ok(None),
+    };
+    Ok(Some(vec![text!("--cfg=", cfg)]))
+}
+
+fn exists(evidence: &Path, name: &str) -> Result<bool, Fault> {
+    Ok(ownership::status(&named(evidence, name))?.is_some())
+}
+
+/// `bytes_of` returns the bytes of the evidence file `name`, or `None` where no entry stands at
+/// the name.
+fn bytes_of(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
+    let path = named(evidence, name);
+    match opened(&path)? {
+        Some(file) => read_open(file, &path, READ_LIMIT).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// `text_of` returns the evidence file `name` decoded as UTF-8, with `\r\n` and `\r` read as
+/// `\n` and Python's white space stripped from both ends, or `None` where no entry stands at the
+/// name.
+fn text_of(evidence: &Path, name: &str) -> Result<Option<String>, Fault> {
+    let Some(bytes) = bytes_of(evidence, name)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(bytes).map_err(|error| {
+        Fault::new(
+            "UnicodeDecodeError",
+            text!(named(evidence, name), ": ", error.utf8_error().to_string()),
+        )
+    })?;
+    Ok(Some(crate::text::strip_str(&newlines(text)).to_owned()))
+}
+
+/// `is_exit_code` holds for an optional `-` and one to nine ASCII digits.
+fn is_exit_code(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    (1..=9).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// `names_cancel` holds where `reason`, a report's reason that is true by Python's truth, holds
+/// [`CANCELLED`]: as part of a text, as an item of a list or as a name of an object.
+fn names_cancel(reason: &Value) -> Result<bool, Fault> {
+    match reason {
+        Value::String(text) => Ok(text.contains(&Text::from(CANCELLED))),
+        Value::Array(items) => Ok(items
+            .iter()
+            .any(|item| matches!(item, Value::String(text) if *text == CANCELLED))),
+        Value::Object(members) => Ok(members.get(CANCELLED).is_some()),
+        other => Err(Fault::new(
+            "TypeError",
+            format!(
+                "argument of type '{}' is not iterable",
+                python::type_name(other)
+            ),
+        )),
+    }
+}
+
+/// `test_completion` returns the completion of a lane whose run a selection judge or a checker
+/// judges, with its detail. The first rule that holds decides: `Timeout` for an interrupted
+/// `exit` or a report whose reason names a cancelled run, with the report's reason, the
+/// `failure` or `the run exited <exit>`; `Skipped` where the lane left no report, no failure and
+/// no `run.txt`; `ToolFailure` with the `failure` where the report is absent or credited;
+/// `ToolFailure` for an absent report; `ToolFailure` with the report's reason for a report of
+/// code 2; and `Completed`.
+fn test_completion(
+    evidence: &Path,
+    failure: Option<&Text>,
+    report: Option<&Object>,
+    exit: Option<&Integer>,
+) -> Result<(Completion, Value), Fault> {
+    let held = |name: &str| {
+        report
+            .and_then(|report| report.get(name))
+            .filter(|value| python::truthy(value))
+    };
+    let reason = held("reason");
+    let exit_value = exit.map_or(Value::Null, |code| Value::Integer(code.clone()));
+    if interrupted(&exit_value) || reason.map(names_cancel).transpose()?.unwrap_or(false) {
+        let detail = reason.cloned().or_else(|| {
+            failure
+                .filter(|failure| !failure.is_empty())
+                .map(|failure| Value::String(failure.clone()))
+        });
+        let exited = || Value::String(text!("the run exited ", python::repr_3_9(&exit_value)));
+        return Ok((Completion::Timeout, detail.unwrap_or_else(exited)));
+    }
+    let said = |words: &str| Value::String(Text::from(words));
+    match (report, failure) {
+        (None, None) if !exists(evidence, "run.txt")? => {
+            Ok((Completion::Skipped, said("the lane wrote no report.json")))
+        }
+        (_, Some(failure)) if report.is_none() || held("credited").is_some() => {
+            Ok((Completion::ToolFailure, Value::String(failure.clone())))
+        }
+        (None, _) => Ok((Completion::ToolFailure, said("the run was not judged"))),
+        (Some(report), _) => {
+            let code = report.get("code").unwrap_or(&Value::Null);
+            if python::equal(code, &Value::Integer(Integer::from(2u64))) {
+                let reason = report.get("reason").cloned().unwrap_or(Value::Null);
+                return Ok((Completion::ToolFailure, reason));
+            }
+            Ok((Completion::Completed, Value::Null))
+        }
+    }
+}
+
+/// `fuzz_rows` returns the `rows` of the fuzz lane `job` in the inventory's `qualified` lanes.
+fn fuzz_rows<'a>(inventory: &'a Value, job: &Text) -> Result<&'a Value, Fault> {
+    let declared = match member(inventory, "qualified")? {
+        Value::Object(lanes) => lanes.get_text(job),
+        _ => None,
+    };
+    member(
+        declared.ok_or_else(|| Fault::new("KeyError", job.repr()))?,
+        "rows",
+    )
+}
+
+/// The selection judged again from a lane's raw files.
+struct Judged {
+    /// The judge's report, or `None` where no judgment ran.
+    report: Option<Object>,
+    /// The run's parsed summaries by target, or `None` where the judgment ended before the
+    /// parse.
+    summaries: Option<Object>,
+    /// Each reason no judgment ran.
+    unbound: Vec<Text>,
+}
+
+/// `judged_selection` runs the selection judge's `judged` word over the lane's [`SELECTED`]
+/// files under `cfg_args`, against the committed inventory, registry and catalog below `top`.
+/// Each path and the exit code reach the judge inside its option's own word, so a path that
+/// opens with `-` reads as a path. Where a [`SELECTED`] file is no regular file or `exit_text`
+/// is no exit code, no judgment runs and `unbound` names each such input; a judge that refuses
+/// its arguments gives one `unbound` reason with its exit.
+fn judged_selection(
+    top: &Path,
+    cfg_args: &[Text],
+    evidence: &Path,
+    exit_text: Option<&str>,
+) -> Result<Judged, Fault> {
+    let mut unbound = Vec::new();
+    for name in SELECTED {
+        if !ownership::is_file(&named(evidence, name))? {
+            unbound.push(text!(
+                "the lane holds no ",
+                name,
+                " to judge its selection from"
+            ));
+        }
+    }
+    if let Some(exit_text) = exit_text.filter(|exit_text| !is_exit_code(exit_text)) {
+        let head: String = exit_text.chars().take(40).collect();
+        unbound.push(text!(
+            "exit.txt holds ",
+            Text::from(head).repr(),
+            ", which is no exit code"
+        ));
+    }
+    let none = |unbound| Judged {
+        report: None,
+        summaries: None,
+        unbound,
+    };
+    if !unbound.is_empty() {
+        return Ok(none(unbound));
+    }
+    let mut words = vec![OsString::from("judged")];
+    for word in cfg_args {
+        words.push(word.to_os().ok_or_else(|| {
+            Fault::new(
+                "ValueError",
+                text!("the word ", word.repr(), " is no argument"),
+            )
+        })?);
+    }
+    for (option, name) in [
+        ("--list=", "list.txt"),
+        ("--ignored=", "ignored.txt"),
+        ("--output=", "run.txt"),
+    ] {
+        let mut word = OsString::from(option);
+        word.push(named(evidence, name));
+        words.push(word);
+    }
+    words.push(OsString::from(format!(
+        "--exit={}",
+        exit_text.unwrap_or("None")
+    )));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = selector::serve(top, &words, &mut out, &mut err);
+    if exit != 0 {
+        return Ok(none(vec![text!(
+            "the selection judge refused its arguments ",
+            listed(cfg_args),
+            ": exit ",
+            usize::from(exit)
+        )]));
+    }
+    let unread = || Fault::new("ValueError", "the selection judge wrote no judged document");
+    let document = str::from_utf8(&out).map_err(|_| unread())?;
+    let Ok(Value::Object(mut document)) = json::parse(document.trim_end_matches('\n')) else {
+        return Err(unread());
+    };
+    let Some(Value::Object(report)) = document.remove("report") else {
+        return Err(unread());
+    };
+    let summaries = match document.remove("summaries") {
+        Some(Value::Object(summaries)) => Some(summaries),
+        _ => None,
+    };
+    Ok(Judged {
+        report: Some(report),
+        summaries,
+        unbound: Vec::new(),
+    })
+}
+
+/// `ran` returns the names a run passed and the names it failed, each in the order of
+/// `summaries`, a document of the run's parsed summaries by target.
+fn ran(summaries: &Object) -> Result<(Vec<Text>, Vec<Text>), Fault> {
+    let (mut executed, mut failed) = (Vec::new(), Vec::new());
+    for (_, summary) in summaries.iter() {
+        for (names, kind) in [(&mut executed, "ok"), (&mut failed, "FAILED")] {
+            let Value::Array(listed) = member(summary, kind)? else {
+                return Err(Fault::new(
+                    "TypeError",
+                    format!("a summary's {kind} names are no list"),
+                ));
+            };
+            for name in listed {
+                let Value::String(name) = name else {
+                    return Err(Fault::new(
+                        "TypeError",
+                        format!("a summary's {kind} names hold a value that is no text"),
+                    ));
+                };
+                names.push(name.clone());
+            }
+        }
+    }
+    Ok((executed, failed))
+}
+
+/// `parsed_run` parses `run.txt` of `evidence` into the names it passed and failed, or returns
+/// the sentence with which the selector refuses the file or its text.
+fn parsed_run(evidence: &Path) -> Result<Result<(Vec<Text>, Vec<Text>), Text>, Fault> {
+    let parsed = selector::read(&named(evidence, "run.txt"))
+        .and_then(|text| selector::parse_summaries(&text));
+    match parsed {
+        Ok(summaries) => {
+            let names = |pick: fn(&selector::Summary) -> &[String]| -> Vec<Text> {
+                summaries
+                    .iter()
+                    .flat_map(|(_, summary)| pick(summary))
+                    .map(|name| Text::from(name.as_str()))
+                    .collect()
+            };
+            Ok(Ok((
+                names(selector::Summary::ok),
+                names(selector::Summary::failed_names),
+            )))
+        }
+        Err(selector::Error::Refused(refusal)) => Ok(Err(refusal.reason().clone())),
+        Err(selector::Error::Fault(words)) => Err(Fault::new("ValueError", words)),
+    }
+}
+
+/// `digests` returns the SHA-256 of each evidence file and committed file the receipt binds, by
+/// name: each of [`INPUTS`] that stands in `evidence`; for the Miri lane each regular file
+/// `control-<N>.txt` of a declared control, and for a fuzz lane each regular file of
+/// [`FUZZ_LOGS`]; and each of [`COMMITTED`] below the checkout, by its path there.
+fn digests(lane: &Lane<'_>, evidence: &Path, fuzz: bool) -> Result<Object, Fault> {
+    let mut inputs = Object::new();
+    for name in INPUTS {
+        if let Some(bytes) = bytes_of(evidence, name)? {
+            inputs.insert(name, Value::String(python::hexdigest(&bytes).into()));
+        }
+    }
+    let mut beside: Vec<String> = Vec::new();
+    if *lane.job == "miri" {
+        let controls = member(member(lane.inventory, "miri")?, "controls")?;
+        let count = python::len(controls).ok_or_else(|| {
+            Fault::new(
+                "TypeError",
+                format!(
+                    "object of type '{}' has no len()",
+                    python::type_name(controls)
+                ),
+            )
+        })?;
+        beside.extend((1..=count).map(|index| format!("control-{index}.txt")));
+    } else if fuzz {
+        beside.extend(FUZZ_LOGS.iter().map(|name| (*name).to_owned()));
+    }
+    for name in beside {
+        if inputs.get(&name).is_none()
+            && ownership::is_file(&named(evidence, &name))?
+            && let Some(bytes) = bytes_of(evidence, &name)?
+        {
+            inputs.insert(
+                name.as_str(),
+                Value::String(python::hexdigest(&bytes).into()),
+            );
+        }
+    }
+    for name in COMMITTED {
+        let path = lane.top.join(name);
+        let file = std::fs::File::open(&path).map_err(|error| Fault::system(&path, &error))?;
+        let bytes = read_open(file, &path, READ_LIMIT)?;
+        inputs.insert(name, Value::String(python::hexdigest(&bytes).into()));
+    }
+    Ok(inputs)
+}
+
+/// `build_receipt` derives the receipt of `lane` from its `evidence` directory.
+///
+/// The completion comes from `fuzz.json` and the raw logs for a fuzz lane, and from the saved
+/// `report.json`, `failure.txt` and `exit.txt` for every other lane. A completed lane with
+/// [`selection_args`] takes its selection verdict, its per-target counts and its execution count
+/// from the selection judged again over the raw listings and run, and records beside them the
+/// saved report's verdict and the [`VERDICT_FIELDS`] in which the saved report differs. Every
+/// other lane takes them from the saved report. The execution count is a fuzz lane's `runs`
+/// where that is a count, and otherwise the sum of each target's `executed` that is a positive
+/// integer. A `run.txt` that the selector refuses gives no executed name, and turns a completed
+/// lane into `tool failure`, or any lane into `timeout` where the refusal names a cancelled run.
+///
+/// # Errors
+///
+/// `build_receipt` returns a fault where `report.json` or a fuzz lane's `fuzz.json` stands and
+/// cannot be read as JSON, where `report.json` holds no object, where an evidence file is a
+/// symbolic link, exceeds [`READ_LIMIT`] or is no UTF-8 where its text is read, where the exit
+/// code of a lane without [`selection_args`] is no integer, where the inventory lacks a member a
+/// rule reads, and where a committed file cannot be read.
+pub fn build_receipt(lane: &Lane<'_>, evidence: &Path) -> Result<Value, Fault> {
+    let (job, module) = (lane.job, lane.module);
+    let fuzz = declared_lanes(lane.inventory, false)?.contains(&job);
+    let report_path = named(evidence, "report.json");
+    let report = match ownership::status(&report_path)? {
+        None => None,
+        Some(_) => match read_json(&report_path)? {
+            Value::Object(report) => Some(report),
+            _ => {
+                return Err(Fault::new(
+                    "Crash",
+                    text!(report_path, " holds no JSON object"),
+                ));
+            }
+        },
+    };
+    let exit_text = text_of(evidence, "exit.txt")?;
+    let cfg_args = selection_args(lane.inventory, job, module)?;
+    let exit_code = match &exit_text {
+        Some(text) if cfg_args.is_none() || is_exit_code(text) => Some(
+            python::int(&Value::String(Text::from(text.as_str())))
+                .map_err(|reason| Fault::new("ValueError", reason))?,
+        ),
+        _ => None,
+    };
+    let failure = text_of(evidence, "failure.txt")?.map(Text::from);
+    let (mut completion, mut detail) = if fuzz {
+        let rows = fuzz_rows(lane.inventory, job)?;
+        let (completion, detail) =
+            fuzz_completion(evidence, failure.as_ref(), exit_code.as_ref(), rows)?;
+        (completion, detail.map_or(Value::Null, Value::String))
+    } else {
+        test_completion(
+            evidence,
+            failure.as_ref(),
+            report.as_ref(),
+            exit_code.as_ref(),
+        )?
+    };
+    let judged = match &cfg_args {
+        Some(cfg_args) if completion == Completion::Completed => Some(judged_selection(
+            lane.top,
+            cfg_args,
+            evidence,
+            exit_text.as_deref(),
+        )?),
+        _ => None,
+    };
+    let empty = Object::new();
+    let basis = match &judged {
+        Some(judged) => judged.report.as_ref().unwrap_or(&empty),
+        None => report.as_ref().unwrap_or(&empty),
+    };
+    let (mut executed, mut failed) = (Vec::new(), Vec::new());
+    let mut executions = Integer::from(0u64);
+    if fuzz {
+        let path = named(evidence, "fuzz.json");
+        if ownership::status(&path)?.is_some()
+            && let Some(runs) = dict_of(&read_json(&path)?).get("runs")
+            && count(runs).is_some()
+            && let Value::Integer(runs) = runs
+        {
+            executions = runs.clone();
+        }
+    } else if exists(evidence, "run.txt")? {
+        let names = match judged.as_ref().and_then(|judged| judged.summaries.as_ref()) {
+            Some(summaries) => Ok(ran(summaries)?),
+            None => parsed_run(evidence)?,
+        };
+        match names {
+            Ok(names) => (executed, failed) = names,
+            Err(refusal) if refusal.contains(&Text::from(CANCELLED)) => {
+                (completion, detail) = (Completion::Timeout, Value::String(refusal));
+            }
+            Err(refusal) if completion == Completion::Completed => {
+                (completion, detail) = (Completion::ToolFailure, Value::String(refusal));
+            }
+            Err(_) => {}
+        }
+        let targets = dict_of(basis.get("targets").unwrap_or(&Value::Null));
+        let counts: Vec<&Integer> = targets
+            .iter()
+            .filter_map(|(_, counts)| match counts {
+                Value::Object(counts) => counts.get("executed"),
+                _ => None,
+            })
+            .filter(|count| positive(count))
+            .filter_map(|count| match count {
+                Value::Integer(count) => Some(count),
+                _ => None,
+            })
+            .collect();
+        executions = Integer::sum(counts)
+            .ok_or_else(|| Fault::new("MemoryError", "the sum of the targets' executions"))?;
+    }
+    executed.sort();
+    failed.sort();
+    let pins: Vec<Value> = text_of(evidence, "pins.txt")?
+        .map(|pins| Text::from(pins).splitlines())
+        .unwrap_or_default()
+        .into_iter()
+        .map(Value::String)
+        .collect();
+    let inputs = digests(lane, evidence, fuzz)?;
+    let name = match (job.to_str(), module) {
+        (Some("loom"), Some(module)) => text!("loom ", module),
+        (Some("loom"), None) => Text::from("loom None"),
+        _ => job.clone(),
+    };
+    let held = |members: &Object, name: &str| members.get(name).cloned().unwrap_or(Value::Null);
+    let credited =
+        |members: &Object| Value::Bool(members.get("credited").is_some_and(python::truthy));
+    let mut selection = Object::new();
+    selection.insert("credited", credited(basis));
+    for field in ["reason", "cfg", "module"] {
+        selection.insert(field, held(basis, field));
+    }
+    if let Some(judged) = &judged {
+        let saved = report.as_ref().unwrap_or(&empty);
+        let differs = judged.report.as_ref().map_or_else(Vec::new, |judged| {
+            VERDICT_FIELDS
+                .into_iter()
+                .filter(|name| !same_json(&held(judged, name), &held(saved, name)))
+                .map(|name| Value::String(name.into()))
+                .collect()
+        });
+        let unbound = judged.unbound.iter().cloned().map(Value::String).collect();
+        selection.insert("unbound", Value::Array(unbound));
+        let mut verdict = Object::new();
+        verdict.insert("credited", credited(saved));
+        verdict.insert("reason", held(saved, "reason"));
+        verdict.insert("differs", Value::Array(differs));
+        selection.insert("report", Value::Object(verdict));
+    }
+    let texts = |names: Vec<Text>| Value::Array(names.into_iter().map(Value::String).collect());
+    let mut receipt = Object::new();
+    let record = |name: &str| read_json(&named(evidence, name)).unwrap_or(Value::Null);
+    if job.to_str().is_some_and(|job| ENVELOPED.contains(&job)) {
+        receipt.insert("qualified", record("qualified.json"));
+    }
+    if *job == "qemu" {
+        receipt.insert("guest", record("guest.json"));
+    }
+    if *job == "miri" {
+        let controls = member(member(lane.inventory, "miri")?, "controls")?;
+        receipt.insert("controls", Value::Array(control_runs(evidence, controls)?));
+    }
+    receipt.insert("job", Value::String(job.clone()));
+    receipt.insert("module", module.cloned().map_or(Value::Null, Value::String));
+    receipt.insert("lane", Value::String(name.clone()));
+    receipt.insert("revision", Value::String(lane.revision.clone()));
+    receipt.insert("inputs", Value::Object(inputs));
+    let mut tool = Object::new();
+    let tool_name = if fuzz {
+        "cargo fuzz"
+    } else {
+        tool_of(job.to_str().unwrap_or_default())
+    };
+    tool.insert("name", Value::String(tool_name.into()));
+    tool.insert("provenance", Value::Array(pins));
+    receipt.insert("tool", Value::Object(tool));
+    let assumed = assumptions(job.to_str().unwrap_or_default());
+    receipt.insert(
+        "assumptions",
+        Value::Array(
+            assumed
+                .iter()
+                .map(|words| Value::String((*words).into()))
+                .collect(),
+        ),
+    );
+    let mut bounds = Object::new();
+    bounds.insert(
+        "targets",
+        basis
+            .get("targets")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Object::new())),
+    );
+    bounds.insert("exit", exit_code.map_or(Value::Null, Value::Integer));
+    receipt.insert("bounds", Value::Object(bounds));
+    receipt.insert("completion", Value::String(completion.word().into()));
+    let violation = if completion == Completion::Violation {
+        detail.clone()
+    } else {
+        Value::Null
+    };
+    receipt.insert("violation", violation);
+    receipt.insert("detail", detail);
+    receipt.insert("selection", Value::Object(selection));
+    receipt.insert("executions", Value::Integer(executions));
+    receipt.insert("executed", texts(executed));
+    receipt.insert("failed", texts(failed));
+    receipt.insert(
+        "replay",
+        Value::String(text!("bash scripts/rust-lane.sh ", name)),
+    );
+    receipt.insert("ci", Value::Object(lane.ci.clone()));
+    Ok(Value::Object(receipt))
+}
+
+#[cfg(test)]
+#[path = "receipt_tests.rs"]
+mod tests;
