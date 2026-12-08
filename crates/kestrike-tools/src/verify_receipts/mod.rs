@@ -43,6 +43,8 @@ mod lane_evidence;
 mod lane_listings;
 mod models;
 mod module_walk;
+#[cfg(target_os = "linux")]
+mod peak;
 mod policy;
 mod ratchet;
 #[cfg(target_os = "linux")]
@@ -112,6 +114,8 @@ pub use lane_evidence::lane_evidence;
 pub use lane_listings::{LaneJudge, libtest_roots};
 pub use models::{Models, model_gap};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
+#[cfg(target_os = "linux")]
+pub use peak::peak_gap;
 pub use ratchet::ratchet_judgment;
 #[cfg(target_os = "linux")]
 pub use receipt::{LaneRun, build_receipt, ci_of, declared_lanes, selection_args};

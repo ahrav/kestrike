@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fs;
 
-use super::credit::peak_gap;
+use super::peak::peak_gap;
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
