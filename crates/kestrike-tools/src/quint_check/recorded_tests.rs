@@ -483,8 +483,8 @@ pub(super) fn family(document: &str, name: &str) -> Result<Compared, String> {
 /// text once with its second, and `held` requires [`compare`] to refuse the copy with an error
 /// that ends in its third.
 pub(super) fn held(document: &str, name: &str, count: usize, planted: &[[&str; 3]]) {
-    let (rows, _) = family(document, name).unwrap_or_else(|error| panic!("{name}: {error}"));
-    assert_eq!(rows, count, "{name}");
+    let compared = family(document, name).unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert_eq!(compared.rows, count, "{name}");
     for [from, to, refusal] in planted {
         let changed = document.replacen(from, to, 1);
         assert_ne!(changed, document, "{name}: {from}");

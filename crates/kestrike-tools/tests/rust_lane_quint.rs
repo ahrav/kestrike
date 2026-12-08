@@ -9,7 +9,7 @@ use crate::fis_support::absent;
 use crate::fis_support::entry_rejections::root;
 use crate::pre_push_checks::push::{Run, directory, top, which};
 use crate::restart::executable;
-use crate::rust_lane::Lane;
+use crate::rust_lane::{Lane, lock::LOCK_REASON};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -50,7 +50,10 @@ exec "$STUB_PYTHON" "$@"
 const BASH: &str = r#"#!/bin/bash
 case "$1 $2" in
   "scripts/tool.sh binder_fixtures") echo tools >> "$STUB_CALLS"; exit 0 ;;
-  "scripts/tool.sh quint-check") echo runner >> "$STUB_CALLS"; exit 0 ;;
+  "scripts/tool.sh quint-check")
+    echo runner >> "$STUB_CALLS"
+    [ -z "${STUB_LOCK:-}" ] || printf '# resolved\n' >> "$STUB_LOCK"
+    exit 0 ;;
 esac
 exec /bin/bash "$@"
 "#;
@@ -58,6 +61,25 @@ exec /bin/bash "$@"
 const CURL: &str = "#!/bin/bash\necho curl >> \"$STUB_CALLS\"\nexit 22\n";
 
 const REACHED: &str = "identity\ntools\nrunner\n";
+
+#[test]
+fn a_quint_shard_whose_lock_changed_ends_ahead_of_its_exit_record() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let lock = root.join("Cargo.lock");
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("STUB_LOCK", &lock);
+    let step = lane.run(command);
+    assert!(read(&lock).contains("# resolved\n"), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        format!("{LOCK_REASON}\n")
+    );
+    assert!(lane.path("evidence/quint.argv").is_file());
+    assert!(absent(&lane.path("evidence/quint.exit")));
+}
 
 const EXPORTED: &str = "RUST_LANE_QUINT_EXPORTED";
 
