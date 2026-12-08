@@ -6,13 +6,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
 use crate::chaos_contract::python_text::unencodable;
-use crate::chaos_contract::reads::Refusal;
+use crate::chaos_contract::reads::{Refusal, STALE_ROW_DEPTH, row_digest_under};
 use crate::chaos_contract::scenarios::judge_words;
 use crate::chaos_contract::tools::{judge_tool, library};
 use crate::chaos_contract::values::{
     Rows, as_dict, as_list, digests, get, inside, is_string, names, one_of, text,
 };
-use crate::chaos_judges::core::{row_digest, stamp};
+use crate::chaos_judges::core::stamp;
 use crate::json::{Object, Text, Value};
 use crate::python::{equal, repr_3_9, str_3_9};
 use crate::text::text;
@@ -325,9 +325,11 @@ impl Checker {
         let (Some(scenario), Some(row)) = (scenario, row) else {
             return Ok(Some(Text::from("its row or scenario is not in the ledger")));
         };
+        let own_digest = row_digest_under(row, STALE_ROW_DEPTH)?;
+        let scenario_digest = row_digest_under(scenario, STALE_ROW_DEPTH)?;
         let mut expected = Object::new();
-        expected.insert(stem.clone(), Value::String(Text::from(row_digest(row))));
-        expected.insert(named, Value::String(Text::from(row_digest(scenario))));
+        expected.insert(stem.clone(), Value::String(Text::from(own_digest)));
+        expected.insert(named, Value::String(Text::from(scenario_digest)));
         if !equal(get(receipt, "rows"), &Value::Object(expected)) {
             return Ok(Some(Text::from(
                 "the row or its scenario changed since the judgement",
