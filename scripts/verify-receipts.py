@@ -4020,7 +4020,9 @@ def ingest(evidence, expected, selected):
             refusals.append({"code": "unbound-input", "record": None, "reason": "the lane's receipt.json holds null"})
         return {"receipt": receipt, "refusals": refusals}
     if barrier and not selected and (evidence / "report.json").is_file():
-        return {"receipt": {"job": "barriers", "module": None, "ci": dict_of(dict_of(read_json(evidence / "report.json")).get("identity")).get("ci")}, "refusals": None}
+        ci = dict_of(dict_of(read_json(evidence / "report.json")).get("identity")).get("ci")
+        receipt = {"job": "barriers", "module": None, "ci": {} if ci is None else ci}
+        return {"refused": gap} if (gap := receipt_shape_gap(receipt)) is not None else {"receipt": receipt, "refusals": None}
     if saved is None:
         return {"unread": True}
     if (gap := receipt_shape_gap(saved)) is not None:
