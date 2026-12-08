@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::json::{self, Value, parse_unique};
@@ -41,16 +41,11 @@ fn credited(host: &Host, cwd: &Path, module: &str, evidence: &str, genmc: &[&str
     verified_in(cwd, genmc, &args, &host.env())
 }
 
-/// Each row plants one end of one command: the derive pair, the cases list and the declared sources
-/// credit only from exit 0 with standard error empty and the output in the command's form, and every
-/// other end is a crash that names it. The same stand-in with no planted command credits the lane.
-#[test]
-fn each_end_of_a_judge_genmc_start_but_a_clean_one_in_its_form_is_a_crash() {
-    let scratch = Scratch::new("verify-ends");
+fn planted(label: &str, rows: &[(&str, String, String)]) -> (Scratch, Host, PathBuf) {
+    let scratch = Scratch::new(label);
     let host = Host::new(scratch.path().join("host"));
     let judged = host.judged("pr", &[]);
     let evidence = shown(&judged);
-    let first = &profile("pr")[0];
     let clean = standin("none", "");
     let control = credited(&host, &ROOT, "pr", evidence, &["sh", "-c", &clean, "sh"]);
     assert_eq!(
@@ -59,83 +54,126 @@ fn each_end_of_a_judge_genmc_start_but_a_clean_one_in_its_form_is_a_crash() {
         "{}",
         control.text
     );
-    let ended = |words: &str| format!(" ended with {words}");
-    let listed = "which is no list of declared cases";
-    let rows: [(&str, String, String); 13] = [
-        (
-            "derive",
-            "{run}; echo w >&2".into(),
-            ended("exit 0 and standard error 'w\\n'"),
-        ),
-        (
-            "derive",
-            "printf '\\377'".into(),
-            " printed no UTF-8: ".into(),
-        ),
-        ("derive", "echo x".into(), " printed no JSON value: ".into()),
-        (
-            "derive",
-            "echo '{}'".into(),
-            "judge-genmc derive printed {}, which is no report and receipt".into(),
-        ),
-        (
-            "derive",
-            "echo '{\"receipt\": {}, \"report\": {}, \"more\": 1}'".into(),
-            "which is no report and receipt".into(),
-        ),
-        (
-            "derive",
-            "kill -TERM $$".into(),
-            ended("exit -15 and standard error ''"),
-        ),
-        (
-            "derive",
-            "echo 'judge-genmc: a refusal' >&2; exit 2".into(),
-            ended("exit 2 and standard error 'judge-genmc: a refusal\\n'"),
-        ),
-        (
-            "cases",
-            format!("printf '{first}'"),
-            format!("printed '{first}', {listed}"),
-        ),
-        (
-            "cases",
-            format!("printf '{first}\\n{first}\\n'"),
-            format!("printed '{first}\\n{first}\\n', {listed}"),
-        ),
-        (
-            "cases",
-            "printf 'no-such-case\\n'".into(),
-            format!("printed 'no-such-case\\n', {listed}"),
-        ),
-        (
-            "cases",
-            "{run}; echo w >&2".into(),
-            ended("exit 0 and standard error 'w\\n'"),
-        ),
-        (
-            "declared-sources",
-            "echo '[1]'".into(),
-            "judge-genmc declared-sources printed [1], which is no list of paths".into(),
-        ),
-        (
-            "declared-sources",
-            "echo '{}'".into(),
-            "judge-genmc declared-sources printed {}, which is no list of paths".into(),
-        ),
-    ];
     for (command, end, words) in rows {
-        let script = standin(command, &end);
+        let script = standin(command, end);
         let verdict = credited(&host, &ROOT, "pr", evidence, &["sh", "-c", &script, "sh"]);
         let crashed =
             crash(&verdict).unwrap_or_else(|| panic!("{command} {end}: {}", verdict.text));
-        assert!(crashed.contains(&words), "{command} {end}: {crashed}");
+        assert!(
+            crashed.contains(words.as_str()),
+            "{command} {end}: {crashed}"
+        );
         assert_eq!(verdict.code, 2, "{}", verdict.text);
     }
+    (scratch, host, judged)
+}
+
+fn ended(words: &str) -> String {
+    format!(" ended with {words}")
+}
+
+const LISTED: &str = "which is no list of declared cases";
+
+#[test]
+fn a_derive_pair_with_standard_error_no_utf_8_no_json_or_no_object_of_two_members_is_a_crash() {
+    planted(
+        "verify-ends-derive",
+        &[
+            (
+                "derive",
+                "{run}; echo w >&2".into(),
+                ended("exit 0 and standard error 'w\\n'"),
+            ),
+            (
+                "derive",
+                "printf '\\377'".into(),
+                " printed no UTF-8: ".into(),
+            ),
+            ("derive", "echo x".into(), " printed no JSON value: ".into()),
+            (
+                "derive",
+                "echo '{}'".into(),
+                "judge-genmc derive printed {}, which is no report and receipt".into(),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_derive_pair_of_three_members_a_signal_a_refusal_or_no_start_is_a_crash() {
+    let (scratch, host, judged) = planted(
+        "verify-ends-signal",
+        &[
+            (
+                "derive",
+                "echo '{\"receipt\": {}, \"report\": {}, \"more\": 1}'".into(),
+                "which is no report and receipt".into(),
+            ),
+            (
+                "derive",
+                "kill -TERM $$".into(),
+                ended("exit -15 and standard error ''"),
+            ),
+            (
+                "derive",
+                "echo 'judge-genmc: a refusal' >&2; exit 2".into(),
+                ended("exit 2 and standard error 'judge-genmc: a refusal\\n'"),
+            ),
+        ],
+    );
     let absent = scratch.path().join("absent");
-    let verdict = credited(&host, &ROOT, "pr", evidence, &[shown(&absent)]);
+    let verdict = credited(&host, &ROOT, "pr", shown(&judged), &[shown(&absent)]);
     let crashed = crash(&verdict).unwrap_or_else(|| panic!("{}", verdict.text));
     assert!(crashed.contains(" cannot start: "), "{crashed}");
+}
+
+#[test]
+fn a_cases_list_cut_repeated_undeclared_or_with_standard_error_is_a_crash() {
+    let first = &profile("pr")[0];
+    planted(
+        "verify-ends-cases",
+        &[
+            (
+                "cases",
+                format!("printf '{first}'"),
+                format!("printed '{first}', {LISTED}"),
+            ),
+            (
+                "cases",
+                format!("printf '{first}\\n{first}\\n'"),
+                format!("printed '{first}\\n{first}\\n', {LISTED}"),
+            ),
+            (
+                "cases",
+                "printf 'no-such-case\\n'".into(),
+                format!("printed 'no-such-case\\n', {LISTED}"),
+            ),
+            (
+                "cases",
+                "{run}; echo w >&2".into(),
+                ended("exit 0 and standard error 'w\\n'"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn declared_sources_that_are_no_list_of_strings_are_a_crash() {
+    planted(
+        "verify-ends-sources",
+        &[
+            (
+                "declared-sources",
+                "echo '[1]'".into(),
+                "judge-genmc declared-sources printed [1], which is no list of paths".into(),
+            ),
+            (
+                "declared-sources",
+                "echo '{}'".into(),
+                "judge-genmc declared-sources printed {}, which is no list of paths".into(),
+            ),
+        ],
+    );
 }
 
 /// From the evidence directory's parent, the verifier credits `-lane` for profile `pr`, and
