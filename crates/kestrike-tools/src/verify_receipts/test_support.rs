@@ -57,3 +57,21 @@ pub(super) fn execute(args: &[&str], results: Option<&[u8]>) -> (u8, String, Str
         String::from_utf8(err).unwrap(),
     )
 }
+
+pub(super) static SHAPES: LazyLock<Value> =
+    LazyLock::new(|| json::parse(include_str!("shapes_recorded.json")).unwrap());
+
+pub(super) fn recorded_rows(function: &str) -> Vec<&'static Value> {
+    items(field(&SHAPES, "rows"))
+        .iter()
+        .filter(|row| ascii_or_utf8(field(row, "fn")) == function)
+        .collect()
+}
+
+pub(super) fn args(row: &Value) -> &[Value] {
+    items(field(row, "args"))
+}
+
+pub(super) fn case(row: &Value) -> &str {
+    ascii_or_utf8(field(row, "case"))
+}
