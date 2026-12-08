@@ -11,7 +11,8 @@ use std::process::Command;
 use kestrike_tools::text::{Text, newlines};
 
 use crate::pre_push_checks::push::{Run, top};
-use crate::rust_lane::Lane;
+use crate::rust_lane::{Lane, cancelled_workflow_pins};
+use crate::rust_lane_workflows::workflow::{WORKFLOW, read, workflow_jobs};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -55,6 +56,20 @@ fn calls(lane: &Lane, step: &Run) -> Vec<String> {
         fs::read_to_string(lane.path("cargo-calls"))
             .unwrap_or_else(|e| panic!("cargo-calls: {e}; {step:?}")),
     )
+}
+
+#[test]
+fn cancelled_loom_step_leaves_no_process() {
+    let lane = Lane::new();
+    fs::create_dir(lane.path("evidence")).expect("Loom evidence directory is created");
+    fs::write(lane.path("evidence/exit.txt"), "0\n").expect("the previous exit record is written");
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    assert!(
+        jobs.get("loom")
+            .contains("      MODULE: ${{ matrix.module }}\n")
+    );
+    let pins = cancelled_workflow_pins(&lane, "loom");
+    assert!(pins.contains("- loom v0.7.2"), "{pins}");
 }
 
 #[test]
