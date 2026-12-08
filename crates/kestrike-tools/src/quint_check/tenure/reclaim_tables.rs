@@ -5,12 +5,14 @@ use std::sync::LazyLock;
 use super::reclaim::position;
 use super::*;
 
+/// A run's name, its recipe, the end its last state must satisfy, and its model edits in order.
 pub type ReclaimRun = (
     &'static str,
     Vec<String>,
     &'static str,
     Vec<(String, String)>,
 );
+/// A mutant's name, the invariant its check must violate, its recipe, and its model edits in order.
 pub type ReclaimMutant = (
     &'static str,
     &'static str,
@@ -18,7 +20,7 @@ pub type ReclaimMutant = (
     Vec<(String, String)>,
 );
 
-/// Each row is a run's name, its recipe, the end its last state must satisfy, and its model edits in order.
+/// The reclaim runs in the script's order.
 #[rustfmt::skip]
 pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
     ("fourthAttachTakesOver", [
@@ -316,7 +318,7 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
     ), processes(5)),
 ]);
 
-/// Each row is a mutant's name, the invariant its check must violate, its recipe, and its model edits in order.
+/// The reclaim mutants in the script's order.
 #[rustfmt::skip]
 pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
     ("reclaim-end-drops-pair", "EndOrder", ENDED_PREDECESSOR.clone(), vec![

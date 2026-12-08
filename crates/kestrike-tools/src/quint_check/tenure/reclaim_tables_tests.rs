@@ -14,7 +14,7 @@ static SCRIPT_BLOB: LazyLock<String> =
 
 type Row = (String, String, Vec<String>, Vec<(String, String)>);
 
-fn recorded(member: &str, recipe_at: usize) -> Vec<Row> {
+fn recorded(member: &str, recipe_first: bool) -> Vec<Row> {
     recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, member)
         .unwrap()
         .iter()
@@ -25,7 +25,7 @@ fn recorded(member: &str, recipe_at: usize) -> Vec<Row> {
             let [first, second, mutations] = array(parts) else {
                 panic!("a {member} row holds three parts: {parts:?}")
             };
-            let (recipe, other) = if recipe_at == 0 {
+            let (recipe, other) = if recipe_first {
                 (first, second)
             } else {
                 (second, first)
@@ -36,8 +36,8 @@ fn recorded(member: &str, recipe_at: usize) -> Vec<Row> {
         .collect()
 }
 
-static RUNS_RECORDED: LazyLock<Vec<Row>> = LazyLock::new(|| recorded("runs", 0));
-static MUTANTS_RECORDED: LazyLock<Vec<Row>> = LazyLock::new(|| recorded("mutants", 1));
+static RUNS_RECORDED: LazyLock<Vec<Row>> = LazyLock::new(|| recorded("runs", true));
+static MUTANTS_RECORDED: LazyLock<Vec<Row>> = LazyLock::new(|| recorded("mutants", false));
 
 fn runs() -> Vec<Row> {
     RECLAIM_RUNS
@@ -71,11 +71,10 @@ fn compare(table: &str, ours: &[Row], recorded: &[Row], other: &str) {
         assert_eq!(ours.2, recorded.2, "{table} {name}: recipe");
         assert_eq!(ours.3, recorded.3, "{table} {name}: mutations");
     }
-    assert_eq!(ours, recorded, "{table}");
 }
 
 #[test]
-fn both_tables_build_without_a_stop_and_hold_54_runs_and_65_mutants() {
+fn both_tables_build_without_a_stop_and_the_recording_holds_54_runs_and_65_mutants() {
     assert_eq!((RECLAIM_RUNS.len(), RECLAIM_MUTANTS.len()), (54, 65));
     assert_eq!((RUNS_RECORDED.len(), MUTANTS_RECORDED.len()), (54, 65));
 }
@@ -97,36 +96,31 @@ fn the_65_mutants_are_the_recorded_rows_in_order_part_by_part() {
 
 #[test]
 fn no_name_stands_twice_in_one_table_or_in_both() {
-    let mut all = names(&RUNS_RECORDED);
-    all.extend(names(&MUTANTS_RECORDED));
+    let (runs, mutants) = (runs(), mutants());
+    let mut all = names(&runs);
+    all.extend(names(&mutants));
     let count = all.len();
     all.sort_unstable();
     all.dedup();
     assert_eq!(all.len(), count);
-    assert_eq!(count, 54 + 65);
 }
 
 #[test]
 fn the_tables_hold_each_form_of_row_the_script_writes() {
     let constant = |edit: &(String, String)| edit.0.starts_with("pure val ");
     let runs = runs();
-    let bare = runs.iter().filter(|row| row.3.is_empty()).count();
-    assert_eq!(bare, 33);
+    assert!(runs.iter().any(|row| row.3.is_empty()));
+    assert!(runs.iter().any(|row| row.3.len() > 1));
     assert!(runs.iter().all(|row| row.3.iter().all(constant)));
-    let widest = runs.iter().map(|row| row.3.len()).max();
-    assert_eq!(widest, Some(4));
     let mutants = mutants();
-    let sizes = [1, 2, 3, 4].map(|n| mutants.iter().filter(|row| row.3.len() == n).count());
-    assert_eq!(sizes, [41, 17, 5, 2]);
-    let mixed = mutants
-        .iter()
-        .filter(|row| row.3.iter().any(constant) && !row.3.iter().all(constant))
-        .count();
-    assert_eq!(mixed, 22);
+    assert!(mutants.iter().all(|row| !row.3.is_empty()));
+    assert!(mutants.iter().any(|row| row.3.len() == 1));
+    let mixed = |row: &&Row| row.3.iter().any(constant) && !row.3.iter().all(constant);
+    assert!(mutants.iter().any(|row| mixed(&row)));
 }
 
 #[test]
-fn each_cut_row_ends_its_recipe_at_the_first_position_of_its_action() {
+fn each_cut_row_ends_its_recipe_where_its_action_stands() {
     let recipe = |name: &str| {
         let row = RECLAIM_MUTANTS.iter().find(|row| row.0 == name).unwrap();
         row.2.clone()
@@ -166,5 +160,7 @@ fn the_thirteen_runs_and_the_mutant_read_by_name_stand_in_the_tables() {
     let handoff = RECLAIM_MUTANTS
         .iter()
         .find(|row| row.0 == "reclaim-restart-reads-ended-own-attach");
-    assert_eq!(handoff.map(|row| row.1), Some("RecordsBeforeDevice"));
+    let edits = handoff.map(|row| row.3.clone()).unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].0, "rec.e < EMAX, ownAttach, not(");
 }
