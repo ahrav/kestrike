@@ -136,25 +136,16 @@ fn the_committed_asan_measurement_supports_the_lane_scripts_deadlines() {
 #[test]
 fn the_committed_qemu_measurement_moves_with_the_pending_job() {
     let dir = Scratch::new("envelope-guest");
-    let source = fs::read_to_string(top().join("scripts/verify-receipts.py")).unwrap();
-    let pending = source
-        .split_once("\nPENDING_JOBS = {\n")
-        .unwrap()
-        .1
-        .split_once("\n}")
-        .unwrap()
-        .0;
     let path = top().join("verification/qemu/measurement.json");
     let measured = match fs::read_to_string(&path) {
         Ok(text) => Some(value(&text)),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => panic!("{error}"),
     };
-    let pending = format!("{{{}}}", pending.trim_end().trim_end_matches(','));
-    let Value::Object(jobs) = json::parse_unique(&pending).expect("PENDING_JOBS string map") else {
-        unreachable!()
-    };
-    assert_eq!(jobs.get("qemu").is_some(), measured.is_none());
+    let pending = kestrike_tools::verify_receipts::PENDING_JOBS
+        .iter()
+        .any(|(job, _)| *job == "qemu");
+    assert_eq!(pending, measured.is_none());
     let install = top().join(GEN).join("installs").join(PORTABLE);
     let record = fs::read_to_string(&install).unwrap();
     let output = top()

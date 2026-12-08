@@ -3820,14 +3820,14 @@ moving or renaming such a file, run `bash scripts/tool.sh verify-receipts admit`
 yourself; CI runs the selection and reconciliation checks on every PR.
 
 Where a tip's checks hold the admission, the tool starts
-`python3 scripts/verify-receipts.py admit --base BASE`, BASE the full id of
+`bash scripts/tool.sh verify-receipts admit --base BASE`, BASE the full id of
 the tip's merge base with `origin/main`, also where the files are listed
 against the remote commit, and prints it so. `admit` then refuses a record
 whose `invariant` differs from the text at that merge base unless a
 `contract-change` row new since that merge base names it, as
 [Intake](#intake) states. The tool starts
-`python3 scripts/verify-receipts.py admit` with no base where the tip's
-`scripts/verify-receipts.py` holds no text `"--base"`, where the clone lists
+`bash scripts/tool.sh verify-receipts admit` with no base where the tip's
+`crates/kestrike-tools/src/verify_receipts/arguments.rs` holds no text `"--base"`, where the clone lists
 no ref under `refs/remotes/origin/main`, and where the remote-tracking ref
 of that name shares no history with the tip. The tool reads the merge base with `origin/main`, for
 the comparison base and for BASE alike, in two Git commands: it lists the
