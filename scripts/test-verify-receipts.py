@@ -4690,6 +4690,26 @@ class Aggregate(unittest.TestCase):
         self.assertFalse(complete)
         self.assertIn("which the schedule event does not select", lanes["barriers"]["reason"])
 
+    def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
+        self.fast()
+        verify.scan_tool_binary.cache_clear()
+        self.addCleanup(verify.scan_tool_binary.cache_clear)
+        with mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), mock.patch.object(verify.atexit, "register") as register:
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertIn("workspace", lanes)
+        self.assertEqual((str(verify.scan_tool_binary()), register.called), ("the tools binary is not built: no room", False))
+
+    def test_the_parent_builds_the_tool_for_a_selected_tlc_lane_alone_and_counts_no_link(self):
+        def built():
+            calls.append(lanes)
+        for event, name, link, count in (("schedule", "evidence-tlc-7-1", False, 1), ("schedule", "evidence-tlc-7-1", True, 0),
+                                         ("pull_request", "evidence-tlc-7-1", False, 0), ("schedule", "other", False, 1)):
+            calls, lanes = [], Path(tempfile.mkdtemp(dir=self.tmp.name))
+            (lanes / name).symlink_to(self.lanes, target_is_directory=True) if link else (lanes / name).mkdir()
+            with mock.patch.object(verify, "scan_tool_binary", built):
+                verify.aggregate(lanes, event, expected("1"), self.INVENTORY)
+            self.assertEqual(len(calls), count, (event, name, link))
+
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
             with self.subTest(event=event):
