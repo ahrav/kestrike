@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use super::installation::{REGISTRY, check_identity};
 use super::readers::{joined, read_below, read_json, resolved};
+use super::registry::Pinned;
 use super::result::{RunnerView, check_result};
 use super::run::{Run, RunKind, check_start, named_run, producer_path, run_record};
 use crate::genmc::refusal::{
@@ -447,16 +448,19 @@ fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Object>, Error> 
     match pin {
         Value::Object(pin) => Ok(Some(pin)),
         Value::Null => Ok(None),
-        other if fields.command == Command::Tlc && fields.expected == Expected::Ok => Err(
-            Error::Type(format!("'{}' object is not subscriptable", type_name(other))),
-        ),
+        other if fields.command == Command::Tlc && fields.expected == Expected::Ok => {
+            Err(Error::Type(format!(
+                "'{}' object is not subscriptable",
+                type_name(other)
+            )))
+        }
         _ => Ok(None),
     }
 }
 
 /// `judge_cases` checks, in order, [`run_checks`] on the case names, the runner's results record
 /// and [`check_result`] for each case in name order. The results' `revision` must equal
-/// `revision`, where `None` asks for a null or an absent member. With `pinned` true, each case's
+/// `revision`, where `None` asks for a null or an absent member. Under [`Pinned::Checked`], each case's
 /// result check takes its entry of the registry's `cases` map.
 ///
 /// Except for `runtime` and `results`, a member of `results.json` read by lookup counts as null
@@ -488,7 +492,7 @@ fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Object>, Error> 
 ///     object, where an absent `results` is an empty list. The tool failure `the results miss
 ///     <missing>, add <extra> or repeat a case` where the [`str_of`] of the elements' `case`
 ///     values, sorted, differ from the case set's names or two elements share a name.
-/// 11. For each case in name order, with `pinned` true, an error of the subscript `cases[<name>]`
+/// 11. For each case in name order, under [`Pinned::Checked`], an error of the subscript `cases[<name>]`
 ///     of the registry and then of `pin_of`; then an error of [`check_result`].
 #[allow(clippy::too_many_arguments)]
 pub fn judge_cases(
@@ -498,7 +502,7 @@ pub fn judge_cases(
     record: &Object,
     revision: Option<&Text>,
     cases: &[&Case],
-    pinned: bool,
+    pinned: Pinned,
     shard: Option<(usize, &Run)>,
     models: Result<&Object, Error>,
     directory: &Path,
@@ -555,7 +559,12 @@ pub fn judge_cases(
     quoted.push_str("\"");
     let empty = Value::String(Text::new());
     let runtime = results.get("runtime").unwrap_or(&empty);
-    if !contains(runtime, "the runtime", &Value::String(quoted), "the Java version")? {
+    if !contains(
+        runtime,
+        "the runtime",
+        &Value::String(quoted),
+        "the Java version",
+    )? {
         return Err(tool_failure(format!(
             "the runner ran under {}, declared java {java}",
             repr(got("runtime"))
@@ -598,7 +607,7 @@ pub fn judge_cases(
     let mut logs = String::new();
     for case in ordered {
         let name = case.fields().name.as_str();
-        let pin = if pinned {
+        let pin = if pinned == Pinned::Checked {
             pin_of(case, member(subscript(registry, "cases")?, name)?)?
         } else {
             None
