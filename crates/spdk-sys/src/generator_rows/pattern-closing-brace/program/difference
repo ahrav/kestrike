@@ -1,0 +1,1 @@
+1: the pattern reads literals, '.' alone and under '*', '|', groups, a leading '^' and a trailing '$', with Python's answer for a full match; any other construct is one line and exit 1.
