@@ -11,6 +11,7 @@ import importlib.util
 import io
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -2867,7 +2868,7 @@ def recorded_judgment(tool, words, accepted=(0,)):
     return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
 
 
-verify.scan_tool_document = lambda tool, words, accepted=(0,): (recorded_judgment if tool == "scan-barriers" else recorded_tool)(tool, words, accepted)
+verify.scan_tool_document = lambda tool, words, accepted=(0,), decode=None: (recorded_judgment if tool == "scan-barriers" else recorded_tool)(tool, words, accepted)
 
 
 def barrier_extents(credited=True):
@@ -4789,7 +4790,7 @@ class Aggregate(unittest.TestCase):
             self.verdict("schedule")
         at = reached.index("build")
         self.assertEqual((reached.count("build"), reached[at + 1]), (1, "reading evidence-barriers-7-1"))
-        self.assertEqual({what for what in reached[:at] if what.startswith("reading ")}, {f"reading {path.name}" for path in self.lanes.iterdir()} - {"reading evidence-barriers-7-1"})
+        self.assertEqual({what for what in reached[:at] if what.startswith("reading ")}, {f"reading {path.name}" for path in self.lanes.iterdir()})
         for event, link, report, count in (("schedule", True, True, 0), ("pull_request", False, True, 0), ("schedule", False, False, 0), ("schedule", False, True, 1)):
             reached, lanes = [], Path(tempfile.mkdtemp(dir=self.tmp.name))
             if link:
@@ -4801,6 +4802,61 @@ class Aggregate(unittest.TestCase):
             with mock.patch.object(verify, "contained", logged), mock.patch.object(verify, "scan_tool_binary", built):
                 verify.aggregate(lanes, event, expected("1"), self.INVENTORY)
             self.assertEqual(reached.count("build"), count, (event, link, report))
+
+    def test_a_selected_barrier_receipt_under_another_name_asks_the_parent_for_the_build_its_fork_reads(self):
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        shutil.copytree(self.lanes / "evidence-barriers-7-1", self.lanes / "extra-barriers-7-1")
+        (self.lanes / "extra-barriers-7-1" / "receipt.json").write_text(json.dumps({"job": "barriers", "module": None}))
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify, "scan_tool_document", scan_tool_document), \
+                mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), mock.patch.object(verify.atexit, "register"):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertFalse(complete)
+        self.assertIn("the tools binary is not built: no room", lanes["barriers"]["reason"])
+        self.assertEqual(lanes["workspace"]["reason"], None)
+        (self.lanes / "evidence-barriers-7-1" / "receipt.json").write_text(json.dumps({"job": "barriers", "module": None}))
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((complete, lanes["barriers"]["reason"].split(":")[0]), (False, "2 receipts"))
+
+    def test_a_barrier_artifact_whose_report_cannot_be_looked_up_is_refused_alone_with_no_build(self):
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        os.chmod(self.lanes / "evidence-barriers-7-1", 0o000)
+        try:
+            with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+                complete, lanes, _ = self.verdict("schedule")
+        finally:
+            os.chmod(self.lanes / "evidence-barriers-7-1", 0o700)
+        self.assertFalse(complete)
+        self.assertIn("evidence-barriers-7-1 is left unread", lanes["barriers"]["reason"])
+        self.assertEqual(lanes["workspace"]["reason"], None)
+
+    def test_a_build_that_spends_the_aggregate_s_time_refuses_the_barrier_artifact_with_no_fork(self):
+        self.activate(("barriers",), "heavy")
+        self.barriers()
+        reached, start = [], verify.contained
+        with mock.patch.object(verify, "AGGREGATE_SECONDS", 1), mock.patch.object(verify, "scan_tool_binary", lambda: time.sleep(1.5) or Path("built")), \
+                mock.patch.object(verify, "contained", lambda call, what, seconds=None: reached.append(what) or start(call, what, seconds)):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual(reached, ["reading evidence-barriers-7-1"])
+        self.assertIn("ran out before the artifact was read", lanes["barriers"]["reason"])
+
+    def test_the_barrier_judge_s_document_with_a_non_finite_number_in_a_refused_extent_is_read(self):
+        stand_in = Path(self.tmp.name) / "stand-in"
+        stand_in.write_text("#!/bin/sh\necho '{\"credited\": false, \"sha256\": \"e\", \"machine\": \"aarch64\", \"sites\": [{\"site\": \"a\", \"verdict\": \"refused\", \"size\": NaN}]}'\n")
+        stand_in.chmod(0o700)
+        with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), mock.patch.object(verify, "scan_tool_document", scan_tool_document):
+            document, unbound = verify.judged_scan(Path(self.tmp.name))
+            self.assertRaises(verify.Crash, verify.scan_tool_document, "scan-barriers", ["judge"], (0,))
+        self.assertEqual((unbound, math.isnan(document["sites"][0]["size"])), (None, True))
+
+    def test_a_pending_barrier_scan_report_is_unselected_evidence_with_the_verifier_s_real_functions(self):
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify, "scan_tool_document", scan_tool_document):
+            self.test_a_pending_barrier_scan_report_is_unselected_evidence()
 
     def test_the_parent_builds_the_tool_just_before_a_tag_comparison_receipt_is_judged_again_after_the_other_lanes(self):
         reached, rejudged = [], verify.rejudged
