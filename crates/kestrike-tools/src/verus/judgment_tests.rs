@@ -10,7 +10,7 @@ use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
-use crate::verus::command::tests::script_blob;
+use crate::verus::command::tests::{at, count, items, members, script_blob, utf8};
 use crate::verus::inventory::{Held, check_held, read_document};
 
 /// The files the recorder takes from the commit its document names, in the order its head names them.
@@ -28,35 +28,11 @@ static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     }
 });
 
-fn members(value: &Value) -> &Object {
-    match value {
-        Value::Object(members) => members,
-        other => panic!("an object, not {other:?}"),
-    }
-}
-
-fn items(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("an array, not {other:?}"),
-    }
-}
-
-fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
-    object
-        .get(key)
-        .unwrap_or_else(|| panic!("the object holds {key}"))
-}
-
 fn text(value: &Value) -> &Text {
     match value {
         Value::String(text) => text,
         other => panic!("a string, not {other:?}"),
     }
-}
-
-fn utf8(value: &Value) -> &str {
-    text(value).to_str().expect("a recorded text is UTF-8")
 }
 
 fn head() -> &'static Object {
@@ -248,13 +224,6 @@ fn judged(row: &Object) -> (Placed, Result<Judged, Error>) {
     (placed, outcome)
 }
 
-fn count(value: &Value) -> u8 {
-    match value {
-        Value::Integer(integer) => integer.to_string().parse().expect("a code fits a u8"),
-        other => panic!("an integer, not {other:?}"),
-    }
-}
-
 fn before<'w>(words: &'w str, marker: &str) -> Option<&'w str> {
     words.split_once(marker).map(|(ahead, _)| ahead)
 }
@@ -302,7 +271,7 @@ fn checked(row: &Object) -> Result<(), String> {
                 && credited == judged.items()
         }
         (Some("Refusal"), Err(Error::Refusal(refusal))) => {
-            count(at(result, "code")) == refusal.code().exit()
+            count(at(result, "code")) == usize::from(refusal.code().exit())
                 && utf8(at(result, "completion")) == refusal.completion()
                 && same_words(
                     differs,
@@ -311,7 +280,7 @@ fn checked(row: &Object) -> Result<(), String> {
                 )
         }
         (Some(_), Err(Error::Os(error))) if differs == Some("o") => {
-            Some(i32::from(count(at(result, "errno")))) == error.raw_os_error()
+            i32::try_from(count(at(result, "errno"))).ok() == error.raw_os_error()
         }
         (Some("RuntimeError"), Err(Error::Runtime(_))) => differs == Some("l"),
         (Some("ValueError"), Err(Error::Value(words))) => *utf8(at(result, "words")) == **words,
