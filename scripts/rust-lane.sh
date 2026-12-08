@@ -2637,7 +2637,7 @@ plants() {
 # `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from that target's root, through
 # each `mod` declaration and each `#[path]`, as the compiler looks a module up. A record without a `target` walks
 # from the library's and the binary's roots. The root of a record's `target` is the one Cargo names: the tool
-# `plant-runner roots` (scripts/tool.sh) starts `cargo metadata --no-deps` in the tree and prints each test
+# `plant-runner roots` (scripts/tool.sh) starts `cargo metadata --no-deps` on the tree's manifest and prints each test
 # target of the crate with its root, in Git's spelling of the path, and whether the walk starts there: the root
 # is a regular file inside the tree whose path resolves to itself. A changed
 # root of a record's `target` makes its plant due, under the name Cargo gives it in the merge base as under the
