@@ -479,6 +479,7 @@ CHECKER_JOBS = {
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
 CHECKER_JUDGES = {name: ROOT / ("scripts/scan-tag-compare.py" if name in TAG_COMPARE else f"scripts/judge-{name}.py")
                   for name in CHECKER_JOBS}
+TLC_RUNNER = ROOT / "tla/check.py"
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
@@ -585,6 +586,20 @@ def load_script(name, path):
     return module
 
 
+def load_tlc_runner(fault=Crash):
+    """Return `TLC_RUNNER` executed as the module `tlc_check`, which `sys.modules` holds ahead of the execution: the
+    runner's dataclasses resolve their postponed annotations through that entry. A `.py` path always has a loader, so
+    an absent file raises `FileNotFoundError` as it executes; an `Exception` there raises `fault` with its repr."""
+    spec = importlib.util.spec_from_file_location("tlc_check", TLC_RUNNER)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as error:
+        raise fault(f"{TLC_RUNNER} fails to load: {error!r}") from error
+    return module
+
+
 def judge_call(job, call):
     """Return `call(judge)` for the loaded judge of checker lane `job`.
 
@@ -638,7 +653,7 @@ def credited_modules(job, module):
         return {module}
     expected = checker_declaration(job)
     if module not in expected["profiles"] and not (
-            job == "tlc" and module in judge_call("tlc", lambda judge: judge.runner().PROFILES)):
+            job == "tlc" and module in load_tlc_runner().PROFILES):
         return {module}
     judged = set(judge_call(job, lambda judge: judge.profile_cases(expected, module)))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
@@ -1105,8 +1120,8 @@ def control_text(test, job=None, crate="*"):
     one per line.
     A TLC control is a runner case, and its text is the outcome the case
     declares; a Quint control's is its declared outcome and the property
-    it checks, which the control's violation text must equal. Either judge refuses a runner it cannot load, and
-    that refusal is a crash. The text comes from committed sources, so one process reads
+    it checks, which the control's violation text must equal. A TLC runner whose load raises an `Exception`, or a
+    Quint runner its judge refuses, is a crash. The text comes from committed sources, so one process reads
     each control once however many records cite it.
     """
     if job in ("tlc", "quint"):
@@ -1134,10 +1149,11 @@ PASS_CASES = None
 
 def runner_cases(job):
     """Return the cases of checker lane `job`'s runner keyed by name, read at most once per `admit` pass and on
-    every call outside one. Callers read the map and its cases. A judge refusal to load the runner is a `Crash`."""
+    every call outside one. Callers read the map and its cases. A runner load that raises an `Exception` is a `Crash`."""
     if PASS_CASES is not None and job in PASS_CASES:
         return PASS_CASES[job]
-    cases = judge_call(job, lambda judge: {case.name: case for case in judge.runner().cases()})
+    cases = ({case.name: case for case in load_tlc_runner().cases()} if job == "tlc" else
+             judge_call(job, lambda judge: {case.name: case for case in judge.runner().cases()}))
     if PASS_CASES is not None:
         PASS_CASES[job] = cases
     return cases
@@ -1957,8 +1973,7 @@ def model_runner(root):
     it, once; a runner that cannot load is a crash."""
     job = MODEL_JOBS[root]
     try:
-        judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
-        return judge.runner()
+        return load_tlc_runner(RuntimeError) if job == "tlc" else load_script(f"judge_{job}", CHECKER_JUDGES[job]).runner()
     except Crash:
         raise
     except (Exception, SystemExit) as error:

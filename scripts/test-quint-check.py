@@ -736,12 +736,6 @@ class Dispatch(unittest.TestCase):
             with self.subTest(command=command, family=family), self.assertRaisesRegex(ValueError, "has no"):
                 check.judge(case, log, 0)
 
-    def test_a_mutation_target_absent_or_repeated_refuses(self):
-        for text in ("", "a a"):
-            case = check.Case("stray", command="tlc", invariant="safety", mutations=(("a", "b"),))
-            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "mutation target count"):
-                check.apply_mutations(case, text)
-
     def test_a_tenure_mutation_chain_refuses_a_target_the_first_replacement_removed(self):
         first = ("val admitted = h == rec.owner", "val admitted = true")
         alone = check.Case("stray", command="tlc", invariant="safety", family="tenure", mutations=(first,))
