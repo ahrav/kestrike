@@ -68,10 +68,10 @@ fn every_recorded_command_has_its_exit_and_streams() {
 #[test]
 fn recorder_identifies_the_script_and_its_inputs() {
     let header = field(&DOCUMENT, "recorded");
-    let blob = "8fff930e2d2b78ac0d9b951514e846dfb4b4e927";
+    let blob = "ea99c4eb169da489477a3c1d69978220d9025f2f";
     assert_eq!(
         ascii_or_utf8(field(header, "commit")),
-        "04b143d843a23450d71120aa60df7e1cd2470d64"
+        "021577719611a59aeb115293ef7c083f12c83857"
     );
     assert_eq!(ascii_or_utf8(field(header, "script")), blob);
     assert_eq!(
@@ -86,11 +86,11 @@ fn recorder_identifies_the_script_and_its_inputs() {
         ("scripts/verify-receipts.py", blob),
         (
             "scripts/test-inventory.json",
-            "1f2cbda455125d9f6ae4ee1ec1dea054e6effdb6",
+            "f0c35d3f366f69e6a1480c6a960c8b08156a788c",
         ),
         (
             "scripts/rust-lane.sh",
-            "6317962a640b27c4fd9409834ab7e61f0e76aa01",
+            "fa72b2ad9d02a92af8f00fe91d8350d41d859d09",
         ),
     ] {
         assert_eq!(ascii_or_utf8(field(field(header, "inputs"), input)), id);
