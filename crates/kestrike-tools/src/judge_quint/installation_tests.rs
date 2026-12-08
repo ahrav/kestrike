@@ -170,20 +170,11 @@ fn plain(name: &str) -> bool {
 }
 
 fn made(scratch: &Path, files: &Value) {
-    let mut links: Vec<&str> = Vec::new();
+    let mut links: Vec<PathBuf> = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
     for entry in array(files).iter().map(object) {
         let name = string(get(entry, "path"));
         assert!(plain(name), "{name} is no relative path of plain names");
-        assert!(
-            name.split('/').next() != Some("verification"),
-            "{name} stands where the registry is written"
-        );
-        assert!(
-            links
-                .iter()
-                .all(|link| !name.starts_with(&format!("{link}/"))),
-            "{name} stands below a recorded link"
-        );
         let kind = string(get(entry, "kind"));
         assert!(
             kind != "link" || entry.get("mode").is_none(),
@@ -212,6 +203,17 @@ fn made(scratch: &Path, files: &Value) {
             );
             path.set_file_name(OsStr::from_bytes(&bytes));
         }
+        let below = path.strip_prefix(scratch).expect("a path below scratch");
+        assert!(
+            !below.starts_with("verification"),
+            "{name} stands where the registry is written"
+        );
+        assert!(
+            paths.iter().all(|earlier| earlier != below)
+                && links.iter().all(|link| !below.starts_with(link)),
+            "{name} is made twice or stands below a recorded link"
+        );
+        paths.push(below.to_path_buf());
         match kind {
             "directory" => DirBuilder::new()
                 .mode(0o700)
@@ -222,7 +224,11 @@ fn made(scratch: &Path, files: &Value) {
                 .expect("the file is written"),
             "link" => {
                 symlink(string(get(entry, "target")), &path).expect("the link is made");
-                links.push(name);
+                links.push(
+                    path.strip_prefix(scratch)
+                        .expect("below scratch")
+                        .to_path_buf(),
+                );
             }
             "socket" => socket_at(&path),
             "nested" => {
@@ -598,7 +604,7 @@ fn each_listed_rule_has_its_count_of_rows_and_one_case_that_replays_them() {
     assert!(!source.contains(concat!("#[", "ignore")));
     for (rule, count) in RULES {
         assert_eq!(ruled(rule).len(), count, "the rows of {rule}");
-        let call = format!("replayed({rule:?});");
+        let call = format!("\n    replayed({rule:?});\n");
         let at = source
             .find(&call)
             .unwrap_or_else(|| panic!("no case calls {call}"));
