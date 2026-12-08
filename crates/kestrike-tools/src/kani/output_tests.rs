@@ -512,6 +512,14 @@ fn covers_other_than_every_declared_one_satisfied_are_a_mismatch() {
             "a::proof satisfies 3 of 3 covers, declared 2",
         ),
         (
+            without(Some("** 1 of 2 cover properties satisfied")),
+            "a::proof satisfies 1 of 2 covers, declared 2",
+        ),
+        (
+            without(Some("** 2 of 3 cover properties satisfied")),
+            "a::proof satisfies 2 of 3 covers, declared 2",
+        ),
+        (
             [base[1].clone(), base[2].clone(), base[2].clone()].to_vec(),
             "a::proof satisfies 0 of 0 covers, declared 2",
         ),
@@ -645,20 +653,59 @@ fn credited_run() -> String {
     run_text(&NAMES, &no_results(), &credited(3))
 }
 
+/// The output interleaves two thread ids, prints the results in another order than the starts, and
+/// gives each harness its own declared and reported counts, so a result credited under another name
+/// changes the map.
 #[test]
 fn a_credited_batch_gives_each_harness_result() {
-    let result = HarnessResult {
-        checks: 40,
-        unreachable: 0,
-        covers: Integer::from(2_u64),
-        seconds: 1.25,
+    let [a, b, c] = NAMES;
+    let mut expected = declaration("0.68.0");
+    expected.harnesses = BTreeMap::from([
+        (a.to_owned(), harness(1, 0)),
+        (b.to_owned(), harness(2, 1)),
+        (c.to_owned(), harness(3, 2)),
+    ]);
+    let reported = |thread: u64, checks: u64, covers: u64, unreachable: u64, time: &str| {
+        let mut lines = vec![format!("Thread {thread}: ")];
+        let result = replaced(
+            verified(checks, covers, unreachable),
+            4,
+            &format!("Verification Time: {time}s"),
+        );
+        lines.extend(result.into_iter().map(|line| {
+            if line.starts_with("**") {
+                format!(" {line}")
+            } else {
+                line
+            }
+        }));
+        lines
+    };
+    let mut lines = owned(&[
+        VERSION,
+        "CBMC 6.11.0",
+        &format!("Thread 0: Checking harness {c}..."),
+        &format!("Thread 1: Checking harness {a}..."),
+    ]);
+    lines.extend(reported(1, 40, 1, 0, "1.25"));
+    lines.push(format!("Thread 1: Checking harness {b}..."));
+    lines.extend(reported(0, 42, 3, 2, "3.75"));
+    lines.extend(reported(1, 41, 2, 1, "2.5"));
+    lines.extend(owned(&["Manual Harness Summary:", &credited(3), ""]));
+    let text = lines.join("\n");
+    let result = |checks, covers: u64, unreachable, seconds| HarnessResult {
+        checks,
+        unreachable,
+        covers: Integer::from(covers),
+        seconds,
     };
     assert_eq!(
-        batch(&credited_run(), 0).unwrap(),
-        NAMES
-            .iter()
-            .map(|name| ((*name).to_owned(), result.clone()))
-            .collect::<BTreeMap<_, _>>()
+        judge_batch(&expected, &Text::from(VERSION), &batch_names(), 0, &text).unwrap(),
+        BTreeMap::from([
+            (a.to_owned(), result(40, 1, 0, 1.25)),
+            (b.to_owned(), result(41, 2, 1, 2.5)),
+            (c.to_owned(), result(42, 3, 2, 3.75)),
+        ])
     );
     let version = Text::from(format!("{VERSION}\u{2028}build 7").as_str());
     let names = batch_names();
@@ -752,7 +799,16 @@ fn the_started_and_reported_names_are_the_batch_names() {
         &credited(3),
     );
     let fewer = run_text(&NAMES[..2], &no_results(), &credited(3));
+    let started_only = run.replacen(
+        "Manual Harness Summary:",
+        "Thread 1: Checking harness d::proof...\nManual Harness Summary:",
+        1,
+    );
     for (text, reason) in [
+        (
+            started_only,
+            "the run checked 4 and reported 3 of the batch's 3 harnesses; no result for []",
+        ),
         (
             unreported,
             "the run checked 3 and reported 2 of the batch's 3 harnesses; no result for ['a::proof']",

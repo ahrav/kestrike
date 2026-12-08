@@ -73,7 +73,7 @@ pub fn identity(
     cargo_kani: &Path,
     evidence: &Path,
 ) -> Result<Vec<u8>, Error> {
-    let expected = declaration(top, true)?;
+    let expected = declaration(top)?;
     let home = bundle(kani_home, &expected.kani);
     let environ = std::env::vars_os().collect();
     let reported = crate::git::spawned(&environ, cargo_kani, |command| {

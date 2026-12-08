@@ -80,7 +80,7 @@ impl Fixture {
     /// `write_runs` writes the evidence of a complete run of `profile` as the lane writes it, with
     /// `text` giving each batch's output from its harness names, and the run record.
     pub(crate) fn write_runs(&self, profile: &str, text: impl Fn(&[String]) -> String) {
-        let expected = declaration(&checkout(), true).expect("the declaration loads");
+        let expected = declaration(&checkout()).expect("the declaration loads");
         fs::write(self.evidence.join("cargo-config.json"), "{}")
             .expect("the configuration is written");
         fs::write(
@@ -115,7 +115,7 @@ impl Fixture {
     /// file reads as UTF-8. It marks each recorded batch clean at [`REVISION`] and sets `complete`
     /// where the record holds every batch planned for `profile`.
     pub(crate) fn write_record(&self, profile: &str) {
-        let expected = declaration(&checkout(), true).expect("the declaration loads");
+        let expected = declaration(&checkout()).expect("the declaration loads");
         let count = batches(&expected, Some(profile))
             .expect("the profile cuts")
             .len();
@@ -211,7 +211,7 @@ pub(crate) fn command(cbmc: &[String], names: &[String]) -> Vec<String> {
 /// `verified` returns stand-in terse `-j 2` output that reports each harness of `names` with its
 /// declared cover and unreachable counts, one check of `failing` failed where `failing` names one.
 pub(crate) fn verified(names: &[String], failing: Option<&str>) -> String {
-    let expected = declaration(&checkout(), true).expect("the declaration loads");
+    let expected = declaration(&checkout()).expect("the declaration loads");
     let mut lines = vec![
         "Kani Rust Verifier 0.68.0 (cargo plugin)".to_owned(),
         "CBMC 6.11.0".to_owned(),
@@ -294,7 +294,7 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
         let digest = sha256(&top.join(source)).expect("the source hashes");
         assert_eq!(inputs.get(source), Some(&string(&digest)), "{source}");
     }
-    let expected = declaration(&top, true).expect("the declaration loads");
+    let expected = declaration(&top).expect("the declaration loads");
     let planned = batches(&expected, Some("pr")).expect("the profile cuts");
     for files in batch_files(planned.len()) {
         for name in files.names() {
@@ -318,12 +318,14 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
     assert_eq!(files.len(), 3 + compiled.len() + sources.len());
 }
 
+type Plant = (&'static str, fn(&Path), &'static str);
+
 /// The test isolates each fault in otherwise creditable evidence. The judge refuses the profile
 /// with the fault's rule-specific reason and code 2. The receipt records zero executions.
 #[test]
 fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_its_own_rule() {
     let top = checkout();
-    let plants: [(&str, fn(&Path), &str); 6] = [
+    let plants: [Plant; 6] = [
         (
             "pins absent",
             |evidence| fs::remove_file(evidence.join("pins.txt")).expect("removed"),
@@ -418,7 +420,7 @@ fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_it
 fn a_failed_check_in_a_later_batch_is_a_mismatch_that_names_the_batch_and_credits_no_harness() {
     let fixture = Fixture::new();
     fixture.identify();
-    let expected = declaration(&checkout(), true).expect("the declaration loads");
+    let expected = declaration(&checkout()).expect("the declaration loads");
     let planned = batches(&expected, Some("pr")).expect("the profile cuts");
     let failing = planned.last().expect("a batch")[0].clone();
     fixture.write_runs("pr", |names| verified(names, Some(&failing)));

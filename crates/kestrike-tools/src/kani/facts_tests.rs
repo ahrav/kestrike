@@ -40,7 +40,7 @@ fn checkout() -> PathBuf {
 }
 
 fn committed() -> Declaration {
-    declaration(&checkout(), true).expect("the committed declaration loads")
+    declaration(&checkout()).expect("the committed declaration loads")
 }
 
 fn object<'v>(value: &'v Value, key: &str) -> &'v Object {
@@ -304,7 +304,7 @@ fn planted(change: impl FnOnce(&mut Object)) -> Declaration {
         fs::create_dir_all(file.parent().expect("a parent")).expect("the directory is made");
         fs::write(&file, json::line(&value)).expect("the file is written");
     }
-    declaration(&scratch.0, true).expect("the planted declaration loads")
+    declaration(&scratch.0).expect("the planted declaration loads")
 }
 
 fn mutable<'v>(object: &'v mut Object, key: &str) -> &'v mut Value {

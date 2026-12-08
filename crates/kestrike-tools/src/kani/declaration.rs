@@ -58,13 +58,28 @@ impl BatchFiles {
 }
 
 /// `declaration` reads `verification/kani/expected.json` under `top` and the Verus declaration and
-/// trust inventory beside it. `comparison` false skips the check that every harness is in exactly one
-/// of `compared` and `argument_only`, so a comparison runs for a harness no list names yet.
+/// trust inventory beside it, and checks that every harness is in exactly one of `compared` and
+/// `argument_only`.
 ///
 /// # Errors
 ///
 /// A tool failure names the first rule the declaration breaks.
-pub fn declaration(top: &Path, comparison: bool) -> Result<Declaration, Error> {
+pub fn declaration(top: &Path) -> Result<Declaration, Error> {
+    load(top, true)
+}
+
+/// `declaration_with_unlisted` reads the declaration as [`declaration`] does and accepts a harness
+/// that `compared` and `argument_only` leave out, so a comparison runs for a harness before a list
+/// names it.
+///
+/// # Errors
+///
+/// A tool failure names the first rule the declaration breaks.
+pub fn declaration_with_unlisted(top: &Path) -> Result<Declaration, Error> {
+    load(top, false)
+}
+
+fn load(top: &Path, comparison: bool) -> Result<Declaration, Error> {
     let declared = read_json(&top.join(EXPECTED))?;
     let sources = source_names(&declared)
         .ok_or_else(|| {
@@ -80,11 +95,12 @@ pub fn declaration(top: &Path, comparison: bool) -> Result<Declaration, Error> {
         covers.push((utf8(name)?, count.clone()));
     }
     for (family, spec) in families.iter() {
-        let module = str_of(member(spec, "module")?);
         for band in list(member(spec, "bands")?, "bands")?.iter() {
             let (lo, hi) = pair(band)?;
+            let count = member(spec, "covers")?.clone();
+            let module = str_of(member(spec, "module")?);
             let name = format!("{module}::{family}_units_{}_{}", str_of(&lo), str_of(&hi));
-            covers.push((name, member(spec, "covers")?.clone()));
+            covers.push((name, count));
         }
     }
     let spelled = covers.len();
@@ -142,19 +158,17 @@ pub fn declaration(top: &Path, comparison: bool) -> Result<Declaration, Error> {
         check_comparison(&declared, &harnesses)?;
     }
     let (gaps, closures, trusts) = closures(top, families)?;
-    let pr: BTreeSet<String> = list(member(&declared, "pr")?, "pr")?
+    let mut pr: Vec<String> = list(member(&declared, "pr")?, "pr")?
         .iter()
         .map(|name| string(name, "a pr harness").map(str::to_owned))
         .collect::<Result<_, _>>()?;
+    pr.sort();
     let scheduled = harnesses
         .keys()
         .filter(|name| !pr.contains(*name))
         .cloned()
         .collect();
-    let profiles = BTreeMap::from([
-        ("pr".to_owned(), pr.into_iter().collect()),
-        ("scheduled".to_owned(), scheduled),
-    ]);
+    let profiles = BTreeMap::from([("pr".to_owned(), pr), ("scheduled".to_owned(), scheduled)]);
     let budgets = budgets(&declared, &profiles)?;
     let weights = weights(&declared, &harnesses, &profiles, &budgets)?;
     Ok(Declaration {
@@ -445,7 +459,8 @@ pub fn profile_cases(expected: &Declaration, profile: Option<&str>) -> Result<Ve
 
 /// `batches` cuts [`profile_cases`] in its order: a batch takes the next harnesses while their summed
 /// weight stays within the profile's budget, and a harness that would pass it opens the next batch.
-/// A harness weighs its declared weight, 1 where it declares none.
+/// A harness weighs its declared weight, 1 where it declares none. A sum longer than an [`Integer`]
+/// holds opens the next batch, since every budget is an [`Integer`].
 ///
 /// # Errors
 ///
@@ -458,12 +473,13 @@ pub fn batches(expected: &Declaration, profile: Option<&str>) -> Result<Vec<Vec<
     let mut load = Integer::from(0u64);
     for name in names {
         let weight = expected.weights.get(&name).unwrap_or(&one);
-        let summed = Integer::sum([&load, weight]).expect("a weight sum holds few digits");
-        if cut.is_empty() || summed > *budget {
-            cut.push(Vec::new());
-            load = Integer::from(0u64);
+        match Integer::sum([&load, weight]) {
+            Some(summed) if !cut.is_empty() && summed <= *budget => load = summed,
+            _ => {
+                cut.push(Vec::new());
+                load = weight.clone();
+            }
         }
-        load = Integer::sum([&load, weight]).expect("a weight sum holds few digits");
         cut.last_mut().expect("a batch is open").push(name);
     }
     Ok(cut)
@@ -556,8 +572,9 @@ pub fn band_file(module: &str) -> PathBuf {
 ///
 /// # Errors
 ///
-/// `band_sources` returns [`Error::Key`] when a family lacks `check`, `module` or `bands`, and
-/// [`Error::Value`] when a band holds other than two members.
+/// `band_sources` returns [`Error::Key`] when a family lacks `check`, `module` or `bands`,
+/// [`Error::Type`] when a band is a number, a boolean or null, and [`Error::Value`] when a band
+/// yields other than two members.
 pub fn band_sources(declared: &Value) -> Result<Vec<(PathBuf, String)>, Error> {
     let mut files: Vec<(PathBuf, Vec<String>)> = Vec::new();
     for (family, spec) in object(member(declared, "families")?, "families")?.iter() {
@@ -603,10 +620,17 @@ fn utf8(name: &Text) -> Result<String, Error> {
         .ok_or_else(|| Error::Value(format!("the name {} holds a lone surrogate", name.repr())))
 }
 
-/// `pair` unpacks a two-member array, as `lo, hi` does in a loop over the bands.
+/// `pair` unpacks the two members a Python iteration over `value` yields: an array's members, a
+/// string's characters or an object's keys.
 fn pair(value: &Value) -> Result<(Value, Value), Error> {
-    match value {
-        Value::Array(members) if members.len() == 2 => Ok((members[0].clone(), members[1].clone())),
+    let Some(members) = crate::python::iterated(value) else {
+        return Err(Error::Type(format!(
+            "the band {} is not iterable",
+            repr(value)
+        )));
+    };
+    match &*members {
+        [lo, hi] => Ok((lo.clone(), hi.clone())),
         _ => Err(Error::Value(format!("the band {} is no pair", repr(value)))),
     }
 }
@@ -627,8 +651,24 @@ fn sorted_members(object: &Object) -> Result<Vec<(String, Value)>, Error> {
     Ok(members)
 }
 
+/// `keys` gives the UTF-8 strings among the members a Python iteration over `value` yields, the
+/// only members a `closed_by` item can equal. It returns [`Error::Type`] for an array or object
+/// member, which a Python set refuses as unhashable.
 fn keys(value: &Value) -> Result<BTreeSet<String>, Error> {
-    Ok(strings(&list(value, "tests")?)?.into_iter().collect())
+    let mut names = BTreeSet::new();
+    for member in list(value, "tests")?.iter() {
+        match member {
+            Value::String(name) => {
+                if let Some(name) = name.to_str() {
+                    names.insert(name.to_owned());
+                }
+            }
+            Value::Array(_) => return Err(Error::Type("unhashable type: 'list'".to_owned())),
+            Value::Object(_) => return Err(Error::Type("unhashable type: 'dict'".to_owned())),
+            _ => {}
+        }
+    }
+    Ok(names)
 }
 
 fn strings(values: &[Value]) -> Result<Vec<String>, Error> {

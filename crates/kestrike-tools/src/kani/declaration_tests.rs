@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{
-    BANDS_HEADER, band_sources, batch_files, batches, declaration, evidence_files, gap_assumptions,
-    profile_cases,
+    BANDS_HEADER, band_sources, batch_files, batches, declaration, declaration_with_unlisted,
+    evidence_files, gap_assumptions, profile_cases,
 };
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Integer, Object, Text, Value};
@@ -22,14 +22,24 @@ fn committed(path: &str) -> Value {
 /// `planted` writes the committed declaration, Verus declaration and inventory under a fresh
 /// scratch top, with `change` applied to the declaration's members first.
 fn planted(change: impl FnOnce(&mut Object)) -> Scratch {
+    planted_beside(change, |_| {})
+}
+
+/// `planted_beside` writes the files as [`planted`] does, with `verus` applied to the Verus
+/// declaration's members as well.
+fn planted_beside(change: impl FnOnce(&mut Object), verus: impl FnOnce(&mut Object)) -> Scratch {
     let scratch = Scratch::new("kani-declaration");
     let Value::Object(mut declared) = committed(EXPECTED) else {
         panic!("the declaration is an object");
     };
     change(&mut declared);
+    let Value::Object(mut verified) = committed(VERUS) else {
+        panic!("the Verus declaration is an object");
+    };
+    verus(&mut verified);
     for (path, value) in [
         (EXPECTED, Value::Object(declared)),
-        (VERUS, committed(VERUS)),
+        (VERUS, Value::Object(verified)),
         (INVENTORY, committed(INVENTORY)),
     ] {
         let file = scratch.0.join(path);
@@ -41,7 +51,7 @@ fn planted(change: impl FnOnce(&mut Object)) -> Scratch {
 
 fn refused(change: impl FnOnce(&mut Object)) -> String {
     let scratch = planted(change);
-    match declaration(&scratch.0, true) {
+    match declaration(&scratch.0) {
         Err(Error::Refusal(refusal)) => {
             assert_eq!(refusal.code(), Code::ToolFailure, "{}", refusal.reason());
             refusal.reason().to_owned()
@@ -83,7 +93,7 @@ fn text(value: &str) -> Value {
 
 #[test]
 fn the_committed_declaration_names_each_harness_once_in_one_profile() {
-    let expected = declaration(&checkout(), true).expect("the committed declaration loads");
+    let expected = declaration(&checkout()).expect("the committed declaration loads");
     let (pr, scheduled) = (&expected.profiles["pr"], &expected.profiles["scheduled"]);
     let mut both: Vec<&String> = pr.iter().chain(scheduled).collect();
     both.sort();
@@ -100,7 +110,7 @@ fn the_committed_declaration_names_each_harness_once_in_one_profile() {
 #[test]
 fn each_broken_member_of_the_declaration_is_refused_by_name() {
     let scratch = planted(|_| {});
-    declaration(&scratch.0, true).expect("the unchanged declaration loads");
+    declaration(&scratch.0).expect("the unchanged declaration loads");
     let declared = match committed(EXPECTED) {
         Value::Object(declared) => declared,
         _ => panic!("an object"),
@@ -128,6 +138,19 @@ fn each_broken_member_of_the_declaration_is_refused_by_name() {
     assert!(
         reason.ends_with("declares 0 covers; every harness needs at least 1"),
         "{reason}"
+    );
+    let named = family.clone();
+    assert_eq!(
+        refused(
+            |d| match member(member(d, "families"), &named).get_mut("bands") {
+                Some(Value::Array(bands)) => {
+                    let first = bands[0].clone();
+                    bands.push(first);
+                }
+                _ => panic!("bands"),
+            }
+        ),
+        "the declaration names a harness twice"
     );
     assert_eq!(
         refused(|d| member(d, "unreachable").insert("net::absent::verification::proof", integer(1))),
@@ -165,7 +188,7 @@ fn each_broken_member_of_the_declaration_is_refused_by_name() {
 #[test]
 fn each_broken_comparison_list_budget_weight_or_closure_is_refused_by_name() {
     let harness = {
-        let expected = declaration(&checkout(), true).expect("the committed declaration loads");
+        let expected = declaration(&checkout()).expect("the committed declaration loads");
         expected.profiles["pr"][0].clone()
     };
     assert_eq!(
@@ -218,9 +241,26 @@ fn each_broken_comparison_list_budget_weight_or_closure_is_refused_by_name() {
         }
         _ => panic!("compared"),
     });
-    assert!(
-        reason.starts_with(&format!("{harness} is in neither compared nor argument_only: run `bash scripts/rust-lane.sh kani-compare {harness}`")),
-        "{reason}"
+    let package = match committed(EXPECTED) {
+        Value::Object(declared) => match declared.get("package") {
+            Some(Value::String(package)) => package.to_string(),
+            _ => panic!("a package"),
+        },
+        _ => panic!("an object"),
+    };
+    let run = format!(
+        "cargo kani -p {package} --exact --harness {harness} ... -Z unstable-options --export-json"
+    );
+    assert_eq!(
+        reason,
+        format!(
+            "{harness} is in neither compared nor argument_only: run `bash scripts/rust-lane.sh \
+             kani-compare {harness}`, which runs `{run} compare-without.json`, then `{run} \
+             compare-with.json --cbmc-args --max-field-sensitivity-array-size 128`, and has `bash \
+             scripts/tool.sh judge-kani compare` compare the two runs; then list the harness in \
+             compared, or in argument_only only with the figures of a run without the arguments \
+             that ran out of memory or time"
+        )
     );
     assert_eq!(
         refused(|d| {
@@ -254,7 +294,7 @@ fn each_broken_comparison_list_budget_weight_or_closure_is_refused_by_name() {
 
 #[test]
 fn a_gap_rests_on_a_verified_item_or_is_stated_unproved() {
-    let expected = declaration(&checkout(), true).expect("the committed declaration loads");
+    let expected = declaration(&checkout()).expect("the committed declaration loads");
     let stated = gap_assumptions(&expected);
     assert_eq!(stated.len(), expected.gaps.len());
     assert!(
@@ -290,7 +330,7 @@ fn a_gap_rests_on_a_verified_item_or_is_stated_unproved() {
     let scratch = planted(|d| {
         member(member(d, "families"), &named).insert("closed_by", Value::Array(Vec::new()));
     });
-    let open = declaration(&scratch.0, true).expect("a family with no closing item loads");
+    let open = declaration(&scratch.0).expect("a family with no closing item loads");
     let line = gap_assumptions(&open)
         .into_iter()
         .find(|line| line.contains(&format!(" {family} ")))
@@ -380,7 +420,7 @@ fn each_band_file_is_the_declarations_rendering_and_its_module_includes_it() {
 
 #[test]
 fn each_profile_runs_in_the_batches_its_weights_cut_from_its_sorted_harnesses() {
-    let expected = declaration(&checkout(), true).expect("the committed declaration loads");
+    let expected = declaration(&checkout()).expect("the committed declaration loads");
     let one = Integer::from(1u64);
     let weight = |name: &String| expected.weights.get(name).unwrap_or(&one).clone();
     for name in ["pr", "scheduled"] {
@@ -445,7 +485,7 @@ fn each_profile_runs_in_the_batches_its_weights_cut_from_its_sorted_harnesses() 
 fn a_budget_that_holds_the_summed_weight_runs_the_profile_as_one_batch_and_an_undeclared_profile_is_refused()
  {
     let scratch = planted(|d| member(d, "batch_budget").insert("pr", integer(10_000)));
-    let expected = declaration(&scratch.0, true).expect("the declaration loads");
+    let expected = declaration(&scratch.0).expect("the declaration loads");
     assert_eq!(
         batches(&expected, Some("pr"))
             .expect("the profile cuts")
@@ -463,5 +503,228 @@ fn a_budget_that_holds_the_summed_weight_runs_the_profile_as_one_batch_and_an_un
             }
             other => panic!("{shown}: {:?}", other.map_err(|error| error.to_string())),
         }
+    }
+}
+
+fn nines() -> Value {
+    let digits = "9".repeat(crate::json::MAX_INTEGER_DIGITS);
+    Value::Integer(Integer::from_digits(false, &digits).expect("the most digits an integer holds"))
+}
+
+fn names(items: &[String]) -> Value {
+    Value::Array(items.iter().map(|name| text(name)).collect())
+}
+
+/// A tentative sum past the integer's digits counts as over every budget, so the second harness
+/// opens a batch of its own where the batch cut would otherwise panic.
+#[test]
+fn a_weight_sum_past_the_integer_digits_opens_the_next_batch() {
+    let committed_names: Vec<String> = declaration(&checkout())
+        .expect("the committed declaration loads")
+        .harnesses
+        .into_keys()
+        .take(2)
+        .collect();
+    let pair = committed_names.clone();
+    let scratch = planted(move |d| {
+        d.insert("pr", names(&pair));
+        let budget = member(d, "batch_budget");
+        budget.insert("pr", nines());
+        budget.insert("scheduled", nines());
+        let weights = member(d, "weights");
+        weights.remove(&pair[1]);
+        weights.insert(pair[0].as_str(), nines());
+    });
+    let expected = declaration(&scratch.0).expect("the declaration loads");
+    assert_eq!(
+        batches(&expected, Some("pr")).expect("the profile cuts"),
+        vec![
+            vec![committed_names[0].clone()],
+            vec![committed_names[1].clone()]
+        ]
+    );
+    assert_eq!(
+        evidence_files(&expected, Some("pr"))
+            .expect("the files list")
+            .len(),
+        1 + 3 * 2
+    );
+}
+
+#[test]
+fn a_repeated_pr_name_stands_twice_in_its_profile_and_runs_once() {
+    let committed_pr = declaration(&checkout())
+        .expect("the committed declaration loads")
+        .profiles["pr"]
+        .clone();
+    let repeated = committed_pr[0].clone();
+    let mut listed = committed_pr.clone();
+    listed.push(repeated.clone());
+    let scratch = planted(move |d| d.insert("pr", names(&listed)));
+    let expected = declaration(&scratch.0).expect("the declaration loads");
+    let pr = &expected.profiles["pr"];
+    assert_eq!(pr.iter().filter(|name| **name == repeated).count(), 2);
+    assert_eq!(pr.len(), committed_pr.len() + 1);
+    assert!(!expected.profiles["scheduled"].contains(&repeated));
+    let cases = profile_cases(&expected, Some("pr")).expect("the profile lists");
+    assert_eq!(cases.iter().filter(|name| **name == repeated).count(), 1);
+    let cut = batches(&expected, Some("pr")).expect("the profile cuts");
+    assert_eq!(cut.iter().flatten().cloned().collect::<Vec<_>>(), cases);
+}
+
+#[test]
+fn a_harness_reads_its_declared_pin_or_0() {
+    let pins = match committed(EXPECTED) {
+        Value::Object(declared) => match declared.get("unreachable") {
+            Some(Value::Object(pins)) => pins.clone(),
+            _ => panic!("the unreachable pins"),
+        },
+        _ => panic!("an object"),
+    };
+    let expected = declaration(&checkout()).expect("the committed declaration loads");
+    let mut pinned = 0;
+    for (name, harness) in &expected.harnesses {
+        match pins.get(name.as_str()) {
+            Some(Value::Integer(count)) => {
+                assert_eq!(harness.unreachable, *count, "{name}");
+                pinned += 1;
+            }
+            _ => assert_eq!(harness.unreachable, Integer::from(0u64), "{name}"),
+        }
+    }
+    assert!(pinned > 0, "the committed declaration pins no harness");
+    assert_eq!(pinned, pins.iter().count());
+    let scratch = planted(|d| {
+        d.remove("unreachable");
+    });
+    let unpinned = declaration(&scratch.0).expect("the declaration loads");
+    assert!(
+        unpinned
+            .harnesses
+            .values()
+            .all(|harness| harness.unreachable == Integer::from(0u64))
+    );
+}
+
+fn family(module: Option<&str>, bands: Vec<Value>) -> Value {
+    let mut spec = Object::new();
+    if let Some(module) = module {
+        spec.insert("module", text(module));
+        spec.insert("check", text("check"));
+        spec.insert("covers", integer(1));
+    }
+    spec.insert("bands", Value::Array(bands));
+    spec.insert("gaps", Value::Array(Vec::new()));
+    Value::Object(spec)
+}
+
+fn band_error(band: Value) -> Error {
+    let scratch =
+        planted(|d| member(d, "families").insert("spelled", family(Some("m"), vec![band])));
+    match declaration_with_unlisted(&scratch.0) {
+        Err(error) => error,
+        Ok(_) => panic!("the declaration is accepted"),
+    }
+}
+
+#[test]
+fn a_band_is_any_value_of_two_members_and_a_family_with_no_band_needs_no_module() {
+    let before = declaration(&checkout()).expect("the committed declaration loads");
+    let scratch = planted(|d| member(d, "families").insert("spare", family(None, Vec::new())));
+    let spare = declaration(&scratch.0).expect("a family with no band loads");
+    assert_eq!(spare.harnesses, before.harnesses);
+    let mut keyed = Object::new();
+    keyed.insert("1", integer(0));
+    keyed.insert("2", integer(0));
+    let spellings = [
+        ("spelled_array", Value::Array(vec![integer(1), integer(2)])),
+        ("spelled_text", text("12")),
+        ("spelled_keys", Value::Object(keyed)),
+    ];
+    let mut declared = committed(EXPECTED);
+    for (name, band) in &spellings {
+        member(object(&mut declared), "families")
+            .insert(*name, family(Some("m"), vec![band.clone()]));
+    }
+    let planted_spellings = spellings.clone();
+    let scratch = planted(move |d| {
+        for (name, band) in planted_spellings {
+            member(d, "families").insert(name, family(Some("m"), vec![band]));
+        }
+    });
+    let spelled = declaration_with_unlisted(&scratch.0).expect("each spelling loads");
+    let rendered = band_sources(&declared).expect("the declaration renders");
+    let (_, bands) = rendered
+        .iter()
+        .find(|(path, _)| path.ends_with("m_kani_bands.rs"))
+        .expect("the band file of module m");
+    for (name, _) in &spellings {
+        let harness = format!("m::{name}_units_1_2");
+        assert_eq!(
+            spelled.harnesses.get(&harness).map(|h| h.covers.clone()),
+            Some(Integer::from(1u64)),
+            "{harness}"
+        );
+        let block = format!("bands! {{\n    check:\n    {name}_units_1_2 => (1, 2),\n}}\n");
+        assert!(bands.contains(&block), "{bands}");
+    }
+    assert!(
+        matches!(
+            band_error(Value::Array(vec![integer(1), integer(2), integer(3)])),
+            Error::Value(_)
+        ),
+        "three members"
+    );
+    assert!(
+        matches!(band_error(text("123")), Error::Value(_)),
+        "three characters"
+    );
+    assert!(matches!(band_error(integer(5)), Error::Type(_)), "a number");
+    let scratch = planted(|d| {
+        member(d, "families").insert(
+            "bare",
+            family(None, vec![Value::Array(vec![integer(1), integer(2)])]),
+        )
+    });
+    let missing = declaration_with_unlisted(&scratch.0);
+    assert!(
+        matches!(&missing, Err(Error::Key(key)) if key == "'covers'"),
+        "{:?}",
+        missing.map(|_| ())
+    );
+}
+
+/// `listed_tests` replaces the Verus declaration's `tests` with an array of its names followed by
+/// `extra`.
+fn listed_tests(extra: Vec<Value>) -> Scratch {
+    planted_beside(
+        |_| {},
+        move |v| {
+            let names: Vec<Value> = match v.get("tests") {
+                Some(Value::Object(tests)) => tests
+                    .iter()
+                    .map(|(name, _)| Value::String(name.clone()))
+                    .collect(),
+                _ => panic!("the Verus tests"),
+            };
+            v.insert(
+                "tests",
+                Value::Array(names.into_iter().chain(extra).collect()),
+            );
+        },
+    )
+}
+
+#[test]
+fn a_verus_test_of_another_type_closes_no_gap_and_an_array_or_object_test_is_refused() {
+    let scratch = listed_tests(vec![integer(7), Value::Null, Value::Bool(true)]);
+    declaration(&scratch.0).expect("a hashable test of another type loads");
+    for member in [Value::Array(Vec::new()), Value::Object(Object::new())] {
+        let refused = declaration(&listed_tests(vec![member]).0);
+        assert!(
+            matches!(&refused, Err(Error::Type(reason)) if reason.starts_with("unhashable type")),
+            "{:?}",
+            refused.map(|_| ())
+        );
     }
 }

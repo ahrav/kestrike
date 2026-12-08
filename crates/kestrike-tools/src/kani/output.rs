@@ -144,6 +144,23 @@ pub fn blocks(text: &str) -> Result<Blocks, Refusal> {
         unclaimed,
     })
 }
+/// `summary_patterns` gives the two patterns of a `** A of B LABEL` line: the single-spaced shape
+/// that marks a line as a summary, and the whole line a summary must match.
+fn summary_patterns(label: &str) -> (Regex, Regex) {
+    let label = regex::escape(label);
+    let status = format!(
+        r"(?: \((?:{NONZERO} undetermined|{NONZERO} unreachable|{NONZERO} undetermined,{NONZERO} unreachable)\))?"
+    );
+    (
+        compiled(&format!(r"^\*\* {NONSPACE}+ of {NONSPACE}+ {label}")),
+        compiled(&format!(r"\A\*\* {COUNT} of {COUNT} {label}{status}\z")),
+    )
+}
+
+static CHECK_SUMMARY: LazyLock<(Regex, Regex)> = LazyLock::new(|| summary_patterns("failed"));
+static COVER_SUMMARY: LazyLock<(Regex, Regex)> =
+    LazyLock::new(|| summary_patterns("cover properties satisfied"));
+
 /// `summaries` returns `[A, B, undetermined, unreachable]` for each `** A of B LABEL` line, in input
 /// order.
 ///
@@ -157,12 +174,15 @@ pub fn summaries(
     name: &str,
     what: &str,
 ) -> Result<Vec<[u64; 4]>, Refusal> {
-    let label = regex::escape(label);
-    let shaped = compiled(&format!(r"^\*\* {NONSPACE}+ of {NONSPACE}+ {label}"));
-    let status = format!(
-        r"(?: \((?:{NONZERO} undetermined|{NONZERO} unreachable|{NONZERO} undetermined,{NONZERO} unreachable)\))?"
-    );
-    let whole = compiled(&format!(r"\A\*\* {COUNT} of {COUNT} {label}{status}\z"));
+    let other;
+    let (shaped, whole) = match label {
+        "failed" => &*CHECK_SUMMARY,
+        "cover properties satisfied" => &*COVER_SUMMARY,
+        label => {
+            other = summary_patterns(label);
+            &other
+        }
+    };
     let mut records = Vec::new();
     for line in lines {
         if !shaped.is_match(line) {

@@ -323,7 +323,7 @@ pub fn derive(
     host: &Host,
 ) -> Result<(Value, Value), Error> {
     let evidence = &Evidence::new(evidence);
-    let expected = declaration(top, true)?;
+    let expected = declaration(top)?;
     let judged = evidence
         .json("identity.json")
         .and_then(|record| judge(top, evidence, &expected, &record, profile, revision, host));

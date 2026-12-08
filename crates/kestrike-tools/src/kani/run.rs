@@ -779,7 +779,7 @@ fn record_in(
         return begin(top, record, clock, environ);
     }
     let mut run = evidence.json(RUN_RECORD)?;
-    let expected = declaration(top, true)?;
+    let expected = declaration(top)?;
     let profile = match &run {
         Value::Object(object) => match object.get("profile") {
             Some(Value::String(profile)) => profile
@@ -872,7 +872,7 @@ fn begin(top: &Path, record: &Record, clock: &dyn Clock, environ: &Environ) -> R
         Some(cap) if !cap.is_empty() => Value::Integer(whole(Some(cap), "--cap", &workers, None)?),
         _ => Value::Null,
     };
-    let count = batches(&declaration(top, true)?, record.profile)?.len();
+    let count = batches(&declaration(top)?, record.profile)?.len();
     refresh_in(top, environ)?;
     let (revision, clean) = tree_state_in(top, environ)?;
     let invocation = clock.invocation().map_err(Error::Os)?;
