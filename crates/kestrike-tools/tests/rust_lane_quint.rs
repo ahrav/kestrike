@@ -43,13 +43,15 @@ case "$1 $2" in
   "scripts/judge-quint.py shard") [ -z "${STUB_SELECTS:-}" ] || exit 1; echo one-case; exit 0 ;;
   "scripts/judge-quint.py identity") echo identity >> "$STUB_CALLS"; exit 0 ;;
   "scripts/judge-quint.py judge") echo judge >> "$STUB_CALLS"; exit 0 ;;
-  "quint/check.py --quint") echo runner >> "$STUB_CALLS"; exit 0 ;;
 esac
 exec "$STUB_PYTHON" "$@"
 "#;
 
 const BASH: &str = r#"#!/bin/bash
-[ "$1" != scripts/tool.sh ] || { echo tools >> "$STUB_CALLS"; exit 0; }
+case "$1 $2" in
+  "scripts/tool.sh binder_fixtures") echo tools >> "$STUB_CALLS"; exit 0 ;;
+  "scripts/tool.sh quint-check") echo runner >> "$STUB_CALLS"; exit 0 ;;
+esac
 exec /bin/bash "$@"
 "#;
 
