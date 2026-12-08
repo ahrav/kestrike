@@ -164,7 +164,7 @@ fn spec_bytes(spec: &Value) -> Result<Vec<u8>, String> {
     }
 }
 
-fn bytes(spec: &Value) -> Vec<u8> {
+pub(in crate::verus) fn bytes(spec: &Value) -> Vec<u8> {
     spec_bytes(spec).unwrap_or_else(|error| panic!("{error}"))
 }
 

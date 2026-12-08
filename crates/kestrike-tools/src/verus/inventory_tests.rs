@@ -18,7 +18,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 use crate::verus::command::command;
-use crate::verus::command::tests::{at, count, items, members, script_blob, utf8};
+use crate::verus::command::tests::{at, bytes, count, items, members, script_blob, utf8};
 use crate::verus::declaration::source_names;
 
 /// The commit whose scripts the recorder ran to write the rows.
@@ -30,9 +30,6 @@ const SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
 const DECLARATION: &str = "verification/verus/expected.json";
 const INVENTORY: &str = "verification/verus/inventory.json";
 const OWNERS: &str = "verification/verus/src/owners.rs";
-
-/// The largest file a row's `parts` spell, in bytes.
-const PARTS_BUDGET: usize = 1 << 20;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("inventory_recorded.json"))
@@ -78,39 +75,6 @@ fn filled(text: &str, top: &Path, parent: &Path) -> String {
     text.replace("{top}", &top).replace("{parent}", &parent)
 }
 
-fn hex(digits: &str) -> Vec<u8> {
-    assert!(
-        digits.len().is_multiple_of(2)
-            && digits
-                .bytes()
-                .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')),
-        "a hex spec is pairs of lowercase hex digits, not {digits:?}"
-    );
-    (0..digits.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).expect("two hex digits"))
-        .collect()
-}
-
-fn parts(parts: &Value) -> Vec<u8> {
-    let mut out = Vec::new();
-    for part in items(parts) {
-        let [text, times] = items(part) else {
-            panic!("a part is a text and a count, not {part:?}");
-        };
-        let (text, times) = (utf8(text), count(times));
-        assert!(
-            text.len()
-                .checked_mul(times)
-                .and_then(|size| size.checked_add(out.len()))
-                .is_some_and(|total| total <= PARTS_BUDGET),
-            "the parts fit {PARTS_BUDGET} bytes"
-        );
-        out.extend_from_slice(text.repeat(times).as_bytes());
-    }
-    out
-}
-
 /// `content` returns the bytes of a file spec: a text with `{top}` and `{parent}` filled, an object
 /// whose one member `hex` spells the bytes, or one whose member `parts` repeats each text its count of
 /// times.
@@ -118,12 +82,7 @@ fn content(spec: &Value, top: &Path, parent: &Path) -> Vec<u8> {
     if let Value::String(_) = spec {
         return filled(utf8(spec), top, parent).into_bytes();
     }
-    let spec = members(spec);
-    match (spec.get("hex"), spec.get("parts")) {
-        (Some(digits), None) if spec.len() == 1 => hex(utf8(digits)),
-        (None, Some(spelled)) if spec.len() == 1 => parts(spelled),
-        _ => panic!("a file spec holds hex or parts alone, not {spec:?}"),
-    }
+    bytes(spec)
 }
 
 /// `place` writes `spec` at `name` under `root`, requesting mode 0700 for each missing parent. A spec
