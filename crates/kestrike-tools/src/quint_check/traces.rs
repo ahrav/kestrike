@@ -12,6 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use super::dispatch::DETECT_WITNESS_REPLAY;
 use super::{Case, Command, Dispatch, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
@@ -135,7 +136,8 @@ impl Declaration {
 /// The `Bound` function takes the case because one family's replays can name distinct directories.
 #[derive(Clone, Copy, Debug)]
 pub enum Traces {
-    /// [`Dispatch::replay_traces`] and [`Dispatch::replay_steps`] return `Ok(None)` for its replays.
+    /// [`Dispatch::replay_traces`] and [`Dispatch::replay_steps`] return `Ok(None)` for its replays. A
+    /// replay named [`DETECT_WITNESS_REPLAY`] is refused as a `Pending` family's replay is.
     None,
     /// [`Dispatch::replay_traces`], [`Dispatch::replay_steps`] and [`Dispatch::inputs`] refuse its
     /// replays.
@@ -151,19 +153,19 @@ impl Dispatch {
     /// # Errors
     ///
     /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function, and refuses a
-    /// `Traces::Pending` family.
+    /// `Traces::Pending` family and a `Traces::None` family's replay named [`DETECT_WITNESS_REPLAY`].
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
             return Ok(None);
         }
         match self.family_checks(case)?.binds_traces {
-            Traces::None => Ok(None),
-            Traces::Pending => Err(Refusal(format!(
+            Traces::Bound(declare) => declare(case).map(Some),
+            Traces::None if f.name != DETECT_WITNESS_REPLAY => Ok(None),
+            Traces::None | Traces::Pending => Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",
                 f.name, f.family
             ))),
-            Traces::Bound(declare) => declare(case).map(Some),
         }
     }
 
