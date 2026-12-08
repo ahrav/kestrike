@@ -115,6 +115,39 @@ fn the_records_of_a_sound_sweep_agree_and_give_the_status() {
 }
 
 #[test]
+fn the_check_decides_a_run_s_completion_and_its_row_ahead_of_the_agreement() {
+    let checked = |record: &str, row_change: &str| {
+        let planted = Planted {
+            record,
+            ..Planted::default()
+        };
+        let (_run, row, mut evidence) = opened(&planted);
+        let row = merged(&row, &object(row_change));
+        let checked = evidence.check(&row);
+        let judged = checked.and_then(|()| recorded(&row, &mut evidence));
+        judged.map_err(|verdict| told(&verdict))
+    };
+    let run = Run::new("r-one");
+    assert_eq!(checked("{}", "{}"), Ok(run.status()));
+    let unmarked = "run.json does not mark the run complete: campaign sweep did not return by itself or \
+                    the evidence was not written";
+    assert_eq!(
+        checked(r#"{"complete": false}"#, "{}"),
+        Err((INCOMPLETE, unmarked.to_owned()))
+    );
+    let stopped = "the run was stopped: deadline fired False, signal 15";
+    assert_eq!(
+        checked(r#"{"signal": 15}"#, "{}"),
+        Err((INCOMPLETE, stopped.to_owned()))
+    );
+    let stale = "the scenario row differs from the row the run started with";
+    assert_eq!(
+        checked("{}", r#"{"load_delivery": {"min_passes_per_profile": 2}}"#),
+        Err((INVALID, stale.to_owned()))
+    );
+}
+
+#[test]
 fn an_incomplete_sweep_exit_is_decided_ahead_of_every_later_rule() {
     for exit in [3, 4] {
         let record = format!(r#"{{"sweep_exit": {exit}, "root_build": null}}"#);
@@ -688,6 +721,7 @@ fn the_run_ranges_and_the_history_agree_with_the_status() {
     let renamed = r#"{"runs": {"alpha": null, "beta": {"first": 0, "next": 8}}}"#;
     assert_eq!(refused_record(renamed), names);
     let (_run, row, mut evidence) = opened(&Planted::default());
+    assert!(evidence.check(&row).is_ok());
     let mut view = evidence.run().clone();
     view.insert("runs", value(r#"{"alpha": {"first": 0, "next": 7}}"#));
     let installed = evidence.judged_as(view, None, |evidence| recorded(&row, evidence));
