@@ -176,7 +176,7 @@ pub(crate) fn name_of(written: &str) -> String {
     written.nfc().collect()
 }
 
-pub(super) fn word_of(name: &str) -> &str {
+pub(crate) fn word_of(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 

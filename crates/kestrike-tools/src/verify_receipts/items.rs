@@ -32,7 +32,7 @@ static ITEM: LazyLock<Regex> = LazyLock::new(|| {
 
 /// `UNBUILT` recognizes `#[cfg(any())]` and `#[cfg(false)]`, which disable the item in every
 /// build.
-static UNBUILT: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static UNBUILT: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r"#\[{SPACE}*cfg{SPACE}*\({SPACE}*(?:any{SPACE}*\({SPACE}*\)|false){SPACE}*\){SPACE}*\]"
     ))

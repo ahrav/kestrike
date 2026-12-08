@@ -20,7 +20,7 @@ use super::fault::Fault;
 use super::items::{ATTRIBUTE, Items, Kind};
 use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled};
-use crate::control_text::{Declared, Input, Refusal, cfg_formula, cfg_truth, walk};
+use crate::control_text::{Declared, Formula, Input, Refusal, cfg_formula, cfg_truth, walk};
 use crate::json::Value;
 use crate::python;
 use crate::text::{Text, words};
@@ -92,6 +92,18 @@ pub fn no_scope(fault: &Fault) -> bool {
     fault.class() == NO_SCOPE
 }
 
+/// The formula of `predicate`, or the formula reader's refusal as a fault: class `Unparsed` for
+/// a predicate outside the grammar and `ValueError` for one that nests too deep.
+pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
+    cfg_formula(predicate).map_err(|refusal| {
+        let class = match refusal {
+            Refusal::Unparsed(_) => UNPARSED,
+            Refusal::Depth(_) => UNWEIGHED,
+        };
+        Fault::new(class, refusal.to_string())
+    })
+}
+
 /// Returns whether `predicate`, the text between the parentheses of a `cfg` attribute, holds in
 /// the lane's test build on a host of `arch`.
 ///
@@ -101,13 +113,7 @@ pub fn no_scope(fault: &Fault) -> bool {
 /// `cfg(<predicate>) names <name>, which the workspace lane's build declares no value for` for
 /// the first option outside [`LANE_OPTIONS`] or key outside [`LANE_VALUES`] and `target_arch`.
 pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
-    let formula = cfg_formula(predicate).map_err(|refusal| {
-        let class = match refusal {
-            Refusal::Unparsed(_) => UNPARSED,
-            Refusal::Depth(_) => UNWEIGHED,
-        };
-        Fault::new(class, refusal.to_string())
-    })?;
+    let formula = weighed(predicate)?;
     cfg_truth(&formula, |name, value| {
         let held = match value {
             None => LANE_OPTIONS
