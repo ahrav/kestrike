@@ -26,6 +26,8 @@ fn judged(top: &Path, values: &Values, environ: &Environ, results: Option<&[u8]>
         #[cfg(target_os = "linux")]
         Some("admit") => admit::admit(top, values.get("--base"), environ),
         Some("gate") => gate::judge(values.get("--event"), values.get("--action"), results),
+        #[cfg(target_os = "linux")]
+        Some("receipt" | "credit") => super::command::lane_command(top, values, environ),
         Some(command) => Output::crashed(
             command,
             format!("Crash: the command {command} has no judgment in this tool"),

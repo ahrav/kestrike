@@ -16,6 +16,8 @@ mod catalog;
 mod census;
 #[cfg(target_os = "linux")]
 mod checker;
+#[cfg(target_os = "linux")]
+mod command;
 mod completion;
 #[cfg(target_os = "linux")]
 mod contained;
