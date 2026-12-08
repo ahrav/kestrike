@@ -6,11 +6,12 @@ use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use super::{Run, exit_rule, header, identity_rules, recorded};
+use super::{Run, exit_rule, header, identity_rules, operands, recorded};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
+use crate::text::Text;
 
 fn value(text: &str) -> Value {
     json::parse(text).unwrap_or_else(|error| panic!("{text}: {error:?}"))
@@ -163,4 +164,39 @@ fn the_declared_java_version_is_matched_by_its_code_points() {
         .err()
         .unwrap_or_default();
     assert!(literal.starts_with("the runner ran under "), "{literal}");
+}
+
+#[test]
+fn on_the_host_a_jar_spelled_by_the_escapes_of_its_utf_8_bytes_is_another_jar() {
+    let scratch = Scratch::new("judge-tlc-jar-spelling");
+    let output = evidence(&scratch, &[]).join("tlc");
+    let jar = scratch.0.join("tla2tools-\u{e9}.jar");
+    fs::write(&jar, b"").expect("the jar is written");
+    let argv: Vec<Text> = [
+        "python3",
+        "tla/check.py",
+        "--jar",
+        &jar.to_string_lossy(),
+        "--workers",
+        "1",
+        "--tier",
+        "pr",
+        "--output",
+        &output.to_string_lossy(),
+    ]
+    .into_iter()
+    .map(Text::from)
+    .collect();
+    let named = |spelling: &str| {
+        value(&format!(
+            r#""{}/tla2tools-{spelling}.jar""#,
+            scratch.0.display()
+        ))
+    };
+    let output = Text::from(output.to_string_lossy().as_ref());
+    let judged = |spelling: &str| {
+        operands(&argv, &named(spelling), &output, true).map_err(|error| error.to_string())
+    };
+    assert_eq!(judged("\u{e9}"), Ok(true));
+    assert_eq!(judged(r"\udcc3\udca9"), Ok(false));
 }
