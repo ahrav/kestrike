@@ -87,10 +87,9 @@ pub(super) fn padded(values: &[Dependency], width: i128) -> Vec<Dependency> {
     out
 }
 
-/// The walk admits only UTF-8 disassembly, so every operand has a `str` representation.
-pub(super) fn utf8(text: &Text) -> &str {
+pub(super) fn utf8(text: &Text) -> Result<&str, End> {
     text.to_str()
-        .expect("the judgment admits UTF-8 disassembly alone")
+        .ok_or_else(|| refused("a disassembly that holds a lone surrogate"))
 }
 
 static SIZE_WORDS: [(&str, i128); 5] = [
@@ -245,7 +244,7 @@ impl Machine {
             .iter()
             .rposition(|&b| b == b']')
             .ok_or_else(not_found)?;
-        let inner = &utf8(operand)[open + 1..close.max(open + 1)];
+        let inner = &utf8(operand)?[open + 1..close.max(open + 1)];
         let (mut disp, mut depends, mut index) = (0i128, NONE, false);
         let (pointer, writeback) = if self.arch == "x86-64" {
             let mut base: Option<String> = None;

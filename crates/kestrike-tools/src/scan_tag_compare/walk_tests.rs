@@ -163,3 +163,16 @@ fn a_register_write_past_the_longest_list_is_refused() {
         Err(End::range())
     );
 }
+
+#[test]
+fn an_address_operand_that_holds_a_lone_surrogate_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let machine = super::machine::Machine::new("aarch64", Rc::from(Vec::new()));
+    let operand = Text::from_os(std::ffi::OsStr::from_bytes(b"[x0, \xff]"));
+    assert_eq!(
+        machine.address(&operand).err(),
+        Some(End::Refused(
+            "a disassembly that holds a lone surrogate".into()
+        ))
+    );
+}

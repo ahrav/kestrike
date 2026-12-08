@@ -81,9 +81,9 @@ fn transfer(arch: &str, mnemonic: &str) -> Option<Move> {
 fn parse(arch: &str, text: &Text) -> Result<Vec<Instruction>, End> {
     let mut program = Vec::new();
     for line in text.splitlines() {
-        let line = utf8(&line);
+        let line = utf8(&line)?;
         let Some(found) = LINE.captures(line) else {
-            if ADDRESSED.is_match(line) || utf8(&Text::from(line).strip()) == "..." {
+            if ADDRESSED.is_match(line) || utf8(&Text::from(line).strip())? == "..." {
                 return Err(refused(format!(
                     "an undecoded instruction {}",
                     Text::from(line).strip().repr()
