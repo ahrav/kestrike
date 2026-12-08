@@ -369,8 +369,8 @@ def first_tool_call():
     stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', WORKFLOW.read_text()).group(1)
     try:
         probe = subprocess.run(["rustc", f"+{stable}", "-vV"], env=env, capture_output=True, text=True,
-                               errors="replace", timeout=60, check=False)
-    except (OSError, subprocess.TimeoutExpired) as error:
+                               timeout=60, check=False)
+    except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired) as error:
         return None, None, f"rustc +{stable} -vV gave no host target: {error}"
     host = re.search(r"(?m)^host: (\S+)$", probe.stdout)
     if probe.returncode or not host:
