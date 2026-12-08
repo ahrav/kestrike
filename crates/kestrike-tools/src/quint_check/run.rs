@@ -46,6 +46,28 @@ pub(crate) fn run_bounded(
     grace: Duration,
     interrupt: &Interrupt,
 ) -> Result<Bounded, String> {
+    bounded(
+        argv,
+        cwd,
+        environ,
+        log,
+        (deadline, grace),
+        interrupt,
+        &mut |_| (),
+    )
+}
+
+/// `bounded` is [`run_bounded`] with `started(&child)` called directly behind the spawn's return,
+/// ahead of the clock's reading.
+fn bounded(
+    argv: &[OsString],
+    cwd: &Path,
+    environ: &Environ,
+    log: &File,
+    (deadline, grace): (Duration, Duration),
+    interrupt: &Interrupt,
+    started: &mut dyn FnMut(&Child),
+) -> Result<Bounded, String> {
     if let Some(signal) = interrupt.recorded() {
         return Ok(Bounded::Signalled(signal));
     }
@@ -63,6 +85,7 @@ pub(crate) fn run_bounded(
         Ok(Err(error)) => return Err(unstarted(&error)),
         Err(Stop::Fault(reason) | Stop::Refused { reason, .. }) => return Err(unstarted(&reason)),
     };
+    started(&child);
     let cutoff = Instant::now().checked_add(deadline);
     let ended = || interrupt.recorded().is_some();
     let mut waited = process::leader_left_by(child.id(), cutoff, POLL, &ended);
