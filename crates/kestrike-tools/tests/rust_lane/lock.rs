@@ -17,7 +17,7 @@ use super::{LIMIT, Lane, led_by, made};
 const APPEND: &str = concat!(r##"printf "# resolved\n" >> Cargo.lock"##, "\n");
 const SAME_LENGTH: &str = concat!(r##"printf "# changed\n" > Cargo.lock"##, "\n");
 const VERSION: &str = "echo \"cargo-fuzz $CARGO_FUZZ\"\n";
-const LOCK_REASON: &str =
+pub(crate) const LOCK_REASON: &str =
     "Cargo.lock changed during the lane; a command resolved the workspace without --locked";
 
 /// The longest wait for the stand-in's `mark`, on the monotonic clock from the lane's start.
