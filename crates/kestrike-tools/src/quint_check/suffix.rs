@@ -25,7 +25,7 @@ mod tests;
 
 const FAMILY: &str = "suffix";
 
-pub(super) const CONSTANTS: &[(&str, &str)] = &[("BOUND", "12"), ("UNCERTIFIED", "4")];
+const CONSTANTS: &[(&str, &str)] = &[("BOUND", "12"), ("UNCERTIFIED", "4")];
 const SEARCH_BOUND: usize = 9;
 
 #[rustfmt::skip]
@@ -260,7 +260,7 @@ const HANDOFF_WITNESSES: &[&str] = &[
     "witnessHandoffSuffixReplayed",
 ];
 
-pub(super) static SUFFIX: Family = Family {
+pub(super) const SUFFIX: Family = Family {
     constants: CONSTANTS,
     module: &Module {
         witness_model: None,
@@ -297,7 +297,7 @@ fn run_settings(run: &str) -> Pairs {
 /// # Errors
 ///
 /// `cases` returns `Refusal` for an unknown mutant run name or a case validation failure.
-pub(super) fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
+fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = vec![forms::typecheck(FAMILY)?, forms::safety(FAMILY)?];
     for &name in INVARIANTS {
         let mut f = declaration(format!("{FAMILY}-{name}"));
@@ -345,23 +345,26 @@ pub(super) fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> 
 fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     let root: Vec<_> = DRAIN_ROOT.iter().copied().map(String::from).collect();
     let bound = DRAIN_ROOT.len() + DRAIN_TURNS;
-    let mut safety = declaration("suffix-handoff-safety".into());
-    safety.invariant = Some("safety".into());
-    safety.step = Some("prefixed".into());
-    safety.settings = settings(bound, &[]);
-    safety.extra = prefixed(&root, Some("drainStep"));
-    safety.depth = Some(Depth::after(&Integer::from(bound)));
-    cases.push(Case::try_from(safety.clone())?);
+    let common = CaseFields {
+        step: Some("prefixed".into()),
+        settings: settings(bound, &[]),
+        extra: prefixed(&root, Some("drainStep")),
+        ..declaration("suffix-handoff-safety".into())
+    };
+    cases.push(Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        depth: Some(Depth::after(&Integer::from(bound))),
+        ..common.clone()
+    })?);
     for witness in HANDOFF_WITNESSES {
-        let mut f = safety.clone();
-        f.name = format!("suffix-handoff-reach-{witness}");
-        f.invariant = Some("unreached".into());
-        f.expected = Expected::Violation;
-        f.depth = None;
-        f.after = Some(Integer::from(DRAIN_ROOT.len() + 1));
-        f.extra
-            .push_str(&format!("  val unreached = not({witness})\n"));
-        cases.push(Case::try_from(f)?);
+        cases.push(Case::try_from(CaseFields {
+            name: format!("suffix-handoff-reach-{witness}"),
+            invariant: Some("unreached".into()),
+            expected: Expected::Violation,
+            after: Some(Integer::from(DRAIN_ROOT.len() + 1)),
+            extra: format!("{}  val unreached = not({witness})\n", common.extra),
+            ..common.clone()
+        })?);
     }
     for &(name, recipe, outcome) in HANDOFF_RUNS {
         let recipe = recipe.concat();
@@ -450,7 +453,7 @@ fn read(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<S
 }
 
 /// `inputs` relies on the caller to trust `source` when opening `source/suffix.qnt`.
-pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
     let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&paths::join(
         source.as_os_str().as_bytes(),
@@ -481,7 +484,7 @@ pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> 
 /// # Errors
 ///
 /// `command` returns an error when a non-typecheck suffix command has invariant `None`.
-pub(super) fn command(
+fn command(
     case: &Case,
     quint: &OsStr,
     directory: &Path,

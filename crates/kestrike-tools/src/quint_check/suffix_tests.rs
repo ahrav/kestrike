@@ -11,7 +11,7 @@ use crate::json::{Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::quint_check::case_tests::{array, count, fields, object, text};
-use crate::quint_check::{DISPATCH, names_tests, recorded_tests};
+use crate::quint_check::{DISPATCH, recorded_tests};
 use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
@@ -86,7 +86,11 @@ fn the_cases_are_the_recorded_cases_in_order() {
         98,
         "recorded case count differs from the reviewed count"
     );
-    for (case, row) in paired() {
+    let pairs = paired();
+    let generated = generated();
+    assert_eq!(generated.len(), pairs.len());
+    for ((case, row), raw) in pairs.into_iter().zip(generated) {
+        assert_eq!(case, raw);
         let recorded = row.get("case").unwrap();
         assert_eq!(object(recorded).len(), 16);
         assert_eq!(case.fields(), &fields(recorded));
@@ -235,21 +239,6 @@ fn a_missing_or_undecodable_model_refuses_and_line_ends_become_line_feeds() {
 fn a_verify_steps_under_the_recipe_or_a_nonempty_step_and_names_an_invariant() {
     check("command", 7);
     assert_eq!(STATES.len(), 5 + 2 + 6 + 3 + 7);
-}
-
-#[test]
-fn the_cases_are_all_suffix_names_of_the_runner_recording_in_order() {
-    let recorded: Vec<String> = names_tests::rows("names")
-        .iter()
-        .map(array)
-        .filter(|row| text(&row[0]) == FAMILY)
-        .map(|row| text(&row[1]).to_owned())
-        .collect();
-    let names: Vec<String> = generated()
-        .iter()
-        .map(|c| c.fields().name.clone())
-        .collect();
-    assert_eq!(recorded, names);
 }
 
 fn named<'c>(cases: &'c [Case], name: &str) -> &'c CaseFields {
@@ -449,30 +438,55 @@ fn the_dispatch_refuses_an_unknown_suffix_setting_before_reading_the_model() {
 
 #[test]
 fn the_argv_takes_the_caller_s_quint_directory_and_port() {
-    let generated = generated();
-    let typecheck = &generated[0];
-    let run = &generated[16];
-    assert!(!run.fields().recipe.is_empty());
+    let loaded = DISPATCH.load_cases(&source()).unwrap();
+    let named = |name| {
+        loaded
+            .cases()
+            .iter()
+            .find(|c| c.fields().family == FAMILY && c.fields().name == name)
+            .unwrap()
+    };
     let quint = OsStr::new("/opt/q/bin/quint");
     let directory = Path::new("/tmp/./run-7//out");
-    let given = |case, port| {
-        command(case, quint, directory, port, None)
+    let given = |name, port| {
+        loaded
+            .command(named(name), quint, directory, port)
             .unwrap()
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        given(typecheck, Some(7)),
+        given("suffix-typecheck", Some(7)),
         ["/opt/q/bin/quint", "typecheck", "suffix.qnt"]
     );
-    for (port, endpoint) in [(Some(4711), "127.0.0.1:4711"), (None, "127.0.0.1:None")] {
-        let seen = given(run, port);
-        assert_eq!(seen[0], "/opt/q/bin/quint");
-        assert_eq!(seen[1..5], ["verify", "case.qnt", "--main", "suffixCase"]);
-        assert_eq!(seen[5..7], ["--server-endpoint", endpoint]);
-        assert_eq!(seen[9..11], ["--tlc-config", "/tmp/run-7/out/tlc.json"]);
-        assert_eq!(seen[13..], ["--step", "recipe"]);
+    for (name, invariant, step) in [
+        ("suffix-run-tombLost", "runSafety", "recipe"),
+        ("suffix-handoff-safety", "safety", "prefixed"),
+    ] {
+        for (port, endpoint) in [(Some(4711), "127.0.0.1:4711"), (None, "127.0.0.1:None")] {
+            assert_eq!(
+                given(name, port),
+                [
+                    "/opt/q/bin/quint",
+                    "verify",
+                    "case.qnt",
+                    "--main",
+                    "suffixCase",
+                    "--server-endpoint",
+                    endpoint,
+                    "--backend",
+                    "tlc",
+                    "--tlc-config",
+                    "/tmp/run-7/out/tlc.json",
+                    "--invariant",
+                    invariant,
+                    "--step",
+                    step,
+                ],
+                "{name}"
+            );
+        }
     }
 }
 
