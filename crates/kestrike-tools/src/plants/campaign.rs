@@ -5,8 +5,8 @@
 //! empty no binary is found. A hit is a path that exists, is no directory, and that the real user may
 //! execute.
 
-use std::ffi::{CString, OsStr};
-use std::fs::{self, File};
+use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -19,30 +19,17 @@ use crate::paths;
 use crate::python;
 use crate::text::Text;
 
-/// `executable` holds for a path that exists, is no directory, and that the real user may execute.
-fn executable(path: &Path) -> bool {
-    let Ok(status) = fs::metadata(path) else {
-        return false;
-    };
-    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: `access` reads the NUL-terminated name, which `name` owns for the call, and a mode.
-    let allowed = unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0;
-    allowed && !status.is_dir()
-}
-
 /// `which` returns the path that names the binary `value`, as given or joined to a `PATH` entry.
 fn which(value: &OsStr, path: Option<&OsStr>, here: &Path) -> Option<PathBuf> {
     let from_here = |found: &Path| here.join(found);
     if value.as_bytes().contains(&b'/') {
         let given = PathBuf::from(value);
-        return executable(&from_here(&given)).then_some(given);
+        return paths::executable(&from_here(&given)).then_some(given);
     }
     let path = path.filter(|path| !path.is_empty())?;
     std::env::split_paths(path)
         .map(|entry| entry.join(value))
-        .find(|candidate| executable(&from_here(candidate)))
+        .find(|candidate| paths::executable(&from_here(candidate)))
 }
 
 /// `campaign` finds the binary `value` names, resolves its links and returns the path with the

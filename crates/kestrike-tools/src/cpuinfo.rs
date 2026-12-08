@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io::Read;
+use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::string::FromUtf8Error;
@@ -13,6 +14,12 @@ use crate::hardware_lane::{IDENTITY_LINES, identity_lines};
 use crate::ownership::{Opened, open_regular};
 use crate::paths;
 use crate::text::{Text, is_space, newlines};
+
+pub(crate) fn online() -> Option<NonZeroUsize> {
+    // SAFETY: sysconf takes a constant name and touches no memory of the caller.
+    let count = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    NonZeroUsize::new(usize::try_from(count).ok()?)
+}
 
 /// The processor records of `text`, each a list of its keys and values in line order.
 ///

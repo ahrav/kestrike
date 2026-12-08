@@ -61,6 +61,16 @@ pub fn run(
     stdout_factory: impl Fn() -> Stdio,
     limit: Duration,
 ) -> Result<(), Failure> {
+    run_with_limit(program, args, directory, stdout_factory, Some(limit))
+}
+
+pub(super) fn run_with_limit(
+    program: &OsStr,
+    args: &[OsString],
+    directory: &Path,
+    stdout_factory: impl Fn() -> Stdio,
+    limit: Option<Duration>,
+) -> Result<(), Failure> {
     #[cfg(target_os = "linux")]
     let child = crate::process::refuse_ignored_sigchld()
         .map_err(io::Error::other)
@@ -84,6 +94,14 @@ pub fn run(
         command.spawn()
     };
     let mut child = child.map_err(Failure::Start)?;
+    let Some(limit) = limit else {
+        let status = child.wait().map_err(Failure::Wait)?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(Failure::Exit(status))
+        };
+    };
     let start = Instant::now();
     let mut pause = Duration::from_micros(500);
     loop {
