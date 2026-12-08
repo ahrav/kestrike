@@ -4047,6 +4047,27 @@ fn child_read(
 
 const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
+fn stalled_child_reaped(
+    limit: std::time::Duration,
+    mut try_wait: impl FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
+) -> std::io::Result<()> {
+    use std::time::{Duration, Instant};
+    let began = Instant::now();
+    loop {
+        if try_wait()?.is_some() {
+            return Ok(());
+        }
+        let left = limit.saturating_sub(began.elapsed());
+        if left.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the stalled child stayed alive at the reap limit",
+            ));
+        }
+        std::thread::sleep(left.min(Duration::from_millis(5)));
+    }
+}
+
 fn stalled<L>(
     case: &str,
     env: (&str, &Path),
@@ -4066,11 +4087,15 @@ fn stalled_with<L>(
     use std::os::unix::fs::OpenOptionsExt;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
-    struct Ended(std::process::Child);
-    impl Drop for Ended {
+    struct Ended<'a>(std::process::Child, &'a str);
+    impl Drop for Ended<'_> {
         fn drop(&mut self) {
             let _ = self.0.kill();
-            let _ = self.0.wait();
+            let waited =
+                stalled_child_reaped(Duration::from_secs(CHILD_LIMIT_S), || self.0.try_wait());
+            if let Err(error) = waited {
+                let _ = writeln!(std::io::stderr().lock(), "{}: {error}", self.1);
+            }
         }
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
@@ -4107,8 +4132,8 @@ fn stalled_with<L>(
     let spawned = command.stdout(printed).spawn();
     drop(quiet);
     drop(command);
-    let mut child = Ended(spawned.unwrap());
-    let running = |child: &mut Ended, what: &str| {
+    let mut child = Ended(spawned.unwrap(), case);
+    let running = |child: &mut Ended<'_>, what: &str| {
         let ended = child.0.try_wait().unwrap();
         assert_eq!(ended, None, "{case}: the child ended {what}");
     };
@@ -4153,6 +4178,41 @@ fn stalled_with<L>(
     let (filled, text) = text.split_at(filler);
     assert!(filled.iter().all(|byte| *byte == 0), "{case}: the filler");
     (String::from_utf8(text.to_vec()).unwrap(), ended)
+}
+
+#[test]
+fn the_stalled_child_guard_bounds_its_reap_and_reports_wait_errors() {
+    use std::io::ErrorKind;
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::Duration;
+    let pending = stalled_child_reaped(Duration::ZERO, || Ok(None)).unwrap_err();
+    assert_eq!(pending.kind(), ErrorKind::TimedOut);
+    assert_eq!(
+        pending.to_string(),
+        "the stalled child stayed alive at the reap limit"
+    );
+    let refused = stalled_child_reaped(Duration::ZERO, || Err(ErrorKind::PermissionDenied.into()));
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    let done = std::process::ExitStatus::from_raw(0);
+    assert!(stalled_child_reaped(Duration::ZERO, || Ok(Some(done))).is_ok());
+
+    let source = include_str!("commands_tests.rs");
+    let from = &source[source.find("\n    impl Drop for Ended<'_> {").unwrap()..];
+    let guard = &from[..from.find("\n    }\n").unwrap()];
+    let guard = crate::oracle::guard_tests::tokens(guard).concat();
+    let bounded = "stalled_child_reaped(Duration::from_secs(CHILD_LIMIT_S),||self.0.try_wait());";
+    assert!(
+        guard.contains(bounded),
+        "the guard polls with the child limit: {guard}"
+    );
+    assert!(
+        guard.contains("ifletErr(error)=waited{let_=writeln!(std::io::stderr().lock(),"),
+        "the guard reports a failed reap: {guard}"
+    );
+    assert!(
+        !guard.contains(".wait()"),
+        "the guard does not wait without a limit: {guard}"
+    );
 }
 
 fn counted(dir: &Path) -> usize {
