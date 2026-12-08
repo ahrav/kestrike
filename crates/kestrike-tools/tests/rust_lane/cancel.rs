@@ -170,7 +170,7 @@ pub(crate) fn cancel(
         Vec::<&str>::new(),
         "the {name} step's stop sent a long command no signal that the command handles"
     );
-    await_untracked(lane);
+    await_untracked(lane, 0);
     tracked(lane)
 }
 
