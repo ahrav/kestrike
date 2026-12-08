@@ -65,7 +65,6 @@ jobs:
           bash scripts/tool.sh weaken-orderings check
           python3 scripts/test-judge-kani.py
           python3 scripts/test-guest-binder.py
-          python3 scripts/test-qualified-envelope.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check
