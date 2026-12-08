@@ -4,11 +4,11 @@
 //! the bytes of a regular file up to the caller's limit and rejects a longer file;
 //! [`EVIDENCE_LIMIT`] is the limit of [`Lane`](super::Lane)'s reads.
 
-use std::ffi::{CString, OsStr};
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// The byte limit of a [`Lane`](super::Lane) read, 1 MiB.
@@ -81,7 +81,29 @@ impl Tree {
 
     pub(crate) fn make_directory(&self, name: &OsStr) -> io::Result<()> {
         single(name)?;
-        DirBuilder::new().mode(0o700).create(self.path().join(name))
+        let name = CString::new(name.as_encoded_bytes())?;
+        // SAFETY: The directory descriptor and the C string live through the call.
+        if unsafe { libc::mkdirat(self.0.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// `fresh` appends eight random hexadecimal digits to `prefix`, creates a directory of that
+    /// name under the held directory, and returns the name with the new directory held. The name
+    /// must be one normal component.
+    pub(crate) fn fresh(&self, prefix: &str) -> io::Result<(OsString, Self)> {
+        for _ in 0..16 {
+            let token = super::marker();
+            let name = OsString::from(format!("{prefix}{}", &token[token.len() - 8..]));
+            match self.make_directory(&name) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                outcome => outcome?,
+            }
+            let made = self.directory(Path::new(&name))?;
+            return Ok((name, made));
+        }
+        Err(io::Error::other("sixteen drawn names were taken"))
     }
 
     pub(crate) fn parent(&self, path: &Path, create: bool) -> io::Result<(Self, PathBuf)> {
@@ -296,6 +318,28 @@ mod tests {
                 .raw_os_error(),
             Some(libc::EXDEV)
         );
+    }
+
+    #[test]
+    fn a_lane_prefix_with_a_separator_is_refused_and_makes_no_directory() {
+        let outer = Lane::new();
+        let name = outer.dir().file_name().unwrap().to_str().unwrap();
+        let listed = || {
+            let mut names: Vec<_> = fs::read_dir(outer.dir())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = listed();
+        for prefix in [format!("{name}/inner-"), format!("{name}/")] {
+            let refused = Lane::try_named(&prefix).err();
+            assert!(refused.is_some(), "accepted the prefix {prefix:?}");
+        }
+        assert_eq!(listed(), before);
+        let inner = outer.tree().fresh("inner-").unwrap().0;
+        assert!(outer.dir().join(inner).is_dir());
     }
 
     #[test]

@@ -41,7 +41,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::fis_support::process::{Running, spawn};
-use crate::pre_push_checks::push::{Run, fresh, signal, top};
+use crate::pre_push_checks::push::{Run, signal, top};
 use crate::process_support::{Pinned, Stat, marker as read_marker};
 use crate::restart::{bounded, executable};
 use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
@@ -140,14 +140,16 @@ impl Lane {
     }
 
     pub(crate) fn new_named(prefix: &str) -> Self {
+        Self::try_named(prefix).unwrap_or_else(|error| panic!("a lane named {prefix:?}: {error}"))
+    }
+
+    /// `prefix` must leave the scratch directory's name one normal component.
+    pub(crate) fn try_named(prefix: &str) -> io::Result<Self> {
         let marker = marker();
-        let parent = Tree::hold(scratch_root()).expect("hold the scratch parent");
-        let dir = fresh(scratch_root(), prefix);
-        let tree = parent
-            .directory(Path::new(dir.file_name().unwrap()))
-            .expect("hold the lane tree");
+        let parent = Tree::hold(scratch_root())?;
+        let (name, tree) = parent.fresh(prefix)?;
         let mut lane = Self {
-            dir,
+            dir: scratch_root().join(name),
             parent,
             tree,
             env: Vec::new(),
@@ -170,7 +172,7 @@ impl Lane {
         ];
         env.extend(inside.map(|(name, file)| (name.into(), dir.join(file).into())));
         lane.env = env;
-        lane
+        Ok(lane)
     }
 
     /// `marker` is the `RUNNER_TRACKING_ID` of every command of this `Lane`: `lane-test-` and the
