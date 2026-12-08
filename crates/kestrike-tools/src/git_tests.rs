@@ -1656,6 +1656,18 @@ fn collected_drops_a_piped_standard_input_so_a_reader_of_it_ends() {
 }
 
 #[test]
+fn collected_refuses_a_child_whose_standard_error_is_not_piped() {
+    let child = Command::new("/bin/true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let refused = crate::git::collected(child).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn a_failed_pipe_read_kills_the_child_and_returns_the_read_s_error() {
     let mut child = Command::new("/bin/sleep")

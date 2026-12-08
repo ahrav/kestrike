@@ -494,9 +494,48 @@ pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
     })
 }
 
+/// `collected` drops the standard input handle of `child`, reads its standard output on a thread of
+/// its own and its standard error on the calling thread, each to its end, then waits for `child`. A
+/// failed read kills `child` ahead of that wait.
+///
+/// # Errors
+///
+/// Either output pipe is missing, the reader thread cannot start, a read fails, the kill behind a
+/// failed read fails, or the wait fails.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn collected(child: Child) -> io::Result<Output> {
-    child.wait_with_output()
+pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
+    use std::io::Read as _;
+    drop(child.stdin.take());
+    let read = match child.stdout.take().zip(child.stderr.take()) {
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the child's standard output and standard error are not both piped",
+        )),
+        Some((mut out, mut err)) => std::thread::scope(|scope| {
+            let reader = std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut bytes = Vec::new();
+                out.read_to_end(&mut bytes).map(|_| bytes)
+            });
+            let mut errors = Vec::new();
+            let errored = err.read_to_end(&mut errors).map(|_| errors);
+            if errored.is_err() {
+                child.kill()?;
+            }
+            let outed = reader.and_then(|handle| handle.join().expect("the reader thread returns"));
+            Ok::<_, io::Error>((outed, errored))
+        })
+        .and_then(|(outed, errored)| Ok((outed?, errored?))),
+    };
+    if read.is_err() {
+        child.kill()?;
+    }
+    let status = child.wait()?;
+    let (stdout, stderr) = read?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// `drained_pipes` reads both `pipes` to their ends in one poll loop and returns each one's bytes. A
