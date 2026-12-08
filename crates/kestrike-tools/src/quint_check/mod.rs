@@ -20,6 +20,7 @@ mod session_argv;
 mod session_cases;
 mod settings;
 mod settle;
+pub mod standbys;
 #[cfg_attr(not(test), expect(dead_code))]
 mod suffix;
 pub mod tenure;
