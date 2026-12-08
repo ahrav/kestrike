@@ -266,11 +266,11 @@ their digests, and the receipt adds the harness's `guest.json` record.
 Credit needs a readable envelope whose domain is the job, whose run and
 attempt are present and equal the receipt's when the receipt names them,
 whose fields are filled with each admissible value and record subfield,
-whose measurement and deadlines pass the rules `scripts/qualified-envelope.py`
-writes them under (a record of the job's domain with every figure a
-positive number below that script's `FIGURE_BOUND` and the peak within its
+whose measurement and deadlines pass the rules of the `qualified-envelope`
+tool (a record of the job's domain with every figure a
+positive number below `FIGURE_BOUND` and the peak within its
 memory, and each deadline a positive whole number of minutes at least the
-lane's own factor times the measured seconds), and, for asan, whose
+lane's factor times the measured seconds plus, for the qemu run alone, each namespace member's deadline and drain), and, for asan, whose
 selection report attributes at least one executed test to each module the
 inventory's `asan` entry requires. A qemu
 receipt further needs a measurement taken on the envelope's host machine that
@@ -3518,10 +3518,129 @@ def qualification_gaps(job, receipt, inventory):
     return refusals
 
 
-@cache
-def envelope_rules():
-    """The measurement and deadline rules `scripts/qualified-envelope.py` writes an envelope under."""
-    return load_script("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
+# Deadline factors scale measured seconds.
+FACTORS = {"build": 4, "handshake": 4, "run": 10}
+# Deadline order determines gap order.
+DEADLINES = {"asan": ("build", "run"), "qemu": ("handshake", "run")}
+ACCELERATORS = ("kvm", "tcg")
+GUEST_RESOURCES = ("cpus", "memory_mib", "backing_mib")
+# Below this bound, scaling a measured figure by its deadline factor gives a finite float.
+FIGURE_BOUND = 1 << 53
+
+
+def figures(domain):
+    """The measured figures `domain`'s deadlines and memory bounds read: each lane builds before it runs."""
+    return (*(f"{name}_seconds" for name in DEADLINES[domain]), "build_peak_rss_mib", "peak_rss_mib", "cpus", "memory_mib")
+
+
+def positive_figure(value, kinds=(int, float)):
+    return not isinstance(value, bool) and isinstance(value, kinds) and value > 0
+
+
+def measurement_gaps(measured, domain):
+    """Return why `measured` is no basis for `domain`'s deadlines: not a record, a missing field, another
+    domain, a figure that is not a positive number below `FIGURE_BOUND`, a build or run peak over the measured
+    memory, or, for the guest lane, a host that is not a record of a machine, a nonempty list of runner
+    registrations and an accelerator, or a guest record without positive integer cpus, memory_mib and
+    backing_mib. The writer refuses the first gap and `scripts/verify-receipts.py` refuses every gap of the
+    envelope it credits."""
+    if not isinstance(measured, dict):
+        return ["the measurement is not a record"]
+    missing = [key for key in ("domain", *figures(domain), "host", "date") if key not in measured]
+    if missing:
+        return [f"the measurement lacks {missing}"]
+    gaps = []
+    if measured["domain"] != domain:
+        gaps.append(f"the measurement is of domain {measured['domain']!r}, expected {domain!r}")
+    unmeasured = [key for key in figures(domain) if not positive_figure(measured[key])]
+    gaps += [f"the measurement records {key} as {measured[key]!r}; a positive number is required" for key in unmeasured]
+    unbounded = [key for key in figures(domain) if key not in unmeasured and not measured[key] < FIGURE_BOUND]
+    gaps += [f"the measurement records {key} as {measured[key]!r}; a figure below {FIGURE_BOUND} is required" for key in unbounded]
+    if not unmeasured and not unbounded:
+        for key, phase in (("build_peak_rss_mib", "build"), ("peak_rss_mib", "run")):
+            if measured[key] > measured["memory_mib"]:
+                gaps.append(f"the measured {phase} peak {measured[key]} MiB exceeds the measured memory {measured['memory_mib']} MiB")
+    if domain == "qemu":
+        guest = measured.get("guest")
+        if not isinstance(guest, dict) or any(not positive_figure(guest.get(key), int) for key in GUEST_RESOURCES):
+            gaps.append("the measurement needs positive integer guest cpus, memory_mib and backing_mib")
+    host = measured["host"]
+    if domain == "qemu" and not measured_host(host):
+        gaps.append(f"the measurement names its host as {host!r}; the guest lane needs a record of its machine, "
+                    "its runner registrations and its accelerator")
+    return gaps
+
+
+def measured_host(host):
+    """Whether `host` names a machine, a nonempty list of named runner registrations and one of the accelerators."""
+    if not isinstance(host, dict):
+        return False
+    machine, runners = host.get("machine"), host.get("runners")
+    return (
+        isinstance(machine, str) and bool(machine)
+        and isinstance(runners, list) and bool(runners) and all(isinstance(name, str) and name for name in runners)
+        and host.get("accel") in ACCELERATORS
+    )
+
+
+def unmeasured_seconds(domain, name):
+    """The seconds `domain`'s `name` deadline adds to its factor times the measured seconds: for the guest lane's
+    run, each QEMU inventory namespace member's declared deadline plus the inventory's `member_drain_seconds`. The
+    guest binder case runs each member in a child after the measured binder checks. `ExactChild::finish` kills a
+    child still running at its deadline, and once the child has ended it waits up to `member_drain_seconds` for
+    the child's two output pipes to close."""
+    if (domain, name) != ("qemu", "run"):
+        return 0
+    qemu = json.loads((ROOT / "scripts/test-inventory.json").read_text(encoding="utf-8"))["qemu"]
+    return sum(case["deadline_seconds"] + qemu["member_drain_seconds"] for case in qemu["namespace_cases"])
+
+
+def deadline_gaps(measured, deadlines, domain):
+    """Return why `deadlines` fall short of a valid measurement `measured` for `domain`: not a record, a factor
+    other than the lane's, a deadline that is not a positive whole number of minutes, or one under its factor
+    times the measured seconds plus its `unmeasured_seconds`."""
+    if not isinstance(deadlines, dict):
+        return ["the deadlines are not a record"]
+    gaps = []
+    for name in DEADLINES[domain]:
+        factor = FACTORS[name]
+        written, minutes, seconds = deadlines.get(f"{name}_factor"), deadlines.get(f"{name}_minutes"), measured[f"{name}_seconds"]
+        if written != factor:
+            gaps.append(f"the {name} factor {written!r} is not the lane's factor {factor}")
+        if not positive_figure(minutes, int):
+            gaps.append(f"the {name} deadline {minutes}m is no positive bound")
+            continue
+        added = unmeasured_seconds(domain, name)
+        least = math.ceil((seconds * factor + added) / 60)
+        if minutes < least:
+            members = f" plus the namespace members' {added} s" if added else ""
+            gaps.append(f"the {name} deadline {minutes}m is below {factor} times the measured {seconds} s{members} ({least}m)")
+    return gaps
+
+
+def host_gaps(measured, host):
+    """Return why the guest lane's `host` is not the machine its measurement was taken on, not one of the runner
+    registrations the measurement names, or not under the accelerator it was measured under."""
+    taken = measured["host"]
+    gaps = []
+    if taken["machine"] != host.get("machine"):
+        gaps.append(f"the measurement was taken on machine {taken['machine']!r}, this run is on {host.get('machine')!r}")
+    if host.get("runner") not in taken["runners"]:
+        gaps.append(f"the measurement was taken on runners {taken['runners']!r}, this run is on {host.get('runner')!r}")
+    if taken["accel"] != host.get("accel"):
+        gaps.append(f"the measurement was taken under accelerator {taken['accel']!r}, this run is under {host.get('accel')!r}")
+    return gaps
+
+
+
+def guest_resource_gaps(measured, resources):
+    """Refuse guest settings outside the configuration whose runtime and memory were measured."""
+    expected = measured.get("guest") if isinstance(measured, dict) else None
+    if not isinstance(expected, dict) or not isinstance(resources, dict):
+        return ["the measured or actual guest resources are missing"]
+    return [f"guest {key} {resources.get(key)!r} differs from measured {expected.get(key)!r}"
+            for key in GUEST_RESOURCES
+            if not positive_figure(resources.get(key), int) or resources.get(key) != expected.get(key)]
 
 
 def basis_gaps(job, envelope, missing):
@@ -3530,16 +3649,15 @@ def basis_gaps(job, envelope, missing):
     guest settings must equal the measured `guest` record."""
     if "measured" in missing:
         return []
-    rules = envelope_rules()
-    gaps = rules.measurement_gaps(envelope["measured"], job)
+    gaps = measurement_gaps(envelope["measured"], job)
     if gaps:
         return gaps
     if job == "qemu":
-        gaps += rules.host_gaps(envelope["measured"], dict_of(envelope.get("host")))
-        gaps += rules.guest_resource_gaps(envelope["measured"], envelope.get("guest"))
+        gaps += host_gaps(envelope["measured"], dict_of(envelope.get("host")))
+        gaps += guest_resource_gaps(envelope["measured"], envelope.get("guest"))
     if "deadlines" in missing:
         return gaps
-    return gaps + rules.deadline_gaps(envelope["measured"], envelope["deadlines"], job)
+    return gaps + deadline_gaps(envelope["measured"], envelope["deadlines"], job)
 
 
 def required_controls(job, inventory):
@@ -3611,7 +3729,7 @@ def guest_gaps(receipt, envelope):
     if not any("intel-iommu" in word for word in argv) or not any("intel_iommu=on" in word for word in argv):
         gaps.append("the guest ran without the IOMMU settings (an intel-iommu device and intel_iommu=on)")
     bounds = dict_of(guest.get("bounds"))
-    gaps += envelope_rules().guest_resource_gaps(envelope.get("measured"), bounds)
+    gaps += guest_resource_gaps(envelope.get("measured"), bounds)
     short = [name for name in ("memory_mib", "cpus", "backing_mib", "handshake_seconds", "deadline_seconds", "accel") if not bounds.get(name)]
     if short:
         gaps.append(f"the guest bounds lack {short}")
