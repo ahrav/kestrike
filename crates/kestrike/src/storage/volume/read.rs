@@ -851,8 +851,8 @@ impl<'a> Verifying<'a> {
 /// The lengths between them are the gaps `verification/kani/expected.json`
 /// declares, closed by the Verus lemma `proof::handoff` over every layout
 /// `record::arithmetic::extent_counts` returns, and `grant_tests` checks every
-/// chunk length's boundary reads; `scripts/test-judge-kani.py` checks that the
-/// bands and gaps tile `1..2^20`.
+/// chunk length's boundary reads; the tools crate's case `kani::facts_tests`
+/// checks that the bands and gaps tile `1..2^20`.
 #[cfg(kani)]
 mod verification {
     use super::super::super::record::RecordConfig;

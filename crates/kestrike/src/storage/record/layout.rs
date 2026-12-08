@@ -323,8 +323,8 @@ impl RecordLayout {
 /// which hold at every chunk length, and for the local layout the chunk
 /// tiling proof, with the trusted rows each family's `trusts` lists.
 /// `layout_tests` checks every chunk length's boundary
-/// payloads. `scripts/test-judge-kani.py` checks that a family's
-/// bands and gaps tile `1..2^20`.
+/// payloads. The tools crate's case `kani::facts_tests` checks that a
+/// family's bands and gaps tile `1..2^20`.
 #[cfg(kani)]
 mod verification {
     use super::*;
