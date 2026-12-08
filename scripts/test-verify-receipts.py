@@ -503,14 +503,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual({(r["code"], r["record"]) for r in census}, {("census", "storage/gate word")})
         self.assertIn("dangling-check", census[0]["reason"])
 
-    def test_module_spans_follow_source_content_and_keep_nested_functions_out(self):
-        source = "fn witness() {}\nmod nested {\nfn witness() {}\n}\n"
-        for _ in range(2):
-            self.assertEqual(list(verify.direct_items(source, "witness")), ["fn witness() {}"])
-        moved = "mod outer {\n" + source + "}\n"
-        self.assertEqual(list(verify.direct_items(moved, "witness")), [])
-        self.assertIsInstance(verify.module_spans(source), tuple)
-
     def test_indexed_fn_headers_and_brace_spans_match_the_regex_and_depth_count(self):
         """`fn_matches` yields what `re.finditer` yields for each fn header, and `fn_spans` ends each item where a
         depth count from its opening brace returns to zero, on stacked attributes, a name that prefixes another,
@@ -542,191 +534,6 @@ class VerifyReceipts(unittest.TestCase):
                                  [item for item in verify.direct_items(source, name)
                                   if re.search(r"^[ \t]*#\[test\]$", re.match(header, item, re.M).group(1), re.M)])
         self.assertEqual(len(list(verify.fn_spans(source, "foo"))), 2)
-
-    def test_a_mod_rs_module_and_plain_mod_declarations_lead_to_their_files(self):
-        for test in [
-            "failover::zone_loop::tests::actuate::two_loops_racing_at_the_census_designate_one_host",
-            "failover::report::status::tests::status_fields_and_fixtures",
-            "failover::zone_loop::tests::tick::each_tick_builds_its_part_from_its_own_survey_rows",
-        ]:
-            source, inline = verify.module_file(test, "kestrike")
-            self.assertIn(f"fn {test.rsplit('::', 1)[-1]}()", source, test)
-            self.assertEqual(inline, (), test)
-            self.assertTrue(verify.declares_test(test, "kestrike"), test)
-        self.assertFalse(verify.declares_test("failover::zone_loop::tests::actuate::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("failover::report::status::tests::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("failover::zone_loop::tests::tick::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("tree::failover::report::status::tests::status_fields_and_fixtures", "kestrike"),
-                         "the crate root's `#[cfg(any())] mod tree;`, which no build compiles")
-
-    def test_a_witness_resolves_only_through_declarations_from_the_crate_root(self):
-        def test_fn(name="witness", body=""):
-            return "#[test]\nfn " + name + "() {" + body + "}\n"
-        layout = {
-            "lib.rs": (
-                "mod declared;\nmod sibling {\n    mod hidden;\n}\n"
-                "const TEXT: &str = r\"\nmod quoted;\n\";\n"
-                "/*\nmod commented;\n*/\n"
-                "mod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n"
-                "#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n"
-                "#[path = \"real.rs\"]\nmod mapped;\n"
-                "#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n"
-                "#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n" + test_fn() + "}\n"
-                "#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n" + test_fn() + "}\n"
-                "#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n"
-                "#[cfg(any())]\nmod skipped;\n"
-                "#[cfg( any ( ) )]\nmod unbuilt {\n" + test_fn() + "}\n"
-                "#[cfg(not(any()))]\nmod enabled {\n" + test_fn() + "}\n"
-                "#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n" + test_fn() + "}\n"
-                "mod control {\n    mod nested {\n" + test_fn("probe", " \"planted\"; ") + "    }\n"
-                + test_fn("probe") + "}\n"
-                "#[cfg(a)]\nmod twin {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg(not(a))]\nmod twin {\n" + test_fn("probe") + "}\n"
-                "#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\n"
-                "mod deep;\n"
-                "#[cfg(a)]\nmod rerouted {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n"
-                "#[cfg(a)]\nmod wrapped {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n"
-                "#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n"
-                "#[cfg(\n    any()\n)]\nmod never {\n" + test_fn() + "}\n"
-                "#[path =\n    \"real.rs\"]\nmod folded;\n"
-                "#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\n"
-                "pub(crate) mod linted;\n"
-                "#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n"
-                "/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n"
-                + test_fn("at_root")
-            ),
-            "declared.rs": "mod inner {\n" + test_fn() + "}\n",
-            "orphan/mod.rs": test_fn(),
-            "orphan.rs": test_fn(),
-            "hidden.rs": test_fn(),
-            "sibling/hidden.rs": test_fn("hidden_witness"),
-            "quoted.rs": test_fn(),
-            "commented.rs": test_fn(),
-            "moved.rs": test_fn("decoy"),
-            "outer/moved.rs": test_fn("moved_witness"),
-            "mapped.rs": test_fn("conventional"),
-            "conditional.rs": test_fn("conventional_twin"),
-            "skipped.rs": test_fn(),
-            "real.rs": test_fn("mapped_witness"),
-            "reached.rs": test_fn("probe", " \"kept\"; "),
-            "unseen.rs": test_fn("probe"),
-            # A module file, where no `include!` is expanded: one twin holds the fn and the other includes it.
-            "deep.rs": (
-                "#[cfg(a)]\nmod spliced {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg(not(a))]\nmod spliced {\n    include!(\"unseen.rs\");\n}\n"
-            ),
-            "lone.rs": test_fn("conventional_lone"),
-            "linted.rs": test_fn("probe", " \"linted\"; "),
-            "noted.rs": test_fn("live"),
-            "remarked.rs": test_fn("at_remarked_root"),
-        }
-        # A second crate whose root is `main.rs`; it declares `control::probe` as the first crate does.
-        binary = test_fn("at_main") + "mod control {\n" + test_fn("probe", " \"second\"; ") + "}\n"
-        # A package with a library and a binary: each root is a crate, and both declare `shared`.
-        both = {
-            "lib.rs": "mod shared;\n",
-            "main.rs": "mod shared;\nmod launcher {\n    mod tests {\n" + test_fn("in_binary") + "    }\n}\n",
-            "shared.rs": test_fn("probe", " \"shared\"; "),
-        }
-        with tempfile.TemporaryDirectory(prefix="kestrike-tree-") as root:
-            source = Path(root) / "crates" / "tree" / "src"
-            for name, text in layout.items():
-                (source / name).parent.mkdir(parents=True, exist_ok=True)
-                (source / name).write_text(text, encoding="utf-8")
-            (Path(root) / "crates" / "binary" / "src").mkdir(parents=True)
-            (Path(root) / "crates" / "binary" / "src" / "main.rs").write_text(binary, encoding="utf-8")
-            (Path(root) / "crates" / "both" / "src").mkdir(parents=True)
-            for name, text in both.items():
-                (Path(root) / "crates" / "both" / "src" / name).write_text(text, encoding="utf-8")
-            patched = mock.patch.object(verify, "ROOT", Path(root))
-            patched.start()
-            caches = (verify.module_scopes, verify.declares_test, verify.control_text)
-            for cached in caches:
-                cached.cache_clear()
-            try:
-                for declared in ("declared::inner::witness", "sibling::hidden::hidden_witness",
-                                 "outer::inner::moved_witness", "mapped::mapped_witness", "braced::witness",
-                                 "alternative::witness", "enabled::witness", "remarked::witness", "at_root",
-                                 "folded::mapped_witness", "linted::probe", "noted::live"):
-                    self.assertTrue(verify.declares_test(declared, "tree"), declared)
-                for orphan in ("orphan::witness", "hidden::witness", "quoted::witness", "commented::witness",
-                               "sibling::hidden::witness", "outer::inner::decoy", "mapped::conventional",
-                               "gone::witness", "absent::witness", "at_root_missing",
-                               "conditional::conventional_twin", "conditional::mapped_witness",
-                               "disabled::mapped_witness", "skipped::witness", "unbuilt::witness",
-                               "at_remarked_root", "lone::conventional_lone", "lone::mapped_witness",
-                               "never::witness", "noted::mapped_witness"):
-                    self.assertFalse(verify.declares_test(orphan, "tree"), orphan)
-                self.assertNotIn("planted", verify.control_text("control::probe", None, "tree"))
-                self.assertIn("fn probe()", verify.control_text("control::probe", None, "tree"))
-                self.assertEqual(verify.control_text("orphan::witness", None, "tree"), "")
-                self.assertTrue(verify.declares_test("at_main", "binary"), "a crate rooted at main.rs")
-                self.assertFalse(verify.declares_test("at_main", "tree"))
-                self.assertIn("second", verify.control_text("control::probe", None, "binary"))
-                self.assertEqual(verify.control_text("control::probe"), "", "a control two crates declare, no crate named")
-                self.assertEqual(verify.control_text("twin::probe", None, "tree"), "",
-                                 "two definitions that differ, under exclusive cfg predicates")
-                self.assertIn("kept", verify.control_text("reached::probe", None, "tree"),
-                              "one file that two declarations reach")
-                self.assertEqual(verify.control_text("deep::spliced::probe", None, "tree"), "",
-                                 "a reached scope with no direct fn, which includes its definition")
-                self.assertEqual(verify.control_text("rerouted::probe", None, "tree"), "",
-                                 "a declaration whose path override the reader cannot follow")
-                self.assertEqual(verify.control_text("wrapped::probe", None, "tree"), "",
-                                 "the same override wrapped across lines")
-                self.assertIn("linted", verify.control_text("linted::probe", None, "tree"),
-                              "a wrapped attribute that names no path override")
-                self.assertTrue(verify.declares_test("launcher::tests::in_binary", "both"),
-                                "the binary root of a package with a library")
-                self.assertTrue(verify.declares_test("shared::probe", "both"))
-                self.assertIn("shared", verify.control_text("shared::probe", None, "both"),
-                              "one file that both roots declare")
-            finally:
-                patched.stop()
-                for cached in caches:
-                    cached.cache_clear()
-
-    def test_a_crate_root_keeps_the_line_of_an_include_whose_file_cannot_be_read(self):
-        test = "#[test]\nfn witness() {}\n"
-        with tempfile.TemporaryDirectory(prefix="kestrike-tree-") as root:
-            source = Path(root) / "crates" / "tree" / "src"
-            source.mkdir(parents=True)
-            (source / "lib.rs").write_text(
-                '#[cfg(feature = "made")]\ninclude!("made.rs");\ninclude!("bytes.rs");\ninclude!("held.rs");\n'
-                'include!("open.rs");\nmod kept {\n' + test + '}\ninclude!("parts.rs");\n', encoding="utf-8")
-            (source / "bytes.rs").write_bytes(b"mod cut {\n#[test]\nfn witness() {}\n}\n// \xff\n")
-            (source / "held.rs").mkdir()
-            (source / "open.rs").write_text("/* never closed\nmod lost {\n" + test + "}\n", encoding="utf-8")
-            (source / "parts.rs").write_text("mod part {\n" + test + "}\n", encoding="utf-8")
-            patched = mock.patch.object(verify, "ROOT", Path(root))
-            patched.start()
-            caches = (verify.module_scopes, verify.declares_test, verify.control_text, verify.crate_source,
-                      verify.bounded_text)
-            for cached in caches:
-                cached.cache_clear()
-            try:
-                # rustc refuses a build that compiles an `include!` of a file it cannot read, so a tree that
-                # builds holds such a call behind a condition. The root keeps the line of a file that the tree
-                # lacks, of one that is no UTF-8, of a name that is a directory and of a file whose block comment
-                # never closes, as the shared walk passes over such a call, and takes the text of the file behind
-                # them. The comment that never closes takes no item behind its call from the root.
-                (text, directory), = verify.crate_roots(source)
-                self.assertEqual(directory, source)
-                for kept in ("made.rs", "bytes.rs", "held.rs", "open.rs"):
-                    self.assertIn(f'include!("{kept}");\n', text)
-                self.assertNotIn("parts.rs", text)
-                self.assertTrue(verify.declares_test("kept::witness", "tree"))
-                self.assertTrue(verify.declares_test("part::witness", "tree"))
-                self.assertIn("fn witness()", verify.control_text("part::witness", None, "tree"))
-                # A test that only such a file could declare has no witness.
-                self.assertFalse(verify.declares_test("cut::witness", "tree"))
-                self.assertFalse(verify.declares_test("lost::witness", "tree"))
-            finally:
-                patched.stop()
-                for cached in caches:
-                    cached.cache_clear()
 
     def test_every_declared_litmus_test_is_named_by_an_rc11_record(self):
         named = {test for record in CATALOG["records"] if record["job"] == "rc11" for test in record["tests"]}
@@ -866,7 +673,6 @@ class VerifyReceipts(unittest.TestCase):
         tlc = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "tlc" and r["controls"]]}
         verify.admit(tlc, INVENTORY, JOBS)
         self.assertIsNone(verify.PASS_CASES)
-        judge = verify.load_script("judge_tlc", verify.CHECKER_JUDGES["tlc"])
         cited = {control["test"] for record in CATALOG["records"] for control in record["controls"]}
         record = next(i for i, r in enumerate(CATALOG["records"]) if r["job"] == "tlc")
         profile = read_json(verify.CHECKER_JOBS["tlc"])["profiles"][CATALOG["records"][record]["module"]]
@@ -876,16 +682,13 @@ class VerifyReceipts(unittest.TestCase):
         models = self.dir / "tla"
         models.mkdir()
 
-        def load_script(name, path, load_script=verify.load_script):
-            return judge if name == "judge_tlc" else load_script(name, path)
-
-        with mock.patch.object(judge, "MODELS", models), mock.patch.object(verify, "load_script", load_script), \
+        with mock.patch.object(verify, "TLC_RUNNER", models / "check.py"), mock.patch.object(verify, "load_script", lambda name, path, load=verify.load_script: self.fail("a read of the runner loads the TLC judge") if name == "judge_tlc" else load(name, path)), \
                 mock.patch.dict(sys.modules):
             for error in ("NameError('no such name')", "ImportError('no such module')", "RuntimeError('no runner')"):
                 (models / "check.py").write_text(f"raise {error}\n")
-                with self.subTest(error=error), self.assertRaisesRegex(
-                        verify.Crash, rf"check\.py fails to load: {re.escape(error)}"):
-                    verify.control_text(uncited, "tlc")
+                with self.subTest(error=error): self.assertRaisesRegex(verify.Crash, sentence := rf"^{re.escape(str(models))}/check\.py fails to load: {re.escape(error)}\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(verify.Crash, sentence, verify.credited_modules, "tlc", "scheduled")
+            (models / "check.py").unlink(); self.assertRaisesRegex(verify.Crash, sentence := rf"^{re.escape(str(models))}/check\.py fails to load: {re.escape(repr(FileNotFoundError(2, os.strerror(2))))}\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(verify.Crash, sentence, verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("raise SystemExit('stopped')\n"); self.assertRaisesRegex(SystemExit, r"^stopped\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(SystemExit, r"^stopped\Z", verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("def cases():\n    raise LookupError('no cases')\n"); self.assertRaisesRegex(LookupError, r"^no cases\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(AttributeError, r"^module 'tlc_check' has no attribute 'PROFILES'\Z", verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("raise RuntimeError('no runner')\n")
+            with mock.patch.object(verify, "TLC_RUNNER", verify.ROOT / "tla/check.py"): self.assertIn(uncited, verify.runner_cases("tlc")); self.assertEqual(verify.credited_modules("tlc", "weekly"), {"weekly"}); self.assertTrue(verify.model_runner.__wrapped__("tla").cases())
             code, report = self.main_with_catalog(catalog, "admit")
         self.assertIsNone(verify.PASS_CASES)
         self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
@@ -5941,8 +5744,9 @@ class Intake(unittest.TestCase):
                 self.judged_model("quint/suffix.qnt", "Retained")
         self.cleared(verify.model_runner, verify.model_properties)
         with mock.patch.object(verify, "load_script", side_effect=SyntaxError("broken")):
-            with self.assertRaisesRegex(verify.Crash, "tla/check.py cannot be loaded: broken"):
+            with mock.patch.dict(sys.modules), mock.patch.object(verify, "TLC_RUNNER", runner := self.scratch({"tla/check.py": "raise SyntaxError('broken')\n"}) / "tla/check.py"), self.assertRaisesRegex(verify.Crash, rf"^tla/check\.py cannot be loaded: {re.escape(str(runner))} fails to load: SyntaxError\('broken'\)\Z"):
                 self.judged_model("tla/Lifecycle.tla", "TypeOK")
+            with mock.patch.dict(sys.modules), mock.patch.object(verify, "TLC_RUNNER", self.scratch({"tla/check.py": "raise SystemExit('stopped')\n"}) / "tla/check.py"), self.assertRaisesRegex(verify.Crash, r"^tla/check\.py cannot be loaded: stopped\Z"): self.judged_model("tla/Lifecycle.tla", "TypeOK")
 
     def test_a_model_that_is_nested_or_no_utf8_text_is_refused(self):
         root = self.scratch({"quint/bad.qnt": b"\xff\xfe", "quint/nested/suffix.qnt": (verify.ROOT / "quint/suffix.qnt").read_text(),

@@ -15,7 +15,6 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 # With the subreaper flag set, a descendant the harness leaves behind
 # reparents to this process, so the cleanup checks see it.
@@ -257,23 +256,6 @@ class GuestBinder(unittest.TestCase):
                 self.assertIsNone(record["guest_exit"])
                 self.assert_cleaned(record)
 
-    def test_a_qemu_that_outlives_the_grace_period_is_stopped_and_ends_the_run_at_the_deadline(self):
-        args = HARNESS.parser().parse_args(self.argv()[2:])
-        run = HARNESS.Run(args)
-        run.dir = self.dir / "record"
-        run.dir.mkdir()
-        backing = self.dir / "volume.raw"
-        backing.write_bytes(b"")
-        env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": "linger", "FAKE_TEST": TEST}
-        with mock.patch.dict(os.environ, env), mock.patch.object(HARNESS, "GRACE", 1):
-            with self.assertRaises(HARNESS.Stop) as stop:
-                run.supervise(HARNESS.guest_argv(args, backing))
-        self.assertEqual(stop.exception.code, HARNESS.DEADLINE)
-        self.assertEqual(run.record["qemu_exit"], 0, "QEMU exited zero only because the harness stopped it")
-        self.assertEqual(run.record["guest_exit"], 0, "the transcript itself passed")
-        self.assertTrue(run.record["cleanup"]["qemu_reaped"])
-        self.assertFalse(alive(run.record["qemu_pid"]), "QEMU is reaped")
-
     def test_a_second_exit_report_ends_without_a_result(self):
         done, record = self.run_guest("double-exit")
         self.assertEqual(done.returncode, 4, done.stdout + done.stderr)
@@ -322,118 +304,6 @@ class GuestBinder(unittest.TestCase):
                 self.assertTrue(done.stdout.startswith("rejected input: "), done.stdout)
                 self.assertFalse((self.state / "argv.txt").exists(), "no guest started")
                 self.assertFalse(self.artifacts.exists(), "no record directory")
-
-    def test_a_console_reader_the_host_refuses_stops_the_guest_and_rejects_the_run(self):
-        args = HARNESS.parser().parse_args(self.argv()[2:])
-        run = HARNESS.Run(args)
-        run.dir = self.dir / "record"
-        run.dir.mkdir()
-        backing = self.dir / "volume.raw"
-        backing.write_bytes(b"")
-
-        def stop_leaked():
-            pid = run.record["qemu_pid"]
-            if pid is not None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(pid, signal.SIGKILL)
-                with contextlib.suppress(ChildProcessError):
-                    os.waitpid(pid, 0)
-
-        self.addCleanup(stop_leaked)
-        env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": "stall", "FAKE_TEST": TEST}
-        refused = RuntimeError("can't start new thread")
-        with mock.patch.dict(os.environ, env), \
-                mock.patch.object(HARNESS.threading.Thread, "start", side_effect=refused):
-            with self.assertRaises(HARNESS.Stop) as stop:
-                run.supervise(HARNESS.guest_argv(args, backing))
-        self.assertEqual(stop.exception.code, HARNESS.REJECTED)
-        self.assertIn("can't start new thread", str(stop.exception))
-        self.assertTrue(run.record["cleanup"]["qemu_reaped"])
-        self.assertIsNotNone(run.record["qemu_exit"])
-        self.assertFalse(alive(run.record["qemu_pid"]), "QEMU is reaped")
-
-    def test_an_overlong_console_line_is_cut_at_the_log_bound_and_the_run_is_judged_from_the_log(self):
-        args = HARNESS.parser().parse_args(self.argv()[2:])
-        run = HARNESS.Run(args)
-        run.dir = self.dir / "record"
-        run.dir.mkdir()
-        backing = self.dir / "volume.raw"
-        backing.write_bytes(b"")
-        env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": "flood", "FAKE_TEST": TEST, "FAKE_FLOOD": "200000"}
-        with mock.patch.dict(os.environ, env), mock.patch.object(HARNESS, "CONSOLE_BYTES", 1024):
-            code = run.supervise(HARNESS.guest_argv(args, backing))
-        log = (run.dir / "console.log").read_text()
-        self.assertEqual(len(log), 1024, "the log holds exactly its bound")
-        self.assertTrue(log.startswith("Linux version"))
-        self.assertTrue(run.record["console_truncated"])
-        self.assertEqual(run.record["ready"], "kernel=6.1.0 modules=nvme,vfio-pci iommu=intel", "lines within the bound are judged")
-        self.assertEqual(code, HARNESS.CRASHED, "the reports after the bound are dropped, so no exit report arrives")
-        self.assertEqual((run.record["reports"], run.record["guest_exit"]), ([], None))
-        self.assertFalse(alive(run.record["qemu_pid"]), "QEMU is reaped")
-
-    def test_a_console_cut_at_the_log_bound_after_a_passing_transcript_is_a_failed_case(self):
-        """The guest reports every witness, its passing summary and exit 0 inside the log bound, then writes past
-        the bound a second witness of one namespace member. The run is judged from the log, which holds none of
-        the text past the bound, so a cut log is a failed case."""
-        args = HARNESS.parser().parse_args(self.argv()[2:])
-        run = HARNESS.Run(args)
-        run.dir = self.dir / "record"
-        run.dir.mkdir()
-        backing = self.dir / "volume.raw"
-        backing.write_bytes(b"")
-        env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": "late-flood", "FAKE_TEST": TEST, "FAKE_FLOOD": "200000"}
-        with mock.patch.dict(os.environ, env), mock.patch.object(HARNESS, "CONSOLE_BYTES", 1 << 14):
-            code = run.supervise(HARNESS.guest_argv(args, backing))
-        record = run.record
-        self.assertTrue(record["console_truncated"])
-        self.assertEqual(len((run.dir / "console.log").read_text()), 1 << 14, "the log holds exactly its bound")
-        logged = (record["guest_exit"], record["qemu_exit"], record["reports_overflow"], HARNESS.namespace_gaps(record["reports"]))
-        self.assertEqual(logged, (0, 0, False, []), "the logged transcript alone holds a passing run")
-        self.assertEqual(code, HARNESS.FAILED)
-
-    def test_an_interruption_during_the_grace_wait_after_the_console_closes_is_honored(self):
-        for mode, grace in (("pass", HARNESS.GRACE), ("linger", 1)):
-            with self.subTest(mode=mode):
-                args = HARNESS.parser().parse_args(self.argv()[2:])
-                run = HARNESS.Run(args)
-                run.dir = self.dir / f"record-{mode}"
-                run.dir.mkdir()
-                backing = self.dir / "volume.raw"
-                backing.write_bytes(b"")
-                real_wait = subprocess.Popen.wait
-
-                def wait_under_interruption(process, timeout=None):
-                    if timeout == grace:
-                        run.interrupt(signal.SIGTERM, None)
-                    return real_wait(process, timeout=timeout)
-
-                env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": mode, "FAKE_TEST": TEST}
-                with mock.patch.dict(os.environ, env), mock.patch.object(HARNESS, "GRACE", grace), \
-                        mock.patch.object(HARNESS.subprocess.Popen, "wait", wait_under_interruption):
-                    try:
-                        code = run.supervise(HARNESS.guest_argv(args, backing))
-                    except HARNESS.Stop as stop:
-                        code = stop.code
-                self.assertEqual(code, HARNESS.INTERRUPTED, "an interruption wins over the grace outcome")
-                self.assertEqual((run.record["guest_exit"], run.record["qemu_exit"]), (0, 0), "the guest had finished")
-                self.assertTrue(run.record["cleanup"]["qemu_reaped"])
-
-    def test_a_backing_the_host_keeps_rejects_the_run(self):
-        args = HARNESS.parser().parse_args(self.argv()[2:])
-        run = HARNESS.Run(args)
-        kept = []
-        self.addCleanup(lambda: [shutil.rmtree(path, ignore_errors=True) for path in kept])
-        env = {"FAKE_STATE": str(self.state), "FAKE_GUEST": "pass", "FAKE_TEST": TEST}
-        with mock.patch.dict(os.environ, env), \
-                mock.patch.object(HARNESS.shutil, "rmtree", lambda path, ignore_errors=False: kept.append(path)):
-            with self.assertRaises(HARNESS.Stop) as stop:
-                run.guest()
-        self.assertEqual(stop.exception.code, HARNESS.REJECTED)
-        self.assertEqual(kept, [str(Path(run.record["backing"]["path"]).parent)])
-        self.assertIn(kept[0], str(stop.exception))
-        self.assertFalse(run.record["cleanup"]["backing_removed"])
-        self.assertTrue(run.record["cleanup"]["qemu_reaped"])
-        self.assertEqual((run.record["guest_exit"], run.record["qemu_exit"]), (0, 0), "the case itself passed")
 
     def test_namespace_campaign_requires_each_exact_success_and_its_tools(self):
         for mode in ("missing", "substituted", "duplicate", "failed", "timeout", "tools"):

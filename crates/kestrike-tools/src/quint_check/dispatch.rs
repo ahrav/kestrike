@@ -69,6 +69,8 @@ pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
 pub type InputTexts = Vec<(String, String)>;
 type Argv = fn(&Case, &OsStr, &Path, Option<u16>, Option<&str>) -> Result<Vec<OsString>, Refusal>;
 
+pub(super) const DETECT_WITNESS_REPLAY: &str = "detect-witness-replay";
+
 /// Co-registered members of a group share one static module and its interleaved generator.
 pub(super) struct Module {
     /// Source-relative UTF-8 model; the generator receives its text with normalized line endings.
@@ -91,7 +93,16 @@ pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
 pub const DISPATCH: Dispatch = Dispatch(&[
     ("binder", &super::binder::FAMILY),
+    ("burst", &super::burst::FAMILY),
+    ("gate", &super::gate::FAMILY),
+    ("grace", &super::grace::FAMILY),
+    ("lookup", &super::lookup::FAMILY),
+    ("loss", &super::loss::LOSS),
+    ("reclaim", &super::reclaim::FAMILY),
+    ("register", &super::register::FAMILY),
     ("session", &super::session::FAMILY),
+    ("settle", &super::settle::FAMILY),
+    ("watchdog", &super::watchdog::FAMILY),
 ]);
 
 /// Ordered cases and the normalized witness texts from their load.
@@ -191,6 +202,12 @@ impl Dispatch {
                 "typecheck"
             };
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
+        }
+        if f.command == Command::Replay && f.name == DETECT_WITNESS_REPLAY {
+            return Err(Refusal(format!(
+                "{}: the {} replay requires committed traces",
+                f.name, f.family
+            )));
         }
         if let Some(declared) = self.replay_traces(case)? {
             let top = source.parent().unwrap_or(source);

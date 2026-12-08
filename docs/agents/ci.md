@@ -670,17 +670,18 @@ when the step's test selection or the nightly pin changes.
   time. The judge refuses a declared harness that is in neither list or in
   both. A comparison holds for the harness and the code it reached when it
   was made; a paired run of both arms over the lane covers a later change
-  of either. A change that alters a key or a row that the rule in the
-  docstring of `subject_faults` in `scripts/test-judge-kani.py` gives
-  changes `verification/kani/subjects.json` in the same change. Adding,
+  of either. A change that alters a key or a row that the rule in
+  [The Kani subject list](#the-kani-subject-list) gives changes
+  `verification/kani/subjects.json` in the same change. Adding,
   removing or renaming a harness file, adding a Rust file below a module
   directory whose files a row holds, and changing a path or an include that
   a harness's read text holds can each alter one. A change that moves what a
   `by_hand` row names, such as the definition of a re-exported type, or that
   changes, in a file that the harness's row or its hand row names, what the
   hand row answers while no path moves, brings that row to the maintainers in
-  the same change. The script's cases hold
-  the list's keys, paths and form and recompute no row. A run that loses one proof is refused whole
+  the same change. The cases under
+  `crates/kestrike-tools/tests/kani_subjects/` hold the list's keys, paths
+  and form and recompute no row. A run that loses one proof is refused whole
   and credits no record of the profile. The Kani command ends with `-Z unstable-options
   --cbmc-args` and the `cbmc` list of `verification/kani/expected.json`,
   `--max-field-sensitivity-array-size` with its size: CBMC keeps the elements
@@ -1035,6 +1036,123 @@ advisory ASan cancellation rule. While no online runner carries an enabled
 lane's label, the job stays queued, the gate stays unsuccessful, and the run stays open until GitHub ends
 it after a day; `hardware.yml` cannot start and the next scheduled run waits
 behind it. A manual run confirms that a new registration takes jobs.
+
+### The Kani subject list
+
+The check of the cases under `crates/kestrike-tools/tests/kani_subjects/`
+returns how the Kani subject list's text departs from its form and from the
+tree, none at a pass.
+
+Form. One JSON object, written as `json.dumps(value, indent=1)` and one
+newline. Its member `harnesses` maps each harness file to its row, the files
+that the rule below names from that file's text; a member `by_hand` behind it,
+where the list holds a hand row, keeps in the same form the rows a maintainer
+writes for what the rule leaves out: the file that defines a type a module
+re-exports by `pub use`, the file of an item a macro generates, and the file
+of each path and import that a refusal a hand row answers names, as stated
+below, each left out where it is the row's own harness file. Each key and each
+path is one string, the file's whole path from the repository's root, a file
+at the root as `./name`. Keys stand in the order of their paths with a leading
+`./` dropped, and each row is sorted as Python sorts its written strings, each
+path once. A harness file whose text names no file keeps its key with an empty
+row.
+
+Keys. The harness files are the tracked files named `*.rs` with a line that
+fits the harness pattern, the regular expression
+`#\[(cfg_attr\(kani, *)?kani(::)proof`, read as text, so a line of a comment
+or a string literal counts; the check's tracked files are the files Git's
+index tracks.
+
+The rule. The code of a text is that text with its comments, strings and
+character literals blanked. R1, the text read: a harness file named
+`*_kani.rs` is read whole, and any other from its `mod verification { ... }`
+blocks alone (`r#verification` among them), or whole where it has none. A
+block runs from the word `mod` to its closing brace, the braces of its code
+counted and comments allowed between the name and the brace, or to the file's
+end where none closes it. A harness file with no `src/` directory in its path
+names only the files its read text includes. R2, the paths: (a) each `use`
+declaration of the text, from the whole word `use` to its `;`, its tree
+expanded into full paths, `x as y` read as `x`, a glob `*` and a `self` inside
+braces segments like a name; (b) each path of the text that begins with the
+whole word `crate`, `super` or `self` and goes on with one or more `::`
+segments of word characters; (c) for each module `x` the code declares by `mod
+x;`, `self::x` and each path of the text that begins with `x` spelt exactly as
+the declaration spells it, an `r#` ahead of it included, read as
+`self::x::...`; (d) each file the code takes in by `include!`, `include_str!`
+or `include_bytes!` whose first argument is a plain string literal, from `"`
+to `"` with no backslash, the literal read from the harness file's directory,
+whatever the file's type. Any other path names nothing. A path that R2 takes
+reads `r#x` as `x` where R3 and R4 place it. R3, the module path: `<src>` is
+the last `src/` directory of the path, and the file's module M its path below
+`<src>` without `.rs`, a final `/mod` dropped, `/` read as `::`; `lib.rs` and
+`main.rs` are the empty module. `crate::p` is `p`. In a block's text `self::p`
+is `M::verification::p`, one `super` is M and each further one a module up. In
+a file read whole `self::p` is `M::p`, and a run of n `super` is read n
+modules up from M and n-1 up, both taken. A `self` directly ahead of `super`
+adds nothing. A reading climbs at most as many modules as M has segments, or
+one where M is empty; a reading that would climb further names nothing. R4,
+the files: the longest leading part of the module path, from all its segments
+down to none, that has a tracked file, `<src>/a/b.rs`, else
+`<src>/a/b/mod.rs`, and with no segment each of `<src>/lib.rs` and
+`<src>/main.rs` that exists, ends the search. A file found other than the
+harness file is named and, where exactly one segment is left over and the part
+holds two or more, so is every tracked `.rs` file below the directory
+`<src>/a/b/`, at every depth. R5, left out: the harness file, and each file of
+R4 whose module path ends in `_tests`, holds a segment ending in `_tests`
+ahead of a further one, or is `tests` or ends in `::tests`. A file of R2 (d)
+stays whatever its module path, unless it is the harness file itself. R6, a
+nested root: where a directory at or above the harness file and below `<src>`
+holds a `lib.rs` or `main.rs`, each path is also read from the nearest such
+directory, M being the path below it, and the row holds what either reading
+names. A row is the rule's reading of the text, which can differ from what
+Rust resolves: the two readings of a `super` run can name a file the harness
+does not reach, `lib.rs` among them, and a file the harness reaches can stand
+in no row, as the module tree that `crates/kestrike/src/lib.rs` includes does
+at this list's writing. Such rows stand, and a change to a file that stands in
+no row can still affect a harness. The rule reads no `#[path]` attribute: a
+module it declares is read at its default place. The list's program, which the
+maintainers hold outside this repository, applies the rule and writes no list
+where it cannot place a construct. Where the program is out of reach, an
+editor applies the rule by hand and brings each construct of the refusals
+below, and each `#[path]` on a harness file's module or on a module its read
+text declares in code, to the maintainers. One `#[path]` is settled:
+`crates/kestrike-tools/src/rust_text.rs` declares its test module at
+`rust_text_tests.rs`, that harness file is read as text at its own path, and
+its row stands. The refusals, each read from the code: a path that a read with
+blanks around `::` finds and the text's read lacks; a `mod` item whose name it
+does not take or with no file at its place; an include it does not place, one
+whose first argument is a raw string or holds a backslash among them, that
+argument read from the text itself, since the code holds a literal blanked; in
+a harness file with no `src/` directory, a path that begins with `crate`,
+`super`, `self` or a declared module, or a `mod x;`; a path that begins with
+the name of a package or a target, which a line of a tracked `Cargo.toml` that
+begins `name =` gives (`-` read as `_`), a module the harness file declares
+excepted; and, inside a `.rs` file that the read text includes, `crate`,
+`super`, `self` or such a name with `::` behind it, blanks allowed before the
+`::`, a `mod x;` item or an include. One more is read from the raw text, a
+line at a time: a tracked `.rs` file with a line that holds `kani::proof`,
+blanks allowed around `::` on that line, and with no line that the harness
+pattern fits. The census applies this one refusal too and refuses such a file
+by its name; a file that names `kani::proof` in a comment or a string alone
+and holds no harness is refused with it, and that text is reworded. A proof
+attribute with a comment or a line break between `kani` and `::proof` fits
+neither read, so its file is a key only where another of its lines fits the
+harness pattern; a proof file spells its attribute on one line as the harness
+pattern reads it. The refusals of a package's name and of an import inside an
+included file pass where `by_hand` holds a row for the harness, whatever paths
+that row holds, and the maintainer who writes the row names in it the file of
+each such path and import; a row of either table leaves out its own harness
+file, the hand row included; every other refusal stands whatever `by_hand`
+holds, and the check checks none of them.
+
+Faults, each a sentence: the text is no JSON, a UTF-8 byte order mark
+included, or no object of `harnesses` and an optional `by_hand` each mapping
+strings to lists of strings; a harness file is no key; a key is no harness
+file; a row's path is no tracked file; a row holds its own key; the text
+differs from its value written in the form. A string that holds more than a
+path, or a path spelt other than the form spells it, is no harness file or no
+tracked file. The faults hold the list's structure and form, not each row's
+reading.
 
 ### The ThreadSanitizer step
 
@@ -3394,23 +3512,28 @@ require:
   a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`.
   On a host other than Linux the row prints that the cases run on Linux alone
   and runs nothing;
-- the unit cases of the TLC runner's library module,
-  `cargo test --locked --package kestrike-tools --lib -- tla_check::`,
+- the unit cases of the TLC runner's library module and of the TLC judge's,
+  `cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::`,
   built into `target/tools` as the host stop controller's row above is, last
-  in the run order. Each recorded document of the module
+  in the run order. Each recorded document of the runner's module
   (`archive_recorded.json`, `case_recorded.json`,
   `configuration_recorded.json`, `definitions_recorded.json`,
   `kill_recorded.json` and `log_recorded.json` under
   `crates/kestrike-tools/src/tla_check/`) names the
   blob of `tla/check.py` it was recorded from, and of each other file its
   rows read, and the cases refuse a tree that holds another blob, so an edit
-  of the script fails them until each document is recorded again. A change
-  at or under `crates/kestrike-tools/src/tla_check/`, which holds the module,
-  its cases and the recorded documents, runs them at any tip; at a tip that
+  of the script fails them until each document is recorded again. Each
+  recorded document of the judge's module (`registry_recorded.json` under
+  `crates/kestrike-tools/src/judge_tlc/`) names under `blobs` the blob of
+  `scripts/judge-tlc.py` and of `tla/check.py`, and its cases refuse a tree
+  that holds another blob of either. A change
+  at or under `crates/kestrike-tools/src/tla_check/` or
+  `crates/kestrike-tools/src/judge_tlc/`, which hold the two modules,
+  their cases and the recorded documents, runs them at any tip; at a tip that
   holds the tools crate and lacks the cases, the library's test executable
   builds and the filter matches no case, and at a tip cut before the crate
   the row fails, as each Cargo row that runs at any tip does. A change to
-  `tla/check.py`, to
+  `scripts/judge-tlc.py`, to `tla/check.py`, to
   one of the four base configurations the generated configurations start
   from (`tla/Device.cfg`, `tla/Identity.cfg`, `tla/Lifecycle.cfg`,
   `tla/Recovery.cfg`), to one of the eight model files named by
@@ -3421,13 +3544,17 @@ require:
   module runs nothing for this row. Where the row's command exits other than
   0, its entry in the list of failures holds the command and behind it what a
   change of the script owes:
-  `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
+  `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ and crates/kestrike-tools/src/judge_tlc/ again, and a change of scripts/judge-tlc.py each under crates/kestrike-tools/src/judge_tlc/, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
   The recorder of a document is the string its head holds as
   `recorded.command`, decoded from the JSON and saved alone as a file outside
   the checkout. A writer commits the script's change and runs each recorder
   with `python3 -I -B` from the top of the clean checkout, under Python
   3.9.25, the release each head names as `python`, with standard output
-  written outside the checkout. Each recorder refuses another interpreter
+  written outside the checkout, as a user whose file and directory modes
+  bind it: the judge's recorder records rows whose reads a mode of 0 denies
+  on a file, a listing and a search, so a process with `CAP_DAC_OVERRIDE` or
+  `CAP_DAC_READ_SEARCH`, root among them, records other results. Every
+  recorder, the runner's six and the judge's one, refuses another interpreter
   release; the recorder of the archive also refuses another `zipfile.py` than
   the one its text names by digest and another zlib than 1.2.11. Once every
   recorder has run, the outputs take the documents' places; a recorder
@@ -3438,10 +3565,14 @@ require:
   changes the assertion in the saved file ahead of the run, and the new
   document holds the changed recorder as its `command`. A change of a base
   configuration alone owes the same recording of
-  `configuration_recorded.json` and `kill_recorded.json`, whose `inputs` name
-  the bases; `verification/tlc/expected.json` stands in no document, and the
-  cases compare it with the declared cases. A change confined to one of the
-  eight models requires a new recording of `definitions_recorded.json` and `kill_recorded.json`; for a
+  `configuration_recorded.json` and `kill_recorded.json`, the runner
+  documents whose `inputs` name the bases. The runner's documents hold no part
+  of `verification/tlc/expected.json`, and their cases compare it with the
+  declared cases; the judge's document holds the registry's and the bases'
+  texts and blobs as the record of its recording commit, and its cases read
+  neither file of the tree. A change confined to one of the eight models
+  requires a new recording of `definitions_recorded.json` and
+  `kill_recorded.json`; for a
   registered model, its `Safety` conjuncts must match the ordered list under
   `models` in `verification/tlc/expected.json`. The row
   prints the same sentence for a failure with another cause, as a case that
@@ -3483,12 +3614,13 @@ four files those cases read from the tree: the selection judge and the
 inventory, the registry and the catalog that judge loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
-which no row names. The row of the TLC runner's library module runs with
-`--lib` and names the module's directory and the files its cases read
-from the tree; its cases start no test executable again, so it names neither
+which no row names. The row of the TLC runner's and the TLC judge's library modules runs with
+`--lib` and names both modules' directories and the files their cases read
+from the tree; their cases start no test executable again, so it names neither
 directory of that helper. A case of
-`crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the script
-and the inputs each recorded document names and the base of each declared
+`crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the
+runner's script and the inputs each recorded document of the runner's module
+names, adds the judge's script, the registry and the base of each declared
 case, and fails where one of them does not select the row; it holds the
 files as a list of its own too, so a new file is added to that list and to
 the row's. A library
