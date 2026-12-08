@@ -39,7 +39,7 @@ Required variables:
   KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
                              /var/run as spelled and as resolved;
                              its path spelled as its components, with no parent step, no final link,
-                             no white space and no control character;
+                             no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;
                              for start, on a file system that gives an unnamed file (O_TMPFILE), with
                              /proc mounted: start links the identity record from such a file and takes
@@ -60,7 +60,8 @@ Required variables:
                              that reserve it has yet to write pass 16384; its
                              check at its handback that its start is still the last reads the start
                              records with no such bound, so that an owner that stopped cleanly past
-                             the bound still clears its custody mark and hands the device back
+                             the bound still clears its custody mark and hands the device back.
+                             stop accepts control characters in the state path for recovery; other commands refuse them.
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
