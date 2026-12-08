@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use kestrike_tools::git::{caller_environ, push_environ};
 
-use super::push::{BINARY, Fixture, Run, executable, finished, spawn_with_input, which};
+use super::chaos_checks::{CONTROLS, JUDGES_RAN, JUDGES_TEST};
+use super::push::{BINARY, Fixture, Run, STUB, executable, finished, spawn_with_input, which};
 use crate::exec_support::raw;
 
 fn directory(fx: &Fixture, name: &str) -> PathBuf {
@@ -102,9 +103,10 @@ fn push(fx: &Fixture, environ: &[(OsString, OsString)], head: &str, base: &str) 
 #[test]
 fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
     let fx = Fixture::new();
+    let held = fx.commit(&[(JUDGES_TEST, STUB)]);
     let head = fx.commit(&[
         ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("crates/v.rs", "edited\n"),
+        (CONTROLS, "edited\n"),
     ]);
     let (a, b) = (directory(&fx, "a"), directory(&fx, "b"));
     let git = which("git");
@@ -120,7 +122,7 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
             .map(|(_, value)| value.to_string_lossy().into_owned())
             .expect("the environment holds PATH");
         let line = |program: &str| format!("{program} a {first}");
-        let run = scan(&fx, &environ, &fx.base, &head);
+        let run = scan(&fx, &environ, &held, &head);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         let ran = which_log(&fx);
         assert!(
@@ -128,17 +130,14 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
             "{ran:?}"
         );
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
-        let run = push(&fx, &environ, &head, &fx.base);
+        let run = push(&fx, &environ, &head, &held);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         let ran = which_log(&fx);
         let (gits, checks): (Vec<&String>, Vec<&String>) =
             ran.iter().partition(|logged| **logged == line("git"));
         assert!(!gits.is_empty(), "{ran:?}");
         assert_eq!(checks, [&line("python3"), &line("python3")], "{ran:?}");
-        assert_eq!(
-            fx.ran(),
-            ["verify-receipts.py admit", "judge-verus.py reconcile"]
-        );
+        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RAN]);
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         fx.clear();
     }
@@ -342,11 +341,11 @@ fn a_git_that_is_missing_its_interpreter_or_denied_in_the_first_path_entry_is_pa
 fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
     let selected = [
         ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("crates/v.rs", "edited\n"),
+        (CONTROLS, "edited\n"),
     ];
     let own = "#!/bin/sh\nprintf 'own %s\\n' \"$0\" >> \"$STUB_LOG.which\"\n";
     let fx = Fixture::new();
-    let held = fx.commit(&[("crates/plain.rs", "held\n")]);
+    let held = fx.commit(&[("crates/plain.rs", "held\n"), (JUDGES_TEST, STUB)]);
     fx.commit(&[selected[0], selected[1], ("own/python3", own)]);
     fs::set_permissions(
         fx.repo.join("own/python3"),
@@ -377,10 +376,7 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
         let run = push(&fx, &environ, &plain, &held);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert_eq!(which_log(&fx), Vec::<String>::new());
-        assert_eq!(
-            fx.ran(),
-            ["verify-receipts.py admit", "judge-verus.py reconcile"]
-        );
+        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RAN]);
         fx.clear();
     }
 }
@@ -408,10 +404,7 @@ fn last_of_each(environ: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
 #[test]
 fn a_check_s_environment_holds_no_entry_without_a_name() {
     let fx = Fixture::new();
-    let head = fx.commit(&[
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("crates/v.rs", "edited\n"),
-    ]);
+    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
     let counts = directory(&fx, "counts");
     executable(
         &counts.join("python3"),
@@ -437,12 +430,7 @@ printf 'nameless %s\n' "${count-}" >> "$STUB_LOG.which"
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         let run = push(&fx, &environ, &head, &fx.base);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
-        assert_eq!(
-            which_log(&fx),
-            ["nameless 0", "nameless 0"],
-            "{}",
-            run.stderr
-        );
+        assert_eq!(which_log(&fx), ["nameless 0"], "{}", run.stderr);
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         fx.clear();
     }
@@ -524,11 +512,11 @@ fn the_push_environment_holds_the_first_of_each_name_and_no_pathspec_mode() {
 fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
     use super::chaos_checks::HOST_STOP_CASES;
     let fx = Fixture::new();
-    let held = fx.commit(&[(HOST_STOP_CASES, "")]);
+    let held = fx.commit(&[(HOST_STOP_CASES, ""), (JUDGES_TEST, STUB)]);
     let head = fx.commit(&[
         ("scripts/host-stop-fixtures/operator.json", "{}\n"),
         ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("crates/v.rs", "edited\n"),
+        (CONTROLS, "edited\n"),
     ]);
     fx.git(&["checkout", "-q", "--detach", &held]);
     let a = directory(&fx, "a");

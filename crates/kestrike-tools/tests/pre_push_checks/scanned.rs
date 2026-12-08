@@ -202,10 +202,8 @@ fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check(
         "{}",
         run.stderr
     );
-    assert_eq!(
-        fx.ran(),
-        ["verify-receipts.py admit", "judge-verus.py reconcile"]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
+    assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
 fn scan_lines<'a>(stderr: &'a str, head: &str) -> Vec<&'a str> {
