@@ -39,8 +39,7 @@ static FAMILY_BLOBS: LazyLock<()> = LazyLock::new(|| {
 
 fn member(name: &str) -> Vec<Value> {
     LazyLock::force(&FAMILY_BLOBS);
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
-    rows(RECORDED, &blob, name).unwrap()
+    rows(RECORDED, name).unwrap()
 }
 
 fn source() -> PathBuf {
@@ -457,9 +456,8 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
 
 #[test]
 fn tenure_s_prune_refuses_what_items_cannot_split() {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
     let standbys = include_str!("../standbys/standbys_recorded.json");
-    let split: Vec<Value> = rows(standbys, &blob, "refusals")
+    let split: Vec<Value> = rows(standbys, "refusals")
         .unwrap()
         .into_iter()
         .filter(|row| {

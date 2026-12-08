@@ -23,8 +23,7 @@ const RECORDED: &str = include_str!("standbys_recorded.json");
 const MODEL: &str = "quint/standbys.qnt";
 
 fn member(name: &str) -> Vec<Value> {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
-    rows(RECORDED, &blob, name).unwrap()
+    rows(RECORDED, name).unwrap()
 }
 
 fn source() -> PathBuf {
