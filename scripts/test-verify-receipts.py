@@ -3220,7 +3220,7 @@ class CheckerRejudge(unittest.TestCase):
         flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root)),
                  "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani")),
                  "judge-tlc": ("--profile", "pr")}
-        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint", "judge-verus",
+        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint",
                        "scan-tag-compare"):
             for name in ("report.json", "receipt.json"):
                 with self.subTest(script=script, name=name):

@@ -412,6 +412,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
             "name: Every selected lane credited its declared domain",
+            "name: Pinned toolchain",
             "name: The Verus trust inventory matches its sources",
         ]
     );
@@ -423,6 +424,24 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             .chain(&steps[4..])
             .all(|step| step.contains(guard)),
         "{steps:?}"
+    );
+    let [install, reconcile] = [steps[6], steps[7]];
+    for step in [install, reconcile] {
+        assert_in(
+            &format!("\n        if: >-\n          {guard}\n        run:"),
+            step,
+        );
+    }
+    assert_in(
+        "run: >-\n          exec timeout --kill-after=30s 5m\n          \
+         rustup toolchain install \"$STABLE\" --profile minimal",
+        install,
+    );
+    assert!(
+        reconcile
+            .trim_end()
+            .ends_with("\n        run: bash scripts/tool.sh judge-verus reconcile"),
+        "{reconcile}"
     );
     assert_in(
         "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",

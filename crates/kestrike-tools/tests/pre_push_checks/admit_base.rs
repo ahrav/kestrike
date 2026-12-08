@@ -4,17 +4,15 @@ use kestrike_tools::hook::{Failure, Plan};
 use kestrike_tools::text::Text;
 
 use super::lines::{fixture, line};
-use super::push::{Fixture, STUB, ZERO, executable, fresh, top, which};
+use super::push::{
+    Fixture, Run, STUB, VERUS_PACKAGE, ZERO, executable, fresh, reconcile_line, top, which,
+};
 use super::repository::{child, id};
 use super::sent::tracks_an_unrelated_root;
 
 pub(super) const SCRIPT: &str = "scripts/verify-receipts.py";
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
-const EVERY: [&str; 3] = [
-    "test-select-tests.py",
-    "verify-receipts.py admit",
-    "judge-verus.py reconcile",
-];
+const EVERY: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const REFUSED: &str = "echo 'fatal: refused by the stand-in' >&2; exit 128";
 
@@ -176,21 +174,30 @@ fn admit_names_no_base_without_origin_main_a_shared_history_or_a_script_that_tak
     let run = fx.push(&[(&first, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), EVERY);
+    assert!(run.reconciled(&first), "{}", run.stderr);
 }
 
 #[test]
 fn admit_with_a_base_keeps_its_place_between_selection_and_reconciliation() {
     let fx = Fixture::new();
-    let head = fx.commit(&[(SCRIPT, &taught()), ("crates/v.rs", "edited\n")]);
-    let mut every = admitted(&fx.base);
-    every.push(EVERY[2].to_owned());
+    let head = fx.commit(&[(SCRIPT, &taught()), (VERUS_PACKAGE, "// edited\n")]);
+    let every = admitted(&fx.base);
+    let ordered = |run: &Run| {
+        let admit = run
+            .stderr
+            .find(&format!("pre-push: {}: {}", &head[..12], words(&fx.base)));
+        let reconcile = run.stderr.find(&reconcile_line(&head));
+        admit.is_some() && admit < reconcile
+    };
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), every);
+    assert!(ordered(&run), "{}", run.stderr);
     fx.clear();
     let run = fx.push(&[(&head, &fx.base), (&head, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), every);
+    assert!(ordered(&run), "{}", run.stderr);
 }
 
 #[test]

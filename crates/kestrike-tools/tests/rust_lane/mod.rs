@@ -28,6 +28,7 @@ pub(crate) mod lock;
 mod records;
 pub(crate) mod suite;
 mod support;
+mod verus;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};

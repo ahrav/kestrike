@@ -1790,7 +1790,7 @@ verus_install() {
 
 verus() {
   local url digest toolchain version prefix bin code=0 verdict=0 argv library refusal
-  refusal=$(python3 scripts/judge-verus.py command 2>&1 > "$EVIDENCE/verus.argv") \
+  refusal=$(bash scripts/tool.sh judge-verus command 2>&1 > "$EVIDENCE/verus.argv") \
     || fail "the Verus command declaration was refused${refusal:+: ${refusal##*$'\n'}}"
   mapfile -t argv < "$EVIDENCE/verus.argv"
   [ -n "${argv[0]:-}" ] || fail 'the Verus command declaration has no executable'
@@ -1801,11 +1801,12 @@ print(v["archive"]["url"], v["archive"]["sha256"], v["toolchain"], v["version"])
   bin=$prefix/verus-x86-linux
   [ -d "$prefix" ] || verus_install "$prefix" "$url" "$digest"
   step toolchain rustup toolchain install "$toolchain" --profile minimal
-  export PATH="$bin:$PATH" VERUS_Z3_PATH="$bin/z3"
-  if ! python3 scripts/judge-verus.py identity --verus "$bin/verus" --evidence "$EVIDENCE" > "$EVIDENCE/identity.txt" 2>&1; then
+  export VERUS_Z3_PATH="$bin/z3"
+  if ! bash scripts/tool.sh judge-verus identity --verus "$bin/verus" --evidence "$EVIDENCE" > "$EVIDENCE/identity.txt" 2>&1; then
     verus_install "$prefix" "$url" "$digest"
-    step identity python3 scripts/judge-verus.py identity --verus "$bin/verus" --evidence "$EVIDENCE"
+    step identity bash scripts/tool.sh judge-verus identity --verus "$bin/verus" --evidence "$EVIDENCE"
   fi
+  export PATH="$bin:$PATH"
   rm -rf verification/verus/target
   mkdir -p verification/verus/target/verus
   deadline 20m env -C verification/verus "${argv[@]}" > "$EVIDENCE/verus.txt" 2>&1 || code=$?
@@ -1834,7 +1835,7 @@ print(path.with_name(path.name[len("lib"):-len(".rmeta")] + ".d"))' "$EVIDENCE/c
   cat "$library" > "$EVIDENCE/cargo.d"
   step tree "${STABLE_CARGO[@]}" tree --locked -p kestrike -e normal,build --prefix none --target all
   lock_check
-  python3 scripts/judge-verus.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-verus judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the Verus judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
