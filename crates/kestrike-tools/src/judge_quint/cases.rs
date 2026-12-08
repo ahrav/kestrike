@@ -58,6 +58,12 @@ impl Reads {
     pub fn digest(&self, below: &Path) -> Option<&str> {
         self.0.get(below).map(String::as_str)
     }
+
+    pub fn absorb(&mut self, prefix: &Path, other: &Reads) {
+        for (below, digest) in &other.0 {
+            self.0.insert(prefix.join(below), digest.clone());
+        }
+    }
 }
 
 /// What [`run_checks`] returns for a case set that passes.

@@ -1,6 +1,7 @@
 //! The judge evaluates a Quint evidence directory.
 
 mod cases;
+mod derive;
 mod identity;
 mod installation;
 mod models;
@@ -8,10 +9,13 @@ mod readers;
 mod registry;
 mod result;
 mod run;
+mod shards;
 mod view;
 
 #[cfg(test)]
 mod cases_tests;
+#[cfg(test)]
+mod derive_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
@@ -27,9 +31,12 @@ mod result_tests;
 #[cfg(test)]
 mod run_tests;
 #[cfg(test)]
+mod shards_tests;
+#[cfg(test)]
 mod view_tests;
 
 pub use cases::{Outcomes, Reads, RunPaths, judge_cases, run_checks};
+pub use derive::{Runner, derive, pins};
 pub use identity::{Paths, Shard, identity};
 pub use installation::{check_identity, trees};
 pub use models::{
@@ -47,4 +54,5 @@ pub use run::{
     SHARD_INPUTS, SHARDS, check_start, host_run_name, minted, named_run, producer_path, run_record,
     shard_name, shard_run,
 };
+pub use shards::{judge, judge_shards, shard_manifest, shard_pins};
 pub use view::ServedView;

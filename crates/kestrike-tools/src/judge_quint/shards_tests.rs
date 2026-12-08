@@ -1,0 +1,398 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use super::cases::Reads;
+use super::derive_tests::{Built, Made, built, cases, row};
+use super::models::{model_digests, model_files};
+use super::readers::read_json;
+use super::registry::{Pinned, shard_cases};
+use super::run::{Run, shard_run};
+use super::shards::{Selection, joined_by, judge_shards, shard_manifest, shard_pins};
+use crate::genmc::refusal::{Code, Error};
+use crate::json::{self, Object, Value};
+use crate::text::Text;
+
+const SHARDS: [&str; 2] = ["quint-shard-0-42-3", "quint-shard-1-42-3"];
+const INPUTS: [&str; 5] = [
+    "identity.json",
+    "quint.argv",
+    "quint.exit",
+    "quint.txt",
+    "results.json",
+];
+
+struct Join {
+    built: Built,
+    run: Run,
+}
+
+impl Join {
+    fn new() -> Self {
+        let built = built(row("a credited join of a github run"));
+        let run =
+            shard_run(Some(&Text::from("42")), Some(&Text::from("3")), None).expect("a GitHub run");
+        Self { built, run }
+    }
+
+    fn evidence(&self) -> PathBuf {
+        self.built.scratch.0.join("evidence")
+    }
+
+    fn shard(&self, index: usize) -> PathBuf {
+        self.evidence().join("shards").join(SHARDS[index])
+    }
+
+    fn judged(&self, select: Option<Selection<'_>>) -> (Result<Object, Error>, Object, Reads) {
+        let top = self.built.scratch.0.join("top");
+        let (registry, digest) =
+            read_json(&top, Path::new("verification/quint/expected.json")).expect("the registry");
+        let files = model_files(&top, &self.built.environ).expect("the listing");
+        let models = model_digests(&top, &files).digests();
+        let cases = cases();
+        let revision = Text::from("f".repeat(40));
+        let (mut manifest, mut reads) = (Object::new(), Reads::new());
+        let view = Made { fails: false };
+        let found = match select {
+            None => judge_shards(
+                &view,
+                (&registry, &digest),
+                &self.evidence(),
+                Some(&revision),
+                &cases,
+                Pinned::Checked,
+                &self.run,
+                &models,
+                &self.built.scratch.0,
+                &mut reads,
+                &mut manifest,
+            ),
+            Some(select) => joined_by(
+                &view,
+                (&registry, &digest),
+                &self.evidence(),
+                Some(&revision),
+                &cases,
+                Pinned::Checked,
+                &self.run,
+                &models,
+                &self.built.scratch.0,
+                &mut reads,
+                &mut manifest,
+                select,
+            ),
+        };
+        (found, manifest, reads)
+    }
+}
+
+fn refusal(found: &Result<Object, Error>) -> (Code, &str, &str) {
+    match found {
+        Err(Error::Refusal(refusal)) => (refusal.code(), refusal.reason(), refusal.completion()),
+        other => panic!("{other:?} is no refusal"),
+    }
+}
+
+fn keys(object: &Object) -> Vec<String> {
+    object.iter().map(|(key, _)| key.to_string()).collect()
+}
+
+const PRECISELY: &str = "Quint needs precisely this attempt's shard artifacts: \
+                         ['quint-shard-0-42-3', 'quint-shard-1-42-3']";
+
+fn linked(path: &Path, kept: &Path) {
+    fs::rename(path, kept).expect("the entry moves");
+    symlink(kept, path).expect("the link is made");
+}
+
+#[test]
+fn a_credited_join_binds_both_shards_in_index_order_with_each_files_digest() {
+    let join = Join::new();
+    let (found, manifest, reads) = join.judged(None);
+    let outcomes = found.expect("the join credits");
+    assert_eq!(keys(&outcomes), ["made-b", "made-a", "made-t"]);
+    assert_eq!(keys(&manifest), SHARDS);
+    for (index, name) in SHARDS.iter().enumerate() {
+        let Some(Value::Object(entry)) = manifest.get(name) else {
+            panic!("no entry for {name}");
+        };
+        assert_eq!(keys(entry), ["inputs", "case_logs_sha256", "cases"]);
+        let Some(Value::Object(inputs)) = entry.get("inputs") else {
+            panic!("no inputs for {name}");
+        };
+        assert_eq!(keys(inputs), INPUTS);
+        for input in INPUTS {
+            let bytes = &join.built.written[&format!("evidence/shards/{name}/{input}")];
+            let digest = crate::python::hexdigest(bytes);
+            assert_eq!(
+                inputs.get(input),
+                Some(&Value::String(digest.as_str().into()))
+            );
+            let below = Path::new("shards").join(name).join(input);
+            assert_eq!(
+                reads.digest(&below),
+                Some(digest.as_str()),
+                "{name}/{input}"
+            );
+        }
+        let count = if index == 0 { "1" } else { "2" };
+        assert_eq!(json::line(entry.get("cases").unwrap()), count);
+    }
+}
+
+#[test]
+fn a_directory_of_shards_off_the_two_names_is_incomplete_ahead_of_the_registry() {
+    type Change = fn(&Join);
+    let changes: [Change; 4] = [
+        |join| fs::remove_dir_all(join.shard(1)).expect("the shard is removed"),
+        |join| fs::create_dir(join.evidence().join("shards/extra")).expect("a third entry"),
+        |join| {
+            let other = join.evidence().join("shards/quint-shard-1-42-2");
+            fs::rename(join.shard(1), other).expect("the shard is renamed");
+        },
+        |join| {
+            let shards = join.evidence().join("shards");
+            linked(&shards, &join.built.scratch.0.join("kept"));
+        },
+    ];
+    for change in changes {
+        let join = Join::new();
+        let registry = join
+            .built
+            .scratch
+            .0
+            .join("top/verification/quint/expected.json");
+        fs::write(&registry, "{\"tests\": []}").expect("the registry declares no case");
+        let (control, _, _) = join.judged(None);
+        assert_eq!(refusal(&control).0, Code::ToolFailure);
+        assert!(refusal(&control).1.starts_with("the declaration names"));
+        change(&join);
+        let (found, manifest, _) = join.judged(None);
+        assert_eq!(refusal(&found), (Code::Incomplete, PRECISELY, "exhausted"));
+        assert!(manifest.is_empty());
+    }
+}
+
+#[test]
+fn a_shard_off_its_layout_is_a_tool_failure_that_keeps_the_entries_before_it() {
+    let misplaced = "Quint shard 1 is not an artifact directory";
+    let join = Join::new();
+    linked(&join.shard(1), &join.built.scratch.0.join("kept"));
+    let (found, manifest, _) = join.judged(None);
+    assert_eq!(
+        refusal(&found),
+        (Code::ToolFailure, misplaced, "tool failure")
+    );
+    assert_eq!(keys(&manifest), [SHARDS[0]]);
+    let join = Join::new();
+    fs::remove_dir_all(join.shard(1)).expect("the shard is removed");
+    fs::write(join.shard(1), "").expect("a file stands at the shard");
+    let (found, manifest, _) = join.judged(None);
+    assert_eq!(
+        refusal(&found),
+        (Code::ToolFailure, misplaced, "tool failure")
+    );
+    assert_eq!(keys(&manifest), [SHARDS[0]]);
+    for input in INPUTS {
+        let join = Join::new();
+        linked(
+            &join.shard(1).join(input),
+            &join.built.scratch.0.join("kept"),
+        );
+        let (found, manifest, _) = join.judged(None);
+        assert_eq!(
+            refusal(&found),
+            (
+                Code::ToolFailure,
+                "Quint shard 1 contains a symbolic link",
+                "tool failure"
+            ),
+            "{input}"
+        );
+        assert_eq!(keys(&manifest), [SHARDS[0]], "{input}");
+    }
+    let join = Join::new();
+    linked(
+        &join.shard(0).join("quint.txt"),
+        &join.built.scratch.0.join("kept"),
+    );
+    let (found, manifest, reads) = join.judged(None);
+    assert_eq!(refusal(&found).1, "Quint shard 0 contains a symbolic link");
+    assert!(manifest.is_empty());
+    assert_eq!(reads, Reads::new(), "a refusal at shard 0 reads nothing");
+}
+
+#[test]
+fn a_shard_without_its_identity_or_its_log_gets_no_entry() {
+    let join = Join::new();
+    fs::remove_file(join.shard(1).join("identity.json")).expect("the record is removed");
+    let (found, manifest, _) = join.judged(None);
+    let (code, reason, _) = refusal(&found);
+    assert_eq!(code, Code::ToolFailure);
+    assert!(
+        reason.starts_with("unreadable ") && reason.contains("identity.json"),
+        "{reason}"
+    );
+    assert_eq!(keys(&manifest), [SHARDS[0]]);
+    let join = Join::new();
+    fs::write(join.shard(1).join("identity.json"), "[]").expect("the record is a list");
+    let (found, _, _) = join.judged(None);
+    assert!(
+        refusal(&found)
+            .1
+            .ends_with("the JSON root is not an object")
+    );
+    let join = Join::new();
+    fs::remove_file(join.shard(1).join("quint.txt")).expect("the log is removed");
+    let (found, manifest, reads) = join.judged(None);
+    assert!(matches!(found, Err(Error::Os(_))), "{found:?}");
+    assert_eq!(keys(&manifest), [SHARDS[0]]);
+    let results = Path::new("shards").join(SHARDS[1]).join("results.json");
+    assert!(
+        reads.digest(&results).is_some(),
+        "the shard's judged files stay recorded"
+    );
+}
+
+fn copied(from: &Path, to: &Path) {
+    fs::create_dir(to).expect("the directory is made");
+    for entry in fs::read_dir(from).expect("the directory lists") {
+        let entry = entry.expect("the directory lists");
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copied(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("the file is copied");
+        }
+    }
+}
+
+fn rewritten(path: &Path, change: impl FnOnce(&mut Object)) {
+    let text = fs::read_to_string(path).expect("the file reads");
+    let Ok(Value::Object(mut object)) = json::parse_unique(&text) else {
+        panic!("{} is no JSON object", path.display());
+    };
+    change(&mut object);
+    fs::write(path, json::line(&Value::Object(object))).expect("the file is written");
+}
+
+#[test]
+fn a_case_judged_in_both_shards_is_a_tool_failure() {
+    let join = Join::new();
+    fs::remove_dir_all(join.shard(1)).expect("shard 1 is removed");
+    copied(&join.shard(0), &join.shard(1));
+    rewritten(&join.shard(1).join("identity.json"), |record| {
+        let Some(Value::Object(marker)) = record.get_mut("shard") else {
+            panic!("the record holds no shard");
+        };
+        marker.insert("index", Value::Integer(1u64.into()));
+    });
+    let (found, manifest, _) = join.judged(Some(&|cases, _| shard_cases(cases, 0)));
+    assert_eq!(
+        refusal(&found),
+        (
+            Code::ToolFailure,
+            "Quint shard results overlap",
+            "tool failure"
+        )
+    );
+    assert_eq!(keys(&manifest), [SHARDS[0]]);
+}
+
+#[test]
+fn judged_cases_short_of_the_declared_ones_are_incomplete() {
+    let join = Join::new();
+    let argv = join.shard(1).join("quint.argv");
+    let lines: Vec<String> = fs::read_to_string(&argv)
+        .expect("the command reads")
+        .lines()
+        .take(9)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(&argv, lines.concat()).expect("the command is written");
+    rewritten(&join.shard(1).join("results.json"), |results| {
+        results.insert("results", Value::Array(Vec::new()));
+    });
+    let (found, manifest, _) = join.judged(Some(&|cases, index| match index {
+        0 => shard_cases(cases, 0),
+        _ => Ok(Vec::new()),
+    }));
+    assert_eq!(
+        refusal(&found),
+        (
+            Code::Incomplete,
+            "Quint shard cases do not cover the declaration",
+            "exhausted"
+        )
+    );
+    assert_eq!(keys(&manifest), SHARDS);
+}
+
+#[test]
+fn the_manifest_is_written_sorted_at_an_indent_of_two_with_a_line_feed() {
+    let mut inputs = Object::new();
+    inputs.insert("quint.txt", Value::String("b".into()));
+    inputs.insert("identity.json", Value::String("a".into()));
+    let mut entry = Object::new();
+    entry.insert("inputs", Value::Object(inputs));
+    entry.insert("case_logs_sha256", Value::String("c".into()));
+    entry.insert("cases", Value::Integer(2u64.into()));
+    let mut manifest = Object::new();
+    manifest.insert("quint-shard-0-42-3", Value::Object(entry));
+    let lines = [
+        "{",
+        "  \"quint-shard-0-42-3\": {",
+        "    \"case_logs_sha256\": \"c\",",
+        "    \"cases\": 2,",
+        "    \"inputs\": {",
+        "      \"identity.json\": \"a\",",
+        "      \"quint.txt\": \"b\"",
+        "    }",
+        "  }",
+        "}",
+        "",
+    ];
+    assert_eq!(shard_manifest(&manifest), lines.join("\n"));
+    assert_eq!(shard_manifest(&Object::new()), "{}\n");
+}
+
+#[test]
+fn each_manifest_entry_takes_one_provenance_line_of_the_four_tools() {
+    let registry = match json::parse_unique(
+        "{\"java\": {\"version\": \"21\", \"install\": \"j\"}, \
+          \"node\": {\"version\": \"v24\", \"install\": \"n\"}, \
+          \"apalache\": {\"version\": 0.62, \"install\": null}, \
+          \"quint\": {\"version\": [8], \"install\": \"q\"}}",
+    ) {
+        Ok(Value::Object(registry)) => registry,
+        other => panic!("{other:?}"),
+    };
+    let mut manifest = Object::new();
+    assert_eq!(
+        shard_pins(&registry, &manifest).expect("no line"),
+        Vec::<String>::new()
+    );
+    let tools = "java 21 tree sha256 j; node v24 tree sha256 n; apalache 0.62 tree sha256 None; \
+                 quint [8] tree sha256 q";
+    manifest.insert("first", Value::Null);
+    assert_eq!(
+        shard_pins(&registry, &manifest).expect("one line"),
+        [format!("- Quint shard 0: {tools}")]
+    );
+    manifest.insert("second", Value::Null);
+    assert_eq!(
+        shard_pins(&registry, &manifest).expect("two lines"),
+        [
+            format!("- Quint shard 0: {tools}"),
+            format!("- Quint shard 1: {tools}")
+        ]
+    );
+    let mut short = registry.clone();
+    short.remove("node");
+    assert!(matches!(shard_pins(&short, &manifest), Err(Error::Key(key)) if key == "'node'"));
+    assert!(
+        shard_pins(&short, &Object::new())
+            .expect("no entry reads no tool")
+            .is_empty()
+    );
+}

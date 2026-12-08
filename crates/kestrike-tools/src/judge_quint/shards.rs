@@ -1,0 +1,311 @@
+//! [`judge`] checks a single run. [`judge_shards`] joins a run's two shards, with the join's
+//! manifest ([`shard_manifest`]) and its provenance lines ([`shard_pins`]).
+//!
+//! A join reads each shard's five files once below that shard's directory and binds the digest of
+//! each read in the manifest. A refusal keeps the manifest entries of the shards that passed.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
+
+use super::cases::{Reads, judge_cases};
+use super::models::rebuilt;
+use super::readers::{read_below, read_json};
+use super::registry::{Pinned, RunnerCases, declared_cases, mark_blocked, shard_cases};
+use super::result::RunnerView;
+use super::run::{Run, SHARD_INPUTS, SHARDS, shard_name};
+use crate::genmc::refusal::{Code, Error, Refusal, member, tool_failure};
+use crate::json::{self, Integer, Object, Value};
+use crate::ownership::{is_dir, is_link};
+use crate::python::{repr, str_of};
+use crate::quint_check::Case;
+use crate::text::Text;
+
+/// The tools a provenance line names, in the line's order.
+const TOOLS: [&str; 4] = ["java", "node", "apalache", "quint"];
+
+fn status(error: crate::ownership::PathError) -> Error {
+    Error::Os(error.into_error())
+}
+
+fn incomplete(reason: String) -> Error {
+    Error::Refusal(Refusal::new(Code::Incomplete, reason))
+}
+
+fn listing(models: &Result<Object, Error>) -> Result<&Object, Error> {
+    models.as_ref().map_err(rebuilt)
+}
+
+/// `judge` checks the registry against the runner's `cases` and passes every declared case to
+/// [`judge_cases`] with shard `None`. It then calls [`mark_blocked`] and returns each case's
+/// outcome by name.
+///
+/// # Errors
+///
+/// `judge` returns the first error of [`declared_cases`], [`judge_cases`] and [`mark_blocked`].
+#[allow(clippy::too_many_arguments)]
+pub fn judge(
+    view: &impl RunnerView,
+    registry: (&Object, &str),
+    evidence: &Path,
+    record: &Object,
+    revision: Option<&Text>,
+    cases: &[Case],
+    pinned: Pinned,
+    models: &Result<Object, Error>,
+    directory: &Path,
+    reads: &mut Reads,
+) -> Result<Object, Error> {
+    let declared = declared_cases(registry.0, cases, pinned)?;
+    let every: Vec<&Case> = declared.as_slice().iter().collect();
+    let outcomes = judge_cases(
+        view,
+        registry,
+        evidence,
+        record,
+        revision,
+        &every,
+        pinned,
+        None,
+        listing(models),
+        directory,
+        reads,
+    )?;
+    mark_blocked(outcomes.bounds().clone(), registry.0)
+}
+
+pub(super) type Selection<'s> =
+    &'s dyn for<'a> Fn(&RunnerCases<'a>, u64) -> Result<Vec<&'a Case>, Error>;
+
+/// `judge_shards` judges both shards of `run` below `evidence/shards` and returns each case's
+/// outcome by name. `manifest` gains, under each shard's directory name and in index order, the
+/// entry of a shard that passed: `inputs`, the SHA-256 of each of its five files as read;
+/// `case_logs_sha256`, the digest [`judge_cases`] returned; and `cases`, the count judged. `reads`
+/// records every file read, even on error, using `shards/<name>/` for shard files.
+///
+/// # Errors
+///
+/// It returns the first of these, in order:
+///
+/// 1. The incomplete refusal `Quint needs precisely this attempt's shard artifacts: <names>`
+///    where `evidence/shards` is a link or its entry names differ from the two names
+///    [`shard_name`] gives for `run`; [`Error::Os`] for a listing that fails.
+/// 2. An error of [`declared_cases`].
+/// 3. For shard 0, then shard 1: the tool failure `Quint shard <index> is not an artifact
+///    directory` for an entry that is a link or no directory; `Quint shard <index> contains a
+///    symbolic link` where one of [`SHARD_INPUTS`] is a link; a refusal of [`read_json`] for
+///    `identity.json`; an error of [`shard_cases`] and of [`judge_cases`]; the tool failure
+///    `Quint shard results overlap` for a case judged in both shards; and [`Error::Os`] for a
+///    failed read of `quint.txt`, which leaves the shard without an entry.
+/// 4. The incomplete refusal `Quint shard cases do not cover the declaration` where the judged
+///    names differ from the declared ones.
+/// 5. An error of [`mark_blocked`].
+#[allow(clippy::too_many_arguments)]
+pub fn judge_shards(
+    view: &impl RunnerView,
+    registry: (&Object, &str),
+    evidence: &Path,
+    revision: Option<&Text>,
+    cases: &[Case],
+    pinned: Pinned,
+    run: &Run,
+    models: &Result<Object, Error>,
+    directory: &Path,
+    reads: &mut Reads,
+    manifest: &mut Object,
+) -> Result<Object, Error> {
+    joined_by(
+        view,
+        registry,
+        evidence,
+        revision,
+        cases,
+        pinned,
+        run,
+        models,
+        directory,
+        reads,
+        manifest,
+        &|cases, index| shard_cases(cases, index),
+    )
+}
+
+/// `joined_by` is [`judge_shards`] with `select` in place of [`shard_cases`].
+#[allow(clippy::too_many_arguments)]
+pub(super) fn joined_by(
+    view: &impl RunnerView,
+    registry: (&Object, &str),
+    evidence: &Path,
+    revision: Option<&Text>,
+    cases: &[Case],
+    pinned: Pinned,
+    run: &Run,
+    models: &Result<Object, Error>,
+    directory: &Path,
+    reads: &mut Reads,
+    manifest: &mut Object,
+    select: Selection<'_>,
+) -> Result<Object, Error> {
+    let shards = evidence.join("shards");
+    let names: Vec<String> = SHARDS.iter().map(|index| shard_name(*index, run)).collect();
+    let found: Option<BTreeSet<OsString>> = if is_link(&shards).map_err(status)? {
+        None
+    } else {
+        let mut found = BTreeSet::new();
+        for entry in fs::read_dir(&shards).map_err(Error::Os)? {
+            found.insert(entry.map_err(Error::Os)?.file_name());
+        }
+        Some(found)
+    };
+    let wanted: BTreeSet<OsString> = names.iter().map(OsString::from).collect();
+    if found != Some(wanted) {
+        let listed = Value::Array(
+            names
+                .iter()
+                .map(|name| Value::String(Text::from(name.as_str())))
+                .collect(),
+        );
+        return Err(incomplete(format!(
+            "Quint needs precisely this attempt's shard artifacts: {}",
+            repr(&listed)
+        )));
+    }
+    let declared = declared_cases(registry.0, cases, pinned)?;
+    let mut outcomes = Object::new();
+    for (index, name) in SHARDS.iter().zip(&names) {
+        let raw = shards.join(name);
+        if is_link(&raw).map_err(status)? || !is_dir(&raw).map_err(status)? {
+            return Err(tool_failure(format!(
+                "Quint shard {index} is not an artifact directory"
+            )));
+        }
+        for input in SHARD_INPUTS {
+            if is_link(&raw.join(input)).map_err(status)? {
+                return Err(tool_failure(format!(
+                    "Quint shard {index} contains a symbolic link"
+                )));
+            }
+        }
+        let mut held = Reads::new();
+        let judged = shard(
+            view, registry, &raw, revision, &declared, pinned, *index, run, models, directory,
+            &mut held, select,
+        );
+        reads.absorb(&Path::new("shards").join(name), &held);
+        let (judged, logs) = judged?;
+        if judged
+            .iter()
+            .any(|(name, _)| outcomes.get_text(name).is_some())
+        {
+            return Err(tool_failure("Quint shard results overlap".to_owned()));
+        }
+        let count = judged.len();
+        for (name, outcome) in judged.into_members() {
+            outcomes.insert(name, outcome);
+        }
+        let below = Path::new("quint.txt");
+        let log = read_below(&raw, below).map_err(|error| match error {
+            Error::Os(error) => Error::Os(error),
+            other => Error::Os(std::io::Error::other(other.to_string())),
+        })?;
+        held.record(below, log.digest());
+        reads.absorb(&Path::new("shards").join(name), &held);
+        let mut inputs = Object::new();
+        for input in SHARD_INPUTS {
+            let digest = held.digest(Path::new(input)).unwrap_or_default();
+            inputs.insert(input, Value::String(Text::from(digest)));
+        }
+        let mut entry = Object::new();
+        entry.insert("inputs", Value::Object(inputs));
+        entry.insert("case_logs_sha256", Value::String(Text::from(logs)));
+        entry.insert("cases", Value::Integer(Integer::from(count)));
+        manifest.insert(name.as_str(), Value::Object(entry));
+    }
+    let judged: BTreeSet<&Text> = outcomes.iter().map(|(name, _)| name).collect();
+    let named: Vec<Text> = declared
+        .as_slice()
+        .iter()
+        .map(|case| Text::from(case.fields().name.as_str()))
+        .collect();
+    if judged != named.iter().collect() {
+        return Err(incomplete(
+            "Quint shard cases do not cover the declaration".to_owned(),
+        ));
+    }
+    mark_blocked(outcomes, registry.0)
+}
+
+/// `shard` reads the identity record of the shard at `raw` and judges the cases `select` gives
+/// for `index`. It returns the outcomes by name and the log digest, using an empty string when
+/// `outcomes.logs()` returns `None`.
+#[allow(clippy::too_many_arguments)]
+fn shard(
+    view: &impl RunnerView,
+    registry: (&Object, &str),
+    raw: &Path,
+    revision: Option<&Text>,
+    declared: &RunnerCases<'_>,
+    pinned: Pinned,
+    index: usize,
+    run: &Run,
+    models: &Result<Object, Error>,
+    directory: &Path,
+    held: &mut Reads,
+    select: Selection<'_>,
+) -> Result<(Object, String), Error> {
+    let below = Path::new("identity.json");
+    let (record, digest) = read_json(raw, below)?;
+    held.record(below, &digest);
+    let selected = select(declared, index as u64)?;
+    let outcomes = judge_cases(
+        view,
+        registry,
+        raw,
+        &record,
+        revision,
+        &selected,
+        pinned,
+        Some((index, run)),
+        listing(models),
+        directory,
+        held,
+    )?;
+    let logs = outcomes.logs().unwrap_or_default().to_owned();
+    Ok((outcomes.bounds().clone(), logs))
+}
+
+/// `shard_manifest` writes the manifest with sorted keys at an indent of two and a final line feed.
+pub fn shard_manifest(manifest: &Object) -> String {
+    let mut text = json::indented_by_nonfinite(&Value::Object(manifest.clone()), 2);
+    text.push('\n');
+    text
+}
+
+/// `shard_pins` pairs `SHARDS` with manifest entries until either iterator ends. Each pair yields
+/// a line starting with `- Quint shard <n>: ` followed by `; `-separated tool entries in [`TOOLS`]
+/// order. Each entry contains the tool's name, the registry's `version`, `tree sha256` and the
+/// registry's `install`, each value as [`str_of`] writes it.
+///
+/// # Errors
+///
+/// `shard_pins` returns [`Error::Key`] for a tool or a member the registry lacks and
+/// [`Error::Type`] for a tool that is no object.
+pub fn shard_pins(registry: &Object, manifest: &Object) -> Result<Vec<String>, Error> {
+    let mut lines = Vec::new();
+    for (index, _) in SHARDS.iter().zip(manifest.iter()) {
+        let mut parts = Vec::new();
+        for tool in TOOLS {
+            let declared = registry
+                .get(tool)
+                .ok_or_else(|| Error::Key(Text::from(tool).repr()))?;
+            parts.push(format!(
+                "{tool} {} tree sha256 {}",
+                str_of(member(declared, "version")?),
+                str_of(member(declared, "install")?)
+            ));
+        }
+        lines.push(format!("- Quint shard {index}: {}", parts.join("; ")));
+    }
+    Ok(lines)
+}

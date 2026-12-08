@@ -1,0 +1,616 @@
+//! [`derive`] judges one evidence directory, a single run or a join of two shards, and returns the
+//! report and the receipt in memory; [`pins`] gives the `cases` entries of a run that `derive`
+//! credits independently of the registry's `cases` map.
+//!
+//! A first turn judges the evidence and keeps its refusal; a second turn, which runs whatever the
+//! first gave, takes the digests of the bound files, the provenance lines and the runner's
+//! constants, and a second-turn refusal replaces the first turn's. The receipt takes each digest
+//! from the rule's single read of the file, so the digest covers the bytes judged.
+
+use std::path::{Path, PathBuf};
+
+use super::cases::Reads;
+use super::installation::REGISTRY;
+use super::models::{Listing, judge_files, model_digests, model_files, rebuilt};
+use super::readers::{read_below, read_json};
+use super::registry::{Pinned, counted, entry};
+use super::result::RunnerView;
+use super::run::{CI_RUN, HOST_RUN, Run, RunKind, shard_run};
+use super::shards::{judge, judge_shards, shard_manifest, shard_pins};
+use crate::environ::{self, Environ};
+use crate::genmc::refusal::{Code, Error, Refusal};
+use crate::json::{self, Object, Value};
+use crate::ownership::{is_dir, is_file};
+use crate::python::hexdigest;
+use crate::quint_check::Case;
+use crate::text::Text;
+
+/// The evidence files a receipt binds by name, where each is a regular file below the evidence
+/// directory.
+const EVIDENCE_FILES: [&str; 7] = [
+    "identity.json",
+    "pins.txt",
+    "report.json",
+    "quint.argv",
+    "quint.exit",
+    "quint.txt",
+    "results.json",
+];
+
+/// The repository files a receipt binds ahead of the listing of the bound files.
+const RECORDS: [&str; 3] = [
+    "scripts/test-inventory.json",
+    "scripts/test-registry.json",
+    "verification/obligations.json",
+];
+
+const ASSUMPTIONS: [&str; 12] = [
+    "a finite instance at the constants each case states, with session sequences and epochs relabelled by rank; no refinement mapping to the implementation",
+    "progress holds under weak fairness of stabilization and of each client's retry and bootstrap deliveries, after which no frame is lost, duplicated or delayed past a retry (session family)",
+    "detect and route use each case's finite BOUND; detector progress runs under fixedStep, which schedules only observed windows, both probes and nomination, with ready evidence, weak fairness of each of those actions, and caller-validated placement",
+    "AQ-15 withholds the credit of detector progress until the owner clears the gate for the detector-only case",
+    "preserve cases assume END-self and END-foreign unless a case sets END = false, and NEW-EXCLUSION, DURABLE and EXPIRY-CLOCK; the model establishes none of these provider, storage and clock premises",
+    "preserve rollback cases assume RESTORE: detection of the restore, no continued writes through the old store instance, a tenure floor at the highest issued tenure, the latest record and complete coverage",
+    "preserve cases adopt the predecessor's volume at recovery and fence it with a Preempt-and-Abort naming every lineage registrant; both rest on the U4 revision of the tenure model's flip and issuance rule (NoPreemptOfForeignKey), and the fence reads the lineage registrant set from tenure arithmetic, a premise the model does not establish",
+    "suffix cases assume END for the successor's fence, DURABLE for a completed block write and NEW-EXCLUSION; the model's blocks hold one record each, its atomic publish captures in one step, its pass splits the snapshot from the publication, and landings are unordered, so block packing, sequence continuity and the tail-or-damage classification of a hole are checked by the Rust tests alone",
+    "join cases check composed projections: two accepted models imported as instances, whose every joint step is one model's action with the other's variables unchanged or one action of each, from a declared prefix root up to the case's BOUND; a passing join case is a finite check of that projection under its stated reductions and no inductive or refinement proof",
+    "saturation cases check each part's invariant from every typed state of that part within LSNs 0 to 5, a region of two blocks, three slots, a chain cap of two and a queue of one block, with the other part at its initial value; the takeover assumes END, and no refinement maps the counts to the appender, the possibly-named set or the store record",
+    "keyops cases model one key of one live storage with one-unit objects, one write per fill and no reader pinned across a certification; joins, fingerprint collisions, sequences, the retired allowance, budgets and gate contention are checked by the Rust tests alone, and the replay shows agreement with Storage and the history oracle on the eight committed traces only",
+    "binder cases model two binders, one NVMe controller and one ENI, with a kill as a SIGKILL between two steps while the kernel stays up; power loss, a third owner and the kernel's handling of each write are outside the model, and the replay shows agreement with two binder processes over the bind fixture's fake kernel on the two committed traces only",
+];
+
+#[derive(Clone, Copy, Debug)]
+pub struct Runner<'a> {
+    cases: &'a [Case],
+    constants: &'a Value,
+}
+
+impl<'a> Runner<'a> {
+    pub fn new(cases: &'a [Case], constants: &'a Value) -> Self {
+        Self { cases, constants }
+    }
+
+    pub fn cases(&self) -> &'a [Case] {
+        self.cases
+    }
+}
+
+/// A credited turn has code `0`, reason `None` and completion `completed`.
+struct Ending {
+    code: u8,
+    reason: Option<String>,
+    completion: &'static str,
+}
+
+impl Ending {
+    fn credited() -> Self {
+        Self {
+            code: 0,
+            reason: None,
+            completion: "completed",
+        }
+    }
+
+    fn refused(refusal: &Refusal) -> Self {
+        Self {
+            code: refusal.code().exit(),
+            reason: Some(refusal.reason().to_owned()),
+            completion: refusal.completion(),
+        }
+    }
+
+    fn failed(reason: String) -> Self {
+        Self {
+            code: Code::ToolFailure.exit(),
+            reason: Some(reason),
+            completion: "tool failure",
+        }
+    }
+}
+
+/// `first` keeps a refusal's exit code, reason and completion; for every other error it uses the
+/// [`Code::ToolFailure`] exit code and the completion `tool failure`.
+fn first(error: Error) -> Ending {
+    match error {
+        Error::Refusal(refusal) => Ending::refused(&refusal),
+        Error::Os(error) => Ending::failed(format!("unreadable input: {error}")),
+        other => Ending::failed(format!("malformed evidence: {other}")),
+    }
+}
+
+fn variable(environ: &Environ, name: &str) -> Option<Text> {
+    environ::get(environ, name).map(|value| Text::from_os(value))
+}
+
+/// `Bound` computes the listing of the bound files at most once per [`derive`] call.
+struct Bound<'a> {
+    top: &'a Path,
+    environ: &'a Environ,
+    listed: Option<Result<(Vec<PathBuf>, Listing), Error>>,
+}
+
+impl Bound<'_> {
+    fn listing(&mut self) -> Result<&(Vec<PathBuf>, Listing), Error> {
+        let (top, environ) = (self.top, self.environ);
+        let listed = self.listed.get_or_insert_with(|| {
+            model_files(top, environ).map(|files| {
+                let listing = model_digests(top, &files);
+                (files, listing)
+            })
+        });
+        listed.as_ref().map_err(rebuilt)
+    }
+
+    fn digests(&mut self) -> Result<Object, Error> {
+        self.listing()?.1.digests()
+    }
+}
+
+/// What the first turn leaves for the second: its ending, the judged outcomes, a join's manifest
+/// of the shards that passed, the run a join read and the registry with its digest.
+struct Judged {
+    ending: Ending,
+    cases: Object,
+    manifest: Option<Object>,
+    run: Option<Run>,
+    registry: Option<(Object, String)>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn first_turn(
+    view: &impl RunnerView,
+    evidence: &Path,
+    revision: Option<&Text>,
+    pinned: Pinned,
+    given: Option<&Run>,
+    runner: Runner<'_>,
+    bound: &mut Bound<'_>,
+    directory: &Path,
+    reads: &mut Reads,
+) -> Judged {
+    let mut judged = Judged {
+        ending: Ending::credited(),
+        cases: Object::new(),
+        manifest: None,
+        run: None,
+        registry: None,
+    };
+    let result = (|| -> Result<Object, Error> {
+        let (registry, digest) = read_json(bound.top, Path::new(REGISTRY))?;
+        let registry = &judged.registry.insert((registry, digest));
+        let shards = evidence.join("shards");
+        if is_dir(&shards).map_err(|error| Error::Os(error.into_error()))? {
+            let manifest = judged.manifest.insert(Object::new());
+            let run = match given {
+                Some(run) => run.clone(),
+                None => shard_run(
+                    variable(bound.environ, CI_RUN[0]).as_ref(),
+                    variable(bound.environ, CI_RUN[1]).as_ref(),
+                    variable(bound.environ, HOST_RUN).as_ref(),
+                )?,
+            };
+            let run = judged.run.insert(run);
+            let models = bound.digests();
+            judge_shards(
+                view,
+                (&registry.0, &registry.1),
+                evidence,
+                revision,
+                runner.cases,
+                pinned,
+                run,
+                &models,
+                directory,
+                reads,
+                manifest,
+            )
+        } else {
+            let below = Path::new("identity.json");
+            let (record, read) = read_json(evidence, below)?;
+            reads.record(below, &read);
+            let models = bound.digests();
+            judge(
+                view,
+                (&registry.0, &registry.1),
+                evidence,
+                &record,
+                revision,
+                runner.cases,
+                pinned,
+                &models,
+                directory,
+                reads,
+            )
+        }
+    })();
+    match result {
+        Ok(cases) => judged.cases = cases,
+        Err(error) => judged.ending = first(error),
+    }
+    judged
+}
+
+/// `Inputs` keeps what the receipt binds when `second_turn` returns an error.
+struct Inputs {
+    inputs: Object,
+    provenance: Vec<Value>,
+    constants: Value,
+}
+
+fn digest_of(directory: &Path, below: &Path, reads: &Reads) -> Result<String, Error> {
+    match reads.digest(below) {
+        Some(digest) => Ok(digest.to_owned()),
+        None => Ok(read_below(directory, below)?.digest().to_owned()),
+    }
+}
+
+fn regular(path: &Path) -> Result<bool, Error> {
+    is_file(path).map_err(|error| Error::Os(error.into_error()))
+}
+
+fn texts(lines: impl IntoIterator<Item = Text>) -> Vec<Value> {
+    lines.into_iter().map(Value::String).collect()
+}
+
+/// `second_turn` fills `taken` in the order the receipt binds: the evidence files, then, once the
+/// listing of the bound files stands, the three records, the registry and each listed file, then
+/// the provenance lines and the runner's constants. The evidence files enter `taken` together, so
+/// an error in the evidence-file loop leaves `taken.inputs` unchanged.
+fn second_turn(
+    evidence: &Path,
+    judged: &Judged,
+    runner: Runner<'_>,
+    bound: &mut Bound<'_>,
+    reads: &Reads,
+    taken: &mut Inputs,
+) -> Result<(), Error> {
+    let mut named = Object::new();
+    let mut pins = None;
+    for name in EVIDENCE_FILES {
+        let below = Path::new(name);
+        if !regular(&evidence.join(below))? {
+            continue;
+        }
+        if name == "pins.txt" {
+            let read = read_below(evidence, below)?;
+            named.insert(name, Value::String(Text::from(read.digest())));
+            pins = Some(read);
+        } else {
+            let digest = digest_of(evidence, below, reads)?;
+            named.insert(name, Value::String(Text::from(digest)));
+        }
+    }
+    taken.inputs = named;
+    let top = bound.top;
+    let (_, listing) = bound.listing()?;
+    for record in RECORDS {
+        let below = Path::new(record);
+        if regular(&top.join(below))? {
+            let digest = read_below(top, below)?.digest().to_owned();
+            taken
+                .inputs
+                .insert(record, Value::String(Text::from(digest)));
+        }
+    }
+    if regular(&top.join(REGISTRY))? {
+        let digest = match &judged.registry {
+            Some((_, digest)) => digest.clone(),
+            None => read_below(top, Path::new(REGISTRY))?.digest().to_owned(),
+        };
+        taken
+            .inputs
+            .insert(REGISTRY, Value::String(Text::from(digest)));
+    }
+    for (name, read) in listing.entries() {
+        let path = name
+            .to_os()
+            .map(PathBuf::from)
+            .ok_or_else(|| Error::Value(format!("{} names no file", name.repr())))?;
+        if regular(&top.join(path))? {
+            let digest = read.map_err(rebuilt)?;
+            taken
+                .inputs
+                .insert(name.clone(), Value::String(Text::from(digest)));
+        }
+    }
+    for path in judge_files() {
+        if regular(&top.join(&path))? {
+            let digest = read_below(top, &path)?.digest().to_owned();
+            let name = Text::from_os(path.as_os_str());
+            taken.inputs.insert(name, Value::String(Text::from(digest)));
+        }
+    }
+    match (&judged.manifest, &judged.registry) {
+        (Some(manifest), Some((registry, _))) => {
+            let lines = shard_pins(registry, manifest)?;
+            let mut text = lines.join("\n");
+            text.push('\n');
+            taken.provenance = texts(lines.into_iter().map(Text::from));
+            taken
+                .inputs
+                .insert("pins.txt", Value::String(hexdigest(text.as_bytes()).into()));
+            let written = shard_manifest(manifest);
+            taken.inputs.insert(
+                "quint-shards.json",
+                Value::String(hexdigest(written.as_bytes()).into()),
+            );
+        }
+        _ => {
+            if let Some(read) = pins {
+                let text = std::str::from_utf8(read.bytes())
+                    .map_err(|error| Error::Value(format!("pins.txt: {error}")))?;
+                taken.provenance = texts(Text::from(text).strip().splitlines());
+            }
+        }
+    }
+    taken.constants = runner.constants.clone();
+    Ok(())
+}
+
+fn code_of(code: u8) -> Code {
+    match code {
+        1 => Code::Mismatch,
+        3 => Code::Incomplete,
+        _ => Code::ToolFailure,
+    }
+}
+
+fn verdict(code: u8) -> &'static str {
+    match code {
+        0 => "credited",
+        1 => "outcome mismatch",
+        3 => "incomplete",
+        _ => "tool failure",
+    }
+}
+
+fn optional(text: Option<&str>) -> Value {
+    text.map_or(Value::Null, |text| Value::String(Text::from(text)))
+}
+
+fn object_of(pairs: Vec<(&str, Value)>) -> Value {
+    let mut object = Object::new();
+    for (key, value) in pairs {
+        object.insert(key, value);
+    }
+    Value::Object(object)
+}
+
+/// `derive` judges the evidence directory `evidence` of the checkout at `top` and returns the report
+/// and the receipt. `run` is a run the caller made for a join, or `None` for the run that
+/// [`shard_run`] reads from `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `QUINT_HOST_RUN` of
+/// `environ`; the receipt's `ci` takes `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `GITHUB_JOB` from
+/// `environ`, or three nulls beside `host` where the run is a host run. `environ` is also the
+/// environment of the listing's Git start, and `directory` the working directory a relative path of
+/// the evidence resolves against.
+///
+/// The first turn's refusal gives the report's code, reason and completion; `Error::Os` there
+/// gives the tool failure `unreadable input: <words>`, and every other first-turn error the tool
+/// failure `malformed evidence: <words>`. A second-turn refusal overrides the first-turn ending,
+/// and a second-turn `Error::Os` or `Error::Value` gives the tool failure `unreadable receipt
+/// input: <words>`.
+///
+/// # Errors
+///
+/// `derive` returns each error of `second_turn` other than `Error::Refusal`, `Error::Os` and
+/// `Error::Value` unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn derive(
+    view: &impl RunnerView,
+    top: &Path,
+    evidence: &Path,
+    revision: Option<&Text>,
+    pinned: Pinned,
+    run: Option<&Run>,
+    runner: Runner<'_>,
+    environ: &Environ,
+    directory: &Path,
+) -> Result<(Value, Value), Error> {
+    let mut bound = Bound {
+        top,
+        environ,
+        listed: None,
+    };
+    let mut reads = Reads::new();
+    let judged = first_turn(
+        view, evidence, revision, pinned, run, runner, &mut bound, directory, &mut reads,
+    );
+    let mut taken = Inputs {
+        inputs: Object::new(),
+        provenance: Vec::new(),
+        constants: Value::Null,
+    };
+    let turned = second_turn(evidence, &judged, runner, &mut bound, &reads, &mut taken);
+    let ending = match turned {
+        Ok(()) => judged.ending,
+        Err(Error::Refusal(refusal)) => Ending::refused(&refusal),
+        Err(error @ (Error::Os(_) | Error::Value(_))) => {
+            Ending::failed(format!("unreadable receipt input: {error}"))
+        }
+        Err(other) => return Err(other),
+    };
+    let credited = ending.code == 0;
+    let reason = optional(ending.reason.as_deref());
+    let cases = Value::Object(judged.cases.clone());
+    let mut report = Object::new();
+    report.insert("code", Value::Integer(u64::from(ending.code).into()));
+    report.insert("verdict", Value::String(verdict(ending.code).into()));
+    report.insert("credited", Value::Bool(credited));
+    report.insert("reason", reason.clone());
+    report.insert("cases", cases.clone());
+    if let Some(manifest) = &judged.manifest {
+        report.insert("shards", Value::Object(manifest.clone()));
+    }
+    let executed: Vec<Value> = judged
+        .cases
+        .iter()
+        .filter(|(_, bounds)| match bounds {
+            Value::Object(bounds) => bounds.get("blocked").is_none(),
+            _ => true,
+        })
+        .map(|(name, _)| name.clone())
+        .collect::<std::collections::BTreeSet<Text>>()
+        .into_iter()
+        .map(Value::String)
+        .collect();
+    let registry = judged.registry.as_ref().map(|(registry, _)| registry);
+    let member = |key: &str| registry.and_then(|registry| registry.get(key)).cloned();
+    let host = match judged.run.as_ref().or(run).map(Run::kind) {
+        Some(RunKind::Host(host)) => Some(host.name().to_owned()),
+        _ => None,
+    };
+    let ci_value = |name: &str| match host {
+        Some(_) => Value::Null,
+        None => variable(environ, name).map_or(Value::Null, Value::String),
+    };
+    let mut receipt = Object::new();
+    receipt.insert("job", Value::String("quint".into()));
+    receipt.insert("module", Value::Null);
+    receipt.insert("lane", Value::String("quint".into()));
+    receipt.insert(
+        "revision",
+        revision.map_or(Value::Null, |revision| Value::String(revision.clone())),
+    );
+    receipt.insert("inputs", Value::Object(taken.inputs));
+    receipt.insert(
+        "tool",
+        object_of(vec![
+            ("name", Value::String("quint".into())),
+            ("provenance", Value::Array(taken.provenance)),
+        ]),
+    );
+    receipt.insert(
+        "assumptions",
+        Value::Array(
+            ASSUMPTIONS
+                .iter()
+                .map(|sentence| Value::String(Text::from(*sentence)))
+                .collect(),
+        ),
+    );
+    receipt.insert(
+        "bounds",
+        object_of(vec![
+            ("workers", member("workers").unwrap_or(Value::Null)),
+            ("constants", taken.constants),
+            ("cases", cases),
+        ]),
+    );
+    receipt.insert("completion", Value::String(ending.completion.into()));
+    receipt.insert("violation", Value::Null);
+    receipt.insert("detail", reason.clone());
+    receipt.insert(
+        "selection",
+        object_of(vec![
+            ("credited", Value::Bool(credited)),
+            ("reason", reason),
+        ]),
+    );
+    let count = if credited { executed.len() } else { 0 };
+    receipt.insert("executions", Value::Integer(count.into()));
+    receipt.insert(
+        "executed",
+        Value::Array(if credited { executed } else { Vec::new() }),
+    );
+    receipt.insert("failed", Value::Array(Vec::new()));
+    receipt.insert(
+        "blocked",
+        member("blocked").unwrap_or_else(|| Value::Object(Object::new())),
+    );
+    receipt.insert(
+        "replay",
+        Value::String("bash scripts/rust-lane.sh quint".into()),
+    );
+    receipt.insert(
+        "ci",
+        object_of(vec![
+            (CI_RUN[0], ci_value(CI_RUN[0])),
+            (CI_RUN[1], ci_value(CI_RUN[1])),
+            ("GITHUB_JOB", ci_value("GITHUB_JOB")),
+        ]),
+    );
+    if let Some(host) = host {
+        receipt.insert(
+            "host",
+            object_of(vec![(HOST_RUN, Value::String(host.into()))]),
+        );
+    }
+    Ok((Value::Object(report), Value::Object(receipt)))
+}
+
+/// `pins` gives the `cases` entries of the run in `evidence`, one line each in name order joined
+/// by a comma and a line feed: four spaces, the name as JSON, `: ` and the entry as JSON, the
+/// entry's `distinct` taken from the case's bounds for a passing TLC case.
+///
+/// # Errors
+///
+/// `pins` calls [`derive`] with the registry's `cases` map unchecked and returns its errors. A
+/// report code other than 0 gives [`Error::Refusal`] with that code and reason, and a case the
+/// runner lacks or a passing TLC case's bounds without `distinct` give [`Error::Key`].
+pub fn pins(
+    view: &impl RunnerView,
+    top: &Path,
+    evidence: &Path,
+    revision: Option<&Text>,
+    runner: Runner<'_>,
+    environ: &Environ,
+    directory: &Path,
+) -> Result<String, Error> {
+    let (report, _) = derive(
+        view,
+        top,
+        evidence,
+        revision,
+        Pinned::Unchecked,
+        None,
+        runner,
+        environ,
+        directory,
+    )?;
+    let Value::Object(report) = report else {
+        unreachable!("derive returns an object");
+    };
+    let code = match report.get("code") {
+        Some(Value::Integer(code)) => code.to_string(),
+        other => unreachable!("derive writes an integer code, not {other:?}"),
+    };
+    if code != "0" {
+        let reason = match report.get("reason") {
+            Some(Value::String(reason)) => reason.to_string(),
+            _ => String::new(),
+        };
+        let code = code.parse().unwrap_or(2);
+        return Err(Error::Refusal(Refusal::new(code_of(code), reason)));
+    }
+    let Some(Value::Object(cases)) = report.get("cases") else {
+        unreachable!("derive writes its cases as an object");
+    };
+    let mut named: Vec<&(Text, Value)> = cases.iter().collect();
+    named.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut lines = Vec::new();
+    for (name, bounds) in named {
+        let case = runner
+            .cases
+            .iter()
+            .find(|case| name.to_str() == Some(case.fields().name.as_str()))
+            .ok_or_else(|| Error::Key(name.repr()))?;
+        let distinct = if counted(case) {
+            match bounds {
+                Value::Object(bounds) => Some(
+                    bounds
+                        .get("distinct")
+                        .ok_or_else(|| Error::Key(Text::from("distinct").repr()))?,
+                ),
+                _ => return Err(Error::Type("the bounds are no object".to_owned())),
+            }
+        } else {
+            None
+        };
+        lines.push(format!(
+            "    {}: {}",
+            json::line(&Value::String(name.clone())),
+            json::line(&Value::Object(entry(case, distinct)))
+        ));
+    }
+    Ok(lines.join(",\n"))
+}
