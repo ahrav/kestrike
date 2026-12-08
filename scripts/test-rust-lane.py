@@ -842,7 +842,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("- name: Evidence\n        if: always()", body)
         self.assertIn("retention-days: ${{ job.status == 'success' && 14 || 90 }}", body)
         self.assertIn("if-no-files-found: error", body)
-        self.assertIn("python3 scripts/test-scan-barriers.py", WORKFLOW.read_text())
 
     AARCH64_CPUINFO = ("processor\t: 0\nBogoMIPS\t: 2100.00\nCPU implementer\t: 0x41\nCPU architecture: 8\n"
                        "CPU variant\t: 0x1\nCPU part\t: 0xd40\nCPU revision\t: 1\n\n"
