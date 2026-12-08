@@ -188,7 +188,7 @@ fn integer_text(value: Option<&Value>) -> Text {
     }
 }
 
-fn text_list(value: Option<&Value>) -> Vec<Text> {
+pub(super) fn text_list(value: Option<&Value>) -> Vec<Text> {
     match value {
         Some(Value::Array(items)) => items
             .iter()
@@ -565,16 +565,10 @@ pub(super) fn lane_run(
     let mut listed: Vec<Text> = Vec::new();
     if let Some(unselected) = unselected {
         if matches!(at(unselected, &["required"]), Some(Value::Bool(true))) {
-            listed.extend(
-                names(
-                    declared,
-                    &["ordinary", &krate, "required", &target, "tests"],
-                )
-                .into_iter()
-                .map(Text::from),
-            );
+            let required = ["ordinary", &krate, "required", &target, "tests"];
+            listed.extend(text_list(at(declared, &required)));
         }
-        listed.extend(names(unselected, &["names"]).into_iter().map(Text::from));
+        listed.extend(text_list(at(unselected, &["names"])));
     }
     if !among {
         listed.extend(selection.iter().cloned());

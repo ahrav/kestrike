@@ -452,6 +452,44 @@ fn a_required_worker_module_with_no_case_is_a_problem() {
 }
 
 #[test]
+fn a_required_worker_name_with_no_utf_8_spelling_is_a_missing_witness() {
+    for (kind, name) in [
+        ("modules", "worker"),
+        (
+            "tests",
+            "branch::forked_suffixes_keep_the_pending_put_prefix",
+        ),
+    ] {
+        for surrogate in [None, Some(0xdcff)] {
+            let codes = name.chars().map(u32::from).chain(surrogate);
+            let added = Text::from_code_points(codes).expect("code points of a text");
+            let scratch = Top::new();
+            scratch.edit("scripts/test-inventory.json", |inventory| {
+                let path = ["ordinary", "kestrike", "required", "sim_worker", kind];
+                match at_mut(inventory, &path) {
+                    Value::Array(items) => {
+                        let at = items
+                            .iter()
+                            .position(|item| *item == Value::String(Text::from(name)));
+                        items[at.expect("the name stands")] = Value::String(added.clone());
+                    }
+                    other => panic!("{other:?} is no list"),
+                }
+            });
+            let found = rule(&scratch, super::worker_witnesses);
+            let singular = kind.trim_end_matches('s');
+            let missing = format!(
+                "the required worker {singular} {added} names no case of crates/kestrike/src/worker.rs"
+            );
+            match surrogate {
+                None => assert_eq!(found, Vec::<String>::new()),
+                Some(_) => assert_eq!(found, [missing]),
+            }
+        }
+    }
+}
+
+#[test]
 fn an_asan_entry_with_another_module_is_two_problems() {
     let scratch = Top::new();
     scratch.edit("scripts/test-inventory.json", |inventory| {

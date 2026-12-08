@@ -21,6 +21,7 @@ use regex::Regex;
 
 use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
 use super::input::read_plain;
+use super::samples::text_list;
 use super::{Error, READ_BYTES, Registry, cited_tests};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
@@ -980,8 +981,12 @@ fn worker_witnesses(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "the ordinary kestrike entry requires no sim_worker witnesses",
         ));
     }
-    for module in names(&loaded.declared, &[&required[..], &["modules"]].concat()) {
-        if !text.contains(&format!("\"{module}::")) {
+    for module in text_list(at(
+        &loaded.declared,
+        &[&required[..], &["modules"]].concat(),
+    )) {
+        let spelled = module.to_str();
+        if !spelled.is_some_and(|module| text.contains(&format!("\"{module}::"))) {
             problems.push(text!(
                 "the required worker module ",
                 module,
@@ -989,8 +994,9 @@ fn worker_witnesses(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             ));
         }
     }
-    for test in names(&loaded.declared, &[&required[..], &["tests"]].concat()) {
-        if !text.contains(&format!("\"{test}\"")) {
+    for test in text_list(at(&loaded.declared, &[&required[..], &["tests"]].concat())) {
+        let spelled = test.to_str();
+        if !spelled.is_some_and(|test| text.contains(&format!("\"{test}\""))) {
             problems.push(text!(
                 "the required worker test ",
                 test,
