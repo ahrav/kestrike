@@ -3,14 +3,15 @@ use std::time::Duration;
 
 use crate::pre_push_checks::push::top;
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::Lane;
 use crate::rust_lane::suite::{PLANTED_ROW, body, first, made};
+use crate::rust_lane::{Lane, own_path, tool};
 use crate::rust_lane_deadline::{cut, lane_script};
 
 const LIBRARY: &str = "#!/usr/bin/env bash\nprintf -v held '%*s' 67108864 ''\n";
 
 #[test]
 fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
+    let Some(host) = tool::host() else { return };
     let lane = Lane::new();
     let stop = cut(&lane_script(), &["stop_group"]);
     let record = lane.path("peak-rss.txt");
@@ -24,8 +25,8 @@ fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
     executable(
         &leader,
         &format!(
-            "#!/usr/bin/env bash\n{} run {} &\nwait\n",
-            shell_word(&top().join("scripts/peak-rss.py")),
+            "#!/usr/bin/env bash\n{} . peak-rss run {} &\nwait\n",
+            shell_word(&tool::peak_binary(&host)),
             shell_word(&binary)
         ),
     );
@@ -58,7 +59,9 @@ fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
 
 #[test]
 fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
+    let Some(host) = tool::host() else { return };
     let lane = Lane::new();
+    tool::stand_in_peak(lane.dir(), &host, None);
     let script = lane_script();
     let workspace = body(&script, "workspace");
     let run = first("(?m)^  RUN=\\(env \"\\$RUNNER=([^\"\\n]+)\"", workspace);
@@ -74,19 +77,21 @@ fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
             shell_word(Path::new(PLANTED_ROW))
         ),
     );
+    let runner_variable = cut(&script, &["runner_variable"]);
+    let invoke = format!(
+        "set -eu\n{runner_variable}\nrunner_variable\nread -r -a runner <<< \"{}\"\nexec \"${{runner[@]}}\" \"$1\"",
+        &run[1]
+    );
     let mut seen = Vec::new();
     for binary in [library, later] {
         let mut bash = lane.command("bash");
-        bash.args([
-            "-c",
-            "read -r -a runner <<< \"$1\"; exec \"${runner[@]}\" \"$2\"",
-            "runner",
-            &run[1],
-        ])
-        .arg(&binary)
-        .current_dir(top())
-        .env("PEAK_RSS_RECORD", evidence.join("peak-rss.txt"))
-        .env("PEAK_RSS_BESIDE", "kept");
+        bash.args(["-c", &invoke, "runner"])
+            .arg(&binary)
+            .current_dir(top())
+            .env("PATH", own_path())
+            .env("EVIDENCE", &evidence)
+            .env("PEAK_RSS_RECORD", evidence.join("peak-rss.txt"))
+            .env("PEAK_RSS_BESIDE", "kept");
         let ran = lane.run(bash);
         assert_eq!(
             (ran.code, ran.stderr.as_str()),
@@ -98,7 +103,7 @@ fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
     }
     let bound = cut(&script, &["peak_bound"]);
     let mut bash = lane.command("bash");
-    bash.current_dir(top()).args(["-c", &format!(
+    bash.current_dir(lane.dir()).args(["-c", &format!(
         "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"$1\"; }}\nLIBRARY_PEAK_MIB=32\nUNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+')\n{bound}\npeak_bound\n"
     )]);
     let judged = lane.run(bash);

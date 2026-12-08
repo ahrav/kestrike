@@ -61,7 +61,7 @@ impl Writer {
 }
 
 /// Each `case.qnt` text is the case module of one directed and one seeded trace of the model.
-const WRITERS: [Writer; 14] = [
+const WRITERS: [Writer; 17] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -491,6 +491,88 @@ const WRITERS: [Writer; 14] = [
             "module readCase {\n  import read(BOUND = 24, COMMANDS = 9, AHEAD = 7).* from \"./read\"\n  action \
              walk = {\n    nondet k = 1.to(COMMANDS).oneOf()\n    nondet roll = 1.to(6).oneOf()\n    any {admit, \
              grant, terminal(k, roll > 1), all {turn >= 18, cancel}}\n  }\n}\n",
+        ),
+    },
+    Writer {
+        tool: "extent_fixtures",
+        style: Style::Record,
+        count: 10,
+        recipes: &["bestFit", "fullIndexDrop", "fallback", "notHeld"],
+        flagged: None,
+        model: "extent",
+        fixtures: "crates/kestrike/src/storage/extent/replay_fixtures",
+        directed: (
+            "fallback",
+            "module extentCase {\n  import extent(BOUND = 15).* from \"./extent\"\n  action recipe = any {\n    \
+             all { Set(0, 1, 2, 3, 4, 5, 10, 11, 12, 13).contains(turn), reserve(1) },\n    all { \
+             Set(6).contains(turn), release(0, 1) },\n    all { Set(7).contains(turn), release(1, 1) },\n    \
+             all { Set(8).contains(turn), release(3, 1) },\n    all { Set(9).contains(turn), release(4, 1) \
+             },\n    all { Set(14).contains(turn), reserve(2) },\n  }\n}\n",
+        ),
+        seeded: (
+            "step_c",
+            "module extentCase {\n  import extent(BOUND = 24).* from \"./extent\"\n}\n",
+        ),
+    },
+    Writer {
+        tool: "pool_fixtures",
+        style: Style::Record,
+        count: 12,
+        recipes: &[
+            "heldThroughDrop",
+            "olderIncarnation",
+            "retire",
+            "quarantine",
+            "posting",
+            "exhausted",
+        ],
+        flagged: None,
+        model: "pool",
+        fixtures: "crates/kestrike/src/storage/device/pool_replay_fixtures",
+        directed: (
+            "exhausted",
+            "module poolCase {\n  import pool(BOUND = 14).* from \"./pool\"\n  action recipe = any {\n    all { \
+             Set(0, 2).contains(turn), acquire },\n    all { Set(1, 3).contains(turn), post },\n    all { \
+             Set(4).contains(turn), handoff(0) },\n    all { Set(5).contains(turn), ret(2, 0) },\n    all { \
+             Set(6).contains(turn), ret(0, 1) },\n    all { Set(7, 8).contains(turn), ret(0, 0) },\n    all { \
+             Set(9).contains(turn), complete(1) },\n    all { Set(10).contains(turn), store(1) },\n    all { \
+             Set(11).contains(turn), restore(1) },\n    all { Set(12).contains(turn), view(1) },\n    all { \
+             Set(13).contains(turn), drop(1) },\n  }\n}\n",
+        ),
+        seeded: (
+            "step_c",
+            "module poolCase {\n  import pool(BOUND = 16).* from \"./pool\"\n}\n",
+        ),
+    },
+    Writer {
+        tool: "visit_fixtures",
+        style: Style::Record,
+        count: 8,
+        recipes: &[
+            "three_extents",
+            "right_held",
+            "beside",
+            "direct",
+            "step_a",
+            "step_b",
+            "step_c",
+            "step_d",
+        ],
+        flagged: None,
+        model: "visit",
+        fixtures: "crates/kestrike/src/storage/visit_replay_fixtures",
+        directed: (
+            "beside",
+            "module visitCase {\n  import visit(BOUND = 17).* from \"./visit\"\n  action recipe = any {\n    all { \
+             Set(0).contains(turn), publish(0, 3, true) },\n    all { Set(1).contains(turn), publish(1, 2, false) \
+             },\n    all { Set(2).contains(turn), invalidate(0) },\n    all { Set(3, 13).contains(turn), certify \
+             },\n    all { Set(4, 8, 9, 10, 12, 14, 15, 16).contains(turn), visit },\n    all { \
+             Set(5).contains(turn), read },\n    all { Set(6).contains(turn), publish(0, 1, false) },\n    all { \
+             Set(7).contains(turn), release },\n    all { Set(11).contains(turn), invalidate(1) },\n  }\n}\n",
+        ),
+        seeded: (
+            "step_c",
+            "module visitCase {\n  import visit(BOUND = 16).* from \"./visit\"\n}\n",
         ),
     },
 ];

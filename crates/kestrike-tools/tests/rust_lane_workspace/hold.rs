@@ -1,14 +1,18 @@
 use std::fs;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::pre_push_checks::push::top;
-use crate::restart::{executable, shell_word};
 use crate::rust_lane::peak_attempt::PeakAttempt as P;
 use crate::rust_lane::suite::{
     Act, Arranged, EARLIER, LISTINGS, Suite, assert_the_case_that_mounts_ran_ahead_of_the_suite,
     assert_the_lane_judged_the_runner_s_rows, behind_the_unheld_step, first, held_domain,
 };
+
+fn held_suite() -> Option<Suite> {
+    let suite = Suite::new()?;
+    suite.stand_in_peak(None);
+    Some(suite)
+}
 
 fn evidence() -> Act {
     Act::WriteUnder("EVIDENCE".into(), "peak-rss.txt".into())
@@ -16,8 +20,9 @@ fn evidence() -> Act {
 
 #[test]
 fn a_held_test_process_writes_no_peak_record_through_the_evidence_directory_it_inherits() {
+    let Some(suite) = held_suite() else { return };
     assert_the_lane_judged_the_runner_s_rows(
-        &Suite::new(),
+        &suite,
         &[
             ("the inherited evidence directory", evidence()),
             (
@@ -51,8 +56,9 @@ fn a_held_test_process_writes_no_peak_record_through_the_evidence_directory_it_i
 
 #[test]
 fn a_held_test_process_reaches_no_peak_record_by_the_record_s_fixed_name() {
+    let Some(suite) = held_suite() else { return };
     assert_the_lane_judged_the_runner_s_rows(
-        &Suite::new(),
+        &suite,
         &[
             (
                 "the name above the manifest",
@@ -85,8 +91,9 @@ fn a_held_test_process_reaches_no_peak_record_by_the_record_s_fixed_name() {
 
 #[test]
 fn a_held_test_process_finds_no_peak_record_through_the_runner_s_entry_in_proc() {
+    let Some(suite) = held_suite() else { return };
     assert_the_lane_judged_the_runner_s_rows(
-        &Suite::new(),
+        &suite,
         &[
             ("the runner's environment", Act::Peak(P::RunnerEnvironment)),
             ("the runner's root", Act::Peak(P::RunnerRoot)),
@@ -107,24 +114,17 @@ fn the_workspace_suite_runs_unheld_where_the_process_that_tries_the_hold_does_no
     if !held_domain() {
         return;
     }
-    let suite = Suite::new();
-    let lane = suite.lane();
-    let mut find = lane.command("bash");
-    find.args(["-c", "type -P python3"]);
-    let python = lane.run(find);
-    assert_eq!(python.code, Some(0), "{python:?}");
-    let python = Path::new(python.stdout.trim());
-    executable(
-        &lane.bin().join("python3"),
-        &format!(
-            "#!/usr/bin/env bash\nif [[ ${{1-}} == -c && ${{!#}} == */peak-rss.py.holds.* ]]; then\n  exec sleep 600\nfi\nexec -a \"$0\" {} \"$@\"\n",
-            shell_word(python)
-        ),
-    );
-    let runner = fs::read_to_string(top().join("scripts/peak-rss.py")).expect("read the runner");
-    let bound: u64 = first(r"(?m)^PROBE_SECONDS = (\d+)$", &runner)[1]
-        .parse()
-        .unwrap();
+    let Some(suite) = Suite::new() else { return };
+    let runner = fs::read_to_string(top().join("crates/kestrike-tools/src/peak_rss/hold.rs"))
+        .expect("read the hold probe");
+    let bound: u64 = first(
+        r"(?m)^pub\(super\) const PROBE_SECONDS: u64 = (\d+);$",
+        &runner,
+    )[1]
+    .parse()
+    .unwrap();
+    let roles = crate::peak_rss::files();
+    suite.stand_in_peak(Some((&roles.0.join("prober"), bound)));
     let started = Instant::now();
     let ran = suite.run(&Arranged::new(&[(
         "the inherited evidence directory",
@@ -140,7 +140,7 @@ fn the_workspace_suite_runs_unheld_where_the_process_that_tries_the_hold_does_no
     assert_eq!(
         ran.stderr,
         format!(
-            "peak-rss.py: a process started with {} held did not end in {bound} seconds\n",
+            "peak-rss: a process started with {} held did not end in {bound} seconds\n",
             evidence.display()
         )
     );

@@ -5,9 +5,9 @@ use kestrike_tools::json::Value;
 use kestrike_tools::python::hexdigest;
 
 use crate::pre_push_checks::push::top;
-use crate::rust_lane::Lane;
 use crate::rust_lane::receipt::{credit, items, member, parsed, string};
 use crate::rust_lane::suite::{first, made};
+use crate::rust_lane::{Lane, tool};
 use crate::rust_lane_deadline::{cut, lane_script};
 use crate::rust_lane_hosts::new_file;
 
@@ -98,6 +98,7 @@ fn row(process: &str, kib: i64) -> String {
 
 #[test]
 fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
+    let Some(host) = tool::host() else { return };
     let script = lane_script();
     let bound = cut(&script, &["peak_bound"]);
     let mib: i64 = first(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$", &script)[1]
@@ -193,8 +194,10 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         if let Some(data) = &data {
             new_file(&lane.path("evidence/peak-rss.txt"), data);
         }
+        let fixture = lane.path("workspace");
+        tool::stand_in_peak(&fixture, &host, None);
         let mut bash = lane.command("bash");
-        bash.current_dir(top()).args(["-c", &format!(
+        bash.current_dir(fixture).args(["-c", &format!(
             "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"${{1#- }}\"; }}\nLIBRARY_PEAK_MIB={mib}\n{processes}\n{bound}\npeak_bound\n"
         )]);
         let judged = lane.run(bash);
@@ -215,10 +218,26 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         if code != 0 && data.is_some() {
             let said = judged
                 .stdout
-                .trim_end_matches('\n')
-                .rsplit('\n')
-                .next()
-                .unwrap();
+                .lines()
+                .last()
+                .expect("the lane gives a reason");
+            if name == "bytes that are no UTF-8" {
+                let prefix = "peak-rss.txt is not UTF-8 text: ";
+                assert!(
+                    said.strip_prefix(prefix)
+                        .is_some_and(|detail| !detail.is_empty()),
+                    "{said}"
+                );
+                assert_eq!(refusals.len(), 1, "{refusals:?}");
+                let credit_prefix = format!("{reason}: {prefix}");
+                assert!(
+                    refusals[0]
+                        .strip_prefix(&credit_prefix)
+                        .is_some_and(|detail| !detail.is_empty()),
+                    "{refusals:?}"
+                );
+                continue;
+            }
             reason.push_str(&format!(": {said}"));
         }
         assert_eq!(

@@ -3,14 +3,18 @@
 #![cfg(target_os = "linux")]
 
 mod checks;
+mod corpus;
 mod errors;
 mod fixture;
 mod group;
 mod hold;
 mod raw;
+mod recorder;
+mod replay;
 mod roles;
 mod runs;
 mod start;
+mod tool;
 
 use crate::{
     restart::{bounded, executable, shell_token, shell_word},
@@ -28,7 +32,7 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(60);
 const PLACE: &str = "KESTRIKE_PEAK_CASE";
 
-fn files() -> Scratch {
+pub(crate) fn files() -> Scratch {
     let root = Scratch::new("peak");
     for role in ["runner", "memory", "prober", "changer"] {
         let script = format!(
