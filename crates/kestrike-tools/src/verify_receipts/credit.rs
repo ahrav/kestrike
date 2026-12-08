@@ -9,6 +9,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
+use super::admit::quint_blocks;
 use super::checker::PROFILED;
 use super::completion::Completion;
 use super::controls::control_gaps;
@@ -22,8 +23,8 @@ use super::shared::{READ_LIMIT, spelled};
 use super::values::{items, key, member, members, said};
 use super::workspace::{bound_bytes, contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
-use crate::qualified_envelope::Domain;
 use crate::peak_rss::verdict;
+use crate::qualified_envelope::Domain;
 use crate::text::text;
 use crate::{python, tla_check};
 
@@ -48,9 +49,6 @@ pub trait CheckerAnswers {
         expected: &Value,
         module: &Text,
     ) -> Result<Vec<Value>, Fault>;
-    /// `blocked_cases` returns the cases that the external gates of the Quint declaration
-    /// `declared` withhold: an object from each withheld case to its gate.
-    fn blocked_cases(&mut self, declared: &Value) -> Result<Object, Fault>;
 }
 
 /// `UnheldGap` returns why the bytes of the workspace lane's `unheld.txt` that the receipt's
@@ -87,10 +85,6 @@ pub struct Lane<'a> {
     pub evidence_files: &'a [Text],
     /// When a selection judge writes the lane's report, it evaluates the selection under `cfg`.
     pub cfg: Option<&'a str>,
-    /// The Quint records that the Quint declaration's external gates withhold: an object from a
-    /// record's id to an object from each withheld case to its gate. Other lanes use an empty
-    /// object.
-    pub withheld: &'a Object,
     /// The inventory's qualified lanes that name a test target.
     pub qualified: &'a [Text],
     /// The inventory's qualified fuzz lanes.
@@ -194,9 +188,9 @@ fn sorted(members: &Object) -> Vec<&(Text, Value)> {
     members
 }
 
-/// `blocked_lines` returns one line for each case that `withheld` holds, in the order of the
-/// records' ids and then of the cases' names: `- <record>: <case> withheld at <gate>; no
-/// credit`. `withheld` maps a record's id to an object from each withheld case to its gate.
+/// `blocked_lines` returns one line for each case that `withheld`, the object of
+/// [`quint_blocks`], holds, in the order of the records' ids and then of the cases' names:
+/// `- <record>: <case> withheld at <gate>; no credit`.
 ///
 /// # Errors
 ///
@@ -470,7 +464,11 @@ fn record_refusals(
     let tests = member(record, "tests")?;
     for test in iterated(tests)?.iter() {
         if executed.lacks(test)? {
-            refusals.refuse_record("missing-result", id, text!(said(test), " has no ok outcome"));
+            refusals.refuse_record(
+                "missing-result",
+                id,
+                text!(said(test), " has no ok outcome"),
+            );
         }
     }
     let controls = member(record, "controls")?;
@@ -498,7 +496,7 @@ fn record_refusals(
 }
 
 /// `lane_records` returns the records of `catalog` whose `job` is the lane's and whose id
-/// `lane.withheld` leaves out. When `modules` is `Some`, a record also needs a `module` in `modules`
+/// `blocks` leaves out. When `modules` is `Some`, a record also needs a `module` in `modules`
 /// if `lane.module` is `Some`, or a null or absent `module` if it is `None`.
 ///
 /// # Errors
@@ -510,6 +508,7 @@ fn record_refusals(
 fn lane_records<'a>(
     catalog: &'a Value,
     lane: &Lane<'_>,
+    blocks: &Object,
     modules: Option<&[Text]>,
 ) -> Result<Vec<&'a Value>, Fault> {
     let mut records = Vec::new();
@@ -517,7 +516,7 @@ fn lane_records<'a>(
         if !matches!(member(record, "job")?, Value::String(job) if job == lane.job) {
             continue;
         }
-        if matches!(key(member(record, "id")?)?, Value::String(id) if lane.withheld.get_text(id).is_some())
+        if matches!(key(member(record, "id")?)?, Value::String(id) if blocks.get_text(id).is_some())
         {
             continue;
         }
@@ -567,7 +566,7 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 /// of the rules below, in their order. A keyed lane, Loom or a profiled checker, takes a module
 /// filter: the records whose module [`credited_modules`] names when `lane.module` is `Some`,
 /// and the records with a null or absent module when it is `None`. A Quint lane excludes
-/// records that `lane.withheld` names.
+/// records that [`quint_blocks`] names.
 ///
 /// 1. `uncovered-lane`, under the lane's name, for a lane outside the enveloped domains with
 ///    zero records.
@@ -611,7 +610,12 @@ pub fn credit<'a>(
         Some(module) if keyed => credited_modules(job, module, answers)?,
         _ => Vec::new(),
     };
-    let records = lane_records(catalog, lane, keyed.then_some(&modules))?;
+    let blocks = if job == "quint" {
+        quint_blocks(lane.top, catalog)?
+    } else {
+        Object::new()
+    };
+    let records = lane_records(catalog, lane, &blocks, keyed.then_some(&modules))?;
     let enveloped = Domain::from_name(job);
     if records.is_empty() && enveloped.is_none() {
         let name = match lane.module {
@@ -623,7 +627,12 @@ pub fn credit<'a>(
     }
     let revision = get(held, "revision");
     if !matches!(revision, Value::String(revision) if revision == lane.revision) {
-        let reason = text!("receipt revision ", shown(revision), ", expected ", lane.revision);
+        let reason = text!(
+            "receipt revision ",
+            shown(revision),
+            ", expected ",
+            lane.revision
+        );
         refusals.refuse("unbound-revision", reason);
     }
     let module = lane.module.cloned().map_or(Value::Null, Value::String);
@@ -661,9 +670,9 @@ pub fn credit<'a>(
         selection_refusals(lane, receipt, completed, &mut refusals)?;
     } else {
         let detail = held.get("detail").filter(|detail| python::truthy(detail));
-        let reason = detail.cloned().unwrap_or_else(|| {
-            Value::String(text!("completion ", shown(recorded)))
-        });
+        let reason = detail
+            .cloned()
+            .unwrap_or_else(|| Value::String(text!("completion ", shown(recorded))));
         refusals.refuse_value(incomplete_code(completion), reason);
     }
     if filled(held, "failed") {

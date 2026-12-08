@@ -64,6 +64,7 @@ pub use controls::{control_gaps, control_runs};
 #[cfg(target_os = "linux")]
 pub use credit::{
     CheckerAnswers, Lane, Refused, UnheldGap, Workspace, blocked_lines, credit, credited_modules,
+    peak_gap,
 };
 pub use entry::{run, serve};
 #[cfg(target_os = "linux")]

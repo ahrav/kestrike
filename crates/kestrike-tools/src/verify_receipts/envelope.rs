@@ -335,8 +335,7 @@ pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
                 text!("the install ", shown(install), " names no path"),
             )
         })?;
-    let resolved =
-        |path: &Path| paths::resolve(path).map_err(|error| Fault::system(path, &error));
+    let resolved = |path: &Path| paths::resolve(path).map_err(|error| Fault::system(path, &error));
     let installs = resolved(top)?.join(INSTALLS);
     let record = resolved(&resolved(top)?.join(name))?;
     let committed = resolved(&installs)? == installs
@@ -481,12 +480,7 @@ pub fn envelope_gaps(
                     .filter(|name| !filled(&record, name))
                     .collect();
                 if !unfilled.is_empty() {
-                    gaps.push(text!(
-                        "the envelope's ",
-                        *field,
-                        " lacks ",
-                        names(unfilled)
-                    ));
+                    gaps.push(text!("the envelope's ", *field, " lacks ", names(unfilled)));
                 }
             }
             Admissible::Exactly(value) => {
@@ -655,12 +649,10 @@ pub fn console_gaps(receipt: &Value, evidence: &Path, ids: &[Text]) -> Result<Ve
     let mut kept = console_reports(&lines);
     kept.truncate(REPORT_BOUND);
     let recorded = match get(&guest, "reports") {
-        Value::Array(recorded) => {
-            recorded.len() == kept.len()
-                && recorded.iter().zip(&kept).all(
-                    |(recorded, report)| matches!(recorded, Value::String(text) if *text == *report),
-                )
-        }
+        Value::Array(recorded) => recorded.len() == kept.len()
+            && recorded.iter().zip(&kept).all(
+                |(recorded, report)| matches!(recorded, Value::String(text) if *text == *report),
+            ),
         other => !python::truthy(other) && kept.is_empty(),
     };
     if !recorded {
@@ -811,7 +803,8 @@ pub fn guest_gaps(receipt: &Value, envelope: &Object, ids: &[Text]) -> Result<Ve
     if filled(guest, "console_truncated") {
         gaps.push(Text::from("the guest console passed its log's bound"));
     }
-    let grouped = |report: &Cow<'_, str>| report.starts_with("controller ") && report.contains(" group ");
+    let grouped =
+        |report: &Cow<'_, str>| report.starts_with("controller ") && report.contains(" group ");
     if !plain.iter().any(grouped) {
         gaps.push(Text::from(
             "the guest reports name no controller with its IOMMU group",
@@ -850,8 +843,7 @@ fn fact_gap(ready: &Value) -> Option<Text> {
             !fact.is_some_and(|(_, value)| !value.is_empty())
         })
         .collect();
-    (!unstated.is_empty())
-        .then(|| text!("the guest's ready facts state no ", names(unstated)))
+    (!unstated.is_empty()).then(|| text!("the guest's ready facts state no ", names(unstated)))
 }
 
 /// `setting_gaps` returns the gaps of the guest record's identity, input digests, QEMU version,
@@ -969,7 +961,13 @@ pub fn qualification_gaps(
             if executed.lacks(test)? {
                 refusals.push((
                     "missing-result",
-                    text!("the ", target, " control ", said(test), " has no ok outcome"),
+                    text!(
+                        "the ",
+                        target,
+                        " control ",
+                        said(test),
+                        " has no ok outcome"
+                    ),
                 ));
             }
         }
