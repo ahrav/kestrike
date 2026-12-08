@@ -422,6 +422,17 @@ fn a_tagged_payload_counts_as_a_level_of_nesting() {
             };
             assert_eq!(got, expected, "{tag}: {containers} containers");
         }
+        for (arrays, expected) in [
+            (998, Err(Class::TypeError)),
+            (999, Err(Class::RecursionError)),
+        ] {
+            let mut object = Object::new();
+            object.insert("#bigint", Value::Array(Vec::new()));
+            let value =
+                (0..arrays).fold(Value::Object(object), |inner, _| Value::Array(vec![inner]));
+            let got = plain(&value).map(|_| ()).map_err(|refusal| refusal.class());
+            assert_eq!(got, expected, "#bigint behind {arrays} arrays");
+        }
     });
     reads
         .expect("a thread starts")

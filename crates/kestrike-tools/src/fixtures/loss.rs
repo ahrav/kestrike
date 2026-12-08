@@ -121,6 +121,7 @@ fn object_of(object: &Object, depth: usize) -> Result<Plain, Refusal> {
     let mut members = object.iter();
     if let (Some((key, held)), None) = (members.next(), members.next()) {
         if *key == "#bigint" {
+            level(held, depth + 1)?;
             return integer(held);
         }
         if *key == "#map" {
