@@ -1,11 +1,9 @@
+use std::io::Write as _;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
-use std::sync::mpsc;
-use std::time::Duration;
 
-use crate::chaos_contract::reads::Files;
-use crate::chaos_contract::{Arguments, Checker, EVIDENCE_BOUND};
+use crate::chaos_contract::{Arguments, Checker};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -38,132 +36,105 @@ fn fifo(path: &Path) {
     assert!(made.status.success(), "{made:?}");
 }
 
+/// The frozen script under Python 3.9.25 read a receipt of 991 nested arrays and printed this
+/// refusal for one of 992.
 #[test]
-fn a_receipt_nested_past_the_bound_ends_the_read_of_the_receipts() {
+fn a_receipt_nested_past_the_recursion_limit_ends_the_read_of_the_receipts() {
     let scratch = Scratch::new("chaos-contract-receipt-files");
     let receipts = scratch.0.join("receipts");
     std::fs::create_dir_all(receipts.join("r")).expect("a run directory");
     let given = scratch.0.join("given");
     symlink(&receipts, &given).expect("a link to the receipts");
     let file = receipts.join("r").join("s.json");
-    std::fs::write(&file, nested(256)).expect("a receipt");
-    let (runs, _) = checker(&given).read_receipts().expect("256 levels read");
+    std::fs::write(&file, nested(991)).expect("a receipt");
+    let (runs, _) = checker(&given).read_receipts().expect("991 levels read");
     assert_eq!(runs.len(), 1);
-    std::fs::write(&file, nested(257)).expect("a receipt");
+    std::fs::write(&file, nested(992)).expect("a receipt");
     let refused = checker(&given)
         .read_receipts()
-        .expect_err("257 levels refused");
+        .expect_err("992 levels refused");
     let line = format!(
-        "validate_contract: cannot read receipts under {}: ValueError: the document nests deeper \
-         than the parser reads",
+        "validate_contract: cannot read receipts under {}: RecursionError: maximum recursion depth \
+         exceeded while decoding a JSON array from a unicode string",
         given.display()
     );
     assert_eq!(refused.line().to_string(), line);
 }
 
 #[test]
-fn a_receipt_past_the_evidence_bound_ends_the_check_with_the_bound_refusal() {
+fn a_receipt_that_fails_to_read_is_refused_with_python_words() {
     let scratch = Scratch::new("chaos-contract-receipt-files");
     let receipts = scratch.0.join("receipts");
     std::fs::create_dir_all(receipts.join("r")).expect("a run directory");
     let file = receipts.join("r").join("s.json");
-    std::fs::File::create(&file)
-        .and_then(|made| made.set_len(EVIDENCE_BOUND + 1))
-        .expect("a sparse receipt one byte past the bound");
-    let refused = checker(&receipts)
-        .read_receipts()
-        .expect_err("a receipt past the bound");
-    let line = format!(
-        "validate_contract: {} holds more than {EVIDENCE_BOUND} bytes",
-        file.display()
+    let refusal = |data: &[u8]| {
+        std::fs::write(&file, data).expect("a receipt");
+        let refused = checker(&receipts).read_receipts().expect_err("a refusal");
+        let lead = format!(
+            "validate_contract: cannot read receipts under {}: ",
+            receipts.display()
+        );
+        let line = refused.line().to_string();
+        line.strip_prefix(&lead).expect("the lead").to_owned()
+    };
+    assert_eq!(
+        refusal(b"{\"key\": \xff}"),
+        "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 8: invalid start byte"
     );
-    assert_eq!(refused.line().to_string(), line);
+    assert_eq!(
+        refusal(b"{\"key\": }"),
+        "JSONDecodeError: Expecting value: line 1 column 9 (char 8)"
+    );
 }
 
 #[test]
 fn a_history_identity_sorts_keys_and_cuts_lines_where_python_cuts_them() {
+    let scratch = Scratch::new("chaos-contract-receipt-files");
+    let path = scratch.0.join("history.jsonl");
+    let identity = |data: &[u8]| {
+        std::fs::write(&path, data).expect("a history");
+        history(&path).expect("no refusal")
+    };
     let data = " { \"op\" : 1 }\r\n\r\n{\"b\": [2, 1.5], \"a\": null}\u{2028}\
                 {\"z\": 1, \"y\": {\"d\": 0, \"c\": 1}}\n   \n";
     let canonical =
         hexdigest(b"{\"op\":1}\n{\"a\":null,\"b\":[2,1.5]}\n{\"y\":{\"c\":1,\"d\":0},\"z\":1}");
-    assert_eq!(
-        history(Some(data.as_bytes().to_vec())).expect("no refusal"),
-        Some(Text::from(canonical))
-    );
-    assert_eq!(
-        history(Some(b" \n\t\n".to_vec())).expect("no refusal"),
-        Some(Text::from(hexdigest(b"")))
-    );
-    assert_eq!(history(None).expect("no refusal"), None);
-}
-
-#[test]
-fn a_history_line_nested_300_levels_hashes_and_one_past_the_reader_gives_no_identity() {
+    assert_eq!(identity(data.as_bytes()), Some(Text::from(canonical)));
+    assert_eq!(identity(b" \n\t\n"), Some(Text::from(hexdigest(b""))));
     let deep = nested(300);
     assert_eq!(
-        history(Some(deep.clone().into_bytes())).expect("no refusal"),
+        identity(deep.as_bytes()),
         Some(Text::from(hexdigest(deep.as_bytes())))
     );
-    assert_eq!(
-        history(Some(nested(1100).into_bytes())).expect("no refusal"),
-        None
-    );
+    assert_eq!(identity(nested(1100).as_bytes()), None);
+    assert_eq!(identity(b"{\"a\": 1}\n{bad\n"), None);
+    assert_eq!(identity(&[0xff, b'\n']), None);
+    std::fs::remove_file(&path).expect("the history leaves");
+    assert_eq!(history(&path).expect("no refusal"), None);
 }
 
 #[test]
-fn a_history_line_that_is_no_json_gives_no_identity() {
-    assert_eq!(
-        history(Some(b"{\"a\": 1}\n{bad\n".to_vec())).expect("no refusal"),
-        None
-    );
-    assert_eq!(history(Some(vec![0xff, b'\n'])).expect("no refusal"), None);
-}
-
-#[test]
-fn a_first_read_keeps_the_bytes_its_digest_was_taken_from() {
+fn a_history_is_read_as_it_stands_through_a_link_and_from_a_fifo_with_a_writer() {
     let scratch = Scratch::new("chaos-contract-receipt-files");
-    let path = scratch.0.join("history.jsonl");
-    std::fs::write(&path, b"{\"a\": 1}\n").expect("a history");
-    let mut files = Files::new();
-    let (digest, data) = files.sha256_kept(&path).expect("no refusal");
-    std::fs::write(&path, b"{\"a\": 2}\n").expect("a second history");
-    assert_eq!(digest, Some(hexdigest(b"{\"a\": 1}\n")));
-    assert_eq!(data, Some(b"{\"a\": 1}\n".to_vec()));
-}
-
-#[test]
-fn a_read_after_a_digest_ask_gives_bytes_only_where_their_digest_is_the_first() {
-    let scratch = Scratch::new("chaos-contract-receipt-files");
-    let path = scratch.0.join("history.jsonl");
-    std::fs::write(&path, b"{\"a\": 1}\n").expect("a history");
-    let mut files = Files::new();
-    let first = files.sha256_file(&path).expect("no refusal");
-    assert_eq!(
-        files.sha256_kept(&path).expect("no refusal"),
-        (first.clone(), Some(b"{\"a\": 1}\n".to_vec()))
-    );
-    std::fs::write(&path, b"{\"a\": 2}\n").expect("a second history");
-    assert_eq!(
-        files.sha256_kept(&path).expect("no refusal"),
-        (first.clone(), None)
-    );
-    std::fs::File::create(&path)
-        .and_then(|made| made.set_len(EVIDENCE_BOUND + 1))
-        .expect("a sparse history one byte past the bound");
-    assert_eq!(files.sha256_kept(&path).expect("no refusal"), (first, None));
-}
-
-#[test]
-fn a_history_that_is_a_fifo_gives_no_bytes_within_30_seconds() {
-    let scratch = Scratch::new("chaos-contract-receipt-files");
-    let piped = scratch.0.join("history.jsonl");
+    let target = scratch.0.join("target");
+    std::fs::write(&target, b"{\"a\": 1}\n").expect("a history");
+    let link = scratch.0.join("history.jsonl");
+    symlink("target", &link).expect("a link");
+    let first = Some(Text::from(hexdigest(b"{\"a\":1}")));
+    assert_eq!(history(&link).expect("no refusal"), first);
+    std::fs::write(&target, b"{\"a\": 2}\n").expect("a second history");
+    let second = Some(Text::from(hexdigest(b"{\"a\":2}")));
+    assert_eq!(history(&link).expect("no refusal"), second);
+    let piped = scratch.0.join("piped");
     fifo(&piped);
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(Files::new().sha256_kept(&piped));
+    let sent = piped.clone();
+    let writer = std::thread::spawn(move || {
+        let mut pipe = std::fs::OpenOptions::new()
+            .write(true)
+            .open(sent)
+            .expect("the FIFO opens for writing");
+        pipe.write_all(b"{\"a\": 1}\n").expect("the writer sends");
     });
-    let kept = receiver
-        .recv_timeout(Duration::from_secs(30))
-        .expect("the read of a FIFO with no writer returns within 30 seconds");
-    assert_eq!(kept.expect("no refusal"), (None, None));
+    assert_eq!(history(&piped).expect("no refusal"), first);
+    writer.join().expect("the writer ends");
 }

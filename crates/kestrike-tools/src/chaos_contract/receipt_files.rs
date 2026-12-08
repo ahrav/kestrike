@@ -8,7 +8,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::chaos_contract::Checker;
-use crate::chaos_contract::reads::{Refusal, memory, parsed, regular, resolved};
+use crate::chaos_contract::python_text::{SYSTEM_CLASSES, system, unencodable};
+use crate::chaos_contract::reads::{
+    RECEIPT_DEPTH, RECORD_DEPTH, Refusal, document, memory, resolved, text_of,
+};
 use crate::chaos_contract::run::Run;
 use crate::chaos_contract::values::{Rows, as_dict, get, is_string, text};
 use crate::chaos_judges::core::row_digest;
@@ -18,9 +21,9 @@ use crate::python::{equal, hex, str_3_9};
 use crate::text::{strip_str, text};
 use sha2::{Digest as _, Sha256};
 
-/// The receipt reader reports errors of these classes as `cannot read receipts under`.
-const CAUGHT: [&str; 6] = [
-    "OSError",
+/// The receipt reader reports errors of these classes and of [`SYSTEM_CLASSES`] as `cannot read
+/// receipts under`.
+const CAUGHT: [&str; 5] = [
     "ValueError",
     "UnicodeEncodeError",
     "UnicodeDecodeError",
@@ -28,12 +31,12 @@ const CAUGHT: [&str; 6] = [
     "RecursionError",
 ];
 
-fn failed(error: io::Error) -> Refusal {
-    Refusal::failed(text!("OSError: ", error.to_string()))
+fn failed(path: &Path, error: &io::Error) -> Refusal {
+    Refusal::raised_by(&system(error, Some(&Text::from_os(path.as_os_str()))))
 }
 
 fn path_failed(error: PathError) -> Refusal {
-    Refusal::failed(text!("OSError: ", error.error().to_string()))
+    failed(error.path(), error.error())
 }
 
 fn is_link(path: &Path) -> Result<bool, Refusal> {
@@ -51,6 +54,7 @@ fn is_file(path: &Path) -> Result<bool, Refusal> {
 /// `listing` gives a directory's entries in code point order of their names.
 fn listing(directory: &Path) -> Result<Vec<(Text, PathBuf)>, Refusal> {
     let mut entries = Vec::new();
+    let failed = |error: io::Error| failed(directory, &error);
     for entry in fs::read_dir(directory).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         entries.push((Text::from_os(&entry.file_name()), entry.path()));
@@ -79,6 +83,7 @@ fn caught(words: &Text) -> Option<(Text, Text)> {
     let (class, said) = words.partition(b':');
     CAUGHT
         .iter()
+        .chain(&SYSTEM_CLASSES)
         .any(|name| class == *name)
         .then_some((class, said))
 }
@@ -96,9 +101,11 @@ impl Checker {
     pub fn read_receipts(&mut self) -> Result<(Vec<Run>, Rows), Refusal> {
         let given = self.args.receipts.clone().unwrap_or_default();
         let Some(name) = given.to_os() else {
-            return Err(Refusal::failed(Text::from(
-                "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
-            )));
+            let words = "UnicodeEncodeError: surrogates not allowed";
+            return Err(unencodable(&given).map_or_else(
+                || Refusal::failed(Text::from(words)),
+                |raised| Refusal::raised_by(&raised),
+            ));
         };
         let base = resolved(Path::new(&name))?;
         let (mut runs, probes) = self.receipt_tree(&base).map_err(|refusal| {
@@ -161,17 +168,12 @@ impl Checker {
                     self.add(Some(&label), "unexpected-receipt-file", Text::from(detail));
                     continue;
                 };
-                let data = regular(&path)?;
-                let doc = match parsed(&data).map_err(memory)? {
+                let raised = |raised| Refusal::raised_by(&raised);
+                let source = text_of(&Text::from_os(path.as_os_str())).map_err(raised)?;
+                let doc = match document(&source, RECEIPT_DEPTH).map_err(memory)? {
                     Ok(Value::Object(doc)) => doc,
                     Ok(_) => Object::new(),
-                    Err(error) => {
-                        return Err(Refusal::failed(text!(
-                            error.class(),
-                            ": ",
-                            error.to_string()
-                        )));
-                    }
+                    Err(error) => return Err(raised(error)),
                 };
                 found.push((stem, if fences { doc } else { receipt_of(&doc) }));
             }
@@ -253,16 +255,9 @@ impl Checker {
                 continue;
             }
             let mut files = Object::new();
-            let mut kept = None;
             for (name, path) in listing(folder)? {
                 if is_link(&path)? || is_file(&path)? {
-                    let digest = if name == "history.jsonl" {
-                        let (digest, data) = self.files.sha256_kept(&path)?;
-                        kept = data;
-                        digest
-                    } else {
-                        self.files.sha256_file(&path)?
-                    };
+                    let digest = self.files.sha256_file(&path)?;
                     files.insert(
                         name,
                         digest.map_or(Value::Null, |digest| Value::String(Text::from(digest))),
@@ -314,7 +309,7 @@ impl Checker {
                 run.usable = false;
                 continue;
             }
-            if let Some(records) = history(kept)? {
+            if let Some(records) = history(&folder.join("history.jsonl"))? {
                 run.records = records;
             }
         }
@@ -332,15 +327,16 @@ impl Checker {
     }
 }
 
-/// `history` hashes the nonblank lines of `data` with SHA-256 after serializing each in the compact
-/// sorted JSON form, joined by line feeds. `history` returns `None` for absent `data`, invalid UTF-8,
-/// and any nonblank line the JSON reader rejects, including lines past its nesting or integer bounds.
+/// `history` reads the file `path` names, following links, and hashes its nonblank lines with
+/// SHA-256 after serializing each in the compact sorted JSON form, joined by line feeds. `history`
+/// returns `None` for a failed read, for invalid UTF-8, and for a nonblank line that [`document`]
+/// refuses under [`RECORD_DEPTH`].
 ///
 /// # Errors
 ///
 /// `history` returns a `Refusal` if the JSON reader fails to allocate memory.
-fn history(data: Option<Vec<u8>>) -> Result<Option<Text>, Refusal> {
-    let Some(Ok(decoded)) = data.map(String::from_utf8) else {
+fn history(path: &Path) -> Result<Option<Text>, Refusal> {
+    let Ok(decoded) = text_of(&Text::from_os(path.as_os_str())) else {
         return Ok(None);
     };
     let decoded = Text::from(decoded);
@@ -352,7 +348,7 @@ fn history(data: Option<Vec<u8>>) -> Result<Option<Text>, Refusal> {
         if strip_str(line).is_empty() {
             continue;
         }
-        let Ok(value) = json::try_parse(line).map_err(memory)? else {
+        let Ok(value) = document(line, RECORD_DEPTH).map_err(memory)? else {
             return Ok(None);
         };
         digest.update(separator);

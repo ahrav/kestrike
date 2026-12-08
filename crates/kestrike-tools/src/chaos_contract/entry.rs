@@ -2,26 +2,26 @@
 //! claim, or a refusal and returns the corresponding exit status.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::{self, Read as _, Write};
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, integer};
 use crate::chaos_contract::checker::given;
 use crate::chaos_contract::project::claim;
-use crate::chaos_contract::reads::{LEDGER_BOUND, Refusal, load, resolved};
+use crate::chaos_contract::python_text;
+use crate::chaos_contract::reads::{Refusal, load, read_text, resolved, text_of};
 use crate::chaos_contract::{Arguments, Checker};
-use crate::chaos_judges::core::ParseError;
 use crate::classes::compiled;
-use crate::environ::Environ;
-use crate::json::{Object, Text};
+use crate::environ::{Environ, get};
+use crate::json::{Object, Text, Value};
 use crate::ownership;
 use crate::paths::pure_os;
-use crate::text::{newlines, text};
+use crate::python::repr_3_9;
+use crate::text::text;
 
 static COMMIT: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\n?\z"));
@@ -63,42 +63,225 @@ const EXCLUSIVE: [[&str; 2]; 2] = [
     ["--claim", "--check-claim"],
 ];
 
-fn usage(prog: &str) -> String {
-    let pad = " ".repeat(prog.len() + 8);
-    format!(
-        "usage: {prog} [-h] [--root ROOT] [--project PROJECT]\n{pad}[--receipts RECEIPTS] [--build BUILD]\n\
-         {pad}[--freeze-commit FULL-ID | --frozen FROZEN]\n{pad}[--claim | --check-claim FILE]\n{pad}ledger"
-    )
+/// `usage` keeps each option group on one line.
+const PARTS: [&str; 7] = [
+    "[-h]",
+    "[--root ROOT]",
+    "[--project PROJECT]",
+    "[--receipts RECEIPTS]",
+    "[--build BUILD]",
+    "[--freeze-commit FULL-ID | --frozen FROZEN]",
+    "[--claim | --check-claim FILE]",
+];
+
+const DESCRIPTION: &str = "Validate a chaos campaign contract and render its readiness claim.";
+
+/// The help's sections behind the positional arguments: each title with its rows, an option's
+/// invocation and its help text.
+const SECTIONS: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "optional arguments",
+        &[
+            ("-h, --help", "show this help message and exit"),
+            (
+                "--root ROOT",
+                "repository root: check judge scripts, receipt digests and frozen paths against the tree",
+            ),
+            ("--project PROJECT", "chaos/project.yaml"),
+            (
+                "--receipts RECEIPTS",
+                "directory of judge and probe receipts: check every status against them",
+            ),
+            (
+                "--build BUILD",
+                "full digest of the build now on the copy, as the harness records it: a status about another \
+                 build is a finding",
+            ),
+        ],
+    ),
+    (
+        "freeze",
+        &[
+            (
+                "--freeze-commit FULL-ID",
+                "compare rows and frozen paths with this commit, which the owner names by its full id",
+            ),
+            (
+                "--frozen FROZEN",
+                "compare rows with a saved copy of the frozen ledger",
+            ),
+        ],
+    ),
+    (
+        "claim",
+        &[
+            ("--claim", "print READINESS.md for a valid contract"),
+            (
+                "--check-claim FILE",
+                "report a READINESS.md that differs from what --claim prints",
+            ),
+        ],
+    ),
+];
+
+/// The length of the usage's prefix, `usage: `.
+const PREFIX: i64 = 7;
+
+/// A write of fewer bytes than `BUFFERED` fails at the exit status 120, and a longer write fails
+/// as a refusal.
+const BUFFERED: usize = 8192;
+
+fn length(text: &str) -> i64 {
+    i64::try_from(text.chars().count()).unwrap_or(i64::MAX)
 }
 
-const HELP: &str = "
-Validate a chaos campaign contract and render its readiness claim.
+fn spaces(count: i64) -> String {
+    " ".repeat(usize::try_from(count).unwrap_or(0))
+}
 
-positional arguments:
-  ledger
+/// `width` gives the columns that `COLUMNS` specifies in `environ`, capped at `i64::MAX`,
+/// minus 2. The width is 78 when `COLUMNS` is absent, is refused by [`integer`] or is below 1.
+fn width(environ: &Environ) -> i64 {
+    let columns = get(environ, "COLUMNS")
+        .and_then(|value| integer(&Text::from_os(value)).ok())
+        .map(|columns| columns.to_string())
+        .filter(|digits| !digits.starts_with('-') && digits.bytes().any(|digit| digit != b'0'))
+        .map_or(80, |digits| digits.parse::<i64>().unwrap_or(i64::MAX));
+    columns.saturating_sub(2)
+}
 
-optional arguments:
-  -h, --help            show this help message and exit
-  --root ROOT           repository root: check judge scripts, receipt digests
-                        and frozen paths against the tree
-  --project PROJECT     chaos/project.yaml
-  --receipts RECEIPTS   directory of judge and probe receipts: check every
-                        status against them
-  --build BUILD         full digest of the build now on the copy, as the
-                        harness records it: a status about another build is a
-                        finding
+/// `lines` fills lines of at most `width` columns with `parts`, each line behind `indent` spaces;
+/// a part wider than the line stands alone. With `opened`, the first line stands behind a prefix
+/// of that length in place of its indent.
+fn lines(parts: &[&str], indent: i64, opened: Option<i64>, width: i64) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line: Vec<&str> = Vec::new();
+    let mut used = opened.unwrap_or(indent).saturating_sub(1);
+    let mut margin = if opened.is_some() { 0 } else { indent };
+    for &part in parts {
+        if used.saturating_add(1).saturating_add(length(part)) > width && !line.is_empty() {
+            lines.push(format!("{}{}", spaces(margin), line.join(" ")));
+            line.clear();
+            used = indent.saturating_sub(1);
+            margin = indent;
+        }
+        line.push(part);
+        used = used.saturating_add(length(part)).saturating_add(1);
+    }
+    if !line.is_empty() {
+        lines.push(format!("{}{}", spaces(margin), line.join(" ")));
+    }
+    lines
+}
 
-freeze:
-  --freeze-commit FULL-ID
-                        compare rows and frozen paths with this commit, which
-                        the owner names by its full id
-  --frozen FROZEN       compare rows with a saved copy of the frozen ledger
+/// `usage` gives the usage of `prog` as Python 3.9's `argparse` wraps it at `width` columns,
+/// without its final newline.
+fn usage(prog: &str, width: i64) -> String {
+    let whole = format!("{prog} {} ledger", PARTS.join(" "));
+    if PREFIX.saturating_add(length(&whole)) <= width {
+        return format!("usage: {whole}");
+    }
+    let opened = PREFIX.saturating_add(length(prog));
+    let wrapped = if opened.saturating_mul(4) <= width.saturating_mul(3) {
+        let indent = opened.saturating_add(1);
+        let mut first = vec![prog];
+        first.extend(PARTS);
+        let mut wrapped = lines(&first, indent, Some(PREFIX), width);
+        wrapped.extend(lines(&["ledger"], indent, None, width));
+        wrapped
+    } else {
+        let mut all = PARTS.to_vec();
+        all.push("ledger");
+        let mut wrapped = lines(&all, PREFIX, None, width);
+        if wrapped.len() > 1 {
+            wrapped = lines(&PARTS, PREFIX, None, width);
+            wrapped.extend(lines(&["ledger"], PREFIX, None, width));
+        }
+        wrapped.insert(0, prog.to_owned());
+        wrapped
+    };
+    format!("usage: {}", wrapped.join("\n"))
+}
 
-claim:
-  --claim               print READINESS.md for a valid contract
-  --check-claim FILE    report a READINESS.md that differs from what --claim
-                        prints
-";
+/// `wrapped` breaks `text`, ASCII words with one space between them, into lines of at most
+/// `width` bytes. The wrapper moves a word to the next line if the word fits there
+/// but exceeds the remaining space. It splits longer words at the line boundary.
+fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let mut chunks: Vec<&str> = Vec::new();
+    for (at, word) in text.split(' ').enumerate() {
+        if at > 0 {
+            chunks.push(" ");
+        }
+        chunks.push(word);
+    }
+    chunks.reverse();
+    let mut lines: Vec<String> = Vec::new();
+    while !chunks.is_empty() {
+        let mut line: Vec<&str> = Vec::new();
+        let mut used = 0_usize;
+        if chunks.last() == Some(&" ") && !lines.is_empty() {
+            chunks.pop();
+        }
+        while let Some(&chunk) = chunks.last() {
+            if used.saturating_add(chunk.len()) > width {
+                break;
+            }
+            used = used.saturating_add(chunk.len());
+            line.push(chunk);
+            chunks.pop();
+        }
+        if let Some(chunk) = chunks.last_mut()
+            && chunk.len() > width
+        {
+            let (head, tail) = chunk.split_at(width.saturating_sub(used));
+            line.push(head);
+            *chunk = tail;
+        }
+        if line.last().is_some_and(|chunk| chunk.trim().is_empty()) {
+            line.pop();
+        }
+        if !line.is_empty() {
+            lines.push(line.concat());
+        }
+    }
+    lines
+}
+
+/// `help` gives the help of the parser as Python 3.9's `argparse` formats it at `width` columns
+/// behind `usage`.
+fn help(usage: &str, width: i64) -> String {
+    let position = (width.saturating_sub(20)).clamp(4, 24);
+    let fill = |text: &str, indent: i64| {
+        wrapped(
+            text,
+            usize::try_from(width.saturating_sub(indent).max(11)).unwrap_or(usize::MAX),
+        )
+    };
+    let mut help = format!(
+        "{usage}\n\n{}\n\npositional arguments:\n  ledger\n",
+        fill(DESCRIPTION, 0).join("\n")
+    );
+    for (title, rows) in SECTIONS {
+        help.push_str(&format!("\n{title}:\n"));
+        for (invocation, text) in rows {
+            let pad = position
+                .saturating_sub(4)
+                .saturating_sub(length(invocation));
+            let mut opening = if pad >= 0 {
+                format!("  {invocation}{}  ", spaces(pad))
+            } else {
+                format!("  {invocation}\n{}", spaces(position))
+            };
+            for line in fill(text, position) {
+                help.push_str(&opening);
+                help.push_str(&line);
+                help.push('\n');
+                opening = spaces(position);
+            }
+        }
+    }
+    help
+}
 
 /// `long_name` gives the option of `OPTIONS` that `word` names in full or by a unique prefix, and
 /// whether `word` holds its value behind `=`.
@@ -183,71 +366,204 @@ pub fn validate(
     Ok((checker, project))
 }
 
-fn written(stream: &mut dyn Write, bytes: &[u8]) -> Result<(), Refusal> {
-    stream
-        .write_all(bytes)
-        .and_then(|()| stream.flush())
-        .map_err(|error| Refusal::failed(text!("OSError: ", error.to_string())))
+fn system(error: &io::Error) -> String {
+    python_text::system(error, None).line().to_string()
 }
 
-fn unencodable() -> Refusal {
-    Refusal::failed(Text::from(
-        "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
-    ))
+/// `reported` writes `bytes` to `err` and returns `code`, or 120 when the write or its flush
+/// fails.
+fn reported(err: &mut dyn Write, bytes: &[u8], code: u8) -> u8 {
+    match err.write_all(bytes).and_then(|()| err.flush()) {
+        Ok(()) => code,
+        Err(_) => 120,
+    }
+}
+
+/// `written` writes `bytes` to `out` and returns `code`. When the write or its flush fails and
+/// `bytes` is shorter than [`BUFFERED`], `written` names the ignored exception on `err` and
+/// returns 120.
+///
+/// # Errors
+///
+/// `written` refuses a failed write or flush of [`BUFFERED`] bytes or more.
+fn written(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    bytes: &[u8],
+    code: u8,
+) -> Result<u8, Refusal> {
+    let Err(error) = out.write_all(bytes).and_then(|()| out.flush()) else {
+        return Ok(code);
+    };
+    if bytes.len() >= BUFFERED {
+        return Err(Refusal::failed(Text::from(system(&error))));
+    }
+    let ignored = format!(
+        "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n{}\n",
+        system(&error)
+    );
+    Ok(reported(err, ignored.as_bytes(), 120))
+}
+
+/// `escapes` checks `environ` for the first nonempty value among `LC_ALL`, `LC_CTYPE`,
+/// and `LANG`, in that order. It returns `true` if all three are unset or empty, or if the value
+/// is `C`, `POSIX`, `C.UTF-8`, `C.utf8`, or `UTF-8`.
+fn escapes(environ: &Environ) -> bool {
+    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .filter_map(|name| get(environ, name))
+        .find(|value| !value.is_empty());
+    locale.is_none_or(|name| {
+        ["C", "POSIX", "C.UTF-8", "C.utf8", "UTF-8"]
+            .iter()
+            .any(|known| name.as_bytes() == known.as_bytes())
+    })
+}
+
+/// `encoded` gives `claim` as UTF-8. With `escapes`, each surrogate that belongs to the leading
+/// U+DC80 to U+DCFF prefix of a surrogate run contributes its low byte.
+///
+/// # Errors
+///
+/// At the first unencodable surrogate, `encoded` reports the inclusive range from that
+/// surrogate through the end of its run.
+fn encoded(claim: &Text, escapes: bool) -> Result<Vec<u8>, Refusal> {
+    if let Some(plain) = claim.to_str() {
+        return Ok(plain.as_bytes().to_vec());
+    }
+    let codes: Vec<u32> = claim.code_points().collect();
+    let surrogate = |code: u32| (0xD800..=0xDFFF).contains(&code);
+    let mut bytes = Vec::with_capacity(codes.len());
+    let mut at = 0;
+    while let Some(&code) = codes.get(at) {
+        if let Some(scalar) = char::from_u32(code) {
+            bytes.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+            at += 1;
+            continue;
+        }
+        let run = codes[at..].iter().take_while(|code| surrogate(**code));
+        let end = at.saturating_add(run.count());
+        while escapes && at < end && (0xDC80..=0xDCFF).contains(&codes[at]) {
+            bytes.push(u8::try_from(codes[at] - 0xDC00).unwrap_or(u8::MAX));
+            at += 1;
+        }
+        if at < end {
+            let last = end.saturating_sub(1);
+            let place = if at == last {
+                format!("character '\\u{:04x}' in position {at}", codes[at])
+            } else {
+                format!("characters in position {at}-{last}")
+            };
+            return Err(Refusal::failed(Text::from(format!(
+                "UnicodeEncodeError: 'utf-8' codec can't encode {place}: surrogates not allowed"
+            ))));
+        }
+    }
+    Ok(bytes)
+}
+
+fn unencodable(path: &Text) -> Refusal {
+    python_text::unencodable(path).map_or_else(
+        || Refusal::failed(Text::from("UnicodeEncodeError: surrogates not allowed")),
+        |raised| Refusal::raised_by(&raised),
+    )
 }
 
 fn inside_root(root: &Path, path: &Text) -> Result<bool, Refusal> {
-    let name = path.to_os().ok_or_else(unencodable)?;
+    let name = path.to_os().ok_or_else(|| unencodable(path))?;
     let found = resolved(Path::new(&name))?;
     Ok(found != root && found.starts_with(root))
 }
 
-/// `claim_file` reads the file `path` names through its pure path, following links, as strict
-/// UTF-8 with `\r\n` and `\r` read as `\n`. It reads a file of any kind up to one byte beyond
-/// [`LEDGER_BOUND`].
+/// `rendered` reads the project file again and renders the claim from its text.
 ///
 /// # Errors
 ///
-/// `claim_file` refuses a path no file name encodes, an open or read error, a file over
-/// [`LEDGER_BOUND`] bytes and bytes that are no UTF-8.
-fn claim_file(path: &Text) -> Result<Text, Refusal> {
-    let cannot = |words: Text| Refusal::fatal(text!("cannot read ", path, ": ", words));
-    let Some(name) = path.to_os() else {
-        return Err(cannot(Text::from(
-            "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
-        )));
-    };
-    if name.as_bytes().contains(&0) {
-        return Err(cannot(Text::from("ValueError: embedded null byte")));
-    }
-    let system = |error: io::Error| cannot(text!("OSError: ", error.to_string()));
-    let file = File::open(OsStr::from_bytes(&pure_os(name.as_bytes()))).map_err(system)?;
-    let mut data = Vec::new();
-    file.take(LEDGER_BOUND.saturating_add(1))
-        .read_to_end(&mut data)
-        .map_err(system)?;
-    if u64::try_from(data.len()).map_or(true, |length| length > LEDGER_BOUND) {
-        return Err(Refusal::fatal(text!(
-            path,
-            " holds more than ",
-            LEDGER_BOUND.to_string(),
-            " bytes"
-        )));
-    }
-    match String::from_utf8(data) {
-        Ok(decoded) => Ok(Text::from(newlines(decoded))),
-        Err(error) => {
-            let error = ParseError::Unicode(error.utf8_error().valid_up_to());
-            Err(cannot(text!(error.class(), ": ", error.to_string())))
-        }
-    }
+/// `rendered` returns the `decided nothing` refusal for a failed read of the project file and the
+/// refusals of [`claim`].
+fn rendered(checker: &Checker) -> Result<Text, Refusal> {
+    let project = checker.args.project.clone().unwrap_or_default();
+    let source = text_of(&project).map_err(|raised| Refusal::raised_by(&raised))?;
+    claim(&Text::from(source), checker.doc(), checker.summaries())
 }
 
-/// `run` uses `prog` in the usage text and in the parser's refusals. It returns 0 after the help on
-/// `out`, before reading the ledger, and for a contract with zero findings, with the claim on `out`
-/// under `--claim`; 1 with the findings on `out`, or on `err` under `--claim`; and 2 for a refused
-/// command line, a refusal whose line opens with `validate_contract: ` on `err`, or a failed write
-/// or flush of the help.
+/// `read` reports an [`EXCLUSIVE`] conflict at the second option. An ambiguous option anywhere
+/// before `--` delegates the full command line to `reader.parse`. Otherwise, earlier help takes
+/// precedence, as does an earlier refusal for which `late` returns `false`. The second option's
+/// own missing value or ignored explicit argument also takes precedence.
+fn read(reader: &Reader, args: &[OsString], late: impl Fn(&str) -> bool) -> Parsed {
+    let options = args.iter().take_while(|arg| arg.as_bytes() != b"--");
+    let ambiguous = options.clone().any(|arg| reader.reads(arg).is_err());
+    let Some((at, second, first)) = conflict(args).filter(|_| !ambiguous) else {
+        return reader.parse(args);
+    };
+    match reader.parse(&args[..at]) {
+        Parsed::Help(text) => return Parsed::Help(text),
+        Parsed::Refused { code, text } if !late(&text) => {
+            return Parsed::Refused { code, text };
+        }
+        Parsed::Refused { .. } | Parsed::Run(_) => {}
+    }
+    let attached = args[at].as_bytes().contains(&b'=');
+    let follows = args
+        .get(at.saturating_add(1))
+        .is_some_and(|next| reader.reads(next) == Ok(Reads::Value));
+    let own = if second == "--claim" {
+        attached
+    } else {
+        !attached && !follows
+    };
+    if own {
+        return reader.parse(args);
+    }
+    reader.refuse(format!(
+        "argument {second}: not allowed with argument {first}"
+    ))
+}
+
+/// For ignored explicit arguments to `-h/--help` and `--claim`, `quoted` replaces only non-ASCII
+/// characters that Python 3.9's `repr` escapes with their escape sequences. `quoted` preserves
+/// all other text.
+fn quoted(message: &str) -> String {
+    let Some((head, value)) = message.split_once(": ignored explicit argument ") else {
+        return message.to_owned();
+    };
+    if !["argument -h/--help", "argument --claim"].contains(&head) {
+        return message.to_owned();
+    }
+    let mut escaped = format!("{head}: ignored explicit argument ");
+    for letter in value.chars() {
+        let alone = repr_3_9(&Value::String(Text::from(letter.to_string())));
+        match alone.strip_prefix("'\\").filter(|_| !letter.is_ascii()) {
+            Some(escape) => {
+                escaped.push('\\');
+                escaped.push_str(escape.strip_suffix('\'').unwrap_or(escape));
+            }
+            None => escaped.push(letter),
+        }
+    }
+    escaped
+}
+
+/// `indexes` returns `true` if the first help option in `args` before `--` is `-h=`.
+fn indexes(args: &[OsString]) -> bool {
+    args.iter()
+        .map(|arg| arg.as_bytes())
+        .take_while(|arg| *arg != b"--")
+        .find(|arg| {
+            (arg.starts_with(b"-h"))
+                || (arg.starts_with(b"--")
+                    && long_name(arg).is_some_and(|(name, _)| name == "--help"))
+        })
+        .is_some_and(|arg| arg == b"-h=")
+}
+
+/// `run` uses `prog` in the usage text and in the parser's refusals, wrapped for the `COLUMNS`
+/// of `environ`. It returns 0 after the help on `out`, before reading the ledger, and for a
+/// contract with zero findings, with the claim on `out` under `--claim`; 1 with the findings on
+/// `out`, or on `err` under `--claim`; 2 for a refused command line and for a refusal whose line
+/// opens with `validate_contract: ` on `err`; and 120 for a failed write to `err` and for a
+/// failed write to `out` of fewer than [`BUFFERED`] bytes, which `run` names on `err`.
 pub fn run(
     prog: &str,
     args: &[OsString],
@@ -255,17 +571,10 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let usage = usage(prog);
-    let help = format!("{usage}\n{HELP}");
+    let width = width(environ);
+    let usage = usage(prog, width);
+    let help = help(&usage, width);
     let reader = Reader::new(prog, &usage, &help, Prefixes::Select, &OPTIONS);
-    let conflicted = conflict(args).and_then(|(at, second, first)| {
-        match reader.refuse::<()>(format!(
-            "argument {second}: not allowed with argument {first}"
-        )) {
-            Parsed::Refused { code, text } => Some((at, code, text)),
-            Parsed::Help(_) | Parsed::Run(_) => None,
-        }
-    });
     let lead = format!("{usage}\n{prog}: error: ");
     let late = |text: &str| {
         text.strip_prefix(lead.as_str()).is_some_and(|message| {
@@ -273,27 +582,27 @@ pub fn run(
                 || message.starts_with("unrecognized arguments")
         })
     };
-    let parsed = reader.parse(args);
-    let conflicted = conflicted.filter(|(at, _, _)| {
-        !matches!(parsed, Parsed::Help(_)) || !matches!(reader.parse(&args[..*at]), Parsed::Help(_))
-    });
-    let values = match (parsed, conflicted) {
-        (Parsed::Help(text), None) => {
-            return match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-                Ok(()) => 0,
-                Err(_) => 2,
+    let values = match read(&reader, args, late) {
+        Parsed::Help(text) => {
+            return match written(out, err, text.as_bytes(), 0) {
+                Ok(code) => code,
+                Err(refusal) => reported(err, format!("{}\n", refusal.line()).as_bytes(), 2),
             };
         }
-        (Parsed::Refused { text, .. }, Some((_, code, first))) if late(&text) => {
-            let _ = err.write_all(first.as_bytes());
-            return code;
+        Parsed::Refused { code, text } => {
+            let message = text.strip_prefix(lead.as_str());
+            let text = match message {
+                Some("argument -h/--help: ignored explicit argument ''\n") if indexes(args) => {
+                    let refusal =
+                        Refusal::failed(Text::from("IndexError: string index out of range"));
+                    format!("{}\n", refusal.line())
+                }
+                Some(message) => format!("{lead}{}", quoted(message)),
+                None => text,
+            };
+            return reported(err, text.as_bytes(), code);
         }
-        (Parsed::Help(_) | Parsed::Run(_), Some((_, code, text)))
-        | (Parsed::Refused { code, text }, _) => {
-            let _ = err.write_all(text.as_bytes());
-            return code;
-        }
-        (Parsed::Run(values), None) => values,
+        Parsed::Run(values) => values,
     };
     let text_of = |name: &str| values.get(name).map(Text::from_os);
     let option = |name: &str| {
@@ -315,10 +624,7 @@ pub fn run(
     let check_claim = option("--check-claim");
     match checked(args, shows_claim, check_claim, environ, out, err) {
         Ok(code) => code,
-        Err(refusal) => {
-            let _ = err.write_all(format!("{}\n", refusal.line()).as_bytes());
-            2
-        }
+        Err(refusal) => reported(err, format!("{}\n", refusal.line()).as_bytes(), 2),
     }
 }
 
@@ -362,7 +668,10 @@ fn checked(
             Some(name) => ownership::is_dir(Path::new(OsStr::from_bytes(&pure_os(
                 name.as_bytes(),
             ))))
-            .map_err(|error| Refusal::failed(text!("OSError: ", error.error().to_string())))?,
+            .map_err(|error| {
+                let name = Text::from_os(error.path().as_os_str());
+                Refusal::raised_by(&python_text::system(error.error(), Some(&name)))
+            })?,
             None => false,
         };
         if !directory {
@@ -373,7 +682,7 @@ fn checked(
         }
     }
     if let Some(root) = given(&args.root) {
-        let name = root.to_os().ok_or_else(unencodable)?;
+        let name = root.to_os().ok_or_else(|| unencodable(root))?;
         let root = resolved(Path::new(&name))?;
         for (label, path) in [("the ledger", &args.ledger), ("--project", &args.project)] {
             if let Some(path) = given(path)
@@ -396,11 +705,10 @@ fn checked(
         }
     }
     let (doc, _) = load(&args.ledger.clone().unwrap_or_default())?;
-    let (mut checker, project) = validate(args, doc, environ)?;
-    let project = project.unwrap_or_default();
+    let (mut checker, _) = validate(args, doc, environ)?;
     if let (true, Some(path)) = (checker.findings().is_empty(), given(&check_claim)) {
-        let found = claim_file(path)?;
-        if found != claim(&project, checker.doc(), checker.summaries())? {
+        let found = read_text(path)?;
+        if found != rendered(&checker)? {
             let detail = text!(path, " differs from the claim this contract renders");
             checker.add(Some(&Text::from("claim")), "stale-claim", detail);
         }
@@ -411,17 +719,16 @@ fn checked(
             .iter()
             .map(|line| format!("{line}\n"))
             .collect();
-        written(if shows_claim { err } else { out }, lines.as_bytes())?;
-        return Ok(1);
+        let code = if shows_claim {
+            reported(err, lines.as_bytes(), 1)
+        } else {
+            written(out, err, lines.as_bytes(), 1)?
+        };
+        return Ok(code);
     }
     if shows_claim {
-        let rendered = claim(&project, checker.doc(), checker.summaries())?;
-        let Some(rendered) = rendered.to_os() else {
-            return Err(Refusal::failed(Text::from(
-                "UnicodeEncodeError: the claim holds a surrogate that UTF-8 does not encode",
-            )));
-        };
-        written(out, rendered.as_bytes())?;
+        let rendered = rendered(&checker)?;
+        return written(out, err, &encoded(&rendered, escapes(environ))?, 0);
     }
     Ok(0)
 }

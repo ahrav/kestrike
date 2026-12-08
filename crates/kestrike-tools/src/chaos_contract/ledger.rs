@@ -10,6 +10,7 @@ use regex::Regex;
 
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
+use crate::chaos_contract::python_text;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::tools::library;
 use crate::chaos_contract::values::{
@@ -66,7 +67,8 @@ impl Checker {
                 .map(|(root, script)| root.join(OsString::from_vec(pure_os(script.as_bytes()))));
             let found = match path {
                 Some(path) => ownership::is_file(&path).map_err(|error| {
-                    Refusal::failed(text!("OSError: ", error.error().to_string()))
+                    let name = Text::from_os(error.path().as_os_str());
+                    Refusal::raised_by(&python_text::system(error.error(), Some(&name)))
                 })?,
                 None => false,
             };

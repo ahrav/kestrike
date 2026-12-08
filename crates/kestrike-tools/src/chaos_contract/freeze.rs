@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::project::yaml_list;
-use crate::chaos_contract::reads::{Refusal, git, load, memory, parsed};
+use crate::chaos_contract::python_text::{self, unencodable};
+use crate::chaos_contract::reads::{
+    BLOB_DEPTH, FROZEN_DEPTH, Refusal, blob_document, git, load_under, memory,
+};
 use crate::chaos_contract::tools::{PACKAGE, digest_of, library};
 use crate::chaos_contract::values::{as_dict, as_list, get, inside, row_id, rows_by_id, under};
 use crate::chaos_judges::core::row_digest;
@@ -20,14 +23,17 @@ use crate::python::{equal, hexdigest, repr_3_9};
 use crate::text::text;
 
 fn system(error: ownership::PathError) -> Refusal {
-    Refusal::failed(text!("OSError: ", error.error().to_string()))
+    let name = Text::from_os(error.path().as_os_str());
+    Refusal::raised_by(&python_text::system(error.error(), Some(&name)))
 }
 
 fn os(text: &Text) -> Result<OsString, Refusal> {
     text.to_os().ok_or_else(|| {
-        Refusal::failed(Text::from(
-            "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
-        ))
+        let words = "UnicodeEncodeError: surrogates not allowed";
+        unencodable(text).map_or_else(
+            || Refusal::failed(Text::from(words)),
+            |raised| Refusal::raised_by(&raised),
+        )
     })
 }
 
@@ -101,7 +107,7 @@ impl Checker {
     /// calls and reads of the frozen paths' comparison.
     pub fn freeze(&mut self, environ: &Environ) -> Result<(), Refusal> {
         let baseline = match self.args.frozen.clone().filter(|frozen| !frozen.is_empty()) {
-            Some(frozen) => load(&frozen)?.0,
+            Some(frozen) => load_under(&frozen, FROZEN_DEPTH)?.0,
             None => self.baseline(environ)?,
         };
         for key in ["schema", "system"] {
@@ -179,9 +185,7 @@ impl Checker {
 
     fn git_root(&self) -> Result<PathBuf, Refusal> {
         self.root.clone().ok_or_else(|| {
-            Refusal::failed(Text::from(
-                "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
-            ))
+            Refusal::failed(Text::from("UnicodeEncodeError: surrogates not allowed"))
         })
     }
 
@@ -235,7 +239,7 @@ impl Checker {
                 commit
             )));
         };
-        let baseline = match parsed(&blob).map_err(memory)? {
+        let baseline = match blob_document(&blob, BLOB_DEPTH).map_err(memory)? {
             Ok(Value::Object(baseline)) => baseline,
             Ok(_) => Object::new(),
             Err(error) => {
@@ -244,7 +248,7 @@ impl Checker {
                     " at ",
                     commit,
                     " is not JSON: ",
-                    error.class()
+                    error.class
                 )));
             }
         };

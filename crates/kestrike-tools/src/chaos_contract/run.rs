@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
+use crate::chaos_contract::python_text::unencodable;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::scenarios::judge_words;
 use crate::chaos_contract::tools::library;
@@ -324,7 +325,11 @@ impl Checker {
         for kind in ["judge", "harness"] {
             for (path, digest) in as_dict(get(receipt, kind)).iter() {
                 if let Some(library) = library(path) {
-                    let built = crate::judges::digest(library).map(Text::from);
+                    let built = self
+                        .root
+                        .as_ref()
+                        .and_then(|root| crate::judges::tree_digest(library, root).ok())
+                        .map(Text::from);
                     if !equal(&built.map_or(Value::Null, Value::String), digest) {
                         return Ok(Some(text!(
                             path,
@@ -335,9 +340,17 @@ impl Checker {
                 }
                 let differs = if inside(&Value::String(path.clone())) {
                     let (Some(root), Some(name)) = (self.root.as_ref(), path.to_os()) else {
-                        return Err(Refusal::failed(Text::from(
-                            "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
-                        )));
+                        let root = self.args.root.clone().unwrap_or_default();
+                        let joined = if root.ends_with(&Text::from("/")) {
+                            text!(root, path)
+                        } else {
+                            text!(root, "/", path)
+                        };
+                        let words = "UnicodeEncodeError: surrogates not allowed";
+                        return Err(unencodable(&joined).map_or_else(
+                            || Refusal::failed(Text::from(words)),
+                            |raised| Refusal::raised_by(&raised),
+                        ));
                     };
                     let found = match self.files.sha256_file(&root.join(name))? {
                         Some(found) => Value::String(Text::from(found)),

@@ -315,6 +315,14 @@ fn tree(scratch: &Scratch) -> Text {
     for name in ["j.py", "k.py", "h.py"] {
         std::fs::write(scratch.0.join(name), name).expect("a scratch file");
     }
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let planted = scratch.0.join(crate::chaos_contract::tools::PACKAGE);
+    for path in crate::judges::files("chaos_harness").expect("the build lists the harness") {
+        let to = planted.join(path);
+        std::fs::create_dir_all(to.parent().expect("a hashed file stands in a directory"))
+            .expect("the library's directory");
+        std::fs::copy(package.join(path), &to).expect("a hashed file of the harness");
+    }
     Text::from(scratch.0.to_str().expect("a UTF-8 path"))
 }
 
@@ -379,11 +387,21 @@ fn stale_gives_each_reason_in_its_order() {
             with(fresh.clone(), "harness", Value::Object(rebuilt)),
             Some("chaos-run-scenario differs from the build that produced it"),
         ),
-        (fresh, None),
+        (fresh.clone(), None),
     ];
     for (receipt, expected) in cases {
         assert_eq!(reason(receipt).as_deref(), expected);
     }
+    let hashed = crate::judges::files("chaos_harness").expect("the build lists the harness");
+    let changed = scratch
+        .0
+        .join(crate::chaos_contract::tools::PACKAGE)
+        .join(hashed.first().expect("a hashed file"));
+    std::fs::write(&changed, b"another library").expect("a hashed file changes in the tree");
+    assert_eq!(
+        reason(with(fresh, "harness", Value::Object(built))).as_deref(),
+        Some("chaos-run-scenario differs from the build that produced it")
+    );
 }
 
 #[test]
@@ -442,8 +460,9 @@ fn stale_ends_the_check_for_a_mapped_path_with_a_nul_and_run_of_passes_it_on() {
 fn stale_ends_the_check_for_a_root_or_a_mapped_path_no_file_name_encodes() {
     let surrogate = Text::from_code_points([0x61, 0xd800]).expect("a lone surrogate");
     let root = Text::from_code_points([0x2f, 0xd800]).expect("a lone surrogate");
-    let words = "validate_contract: the check itself failed and decided nothing: UnicodeEncodeError: \
-                 the path holds a surrogate that no file name encodes";
+    let lead = "validate_contract: the check itself failed and decided nothing: UnicodeEncodeError: \
+                'utf-8' codec can't encode character '\\ud800' in position";
+    let words = format!("{lead} 1: surrogates not allowed");
     let mut unencodable = checker(Some(root));
     let fresh = receipt(&unencodable, "i", "held");
     let mut first = Object::new();
@@ -471,7 +490,9 @@ fn stale_ends_the_check_for_a_root_or_a_mapped_path_no_file_name_encodes() {
         .expect_err("the root");
     assert_eq!(refused.line().to_string(), words);
     let scratch = Scratch::new("chaos-contract-run");
-    let mut checker = checker(Some(tree(&scratch)));
+    let top = tree(&scratch);
+    let place = top.code_points().count() + 2;
+    let mut checker = checker(Some(top));
     let mut harness = Object::new();
     harness.insert(surrogate, digest(b""));
     let planted = with(
@@ -482,6 +503,9 @@ fn stale_ends_the_check_for_a_root_or_a_mapped_path_no_file_name_encodes() {
     let refused = checker
         .stale(&Text::from("i"), &planted)
         .expect_err("the path");
-    assert_eq!(refused.line().to_string(), words);
+    assert_eq!(
+        refused.line().to_string(),
+        format!("{lead} {place}: surrogates not allowed")
+    );
     assert!(Path::new(&scratch.0).join("k.py").exists());
 }
