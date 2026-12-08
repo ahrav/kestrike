@@ -54,8 +54,8 @@ fn joined(name: &str, value: &OsStr) -> OsString {
     word
 }
 
-/// A counted rerun: its exit, 0 or 1, and the helper's record of it, or the cause the run gives for
-/// a record it cannot name.
+/// A counted rerun: its exit, 0 or 1, and the record `reproduce-test` wrote of it, or the cause the run
+/// gives for a record it cannot name.
 pub(super) type Counted = (u8, Result<ProofLog, String>);
 
 impl Run<'_> {
@@ -176,9 +176,10 @@ impl Run<'_> {
     /// `proof` reruns the proof of `rerun` in its test target, in the proof's worktree `tree` as it
     /// stands, logged as `label`, and returns
     /// its exit, 0 or 1, once the tree holds the run's `Cargo.lock` and [`reported`] holds for that
-    /// exit and the rerun's last line, with the record the helper left under the rerun's directory,
-    /// which [`named`] reads once. The run reads the signal record after the rerun and after its
-    /// judgment.
+    /// exit and the rerun's last line, with the record that [`named`] reads once from the rerun's
+    /// directory or the cause it gives. The run reads the signal record after the rerun and after its
+    /// judgment. `--test` and the proof stay two words, where every other option is one joined word,
+    /// so the tool parses an option-like proof as an option and ends the rerun at its usage.
     ///
     /// # Errors
     ///

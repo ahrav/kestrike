@@ -5,8 +5,10 @@
 use kestrike_tools::json::{self, Value};
 
 use super::fixture::{
-    CAUSE, CHECKOUT_LOCK, Fixture, json_text, patch_of, quoted, shown, text_of, write_plant,
+    CAUSE, CHECKOUT_LOCK, Fixture, json_text, patch_of, quoted, rerun_record, shown, text_of,
+    write_plant,
 };
+use super::standins::TRACES;
 
 const OTHER_PROOF: [(&str, &str); 1] = [("proof", "\"b::test\"")];
 
@@ -42,10 +44,13 @@ fn on_checkout_lock(modes: &[&str]) -> Vec<(String, String)> {
 
 /// A plant whose proof passes on the plant is not live, gets no archive, and stays out of `n`; each
 /// rerun runs in the proof's worktree with its target, the run's lockfile and a session of its own.
+/// For each rerun, the `cargo metadata` stand-in reads its parent's command line: `/proc/self/exe`, the
+/// tree, `reproduce-test` and the option words. `cargo metadata` and the build each take `--locked`,
+/// and after the run `<work>/proof` lists the artifacts and the rerun logs.
 #[test]
 fn a_plant_whose_proof_passes_on_the_plant_is_not_live_and_leaves_n() {
     let mut fx = Fixture::new();
-    let done = fx.run(&["p-miss", "p-notlive"], &[]);
+    let done = fx.run(&["p-miss", "p-notlive"], &[(TRACES, "1")]);
     assert_eq!(done.code, 3, "{}", done.stderr);
     let (written, plants) = fx.results();
     assert_eq!(
@@ -83,19 +88,7 @@ fn a_plant_whose_proof_passes_on_the_plant_is_not_live_and_leaves_n() {
             ]
         );
         assert_eq!(texts[4..6], [CHECKOUT_LOCK.to_owned(), "true".to_owned()]);
-        assert_eq!(
-            texts[6..14],
-            [
-                "--package",
-                "kestrike",
-                "--target",
-                "lib",
-                "--attempts",
-                "1",
-                "--test",
-                "a::test"
-            ]
-        );
+        assert_eq!(asked(&proof), ["lib", "a::test"]);
     }
     assert!(!target.exists());
     let locked = [
@@ -176,18 +169,27 @@ fn each_rerun_s_record_holds_its_exit_verdict_target_test_package_and_revision()
     }
 }
 
+/// `asked` is the target and the test of the rerun whose proof log line is `line`, each a string member
+/// of its record, after it asserts that the record names the package `kestrike` and one attempt as the
+/// JSON integer 1.
+fn asked(line: &[Value]) -> [String; 2] {
+    let record = rerun_record(line);
+    assert_eq!(shown(record.get("package")), json_text("kestrike"));
+    assert_eq!(shown(record.get("attempts_requested")), "1");
+    ["target", "test_id"].map(|name| match record.get(name) {
+        Some(Value::String(text)) => text.to_string(),
+        other => panic!("the record's {name} is a string: {other:?}"),
+    })
+}
+
 fn pairs(fx: &Fixture) -> Vec<(String, String)> {
     let mut planted: Vec<(String, String)> = fx
         .proof_log()
         .iter()
-        .map(|record| record.iter().map(text_of).collect::<Vec<String>>())
-        .filter(|texts| texts[0] != "base")
-        .map(|texts| {
-            let at = texts
-                .iter()
-                .position(|text| text == "--test")
-                .expect("--test");
-            (texts[0].clone(), texts[at + 1].clone())
+        .filter(|line| text_of(&line[0]) != "base")
+        .map(|line| {
+            let [_, test] = asked(line);
+            (text_of(&line[0]), test)
         })
         .collect();
     planted.sort();
@@ -239,20 +241,16 @@ fn moved(fx: &Fixture, name: &str, proof: &str) {
 fn targets(fx: &Fixture, keep: impl Fn(&str) -> bool) -> Vec<(String, String, String)> {
     fx.proof_log()
         .iter()
-        .map(|record| record.iter().map(text_of).collect::<Vec<String>>())
-        .filter(|texts| keep(&texts[0]))
-        .map(|texts| {
-            let behind = |word: &str| {
-                let at = texts.iter().position(|text| text == word).expect(word);
-                texts[at + 1].clone()
-            };
-            (texts[0].clone(), behind("--target"), behind("--test"))
+        .filter(|line| keep(&text_of(&line[0])))
+        .map(|line| {
+            let [target, test] = asked(line);
+            (text_of(&line[0]), target, test)
         })
         .collect()
 }
 
 /// A record that holds `target` names the test target of `kestrike` that builds its proof, and one
-/// without it names a test of the library's target. The runner hands the helper that target on the
+/// without it names a test of the library's target. The runner hands `reproduce-test` that target on the
 /// head and on the plant. The head reruns one proof for each target and test: a second plant with the
 /// same test in another target is a rerun of its own. The score keeps the record's `target` beside
 /// its `proof`, and the entry of a record without one holds none.
@@ -273,23 +271,6 @@ fn a_plant_s_proof_reruns_in_the_test_target_its_record_names() {
     ]
     .map(|(mode, target, test)| (mode.to_owned(), target.to_owned(), test.to_owned()));
     assert_eq!(reruns, want);
-    for proof in fx.proof_log() {
-        let texts: Vec<String> = proof.iter().map(text_of).collect();
-        let target = texts[9].clone();
-        assert_eq!(
-            texts[6..14],
-            [
-                "--package",
-                "kestrike",
-                "--target",
-                target.as_str(),
-                "--attempts",
-                "1",
-                "--test",
-                "a::test"
-            ]
-        );
-    }
     let (_, plants) = fx.results();
     assert_eq!(shown(plants["p-moved"].get("target")), "\"failover_unit\"");
     assert_eq!(
@@ -510,10 +491,13 @@ fn a_plant_that_patches_the_launcher_reruns_the_runner_s_own_image() {
     std::fs::hard_link(super::fixture::BINARY, &image).expect("the binary is linked");
     let shown = image.display().to_string();
     let (code, err) = fx
-        .spawn(
+        .spawn_with(
             &["p-judge"],
             &["sh", "-c", "shift; exec \"$0\" \"$@\"", &shown],
             false,
+            |command| {
+                command.env(TRACES, "1");
+            },
         )
         .finish();
     assert_eq!(code, 3, "{err}");
@@ -636,8 +620,9 @@ fn a_proof_or_profile_that_no_process_takes_as_an_argument_is_rejected_before_an
     }
 }
 
-/// A head rerun that ends by a signal (exit 4) and one whose test the listing does not name (exit 2)
-/// each leave their own proof with no verdict; the proof behind both still reruns and is judged.
+/// A head rerun whose test executable ends by a signal, so the tool exits 4, and then one whose test
+/// the listing does not name, so the tool exits 2, each leave their own proof with no verdict; the
+/// proof behind both still reruns and is judged.
 #[test]
 fn a_head_rerun_that_crashes_leaves_only_its_own_proof_with_no_verdict() {
     let mut fx = Fixture::new();
@@ -683,28 +668,48 @@ fn a_head_rerun_that_crashes_leaves_only_its_own_proof_with_no_verdict() {
     );
 }
 
-/// The build stand-in writes a long text into the plant rerun's log by name; the tool's verdict then
-/// overwrites its start alone, so the log's last line is no verdict and the runner's `reported` gives
-/// the plant no verdict.
+/// The build stand-in pads the rerun's log so the tool's verdict overwrites only its start, and
+/// `reported` assigns the plant `no verdict` when the surviving last line does not match the rerun's
+/// exit. A head mismatch stops the plant's processing before its planted rerun, and a mismatch on
+/// either side stops it before its archive.
 #[test]
 fn a_rerun_whose_last_line_is_not_its_exit_s_verdict_leaves_no_verdict() {
-    let mut fx = Fixture::new();
-    let log = fx.work.join("proof/plant-p-miss.out");
-    let written = format!("{}\nnot the verdict\n", "x".repeat(200));
-    let pair = format!(
-        "[{}, {}]",
-        json_text(&log.display().to_string()),
-        json_text(&written)
-    );
-    let done = fx.run(&["p-miss"], &[("STANDIN_REWRITE", &pair)]);
-    assert_eq!(done.code, 3, "{}", done.stderr);
-    let plant = fx.verdict("p-miss", "no verdict", "without the verdict");
-    assert_eq!(
-        text_of(plant.get("reason").expect("a reason")),
-        "the rerun of the proof a::test exited 1 without the verdict `reproduced`; its output is in \
-         proof/plant-p-miss.out"
-    );
-    assert!(fx.calls(&["sim", "archive"]).is_empty());
+    for (label, mode, exit, last) in [
+        ("plant-p-miss", "pass", 1, "not the verdict"),
+        ("plant-p-miss", "pass", 1, "not reproduced in 1 attempts"),
+        ("head-0", "base", 0, "reproduced: reproduced on attempt 1"),
+    ] {
+        let mut fx = Fixture::new();
+        let log = fx.work.join(format!("proof/{label}.out"));
+        let written = format!("{}\n{last}\n", "x".repeat(200));
+        let pair = format!(
+            "[{}, {}]",
+            json_text(&log.display().to_string()),
+            json_text(&written)
+        );
+        let done = fx.run(
+            &["p-miss"],
+            &[("STANDIN_REWRITE", &pair), ("STANDIN_REWRITE_IN", mode)],
+        );
+        assert_eq!(done.code, 3, "{label}: {}", done.stderr);
+        let plant = fx.verdict("p-miss", "no verdict", "without the verdict");
+        let wanted = ["not reproduced", "reproduced"][exit];
+        assert_eq!(
+            text_of(plant.get("reason").expect("a reason")),
+            format!(
+                "the rerun of the proof a::test exited {exit} without the verdict `{wanted}`; its \
+                 output is in proof/{label}.out"
+            ),
+            "{label}: {last}"
+        );
+        let reruns = if mode == "base" {
+            vec!["base"]
+        } else {
+            vec!["base", "pass"]
+        };
+        assert_eq!(fx.proof_modes(), reruns, "{label}: {last}");
+        assert!(fx.calls(&["sim", "archive"]).is_empty(), "{label}: {last}");
+    }
 }
 
 /// `--test` and the proof reach the tool as two words, so a proof that reads as an option ends the
@@ -721,7 +726,7 @@ fn a_proof_that_reads_as_an_option_ends_its_rerun_at_the_tool_s_usage() {
         None,
     );
     fx.commit("a proof that reads as an option");
-    let done = fx.run(&["p-dash", "p-miss"], &[]);
+    let done = fx.run(&["p-dash", "p-miss"], &[(TRACES, "1")]);
     assert_eq!(done.code, 3, "{}", done.stderr);
     fx.verdict(
         "p-dash",
@@ -740,6 +745,7 @@ fn a_proof_that_reads_as_an_option_ends_its_rerun_at_the_tool_s_usage() {
         1
     );
     assert_eq!(fx.lines("cargo-calls").len(), 4);
+    assert_eq!(fx.lines("cargo-versions").len(), 2);
 }
 
 /// A rerun that rewrites the run's lockfile leaves that plant and each later one no verdict.
@@ -815,7 +821,10 @@ fn a_rerun_that_removes_the_run_s_lockfile_leaves_no_verdict() {
 fn the_proof_reruns_pin_the_tree_s_lockfile_over_the_caller_s_path() {
     let mut fx = Fixture::new();
     let elsewhere = fx.scratch.join("elsewhere.lock").display().to_string();
-    let done = fx.run(&["p-miss"], &[("CARGO_RESOLVER_LOCKFILE_PATH", &elsewhere)]);
+    let done = fx.run(
+        &["p-miss"],
+        &[("CARGO_RESOLVER_LOCKFILE_PATH", &elsewhere), (TRACES, "1")],
+    );
     assert_eq!(done.code, 0, "{}", done.stderr);
     fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
     assert_eq!(fx.proof_log().len(), 2);

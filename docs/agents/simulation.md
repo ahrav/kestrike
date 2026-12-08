@@ -586,8 +586,9 @@ reruns that command at the scored head, on the head and on each plant that
 applies, before it builds the plant's archive. Both reruns start the
 runner's own image as that tool, which a patch of the tree leaves as it is,
 and the runner reads the verdict by its own texts. The tool gives Cargo
-`--locked`, so a tree whose `Cargo.lock` does not satisfy its manifests ends
-the rerun with exit 2. A
+`--locked`, so a rerun in a tree that holds the run's `Cargo.lock`, where
+that lock does not satisfy the tree's manifests, ends with exit 2; a tree
+without the run's lock is the runner's own check, below. A
 rerun counts when it exits 0 or 1, the last line of its output opens with
 the verdict of that exit,
 `not reproduced` or `reproduced`, and leaves the run's `Cargo.lock` in the

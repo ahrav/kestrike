@@ -48,9 +48,7 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    fails otherwise leaves no verdict;
 2. reruns the plant's `proof` with the tool `reproduce-test
    --package=kestrike --target=lib --attempts=1 --test PROOF
-   --artifacts=<work>/proof/artifacts/<label>`, `--test` and the proof as
-   two words, so a proof that reads as an option ends the rerun with the
-   tool's usage and exit 2 before any Cargo start, of the running image, which
+   --artifacts=<work>/proof/artifacts/<label>` of the running image, which
    the run starts as `/proc/self/exe` with the proof's worktree as its top
    and its working directory, with the
    record's `target` in the place of `lib` where it holds one, once on
@@ -59,9 +57,14 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    (`CARGO_RESOLVER_LOCKFILE_PATH`) and which the run writes there or, where
    the head tracks a regular `Cargo.lock` of exactly those bytes that the
    run can read, leaves as it stands, and with a Cargo target directory of
-   its own.
-   Both reruns run the image that runs this tool, so a patch of the tree
-   changes no program they start. `reproduce-test` gives Cargo `--locked`, so
+   its own. `--test` and the proof stay two words, so `reproduce-test` reads
+   a proof that reads as an option as an option and ends that rerun with its
+   usage and exit 2 before it starts Cargo; this tool then records no verdict
+   for the plant.
+   Both reruns start the image that runs this tool, so a patch of the tree
+   that changes a source of the tools crate or the launcher leaves the
+   `reproduce-test` they start as it is; Cargo builds the proof's test from
+   the tree each rerun runs in. `reproduce-test` gives Cargo `--locked`, so
    a rerun in a tree that holds the run's `Cargo.lock` where that lock does
    not satisfy the tree's manifests ends as rejected input, exit 2; a tree
    without the run's lock is the run's own check, below. A run in which no patch applies starts
@@ -263,8 +266,10 @@ list, and exits 128 plus the signal number without a score. A signal that
 lands once the run has begun to write its score ends nothing: the run
 finishes with its score and its own exit. A signal the run inherited as
 ignored stays ignored, and a proof rerun, which leads a session of its own,
-starts with SIGTERM at its default action, so the SIGTERM the run sends it
-stops it whatever the run inherited. A Git command that runs when the signal arrives gets
+starts with SIGINT and SIGTERM at their default actions, so the SIGTERM the
+run sends it stops it whatever the run inherited, and the rerun's Cargo and
+test start with SIGINT at its default action, as under the script; SIGHUP
+stays as inherited. A Git command that runs when the signal arrives gets
 SIGKILL and a wait of at most 10 s; a worktree add, a child's start,
 the removals of the proof's worktree and of an
 archive's target directory, and the cleanup each run whole first. A progress

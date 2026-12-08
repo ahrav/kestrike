@@ -132,7 +132,8 @@ fn mode_of(archive: &Path) -> String {
 }
 
 /// `hold_until_released` marks that SIGTERM arrived beside `log`, waits at most 30 s for the test's
-/// release, marks that it ends, and exits 4; with no SIGTERM in 60 s it exits 0.
+/// release, marks that it ends, and exits 4. With no SIGTERM in 60 s, or once the test's `abort`
+/// appears beside `log` before the loop observes SIGTERM, it exits 0 with `ready` its one marker.
 fn hold_until_released(log: &Path) -> ! {
     let place = log.parent().expect("a log lies in the scratch directory");
     let term = Arc::new(AtomicBool::new(false));
@@ -149,6 +150,9 @@ fn hold_until_released(log: &Path) -> ! {
             }
             write(&place.join("terminated"), &libc::SIGTERM.to_string());
             std::process::exit(4);
+        }
+        if place.join("abort").exists() {
+            std::process::exit(0);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -302,7 +306,8 @@ fn json_line(object: &Object) -> String {
     json::text(&Value::Object(object.clone()))
 }
 
-/// `campaign` acts out one `campaign` call and returns its exit.
+/// `campaign` acts out one `campaign` call and returns its exit. Under [`TRACES`] it appends its own
+/// ignored signals as `campaign <SigIgn>` to `signal-masks` ahead of any handler it installs.
 fn campaign(args: &[String], out: &mut File) -> i32 {
     let log = PathBuf::from(var("STANDIN_LOG").expect("STANDIN_LOG names the call log"));
     let logged = Value::Array(args.iter().map(|arg| string(arg)).collect());
@@ -315,6 +320,9 @@ fn campaign(args: &[String], out: &mut File) -> i32 {
         .expect("the log lies in the scratch directory")
         .to_path_buf();
     seen_replacement(&place, "campaign");
+    if var(TRACES).is_some() {
+        masked(&place, "campaign");
+    }
     match args.first().map(String::as_str) {
         Some("sim") if args.get(1).is_some_and(|arg| arg == "archive") => {
             archive(args, &place, &log, out)
@@ -937,6 +945,16 @@ fn code_of(mode: &str, test: &str) -> u64 {
     }
 }
 
+fn masked(place: &Path, who: &str) {
+    let status = read(Path::new("/proc/self/status"));
+    let ignored = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status names the ignored signals")
+        .trim();
+    append(&place.join("signal-masks"), &format!("{who} {ignored}\n"));
+}
+
 fn proof_place() -> (PathBuf, PathBuf) {
     let log =
         PathBuf::from(var("STANDIN_PROOF_LOG").expect("STANDIN_PROOF_LOG names the proof log"));
@@ -947,24 +965,36 @@ fn proof_place() -> (PathBuf, PathBuf) {
     (place, log)
 }
 
-/// `cargo` acts out the tool's call of Cargo, `-V`, `metadata` or the build `test`. For each `metadata`
-/// and `test` call it appends the arguments as a JSON list to `cargo-calls` and the value of
-/// `CARGO_RESOLVER_LOCKFILE_PATH`, or `unset`, as a line of `lockfile-paths`.
+/// The variable whose presence has the stand-ins write the traces of the tool's Cargo calls beside
+/// the proof log: `cargo-versions`, `cargo-calls`, `lockfile-paths`, `rerun-images`, `rerun-commands`
+/// and `signal-masks`. A case that reads a trace sets it.
+pub const TRACES: &str = "STANDIN_TRACES";
+
+/// `cargo` acts out the tool's call of Cargo, `-V`, `metadata` or the build `test`. Under [`TRACES`]
+/// it appends a line to `cargo-versions` for each `-V` call, and for each `metadata` and `test` call
+/// the arguments as a JSON list to `cargo-calls` and the value of `CARGO_RESOLVER_LOCKFILE_PATH`, or
+/// `unset`, as a line of `lockfile-paths`.
 fn cargo(args: &[String], out: &mut File) -> i32 {
     let call = args.first().map(String::as_str);
+    let traced = var(TRACES).is_some();
     if call == Some("-V") {
+        if traced {
+            append(&proof_place().0.join("cargo-versions"), "-V\n");
+        }
         say(out, "cargo 1.99.0 (stand-in)");
         return 0;
     }
     let (place, log) = proof_place();
-    let words = Value::Array(args.iter().map(|arg| string(arg)).collect());
-    append(
-        &place.join("cargo-calls"),
-        &format!("{}\n", json::text(&words)),
-    );
-    let lockfile =
-        std::env::var("CARGO_RESOLVER_LOCKFILE_PATH").unwrap_or_else(|_| "unset".to_owned());
-    append(&place.join("lockfile-paths"), &format!("{lockfile}\n"));
+    if traced {
+        let words = Value::Array(args.iter().map(|arg| string(arg)).collect());
+        append(
+            &place.join("cargo-calls"),
+            &format!("{}\n", json::text(&words)),
+        );
+        let lockfile =
+            std::env::var("CARGO_RESOLVER_LOCKFILE_PATH").unwrap_or_else(|_| "unset".to_owned());
+        append(&place.join("lockfile-paths"), &format!("{lockfile}\n"));
+    }
     match call {
         Some("metadata") => metadata(&place, &log, out),
         Some("test") => build(args, out),
@@ -974,7 +1004,9 @@ fn cargo(args: &[String], out: &mut File) -> i32 {
 
 /// `metadata` appends to the proof log the line of this rerun: the tree's mode, the working directory,
 /// `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR`, the tree's `Cargo.lock`, whether the tool that started
-/// this stand-in leads its session, and the run's directory.
+/// this stand-in leads its session, and the run's directory. Under [`TRACES`] it also appends the
+/// image of the tool that started it to `rerun-images`, that tool's command line as a JSON list to
+/// `rerun-commands`, and its own ignored signals as `cargo <SigIgn>` to `signal-masks`.
 fn metadata(place: &Path, log: &Path, out: &mut File) -> i32 {
     seen_replacement(place, "cargo");
     let mode = read(Path::new("mode")).trim().to_owned();
@@ -997,21 +1029,26 @@ fn metadata(place: &Path, log: &Path, out: &mut File) -> i32 {
         string(&run_dir().to_string_lossy()),
     ];
     append(log, &format!("{}\n", json::text(&Value::Array(record))));
-    let image = fs::read_link(format!("/proc/{parent}/exe")).expect("the tool's image is named");
-    append(
-        &place.join("rerun-images"),
-        &format!("{}\n", image.display()),
-    );
-    let started = fs::read(format!("/proc/{parent}/cmdline")).expect("the tool's words are read");
-    let words: Vec<Value> = started
-        .split(|byte| *byte == 0)
-        .filter(|word| !word.is_empty())
-        .map(|word| string(&String::from_utf8_lossy(word)))
-        .collect();
-    append(
-        &place.join("rerun-commands"),
-        &format!("{}\n", json::text(&Value::Array(words))),
-    );
+    if var(TRACES).is_some() {
+        let image =
+            fs::read_link(format!("/proc/{parent}/exe")).expect("the tool's image is named");
+        append(
+            &place.join("rerun-images"),
+            &format!("{}\n", image.display()),
+        );
+        let started =
+            fs::read(format!("/proc/{parent}/cmdline")).expect("the tool's words are read");
+        let words: Vec<Value> = started
+            .split(|byte| *byte == 0)
+            .filter(|word| !word.is_empty())
+            .map(|word| string(&String::from_utf8_lossy(word)))
+            .collect();
+        append(
+            &place.join("rerun-commands"),
+            &format!("{}\n", json::text(&Value::Array(words))),
+        );
+        masked(place, "cargo");
+    }
     if let Some(target) = target.as_deref().filter(|target| !target.is_empty()) {
         fs::create_dir_all(target).expect("the target is made");
     }
@@ -1069,7 +1106,13 @@ fn build(args: &[String], out: &mut File) -> i32 {
         var("STANDIN_LINK_TARGET_IN").is_some_and(|wanted| wanted == mode),
         target.as_deref().filter(|target| !target.is_empty()),
     ) {
-        fs::remove_dir_all(target).expect("the target is removed");
+        let expected = proof_place().0.join("work/proof/target");
+        assert_eq!(
+            Path::new(target),
+            expected,
+            "the link replaces the fixture's own proof target"
+        );
+        fs::remove_dir(target).expect("the empty target is removed");
         let to = var("STANDIN_LINK_TARGET_TO").unwrap_or_else(|| "nowhere".to_owned());
         std::os::unix::fs::symlink(to, target).expect("the link is made");
     }

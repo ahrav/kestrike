@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use super::fixture::{CAUSE, Done, Fixture, shown, text_of, write_plant};
+use super::fixture::{CAUSE, Done, Fixture, record_of, shown, text_of, write_plant};
 use super::standins::NO_RECORD;
 
 /// `judge` starts the judge in the fixture's repository on the run's score and work directory, with
@@ -137,9 +137,7 @@ fn the_score_names_each_rerun_s_record_with_the_digest_of_the_bytes_that_stand_t
         for (path, digest, exit) in [(&head, &head_digest, 0), (&planted, &planted_digest, 1)] {
             let bytes = fs::read(record_at(&fx, path)).expect("the named record reads");
             assert_eq!(*digest, hexdigest(&bytes), "{path}");
-            let Ok(Value::Object(record)) = json::parse(&String::from_utf8_lossy(&bytes)) else {
-                panic!("{path} holds a JSON object")
-            };
+            let record = record_of(&record_at(&fx, path), &bytes);
             assert_eq!(shown(record.get("exit")), exit.to_string(), "{path}");
         }
     }
@@ -150,7 +148,7 @@ fn the_score_names_each_rerun_s_record_with_the_digest_of_the_bytes_that_stand_t
 }
 
 #[test]
-fn a_rerun_whose_helper_leaves_no_record_keeps_its_result_and_the_judge_refuses_the_score() {
+fn a_rerun_whose_directory_holds_a_second_entry_keeps_its_result_and_the_judge_refuses_the_score() {
     let mut fx = Fixture::new();
     let done = fx.run(&["p-catch", "p-miss"], &[(NO_RECORD, r#"["pass"]"#)]);
     assert_eq!(done.code, 0, "{}", done.stderr);
@@ -221,7 +219,9 @@ fn the_judge_refuses_a_score_whose_record_disagrees_is_missing_or_is_another_run
     ran(&mut fx, &["p-catch", "p-miss"]);
     let (path, _) = log_of(&fx, "p-miss", "plant");
     let kept = fs::read(record_at(&fx, &path)).expect("the record reads");
-    let passed = String::from_utf8_lossy(&kept).replace(r#""exit": 1,"#, r#""exit": 0,"#);
+    let passed = std::str::from_utf8(&kept)
+        .expect("the record is UTF-8 text")
+        .replace(r#""exit": 1,"#, r#""exit": 0,"#);
     assert_ne!(passed.as_bytes(), kept, "the record states its exit");
     fs::write(record_at(&fx, &path), &passed).expect("the record is written");
     renamed(&fx, "p-miss", "plant", &path, passed.as_bytes());
