@@ -2,6 +2,8 @@
 //! name outside `frozen`. The checker also checks fence probes, runs with incomplete receipts, control
 //! runs, each invariant's evidence requirements, and each scenario's status.
 
+use std::collections::HashSet;
+
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::run::{Reading, Run};
@@ -10,6 +12,8 @@ use crate::json::{Integer, Object, Text, Value};
 use crate::python::{equal, repr_3_9, str_3_9, str_of};
 use crate::text::text;
 
+/// `detail` is [`str_3_9`] of the receipt's `detail` member, and the empty text where the member is
+/// absent, so an absent member and `null` (`None`) give different texts.
 pub(super) fn detail(receipt: &Object) -> Text {
     receipt.get("detail").map(str_3_9).unwrap_or_default()
 }
@@ -27,8 +31,11 @@ pub(super) fn valid(run: &Run) -> bool {
     }
 }
 
-/// The control runs of one invariant: every run with a receipt for it, those of them that were valid
-/// runs, and those of the valid runs its judge reported broken with the control's `expect` in the detail.
+/// The control runs of one invariant. `every` holds the runs of mode `control` whose scenario equals
+/// the control's `scenario`, that have a receipt for the invariant and, for a `seeded-defect` control,
+/// whose defect equals the control's `defect`. `valid` holds the runs of `every` that [`valid`]
+/// accepts. `met` holds the runs of `valid` whose receipt for the invariant has the outcome `broken`
+/// and a [`detail`] that contains the control's `expect`.
 pub(super) struct Controls<'a> {
     pub(super) every: Vec<&'a Run>,
     pub(super) valid: Vec<&'a Run>,
@@ -66,29 +73,34 @@ impl Checker {
                 }
             }
         }
-        let fences = as_list(get(&self.doc, "fences")).to_vec();
-        for raw in &fences {
-            self.probe(as_dict(raw), &probes)?;
-        }
-        let ids: Vec<&Text> = fences.iter().filter_map(row_id).collect();
-        let mut stray: Vec<&Text> = probes
+        let doc = std::mem::take(&mut self.doc);
+        let fences = as_list(get(&doc, "fences"));
+        let probed = fences
             .iter()
-            .map(|(stem, _)| stem)
-            .filter(|stem| !ids.contains(stem))
-            .collect();
-        stray.sort();
-        for stem in stray {
-            let label = text!("fences/", stem, ".json");
-            let detail = Text::from("the ledger has no fence of this name");
-            self.add(Some(&label), "unexpected-receipt-file", detail);
+            .try_for_each(|raw| self.probe(as_dict(raw), &probes));
+        if probed.is_ok() {
+            let ids: HashSet<&Text> = fences.iter().filter_map(row_id).collect();
+            let mut stray: Vec<&Text> = probes
+                .iter()
+                .map(|(stem, _)| stem)
+                .filter(|stem| !ids.contains(stem))
+                .collect();
+            stray.sort();
+            for stem in stray {
+                let label = text!("fences/", stem, ".json");
+                let detail = Text::from("the ledger has no fence of this name");
+                self.add(Some(&label), "unexpected-receipt-file", detail);
+            }
         }
-        let mut order: Vec<usize> = (0..self.runs.len())
-            .filter(|&at| self.runs[at].usable)
-            .collect();
-        order.sort_by_key(|&at| str_of(&self.runs[at].started));
+        self.doc = doc;
+        probed?;
+        let mut runs = std::mem::take(&mut self.runs);
+        let scenarios = std::mem::take(&mut self.scenarios);
+        let mut order: Vec<usize> = (0..runs.len()).filter(|&at| runs[at].usable).collect();
+        order.sort_by_cached_key(|&at| str_of(&runs[at].started));
         for &at in &order {
-            let run = &self.runs[at];
-            let Some(row) = self.scenarios.get(&str_of(&run.scenario)) else {
+            let run = &runs[at];
+            let Some(row) = scenarios.get(&str_of(&run.scenario)) else {
                 continue;
             };
             if Self::verdict(row, run) == Reading::Incomplete {
@@ -100,34 +112,29 @@ impl Checker {
                     " lacks a receipt for a listed invariant or for validity"
                 );
                 let id = run.id.clone();
-                self.runs[at].usable = false;
+                runs[at].usable = false;
                 self.add(Some(&id), "incomplete-receipts", detail);
             }
         }
-        let usable: Vec<Run> = order
+        let usable: Vec<&Run> = order
             .iter()
-            .map(|&at| &self.runs[at])
+            .map(|&at| &runs[at])
             .filter(|run| run.usable)
-            .cloned()
             .collect();
-        let mut named: Vec<&Text> = Vec::new();
+        let mut named: HashSet<&Text> = HashSet::new();
         for (name, _) in self.invariants.iter() {
             named.extend(self.controls(name, &usable).every.iter().map(|run| &run.id));
         }
-        let mut lines = Vec::new();
         for run in &usable {
-            if is_string(&run.mode, "control") && !named.contains(&&run.id) {
+            if is_string(&run.mode, "control") && !named.contains(&run.id) {
                 let detail = text!(
                     "no invariant's control names scenario ",
                     str_of(&run.scenario),
                     " with the defect ",
                     repr_3_9(&run.defect)
                 );
-                lines.push((run.id.clone(), detail));
+                self.add(Some(&run.id), "control-without-row", detail);
             }
-        }
-        for (id, detail) in lines {
-            self.add(Some(&id), "control-without-row", detail);
         }
         let names: Vec<Text> = self
             .invariants
@@ -137,9 +144,11 @@ impl Checker {
         for name in &names {
             self.invariant_evidence(name, &usable);
         }
-        for (ident, row) in self.scenarios.clone().iter() {
+        for (ident, row) in scenarios.iter() {
             self.status(ident, row, &usable);
         }
+        self.scenarios = scenarios;
+        self.runs = runs;
         Ok(())
     }
 
@@ -151,7 +160,10 @@ impl Checker {
     ///
     /// `probe` propagates the refusal of [`Checker::stamp`].
     pub fn probe(&mut self, fence: &Object, probes: &Rows) -> Result<(), Refusal> {
-        let ident = row_id(&Value::Object(fence.clone())).cloned();
+        let ident = match get(fence, "id") {
+            Value::String(id) => Some(id.clone()),
+            _ => None,
+        };
         let wanted = as_dict(get(fence, "probe"));
         let Some(record) = probes.get(ident.as_ref().unwrap_or(&Text::new())) else {
             let detail = "no probe receipt: run scripts/probe_fence.py for this fence";
@@ -200,7 +212,7 @@ impl Checker {
         Ok(text(get(wanted, "expect")) && output.contains(expect))
     }
 
-    pub(super) fn controls<'a>(&self, name: &Text, runs: &'a [Run]) -> Controls<'a> {
+    pub(super) fn controls<'a>(&self, name: &Text, runs: &[&'a Run]) -> Controls<'a> {
         let control = self
             .invariants
             .get(name)
@@ -209,6 +221,7 @@ impl Checker {
         let seeded = is_string(get(control, "kind"), "seeded-defect");
         let every: Vec<&Run> = runs
             .iter()
+            .copied()
             .filter(|run| {
                 is_string(&run.mode, "control")
                     && equal(&run.scenario, get(control, "scenario"))
@@ -232,57 +245,62 @@ impl Checker {
 
     /// `invariant_evidence` asks of each invariant a live run that broke it or a valid live run that
     /// held it with the witness text, and a valid control run of its scenario whose receipt for `name`
-    /// reports the invariant as `broken` with detail containing the control's `expect`.
-    pub fn invariant_evidence(&mut self, name: &Text, runs: &[Run]) {
+    /// reports the invariant as `broken` with detail containing the control's `expect`. `name` is an id
+    /// of `invariants`, and `runs` is the usable list that [`Checker::status`] takes.
+    fn invariant_evidence(&mut self, name: &Text, runs: &[&Run]) {
         let Some(invariant) = self.invariants.get(name) else {
             return;
         };
-        let expect = get(as_dict(get(invariant, "witness")), "expect").clone();
-        let control = as_dict(get(invariant, "control")).clone();
+        let expect = get(as_dict(get(invariant, "witness")), "expect");
+        let control = as_dict(get(invariant, "control"));
+        let wanted = text(expect).then(|| str_3_9(expect));
+        let empty = Object::new();
         let witnessed = runs
             .iter()
             .filter(|run| is_string(&run.mode, "live"))
             .any(|run| {
-                let empty = Object::new();
                 let receipt = run.receipt(name).unwrap_or(&empty);
                 outcome(receipt, "broken")
                     || (valid(run)
                         && outcome(receipt, "held")
-                        && text(&expect)
-                        && detail(receipt).contains(&str_3_9(&expect)))
+                        && wanted
+                            .as_ref()
+                            .is_some_and(|wanted| detail(receipt).contains(wanted)))
             });
-        if !witnessed {
-            let detail = text!(
+        let missing = (!witnessed).then(|| {
+            text!(
                 "no live run broke this invariant, and no valid one held it with the witness text ",
-                repr_3_9(&expect)
-            );
-            self.add(Some(name), "witness-missing", detail);
-        }
+                repr_3_9(expect)
+            )
+        });
         let controls = self.controls(name, runs);
-        let (every, valid, met) = (
-            controls.every.is_empty(),
-            controls.valid.is_empty(),
-            controls.met.is_empty(),
-        );
-        if every {
+        let unmet = if controls.every.is_empty() {
             let detail = text!(
                 "no control run of ",
-                str_3_9(get(&control, "scenario")),
+                str_3_9(get(control, "scenario")),
                 " with the row's defect has a receipt for this invariant. A run started without its defect \
                  records mode live and counts as a witness"
             );
-            self.add(Some(name), "control-missing", detail);
-        } else if valid {
+            Some(("control-missing", detail))
+        } else if controls.valid.is_empty() {
             let detail =
                 "every control run was an invalid run of its scenario, so it rejected nothing";
-            self.add(Some(name), "control-run-invalid", Text::from(detail));
-        } else if met {
+            Some(("control-run-invalid", Text::from(detail)))
+        } else if controls.met.is_empty() {
             let detail = text!(
                 "no valid control run was reported broken with ",
-                repr_3_9(get(&control, "expect")),
+                repr_3_9(get(control, "expect")),
                 " in the detail"
             );
-            self.add(Some(name), "control-not-rejected", detail);
+            Some(("control-not-rejected", detail))
+        } else {
+            None
+        };
+        if let Some(detail) = missing {
+            self.add(Some(name), "witness-missing", detail);
+        }
+        if let Some((code, detail)) = unmet {
+            self.add(Some(name), code, detail);
         }
     }
 }

@@ -1,15 +1,9 @@
 use std::os::unix::fs::symlink;
 
+use crate::chaos_contract::support_tests::object;
 use crate::chaos_contract::{Arguments, Checker, cell, claim, read_text};
 use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::Scratch;
-
-fn object(source: &str) -> Object {
-    let Value::Object(object) = json::parse(source).expect("JSON") else {
-        panic!("an object");
-    };
-    object
-}
 
 fn rooted(root: &std::path::Path) -> Checker {
     let args = Arguments {

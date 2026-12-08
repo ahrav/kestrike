@@ -14,4 +14,6 @@ fn bar_is_the_exact_integer_ceiling_of_three_decided_runs_per_broken_run() {
     assert_eq!(bar(&group(0, 3)), 3);
     assert_eq!(bar(&group(2, 3)), 5);
     assert_eq!(bar(&group(4, 3)), 7);
+    assert_eq!(bar(&group(3, 4)), 6);
+    assert_eq!(bar(&group(2, 5)), 5);
 }

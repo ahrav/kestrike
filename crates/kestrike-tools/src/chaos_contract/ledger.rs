@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::chaos_contract::Checker;
+use crate::chaos_contract::checker::given;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::values::{
     Parameters, Table, as_dict, as_list, get, inside, is_string, names, number, one_of, row_id,
@@ -55,7 +56,7 @@ impl Checker {
                 " must be a path inside the repository with no `..`"
             );
             self.add(row, "bad-judge-path", detail);
-        } else if self.args.root.as_ref().is_some_and(|root| !root.is_empty()) {
+        } else if given(&self.args.root).is_some() {
             let path = self
                 .root
                 .as_ref()
