@@ -418,8 +418,8 @@ committed `quint/check.py` side by side under `sh` stand-ins for Quint and Java,
 `crates/kestrike-tools/tests/quint_cases.rs` hold the listing of `quint-check cases` equal to the script's
 `cases()`; both fail on a host without the interpreter, and the change that deletes `quint/check.py` deletes
 those runs.
-`scripts/reproduce-test.py` stays the same way, cut to the items that `scripts/hardware-lane.py`,
-`scripts/test-hardware-lane.py` and `scripts/test-rust-lane.py` load, and holds no command: every
+`scripts/reproduce-test.py` stays the same way, cut to the items that `scripts/hardware-lane.py`
+and `scripts/test-rust-lane.py` load, and holds no command: every
 starter of the reproducer's command starts the tool `reproduce-test`, and the file leaves whole
 with the hardware lane's port. Its `metadata`, `build` and `supervise` still start Cargo and test
 executables where `scripts/hardware-lane.py` calls them.
