@@ -1,9 +1,12 @@
+//! `inputs` reads `standbys.qnt` from the caller's source directory and pairs the case's instance of it with
+//! `case.qnt`, which binds every constant of the family and lays the case's settings over the family's values.
+
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::cases::family_cases;
 use super::reduce::{Names, instance, model};
-use super::roots::{CONSTANT_BINDINGS, CONSTANTS};
+use super::roots::CONSTANT_BINDINGS;
 use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
 use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, Traces, forms};
@@ -26,16 +29,7 @@ pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> 
     let f = case.fields();
     let original = model(source, "standbys.qnt")?;
     let text = instance(case, &original, None, Names::Shared)?;
-    let mut settings = CONSTANTS.clone();
-    for (name, value) in f.settings.entries() {
-        settings.insert(name.clone(), value.clone());
-    }
-    let bindings = settings
-        .entries()
-        .iter()
-        .map(|(name, value)| format!("{name} = {value}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let bindings = forms::bindings(CONSTANT_BINDINGS, case);
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = format!("{}{}", f.extra, grouped(Some(&recipe)));
     let instance = module("standbysCase", "standbys", &bindings, &extra);
