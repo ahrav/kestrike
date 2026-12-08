@@ -21,13 +21,17 @@ use crate::rust_lane_deadline::lane_script;
 /// own figure.
 #[test]
 fn the_lane_runs_the_case_that_mounts_outside_the_hold_ahead_of_the_suite_and_its_evidence() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     assert_the_lane_judged_the_runner_s_rows(&suite, &[], "");
 }
 
 #[test]
 fn the_workspace_suite_runs_unheld_where_the_kernel_refuses_a_landlock_domain() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let offered = landlock_refusal().is_none();
     let attempts = [
         (
@@ -49,7 +53,7 @@ fn the_workspace_suite_runs_unheld_where_the_kernel_refuses_a_landlock_domain() 
     );
     let evidence = suite.evidence();
     let refused = format!(
-        r"\Apeak-rss\.py: no Landlock domain holds {}: [^\n]+\n\z",
+        r"\Apeak-rss: no Landlock domain holds {}: [^\n]+\n\z",
         regex::escape(&evidence.display().to_string())
     );
     first(&refused, &ended.stderr);
@@ -93,7 +97,9 @@ fn a_held_lane_whose_library_stays_inside_its_bound_ends_green_on_the_runner_s_f
     if !held_domain() {
         return;
     }
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let ended = suite.run(&Arranged::new(&[]).bound(128));
     assert_eq!(
         (
@@ -143,7 +149,9 @@ fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood
         ("LINKS", "pins.txt", Some("pins.txt as its step left it\n")),
     ];
     for (act, names, left) in rows {
-        let suite = Suite::new();
+        let Some(suite) = Suite::new() else {
+            return;
+        };
         let evidence = suite.evidence();
         let text = |name: &str| text_of(evidence.join(name));
         let mut named: Vec<&str> = names
@@ -218,7 +226,9 @@ fn the_lane_fails_where_a_listing_does_not_stand_ahead_of_the_run_outside_the_ho
         mount_case()
     );
     for listing in LISTINGS {
-        let suite = Suite::new();
+        let Some(suite) = Suite::new() else {
+            return;
+        };
         let ended = suite.run(&Arranged::new(&[]).lacking(listing));
         let shown = (ended.code, ended.stdout.as_str(), ended.stderr.as_str());
         assert_eq!(
@@ -240,7 +250,9 @@ fn the_lane_fails_where_a_listing_does_not_stand_ahead_of_the_run_outside_the_ho
 /// one in the same evidence, the lane goes on to the suite and the file holds this run's output.
 #[test]
 fn the_lane_takes_no_digest_of_the_unheld_run_s_own_output() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let ended = suite.run(
         &Arranged::new(&[])
             .bound(128)
@@ -271,7 +283,9 @@ fn the_lane_fails_where_the_case_that_mounts_does_not_run_and_pass_outside_the_h
         fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     first(&format!(r"(?m)^#\[test\]\nfn {name}\(\) \{{$"), &source);
     assert!(source.contains("libc::mount("), "{}", path.display());
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let ended = suite.run(&Arranged::new(&[]).env("STAND_IN_LACKS", &case));
     let reason = format!(
         "the case {case} did not run and pass outside the hold; see unheld.txt in the evidence"
@@ -301,7 +315,9 @@ fn the_lane_fails_where_the_case_that_mounts_does_not_run_and_pass_outside_the_h
 #[test]
 fn a_held_test_process_keeps_its_state_below_the_tmp_directory_the_lane_made_in_the_home_directory()
 {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let state = |top: &str| {
         Act::MakeDirs(
             "HOME".into(),

@@ -8,7 +8,7 @@ its header; this file holds the policy that chooses what runs where.
 
 Pull requests and pushes to `main` run, in dependency order:
 
-1. Comment policy, script contract tests, hardware smoke checks, lane
+1. Comment policy, script contract tests, lane
    cancellation tests, and pinned stable rustfmt over every tracked Rust file,
    including the Verus, GenMC, and fuzz sources outside the workspace. The
    review workflow's contract cases run in the workspace suite of step 3.
@@ -32,7 +32,9 @@ Pull requests and pushes to `main` run, in dependency order:
    line there; the workspace receipt binds that file, and credit reads
    the line from it again, so a completed receipt whose `contract.txt`
    lacks the line is refused. Cargo starts each test binary of the suite
-   through `scripts/peak-rss.py`, which records the binary's peak resident
+   through the tool `peak-rss`, by the path of the tools' binary that
+   the step `tool` built, `target/tools/<host>/debug/kestrike-tools`,
+   and its `run` records the binary's peak resident
    memory in `peak-rss.txt` in the evidence. The workspace receipt binds
    that file as well, and credit holds the library's test process to the
    lane's bound again in the bytes it binds, so a completed receipt whose
@@ -45,7 +47,7 @@ Pull requests and pushes to `main` run, in dependency order:
    threads), or when the record holds no row of one of the three, and the
    message names that process's figure; credit refuses the same records.
    Where
-   `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
+   `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
    in which no process opens a file under `EVIDENCE` to change it or
    changes a name there or on its path, and the summary says so. No
@@ -54,7 +56,7 @@ Pull requests and pushes to `main` run, in dependency order:
    so a test process adds to that file by printing and changes no line
    that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
-   the lane runs after it, `scripts/peak-rss.py` and
+   the lane runs after it, the tools' binary and sources and
    `scripts/select-tests.py`. A held process mounts nothing, not in a
    user namespace of its own either, so the one case of the kernel
    crate's suite that
@@ -114,7 +116,7 @@ Pull requests and pushes to `main` run, in dependency order:
    time, ahead of the listings, which then compile nothing. `build` holds
    the tools crate's two test targets and the workspace's other units.
    Each build
-   step's Cargo starts through `scripts/peak-rss.py`, which records the
+   step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
    lane's output and its summary state the five figures. On two Cargo
    workers, the workflow's
@@ -196,12 +198,22 @@ Pull requests and pushes to `main` run, in dependency order:
    five build steps
    200, 427, 200, 639 and 618 seconds: each build step's deadline holds
    twice its build and at most three times it, and the deadlines of check
-   and clippy hold above four times theirs. The lane's
+   and clippy hold above four times theirs. The step `tool`, between
+   clippy and the build steps, runs
+   `bash scripts/tool.sh peak-rss run true` with its record at the null
+   device, so the launcher's build of the tools fails in a step of its
+   own and each later start of the tool finds the binary built; its
+   exit 0 says that the tool was built, registered and started and that
+   its child ended with 0. Three cold builds of the tools from an empty
+   build directory at two Cargo jobs on an idle aarch64 host of 32 CPUs,
+   outside a runner service's cgroup, took 51, 52 and 54 seconds, and the
+   step's 2 minutes hold twice that; the lane's `tool took` line on the
+   runner class that runs the job is the figure to judge the deadline by. The lane's
    deadlines, the
    60 seconds of the unheld case's step and the 30 seconds of the probe
-   of the suite's hold among them, sum to 202.5 minutes, and the
-   workflow's step for the lane, 210 minutes, holds them with five
-   minutes of margin.
+   of the suite's hold among them, sum to 204.5 minutes, and the
+   workflow's step for the lane, 212 minutes, holds them with 7.5
+   minutes of margin, above the five minutes the lane's self-test asks.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -250,7 +262,7 @@ Pull requests and pushes to `main` run, in dependency order:
    this lane only `step` writes the line. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
-   job's log holds no line for those 60.5 of the lane's 202.5 minutes
+   job's log holds no line for those 60.5 of the lane's 204.5 minutes
    of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
@@ -276,17 +288,6 @@ Pull requests and pushes to `main` run, in dependency order:
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
 
-Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
-runner's affinity mask. A CPU-time quota leaves that mask and the count as
-they are; `--workers` lowers the count. Each case may start child processes.
-A failed worker or interrupted pool fails the check. Hardware
-harness tests stay serial because their cancellation scenarios create
-independent process sessions. Pull requests and pushes run the hardware
-harness's mappings, host-fact, readiness, and stop-proof smoke checks; the
-full fault matrix runs on schedule and manual events and on changes to its
-scripts, inputs, or workflow. An unavailable or uncertain change comparison
-selects the full suite.
-
 ### A landing gate outside the workflow
 
 A gate that lands branches on `main` from outside this workflow takes its
@@ -303,7 +304,7 @@ not run yet is named as one, with the commands it takes.
 | Job | Judgment | Cover |
 | --- | --- | --- |
 | `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
-| `rust-gate` | the Verus trust inventory | every landing: `python3 scripts/judge-verus.py reconcile` |
+| `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
@@ -840,8 +841,7 @@ when the step's test selection or the nightly pin changes.
   process with `quint/check.py` and the same operands, so the lane's
   deadline signals the script as before, and the judge credits a run
   recorded under that command alone; the first start of the launcher builds
-  the tool inside that deadline. Its self-tests
-  run in the fast tier. Schedule and dispatch split every declared case
+  the tool inside that deadline. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. Each job has a 360-minute deadline. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
@@ -1266,9 +1266,11 @@ added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 
 `.github/workflows/hardware.yml` starts when a scheduled or manual
 `agent-checks` run completes and runs at that revision only when its
-comment-policy, preflight and workspace succeeded. The comment-policy job runs
-the hardware harness self-tests, so live devices run only a revision whose
-fault matrix passed. All three jobs are outside the gate. The hardware job runs
+comment-policy, preflight and workspace succeeded. The workspace job's suite runs
+the tools crate's cases of the lane's library, under
+`crates/kestrike-tools/src/hardware_host/`,
+`crates/kestrike-tools/src/hardware_lane/` and
+`crates/kestrike-tools/src/hardware_run/`. The jobs of `hardware.yml` are outside the gate. The hardware job runs
 `scripts/hardware-lane.py sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
 names from `scripts/hardware-profiles.json`; the FIS job runs
 `bash scripts/tool.sh fis-controller campaign` over the profiles
@@ -1283,6 +1285,29 @@ so with the checked-in manifest the matrix is covered once the campaigns on
 hosts of each mode together leave every profile with a HELD receipt. The
 header of `scripts/hardware-lane.py`
 states its envelope, custody markers, exit codes, and operator procedure.
+
+Until the change that makes the tool `hardware-lane` startable lands,
+`scripts/hardware-lane.py` stands with no self-test, and no job runs its
+`run`, `sweep` or `judge` over stand-ins. In that span no landing changes the
+script or the `source.blob` member of
+`crates/kestrike-tools/src/hardware_run/inputs_recorded.json`.
+`hardware_run::entry::tests::the_recorded_document_names_the_blob_of_the_script`
+compares the tree's script with that member alone, so a change of both passes
+it with no run of the script, and the rule is one for review. Every other
+recorded document of the lane's library names the commit it was recorded at.
+One rule has no case in the span: the tool `recovery-packages` judging a
+receipt the lane wrote. Two rules of the gate that read product source stand
+as cases of the tools crate:
+`hardware_host::launch::tests::the_mappings_facts_read_the_keys_the_binder_writes`
+holds the mapping keys `nvme.bdf`, `eni.bdf`, `nvme.volume` and `eni.ipv4` of
+`crates/kestrike-tools/src/hardware_host/launch.rs` to the key lists of the
+binder's `crates/kestrike/src/bind/mappings.rs`, and
+`hardware_lane::manifest::tests::every_declared_case_keeps_stdout_for_the_libtest_witness`
+scans the module of each case the manifest declares for `print!` and
+`println!`, which keeps standard output for the libtest pass line; the script's
+own copy of the keys has no case. The FIS cases of
+`scripts/test-rust-lane.py` still call the script's `read_manifest` and
+`platform_refusal` through `bash scripts/rust-lane.sh fis`.
 
 The FIS controller's `episode` exits 0 for HELD, 1 for DISPROVEN or
 INCONCLUSIVE, 2 for INVALID or rejected input, 4 when the case left custody
@@ -1353,8 +1378,10 @@ coverage copy, and the process-kill case kills a device-holding child outside
 the lane's kill custody. They move to `runs` once their tenures recover
 authority and coverage through the restart path on the SPDK driver and that
 kill runs under the lane's kill custody;
-`Lane.test_each_r8gb_size_has_its_own_unsupported_aarch64_row_and_every_profile_a_disposition_there`
-pins the hold. A profile credits only on a row where
+`recovery_packages::packages::tests::new_each_row_of_check_and_gaps_gives_the_recorded_outcome`
+of the tools crate pins the two profiles' dispositions on every row, by its row `the committed manifest` of
+`crates/kestrike-tools/src/recovery_packages/packages_recorded.json`; it checks the manifest and runs no lane.
+A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. A hardware
@@ -2540,8 +2567,8 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
-commit pushed under a new name included; the receipt replay and the links check
-run the hook's own image on the tip's tree. A failed check blocks the push. The
+commit pushed under a new name included; the receipt replay, the links check and
+the Verus reconciliation run the hook's own image on the tip's tree. A failed check blocks the push. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
@@ -2990,8 +3017,12 @@ require:
   `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks;
-- `python3 scripts/judge-verus.py reconcile` for a change under
-  `verification/verus/` or to a source its inventory names;
+- the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
+  change under `verification/verus/` or to a source its inventory names. The
+  row is the pushing checkout's tool on the tip's tree: it starts the image the
+  hook runs with the tip's worktree as the checkout, so a tip cut before the
+  tool is judged by the pushing checkout's tool as well. On a host that is not
+  Linux the hook prints the row's line and runs no reconcile;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, `tla/check.py` or the Verus or RC11 judge, and for a change at or
@@ -3657,10 +3688,11 @@ job runs them until then.
 
 The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. The receipt replay and the
-links check start as the hook's own image,
-`/proc/self/exe <worktree> chaos-receipt-replay` and
-`/proc/self/exe <worktree> model-links check`; the replay's judges and the
+the `PYTHON*` variables have no effect on them. The receipt replay, the
+links check and the Verus reconciliation start as the hook's own image,
+`/proc/self/exe <worktree> chaos-receipt-replay`,
+`/proc/self/exe <worktree> model-links check` and
+`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges and the
 check's child start as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
@@ -4308,8 +4340,8 @@ pull request that cites a mutation report, follow
   list. `admit` checks each entry against its record and compares no base
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
-- A test that failed once in CI is run with `scripts/reproduce-test.py` before
-  the next merge that touches the same Cargo package. Cite the run's
+- A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
+  before the next merge that touches the same Cargo package. Cite the run's
   `artifact.json` path and result line in the PR. `not reproduced` covers
   single-test isolation only. Rebuild with the failing lane's compiler and
   environment: `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
@@ -4325,8 +4357,8 @@ pull request that cites a mutation report, follow
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
   `scripts/rust-lane.sh` runs it; for a loom lane, `--release`
-  with `RUSTFLAGS="--cfg loom"`, where `--release` makes
-  `scripts/reproduce-test.py` build at the lane's 16 codegen units
+  with `RUSTFLAGS="--cfg loom"`, where `--release` makes the tool
+  `reproduce-test` build at the lane's 16 codegen units
   (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) and record the count in
   `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
@@ -4367,9 +4399,17 @@ pull request that cites a mutation report, follow
   `scripts/test-select-tests.py` checks the match and the registry's
   `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
-  first-failure reference; renewal is a reviewed registry edit citing the
+  first-failure reference. The recipe opens with
+  `bash scripts/tool.sh reproduce-test`, optionally behind exactly the
+  quarantine lane's three words
+  `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+  with `<STABLE>` the pin of `.github/workflows/agent-checks.yml`; renewal is
+  a reviewed registry edit citing the
   still-open ticket. The validator reports a row lacking these, or expired, as
-  a `policy gap`; report it without blocking the pull request. The nightly
+  a `policy gap`, and checks of the recipe only that its text is nonempty;
+  report a gap without blocking the pull request. The quarantine lane checks
+  the recipe's opening words, its target and its id, and a recipe it cannot
+  use turns the lane red. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
 - The selection judge asks a host of either architecture for the same rows:
