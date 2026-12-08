@@ -575,6 +575,122 @@ asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
 
+## The bounded start
+
+```sh
+bash scripts/tool.sh bounded-start --seconds <n> --bytes <n> -- <tool> [argument ...]
+```
+
+The tool starts `<tool>` of its own binary and ports no script, so its name follows no script's stem.
+Its program is the link `/proc/self/exe`, the image the supervisor runs, followed by the top level, the
+tool's name and its arguments, so a start judges with the supervisor's own build where the file at its
+path was replaced or removed. `--seconds` and `--bytes` are read as the crate's integer reads a number,
+as Python's `int` reads one; `--seconds` is a whole number of seconds. The child's standard input is the
+null device and its standard output and standard error are pipes to the supervisor. The child leads a
+session of its own, keeps the supervisor's environment, working directory and resource limits, the
+address-space limit among them, and holds descriptors 0, 1 and 2 alone: every descriptor above 2 is
+marked close-on-exec ahead of its `execve` through `close_range`, which needs Linux 5.11; a start
+that fails with `ENOSYS`, `EINVAL` or `EPERM` names that call in its reason.
+
+The ends:
+
+- `-h` or `--help`: the usage on standard output, exit 0, no start.
+- A usage fault (a missing `--seconds`, `--bytes` or tool name, a word ahead of `--`, a value the
+  integer reader refuses): the crate's usage refusal on standard error, exit 2, no start.
+- A clean end: the leader exited, both streams reached their end, standard output holds at most
+  `--bytes` bytes, standard error is empty or one line of at most 4,096 bytes with its line feed (a last
+  line without a line feed passes as it stands), and a reading of the leader's state saw that end
+  complete. The supervisor reads the leader's state at most 20 ms apart and once more when the
+  clock reads the limit, so an end that a reading sees complete is clean whatever the clock reads
+  then. The tool can run past the limit by the wait's own pauses, about 2 ms (the poll's timeout is
+  rounded up to whole milliseconds, so a remainder under a millisecond waits one, and a pause of up
+  to 1 ms between two readings can pass the limit), by the scheduler's delay, and by the time a
+  watch takes to read a large capture ahead of the clock's reading. The supervisor writes that
+  line to its standard error, then the tool's standard output whole to its own, and exits with the
+  tool's exit code, whatever it is.
+- Every other end behind a start writes nothing to standard output and one line
+  `bounded-start: <reason>` of at most 4,096 bytes to standard error, and exits 125: the limit passed;
+  standard output passed `--bytes`;
+  standard error held a byte behind its first line feed or a 4,097th byte; the leader exited while a
+  process it started holds a stream open; a read, a poll or the wait failed; the supervisor's standard
+  input polled readable, at its end or with a byte, at any poll up to the leader's exit, also behind
+  the end of both streams; the tool was ended by a signal; the supervisor took
+  SIGHUP, SIGINT or SIGTERM up to the stop's return; another waiter reaped the leader, behind which
+  the supervisor sends no signal and the reason says that the session may still run.
+- A write of a clean end that fails exits 125. Behind an empty standard error the supervisor writes
+  its one line. Behind the tool's own line it writes no further line, so standard error then holds
+  the tool's line, or a part of it, and standard output can hold a part of the tool's output: exit
+  125 without the prefix is this end or a tool's own 125.
+- Refusals ahead of any start, each one line and exit 125: an ignored SIGCHLD or one with
+  `SA_NOCLDWAIT`; a SIGXFSZ that cannot be caught; a `--seconds` that is
+  not above zero, or that the monotonic clock cannot add to its reading; a `--bytes` below zero, or of
+  `isize::MAX` or more, which no capture holds; a tool
+  named `bounded-start`; a capture buffer that cannot be reserved; a signal the supervisor took
+  ahead of the start (`took signal <n>`); a host that refuses `pidfd_open` on the supervisor's own
+  id, or that lets the open through and refuses through that descriptor the wait the group stop
+  makes first (`waitid` with `WEXITED | WNOWAIT | WNOHANG`, whose answer `ECHILD` shows the
+  host's support), where the group stop could signal nothing; a probe whose open fails refuses
+  with the open's error, whatever the error; a start that failed, as for a
+  program path that names no file; a standard input that polls readable ahead of the start, as the
+  null device, a
+  pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
+  the null device, do. The look at standard input and at the signal record comes last, behind the
+  probe and the command's preparation and directly ahead of the spawn, and bounds the refusal
+  with no start: a close, a byte or a signal behind it stops the tool at the wait's first turn,
+  except where the spawn itself returns behind the limit: the wait then returns at the limit
+  before it looks at standard input, and the line names the limit, or a signal, which the end
+  reads from the signal record itself.
+
+Between two readings of the leader's state, at most 20 ms apart, the supervisor waits in `poll` on
+both pipes and its standard input, reads each pipe as its bytes arrive, up to 32 reads of a pipe
+between two looks at its standard input and its signal record, and returns to the leader at once
+when a pipe reaches its end or the clock reads the limit. Behind the leader's exit, a pipe whose
+read end does not report `POLLHUP` still has a writer, which ends the start as a held stream; a pipe
+that reports it is read to its end, and a read of it that returns `WouldBlock` while it is open and
+empty shows a writer that reopened it, which ends the start as a held stream too, unless the same
+watch records a cut (the requester's close or byte, or the other stream's bound), whose reason
+stands. The limit, the
+requester's end and a signal take effect once
+the spawn has returned: the time the kernel takes to start the program counts toward the limit and
+is watched by nothing.
+
+At every end behind a start, the clean one included, the supervisor stops the leader's process group
+through `stop_group` of `crates/kestrike-tools/src/process.rs` while it holds the leader unreaped as its
+only waiter: SIGTERM and SIGKILL to the group with no grace between them, then a reap within 10
+seconds. At a clean end the group holds no process but a descendant that stayed in it behind closed
+streams, and that descendant ends with the group where the supervisor may signal it. A descendant in a group or a session of its own is
+outside the stop, and so is a member of the group that the supervisor may not signal, as a
+set-user-ID program it started: the leader's reap shows the leader's end alone, so a requester
+starts through the supervisor only tools that keep its credentials. The supervisor signals nothing else, waits for no stream's end behind the kill, and
+sends nothing behind the reap. A stop that fails or a leader still unreaped behind the reap's 10
+seconds is named in the reason, which then says that the session may still run.
+
+The exit 125 is one that no constant of the crate and no launcher returns; a tool that passes a child's
+status on can, and the prefix `bounded-start: ` tells the two apart. A tool whose own one line opens
+with that prefix beside its own exit 125 reads as the supervisor's.
+
+Behind the stop the supervisor sets each of SIGHUP, SIGINT and SIGTERM whose handler it installed
+back to its default action and then writes its report; a signal ignored at its start stays
+ignored. A signal its handlers recorded up to that reset turns a clean end into the line
+`bounded-start: took signal <n>` with exit 125, and a reset that fails turns it into the line
+`bounded-start: the signal handlers cannot be reset: <error>` with exit 125. One of the three at its
+default action that arrives during the writes ends the supervisor by that signal, with what it had
+written, unless the supervisor is the first process of a PID namespace, whose kernel drops a signal
+at its default action; the stop of the tool's group has returned by then.
+
+The requester's contract. The requester holds the write end of the supervisor's standard input alone,
+makes it behind any fork of its own and closes it only behind its read, and writes nothing to it: a
+close of that end, the requester's death among them, or a byte through it ends the start. Python's
+`communicate` closes standard input first and so ends the start. The requester reads standard output to
+its end and then the line of standard error, which fits a pipe's buffer, and reads a refusal of the
+tool from exit 125 together with the prefix. A requester that holds a deadline counts the limit, the
+reap's 10 seconds, the supervisor's start and its writes, which run outside the limit; through
+`scripts/tool.sh` also the launcher's build and its wait on Cargo's lock, which stand ahead of the
+supervisor's count and have no bound. A supervisor ended by a signal it does not handle and whose
+default action ends a process, SIGKILL and SIGQUIT among them, leaves the tool's
+session to run until a write of the tool to its closed pipe fails, where the tool ends as it ends at
+a failed write.
+
 ## The research-artifact scan
 
 ```sh
