@@ -1,0 +1,565 @@
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+
+use kestrike_tools::guest_binder::TEST;
+use kestrike_tools::json::Object;
+use kestrike_tools::python::{hexdigest, repr_3_9};
+
+use super::fixture::{Fixture, made, refusal_codes, success};
+use super::*;
+use crate::pre_push_checks::push::Run;
+use crate::restart::executable;
+
+const MEASUREMENT: &str = "verification/qemu/measurement.json";
+const TCG_MEASUREMENT: &str = concat!(
+    "{\"domain\":\"qemu\",\"date\":\"2026-10-16\",",
+    "\"host\":{\"machine\":\"x86_64\",\"runners\":[\"kestrike-heavy-1\",\"kestrike-heavy-2\"],\"accel\":\"tcg\"},",
+    "\"guest\":{\"cpus\":2,\"memory_mib\":2048,\"backing_mib\":64},\"cpus\":4,\"memory_mib\":12288,",
+    "\"handshake_seconds\":40,\"run_seconds\":30,\"build_peak_rss_mib\":3500,\"peak_rss_mib\":3000}",
+);
+const BASE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x4b\x4a\x2c\x4e\x55\xc8\xcc\xcb\x2c\x29\x4a\xcc\x4d\x2b\x06\x00\xbc\x0f\x77\x53\x0e\x00\x00\x00";
+const EXE: &str = "target/kestrike-0123abcd";
+const INPUTS: &str = "guest-inputs.env";
+const HEADER: &str = "     Running unittests src/lib.rs (target/debug/deps/kestrike-0123abcd)";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Pass,
+    Absent,
+    Empty,
+    Unmeasured,
+    ForeignHeader,
+    Unknown,
+    Repeated,
+    CarriageReturn,
+    ForeignInstall,
+    ForeignArchives,
+    Unbound,
+    Unreleased,
+    Crash,
+    Rejected,
+    Cancel,
+}
+
+fn output_path() -> String {
+    let record = file(top().join(format!("{GENERATED}/installs/{PORTABLE}")));
+    let output = Regex::new("(?m)^Output: ([0-9a-f]{16})$")
+        .unwrap()
+        .captures(&record)
+        .unwrap();
+    format!("{GENERATED}/outputs/{}", &output[1])
+}
+
+fn artifact(fx: &Fixture, case: Case) -> Value {
+    let line = |path: &str, pattern: &str| {
+        Regex::new(pattern)
+            .unwrap()
+            .captures(&file(top().join(path)))
+            .unwrap()[1]
+            .to_owned()
+    };
+    let record = format!("{GENERATED}/installs/{PORTABLE}");
+    let bindings = format!("{}/bindings.rs", output_path());
+    let mut reference = Object::new();
+    for (key, value) in [
+        ("target", line(&record, r"(?m)^Target: (\S+)\. ")),
+        ("rustflags", "-Ctarget-cpu=x86-64-v2".into()),
+        (
+            "generated",
+            if case == Case::ForeignInstall {
+                "x86_64-unknown-linux-gnu-native"
+            } else {
+                PORTABLE
+            }
+            .into(),
+        ),
+        (
+            "header_digest",
+            if case == Case::ForeignHeader {
+                "f".repeat(64)
+            } else {
+                line(&record, "(?m)^Header digest: ([0-9a-f]{64})$")
+            },
+        ),
+        (
+            "generator_digest",
+            line(&bindings, "(?m)^// Generator digest: ([0-9a-f]{64})$"),
+        ),
+        (
+            "archives",
+            if case == Case::ForeignArchives {
+                "b".repeat(64)
+            } else {
+                fx.archives_digest()
+            },
+        ),
+        (
+            "install",
+            fx.lane
+                .path("install")
+                .into_os_string()
+                .into_string()
+                .unwrap(),
+        ),
+        ("source", "ahrav/kestrike#664 build 12".into()),
+    ] {
+        reference.insert(key, Value::String(value.into()));
+    }
+    Value::Object(reference)
+}
+
+fn measured(fx: &Fixture, case: Case) -> Value {
+    let fallback = || TCG_MEASUREMENT.to_owned();
+    if case == Case::Unmeasured {
+        return parsed(TCG_MEASUREMENT);
+    }
+    let text = if top().join(MEASUREMENT).try_exists().unwrap() {
+        file(top().join(MEASUREMENT))
+    } else {
+        fallback()
+    };
+    let measurement = parsed(&text);
+    let guest_starts = matches!(
+        case,
+        Case::Pass | Case::Unbound | Case::Unreleased | Case::Crash
+    );
+    let text = if guest_starts
+        && string(member(&measurement, "host"), "accel") == "kvm"
+        && OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .is_err()
+    {
+        fallback()
+    } else {
+        text
+    };
+    fx.write(&format!("top/{MEASUREMENT}"), &text);
+    parsed(&text)
+}
+
+fn guest_inputs(fx: &Fixture, case: Case, accel: &str) -> Vec<(&'static str, OsString)> {
+    let qemu = fx.lane.path("qemu-system-x86_64");
+    executable(&qemu, include_str!("../guest_binder/qemu"));
+    fx.write("bzImage", b"bzImage");
+    assert_ne!(BASE.len() % 4, 0);
+    fx.write("initrd.img", BASE);
+    fx.write("artifact.json", json::line(&artifact(fx, case)));
+    let path = fx.lane.path(INPUTS);
+    let content = match case {
+        Case::Empty => String::new(),
+        Case::Unknown => "KESTRIKE_GUEST_QEMU=/bin/true\nKESTRIKE_GUEST_BOGUS=1\n".into(),
+        Case::Repeated => "KESTRIKE_GUEST_QEMU=/bin/true\nKESTRIKE_GUEST_QEMU=/bin/false\n".into(),
+        Case::CarriageReturn => "KESTRIKE_GUEST_QEMU=/bin/true\r\n".into(),
+        _ => {
+            let (comment, qemu) = if case == Case::Rejected {
+                ("", Path::new("/etc/hostname"))
+            } else {
+                ("# the platform owner's guest inputs\n", qemu.as_path())
+            };
+            format!(
+                "{comment}KESTRIKE_GUEST_QEMU={}\nKESTRIKE_GUEST_KERNEL={}\nKESTRIKE_GUEST_INITRD={}\nKESTRIKE_GUEST_ARTIFACT={}\n",
+                qemu.display(),
+                fx.lane.path("bzImage").display(),
+                fx.lane.path("initrd.img").display(),
+                fx.lane.path("artifact.json").display()
+            )
+        }
+    };
+    fx.write(INPUTS, format!("{content}KESTRIKE_GUEST_ACCEL={accel}\n"));
+    if case == Case::Absent {
+        std::fs::remove_file(&path).unwrap();
+    }
+    let state = fx.lane.path("fake-state");
+    made(&state);
+    let mode = match case {
+        Case::Unbound => "unbound",
+        Case::Unreleased => "unreleased",
+        Case::Crash => "crash",
+        _ => "pass",
+    };
+    vec![
+        ("KESTRIKE_GUEST_INPUTS", path.into()),
+        ("FAKE_STATE", state.into()),
+        ("FAKE_GUEST", mode.into()),
+        ("FAKE_TEST", TEST.into()),
+    ]
+}
+
+fn suite(fx: &Fixture) {
+    let registry = parsed(&file(top().join("scripts/test-registry.json")));
+    let ignores = ignored(&registry, "kestrike", &["ordinary"]);
+    let fill: Vec<_> = (0..2471usize.checked_sub(ignores.len()).unwrap())
+        .map(|index| format!("storage::filler_tests::case_{index}"))
+        .collect();
+    let names: Vec<_> = fill
+        .iter()
+        .map(String::as_str)
+        .chain(ignores.iter().copied())
+        .collect();
+    fx.write("stub-list.txt", listing(&[(HEADER, &names)]));
+    fx.write("stub-ignored.txt", listing(&[(HEADER, &ignores)]));
+    let exe = fx.lane.path(EXE);
+    fx.write(EXE, b"\x7fELF the library test executable");
+    let exe = json::text(&Value::String(exe.to_str().unwrap().into()));
+    fx.write("stub-build.txt", format!(concat!(
+        "{{\"reason\":\"build-script-executed\"}}\n",
+        "{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"kestrike\"}},\"profile\":{{\"test\":true}},\"executable\":{}}}\n",
+        "{{\"reason\":\"build-finished\",\"success\":true}}\n",
+    ), exe));
+}
+
+fn run(fx: &Fixture, case: Case) -> (Run, Value, Value) {
+    fx.native(false, false);
+    let measured = measured(fx, case);
+    let host = member(&measured, "host");
+    let mut env = guest_inputs(fx, case, string(host, "accel"));
+    suite(fx);
+    env.extend([
+        ("STUB_LIST", fx.lane.path("stub-list.txt").into()),
+        ("STUB_IGNORED", fx.lane.path("stub-ignored.txt").into()),
+        ("STUB_BUILD", fx.lane.path("stub-build.txt").into()),
+        ("STUB_ENV", fx.lane.path("cargo-calls.txt").into()),
+        ("GITHUB_RUN_ATTEMPT", "3".into()),
+        ("GITHUB_RUN_ID", "70".into()),
+        ("RUNNER_NAME", strings(member(host, "runners"))[0].into()),
+    ]);
+    let mut command = fx.command(&["qemu"]);
+    command.envs(env.iter().cloned());
+    let lane = fx.lane.run_within(command, Duration::from_secs(180));
+    let credit = fx.credit("qemu", i32::from(case != Case::Pass), &env);
+    (lane, credit, measured)
+}
+
+fn lane_minutes() -> [u64; 2] {
+    let script = file(top().join(SCRIPT));
+    ["HANDSHAKE", "RUN"].map(|name| minutes(&script, "QEMU", name))
+}
+
+fn assert_initrd(fx: &Fixture, envelope: &Value, record: &Value) {
+    let combined = fx.lane.bytes(&fx.lane.path("evidence/guest-initrd.img"));
+    let base = fx.lane.bytes(&fx.lane.path("initrd.img"));
+    assert!(combined.starts_with(&base));
+    let appended = &combined[base.len()..];
+    let padding = appended.iter().take_while(|&&byte| byte == 0).count();
+    let start = base.len().checked_add(padding).unwrap();
+    assert_eq!(
+        (
+            start % 4,
+            combined.get(start..start.checked_add(6).unwrap())
+        ),
+        (0, Some(b"070701".as_slice())),
+        "the appended archive is off a 4-byte boundary"
+    );
+    fx.write("appended.cpio", &combined[start..]);
+    let mut cpio = fx.lane.command("bash");
+    cpio.args([
+        "-c",
+        "exec cpio -itv --numeric-uid-gid --quiet < \"$1\"",
+        "bash",
+    ])
+    .arg(fx.lane.path("appended.cpio"));
+    let listed = fx.lane.run(cpio);
+    success(&listed);
+    let entries: Vec<_> = listed
+        .stdout
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .collect();
+    assert!(
+        entries
+            .iter()
+            .any(|line| line.last() == Some(&"usr/lib/kestrike/kestrike-tests")),
+        "{listed:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|line| line.get(2..4) == Some(&["0", "0"])),
+        "the appended entries are root's in the guest: {listed:?}"
+    );
+    assert_eq!(
+        string(member(envelope, "executable"), "sha256"),
+        hexdigest(&fx.lane.bytes(&fx.lane.path(EXE)))
+    );
+    let initrd = string(member(envelope, "initrd"), "sha256");
+    assert_eq!(initrd, hexdigest(&combined));
+    assert_eq!(
+        string(member(member(record, "inputs"), "initrd"), "sha256"),
+        initrd
+    );
+}
+
+#[test]
+fn the_qemu_lane_credits_the_guest_domain_from_the_harness_record_and_the_envelope() {
+    let fx = Fixture::new();
+    let (lane, credit, measured) = run(&fx, Case::Pass);
+    success(&lane);
+    refusal_codes(&credit, &[], "QEMU pass");
+    let catalog = parsed(&file(top().join("verification/obligations.json")));
+    let obligations: Vec<_> = array(member(&catalog, "records"))
+        .iter()
+        .filter(|r| string(r, "job") == "qemu")
+        .map(|r| string(r, "id"))
+        .collect();
+    assert_eq!(strings(member(&credit, "obligations")), obligations);
+    assert_eq!(number(&credit, "executions"), 1);
+    let inventory = parsed(&file(top().join(INVENTORY)));
+    let qemu = member(&inventory, "qemu");
+    let guest = member(qemu, "tests");
+    let namespace = array(member(qemu, "namespace_cases"));
+    let receipt = parsed(&fx.lane.read("evidence/receipt.json"));
+    assert_eq!(string(&receipt, "completion"), "completed");
+    assert_eq!(string(member(&receipt, "selection"), "cfg"), "qemu");
+    assert_eq!(member(&receipt, "executed"), guest);
+    let envelope = member(&receipt, "qualified");
+    let record = member(&receipt, "guest");
+    let host = member(envelope, "host");
+    let accel = string(member(&measured, "host"), "accel");
+    assert_eq!(
+        [
+            string(envelope, "domain"),
+            string(envelope, "attempt"),
+            string(envelope, "run"),
+            string(host, "accel")
+        ],
+        ["qemu", "3", "70", accel]
+    );
+    assert_eq!(string(member(envelope, "artifact"), "generated"), PORTABLE);
+    assert_eq!(
+        string(envelope, "install"),
+        format!("{GENERATED}/installs/{PORTABLE}")
+    );
+    assert_eq!(
+        string(envelope, "generated"),
+        fx.root.join(output_path()).to_str().unwrap()
+    );
+    let mut uname = fx.lane.command("uname");
+    uname.arg("-r");
+    let kernel = fx.lane.run(uname);
+    success(&kernel);
+    assert_eq!(string(host, "kernel"), kernel.stdout.trim_end());
+    assert_eq!(
+        string(member(envelope, "inputs"), "sha256"),
+        hexdigest(&fx.lane.bytes(&fx.lane.path(INPUTS)))
+    );
+    let reports = strings(member(record, "reports"));
+    let last = format!(
+        "namespace {} passed",
+        string(namespace.last().unwrap(), "id")
+    );
+    assert_eq!(
+        [
+            string(record, "outcome"),
+            string(record, "run_attempt"),
+            reports[0],
+            reports.last().unwrap()
+        ],
+        ["qualified pass", "3", "default refused", last.as_str()]
+    );
+    assert_eq!(
+        member(member(record, "cleanup"), "backing_removed"),
+        &Value::Bool(true)
+    );
+    assert_eq!(&parsed(&fx.lane.read("evidence/guest.json")), record);
+    let output = fx.lane.read("evidence/run.txt");
+    assert!(
+        output.starts_with(&format!(
+            "     Running unittests src/lib.rs ({})\n",
+            fx.lane.path(EXE).display()
+        )),
+        "{:?}",
+        output.lines().next()
+    );
+    assert_initrd(&fx, envelope, record);
+    assert_eq!(
+        string(host, "runner"),
+        strings(member(member(&measured, "host"), "runners"))[0]
+    );
+    let pins = fx.lane.read("evidence/pins.txt");
+    contains(&pins, "- RUSTFLAGS=-Ctarget-cpu=x86-64-v2");
+    let id = strings(guest)[0];
+    contains(
+        &output,
+        &format!("test {id} ... guest-binder: default refused\n"),
+    );
+    assert_eq!(member(&receipt, "executed"), guest);
+    let [handshake, run] = lane_minutes();
+    let replay = fx.lane.read("evidence/replay.txt");
+    contains(
+        &replay,
+        &format!(
+            "--accel {accel} --memory-mib 2048 --cpus 2 --backing-mib 64 --handshake-seconds {} --deadline-seconds {}",
+            seconds(handshake),
+            seconds(run)
+        ),
+    );
+    contains(
+        &replay,
+        &format!(
+            "--initrd {}",
+            fx.lane.path("evidence/guest-initrd.img").display()
+        ),
+    );
+    contains(&pins, "- guest inputs ");
+    let summary = fx.summarized("qemu");
+    let member_seconds = namespace.iter().fold(0usize, |sum, row| {
+        sum.checked_add(number(row, "deadline_seconds"))
+            .and_then(|partial| partial.checked_add(number(qemu, "member_drain_seconds")))
+            .unwrap()
+    });
+    let handshake_seconds = repr_3_9(member(&measured, "handshake_seconds"));
+    let run_seconds = repr_3_9(member(&measured, "run_seconds"));
+    for line in [
+        "### Guest binder in a disposable QEMU guest: selection credited".into(),
+        format!("- 1 of 1 guest cases executed by exact ID among the ignored cases of kestrike, 2470 filtered out; \u{60}{id}\u{60}"),
+        "- guest outcome qualified pass; reports ['default refused', 'controller 0000:00:04.0".into(),
+        "- identity: volume vol-0123456789abcdef0, instance i-0123456789abcdef0, model QEMU NVMe Ctrl, pci 1b36:0010; QEMU emulator version 9.2.0 (fake)".into(),
+        format!("- attempt 3; artifact {PORTABLE} target {TARGET}"),
+        format!("- deadlines: handshake {handshake}m, at least 4 times the measured {handshake_seconds} s; run {run}m, at least 10 times the measured {run_seconds} s plus the namespace members' {member_seconds} s"),
+    ] { contains(&summary, &line); }
+}
+
+fn seconds(minutes: u64) -> u64 {
+    minutes.checked_mul(60).unwrap()
+}
+
+#[test]
+fn the_qemu_lane_refuses_missing_inputs_an_unmeasured_runner_a_foreign_artifact_and_each_failed_guest()
+ {
+    use Case::*;
+    for (case, failure, codes) in [
+        (
+            Absent,
+            Some("is missing; the platform owner provisions it"),
+            None,
+        ),
+        (Empty, Some("sets no KESTRIKE_GUEST_QEMU"), None),
+        (Unmeasured, Some("unreadable measurement"), None),
+        (ForeignHeader, Some("artifact's header_digest"), None),
+        (Unknown, Some("unknown input BOGUS"), None),
+        (Repeated, Some("sets KESTRIKE_GUEST_QEMU twice"), None),
+        (CarriageReturn, Some("holds a carriage return"), None),
+        (
+            ForeignInstall,
+            Some("not the install record its reference names"),
+            None,
+        ),
+        (
+            ForeignArchives,
+            Some("not the archives its reference names"),
+            None,
+        ),
+        (
+            Unbound,
+            None,
+            Some(
+                [
+                    "selection-refused",
+                    "raw-failed",
+                    "unqualified",
+                    "missing-result",
+                ]
+                .as_slice(),
+            ),
+        ),
+        (
+            Unreleased,
+            None,
+            Some(&["selection-refused", "unqualified"]),
+        ),
+        (
+            Crash,
+            None,
+            Some(&[
+                "selection-refused",
+                "zero-executions",
+                "unqualified",
+                "missing-result",
+            ]),
+        ),
+        (
+            Rejected,
+            None,
+            Some(&[
+                "unbound-input",
+                "selection-refused",
+                "zero-executions",
+                "unqualified",
+                "missing-result",
+            ]),
+        ),
+    ] {
+        let fx = Fixture::new();
+        let (lane, credit, _) = run(&fx, case);
+        assert_ne!(lane.code, Some(0), "{lane:?}");
+        if let Some(failure) = failure {
+            contains(&fx.lane.read("evidence/failure.txt"), failure);
+            if !matches!(case, Unmeasured | ForeignHeader) {
+                assert!(
+                    !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
+                    "the refusal came before any build"
+                );
+            }
+        }
+        if matches!(case, Unmeasured | ForeignHeader) {
+            assert!(
+                !fx.lane.path("evidence/guest.txt").try_exists().unwrap(),
+                "the refusal came before the guest ran"
+            );
+        }
+        if let Some(codes) = codes {
+            refusal_codes(&credit, codes, "QEMU guest refused");
+        }
+        if case == Rejected {
+            contains(
+                &fx.lane.read("evidence/guest.txt"),
+                "rejected input: --qemu /etc/hostname is not an executable file",
+            );
+            assert_eq!(fx.lane.read("evidence/exit.txt"), "2\n");
+        }
+    }
+}
+
+#[test]
+fn cancelled_qemu_step_leaves_no_process() {
+    let fx = Fixture::new();
+    fx.native(false, false);
+    let measurement = measured(&fx, Case::Cancel);
+    let env = guest_inputs(
+        &fx,
+        Case::Cancel,
+        string(member(&measurement, "host"), "accel"),
+    );
+    let pins = fx.cancel("qemu", &env);
+    contains(&pins, "- RUSTFLAGS=-Ctarget-cpu=x86-64-v2");
+}
+
+#[test]
+fn the_guest_lanes_deadlines_lie_within_the_harness_bounds() {
+    let harness = file(top().join("scripts/guest-binder.py"));
+    let bounds = harness
+        .split_once("\nBOUNDS = {\n")
+        .unwrap()
+        .1
+        .split_once("\n}\n")
+        .unwrap()
+        .0;
+    let [handshake, run] = lane_minutes();
+    for (key, minutes) in [("handshake_seconds", handshake), ("deadline_seconds", run)] {
+        let pattern = format!("(?m)^    \"{key}\": \\(([0-9]+), ([0-9]+)\\),$");
+        let regex = Regex::new(&pattern).unwrap();
+        let records: Vec<_> = regex.captures_iter(bounds).collect();
+        assert_eq!(records.len(), 1, "the harness declares {key} once");
+        let [low, high] = records[0]
+            .extract::<2>()
+            .1
+            .map(|number| number.parse::<u64>().unwrap());
+        assert!(
+            (low..=high).contains(&seconds(minutes)),
+            "{key}: {minutes} minutes lies outside {low}..{high} seconds"
+        );
+    }
+    assert!(handshake <= run);
+}

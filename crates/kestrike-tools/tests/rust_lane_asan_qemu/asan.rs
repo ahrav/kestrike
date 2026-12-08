@@ -1,0 +1,555 @@
+use std::ffi::OsString;
+use std::fmt::Write;
+
+use kestrike_tools::{python::hexdigest, qualified_envelope};
+
+use super::fixture::{Fixture, refusal_codes, success};
+use super::*;
+use crate::pre_push_checks::push::{Run, which};
+use crate::restart::{executable, shell_word};
+use crate::rust_lane::{led_by, suite::body};
+
+const SPDK: &str = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)";
+const CACHE: &str = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)";
+const NET: &str = "     Running src/net_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)";
+const FAILOVER: &str = "     Running src/failover_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/failover_unit-3c5d7e9f1a2b4c6d)";
+const CONTROL: &str = "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame";
+const GOLDEN: &str = "shim_tests::the_golden_header_checksums_to_its_published_value";
+const RUNTIME: &str = "sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a";
+const FLAGS: &str = "-Zsanitizer=address -Cforce-frame-pointers=yes";
+const OPTIONS: &str = "detect_leaks=0:allocator_may_return_null=1";
+const ARCHIVE: &[u8] = b"!<arch>\n";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Pass,
+    Unsanitized,
+    MissingRuntime,
+    UnusableSymbolizer,
+    Uninstrumented,
+    RefusedEnvelope,
+    UnmeasuredThirdBuild,
+    MissingControl,
+    CutRun,
+    FailedControl,
+}
+
+fn symbolizer(fx: &Fixture, usable: bool) {
+    let version = if usable {
+        "printf 'LLVM (http://llvm.org/):\\n  LLVM version 22.1.8\\n'; exit 0"
+    } else {
+        "echo 'stub: unusable' >&2; exit 1"
+    };
+    let stub =
+        format!("#!/usr/bin/env bash\n[ \"$*\" != --version ] || {{ {version}; }}\nexit 1\n");
+    executable(&fx.lane.bin().join("llvm-symbolizer"), &stub);
+}
+
+fn witness(required: &Value, target: &str) -> Vec<String> {
+    strings(member(member(required, target), "modules"))
+        .into_iter()
+        .map(|module| format!("{module}::a_sanitized_witness"))
+        .collect()
+}
+
+fn suite(fx: &Fixture, case: Case) {
+    let inventory = parsed(&file(top().join(INVENTORY)));
+    let registry = parsed(&file(top().join("scripts/test-registry.json")));
+    let required = member(member(&inventory, "asan"), "required");
+    let mut spdk = if case == Case::MissingControl {
+        vec![GOLDEN]
+    } else {
+        strings(member(member(required, "spdk_sys"), "tests"))
+    };
+    spdk.push("registry_tests::a_registry_probe");
+    let cache = witness(required, "kestrike");
+    let mut cache_cases: Vec<_> = cache.iter().map(String::as_str).collect();
+    cache_cases.extend(strings(member(member(required, "kestrike"), "tests")));
+    let net = witness(required, "net_unit");
+    let failover = witness(required, "failover_unit");
+    let configs = ["ordinary", "asan"];
+    let sections = [
+        (SPDK, spdk, vec![]),
+        (CACHE, cache_cases, ignored(&registry, "kestrike", &configs)),
+        (
+            NET,
+            net.iter().map(String::as_str).collect(),
+            ignored(&registry, "net_unit", &configs),
+        ),
+        (
+            FAILOVER,
+            failover.iter().map(String::as_str).collect(),
+            ignored(&registry, "failover_unit", &configs),
+        ),
+    ];
+    let all: Vec<_> = sections
+        .iter()
+        .map(|(header, names, skipped)| {
+            (
+                *header,
+                names.iter().chain(skipped).copied().collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let all: Vec<_> = all
+        .iter()
+        .map(|(header, names)| (*header, names.as_slice()))
+        .collect();
+    let ignores: Vec<_> = sections
+        .iter()
+        .map(|(header, _, skipped)| (*header, skipped.as_slice()))
+        .collect();
+    fx.write("stub-list.txt", listing(&all));
+    fx.write("stub-ignored.txt", listing(&ignores));
+    let mut run = String::new();
+    for (header, names, skipped) in &sections {
+        writeln!(
+            run,
+            "{header}\n\nrunning {} tests",
+            names.len().checked_add(skipped.len()).unwrap()
+        )
+        .unwrap();
+        let mut failures = 0;
+        for name in names {
+            let failed = case == Case::FailedControl && *name == CONTROL;
+            failures += usize::from(failed);
+            writeln!(
+                run,
+                "test {name} ... {}",
+                if failed { "FAILED" } else { "ok" }
+            )
+            .unwrap();
+        }
+        for name in skipped {
+            writeln!(run, "test {name} ... ignored, needs hardware").unwrap();
+        }
+        writeln!(run, "\ntest result: {}. {} passed; {failures} failed; {} ignored; 0 measured; 0 filtered out; finished in 0.53s",
+            if failures == 0 { "ok" } else { "FAILED" }, names.len().checked_sub(failures).unwrap(), skipped.len()).unwrap();
+    }
+    fx.write("stub-run.txt", run);
+}
+
+fn run(fx: &Fixture, case: Case) -> (Run, Value) {
+    let sanitized = case != Case::Unsanitized;
+    fx.native(sanitized, sanitized && case != Case::Uninstrumented);
+    if case != Case::MissingRuntime {
+        fx.write(RUNTIME, ARCHIVE);
+    }
+    suite(fx, case);
+    symbolizer(fx, case != Case::UnusableSymbolizer);
+    let scope = fx.lane.path("answering-python");
+    super::fixture::made(&scope);
+    let third = if case == Case::UnmeasuredThirdBuild {
+        "echo 'qualified-envelope: the measurement lacks build_failover_seconds: the build-failover step is unmeasured and has no deadline' >&2; exit 1"
+    } else {
+        "echo 17; exit 0"
+    };
+    let refusal = if case == Case::RefusedEnvelope {
+        "  *qualified-envelope.py\\ asan) echo 'qualified-envelope: a stub refusal' >&2; exit 1 ;;\n"
+    } else {
+        ""
+    };
+    executable(
+        &scope.join("python3"),
+        &format!(
+            "#!/usr/bin/env bash\ncase \"$1 $2\" in\n  *qualified-envelope.py\\ minutes) {third} ;;\n{refusal}esac\nexec {} \"$@\"\n",
+            shell_word(&which("python3")),
+        ),
+    );
+    let code = match case {
+        Case::CutRun => "143",
+        Case::FailedControl => "101",
+        _ => "0",
+    };
+    let mut path = scope.into_os_string();
+    path.push(":");
+    path.push(led_by(&fx.lane.bin()));
+    let env: [(&str, OsString); 10] = [
+        ("PATH", path),
+        ("STUB_LIST", fx.lane.path("stub-list.txt").into()),
+        ("STUB_IGNORED", fx.lane.path("stub-ignored.txt").into()),
+        ("STUB_RUN", fx.lane.path("stub-run.txt").into()),
+        ("STUB_RUN_EXIT", code.into()),
+        ("STUB_ENV", fx.lane.path("cargo-calls.txt").into()),
+        ("STUB_ENV_DUMP", fx.lane.path("cargo-env.txt").into()),
+        ("STUB_SYSROOT", fx.lane.path("sysroot").into()),
+        ("GITHUB_RUN_ATTEMPT", "3".into()),
+        ("GITHUB_RUN_ID", "70".into()),
+    ];
+    let mut command = fx.command(&["asan"]);
+    command.envs(env.iter().cloned());
+    let lane = fx.lane.run_within(command, TWO_MINUTES);
+    let credit = fx.credit("asan", i32::from(case != Case::Pass), &env);
+    (lane, credit)
+}
+
+#[test]
+fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
+    let fx = Fixture::new();
+    let (lane, credit) = run(&fx, Case::Pass);
+    success(&lane);
+    refusal_codes(&credit, &[], "ASan pass");
+    assert_eq!(
+        strings(member(&credit, "obligations")),
+        [
+            "mc-log-capture-lifetime",
+            "dpdk-chain-judges-refuse-changed-custody"
+        ]
+    );
+    let receipt = parsed(&fx.lane.read("evidence/receipt.json"));
+    let envelope = member(&receipt, "qualified");
+    assert_eq!(
+        ["domain", "attempt", "run", "sanitizer", "target"].map(|name| string(envelope, name)),
+        ["asan", "3", "70", "address", TARGET]
+    );
+    let install = string(envelope, "install");
+    assert_eq!(install, format!("{GENERATED}/installs/{PORTABLE}-asan"));
+    let record = file(top().join(install));
+    contains(
+        &record,
+        &format!("Header digest: {}\n", string(envelope, "header_digest")),
+    );
+    let output = Regex::new("(?m)^Output: ([0-9a-f]{16})$")
+        .unwrap()
+        .captures(&record)
+        .unwrap();
+    assert_eq!(
+        string(envelope, "generated"),
+        format!("{GENERATED}/outputs/{}", &output[1])
+    );
+    let bindings = file(
+        top()
+            .join(string(envelope, "generated"))
+            .join("bindings.rs"),
+    );
+    contains(
+        &bindings,
+        &format!(
+            "// Generator digest: {}\n",
+            string(envelope, "generator_digest")
+        ),
+    );
+    contains(
+        &bindings,
+        &format!("// {}\n", string(envelope, "generator")),
+    );
+    assert!(
+        Regex::new("^(GCC|clang)")
+            .unwrap()
+            .is_match(string(member(envelope, "native"), "compilers"))
+    );
+    let runtime = member(envelope, "runtime");
+    assert_eq!(string(runtime, "sha256"), hexdigest(ARCHIVE));
+    assert_eq!(
+        [string(runtime, "rustc"), string(runtime, "llvm")],
+        ["rustc nightly-2026-07-27 (stub)", "22.1.8"]
+    );
+    let deadlines = member(envelope, "deadlines");
+    assert_eq!(
+        [
+            number(deadlines, "build_minutes"),
+            number(deadlines, "run_minutes")
+        ],
+        [63, 119]
+    );
+    let inventory = parsed(&file(top().join(INVENTORY)));
+    let required = member(member(&inventory, "asan"), "required");
+    let count = array(member(member(required, "kestrike"), "tests")).len();
+    let native = count.checked_add(1).unwrap();
+    let targets = member(member(&receipt, "bounds"), "targets");
+    for (target, expected) in [
+        (
+            "kestrike",
+            format!("{{\"bind\":1,\"index\":1,\"native\":{native}}}"),
+        ),
+        ("net_unit", "{\"net\":1}".into()),
+        ("failover_unit", "{\"failover\":1}".into()),
+    ] {
+        assert_eq!(
+            member(
+                member(member(targets, target), "witnesses"),
+                "executed_modules"
+            ),
+            &parsed(&expected)
+        );
+    }
+    assert_eq!(string(&receipt, "completion"), "completed");
+    assert_eq!(string(member(&receipt, "selection"), "cfg"), "asan");
+    assert_eq!(
+        number(&receipt, "executions"),
+        count.checked_add(8).unwrap()
+    );
+    member(member(&receipt, "inputs"), "qualified.json");
+    assert_commands_and_summary(&fx, &lane, targets, count);
+}
+
+fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count: usize) {
+    let calls = fx.lane.read("cargo-calls.txt");
+    let sanitized = "+nightly-2026-07-27 test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p spdk-sys -p kestrike";
+    let units = "--lib --test net_unit --test failover_unit";
+    let test_calls: Vec<_> = calls
+        .lines()
+        .filter(|call| call.contains(" test --locked -Zbuild-std "))
+        .map(|call| call.strip_prefix("encoded unset ").unwrap_or(call))
+        .collect();
+    assert_eq!(
+        test_calls,
+        [
+            format!("{sanitized} --jobs 2 --lib --no-run"),
+            format!("{sanitized} --jobs 2 --test net_unit --no-run"),
+            format!("{sanitized} --jobs 2 --test failover_unit --no-run"),
+            format!("{sanitized} {units} -- --list"),
+            format!("{sanitized} {units} -- --list --ignored"),
+            format!("{sanitized} {units} --no-fail-fast"),
+        ],
+        "{calls}"
+    );
+    assert!(
+        calls.lines().all(|call| call.starts_with("encoded unset ")),
+        "{calls}"
+    );
+    let deadlines = Regex::new(r"(?m)^(build\S*) took \d+ s of its (\d+m) deadline$").unwrap();
+    assert_eq!(
+        deadlines
+            .captures_iter(&lane.stdout)
+            .map(|found| found.extract::<2>().1)
+            .collect::<Vec<_>>(),
+        [
+            ["build", "63m"],
+            ["build-net", "63m"],
+            ["build-failover", "17m"]
+        ],
+        "{}",
+        lane.stdout
+    );
+    let dump = fx.lane.read("cargo-env.txt");
+    for (name, expected) in [
+        ("RUSTFLAGS", FLAGS),
+        ("ASAN_OPTIONS", OPTIONS),
+        ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
+    ] {
+        let actual = dump
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(key, _)| *key == name);
+        assert_eq!(actual, Some((name, expected)));
+    }
+    let pins = fx.lane.read("evidence/pins.txt");
+    contains(
+        &pins,
+        &format!("RUSTFLAGS={FLAGS}; ASAN_OPTIONS={OPTIONS}\n"),
+    );
+    contains(
+        &pins,
+        &format!(
+            "- llvm-symbolizer {}; LLVM (http://llvm.org/): LLVM version 22.1.8\n",
+            fx.lane.path("bin/llvm-symbolizer").display()
+        ),
+    );
+    let replay = fx.lane.read("evidence/replay.txt");
+    contains(
+        &replay,
+        "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=",
+    );
+    contains(
+        &replay,
+        &format!("ASAN_OPTIONS={OPTIONS} cargo +nightly-2026-07-27 test --locked -Zbuild-std"),
+    );
+    let summary = fx.summarized("asan");
+    for line in [
+        "### Address-sanitized library tests: selection credited".to_owned(),
+        format!(
+            "- kestrike: {} executed, {} ignored",
+            count.checked_add(3).unwrap(),
+            number(member(targets, "kestrike"), "observed_ignored")
+        ),
+        format!(
+            "attributed per module: bind 1, index 1, native {}",
+            count.checked_add(1).unwrap()
+        ),
+        format!(
+            "- net_unit: 1 executed, {} ignored",
+            number(member(targets, "net_unit"), "observed_ignored")
+        ),
+        "attributed per module: net 1".to_owned(),
+        format!(
+            "- failover_unit: 1 executed, {} ignored",
+            number(member(targets, "failover_unit"), "observed_ignored")
+        ),
+        "attributed per module: failover 1".to_owned(),
+        format!("- spdk_sys: 3 executed, 0 ignored; controls \u{60}{CONTROL}\u{60}"),
+        format!("- attempt 3; target {TARGET}; sanitizer address"),
+        "- leak detection off".to_owned(),
+    ] {
+        contains(&summary, &line);
+    }
+}
+
+#[test]
+fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_envelope_a_missing_control_and_a_cut_run()
+ {
+    use Case::*;
+    let early = [
+        "tool-failure",
+        "missing-provenance",
+        "zero-executions",
+        "unqualified",
+        "missing-result",
+    ];
+    let mid = [
+        "tool-failure",
+        "zero-executions",
+        "unqualified",
+        "missing-result",
+    ];
+    for (case, failure, codes) in [
+        (Unsanitized, "links no -lasan", early.as_slice()),
+        (MissingRuntime, "no address sanitizer runtime", &early),
+        (
+            UnusableSymbolizer,
+            "llvm-symbolizer --version failed",
+            &early,
+        ),
+        (Uninstrumented, "references no __asan_init", &early),
+        (RefusedEnvelope, "the qualified envelope was refused", &mid),
+        (
+            UnmeasuredThirdBuild,
+            "the sanitized build of failover_unit has no measured deadline",
+            &mid,
+        ),
+        (MissingControl, "select-tests.py listing", &mid),
+        (CutRun, "run", &["timeout"]),
+        (
+            FailedControl,
+            "run",
+            &[
+                "selection-refused",
+                "raw-failed",
+                "unqualified",
+                "missing-result",
+            ],
+        ),
+    ] {
+        let fx = Fixture::new();
+        let (lane, credit) = run(&fx, case);
+        assert_ne!(lane.code, Some(0), "{failure}: {lane:?}");
+        refusal_codes(&credit, codes, failure);
+        if fx.lane.path("evidence/failure.txt").try_exists().unwrap() {
+            contains(&fx.lane.read("evidence/failure.txt"), failure);
+        }
+        if !matches!(case, MissingControl | CutRun | FailedControl) {
+            assert!(
+                !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
+                "the refusal came before any build"
+            );
+            assert!(
+                !std::fs::read_dir(fx.lane.path("evidence"))
+                    .unwrap()
+                    .any(|entry| {
+                        let name = entry.unwrap().file_name();
+                        name.to_str()
+                            .is_some_and(|name| name.starts_with("build") && name.ends_with(".txt"))
+                    }),
+                "no build step ran"
+            );
+        }
+        if matches!(case, RefusedEnvelope | UnmeasuredThirdBuild) {
+            contains(&fx.lane.read("evidence/failure.txt"), failure);
+            assert!(
+                !fx.lane
+                    .path("evidence/qualified.json")
+                    .try_exists()
+                    .unwrap()
+            );
+            assert_eq!(
+                member(&parsed(&fx.lane.read("evidence/receipt.json")), "qualified"),
+                &Value::Null
+            );
+        }
+    }
+}
+
+#[test]
+fn cancelled_asan_step_leaves_no_process() {
+    let fx = Fixture::new();
+    fx.native(true, true);
+    fx.write(RUNTIME, ARCHIVE);
+    symbolizer(&fx, true);
+    let pins = fx.cancel("asan", &[("STUB_SYSROOT", fx.lane.path("sysroot").into())]);
+    contains(&pins, &format!("RUSTFLAGS={FLAGS}"));
+}
+
+#[test]
+fn the_asan_step_budget_holds_the_three_builds_the_listings_and_the_run() {
+    let script = file(top().join(SCRIPT));
+    let lane = body(&script, "asan");
+    let [build, list, run] = ["BUILD", "LIST", "RUN"].map(|name| minutes(&script, "ASAN", name));
+    let builds = Regex::new("\\n  step (\\S+) deadline \"\\$\\{(\\w+)\\}m\" ").unwrap();
+    assert_eq!(
+        builds
+            .captures_iter(lane)
+            .map(|m| m.extract::<2>().1)
+            .collect::<Vec<_>>(),
+        [
+            ["build", "ASAN_BUILD_MINUTES"],
+            ["build-net", "ASAN_BUILD_MINUTES"],
+            ["build-failover", "failover"],
+        ]
+    );
+    let measured = "\n  failover=$(python3 scripts/qualified-envelope.py minutes asan build-failover) \\\n    || fail \"";
+    assert_eq!(
+        lane.matches(measured).count(),
+        1,
+        "the lane reads the third build's minutes from the measurement, or fails"
+    );
+    assert!(
+        lane.find(measured).unwrap()
+            < lane
+                .find("\n  envelope=$(python3 scripts/qualified-envelope.py asan ")
+                .unwrap(),
+        "a lane without the figure stops ahead of its envelope"
+    );
+    assert_eq!(
+        Regex::new(r"\bfailover=").unwrap().find_iter(lane).count(),
+        1
+    );
+    contains(lane, "\n  LIST=(deadline \"${ASAN_LIST_MINUTES}m\" ");
+    assert!(
+        lane.ends_with("\n  judge \"${ASAN_RUN_MINUTES}m\" --cfg asan"),
+        "{lane}"
+    );
+    assert_eq!(
+        Regex::new(r"\bdeadline ").unwrap().find_iter(lane).count(),
+        4
+    );
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let argv = ["minutes", "asan", "build-failover"].map(OsString::from);
+    let context = qualified_envelope::Run {
+        attempt: None,
+        id: None,
+    };
+    assert_eq!(
+        qualified_envelope::command(&argv, top(), &context, &mut out, &mut err),
+        0,
+        "the step's budget stands on no measure of the third build: {}",
+        String::from_utf8_lossy(&err)
+    );
+    let failover = std::str::from_utf8(&out)
+        .unwrap()
+        .trim()
+        .parse::<u64>()
+        .unwrap();
+    let nested = [build, build, failover, list, list, run];
+    let total = nested.into_iter().try_fold(5u64, u64::checked_add).unwrap();
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let budgets: Vec<u64> = Regex::new(r"--kill-after=\d+s (\d+)m")
+        .unwrap()
+        .captures_iter(jobs.get("asan"))
+        .map(|m| m[1].parse().unwrap())
+        .collect();
+    assert!(
+        budgets[1] >= total,
+        "step budgets {budgets:?}; nested deadlines {nested:?}"
+    );
+}
