@@ -18,7 +18,7 @@ use std::time::Duration;
 use crate::environ::Environ;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{self, Integer, Object, Value};
-use crate::process::spawned;
+use crate::process::{refuse_ignored_sigchld, spawned};
 use crate::text::Text;
 
 /// The script, as a path below the checkout's top.
@@ -188,6 +188,7 @@ impl Served {
         environ: &Environ,
         limit: Duration,
     ) -> Result<Self, Error> {
+        refuse_ignored_sigchld().map_err(failed)?;
         let script = top.join(SCRIPT);
         let mut child = spawned(OsStr::new("python3"), environ, &mut |command| {
             command
@@ -205,7 +206,7 @@ impl Served {
             return Err(failed("the runner's child has no pipes".to_owned()));
         };
         let (sender, answers) = mpsc::channel();
-        let reader = std::thread::spawn(move || {
+        let started = std::thread::Builder::new().spawn(move || {
             for line in BufReader::new(output).lines() {
                 let ended = line.is_err();
                 if sender.send(line).is_err() || ended {
@@ -213,6 +214,15 @@ impl Served {
                 }
             }
         });
+        let reader = match started {
+            Ok(reader) => reader,
+            Err(error) => {
+                drop(requests);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failed(format!("the runner's child has no reader: {error}")));
+            }
+        };
         Ok(Self {
             serving: Some(Serving {
                 child,
