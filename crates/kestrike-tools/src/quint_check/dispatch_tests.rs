@@ -30,7 +30,7 @@ const MADE: Family = Family {
         };
         Ok(forms::verify_argv(quint, dir, port, "made", "safety", step))
     },
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 const MADE_ROWS: Dispatch = Dispatch(&[
     ("allowance", &MADE),
@@ -52,7 +52,7 @@ const MADE_ROWS: Dispatch = Dispatch(&[
                     model.unwrap_or("absent").into(),
                 ])
             },
-            binds_traces: true,
+            binds_traces: Traces::Pending,
         },
     ),
 ]);
@@ -261,7 +261,7 @@ fn trace_binding_follows_both_settings_checks_and_precedes_the_input_read() {
         (
             "creation",
             &Family {
-                binds_traces: true,
+                binds_traces: Traces::Pending,
                 ..COUNT
             },
         ),
