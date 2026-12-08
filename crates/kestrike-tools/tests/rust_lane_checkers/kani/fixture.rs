@@ -1,0 +1,282 @@
+//! Each batch plan preserves lexicographic harness order across batch boundaries.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+use kestrike_tools::json::{self, Value};
+
+use super::super::{
+    SCRIPT, borrowed, checkout, cleared, items, member, object, parsed, string, text, written,
+};
+use super::{KANI, kani_toolchain};
+use crate::pre_push_checks::push::Run;
+use crate::restart::executable;
+use crate::rust_lane::Lane;
+use crate::rust_lane::fixture::{INIT, git, git_env};
+
+pub(super) const HANG: Duration = Duration::from_secs(120);
+
+struct Harness {
+    covers: u64,
+    unreachable: u64,
+}
+
+fn integer(value: &Value) -> u64 {
+    let Value::Integer(number) = value else {
+        panic!("{value:?} is no integer")
+    };
+    number
+        .to_string()
+        .parse()
+        .expect("a harness count fits u64")
+}
+
+fn pairs(value: &Value) -> &json::Object {
+    let Value::Object(object) = value else {
+        panic!("{value:?} is no object")
+    };
+    object
+}
+
+fn harnesses(declaration: &Value) -> BTreeMap<String, Harness> {
+    let mut all = BTreeMap::new();
+    let mut add = |name: String, covers| {
+        let unreachable = pairs(declaration)
+            .get("unreachable")
+            .map(pairs)
+            .and_then(|pins| pins.get(name.as_str()))
+            .map_or(0, integer);
+        assert!(
+            all.insert(
+                name,
+                Harness {
+                    covers,
+                    unreachable
+                }
+            )
+            .is_none()
+        );
+    };
+    for (name, covers) in pairs(member(declaration, "singles")).iter() {
+        add(name.to_string(), integer(covers));
+    }
+    for (family, rule) in pairs(member(declaration, "families")).iter() {
+        let module = string(member(rule, "module"));
+        let covers = integer(member(rule, "covers"));
+        for band in items(member(rule, "bands")) {
+            let [lo, hi] = items(band) else {
+                panic!("{band:?} is no band")
+            };
+            add(
+                format!("{module}::{family}_units_{}_{}", integer(lo), integer(hi)),
+                covers,
+            );
+        }
+    }
+    all
+}
+
+fn planned(
+    declaration: &Value,
+    names: impl IntoIterator<Item = String>,
+    profile: &str,
+) -> Vec<Vec<String>> {
+    let mut names: Vec<_> = names.into_iter().collect();
+    names.sort_unstable();
+    let budget = integer(member(member(declaration, "batch_budget"), profile));
+    let weights = pairs(declaration).get("weights").map(pairs);
+    let mut batches: Vec<Vec<String>> = Vec::new();
+    let mut left = 0;
+    for name in names {
+        let weight = weights
+            .and_then(|weights| weights.get(name.as_str()))
+            .map_or(1, integer);
+        assert!(
+            (1..=budget).contains(&weight),
+            "{name} weighs {weight} of {budget}"
+        );
+        if weight > left {
+            batches.push(Vec::new());
+            left = budget;
+        }
+        batches
+            .last_mut()
+            .expect("a batch holds the harness")
+            .push(name);
+        left = left
+            .checked_sub(weight)
+            .expect("the harness fits the batch");
+    }
+    batches
+}
+
+pub(super) struct BatchLane {
+    pub(super) lane: Lane,
+    pub(super) top: PathBuf,
+    pub(super) evidence: PathBuf,
+    pub(super) pr: Vec<Vec<String>>,
+    pub(super) scheduled: Vec<Vec<String>>,
+    env: Vec<(&'static str, OsString)>,
+}
+impl BatchLane {
+    pub(super) fn new() -> Self {
+        let lane = Lane::new();
+        let top = super::super::private_top(&lane);
+        let declaration = parsed(&checkout("verification/kani/expected.json"));
+        let harnesses = harnesses(&declaration);
+        let pr = planned(
+            &declaration,
+            items(member(&declaration, "pr")).iter().map(string),
+            "pr",
+        );
+        let scheduled = planned(&declaration, harnesses.keys().cloned(), "scheduled");
+        let listing = object(vec![(
+            "standard-harnesses",
+            object(vec![(
+                "src/lib.rs",
+                Value::Array(harnesses.keys().map(text).collect()),
+            )]),
+        )]);
+        written(&lane.path("listing.json"), json::line(&listing));
+        let table: String = harnesses
+            .into_iter()
+            .map(|(name, h)| format!("{name}\t{}\t{}\n", h.covers, h.unreachable))
+            .collect();
+        written(&lane.path("harnesses"), table);
+        let env = kani_toolchain(&lane);
+        executable(
+            &lane.path(&format!("home/.cache/kestrike-kani/{KANI}/bin/cargo-kani")),
+            "#!/usr/bin/env bash\necho 'Kani Rust Verifier 0.68.0 (cargo plugin)'\necho 'CBMC 6.11.0'\n",
+        );
+        executable(&lane.bin().join("cargo"), CARGO);
+        written(&top.join("tracked.txt"), "clean\n");
+        git(&lane, &top, &INIT);
+        git(&lane, &top, &["add", "--force", "--all"]);
+        git(&lane, &top, &["commit", "--quiet", "-m", "lane inputs"]);
+        let evidence = lane.path("evidence");
+        Self {
+            lane,
+            top,
+            evidence,
+            pr,
+            scheduled,
+            env,
+        }
+    }
+
+    pub(super) fn command(&self, profile: &str, overrides: &[(&str, &str)]) -> Command {
+        let mut command =
+            self.lane
+                .lane(&self.top, std::path::Path::new(SCRIPT), &["kani", profile]);
+        git_env(&mut command);
+        command
+            .envs(borrowed(&self.env))
+            .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
+            .env("RUNNER_TEMP", self.lane.dir())
+            .env("STUB_ROOT", &self.top)
+            .env("STUB_KANI_LOG", self.lane.path("kani-runs.txt"))
+            .env("STUB_LISTING", self.lane.path("listing.json"))
+            .env("STUB_HARNESSES", self.lane.path("harnesses"))
+            .envs(overrides.iter().copied());
+        command
+    }
+
+    pub(super) fn run(&self, profile: &str, overrides: &[(&str, &str)]) -> Run {
+        cleared(&self.lane.path("kani-runs.txt"));
+        self.lane
+            .run_within(self.command(profile, overrides), Duration::from_secs(300))
+    }
+
+    pub(super) fn ran(&self) -> Vec<Vec<String>> {
+        let log = self
+            .lane
+            .tree()
+            .optional(std::path::Path::new("kani-runs.txt"), 1024 * 1024)
+            .expect("the batch log is readable")
+            .unwrap_or_default();
+        std::str::from_utf8(&log)
+            .expect("the batch log is UTF-8")
+            .lines()
+            .map(|line| line.split(' ').map(str::to_owned).collect())
+            .collect()
+    }
+
+    pub(super) fn report(&self, step: &Run) -> Value {
+        assert!(self.evidence.join("report.json").is_file(), "{step:?}");
+        self.record("report.json")
+    }
+
+    pub(super) fn record(&self, name: &str) -> Value {
+        let file = self.evidence.join(name);
+        json::parse(&self.lane.read_path(&file)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    }
+
+    pub(super) fn dirty(&self) {
+        fs::write(self.top.join("tracked.txt"), "changed after the commit\n")
+            .expect("the tracked file changes");
+    }
+}
+
+const CARGO: &str = r#"#!/usr/bin/env bash
+set -eu
+case " $* " in
+  *" config "*) echo '{}' ; exit 0 ;;
+esac
+if [ "$1 $2" = 'kani list' ]; then
+    [ -n "${STUB_NO_LISTING:-}" ] || cp "$STUB_LISTING" kani-list.json
+    exit 0
+fi
+names=()
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --harness ]; then names+=("$2"); shift; fi
+    shift
+done
+printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
+for name in "${names[@]}"; do
+    if [ "$name" = "${STUB_HANG:-}" ]; then
+        echo "$$" >> "$STUB_PIDS"
+        exec sleep 600
+    fi
+    if [ "$name" = "${STUB_SLOW:-}" ]; then sleep 2; fi
+done
+for name in "${names[@]}"; do
+    if [ "$name" = "${STUB_LINGER:-}" ]; then
+        (trap '' TERM; echo "$BASHPID" >> "$STUB_PIDS"; exec sleep 600) &
+        for ((attempt = 0; attempt < 1000; attempt++)); do
+            [ ! -s "$STUB_PIDS" ] || break
+            sleep 0.01
+        done
+        [ -s "$STUB_PIDS" ] || exit 92
+    fi
+done
+declare -A covers unreachable
+while IFS=$'\t' read -r name cover unreachable_count; do
+    covers[$name]=$cover unreachable[$name]=$unreachable_count
+done < "$STUB_HARNESSES"
+echo 'Kani Rust Verifier 0.68.0 (cargo plugin)'
+echo 'CBMC 6.11.0'
+failed=0
+for index in "${!names[@]}"; do
+    name=${names[index]} thread=$((index % 2)) bad=0
+    [ "$name" != "${STUB_FAIL:-}" ] || bad=1
+    failed=$((failed + bad))
+    total=40 extra=''
+    if [ "${unreachable[$name]}" -gt 0 ]; then
+        extra=" (${unreachable[$name]} unreachable)"
+        if [ "$total" -le "${unreachable[$name]}" ]; then total=$((${unreachable[$name]} + 1)); fi
+    fi
+    printf 'Thread %d: Checking harness %s...\nThread %d: \n' "$thread" "$name" "$thread"
+    printf 'VERIFICATION RESULT:\n ** %s of %s failed%s\n ** %s of %s cover properties satisfied\n' \
+        "$bad" "$total" "$extra" "${covers[$name]}" "${covers[$name]}"
+    if [ "$bad" -eq 1 ]; then echo 'VERIFICATION:- FAILED'; else echo 'VERIFICATION:- SUCCESSFUL'; fi
+    echo 'Verification Time: 1.25s'
+done
+echo 'Manual Harness Summary:'
+printf 'Complete - %d successfully verified harnesses, %d failures, %d total.\n' \
+    "$((${#names[@]} - failed))" "$failed" "${#names[@]}"
+[ "$failed" -eq 0 ]
+"#;

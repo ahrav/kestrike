@@ -1,0 +1,633 @@
+//! The batch cases check the lane's judge calls, evidence, deadlines and stops.
+
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kestrike_tools::json::Value;
+use kestrike_tools::python::equal;
+use regex::Regex;
+
+use super::super::{
+    checkout, count, digest, exists, items, made, member, names, object, read_file, string, text,
+    written,
+};
+use super::fixture::{BatchLane, HANG};
+use crate::chaos_receipt_replay::defaulted;
+use crate::fis_support::process::Running;
+use crate::pre_push_checks::push::{signal, which};
+use crate::process_support::Stat;
+use crate::restart::executable;
+use crate::rust_lane::pid_record;
+use crate::rust_lane_deadline::tracked;
+use crate::rust_lane_text::{function, measured_comment, measured_run};
+
+const RECORD: &str = "kani-run.json";
+
+fn intercept_judge(fixture: &BatchLane) {
+    let real = super::super::quoted(&which("python3"));
+    executable(
+        &fixture.lane.bin().join("python3"),
+        &format!(
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "if [ \"${{1:-}}\" = scripts/judge-kani.py ]; then\n",
+                "  if [ -n \"${{STUB_REFUSE:-}}\" ] && [[ \" ${{*:2}} \" == *\" $STUB_REFUSE \"* ]]; then\n",
+                "    echo \"judge-kani: planted refusal of $STUB_REFUSE\" >&2; exit 2\n  fi\n",
+                "  if [ -n \"${{STUB_ANSWER:-}}\" ] && [[ \" ${{*:2}} \" == *\" $STUB_ANSWER \"* ]]; then\n",
+                "    [ -z \"${{STUB_LINE:-}}\" ] || echo \"$STUB_LINE\"; exit 0\n  fi\nfi\n",
+                "exec {} \"$@\"\n",
+            ),
+            real
+        ),
+    );
+}
+
+#[test]
+fn a_judge_command_that_refuses_fails_the_kani_lane_with_its_own_reason() {
+    let fixture = BatchLane::new();
+    intercept_judge(&fixture);
+    let step = fixture.run("schedule", &[]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let failure = fixture.lane.read("evidence/failure.txt");
+    assert!(
+        failure.contains("profile 'schedule' is not declared"),
+        "{failure}"
+    );
+    assert!(
+        failure.contains("scripts/judge-kani.py batches --profile schedule refused: "),
+        "{failure}"
+    );
+    assert!(
+        !exists(&fixture.evidence.join("provision.txt")),
+        "the lane provisioned Kani for an undeclared profile"
+    );
+    let evidence = fixture.evidence.display();
+    for (command, words) in [
+        ("arguments", "arguments".to_owned()),
+        (
+            "remaining",
+            format!("record remaining --evidence {evidence}"),
+        ),
+    ] {
+        let step = fixture.run("pr", &[("STUB_REFUSE", command)]);
+        assert_eq!(step.code, Some(1), "{step:?}");
+        let failure = fixture.lane.read("evidence/failure.txt");
+        assert!(
+            failure.contains(&format!("judge-kani: planted refusal of {command}")),
+            "{failure}"
+        );
+        assert!(
+            failure.contains(&format!("scripts/judge-kani.py {words} refused: ")),
+            "{failure}"
+        );
+        assert!(
+            !exists(&fixture.evidence.join("kani-1.argv")),
+            "the lane ran a batch after a refusal"
+        );
+    }
+}
+
+#[test]
+fn an_answer_of_record_remaining_that_is_no_deadline_fails_the_kani_lane_before_a_batch_starts() {
+    let fixture = BatchLane::new();
+    intercept_judge(&fixture);
+    for line in ["", "5", "soon 0.000", "5 soon"] {
+        let step = fixture.run("pr", &[("STUB_ANSWER", "remaining"), ("STUB_LINE", line)]);
+        assert_eq!(step.code, Some(1), "{step:?}");
+        assert_eq!(
+            fixture.lane.read("evidence/failure.txt"),
+            format!("record remaining printed no deadline: {line}\n")
+        );
+        assert!(
+            names(&fixture.evidence, "kani", ".argv").is_empty(),
+            "the lane recorded a batch under no deadline"
+        );
+        assert!(
+            !exists(&fixture.lane.path("kani-runs.txt")),
+            "the lane ran a batch under no deadline"
+        );
+    }
+}
+
+#[test]
+fn a_kani_listing_that_writes_no_file_fails_the_lane_and_leaves_an_earlier_listing_unread() {
+    let fixture = BatchLane::new();
+    written(
+        &fixture.top.join("crates/kestrike/kani-list.json"),
+        "{\"standard-harnesses\": {\"src/lib.rs\": [\"stale::harness\"]}}",
+    );
+    let step = fixture.run("pr", &[("STUB_NO_LISTING", "1")]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let failure = fixture.lane.read("evidence/failure.txt");
+    assert!(
+        failure.contains("cargo kani list wrote no kani-list.json"),
+        "{failure}"
+    );
+    assert!(
+        !exists(&fixture.evidence.join("kani-list.json")),
+        "the lane took an earlier run's listing"
+    );
+}
+fn batch_files(total: usize, index: usize) -> [(&'static str, String); 3] {
+    let stem = if total == 1 {
+        "kani".to_owned()
+    } else {
+        format!("kani-{index}")
+    };
+    ["argv", "txt", "exit"].map(|kind| (kind, format!("{stem}.{kind}")))
+}
+
+fn listed_batches(fixture: &BatchLane) -> Vec<String> {
+    let pattern = Regex::new(r"\Akani(?:-.*)?\.(?:argv|txt|exit)\z").expect("the pattern compiles");
+    names(&fixture.evidence, "kani", "")
+        .into_iter()
+        .filter(|name| pattern.is_match(name))
+        .collect()
+}
+
+fn expected_files(total: usize, indices: impl Iterator<Item = usize>) -> Vec<String> {
+    let mut files: Vec<_> = indices
+        .flat_map(|index| batch_files(total, index).map(|(_, name)| name))
+        .collect();
+    files.sort_unstable();
+    files
+}
+
+#[track_caller]
+fn assert_digests(fixture: &BatchLane, entry: &Value, total: usize, index: usize) {
+    let expected = object(
+        batch_files(total, index)
+            .into_iter()
+            .map(|(kind, name)| (kind, text(digest(&fixture.evidence.join(name)))))
+            .collect(),
+    );
+    let recorded = member(entry, "digests");
+    assert!(
+        equal(recorded, &expected),
+        "batch {index}: recorded {recorded:?}, want {expected:?}"
+    );
+}
+
+fn names_in(entry: &Value) -> Vec<String> {
+    items(member(entry, "harnesses"))
+        .iter()
+        .map(string)
+        .collect()
+}
+
+fn second(entry: &Value, name: &str) -> f64 {
+    let Value::Float(number) = member(entry, name) else {
+        panic!("{name} does not record seconds: {entry:?}")
+    };
+    assert!(number.is_finite());
+    *number
+}
+
+fn scheduled_total(script: &str) -> u64 {
+    u64::try_from(measured_run(script, "KANI"))
+        .expect("the measured seconds fit")
+        .checked_mul(2)
+        .expect("twice the measured seconds fit")
+}
+
+#[test]
+fn the_kani_lane_runs_each_batch_in_order_in_its_own_process_and_records_it() {
+    let fixture = BatchLane::new();
+    let script = read_file(&checkout("scripts/rust-lane.sh"));
+    let kani = function(&script, "kani");
+    let minutes =
+        Regex::new("KANI_TOTAL=\"\\$\\{KANI_TOTAL:-(\\d+)m\\}\"").expect("the pattern compiles");
+    let matches: Vec<_> = minutes.captures_iter(kani).collect();
+    assert_eq!(
+        matches.len(),
+        1,
+        "the pr total is the lane's one total in minutes"
+    );
+    let pr_total = matches[0][1]
+        .parse::<u64>()
+        .expect("the total is a minute count")
+        .checked_mul(60)
+        .expect("the total fits");
+    let cap = std::env::var("CARGO_BUILD_JOBS")
+        .map_or(4, |value| value.parse::<u64>().expect("the cap is a count"));
+    for (profile, planned, workers, total) in [
+        ("pr", &fixture.pr, 2, pr_total),
+        (
+            "scheduled",
+            &fixture.scheduled,
+            4.min(cap),
+            scheduled_total(&script),
+        ),
+    ] {
+        let step = fixture.run(profile, &[]);
+        let report = fixture.report(&step);
+        assert_eq!(&fixture.ran(), planned, "{profile}: {step:?}");
+        assert_eq!(
+            listed_batches(&fixture),
+            expected_files(planned.len(), 1..=planned.len())
+        );
+        let run = fixture.record(RECORD);
+        let recorded = items(member(&run, "runs"));
+        assert_eq!(&recorded.iter().map(names_in).collect::<Vec<_>>(), planned);
+        assert_eq!(
+            member(&run, "count"),
+            &count(u64::try_from(planned.len()).expect("the count fits"))
+        );
+        assert_eq!(member(&run, "complete"), &Value::Bool(true));
+        assert_eq!(member(&run, "timeout"), &Value::Null);
+        assert_eq!(member(&run, "workers"), &count(workers));
+        assert_eq!(member(&run, "total"), &count(total));
+        for (index, entry) in (1..).zip(recorded) {
+            assert_digests(&fixture, entry, planned.len(), index);
+            assert!(second(entry, "start") <= second(entry, "end"), "{entry:?}");
+        }
+        assert_eq!(
+            (step.code, member(&report, "code")),
+            (Some(0), &count(0)),
+            "{step:?} {report:?}"
+        );
+    }
+    let planned = &fixture.scheduled;
+    for dirty in [false, true] {
+        if dirty {
+            fixture.dirty();
+        }
+        let step = fixture.run("scheduled", &[("STUB_FAIL", &planned[0][0])]);
+        let report = fixture.report(&step);
+        assert_eq!(
+            &fixture.ran(),
+            planned,
+            "a failed batch stopped the batches after it"
+        );
+        assert_eq!(
+            (step.code, member(&report, "harnesses")),
+            (Some(1), &object(vec![])),
+            "{report:?}"
+        );
+        if dirty {
+            assert_changed_tree(&report);
+        } else {
+            assert_eq!(member(&report, "code"), &count(1), "{report:?}");
+            assert!(
+                string(member(&report, "reason"))
+                    .contains(&format!("(batch 1 of {})", planned.len())),
+                "{report:?}"
+            );
+        }
+        assert_eq!(
+            member(&fixture.record(RECORD), "complete"),
+            &Value::Bool(true)
+        );
+    }
+    let step = fixture.run("pr", &[]);
+    assert_changed_tree(&fixture.report(&step));
+}
+
+#[track_caller]
+fn assert_changed_tree(report: &Value) {
+    assert!(
+        string(member(report, "reason")).contains("records a tree whose tracked files differed"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn the_kani_lane_states_what_each_batch_and_the_run_took_beside_their_limits() {
+    let fixture = BatchLane::new();
+    let planned = &fixture.scheduled;
+    let total = scheduled_total(&read_file(&checkout("scripts/rust-lane.sh")));
+    let step = fixture.run("scheduled", &[("STUB_SLOW", &planned[0][0])]);
+    fixture.report(&step);
+    assert_eq!(&fixture.ran(), planned);
+    let line =
+        Regex::new(r"\A(\S+) took (\d+) s of its (\S+) deadline\z").expect("the pattern compiles");
+    let took: Vec<_> = step
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("kani") && line.contains(" took "))
+        .map(|text| {
+            line.captures(text)
+                .unwrap_or_else(|| panic!("{text:?}: {step:?}"))
+        })
+        .collect();
+    let stems: Vec<_> = (1..=planned.len())
+        .map(|index| format!("kani-{index}"))
+        .chain(["kani-run".to_owned()])
+        .collect();
+    assert_eq!(
+        took.iter().map(|line| &line[1]).collect::<Vec<_>>(),
+        stems,
+        "{step:?}"
+    );
+    let seconds: Vec<u32> = took
+        .iter()
+        .map(|line| line[2].parse().expect("the seconds fit"))
+        .collect();
+    let (&overall, batches) = seconds.split_last().expect("the run states its seconds");
+    assert!(
+        batches[0] >= 2,
+        "the first batch's figure holds its two seconds"
+    );
+    assert!(
+        batches.iter().copied().map(u64::from).sum::<u64>() <= u64::from(overall),
+        "a batch states its own seconds: {seconds:?}"
+    );
+    let run = fixture.record(RECORD);
+    let recorded = items(member(&run, "runs"));
+    let indices: Vec<Value> = (1..=u64::try_from(planned.len()).expect("the count fits"))
+        .map(count)
+        .collect();
+    assert_eq!(
+        recorded
+            .iter()
+            .map(|entry| member(entry, "index").clone())
+            .collect::<Vec<_>>(),
+        indices
+    );
+    for (&spent, entry) in batches.iter().zip(recorded) {
+        let (start, end) = (second(entry, "start"), second(entry, "end"));
+        assert!(
+            f64::from(spent) < end - start + 1.001,
+            "a batch states the seconds of its own interval: {spent}, {entry:?}"
+        );
+    }
+    assert!(
+        overall >= 2,
+        "the run's figure holds the first batch's two seconds"
+    );
+    let limit = Regex::new(r"\A([0-9]+)s\z").expect("the pattern compiles");
+    let limits: Vec<u64> = took[..batches.len()]
+        .iter()
+        .map(|line| {
+            limit
+                .captures(&line[3])
+                .unwrap_or_else(|| panic!("a batch's limit is in whole seconds: {}", &line[3]))[1]
+                .parse()
+                .expect("seconds are a count")
+        })
+        .collect();
+    assert!(limits[0] <= total, "{limits:?} of {total}");
+    assert!(
+        limits.windows(2).all(|pair| pair[0] >= pair[1]),
+        "a batch's limit is what the total left it: {limits:?}"
+    );
+    assert!(
+        limits[1]
+            <= limits[0]
+                .checked_sub(2)
+                .expect("the first batch had two seconds"),
+        "the total left the second batch less the first one's two seconds"
+    );
+    assert_eq!(
+        took.last().expect("the lane reports its total")[3],
+        format!("{total}s")
+    );
+    let step = fixture.run("pr", &[("KANI_TOTAL", "7m")]);
+    fixture.report(&step);
+    let line = step
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("kani-run took "))
+        .expect("the run states its total deadline");
+    assert!(line.contains(" of its 7m deadline"), "{line}");
+}
+
+#[test]
+fn the_kani_scheduled_total_holds_twice_the_longest_scheduled_run_of_the_class_its_job_runs_on() {
+    let fixture = BatchLane::new();
+    let script = read_file(&checkout("scripts/rust-lane.sh"));
+    let step = fixture.run("scheduled", &[]);
+    fixture.report(&step);
+    assert_eq!(
+        member(&fixture.record(RECORD), "total"),
+        &count(scheduled_total(&script))
+    );
+    super::super::tlc::assert_names_the_class_of("kani", &measured_comment(&script, "KANI"));
+}
+
+#[test]
+fn a_kani_total_that_runs_out_in_a_later_batch_credits_nothing_and_leaves_no_process() {
+    for dirty in [false, true] {
+        assert_timed_out(dirty);
+    }
+}
+
+fn assert_timed_out(dirty: bool) {
+    let fixture = BatchLane::new();
+    if dirty {
+        fixture.dirty();
+    }
+    let planned = &fixture.scheduled;
+    let evidence = &fixture.evidence;
+    made(evidence);
+    made(&evidence.join("kani-target"));
+    written(&evidence.join("kani-baseline.md"), "kept\n");
+    let earlier = planned
+        .len()
+        .checked_add(2)
+        .expect("the extended batch count fits");
+    for name in expected_files(earlier, 1..=earlier).into_iter().chain(
+        [
+            "kani.argv",
+            RECORD,
+            "report.json",
+            "receipt.json",
+            "credit.json",
+            "exit.txt",
+            "failure.txt",
+        ]
+        .map(str::to_owned),
+    ) {
+        written(
+            &evidence.join(&name),
+            if name.ends_with(".json") {
+                "{\"credited\": true, \"code\": 0}\n"
+            } else {
+                "0\n"
+            },
+        );
+    }
+    let step = fixture.run(
+        "scheduled",
+        &[
+            ("STUB_SLOW", &planned[0][0]),
+            ("STUB_HANG", &planned[1][0]),
+            ("KANI_TOTAL", "20s"),
+        ],
+    );
+    let report = fixture.report(&step);
+    assert_eq!(fixture.ran(), planned[..2]);
+    no_survivors(&fixture);
+    assert_eq!(
+        (
+            step.code,
+            member(&report, "credited"),
+            member(&report, "harnesses")
+        ),
+        (Some(1), &Value::Bool(false), &object(vec![])),
+        "{report:?}"
+    );
+    if dirty {
+        assert_changed_tree(&report);
+    } else {
+        assert_eq!(member(&report, "code"), &count(3), "{report:?}");
+        assert!(
+            string(member(&report, "reason")).contains("interrupted (exit 124)"),
+            "{report:?}"
+        );
+    }
+    let batch = fixture.lane.read("evidence/kani-2.txt");
+    let timer =
+        Regex::new(r"deadline: cargo passed (\d+); stopping it").expect("the pattern compiles");
+    let given: u32 = timer
+        .captures(&batch)
+        .unwrap_or_else(|| panic!("the timeout names its limit: {batch:?}"))[1]
+        .parse()
+        .expect("the given limit fits");
+    let run = fixture.record(RECORD);
+    let ran = items(member(&run, "runs"));
+    let (start, end) = (second(&ran[0], "start"), second(&ran[0], "end"));
+    assert!(end - start >= 2.0, "{:?}", ran[0]);
+    assert!(
+        f64::from(given) <= (20.0 - end).trunc(),
+        "{given}: {:?}",
+        ran[0]
+    );
+    assert!(given > 0);
+    assert_eq!(
+        listed_batches(&fixture),
+        expected_files(planned.len(), 1..=2)
+    );
+    assert_eq!(fixture.lane.read("evidence/kani-2.exit"), "124\n");
+    assert_eq!(
+        (ran.len(), member(&run, "timeout"), member(&run, "complete")),
+        (2, &count(2), &Value::Bool(false))
+    );
+    assert!(
+        !exists(&evidence.join("credit.json")),
+        "an earlier credit stayed beside the timed-out run"
+    );
+    assert!(
+        evidence.join("kani-target").is_dir() && evidence.join("kani-baseline.md").is_file(),
+        "the cleanup removed a file of no batch"
+    );
+    assert_eq!(
+        member(
+            member(&fixture.record("receipt.json"), "selection"),
+            "credited"
+        ),
+        &Value::Bool(false)
+    );
+}
+
+fn no_survivors(fixture: &BatchLane) {
+    crate::rust_lane_deadline::await_untracked(&fixture.lane, 0);
+    assert_eq!(
+        tracked(&fixture.lane),
+        Vec::new(),
+        "a process of the Kani lane survived"
+    );
+}
+
+fn wait_for_batch(fixture: &BatchLane, lane: &Running) -> libc::pid_t {
+    let begun = Instant::now();
+    loop {
+        if let Some(pid) = pid_record(&fixture.lane, "pids").and_then(|pids| pids.first().copied())
+        {
+            return pid;
+        }
+        assert!(
+            !lane.ended(),
+            "the lane exited before its batch wrote its PID"
+        );
+        assert!(begun.elapsed() < HANG, "the batch never wrote its PID");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn the_kani_run_record_holds_each_batch_as_its_child_exits() {
+    let fixture = BatchLane::new();
+    let planned = &fixture.scheduled;
+    let child = fixture
+        .lane
+        .start(fixture.command("scheduled", &[("STUB_HANG", &planned[1][0])]));
+    wait_for_batch(&fixture, &child);
+    let run = fixture.record(RECORD);
+    let recorded = items(member(&run, "runs"));
+    assert_eq!(
+        recorded
+            .iter()
+            .map(|entry| member(entry, "index"))
+            .collect::<Vec<_>>(),
+        [&count(1)]
+    );
+    assert_eq!(member(&run, "complete"), &Value::Bool(false));
+    assert_eq!(member(&run, "timeout"), &Value::Null);
+    assert_digests(&fixture, &recorded[0], planned.len(), 1);
+    assert_eq!(names_in(&recorded[0]), planned[0]);
+    let group = -libc::pid_t::try_from(child.pid()).expect("the child's group fits pid_t");
+    // SAFETY: `Lane::start` makes the child's group, and the held child keeps its PID until wait.
+    assert_eq!(
+        unsafe { libc::kill(group, libc::SIGTERM) },
+        0,
+        "the lane's group takes SIGTERM"
+    );
+    child.wait(HANG);
+    assert_eq!(fixture.lane.read("evidence/exit.txt"), "143\n");
+    no_survivors(&fixture);
+    assert!(
+        !exists(&fixture.evidence.join("credit.json"))
+            && !exists(&fixture.evidence.join("report.json"))
+    );
+}
+
+#[test]
+fn a_stop_while_a_finished_batch_drains_leaves_no_process() {
+    const SIGINT_GRACE: Duration = Duration::from_millis(7500);
+    for stop in [libc::SIGINT, libc::SIGTERM] {
+        let fixture = BatchLane::new();
+        let mut command =
+            fixture.command("scheduled", &[("STUB_LINGER", &fixture.scheduled[0][0])]);
+        defaulted(&mut command, &[libc::SIGINT]);
+        let child = fixture.lane.start(command);
+        let left = wait_for_batch(&fixture, &child);
+        let leader = Stat::read(left)
+            .expect("the process table is readable")
+            .expect("the lingering process exists")
+            .group;
+        assert!(
+            leader > 0 && leader != left,
+            "{left} belongs to the batch's group"
+        );
+        let begun = Instant::now();
+        while Stat::read(leader)
+            .expect("the process table is readable")
+            .is_some()
+        {
+            assert!(begun.elapsed() < HANG, "batch 1's leader never exited");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !exists(&fixture.evidence.join("kani-1.exit")),
+            "the drain ended before the stop"
+        );
+        assert_eq!(
+            tracked(&fixture.lane)
+                .iter()
+                .filter_map(|(pid, _)| (*pid == left).then_some(*pid))
+                .collect::<Vec<_>>(),
+            [left],
+            "the process left the group before the stop"
+        );
+        assert!(!child.ended(), "the lane ended before the stop");
+        signal(child.pid(), stop);
+        child.wait(SIGINT_GRACE);
+        assert_eq!(fixture.lane.read("evidence/exit.txt"), "143\n");
+        no_survivors(&fixture);
+        assert!(
+            !exists(&fixture.evidence.join("kani-1.exit"))
+                && !exists(&fixture.evidence.join("report.json"))
+        );
+    }
+}
