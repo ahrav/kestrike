@@ -1,14 +1,22 @@
 //! Each case lays a scratch checkout from the fixtures of `registry_recorded.json` and holds
-//! [`registry_rows`] to the row's recorded result. The rows come from the registry check of the
-//! Python hardware lane at the commit and blobs the document's `recorded` member names.
+//! [`registry_rows`] to the row's recorded result. The document's `recorded` member names the commit
+//! whose registry check gave the rows, the blob of each file that check loaded there, and the
+//! recorder's program whole; [`recording`] checks that member against the repository's objects.
+//!
+//! A change that departs by intent from a rule the recorded check held removes the rows that rule
+//! decides in the same change and names them there with its reason; the repository's history keeps
+//! the rows.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use super::*;
+use crate::git::REPOSITORY_VARIABLES;
 use crate::json;
 use crate::paths::tests::Scratch;
 
@@ -16,12 +24,130 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("registry_recorded.json")).expect("the document is JSON")
 });
 
-/// `STATED` maps row names to the library's messages where Python reports an interpreter exception.
-const STATED: [(&str, &str); 4] = [
-    ("a profile without roles", "the profile p holds no roles"),
-    ("a role without cases", "the role p/r holds no cases"),
-    ("a case without an id", "a case of the role p/r holds no id"),
-    ("profiles that are a list", "the profiles is no object"),
+/// The files the recorder of a document of this directory loads from the commit its head names.
+pub(in crate::hardware_host) const LOADED: [&str; 3] = [
+    "scripts/hardware-lane.py",
+    "scripts/select-tests.py",
+    "scripts/reproduce-test.py",
+];
+
+/// The members of a recorded document's head, in the document's order.
+const HEAD: [&str; 7] = [
+    "commit",
+    "interpreter",
+    "machine",
+    "command",
+    "blobs",
+    "recorder",
+    "in_source",
+];
+
+/// `recording` checks the head of a recorded document against Git blobs and the names of
+/// `in_source`, the constants of expected values that the case's source holds. The head holds the
+/// members of [`HEAD`] alone: a full commit name, the interpreter `3.9.25`, a machine, the command
+/// that starts the recorder on that commit, the blob of each file of [`LOADED`], the recorder's
+/// program, and under `in_source` one sentence for each name of `in_source`. Git reads each loaded
+/// file at the commit without replacement objects, and the bytes it gives hash to the blob the head
+/// names.
+///
+/// # Errors
+///
+/// `recording` returns `Err` with a message that identifies the first failed check.
+pub(in crate::hardware_host) fn recording(head: &Value, in_source: &[&str]) -> Result<(), String> {
+    let Value::Object(head) = head else {
+        return Err("the head is no object".to_owned());
+    };
+    let names = |object: &Object| -> Vec<String> {
+        object.iter().map(|(name, _)| name.to_string()).collect()
+    };
+    if names(head) != HEAD {
+        return Err(format!("the head holds {:?}", names(head)));
+    }
+    let said = |name: &str| match head.get(name) {
+        Some(Value::String(text)) => text.to_str().map(str::to_owned),
+        _ => None,
+    };
+    let said = |name: &str| said(name).ok_or_else(|| format!("the head's {name} is no text"));
+    let commit = said("commit")?;
+    let hexadecimal = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    if commit.len() != 40 || !commit.bytes().all(hexadecimal) {
+        return Err(format!("{commit:?} is no full commit name"));
+    }
+    if said("interpreter")? != "3.9.25" {
+        return Err(format!("the interpreter {:?}", said("interpreter")?));
+    }
+    if said("machine")?.is_empty() {
+        return Err("the head names no machine".to_owned());
+    }
+    let start = format!("python3 -I -B <recorder> {commit} crates/kestrike-tools/src/");
+    if !said("command")?.starts_with(&start) {
+        return Err(format!("the command {:?}", said("command")?));
+    }
+    let recorder = said("recorder")?;
+    if !recorder.contains("--no-replace-objects") || !recorder.contains(LOADED[0]) {
+        return Err("the recorder's program names no loaded file".to_owned());
+    }
+    let Some(Value::Object(marks)) = head.get("in_source") else {
+        return Err("the head's in_source is no object".to_owned());
+    };
+    let sentences = marks
+        .iter()
+        .all(|(_, mark)| matches!(mark, Value::String(mark) if !mark.is_empty()));
+    if names(marks) != in_source || !sentences {
+        return Err(format!("in_source holds {:?}", names(marks)));
+    }
+    let Some(Value::Object(blobs)) = head.get("blobs") else {
+        return Err("the head's blobs are no object".to_owned());
+    };
+    if names(blobs) != LOADED {
+        return Err(format!("the blobs are of {:?}", names(blobs)));
+    }
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (path, blob) in blobs.iter() {
+        let mut git = Command::new("git");
+        git.arg("--no-replace-objects").arg("-C").arg(&top);
+        git.args(["cat-file", "blob", &format!("{commit}:{path}")]);
+        for variable in REPOSITORY_VARIABLES {
+            git.env_remove(variable);
+        }
+        let read = git
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("git: {error}"))?;
+        if !read.status.success() {
+            return Err(format!("the repository holds no {path} at {commit}"));
+        }
+        let found = crate::red_green::tree::blob_id::<sha1::Sha1>(&read.stdout);
+        if !matches!(blob, Value::String(named) if *named == found.as_str()) {
+            return Err(format!("{path} at {commit} is the blob {found}"));
+        }
+    }
+    Ok(())
+}
+
+/// Each `STATED` tuple holds a row's name, one string that joins the class and the message of the
+/// exception the script raises on that row, and the library's sentence, in that order.
+const STATED: [(&str, &str, &str); 4] = [
+    (
+        "a profile without roles",
+        "KeyError: 'roles'",
+        "the profile p holds no roles",
+    ),
+    (
+        "a role without cases",
+        "KeyError: 'cases'",
+        "the role p/r holds no cases",
+    ),
+    (
+        "a case without an id",
+        "KeyError: 'id'",
+        "a case of the role p/r holds no id",
+    ),
+    (
+        "profiles that are a list",
+        "AttributeError: 'list' object has no attribute 'values'",
+        "the profiles is no object",
+    ),
 ];
 
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
@@ -94,6 +220,18 @@ fn profiles_of(edit: &str) -> Value {
             extra(&["b::a_case_with_no_row", "A::a_case_with_no_row"]),
         ),
         "twice" => with(&mut profiles, [cases(), cases()].concat()),
+        "another-cfg" => with(
+            &mut profiles,
+            [cases(), extra(&["h::another_cfg"])].concat(),
+        ),
+        "another-target" => with(
+            &mut profiles,
+            [cases(), extra(&["h::another_target"])].concat(),
+        ),
+        "another-class" => with(
+            &mut profiles,
+            [cases(), extra(&["h::another_class"])].concat(),
+        ),
         "empty" => return Value::Object(Object::new()),
         "no-roles" => return one("p", Value::Object(Object::new())),
         "no-cases" => return one("p", one("roles", one("r", Value::Object(Object::new())))),
@@ -162,18 +300,27 @@ fn checked(row: &Value) -> (PathBuf, Result<Object, hardware_lane::Error>, Scrat
     (root, registry_rows(&given, &profiles), scratch)
 }
 
+const CENSUS: [(&str, usize); 3] = [("fault", 4), ("refused", 13), ("rows", 3)];
+
+const MERGE_BASE: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
+
 #[test]
 fn each_recorded_row_holds_outside_the_stated_differences() {
-    assert_eq!(rows().len(), 17);
     let mut stated = 0;
+    let mut census = BTreeMap::new();
     for row in rows() {
         let name = string(at(row, "name"));
         let (root, found, _scratch) = checked(row);
         let Value::Object(result) = at(row, "result") else {
             panic!("{name}: the result is an object")
         };
+        assert_eq!(result.len(), 1, "{name}: one result");
         let expand = |text: &Value| string(text).replace("{root}", root.to_str().expect("UTF-8"));
-        match (found, result.iter().next().expect("one member")) {
+        let (kind, recorded) = result.iter().next().expect("one member");
+        *census
+            .entry(kind.to_str().expect("UTF-8").to_owned())
+            .or_insert(0) += 1;
+        match (found, (kind, recorded)) {
             (Ok(found), (kind, Value::Object(recorded))) if *kind == "rows" => {
                 assert_eq!(&found, recorded, "{name}");
             }
@@ -194,18 +341,102 @@ fn each_recorded_row_holds_outside_the_stated_differences() {
                     None => assert_eq!(sentence, Text::from(recorded), "{name}"),
                 }
             }
-            (Err(hardware_lane::Error::System(error)), (kind, _)) if *kind == "fault" => {
+            (Err(hardware_lane::Error::System(error)), (kind, fault)) if *kind == "fault" => {
                 stated += 1;
-                let (_, tool) = STATED
+                let (_, raised, tool) = STATED
                     .iter()
-                    .find(|(row, _)| *row == name)
+                    .find(|(row, _, _)| *row == name)
                     .unwrap_or_else(|| panic!("{name}: no stated sentence"));
+                assert_eq!(string(fault), *raised, "{name}: the script's exception");
                 assert_eq!(error.to_string(), *tool, "{name}");
             }
             (found, recorded) => panic!("{name}: {found:?}, recorded {recorded:?}"),
         }
     }
     assert_eq!(stated, STATED.len() + READER.len());
+    let census: Vec<(&str, usize)> = census
+        .iter()
+        .map(|(kind, count)| (kind.as_str(), *count))
+        .collect();
+    assert_eq!(census, CENSUS, "the rows of each kind");
+}
+
+#[test]
+fn the_head_names_the_commit_and_the_blob_of_each_file_the_recorder_loaded() {
+    let head = at(&RECORDED, "recorded");
+    recording(head, &["STATED", "READER"]).expect("the head holds");
+    assert_eq!(string(at(head, "commit")), MERGE_BASE);
+}
+
+#[test]
+fn a_head_of_another_commit_blob_interpreter_or_member_is_refused() {
+    let head = at(&RECORDED, "recorded");
+    let edited = |edit: &dyn Fn(&mut Object)| {
+        let Value::Object(mut head) = head.clone() else {
+            panic!("the head is an object")
+        };
+        edit(&mut head);
+        recording(&Value::Object(head), &["STATED", "READER"])
+    };
+    let text = |text: &str| Value::String(Text::from(text));
+    let blob = |edit: &dyn Fn(&mut Object)| {
+        edited(&|head| match head.get_mut("blobs") {
+            Some(Value::Object(blobs)) => edit(blobs),
+            _ => panic!("the blobs are an object"),
+        })
+    };
+    let zeros = "0".repeat(40);
+    let elsewhere = |head: &mut Object| {
+        let Some(Value::String(command)) = head.get("command") else {
+            panic!("the command is a text")
+        };
+        let command = command.to_str().expect("UTF-8").replace(MERGE_BASE, &zeros);
+        head.insert("command", text(&command));
+        head.insert("commit", text(&zeros));
+    };
+    let refusals = [
+        (
+            edited(&elsewhere),
+            "the repository holds no scripts/hardware-lane.py at 0000",
+        ),
+        (
+            edited(&|head| *head.get_mut("commit").expect("a commit") = text("7592e8ab22ec")),
+            "is no full commit name",
+        ),
+        (
+            edited(&|head| *head.get_mut("interpreter").expect("a release") = text("3.9.24")),
+            "the interpreter",
+        ),
+        (
+            edited(&|head| *head.get_mut("recorder").expect("a program") = text("")),
+            "the recorder's program",
+        ),
+        (
+            edited(&|head| drop(head.remove("recorder"))),
+            "the head holds",
+        ),
+        (
+            edited(&|head| drop(head.remove("in_source"))),
+            "the head holds",
+        ),
+        (
+            edited(&|head| head.insert("note", text("a member the head does not hold"))),
+            "the head holds",
+        ),
+        (
+            blob(&|blobs| *blobs.get_mut(LOADED[0]).expect("a blob") = text(&"1".repeat(40))),
+            "is the blob 1e353d5d2597a7036225570dbe0c15c9662eb969",
+        ),
+        (
+            blob(&|blobs| drop(blobs.remove(LOADED[2]))),
+            "the blobs are of",
+        ),
+        (recording(head, &["STATED"]), "in_source holds"),
+    ];
+    for (refusal, words) in refusals {
+        let sentence = refusal.expect_err(words);
+        assert!(sentence.contains(words), "{sentence}");
+    }
 }
 
 const READER: [(&str, &str, &str); 3] = [
