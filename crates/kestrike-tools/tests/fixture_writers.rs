@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use kestrike_tools::fixtures::Style;
 use kestrike_tools::json::{self, Object, Value};
 
+use crate::pre_push_checks::file_size::started;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 struct Writer {
@@ -1443,15 +1445,12 @@ fn limited(
     bounded(command, limit, disposition)
 }
 
-/// `bounded` runs `command` with the file size limit `limit`, soft and hard, `SIGXFSZ` at `disposition` and
-/// `SIGXFSZ` unblocked, so `disposition` governs delivery when a write triggers the signal. A failed `signal`
-/// fails the start, so each case runs under the disposition it names.
+/// The executed binary inherits `limit` bytes as its soft and hard ceiling on file growth.
 fn bounded(mut command: Command, limit: usize, disposition: libc::sighandler_t) -> Output {
     let limit = libc::rlim_t::try_from(limit).expect("the limit fits rlim_t");
-    // SAFETY: the closure calls `setrlimit`, `signal`, `sigemptyset`, `sigaddset` and `sigprocmask`, which
-    // allocate nothing and take no lock on glibc; it reads the copied `limit` and `disposition` and writes one
-    // local `sigset_t`. All-zero bytes are a valid `sigset_t`, and `sigemptyset` initializes it before
-    // `sigaddset` and `sigprocmask` read it.
+    started(&mut command, disposition, None);
+    // SAFETY: the closure calls `setrlimit`, one system call that allocates nothing and takes no lock on
+    // glibc, and reads the copied `limit`.
     unsafe {
         command.pre_exec(move || {
             let bound = libc::rlimit {
@@ -1461,19 +1460,30 @@ fn bounded(mut command: Command, limit: usize, disposition: libc::sighandler_t) 
             if libc::setrlimit(libc::RLIMIT_FSIZE, &bound) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::signal(libc::SIGXFSZ, disposition) == libc::SIG_ERR {
-                return Err(io::Error::last_os_error());
-            }
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::sigaddset(&mut set, libc::SIGXFSZ);
-            if libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0 {
-                return Err(io::Error::last_os_error());
-            }
             Ok(())
         });
     }
     command.output().expect("the binary starts")
+}
+
+/// A hard `RLIMIT_CORE` of 0 suppresses file-based core dumps when the default `SIGXFSZ` action terminates
+/// a writer. Linux still sends the dump to a configured pipe handler.
+#[test]
+fn a_bounded_child_starts_with_a_core_limit_of_0() {
+    for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "ulimit -H -c"]);
+        let result = bounded(command, 1 << 20, disposition);
+        assert_eq!(
+            (
+                result.status.code(),
+                String::from_utf8_lossy(&result.stdout)
+            ),
+            (Some(0), "0\n".into()),
+            "{disposition}: {}",
+            stderr(&result)
+        );
+    }
 }
 
 /// With `SIGXFSZ` set to `SIG_DFL` and unblocked, a writer exits 120 when `RLIMIT_FSIZE` cuts off its output
