@@ -248,6 +248,57 @@ fn run_of_adds_one_finding_of_agreement_or_form() {
 
 #[test]
 fn run_of_reads_the_clock_only_for_a_run_that_reaches_the_form_test() {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn counted() -> i64 {
+        READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        fixed()
+    }
+    let mut counting = checker(None);
+    counting.set_clock(counted);
+    let reads = || READS.load(std::sync::atomic::Ordering::SeqCst);
+    counting
+        .run_of(&Text::from("r"), Vec::new())
+        .expect("no refusal");
+    let wrong = vec![pair(
+        "s",
+        with(receipt(&counting, "s", "held"), "row", string("x")),
+    )];
+    counting
+        .run_of(&Text::from("r"), wrong)
+        .expect("no refusal");
+    assert_eq!(reads(), 0);
+    let formed = vec![pair("s", receipt(&counting, "s", "held"))];
+    assert!(
+        counting
+            .run_of(&Text::from("r"), formed)
+            .expect("no refusal")
+            .usable()
+    );
+    assert_eq!(reads(), 2);
+    let before = counting.findings().len();
+    let twice = vec![
+        pair(
+            "s",
+            with(receipt(&counting, "s", "held"), "row", string("x")),
+        ),
+        pair("i", receipt(&counting, "i", "held")),
+        pair("s", receipt(&counting, "s", "held")),
+    ];
+    let run = counting
+        .run_of(&Text::from("r"), twice)
+        .expect("no refusal");
+    assert!(run.usable());
+    let stems: Vec<String> = run
+        .receipts
+        .iter()
+        .map(|(stem, _)| stem.to_string())
+        .collect();
+    assert_eq!(stems, ["s", "i"]);
+    assert!(
+        run.receipt(&Text::from("s"))
+            .is_some_and(|receipt| receipt.get("row") == Some(&string("s")))
+    );
+    assert_eq!(counting.findings().len(), before);
     let mut checker = checker(None);
     checker.set_clock(last_day);
     let name = Text::from("r");
@@ -393,6 +444,26 @@ fn stale_ends_the_check_for_a_root_or_a_mapped_path_no_file_name_encodes() {
                  the path holds a surrogate that no file name encodes";
     let mut unencodable = checker(Some(root));
     let fresh = receipt(&unencodable, "i", "held");
+    let mut first = Object::new();
+    first.insert(Text::from("../k.py"), digest(b"k.py"));
+    let outside = with(fresh.clone(), "harness", Value::Object(first));
+    let mut judge = Object::new();
+    judge.insert(Text::from("../k.py"), digest(b"k.py"));
+    judge.insert(Text::from("k.py"), digest(b"k.py"));
+    let outside = with(outside, "judge", Value::Object(judge));
+    assert_eq!(
+        unencodable
+            .stale(&Text::from("i"), &outside)
+            .expect("an outside path first")
+            .map(|reason| reason.to_string())
+            .as_deref(),
+        Some("../k.py differs from the file that produced it")
+    );
+    let receipts = vec![pair("s", receipt(&unencodable, "s", "held"))];
+    let refused = unencodable
+        .run_of(&Text::from("r"), receipts)
+        .expect_err("the root");
+    assert_eq!(refused.line().to_string(), words);
     let refused = unencodable
         .stale(&Text::from("i"), &fresh)
         .expect_err("the root");

@@ -40,7 +40,7 @@ pub struct Checker {
     pub(super) frozen: Vec<Text>,
     /// The runs the receipts give, in the order they are read.
     pub(super) runs: Vec<Run>,
-    /// One read of each file for the life of the check.
+    /// The check's reads of files, which answer each path's digests and mode from its first read.
     pub(super) files: Files,
     /// The clock [`Checker::stamp`] reads.
     pub(super) clock: Clock,
