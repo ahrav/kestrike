@@ -2,8 +2,11 @@
 //! Each method adds its findings through [`Checker::add`] in the order it reads the ledger.
 
 use std::collections::HashSet;
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
+use std::io;
+use std::mem::MaybeUninit;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -34,6 +37,34 @@ const SECTIONS: [(&str, &str); 3] = [
     ("invariants", "no-invariants"),
     ("scenarios", "no-scenarios"),
 ];
+
+/// `is_file` holds where the C library's `stat` finds a regular file at `path`, the call Python's
+/// `Path.is_file` makes, which leaves an idle automount point unmounted. A path with a NUL and a
+/// failure [`ownership::ignored`] names give `false`.
+///
+/// # Errors
+///
+/// `is_file` returns the `decided nothing` refusal for every other failure of `stat`.
+fn is_file(path: &Path) -> Result<bool, Refusal> {
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return Ok(false);
+    };
+    let mut status = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is a NUL-terminated text that lives through the call, and `stat` writes one
+    // `libc::stat` behind its second pointer, which points to storage of this frame.
+    let failed = unsafe { libc::stat(name.as_ptr(), status.as_mut_ptr()) } != 0;
+    if failed {
+        let error = io::Error::last_os_error();
+        return if ownership::ignored(&error) {
+            Ok(false)
+        } else {
+            Err(Refusal::raised_by(&python_text::system_at(&error, path)))
+        };
+    }
+    // SAFETY: `stat` returned 0, so it wrote the whole structure.
+    let status = unsafe { status.assume_init() };
+    Ok(status.st_mode & libc::S_IFMT == libc::S_IFREG)
+}
 
 impl Checker {
     /// # Errors
@@ -66,9 +97,7 @@ impl Checker {
                 .zip(script.to_os())
                 .map(|(root, script)| root.join(OsString::from_vec(pure_os(script.as_bytes()))));
             let found = match path {
-                Some(path) => ownership::is_file(&path).map_err(|error| {
-                    Refusal::raised_by(&python_text::system_at(error.error(), error.path()))
-                })?,
+                Some(path) => is_file(&path)?,
                 None => false,
             };
             if !found {
