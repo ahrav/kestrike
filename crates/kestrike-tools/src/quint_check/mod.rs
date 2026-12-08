@@ -12,6 +12,9 @@ mod burst;
 mod capture;
 mod case;
 mod claims;
+#[cfg(target_os = "linux")]
+pub mod command;
+mod coverage;
 mod creation;
 mod custody;
 mod dispatch;
@@ -24,6 +27,7 @@ pub mod forms;
 mod gate;
 mod grace;
 mod identity;
+mod join;
 mod judge;
 #[cfg(target_os = "linux")]
 pub mod listing;
@@ -33,6 +37,8 @@ mod marklog;
 mod mempool;
 mod parked;
 pub(crate) mod pool;
+mod prefix;
+mod preserve;
 mod projection;
 pub mod put;
 mod reclaim;
@@ -67,6 +73,8 @@ mod recorded_tests;
 mod session_tests;
 
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
+#[cfg(target_os = "linux")]
+pub use command::{End, RunCase};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
