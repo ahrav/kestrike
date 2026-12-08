@@ -50,7 +50,7 @@ type Checks = BTreeMap<Key, (Check, u64)>;
 /// A harness's status and its checks.
 type Run = (Value, Checks);
 
-type Exported = (Value, Value, BTreeMap<String, Run>);
+type Exported = (Value, Value, BTreeMap<Text, Run>);
 
 /// A fault of an export's read. `Shape` is the text of the exception Python raises on that shape,
 /// which the export-shape refusal quotes; `Refused` is a refusal of its own and passes unchanged.
@@ -78,14 +78,18 @@ fn tuple(check: &Check) -> String {
 fn get<'v>(value: &'v Value, key: &str) -> Result<&'v Value, String> {
     match value {
         Value::Object(object) => object.get(key).ok_or_else(|| raised("KeyError", key)),
-        _ => Err(raised(
-            "TypeError",
-            &format!(
-                "{} indices must be integers or slices, not str",
-                type_word(value)
-            ),
-        )),
+        _ => Err(no_index(value)),
     }
+}
+
+fn no_index(value: &Value) -> String {
+    raised(
+        "TypeError",
+        &format!(
+            "{} indices must be integers or slices, not str",
+            type_word(value)
+        ),
+    )
 }
 
 fn type_word(value: &Value) -> &'static str {
@@ -96,13 +100,21 @@ fn type_word(value: &Value) -> &'static str {
     }
 }
 
-fn items(value: &Value) -> Result<std::borrow::Cow<'_, [Value]>, String> {
-    crate::python::iterated(value).ok_or_else(|| {
-        raised(
+/// `items` borrows an array's elements and gives none for an empty string or object. Python
+/// iterates a nonempty string or object as strings, so the read ends at the first of them:
+/// `items` returns `Err(of_string(&Value::String(Text::new())))`. The empty string represents
+/// that first element in the caller's read of an element.
+fn items(value: &Value, of_string: fn(&Value) -> String) -> Result<&[Value], String> {
+    match value {
+        Value::Array(items) => Ok(items),
+        Value::String(text) if text.is_empty() => Ok(&[]),
+        Value::Object(object) if object.is_empty() => Ok(&[]),
+        Value::String(_) | Value::Object(_) => Err(of_string(&Value::String(Text::new()))),
+        _ => Err(raised(
             "TypeError",
             &format!("'{}' object is not iterable", type_name(value)),
-        )
-    })
+        )),
+    }
 }
 
 fn no_get(value: &Value) -> String {
@@ -171,24 +183,24 @@ fn read_check(check: &Value) -> Result<Check, String> {
 fn read_export(path: &Path, data: &Value) -> Result<Exported, Unread> {
     let kani = get(get(data, "metadata")?, "kani_version")?.clone();
     let cbmc = get(get(data, "tools")?, "cbmc")?.clone();
-    let mut harnesses: BTreeMap<String, Run> = BTreeMap::new();
-    for result in items(get(get(data, "verification_results")?, "results")?)?.iter() {
+    let mut harnesses: BTreeMap<Text, Run> = BTreeMap::new();
+    let results = get(get(data, "verification_results")?, "results")?;
+    for result in items(results, no_index)? {
         let mut checks = Checks::new();
-        for check in items(get(result, "checks")?)?.iter() {
+        for check in items(get(result, "checks")?, no_get)? {
             let check = read_check(check)?;
             checks.entry(key(&check)?).or_insert((check, 0)).1 += 1;
         }
         let Value::String(id) = get(result, "harness_id")? else {
             return Err(raised("TypeError", "a harness_id is no string").into());
         };
-        let id = id.to_string();
-        if harnesses.contains_key(&id) {
+        if harnesses.contains_key(id) {
             return Err(Unread::Refused(tool_failure(format!(
                 "{} reports {id} twice",
                 path.display()
             ))));
         }
-        harnesses.insert(id, (get(result, "status")?.clone(), checks));
+        harnesses.insert(id.clone(), (get(result, "status")?.clone(), checks));
     }
     Ok((kani, cbmc, harnesses))
 }
@@ -228,17 +240,23 @@ pub fn exported(path: &Path, expected: &Declaration) -> Result<BTreeMap<String, 
             expected.kani
         )));
     }
-    let undeclared = harnesses
-        .keys()
-        .find(|name| !expected.harnesses.contains_key(*name));
-    if undeclared.is_some() || harnesses.is_empty() {
+    let mut declared = BTreeMap::new();
+    let mut undeclared = None;
+    for (id, run) in harnesses {
+        let name = id.to_str().map(str::to_owned);
+        match name.filter(|name| expected.harnesses.contains_key(name)) {
+            Some(name) => drop(declared.insert(name, run)),
+            None => drop(undeclared.get_or_insert(id)),
+        }
+    }
+    if undeclared.is_some() || declared.is_empty() {
         return Err(tool_failure(format!(
             "{} holds {}, where a comparison holds declared harnesses",
             path.display(),
-            undeclared.map_or("no harness", String::as_str)
+            undeclared.map_or_else(|| "no harness".to_owned(), |id| id.to_string())
         )));
     }
-    Ok(harnesses)
+    Ok(declared)
 }
 
 /// `subtract` gives the checks of `left` whose count passes their count in `right`, each with the
@@ -372,7 +390,7 @@ fn compared_run(
         .as_ref()
         .ok_or_else(|| Error::Key("'package'".to_owned()))?;
     let word = match package {
-        Value::String(text) => Some(text.to_string()),
+        Value::String(text) => text.to_str().map(str::to_owned),
         _ => None,
     };
     let mut head: Vec<String> = ["cargo", "kani", "-p"]

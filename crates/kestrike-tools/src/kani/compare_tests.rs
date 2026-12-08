@@ -1,6 +1,8 @@
 use std::fmt::Debug;
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::Command;
 
 use super::{compare, compared_runs, exported};
 use crate::genmc::refusal::{Code, Error};
@@ -8,6 +10,7 @@ use crate::json::{Value, parse};
 use crate::kani::declaration::declaration_with_unlisted;
 use crate::kani::{EXPECTED, INVENTORY, VERUS};
 use crate::paths::tests::Scratch;
+use crate::restart::{rerun, started_again};
 
 const DECLARATION: &str = r#"{"kani": "0.68.0", "package": "kestrike",
  "cbmc": ["--max-field-sensitivity-array-size", "128"], "batch_budget": {"pr": 2, "scheduled": 2},
@@ -857,6 +860,106 @@ fn a_declared_harness_the_comparison_list_leaves_out_is_compared() {
     assert!(
         matches!(member(&report_value, "equal"), Value::Integer(equal) if *equal == 1u64.into()),
         "{report}"
+    );
+}
+
+const SPACED: &str = "KANI_COMPARE_SPACED";
+const SPACED_CASE: &str =
+    "a_long_string_in_the_place_of_the_results_is_refused_in_a_bounded_address_space";
+
+/// `LONG` counts the `k` characters in the string substituted for `verification_results.results`.
+const LONG: usize = 16 << 20;
+
+/// The address space of the process that reads the export: the export's text and its parsed
+/// string fit, and one JSON string for each of the [`LONG`] code points does not.
+const SPACE: libc::rlim_t = 640 << 20;
+
+/// A string of [`LONG`] code points in the place of the results iterates as strings, so the read
+/// raises `TypeError` when the reader indexes the first character with a string key. The case
+/// reads the export in a process whose address space is [`SPACE`] bytes, where an allocation for
+/// each code point fails.
+#[test]
+fn a_long_string_in_the_place_of_the_results_is_refused_in_a_bounded_address_space() {
+    if started_again(SPACED).is_none() {
+        let mut again = Command::new(std::env::current_exe().expect("the test executable"));
+        let bound = libc::rlimit {
+            rlim_cur: SPACE,
+            rlim_max: SPACE,
+        };
+        // SAFETY: the closure runs in the child between fork and exec. It calls `setrlimit`, a
+        // system call that takes no lock and allocates nothing, and reads `errno`.
+        unsafe {
+            again.pre_exec(move || match libc::setrlimit(libc::RLIMIT_AS, &bound) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+        rerun(again, module_path!(), SPACED_CASE, SPACED);
+        return;
+    }
+    let comparison = Comparison::new();
+    let all = base();
+    comparison.record(&[("m::a", "Success", &all)], &[("m::a", "Success", &all)]);
+    let path = comparison.export_path("without");
+    let text = format!(
+        r#"{{"metadata": {{"kani_version": "0.68.0"}}, "tools": {{"cbmc": "{CBMC}"}},
+        "verification_results": {{"results": "{}"}}}}"#,
+        "k".repeat(LONG)
+    );
+    fs::write(&path, text).expect("the export is written");
+    assert_eq!(
+        refused(comparison.compared()),
+        format!(
+            "{path} is no `cargo kani --export-json` file: TypeError('string indices must be \
+             integers or slices, not str')"
+        )
+    );
+}
+
+/// A lone surrogate has no UTF-8 form, and the recorded argv is UTF-8, so a package that holds
+/// one equals no recorded word: the word that spells the surrogate as its escape is refused.
+#[test]
+fn a_package_with_a_lone_surrogate_matches_no_recorded_word() {
+    let comparison = Comparison::new();
+    let all = base();
+    let runs: &[Harness] = &[("m::a", "Success", &all)];
+    let exported = export("0.68.0", CBMC, runs);
+    let mut expected = declaration_with_unlisted(&comparison.top).expect("the declaration loads");
+    expected.package = Some(parse(r#""\ud800""#).expect("the package parses"));
+    for arm in ["without", "with"] {
+        let argv = comparison.argv(&["m::a"], arm);
+        let argv = argv
+            .iter()
+            .map(|given| {
+                if given == "kestrike" {
+                    r"\ud800"
+                } else {
+                    given
+                }
+            })
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        comparison.arm(arm, &argv, "0", &exported);
+    }
+    let found = refused(compared_runs(&comparison.evidence, &expected));
+    let head = r"compare-without.argv is ['cargo', 'kani', '-p', '\\ud800', '--exact', ";
+    assert!(found.starts_with(head), "{found}");
+    let named = r"not cargo kani -p \ud800 --exact with its harnesses";
+    assert!(found.contains(named), "{found}");
+}
+
+#[test]
+fn a_harness_with_a_lone_surrogate_is_another_than_the_one_that_spells_its_escape() {
+    let comparison = Comparison::new();
+    let all = base();
+    let runs: &[Harness] = &[(r"\ud800", "Success", &all), (r"\\ud800", "Success", &all)];
+    comparison.record(runs, runs);
+    assert_eq!(
+        refused(comparison.compared()),
+        format!(
+            r"{} holds \ud800, where a comparison holds declared harnesses",
+            comparison.export_path("without")
+        )
     );
 }
 
