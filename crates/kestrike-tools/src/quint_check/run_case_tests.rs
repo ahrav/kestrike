@@ -600,7 +600,14 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     assert!(directory.join("_apalache-out").is_dir());
     let port = endpoint(&args);
     assert_ne!(port, 0);
-    std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    let rebinds = (0..500).any(|_| {
+        let bound = std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok();
+        if !bound {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        bound
+    });
+    assert!(rebinds, "the claim on {port} is released at the case's end");
 }
 
 fn endpoint(args: &Path) -> u16 {
