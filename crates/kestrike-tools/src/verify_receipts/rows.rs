@@ -390,7 +390,8 @@ pub fn exclusion_gaps(name: &Text, exclusion: &Object, rows: &Files) -> Vec<Text
         return gaps;
     }
     for escape in repeats(covers) {
-        gaps.push(text!("covers ", escape.repr(), " more than once"));
+        let escape = shown(Some(&Value::String(escape.clone())));
+        gaps.push(text!("covers ", escape, " more than once"));
     }
     for escape in covers {
         let row = match escape {

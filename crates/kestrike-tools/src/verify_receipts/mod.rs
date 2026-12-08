@@ -9,6 +9,7 @@ mod entry;
 mod evidence;
 mod fault;
 mod gate;
+mod intake;
 mod items;
 mod policy;
 mod ratchet;
@@ -29,6 +30,7 @@ pub use contract::{
 };
 pub use entry::run;
 pub use fault::Fault;
+pub use intake::{Lookups, intake_judgment};
 pub use items::{Item, Items, Kind};
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
@@ -53,6 +55,8 @@ mod delivery_tests;
 mod entry_tests;
 #[cfg(test)]
 mod fault_tests;
+#[cfg(test)]
+mod intake_tests;
 #[cfg(test)]
 mod items_tests;
 #[cfg(test)]
