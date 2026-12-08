@@ -22,7 +22,7 @@ use crate::fixtures::close;
 use crate::genmc::refusal::{Error, openable, tool_failure};
 use crate::hit_gate::{Kind, READ_LIMIT, write_receipt};
 use crate::json::{self, Integer, Object, UniqueError, Value};
-use crate::paths::{join, pure_bytes, resolve};
+use crate::paths::{join, pure_bytes, resolve, walks_whole};
 use crate::python::{hexdigest, repr};
 use crate::text::Text;
 
@@ -52,10 +52,10 @@ impl Read {
 }
 
 /// `read_below` returns the bytes of the regular file `directory/below`, read once to its end, with
-/// their digest. It follows links when opening `directory`, an empty `directory` being the working
-/// directory. It opens each component of `below` relative to its parent descriptor with
-/// `O_NOFOLLOW`, adding `O_NONBLOCK` and `O_NOCTTY` for the last component, and takes the file's type
-/// and size from that open descriptor before the read.
+/// their digest. It opens the [`pure_bytes`] form of `directory` with links followed, so an empty
+/// `directory` is the working directory. It opens each component of `below` relative to its parent
+/// descriptor with `O_NOFOLLOW`, adding `O_NONBLOCK` and `O_NOCTTY` for the last component, and
+/// takes the file's type and size from that open descriptor before the read.
 ///
 /// # Errors
 ///
@@ -85,11 +85,10 @@ pub(super) fn read_bounded(
 ) -> Result<Read, Error> {
     let spelled = Text::from_os(below.as_os_str());
     let names = plain_names(directory, below, &spelled)?;
-    let directory = if directory.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        directory
-    };
+    let pure = PathBuf::from(OsStr::from_bytes(&pure_bytes(
+        directory.as_os_str().as_bytes(),
+    )));
+    let directory = pure.as_path();
     let refused = |words: &str| tool_failure(format!("{spelled} {words}"));
     if pathlib_joined(directory, below).len() >= PATH_MAX {
         return Err(Error::Os(io::Error::from_raw_os_error(libc::ENAMETOOLONG)));
@@ -326,10 +325,13 @@ fn repeated(keys: &[(Text, usize)]) -> String {
 ///
 /// # Errors
 ///
-/// `resolved` returns [`Error::Value`] `embedded null byte` for a path that holds a NUL. Where the
-/// walk or the lookup finds no entry, it returns a second walk of `path`, whose link loop or nesting
+/// `resolved` returns [`Error::Value`] `embedded null byte` for a path that holds a NUL where the
+/// walk reads every component ahead of the first that holds one, or where the first walk's result
+/// holds one; a NUL in a component behind a link loop is refused only where it reaches that result.
+/// Where a walk of the components ahead of the NUL, the first walk or the lookup finds no entry, it
+/// returns the result of walking `path`, whose link loop or nesting
 /// past `DEPTH` is [`Error::Runtime`] and whose every other failure is [`Error::Os`]. Every other
-/// failure of the walk or the lookup, a link loop and a path through a regular file among them, is
+/// failure of those walks or the lookup, a link loop and a path through a regular file among them, is
 /// the tool failure `<path> cannot be resolved: <words>`, with `<path>` spelled as `path` is; a
 /// caller that holds a path as pathlib does passes its pure form.
 pub fn resolved(path: &Path) -> Result<PathBuf, Error> {
@@ -342,20 +344,38 @@ pub(super) fn resolved_by(
     path: &Path,
     walk: impl Fn(&Path) -> io::Result<PathBuf>,
 ) -> Result<PathBuf, Error> {
-    let spelled = Text::from_os(openable(path)?.as_os_str());
-    let first = walk(path).and_then(|target| fs::metadata(&target).map(|_| target));
-    match first {
-        Ok(target) => Ok(target),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => walk(path).map_err(|error| {
+    let spelled = Text::from_os(path.as_os_str());
+    let first = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound => walk(path).map_err(|error| {
             if error.kind() == io::ErrorKind::Other && error.raw_os_error().is_none() {
                 Error::Runtime(error.to_string())
             } else {
                 Error::Os(error)
             }
         }),
-        Err(error) => Err(tool_failure(format!(
+        _ => Err(tool_failure(format!(
             "{spelled} cannot be resolved: {error}"
         ))),
+    };
+    let raw = path.as_os_str().as_bytes();
+    if let Some(nul) = raw.iter().position(|&byte| byte == 0) {
+        let before = raw[..nul]
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(0, |slash| slash + 1);
+        match walks_whole(&raw[..before]) {
+            Ok(true) => return Err(openable(path).expect_err("the path holds a NUL")),
+            Ok(false) => {}
+            Err(error) => return first(error),
+        }
+    }
+    let target = match walk(path) {
+        Ok(target) => openable(&target)?.to_path_buf(),
+        Err(error) => return first(error),
+    };
+    match fs::metadata(&target) {
+        Ok(_) => Ok(target),
+        Err(error) => first(error),
     }
 }
 

@@ -38,8 +38,10 @@ pub mod hook;
 pub mod host_stop;
 #[cfg(target_os = "linux")]
 pub mod host_stop_controller;
+pub mod install_digest;
 pub mod json;
 pub mod judge_quint;
+pub mod judge_tlc;
 pub mod judges;
 #[cfg(target_os = "linux")]
 pub mod links;
