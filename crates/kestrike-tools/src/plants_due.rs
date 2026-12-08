@@ -25,14 +25,19 @@ struct Plant {
     name: String,
     files: Vec<Value>,
     proof: String,
+    /// The record's `target` where it holds one that is not `null`.
     target: Option<Value>,
 }
+
+/// The test targets of one tree as the roots tool names them: each target's name, its root and
+/// whether the walk starts there.
+type Roots = Vec<(Text, Text, bool)>;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Place {
     file: Option<String>,
-    root: Value,
-    sound: Value,
+    root: Option<Text>,
+    sound: bool,
 }
 
 fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -84,7 +89,10 @@ fn store(top: &Path) -> Vec<Plant> {
                 name,
                 files: files.clone(),
                 proof: proof.to_owned(),
-                target: record.get("target").cloned(),
+                target: record
+                    .get("target")
+                    .filter(|target| **target != Value::Null)
+                    .cloned(),
             });
         }
     }
@@ -119,7 +127,7 @@ fn normpath(path: &str) -> String {
     }
 }
 
-/// `named` returns each test target of the library in `tree` as Cargo names it, the object
+/// `named` returns each test target of the library in `tree` as Cargo names it, from the object
 /// `bash scripts/tool.sh plant-runner roots --cargo=<cargo> <tree> crates/kestrike` prints: each
 /// target's name with its root and whether the walk starts there. The command reads the null
 /// device and writes its diagnostics to this process's standard error. `named` returns
@@ -127,9 +135,10 @@ fn normpath(path: &str) -> String {
 ///
 /// # Errors
 ///
-/// `named` returns an error where the command cannot start or its output on exit 0 is no UTF-8
-/// JSON value.
-fn named(tree: &Path, cargo: &str) -> Result<Option<Value>, String> {
+/// `named` returns an error where the command cannot start, or where its output on exit 0 is no
+/// UTF-8 or no JSON object with unique members whose values are each a list of a string and a
+/// Boolean.
+fn named(tree: &Path, cargo: &str) -> Result<Option<Roots>, String> {
     let run = Command::new("bash")
         .args(["scripts/tool.sh", "plant-runner", "roots"])
         .arg(format!("--cargo={cargo}"))
@@ -144,49 +153,51 @@ fn named(tree: &Path, cargo: &str) -> Result<Option<Value>, String> {
     }
     let text = String::from_utf8(run.stdout)
         .map_err(|error| format!("plant-runner roots printed no UTF-8: {error}"))?;
-    json::parse(&text)
-        .map(Some)
-        .map_err(|error| format!("plant-runner roots printed no JSON value: {error}"))
+    let unfit = || format!("plant-runner roots printed no object of roots: {text:?}");
+    let Ok(Value::Object(object)) = json::parse_unique(&text) else {
+        return Err(unfit());
+    };
+    let mut roots = Roots::new();
+    for (name, entry) in object.iter() {
+        match entry {
+            Value::Array(pair) => match pair.as_slice() {
+                [Value::String(root), Value::Bool(starts)] => {
+                    roots.push((name.clone(), root.clone(), *starts));
+                }
+                _ => return Err(unfit()),
+            },
+            _ => return Err(unfit()),
+        }
+    }
+    Ok(Some(roots))
 }
 
 /// `place` returns where `plant`'s proof stands in `tree`: the root `roots` names for its
 /// target and whether the walk starts there, and the first file the module walk reaches for
 /// the proof's module path, from that root where the walk starts there and else from the
-/// library's and the binary's roots. A plant with a text target that `roots` lacks has no root
-/// and a start flag of `false` (`null` when `roots` is `None`); in both cases the walk tries the
+/// library's and the binary's roots. A plant whose target is no text, or a text that `roots`
+/// lacks, has no root and no start there, and so has every plant where `roots` is `None`; the
+/// walk then tries the
 /// existing `src/lib.rs` and `src/main.rs`, in that order. A file on the walk that cannot be read
 /// leaves the proof's file unknown.
 ///
 /// # Errors
 ///
-/// `place` returns an error message when the walk reports a fault other than `Unreadable`, when
-/// the reached file's path lacks the `tree` prefix, or when the selected target's entry in
-/// `roots` is anything other than a two-element array.
-fn place(plant: &Plant, tree: &Path, roots: Option<&Value>) -> Result<Place, String> {
-    let (root, sound) = match &plant.target {
-        Some(Value::String(target)) => {
-            let held = match roots {
-                Some(Value::Object(roots)) => roots.get_text(target).cloned(),
-                _ => None,
-            };
-            match held {
-                Some(Value::Array(pair)) if pair.len() == 2 => (pair[0].clone(), pair[1].clone()),
-                Some(other) => {
-                    return Err(format!(
-                        "plant-runner roots gave {} for a target",
-                        json::line(&other)
-                    ));
-                }
-                None if roots.is_none() => (Value::Null, Value::Null),
-                None => (Value::Null, Value::Bool(false)),
-            }
+/// `place` returns an error message when the walk reports a fault other than `Unreadable`, or when
+/// the reached file's path lacks the `tree` prefix.
+fn place(plant: &Plant, tree: &Path, roots: Option<&Roots>) -> Result<Place, String> {
+    let held = match (&plant.target, roots) {
+        (Some(Value::String(target)), Some(roots)) => {
+            roots.iter().find(|(name, _, _)| name == target)
         }
-        _ => (Value::Null, Value::Bool(false)),
+        _ => None,
     };
+    let (root, sound) = held.map_or((None, false), |(_, root, starts)| {
+        (Some(root.clone()), *starts)
+    });
     let library = tree.join(LIBRARY);
-    let starts = crate::python::truthy(&sound);
     let sources: Vec<PathBuf> = match &root {
-        Value::String(root) if starts => vec![tree.join(root.to_os().unwrap_or_default())],
+        Some(root) if sound => vec![tree.join(root.to_os().unwrap_or_default())],
         _ => ["src/lib.rs", "src/main.rs"]
             .iter()
             .map(|name| library.join(name))
@@ -195,7 +206,7 @@ fn place(plant: &Plant, tree: &Path, roots: Option<&Value>) -> Result<Place, Str
     };
     let mut names: Vec<&str> = plant.proof.split("::").collect();
     names.pop();
-    let walk = ModuleWalk::new(if starts { tree } else { &library });
+    let walk = ModuleWalk::new(if sound { tree } else { &library });
     let mut file = None;
     for source in sources {
         match walk.module_walk(&source, &names, true) {
@@ -275,18 +286,15 @@ fn blobs(top: &Path, ids: &[String]) -> Result<Vec<Vec<u8>>, String> {
     Ok(found)
 }
 
-/// `materialize` writes the library's tree at `commit` under `before`, each regular file with
-/// its bytes.
+/// `materialize` writes the tree of `commit` under `before`, each regular file with its bytes and
+/// each link under the library's `src/` as a link.
 ///
 /// # Errors
 ///
 /// `materialize` returns an error for a link under `src/` whose target is absolute or leads out of
 /// `before`, and for a failed write.
 fn materialize(top: &Path, commit: &str, before: &Path) -> Result<(), String> {
-    let Ok(listed) = git(
-        top,
-        &["ls-tree", "-r", "-z", "--full-tree", commit, "--", LIBRARY],
-    ) else {
+    let Ok(listed) = git(top, &["ls-tree", "-r", "-z", "--full-tree", commit]) else {
         return Ok(());
     };
     let mut entries = Vec::new();
@@ -340,19 +348,25 @@ fn parts(path: &str) -> Vec<&str> {
         .collect()
 }
 
-fn moved(plant: &Plant, was: &Place, now: &Place) -> Option<String> {
-    let target = plant.target.as_ref()?;
-    if !(crate::python::truthy(&was.sound) && crate::python::truthy(&now.sound)) {
+/// `moved` returns the reason the proof's places `was`, in the merge base's tree, and `now`, in
+/// the checkout, make `plant` due. `inside` says that the change touches the library. For such a
+/// change, a plant with a target is due where the walk starts at the target's root in one tree
+/// alone or in neither, or where its proof has no file in the checkout, and every plant is due
+/// where the proof's file differs between the trees. For another change, a plant is due where the
+/// walk starts at its target's root in both trees and the proof's file differs between them.
+fn moved(plant: &Plant, was: &Place, now: &Place, inside: bool) -> Option<String> {
+    let started = was.sound && now.sound;
+    if let Some(target) = &plant.target
+        && inside
+        && !started
+    {
         return Some(format!(
             "Cargo names no root file for the test target {}",
             json::line(target)
         ));
     }
-    moved_file(Some(target), was, now)
-}
-
-fn moved_file(target: Option<&Value>, was: &Place, now: &Place) -> Option<String> {
-    if was.file != now.file || (target.is_some() && now.file.is_none()) {
+    let unresolved = inside && plant.target.is_some() && now.file.is_none();
+    if ((inside || started) && was.file != now.file) || unresolved {
         let shown = |file: &Option<String>| file.clone().unwrap_or_else(|| "none".into());
         return Some(format!(
             "the proof's file was {} and is {}",
@@ -365,12 +379,15 @@ fn moved_file(target: Option<&Value>, was: &Place, now: &Place) -> Option<String
 
 /// `due` returns the lines [`run`] prints for the change from the merge base of `base` and `HEAD`
 /// to `HEAD` in the checkout at `top`. A changed path matching a `store_wide` entry (prefix match
-/// for entries ending in `/`, exact match otherwise) makes the whole store due.
+/// for entries ending in `/`, exact match otherwise) makes the whole store due. `due` extracts
+/// regular files from the merge base and symlinks under `{LIBRARY}/src/` with [`materialize`] and
+/// places each proof in that tree for a change that
+/// touches the library, and for every change where a plant has a target.
 ///
 /// # Errors
 ///
-/// `due` returns the error of a Git command it needs, of the base tree's extraction and of a
-/// proof's walk.
+/// `due` returns the error of a Git command it needs, of the base tree's extraction, of a reply
+/// of the roots tool that [`named`] refuses and of a proof's walk.
 fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec<String>, String> {
     let resolved = top
         .canonicalize()
@@ -389,10 +406,11 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
         proofs.push(vec![place(plant, top, roots.as_ref())?]);
     }
     let mut shifted: Vec<(usize, String)> = Vec::new();
-    if changed
+    let inside = changed
         .iter()
-        .any(|path| path.starts_with(&format!("{LIBRARY}/")))
-    {
+        .any(|path| path.starts_with(&format!("{LIBRARY}/")));
+    let targeted = store.iter().any(|plant| plant.target.is_some());
+    if inside || (targeted && !changed.is_empty()) {
         let held = git(top, &["merge-base", base, "HEAD"])?;
         let held = String::from_utf8_lossy(&held).trim().to_owned();
         let before =
@@ -406,11 +424,7 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
             for (at, plant) in store.iter().enumerate() {
                 let was = place(plant, &tree, base_roots.as_ref())?;
                 let now = &proofs[at][0];
-                let reason = match &plant.target {
-                    Some(_) => moved(plant, &was, now),
-                    None => moved_file(None, &was, now),
-                };
-                if let Some(reason) = reason {
+                if let Some(reason) = moved(plant, &was, now, inside) {
                     shifted.push((at, reason));
                 }
                 proofs[at].push(was);
@@ -449,10 +463,12 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
                 .any(|file| matches!(file, Value::String(file) if file.to_str() == Some(path)));
             let proof = proofs[at].iter().any(|found| {
                 found.file.as_deref() == Some(path)
-                    || matches!(&found.root, Value::String(root) if root.to_str() == Some(path))
+                    || found.root.as_ref().and_then(Text::to_str) == Some(path)
             });
+            // With no answer of the roots command for the checkout, every changed path makes
+            // each plant with a target due.
             let targeted = plant.target.is_some()
-                && (path == format!("{LIBRARY}/Cargo.toml") || proofs[at][0].sound == Value::Null);
+                && (path == format!("{LIBRARY}/Cargo.toml") || roots.is_none());
             if named_file || proof || targeted {
                 due[at].push(path.to_owned());
                 named[at] = true;

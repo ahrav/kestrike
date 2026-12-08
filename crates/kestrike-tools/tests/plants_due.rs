@@ -225,20 +225,27 @@ impl Checkout {
     /// `lane` starts the rule in the checkout with the bases `args` and returns its exit code,
     /// standard output and standard error.
     fn lane(&self, args: &[&str]) -> (Option<i32>, String, String) {
-        let done = Command::new("bash")
-            .args(["scripts/rust-lane.sh", "plants-due"])
-            .args(args)
-            .current_dir(&self.root)
-            .env_clear()
-            .envs(self.env.iter().cloned())
-            .output()
-            .expect("bash starts");
+        let done = self.command(args).output().expect("bash starts");
         (
             done.status.code(),
             String::from_utf8_lossy(&done.stdout).into_owned(),
             String::from_utf8_lossy(&done.stderr).into_owned(),
         )
     }
+
+    /// `command` configures the rule's run in the checkout with the bases `args` and the checkout's
+    /// variables as its whole environment.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("bash");
+        command
+            .args(["scripts/rust-lane.sh", "plants-due"])
+            .args(args)
+            .current_dir(&self.root)
+            .env_clear()
+            .envs(self.env.iter().cloned());
+        command
+    }
+
     fn append(&self, relative: &str, text: &str) {
         let mut held = fs::read_to_string(self.path(relative)).expect("the file reads");
         held.push_str(text);
@@ -611,8 +618,7 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
     let pathless = swapped(&format!("{PATH}\n"), "");
     let nested = format!("path = {}", "[".repeat(100_000));
     let long = format!("path = \"src/{}.rs\"", "a".repeat(300));
-    let inherited = swapped("[package]\n", "[package]\nedition.workspace = true\n");
-    let rows: [Undecided; 20] = [
+    let rows: [Undecided; 18] = [
         (
             "a target the manifest does not hold",
             MANIFEST.to_owned(),
@@ -625,42 +631,42 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
             format!("{MANIFEST}path = \"src/net_unit.rs\"\n"),
             |_| (),
             "failover_unit",
-            (2, 1),
+            (2, 2),
         ),
         (
             "a path that is a number",
             swapped(PATH, "path = 0"),
             |checkout| write(&checkout.path("crates/kestrike/0"), "mod a;\n"),
             "failover_unit",
-            (2, 1),
+            (2, 2),
         ),
         (
             "a path nested past the reader's depth",
             swapped(PATH, &nested),
             |_| (),
             "failover_unit",
-            (2, 1),
+            (2, 2),
         ),
         (
             "a bare carriage return in a comment of the table",
             swapped(PATH, "# a note\rpath = \"src/net_unit.rs\""),
             |_| (),
             "failover_unit",
-            (2, 1),
+            (2, 2),
         ),
         (
             "a header left open elsewhere in the manifest",
             format!("{MANIFEST}\n[[bench\n"),
             |_| (),
             "failover_unit",
-            (2, 1),
+            (2, 2),
         ),
         (
             "two tables of one name",
             format!("{MANIFEST}\n{TABLE}"),
             |_| (),
             "failover_unit",
-            (2, 1),
+            (2, 2),
         ),
         (
             "a path that names a directory",
@@ -748,28 +754,6 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
             (0, 0),
         ),
         (
-            "a regular root outside the crate, which the merge base's tree leaves out",
-            swapped("src/failover_unit.rs", "../shared/root.rs"),
-            |checkout| {
-                write(
-                    &checkout.path("crates/shared/root.rs"),
-                    "#[path = \"../kestrike/src/a/mod.rs\"]\nmod a;\n",
-                );
-            },
-            "failover_unit",
-            (0, 0),
-        ),
-        (
-            "a key the manifest takes from the workspace, which the merge base's tree leaves out",
-            inherited,
-            |checkout| {
-                let root = "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n[workspace.package]\nedition = \"2024\"\n";
-                write(&checkout.path("Cargo.toml"), root);
-            },
-            "failover_unit",
-            (1, 0),
-        ),
-        (
             "a manifest of another member of the checkout's workspace that Cargo refuses",
             MANIFEST.to_owned(),
             |checkout| {
@@ -778,13 +762,13 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
                 write(&checkout.path("crates/broken/Cargo.toml"), "[package\n");
             },
             "failover_unit",
-            (1, 1),
+            (2, 2),
         ),
     ];
     for (name, manifest, files, target, (under, outside)) in rows {
         let checkout = Checkout::prepared(&manifest, target, files);
         let reason = no_root(&format!("\"{target}\""));
-        let (crate_change, other_change) = if outside == 1 {
+        let (crate_change, other_change) = if outside > 0 {
             (
                 due_plant("p-target", LIBRARY_ROOT),
                 due_plant("p-target", "docs/note.md"),
@@ -807,6 +791,51 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
             proof,
             due_plant("p-target", TARGET_PROOF),
             "{name}: the proof's file"
+        );
+    }
+}
+
+#[test]
+fn the_merge_base_s_tree_holds_the_files_outside_the_crate_that_cargo_and_the_walk_read() {
+    let inherited = swapped("[package]\n", "[package]\nedition.workspace = true\n");
+    let workspace = "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n[workspace.package]\nedition = \"2024\"\n";
+    let keyed = Checkout::holding(&inherited, "failover_unit", &[("Cargo.toml", workspace)]);
+    let outer = swapped("src/failover_unit.rs", "../shared/root.rs");
+    let root = "#[path = \"../kestrike/src/a/mod.rs\"]\nmod a;\n";
+    let rooted = Checkout::holding(&outer, "failover_unit", &[("crates/shared/root.rs", root)]);
+    for (name, checkout) in [
+        ("a key the manifest takes from the workspace's root", keyed),
+        ("a regular root outside the crate", rooted),
+    ] {
+        assert_eq!(
+            checkout.due(library),
+            not_due(),
+            "{name}: the library's root"
+        );
+        assert_eq!(
+            checkout.due(note),
+            not_due(),
+            "{name}: a file outside the crate"
+        );
+        let proof = checkout.due(|checkout| checkout.append(TARGET_PROOF, ITEM));
+        assert_eq!(
+            proof,
+            due_plant("p-target", TARGET_PROOF),
+            "{name}: the proof's file"
+        );
+        let cut =
+            checkout.due(|checkout| write(&checkout.path("crates/kestrike/src/a/mod.rs"), ""));
+        let gone = format!("the proof's file was {TARGET_PROOF} and is none");
+        assert_eq!(
+            cut,
+            named(&[
+                (
+                    "p-library",
+                    &format!("the proof's file was {LIBRARY_PROOF} and is none")
+                ),
+                ("p-target", &gone)
+            ]),
+            "{name}: the declarations removed"
         );
     }
 }
@@ -1011,12 +1040,14 @@ fn a_record_nested_past_the_reader_s_depth_makes_the_whole_store_due() {
 fn a_link_outside_the_sources_in_the_merge_base_ends_no_run() {
     let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
         checkout.link("crates/kestrike/tests/elsewhere", "/proc/self/environ");
+        checkout.link("docs/elsewhere", "/proc/self/environ");
     });
     assert_eq!(
         checkout.due(library),
         [NOT_DUE],
         "a link outside the sources at the merge base"
     );
+    assert_eq!(checkout.due(note), [NOT_DUE], "a change outside the crate");
 }
 
 #[test]
@@ -1066,11 +1097,42 @@ fn a_launcher_that_fails_leaves_each_target_undecided_and_ends_no_run() {
     let (code, out, err) = checkout.ran(note);
     let lines: Vec<String> = out.lines().map(str::to_owned).collect();
     let due = due_plant("p-target", "docs/note.md");
-    assert_eq!((code, lines, err), (Some(0), due, said(1)));
+    assert_eq!((code, lines, err), (Some(0), due, said(2)));
     let (code, out, err) = checkout.ran(|checkout| checkout.append(TARGET_ROOT, ITEM));
     let lines: Vec<String> = out.lines().map(str::to_owned).collect();
     let due = due_plant("p-target", TARGET_ROOT);
     assert_eq!((code, lines, err), (Some(0), due, said(2)));
+}
+
+#[test]
+fn a_manifest_that_names_a_workspace_above_the_checkout_gets_no_answer_for_the_checkout() {
+    let pointing = swapped("[package]\n", "[package]\nworkspace = \"../../..\"\n");
+    let checkout = Checkout::new(&pointing, "failover_unit");
+    let above = "[workspace]\nmembers = [\"checkout/crates/kestrike\"]\n";
+    write(&checkout.scratch.join("Cargo.toml"), above);
+    for (name, change, path) in [
+        ("the library's root", library as fn(&Checkout), LIBRARY_ROOT),
+        (
+            "a file outside the crate",
+            note as fn(&Checkout),
+            "docs/note.md",
+        ),
+    ] {
+        let (code, out, err) = checkout.ran(change);
+        let lines: Vec<String> = out.lines().map(str::to_owned).collect();
+        assert_eq!(
+            (code, lines),
+            (Some(0), due_plant("p-target", path)),
+            "{name}: {err}"
+        );
+        let refusals: Vec<&str> = err.lines().collect();
+        assert_eq!(refusals.len(), 2, "{name}: {err}");
+        assert!(
+            refusals[0].starts_with("plant-runner roots: cargo's answer names the workspace root ")
+                && refusals[0].ends_with(" outside the tree"),
+            "{name}: {err}"
+        );
+    }
 }
 
 #[test]
@@ -1514,6 +1576,83 @@ fn a_root_where_a_walk_starts_in_one_tree_alone_leaves_its_target_undecided() {
 }
 
 #[test]
+fn a_reply_of_the_tool_at_exit_0_that_is_no_object_of_roots_ends_the_run_with_the_lane_s_error_line()
+ {
+    let sound = "{\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", true]}";
+    let replying = |checkout_says: &str, base_says: &str| {
+        Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+            let launcher = format!(
+                "#!/bin/sh\n{}case \"$4\" in\n*/checkout) echo '{checkout_says}' ;;\n*) echo \
+                 '{base_says}' ;;\nesac\n",
+                forwarded()
+            );
+            write(&checkout.path("scripts/tool.sh"), launcher);
+        })
+    };
+    assert_eq!(
+        replying(sound, sound).due(library),
+        not_due(),
+        "an object of roots for both trees"
+    );
+    for (name, reply) in [
+        ("null", "null"),
+        ("an empty list", "[]"),
+        ("false", "false"),
+        ("a text", "\"failover_unit\""),
+        (
+            "a flag that is a number",
+            "{\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", 1]}",
+        ),
+        (
+            "a flag that is null",
+            "{\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", null]}",
+        ),
+        ("a root that is a number", "{\"failover_unit\": [7, true]}"),
+        (
+            "a root alone",
+            "{\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\"]}",
+        ),
+        (
+            "an entry of three members",
+            "{\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", true, true]}",
+        ),
+        (
+            "another target's entry that is no list",
+            "{\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", true], \"net_unit\": \
+             true}",
+        ),
+        (
+            "a target named twice",
+            "{\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", true], \
+             \"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", true]}",
+        ),
+    ] {
+        for (tree, checkout) in [
+            ("the checkout", replying(reply, sound)),
+            ("the merge base's tree", replying(sound, reply)),
+        ] {
+            for (change, edit) in [
+                ("the library's root", library as fn(&Checkout)),
+                ("a file outside the crate", note as fn(&Checkout)),
+            ] {
+                let (code, out, err) = checkout.ran(edit);
+                let lines: Vec<&str> = out.lines().collect();
+                assert_eq!(code, Some(1), "{name}, {tree}, {change}: {out}");
+                assert!(
+                    matches!(lines[..], [line] if line.starts_with("::error::rust-lane.sh failed at line ")),
+                    "{name}, {tree}, {change}: {out}"
+                );
+                assert!(
+                    err.starts_with("plants-due: plant-runner roots printed no object of roots: ")
+                        && err.lines().count() == 1,
+                    "{name}, {tree}, {change}: {err}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_target_that_is_a_list_or_holds_a_lone_surrogate_is_printed_as_json_text() {
     for (name, target, shown) in [
         ("a list", "[\"failover_unit\"]", "[\"failover_unit\"]"),
@@ -1542,6 +1681,36 @@ fn a_target_that_is_a_list_or_holds_a_lone_surrogate_is_printed_as_json_text() {
 }
 
 #[test]
+fn a_record_whose_target_is_null_reads_as_a_record_without_one() {
+    let mut checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        let record =
+            record("p-target", "a::unit_tests::two", None).replace('}', ", \"target\": null}");
+        write(
+            &checkout.path("verification/plants/p-target/plant.json"),
+            record,
+        );
+    });
+    let proof = checkout.due(|checkout| checkout.append(TARGET_PROOF, ITEM));
+    assert_eq!(
+        proof,
+        due_plant("p-target", TARGET_PROOF),
+        "the proof's file of the library's walk"
+    );
+    assert_eq!(checkout.due(library), not_due(), "the library's root");
+    let manifest = checkout.due(|checkout| checkout.append(MANIFEST_PATH, "harness = false\n"));
+    assert_eq!(manifest, not_due(), "the crate's manifest");
+    let root = checkout.due(|checkout| checkout.append(TARGET_ROOT, ITEM));
+    assert_eq!(root, not_due(), "the root of a test target");
+    checkout.env.retain(|(name, _)| name != "STABLE");
+    let (code, out, _) = checkout.ran(note);
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), format!("{NOT_DUE}\n").as_str()),
+        "a file outside the crate with no answer for the checkout"
+    );
+}
+
+#[test]
 fn a_record_without_a_target_is_judged_with_no_manifest_and_no_launcher() {
     let checkout = library_store(&[], |checkout| {
         let refusing = format!("#!/bin/sh\n{}exit 127\n", forwarded());
@@ -1556,27 +1725,39 @@ fn a_record_without_a_target_is_judged_with_no_manifest_and_no_launcher() {
 
 #[test]
 fn a_run_with_no_pinned_toolchain_makes_each_plant_with_a_target_due_for_every_change() {
-    let mut checkout = Checkout::new(MANIFEST, "failover_unit");
-    checkout.env.retain(|(name, _)| name != "STABLE");
-    let unnamed = |trees: usize| "plant-runner roots: the caller names no Cargo\n".repeat(trees);
-    for (name, change, path, trees) in [
-        (
-            "the library's root",
-            library as fn(&Checkout),
-            LIBRARY_ROOT,
-            2,
-        ),
-        (
-            "a file outside the crate",
-            note as fn(&Checkout),
-            "docs/note.md",
-            1,
-        ),
-    ] {
-        let (code, out, err) = checkout.ran(change);
-        let lines: Vec<String> = out.lines().map(str::to_owned).collect();
-        let due = due_plant("p-target", path);
-        assert_eq!((code, lines, err), (Some(0), due, unnamed(trees)), "{name}");
+    let unnamed = "plant-runner roots: the caller names no Cargo\n".repeat(2);
+    let targets = [
+        ("a string", "\"failover_unit\""),
+        ("a list", "[\"failover_unit\"]"),
+        ("a number", "7"),
+    ];
+    for (kind, target) in targets {
+        let mut checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+            let record = record("p-target", "a::unit_tests::two", None)
+                .replace('}', &format!(", \"target\": {target}}}"));
+            write(
+                &checkout.path("verification/plants/p-target/plant.json"),
+                record,
+            );
+        });
+        checkout.env.retain(|(name, _)| name != "STABLE");
+        for (name, change, path) in [
+            ("the library's root", library as fn(&Checkout), LIBRARY_ROOT),
+            (
+                "a file outside the crate",
+                note as fn(&Checkout),
+                "docs/note.md",
+            ),
+        ] {
+            let (code, out, err) = checkout.ran(change);
+            let lines: Vec<String> = out.lines().map(str::to_owned).collect();
+            let due = due_plant("p-target", path);
+            assert_eq!(
+                (code, lines, err.as_str()),
+                (Some(0), due, unnamed.as_str()),
+                "{kind}: {name}"
+            );
+        }
     }
 }
 
@@ -1594,6 +1775,10 @@ fn a_proof_module_outside_the_crate_and_a_root_with_a_carriage_return_name_their
             "#[test]\nfn two() {}\n",
         );
         write(
+            &checkout.path("crates/shared/other.rs"),
+            "#[test]\nfn two() {}\n",
+        );
+        write(
             &checkout.path("verification/plants/p-target/plant.json"),
             record("p-target", "b::unit_tests::two", Some("failover_unit")),
         );
@@ -1607,6 +1792,71 @@ fn a_proof_module_outside_the_crate_and_a_root_with_a_carriage_return_name_their
     );
     let beside = checkout.due(|checkout| write(&checkout.path("crates/shared/note.rs"), ""));
     assert_eq!(beside, not_due(), "an unrelated file beside that module");
+    assert_eq!(
+        checkout.due(library),
+        not_due(),
+        "the library's root beside a proof outside the crate that stays"
+    );
+    let removed = checkout.due(|checkout| checkout.remove(proof));
+    assert_eq!(
+        removed,
+        due_plant("p-target", proof),
+        "the proof's file outside the crate removed alone"
+    );
+    let declaring = "crates/shared/b/mod.rs";
+    let cut = checkout.due(|checkout| write(&checkout.path(declaring), ""));
+    let gone = format!("the proof's file was {proof} and is none");
+    assert_eq!(
+        cut,
+        due_plant("p-target", &gone),
+        "the declaration outside the crate removed alone"
+    );
+    let pointed = checkout.due(|checkout| {
+        write(
+            &checkout.path(declaring),
+            "#[path = \"../other.rs\"]\nmod unit_tests;\n",
+        );
+    });
+    let other = format!("the proof's file was {proof} and is crates/shared/other.rs");
+    assert_eq!(
+        pointed,
+        due_plant("p-target", &other),
+        "the declaration outside the crate pointed at another file"
+    );
+
+    let reaching = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        write(
+            &checkout.path(TARGET_ROOT),
+            "#[path = \"../../shared/proof.rs\"]\nmod b;\n",
+        );
+        write(
+            &checkout.path("crates/shared/proof.rs"),
+            "#[test]\nfn two() {}\n",
+        );
+        write(
+            &checkout.path("verification/plants/p-target/plant.json"),
+            record("p-target", "b::two", Some("failover_unit")),
+        );
+    });
+    let shared = "crates/shared/proof.rs";
+    assert_eq!(
+        reaching.due(library),
+        not_due(),
+        "the library's root beside a proof that a root of the crate reaches outside it"
+    );
+    assert_eq!(reaching.due(note), not_due(), "a file outside the crate");
+    let edited = reaching.due(|checkout| checkout.append(shared, ITEM));
+    assert_eq!(
+        edited,
+        due_plant("p-target", shared),
+        "that proof's file changed"
+    );
+    let removed = reaching.due(|checkout| checkout.remove(shared));
+    assert_eq!(
+        removed,
+        due_plant("p-target", shared),
+        "that proof's file removed alone"
+    );
 
     let returned = swapped("src/failover_unit.rs", "src/failover\\runit.rs");
     let root = "crates/kestrike/src/failover\runit.rs";
