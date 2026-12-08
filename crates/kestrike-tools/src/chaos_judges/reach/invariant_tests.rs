@@ -1,5 +1,5 @@
 use super::super::super::core::evidence_support::{merged, object};
-use super::super::super::core::{BROKEN, Code, Family as _, HELD, INCOMPLETE, INVALID};
+use super::super::super::core::{BROKEN, Code, Family as _, HELD, INCOMPLETE, INVALID, Section};
 use super::super::shared::SCOPE;
 use super::super::sweep_support::{
     CONTROL, ENTRY, LABEL, NONE, RULE, judged, judged_on, row, scenario, sweep,
@@ -39,6 +39,7 @@ fn a_sweep_whose_profiles_reach_each_required_event_at_the_floor_is_held() {
                  covered passes; reached faults";
     assert_eq!(reach("{}", "{}"), (HELD, format!("{head}{parts}; {NONE}")));
     assert_eq!(Reach.scope(), Some(SCOPE));
+    assert_eq!(Reach.section(), Section::Invariants);
     let at_floor = r#"{"profiles": {"cluster-broad": {"covered": 64}}}"#;
     let (code, detail) = reach("{}", at_floor);
     assert_eq!(code, HELD, "{detail}");
@@ -309,5 +310,140 @@ fn a_break_clause_names_the_profile_s_planted_event_once_and_first() {
     assert_eq!(
         listed("cluster-swarm", &events[..1], None),
         "unreached cluster-swarm: hits"
+    );
+}
+
+fn zeros() -> String {
+    let zeros: Vec<String> = super::COVERAGE
+        .iter()
+        .map(|event| format!(r#""{event}": {ZERO}"#))
+        .collect();
+    zeros.join(", ")
+}
+
+#[test]
+fn a_profile_at_exactly_the_floor_is_armed() {
+    let at_floor = format!(
+        r#""profiles": {{"cluster-swarm": {{"covered": 64, "reached": {{"hits": {ZERO}}}}}}}"#
+    );
+    let listed = format!(r#"{{"unreached": {{"cluster-swarm": ["hits"]}}, {at_floor}}}"#);
+    let (code, detail) = reach(EXIT_1, &listed);
+    assert_eq!(code, BROKEN, "{detail}");
+    assert_eq!(
+        refused("{}", &format!("{{{at_floor}}}")),
+        "no covered pass of cluster-swarm reached hits, which the committed table requires, and the status \
+         lists no unreached entry for it"
+    );
+}
+
+#[test]
+fn the_gate_is_armed_at_the_floor_the_row_and_the_scenario_state() {
+    let on_floor = |floor: u64, status: &str| {
+        let threshold = format!(r#"{{"threshold": {{"min_covered_passes": {floor}}}}}"#);
+        let delivery = format!(r#"{{"load_delivery": {{"min_covered_per_profile": {floor}}}}}"#);
+        let row = merged(&row(), &object(&threshold));
+        let scenario = merged(&scenario(), &object(&delivery));
+        judged_on(&mut Reach, &row, &scenario, ["{}", status, ""])
+    };
+    let (code, detail) = on_floor(90, "{}");
+    let head = "covered passes under the row's floor of 90: cluster-swarm 80, cluster-broad 80, \
+                cluster-pressure 80, so";
+    assert_eq!(code, INCOMPLETE, "{detail}");
+    assert!(detail.starts_with(head), "{detail}");
+    let (code, detail) = on_floor(10, r#"{"profiles": {"cluster-broad": {"covered": 63}}}"#);
+    assert_eq!(code, HELD, "{detail}");
+    assert!(
+        detail.contains("each profile has at least 10 covered passes"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn reach_keys_outside_the_scenario_come_ahead_of_the_floor_and_the_floor_ahead_of_a_missing_plant()
+{
+    let outside = r#"{"no_pass": ["h-one"], "profiles": {"cluster-broad": {"covered": 63},
+        "h-one": {"control": false, "runs": 70, "pass": 0, "covered": 0, "caught": 0, "replays": 0,
+            "missed": 0, "next": 70, "suspects": 0, "suspect_keys": {}, "uncredited": {}, "reached": {}}}}"#;
+    assert_eq!(
+        refused(EXIT_1, outside),
+        "campaign sweep exited 1 on unreached [] and no_pass [\"h-one\"], which name no profile of the \
+         scenario"
+    );
+    let clean = r#"{"mode": "control", "defect": "requires-invalidated-of-cluster-pressure"}"#;
+    let short = r#"{"profiles": {"cluster-pressure": {"covered": 63}}}"#;
+    let expected = format!(
+        "covered passes under the row's floor of 64: cluster-pressure 63, so the required-event gate was not \
+         armed for each profile; {NONE}"
+    );
+    assert_eq!(reach(clean, short), (INCOMPLETE, expected));
+}
+
+#[test]
+fn a_control_s_verdict_follows_the_pair_its_row_s_label_names() {
+    let label = "requires-cancelled-of-cluster-pressure";
+    let row = merged(
+        &row(),
+        &object(&format!(r#"{{"control": {{"defect": "{label}"}}}}"#)),
+    );
+    let record = format!(r#"{{"mode": "control", "defect": "{label}", "sweep_exit": 1}}"#);
+    let cancelled = r#"{"unreached": {"cluster-pressure": ["cancelled"]}}"#;
+    let expected =
+        format!("unreached cluster-pressure: cancelled; the row's property: \"{RULE}\"; {NONE}");
+    assert_eq!(
+        judged(&mut Reach, &row, &record, cancelled, ""),
+        (BROKEN, expected)
+    );
+    let (code, detail) = judged(&mut Reach, &row, &record, CONTROL.1, "");
+    let head = "the status lists cluster-pressure: invalidated under unreached, and the committed table \
+                excuses it";
+    assert_eq!(code, INVALID, "{detail}");
+    assert!(detail.starts_with(head), "{detail}");
+}
+
+#[test]
+fn the_breaks_stand_in_the_scenario_s_order_with_no_pass_behind_unreached() {
+    let status = format!(
+        r#"{{"unreached": {{"cluster-broad": ["faults", "misses"], "cluster-swarm": ["hits"]}},
+            "no_pass": ["cluster-pressure"],
+            "profiles": {{"cluster-broad": {{"reached": {{"faults": {ZERO}, "misses": {ZERO}}}}},
+                "cluster-swarm": {{"reached": {{"hits": {ZERO}}}}},
+                "cluster-pressure": {{"pass": 0, "covered": 0, "reached": {{{}}}}}}}}}"#,
+        zeros()
+    );
+    let expected = format!(
+        "unreached cluster-swarm: hits; unreached cluster-broad: faults, misses; no_pass cluster-pressure; \
+         the row's property: \"{RULE}\"; {NONE}"
+    );
+    assert_eq!(reach(EXIT_1, &status), (BROKEN, expected));
+}
+
+#[test]
+fn a_planted_pair_listed_for_a_profile_outside_the_scenario_counts_as_shown() {
+    let narrow = r#"{"load": {"reference": "cluster-swarm,cluster-broad; two rows"}}"#;
+    let narrow = merged(&scenario(), &object(narrow));
+    let record = r#"{"mode": "control", "defect": "requires-invalidated-of-cluster-pressure", "sweep_exit": 1,
+        "profiles": ["cluster-swarm", "cluster-broad"], "runs": {"cluster-pressure": null},
+        "commands": {"sweep": ["/c", "sweep", "--root", "/roots/r", "--archive", "/a", "--campaign", "r-one",
+            "--profiles", "cluster-swarm,cluster-broad", "--workers", "2", "--batch", "5", "--for", "10",
+            "--set", "restarts=3"]}}"#;
+    let status = format!(
+        r#"{{"unreached": {{"cluster-pressure": ["invalidated"], "cluster-swarm": ["hits"]}}, {}}}"#,
+        zero("cluster-swarm", "hits")
+    );
+    let expected = format!("unreached cluster-swarm: hits; the row's property: \"{RULE}\"; {NONE}");
+    let judged = judged_on(&mut Reach, &row(), &narrow, [record, &status, ""]);
+    assert_eq!(judged, (BROKEN, expected));
+}
+
+#[test]
+fn a_break_of_the_planted_profile_by_another_event_names_the_planted_event_in_both_clauses() {
+    let status = format!(
+        r#"{{"unreached": {{"cluster-pressure": ["hits"]}}, "profiles": {{"cluster-pressure":
+            {{"reached": {{"hits": {ZERO}, "invalidated": {{"runs": 5, "total": 5}}}}}}}}}}"#
+    );
+    assert_eq!(
+        refused(CONTROL.0, &status),
+        "the control's sweep lists unreached cluster-pressure: invalidated, hits and not its planted pair \
+         cluster-pressure: invalidated, so the break is no effect of the plant"
     );
 }

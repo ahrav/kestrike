@@ -1,5 +1,5 @@
 use super::super::super::core::evidence_support::object;
-use super::super::super::core::{Family as _, HELD, INVALID};
+use super::super::super::core::{Family as _, HELD, INVALID, Section};
 use super::super::shared::SCOPE;
 use super::super::sweep_support::{CONTROL, judged, judged_on, row, scenario};
 use super::Validity;
@@ -14,6 +14,14 @@ fn a_sound_sweep_is_valid_with_each_profile_s_runs_and_replays() {
         (HELD, detail)
     );
     assert_eq!(Validity.scope(), Some(SCOPE));
+    assert_eq!(Validity.section(), Section::Scenarios);
+    let other = r#"{"profiles": {"cluster-broad": {"runs": 90, "replays": 7}}}"#;
+    let detail = "valid: campaign sweep exited 0; cluster-swarm 100 runs, 1 replays; cluster-broad 90 runs, 7 \
+                  replays; cluster-pressure 100 runs, 1 replays";
+    assert_eq!(
+        judged(&mut Validity, &row(), "{}", other, ""),
+        (HELD, detail.to_owned())
+    );
 }
 
 #[test]

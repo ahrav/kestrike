@@ -1,14 +1,12 @@
-//! After [`sound`] accepts the sweep, `Validity` returns `HELD` if `entries` and `scenario_profiles`
-//! succeed and `count` reads `runs` and `replays` for each profile. The sweep's `no_pass` and
-//! `unreached`, the row's fault, its reach minimums and the covered-pass floor are the required-event
-//! invariant's to judge, so a run that misses them stays valid.
+//! `Validity` returns `HELD` when [`sound`], `entries`, and `scenario_profiles` all succeed. The reach
+//! invariant judges the sweep's reach verdict, so a sweep that carries `no_pass` or `unreached` stays
+//! valid.
 
 use crate::json::{Object, Text};
-use crate::text::text;
 
-use super::super::core::values::{count, held};
+use super::super::core::values::{held, member, named};
 use super::super::core::{Code, Evidence, Family, HELD, Section, Verdict, scenario_profiles};
-use super::shared::{REACH_KEYS, SCOPE, entries, sound};
+use super::shared::{SCOPE, entries, reach_keys, sound};
 
 /// `Validity` returns `HELD` on success and propagates the failing check's `Verdict` on error.
 pub struct Validity;
@@ -28,17 +26,14 @@ impl Family for Validity {
         let entries = entries(&sweep.status)?;
         let mut parts = Vec::new();
         for profile in scenario_profiles(scenario)? {
-            let (entry, what) = (held(entries, &profile), text!("profile ", profile));
+            let entry = held(entries, &profile);
             let (runs, replays) = (
-                count(entry, "runs", &what)?,
-                count(entry, "replays", &what)?,
+                named(member(entry, "runs")),
+                named(member(entry, "replays")),
             );
             parts.push(format!("{profile} {runs} runs, {replays} replays"));
         }
-        let keys: Vec<&str> = REACH_KEYS
-            .into_iter()
-            .filter(|key| sweep.status.get(key).is_some())
-            .collect();
+        let keys = reach_keys(&sweep.status);
         let verdict = match keys.is_empty() {
             true => String::new(),
             false => format!(
