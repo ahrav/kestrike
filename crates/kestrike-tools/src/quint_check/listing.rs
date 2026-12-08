@@ -153,20 +153,19 @@ fn checked(case: Value) -> Result<Value, String> {
 
 /// `case_value` writes `case` and its `inputs` as a listed case: [`Command`] and [`Expected`] as
 /// their lower-case names, `settings` and `inputs` as objects in entry order, each mutation as a
-/// two-text array and `module` as null.
+/// two-text array. For a projected join case, `module` names the projection.
 ///
 /// # Errors
 ///
-/// `case_value` returns an error when `depth` has more digits than [`Integer`] can hold, and for a
-/// case whose `family` is `join`.
+/// `case_value` returns an error when `depth` has more digits than [`Integer`] can hold.
+/// `case_value` rejects a join case that names an unknown projection.
 fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
     let f = case.fields();
-    if f.family == "join" {
-        return Err(format!(
-            "the case {:?} is a join case, which the library lists without its projection module",
-            f.name
-        ));
-    }
+    let module = if f.family == "join" && f.command != Command::Typecheck {
+        Some(super::join::projection_module(case).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
     let text = |text: &str| Value::String(Text::from(text));
     let optional = |held: &Option<String>| held.as_deref().map_or(Value::Null, text);
     let integer = |held: &Option<Integer>| held.clone().map_or(Value::Null, Value::Integer);
@@ -217,7 +216,7 @@ fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
         integer(&f.after),
         integer(&f.deadline),
         Value::Object(texts),
-        Value::Null,
+        module.map_or(Value::Null, text),
     ];
     let mut listed = Object::new();
     for ((field, _), value) in FIELDS.iter().zip(values) {
