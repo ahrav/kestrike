@@ -10,8 +10,8 @@ use super::{Evidence, Lane, derive, receipt as composed};
 use crate::environ::Environ;
 use crate::genmc::command::command;
 use crate::genmc::identity::tests::{
-    Ended, Places, argument, at, bytes, denies, ended, items, members, one_line, panic_words,
-    place, relative, separable, utf8,
+    Ended, Places, argument, at, bytes, denies, ended, environ_of, items, members, one_line,
+    overlaid, panic_words, place, relative, separable, utf8,
 };
 use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
@@ -45,18 +45,7 @@ fn row(name: &str) -> &'static Object {
 /// `files` is the shared top of the document with the row's edits: an edit replaces a file's spec, and
 /// `null` removes the file.
 fn files(row: &Object) -> Vec<(&Text, &Value)> {
-    let mut files: Vec<(&Text, &Value)> = members(at(head(), "top"))
-        .iter()
-        .map(|(name, spec)| (name, spec))
-        .collect();
-    for (name, spec) in members(at(row, "edits")).iter() {
-        files.retain(|(kept, _)| *kept != name);
-        if !matches!(spec, Value::Null) {
-            files.push((name, spec));
-        }
-    }
-    files.sort_unstable_by(|left, right| left.0.cmp(right.0));
-    files
+    overlaid(members(at(head(), "top")), members(at(row, "edits")))
 }
 
 /// `Run` records a row's outcome: the exit and streams, the bytes of `report.json` and `receipt.json`
@@ -142,18 +131,6 @@ fn placed(row: &Object, parent: Option<&Path>) -> Option<(Scratch, PathBuf, Plac
         denied &= denies(&path, spec);
     }
     denied.then_some((scratch, top, places))
-}
-
-fn environ_of(row: &Object, places: &Places) -> Environ {
-    members(at(row, "env"))
-        .iter()
-        .map(|(name, value)| {
-            (
-                OsString::from(name.to_str().expect("a name is UTF-8")),
-                OsString::from_vec(places.expand(utf8(value).as_bytes(), false)),
-            )
-        })
-        .collect()
 }
 
 /// `state_of` is the kind of entry `path` names without following a link: `absent` for `NotFound`
@@ -455,7 +432,7 @@ fn edited_here(text: &[u8]) -> Vec<u8> {
         let pair = items(edit);
         text = text.replace(utf8(&pair[0]), utf8(&pair[1]));
     }
-    text.into_bytes()
+    crate::genmc::command::tests::seven(text.as_bytes())
 }
 
 /// `replay` holds the entry to the row's recorded end outside the row's stated difference and its
@@ -518,7 +495,10 @@ fn replay(row: &Object, parent: Option<&Path>) -> Replayed {
         Some(other) => panic!("a stated difference of letter {other}"),
     };
     let line = match row.get("line") {
-        Some(line) => entry.ended.stderr == places.expand(utf8(line).as_bytes(), false),
+        Some(line) => {
+            let line = places.expand(utf8(line).as_bytes(), false);
+            entry.ended.stderr == crate::genmc::command::tests::seven(&line)
+        }
         None => !matches!(row.get("differs").map(utf8), Some("t" | "w" | "o" | "p")),
     };
     let probed = row
@@ -790,6 +770,7 @@ fn a_recipe_that_changes_between_its_check_and_its_digest_is_not_caught() {
             toolchain: toolchain.as_os_str(),
             evidence: evidence.as_os_str(),
             environ: &environ,
+            site: crate::genmc::evidence::Site::Lane,
         };
         let found = Evidence::new(lane.evidence).expect("the evidence lists");
         let ended = derive(&lane, &found).expect("the judgment ends");
@@ -1204,6 +1185,7 @@ fn the_receipt_hashes_the_evidence_bytes_the_judgment_read() {
             toolchain: toolchain.as_os_str(),
             evidence: evidence.as_os_str(),
             environ: &environ,
+            site: crate::genmc::evidence::Site::Lane,
         };
         let found = Evidence::new(lane.evidence).expect("the evidence lists");
         let ended = derive(&lane, &found).expect("the judgment ends");
@@ -1491,6 +1473,7 @@ fn a_positive_case_s_graph_is_never_read_and_a_violation_s_is_released() {
         toolchain: toolchain.as_os_str(),
         evidence: evidence.as_os_str(),
         environ: &environ,
+        site: crate::genmc::evidence::Site::Lane,
     };
     let found = Evidence::new(lane.evidence).expect("the evidence lists");
     let ended = derive(&lane, &found).expect("the judgment ends");
@@ -1516,6 +1499,7 @@ fn a_judgment_releases_the_bytes_of_a_case_output_that_is_a_fifo() {
         toolchain: toolchain.as_os_str(),
         evidence: evidence.as_os_str(),
         environ: &environ,
+        site: crate::genmc::evidence::Site::Lane,
     };
     let found = Evidence::new(lane.evidence).expect("the evidence lists");
     let writer = Fed::new(&output, bytes);
@@ -1748,23 +1732,69 @@ fn the_provisioned_record_shares_the_read_of_the_evidence_entry_it_leads_to() {
 
 #[test]
 fn two_names_of_one_fifo_are_each_read_on_their_own() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+
     let scratch = Scratch::new("genmc-judgment-fifo-names");
     let evidence = private_directory(&scratch, "evidence");
-    fifo_at(&evidence.join("genmc-a.exit"));
-    fs::hard_link(evidence.join("genmc-a.exit"), evidence.join("genmc-b.exit"))
-        .expect("the hard link is made");
-    let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
-    let mut read = Vec::new();
+    let first = evidence.join("genmc-a.exit");
+    fifo_at(&first);
+    fs::hard_link(&first, evidence.join("genmc-b.exit")).expect("the hard link is made");
+
+    // A nonblocking writer can open as soon as any read end exists. Keep the fixture's read
+    // end open across both passes so it can open each writer before judgment starts.
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&first)
+        .expect("the FIFO opens for reading");
+    let queued_bytes = || {
+        let mut count: libc::c_int = 0;
+        // SAFETY: `reader` owns the open FIFO descriptor. `FIONREAD` writes one `c_int`
+        // to `count`, which remains live throughout the call.
+        let result = unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &raw mut count) };
+        assert_eq!(result, 0, "FIONREAD: {}", std::io::Error::last_os_error());
+        count
+    };
+    let mut found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
     for (name, bytes) in [("genmc-a.exit", "0\n"), ("genmc-b.exit", "42\n")] {
-        let writer = Fed::new(&evidence.join(name), bytes.as_bytes().to_vec());
-        read.push(found.strict(name));
-        writer.ended();
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(evidence.join(name))
+            .expect("the FIFO opens for writing");
+        writer
+            .write_all(bytes.as_bytes())
+            .expect("the FIFO is written");
+        let judgment = std::thread::spawn(move || {
+            let read = found.strict(name);
+            (found, read)
+        });
+        // The judgment's blocking open needs a writer. Once it drains the payload, close the
+        // writer so its read reaches EOF.
+        let mut writer = Some(writer);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !judgment.is_finished() && Instant::now() < deadline {
+            if writer.is_some() && queued_bytes() == 0 {
+                drop(writer.take());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !judgment.is_finished() {
+            let stage = if writer.is_some() {
+                "the payload to drain"
+            } else {
+                "the judgment to finish after draining the payload"
+            };
+            panic!("{name}: timed out waiting for {stage}");
+        }
+        let (next, read) = judgment
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        assert_eq!(read.expect("the FIFO reads"), bytes, "{name}");
+        found = next;
     }
-    let read: Vec<String> = read
-        .into_iter()
-        .map(|read| read.expect("the FIFO reads"))
-        .collect();
-    assert_eq!(read, ["0\n", "42\n"]);
     for name in ["genmc-a.exit", "genmc-b.exit"] {
         assert!(
             !found.is_file(name).expect("the entry is looked up"),

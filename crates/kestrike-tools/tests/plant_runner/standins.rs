@@ -1,13 +1,14 @@
-//! The stand-ins of a run's children: `campaign` and `python3` are this test executable started again in
-//! the stand-in's role, by a POSIX `sh` wrapper the fixture writes, which passes the child's arguments
+//! Stand-ins for `campaign` and for the `cargo` and test executable that `reproduce-test` starts in a
+//! proof rerun. Each runs this test executable in its role, through a POSIX `sh` wrapper the fixture
+//! writes, which passes the child's arguments
 //! after `--` and hands the real standard output over as descriptor 3 while libtest's own lines go to
 //! `/dev/null`.
 //!
 //! The `campaign` stand-in reads the mode of the tree it archives, or of the archive it sweeps, to act out
 //! one outcome; it logs each call's arguments as a JSON array in `STANDIN_LOG`. A sweep adds 200 to each
 //! profile's `next`, and 100 to that of `slow`, and 50 fewer to its counted `runs` and passes; a seed check passes only on the archive of mode `base` and only for a
-//! seed other than 665, 666, 777 and 555. The `python3` stand-in runs the head's staged helper, reading
-//! the tree's mode.
+//! seed other than 665, 666, 777 and 555. The `cargo` and test executable stand-ins read the mode of
+//! the proof's worktree, so the rerun's tool ends with the exit [`code_of`] gives.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -69,7 +70,8 @@ fn role() {
     let mut out = unsafe { File::from_raw_fd(3) };
     let code = match role.to_str() {
         Some("campaign") => campaign(&args, &mut out),
-        Some("python3") => helper(&args, &mut out),
+        Some("cargo") => cargo(&args, &mut out),
+        Some("test") => test(&args, &mut out),
         other => panic!("no stand-in plays {other:?}"),
     };
     let _ = out.flush();
@@ -130,7 +132,8 @@ fn mode_of(archive: &Path) -> String {
 }
 
 /// `hold_until_released` marks that SIGTERM arrived beside `log`, waits at most 30 s for the test's
-/// release, marks that it ends, and exits 4; with no SIGTERM in 60 s it exits 0.
+/// release, marks that it ends, and exits 4. With no SIGTERM in 60 s, or once the test's `abort`
+/// appears beside `log` before the loop observes SIGTERM, it exits 0 with `ready` its one marker.
 fn hold_until_released(log: &Path) -> ! {
     let place = log.parent().expect("a log lies in the scratch directory");
     let term = Arc::new(AtomicBool::new(false));
@@ -147,6 +150,9 @@ fn hold_until_released(log: &Path) -> ! {
             }
             write(&place.join("terminated"), &libc::SIGTERM.to_string());
             std::process::exit(4);
+        }
+        if place.join("abort").exists() {
+            std::process::exit(0);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -300,7 +306,8 @@ fn json_line(object: &Object) -> String {
     json::text(&Value::Object(object.clone()))
 }
 
-/// `campaign` acts out one `campaign` call and returns its exit.
+/// `campaign` acts out one `campaign` call and returns its exit. Under [`TRACES`] it appends its own
+/// ignored signals as `campaign <SigIgn>` to `signal-masks` ahead of any handler it installs.
 fn campaign(args: &[String], out: &mut File) -> i32 {
     let log = PathBuf::from(var("STANDIN_LOG").expect("STANDIN_LOG names the call log"));
     let logged = Value::Array(args.iter().map(|arg| string(arg)).collect());
@@ -313,6 +320,9 @@ fn campaign(args: &[String], out: &mut File) -> i32 {
         .expect("the log lies in the scratch directory")
         .to_path_buf();
     seen_replacement(&place, "campaign");
+    if var(TRACES).is_some() {
+        masked(&place, "campaign");
+    }
     match args.first().map(String::as_str) {
         Some("sim") if args.get(1).is_some_and(|arg| arg == "archive") => {
             archive(args, &place, &log, out)
@@ -884,46 +894,6 @@ fn seed(args: &[String], log: &Path, out: &mut File) -> i32 {
     if failing { 4 } else { 0 }
 }
 
-/// A selector line that ends the staged helper's start with exit 1, as a selector that raises at its
-/// load does.
-pub const BROKEN_SELECTOR: &str = "raise RuntimeError('a selector that does not load')\n";
-
-/// `results` reads the verdict texts of the staged helper's `RESULTS` line: `CODE: "TEXT"` items.
-fn results(helper: &str) -> Vec<(i32, String)> {
-    let line = helper
-        .lines()
-        .find(|line| line.starts_with("RESULTS = {"))
-        .expect("the helper holds its RESULTS line");
-    let inner = line.trim_start_matches("RESULTS = {").trim_end_matches('}');
-    inner
-        .split(", ")
-        .map(|item| {
-            let (code, text) = item.split_once(": ").expect("an item holds `: `");
-            (
-                code.parse().expect("a code"),
-                text.trim_matches('"').to_owned(),
-            )
-        })
-        .collect()
-}
-
-fn verdict_text(results: &[(i32, String)], code: i32) -> &str {
-    results
-        .iter()
-        .find(|(listed, _)| *listed == code)
-        .map(|(_, text)| text.as_str())
-        .expect("the helper words every exit it prints")
-}
-
-const DETAILS: [(i32, &str); 6] = [
-    (0, " in 1 attempts"),
-    (1, ": reproduced on attempt 1"),
-    (2, ": no test named it"),
-    (3, ": the build exited 101"),
-    (4, ": the test died of signal 11"),
-    (6, ": attempt 1 ran past 1500 s"),
-];
-
 fn parsed(name: &str, default: &str) -> Value {
     json::parse(&var(name).unwrap_or_else(|| default.to_owned())).expect("the variable holds JSON")
 }
@@ -932,111 +902,181 @@ fn listed(name: &str, test: &str) -> bool {
     matches!(parsed(name, "[]"), Value::Array(items) if items.iter().any(|item| matches!(item, Value::String(found) if found == &test)))
 }
 
-/// The variable that names the modes whose rerun leaves no record, as a JSON list.
+/// The variable that names, as a JSON list, the modes whose build leaves a second entry beside the
+/// run's directory under the rerun's `--artifacts`.
 pub const NO_RECORD: &str = "STANDIN_NO_RECORD";
 
-/// `leave_record` writes the rerun's `artifact.json` under `stand-in-<pid>-1-local` in the
-/// `--artifacts` directory, as the head's helper does: the exit, the verdict line, the package, the
-/// test and the target. It stores the trimmed contents of the worktree's `HEAD` in `revision` and
-/// `stand-in-<pid>` in `run_id`. A mode that [`NO_RECORD`] lists writes none.
-fn leave_record(args: &[String], mode: &str, code: i32, line: &str) {
-    if listed(NO_RECORD, mode) {
-        return;
-    }
-    let linked = read(Path::new(".git"));
-    let git_dir = linked
-        .trim()
-        .strip_prefix("gitdir: ")
-        .expect("a worktree's .git names its Git directory");
-    let mut fields = Object::new();
-    fields.insert(
-        "exit",
-        Value::Integer(Integer::from(u64::try_from(code).unwrap_or(255))),
-    );
-    fields.insert("artifacts", string(option(args, "--artifacts")));
-    fields.insert("package", string(option(args, "--package")));
-    fields.insert("result", string(line));
-    fields.insert(
-        "revision",
-        string(read(&Path::new(git_dir).join("HEAD")).trim()),
-    );
-    fields.insert(
-        "run_id",
-        string(&format!("stand-in-{}", std::process::id())),
-    );
-    fields.insert("target", string(option(args, "--target")));
-    fields.insert("test_id", string(option(args, "--test")));
-    let place = Path::new(option(args, "--artifacts"))
-        .join(format!("stand-in-{}-1-local", std::process::id()));
-    fs::create_dir_all(&place).expect("the rerun's directory is made");
-    write(
-        &place.join("artifact.json"),
-        &format!("{}\n", json::text(&Value::Object(fields))),
-    );
+/// The name of the wrapper, in the stand-ins' directory, that the build stand-in gives as the test
+/// executable.
+pub const TEST_EXECUTABLE: &str = "kestrike-test";
+
+/// `run_dir` is the directory that holds the file open as descriptor 3, the stand-in's standard
+/// output, which the tool opens in its run directory.
+fn run_dir() -> PathBuf {
+    let out = fs::read_link("/proc/self/fd/3").expect("descriptor 3 names a file");
+    out.parent()
+        .expect("the output file lies in a directory")
+        .to_path_buf()
 }
 
-/// `helper` runs the staged helper `args[0]` in the tree it is started in. It loads the selector
-/// beside that helper by its name first, as the helper does when it starts: a selector that is gone
-/// or that holds [`BROKEN_SELECTOR`] ends the rerun with exit 1 and its error, and no line.
-fn helper(args: &[String], out: &mut File) -> i32 {
+fn recorded_test(run: &Path) -> String {
+    match super::fixture::record_in(run).get("test_id") {
+        Some(Value::String(test)) => test.to_string(),
+        other => panic!("the record names its test: {other:?}"),
+    }
+}
+
+/// `code_of` is the exit the tool gives a rerun of `test` in `mode`. In `base`, the mode of the head,
+/// it is the code `STANDIN_HEAD_PROOFS` maps `test` to, else 0; in a plant's mode it is 0 for
+/// `notlive`, 2 for `rejectproof`, 3 for `brokenproof`, 4 for `crashproof` and 1 for every other mode.
+fn code_of(mode: &str, test: &str) -> u64 {
+    if mode == "base" {
+        return match parsed("STANDIN_HEAD_PROOFS", "{}") {
+            Value::Object(codes) => number(codes.get(test)),
+            _ => 0,
+        };
+    }
+    match mode {
+        "notlive" => 0,
+        "rejectproof" => 2,
+        "brokenproof" => 3,
+        "crashproof" => 4,
+        _ => 1,
+    }
+}
+
+fn masked(place: &Path, who: &str) {
+    let status = read(Path::new("/proc/self/status"));
+    let ignored = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status names the ignored signals")
+        .trim();
+    append(&place.join("signal-masks"), &format!("{who} {ignored}\n"));
+}
+
+fn proof_place() -> (PathBuf, PathBuf) {
     let log =
         PathBuf::from(var("STANDIN_PROOF_LOG").expect("STANDIN_PROOF_LOG names the proof log"));
     let place = log
         .parent()
         .expect("the proof log lies in the scratch directory")
         .to_path_buf();
-    seen_replacement(&place, "python3");
-    append(&place.join("helpers"), &format!("{}\n", args[0]));
-    match fs::read_to_string(Path::new(&args[0]).with_file_name("select-tests.py")) {
-        Ok(selector) if selector.contains(BROKEN_SELECTOR) => {
-            eprintln!("Traceback (most recent call last):");
-            eprintln!("RuntimeError: a selector that does not load");
-            return 1;
+    (place, log)
+}
+
+/// The variable whose presence has the stand-ins write the traces of the tool's Cargo calls beside
+/// the proof log: `cargo-versions`, `cargo-calls`, `lockfile-paths`, `rerun-images`, `rerun-commands`
+/// and `signal-masks`. A case that reads a trace sets it.
+pub const TRACES: &str = "STANDIN_TRACES";
+
+/// `cargo` acts out the tool's call of Cargo, `-V`, `metadata` or the build `test`. Under [`TRACES`]
+/// it appends a line to `cargo-versions` for each `-V` call, and for each `metadata` and `test` call
+/// the arguments as a JSON list to `cargo-calls` and the value of `CARGO_RESOLVER_LOCKFILE_PATH`, or
+/// `unset`, as a line of `lockfile-paths`.
+fn cargo(args: &[String], out: &mut File) -> i32 {
+    let call = args.first().map(String::as_str);
+    let traced = var(TRACES).is_some();
+    if call == Some("-V") {
+        if traced {
+            append(&proof_place().0.join("cargo-versions"), "-V\n");
         }
-        Ok(_) => {}
-        Err(error) => {
-            eprintln!("Traceback (most recent call last):");
-            eprintln!("FileNotFoundError: {error}");
-            return 1;
-        }
+        say(out, "cargo 1.99.0 (stand-in)");
+        return 0;
     }
-    let results = results(&read(Path::new(&args[0])));
-    let full = |code: i32| {
-        let detail = DETAILS
-            .iter()
-            .find(|(listed, _)| *listed == code)
-            .map_or("", |(_, detail)| detail);
-        format!("{}{detail}", verdict_text(&results, code))
-    };
+    let (place, log) = proof_place();
+    if traced {
+        let words = Value::Array(args.iter().map(|arg| string(arg)).collect());
+        append(
+            &place.join("cargo-calls"),
+            &format!("{}\n", json::text(&words)),
+        );
+        let lockfile =
+            std::env::var("CARGO_RESOLVER_LOCKFILE_PATH").unwrap_or_else(|_| "unset".to_owned());
+        append(&place.join("lockfile-paths"), &format!("{lockfile}\n"));
+    }
+    match call {
+        Some("metadata") => metadata(&place, &log, out),
+        Some("test") => build(args, out),
+        other => panic!("no Cargo call {other:?}"),
+    }
+}
+
+/// `metadata` appends to the proof log the line of this rerun: the tree's mode, the working directory,
+/// `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR`, the tree's `Cargo.lock`, whether the tool that started
+/// this stand-in leads its session, and the run's directory. Under [`TRACES`] it also appends the
+/// image of the tool that started it to `rerun-images`, that tool's command line as a JSON list to
+/// `rerun-commands`, and its own ignored signals as `cargo <SigIgn>` to `signal-masks`.
+fn metadata(place: &Path, log: &Path, out: &mut File) -> i32 {
+    seen_replacement(place, "cargo");
     let mode = read(Path::new("mode")).trim().to_owned();
     let target = std::env::var("CARGO_TARGET_DIR").ok();
     let build = std::env::var("CARGO_BUILD_BUILD_DIR").ok();
     let lock = fs::read_to_string("Cargo.lock").ok();
-    // SAFETY: `getsid` and `getpid` take no pointer and cannot fail for the calling process.
-    let leader = unsafe { libc::getsid(0) == libc::getpid() };
+    let parent = libc::pid_t::try_from(std::os::unix::process::parent_id())
+        .expect("a process id fits pid_t");
+    // SAFETY: `getsid` takes an integer and touches no memory of the caller.
+    let session = unsafe { libc::getsid(parent) };
     let cwd = std::env::current_dir().expect("the rerun's directory is known");
     let text_or_null = |value: Option<String>| value.map_or(Value::Null, |value| string(&value));
-    let mut record = vec![
+    let record = vec![
         string(&mode),
         string(&cwd.to_string_lossy()),
         text_or_null(target.clone()),
         text_or_null(build),
         text_or_null(lock),
-        Value::Bool(leader),
+        Value::Bool(session == parent),
+        string(&run_dir().to_string_lossy()),
     ];
-    record.extend(args[1..].iter().map(|arg| string(arg)));
-    append(&log, &format!("{}\n", json::text(&Value::Array(record))));
+    append(log, &format!("{}\n", json::text(&Value::Array(record))));
+    if var(TRACES).is_some() {
+        let image =
+            fs::read_link(format!("/proc/{parent}/exe")).expect("the tool's image is named");
+        append(
+            &place.join("rerun-images"),
+            &format!("{}\n", image.display()),
+        );
+        let started =
+            fs::read(format!("/proc/{parent}/cmdline")).expect("the tool's words are read");
+        let words: Vec<Value> = started
+            .split(|byte| *byte == 0)
+            .filter(|word| !word.is_empty())
+            .map(|word| string(&String::from_utf8_lossy(word)))
+            .collect();
+        append(
+            &place.join("rerun-commands"),
+            &format!("{}\n", json::text(&Value::Array(words))),
+        );
+        masked(place, "cargo");
+    }
     if let Some(target) = target.as_deref().filter(|target| !target.is_empty()) {
         fs::create_dir_all(target).expect("the target is made");
     }
-    eprintln!("artifact: {}", option(args, "--artifacts"));
-    if let Ok(lockfile) = std::env::var("CARGO_RESOLVER_LOCKFILE_PATH") {
-        write(&place.join("lockfile-path"), &lockfile);
-    }
-    if mode == "relock"
-        || mode == "relockbinary"
-        || (mode == "base" && var("STANDIN_RELOCK_HEAD").is_some())
-    {
+    let mut package = Object::new();
+    package.insert("name", string("kestrike"));
+    package.insert("version", string("0.1.0"));
+    package.insert(
+        "manifest_path",
+        string(&cwd.join("Cargo.toml").to_string_lossy()),
+    );
+    package.insert("source", Value::Null);
+    let mut top = Object::new();
+    top.insert("packages", Value::Array(vec![Value::Object(package)]));
+    say(out, &json_line(&top));
+    0
+}
+
+/// `build` acts out the build of the rerun whose run directory holds its standard output. It applies
+/// the tree's mode to the tree and the target first, then exits 101 where [`code_of`] gives 3, and
+/// otherwise prints one compiler artifact of the test profile that names the wrapper
+/// [`TEST_EXECUTABLE`] as the executable of the test target named by `--test`, or of the library
+/// target `kestrike` where `--test` is absent.
+fn build(args: &[String], out: &mut File) -> i32 {
+    let run = run_dir();
+    let test = recorded_test(&run);
+    let mode = read(Path::new("mode")).trim().to_owned();
+    let target = std::env::var("CARGO_TARGET_DIR").ok();
+    if mode == "relock" || (mode == "base" && var("STANDIN_RELOCK_HEAD").is_some()) {
         write(Path::new("Cargo.lock"), "# another resolution\n");
     }
     if mode == "unlock" {
@@ -1066,7 +1106,13 @@ fn helper(args: &[String], out: &mut File) -> i32 {
         var("STANDIN_LINK_TARGET_IN").is_some_and(|wanted| wanted == mode),
         target.as_deref().filter(|target| !target.is_empty()),
     ) {
-        fs::remove_dir_all(target).expect("the target is removed");
+        let expected = proof_place().0.join("work/proof/target");
+        assert_eq!(
+            Path::new(target),
+            expected,
+            "the link replaces the fixture's own proof target"
+        );
+        fs::remove_dir(target).expect("the empty target is removed");
         let to = var("STANDIN_LINK_TARGET_TO").unwrap_or_else(|| "nowhere".to_owned());
         std::os::unix::fs::symlink(to, target).expect("the link is made");
     }
@@ -1082,73 +1128,95 @@ fn helper(args: &[String], out: &mut File) -> i32 {
     if let Some(rewrite) = var("STANDIN_REWRITE")
         && mode == var("STANDIN_REWRITE_IN").unwrap_or_else(|| "pass".to_owned())
     {
-        {
-            let Ok(Value::Array(pair)) = json::parse(&rewrite) else {
-                panic!("STANDIN_REWRITE holds a pair");
-            };
-            let [Value::String(path), Value::String(text)] = &pair[..] else {
-                panic!("STANDIN_REWRITE holds a path and a text");
-            };
-            write(Path::new(&path.to_string()), &text.to_string());
-        }
+        let Ok(Value::Array(pair)) = json::parse(&rewrite) else {
+            panic!("STANDIN_REWRITE holds a pair");
+        };
+        let [Value::String(path), Value::String(text)] = &pair[..] else {
+            panic!("STANDIN_REWRITE holds a path and a text");
+        };
+        write(Path::new(&path.to_string()), &text.to_string());
     }
-    let test = option(args, "--test").to_owned();
-    if mode == "relockbinary" {
-        out.write_all(b"\xff\xfe not text\n")
-            .expect("the bytes are written");
+    if listed(NO_RECORD, &mode) {
+        let beside = run.with_file_name("stand-in-beside");
+        fs::create_dir(&beside).expect("the second entry is made");
+    }
+    if code_of(&mode, &test) == 3 {
+        eprintln!("error: could not compile `kestrike` (lib test) due to 1 previous error");
+        return 101;
+    }
+    let named = args.iter().position(|arg| arg == "--test");
+    let (name, kind) = named.map_or(("kestrike", "lib"), |at| (args[at + 1].as_str(), "test"));
+    let mut built = Object::new();
+    built.insert("name", string(name));
+    built.insert("kind", Value::Array(vec![string(kind)]));
+    let mut profile = Object::new();
+    profile.insert("test", Value::Bool(true));
+    let starts = var(STARTS).expect("the wrapper names the stand-ins' directory");
+    let mut message = Object::new();
+    message.insert("reason", string("compiler-artifact"));
+    message.insert("target", Value::Object(built));
+    message.insert("profile", Value::Object(profile));
+    message.insert(
+        "executable",
+        string(&Path::new(&starts).join(TEST_EXECUTABLE).to_string_lossy()),
+    );
+    say(out, &json_line(&message));
+    0
+}
+
+/// `test` acts out the test executable of a rerun in the tree's mode. A listing names the test where
+/// [`code_of`] gives other than 2, and names no ignored test. An attempt in `hangproof` waits for
+/// SIGTERM; one whose code is 0 passes, one whose code is 4 ends by SIGKILL to itself, and every other
+/// fails with libtest's summary.
+fn test(args: &[String], out: &mut File) -> i32 {
+    let mode = read(Path::new("mode")).trim().to_owned();
+    let listing = args.iter().any(|arg| arg == "--list");
+    let test = if listing {
+        args.last().expect("a listing names its test").clone()
+    } else {
+        option(args, "--exact").to_owned()
+    };
+    let code = code_of(&mode, &test);
+    if listing {
+        if code != 2 && !args.iter().any(|arg| arg == "--ignored") {
+            say(out, &format!("{test}: test"));
+        }
         return 0;
     }
-    let end = |out: &mut File, code: i32, silent: bool, line: Option<String>| {
-        let line = line.unwrap_or_else(|| full(code));
-        leave_record(args, &mode, code, &line);
-        if !silent {
-            say(out, &line);
-        }
-        code
-    };
-    if mode == "base" {
-        if listed("STANDIN_BINARY_PROOFS", &test) {
-            out.write_all(b"\xff\xfe not text\n")
-                .expect("the bytes are written");
-            return 0;
-        }
-        let code = match parsed("STANDIN_HEAD_PROOFS", "{}") {
-            Value::Object(codes) => number(codes.get(&test)),
-            _ => 0,
-        };
-        let line = match parsed("STANDIN_HEAD_LINES", "{}") {
-            Value::Object(lines) => match lines.get(&test) {
-                Some(Value::String(line)) => Some(line.to_string()),
-                _ => None,
-            },
-            _ => None,
-        };
-        let code = i32::try_from(code).expect("an exit fits");
-        return end(out, code, listed("STANDIN_SILENT_PROOFS", &test), line);
-    }
     if mode == "hangproof" {
-        hold_until_released(&log);
+        hold_until_released(&proof_place().1);
     }
-    let line = match mode.as_str() {
-        "swappass" => Some(full(1)),
-        "swapfail" => Some(full(0)),
-        "trailfail" => Some(format!("{}\nthe run's last words", full(1))),
-        _ => None,
-    };
-    let code = match mode.as_str() {
-        "notlive" | "silentpass" | "swappass" => 0,
-        "brokenproof" => 3,
-        "watchproof" => 6,
-        "rejectproof" => 2,
-        "crashproof" => 4,
-        _ => 1,
-    };
-    end(
-        out,
-        code,
-        mode == "silentpass" || mode == "silentfail",
-        line,
-    )
+    match code {
+        0 => {
+            say(
+                out,
+                &format!(
+                    "\nrunning 1 test\ntest {test} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 \
+                     ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+                ),
+            );
+            0
+        }
+        4 => {
+            let _ = out.flush();
+            // SAFETY: `kill` takes two integers and touches no memory of the caller; the target is
+            // this process.
+            unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+            unreachable!("SIGKILL ends this process");
+        }
+        _ => {
+            say(
+                out,
+                &format!(
+                    "\nrunning 1 test\ntest {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\n\n\
+                     thread '{test}' panicked at src/lib.rs:1:1:\nthe planted defect\n\n\nfailures:\n    \
+                     {test}\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered \
+                     out; finished in 0.00s\n"
+                ),
+            );
+            101
+        }
+    }
 }
 
 #[test]

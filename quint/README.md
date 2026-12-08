@@ -130,10 +130,15 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 0.62.1 under `QUINT_HOME/apalache-dist-0.62.1`:
 
 ```sh
-python3 quint/check.py --quint "$(command -v quint)" --workers 8
+bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
-The lane, `bash scripts/rust-lane.sh quint`, installs the pinned tools itself.
+The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
+the toolchain the workflow pins, and the tool then replaces its own process
+with `python3 quint/check.py` and the operands it is given, so the script's
+exit is the run's and the script writes the output directory. The lane,
+`bash scripts/rust-lane.sh quint`, installs the pinned tools itself and
+starts the runner through the same command.
 
 ### Registry, counts and the recipe step
 
@@ -153,12 +158,15 @@ integer; a registry without a `cases` map is drift as well. A name the runner
 declares twice, or the `tests` list names twice, is drift. A name repeated in
 one JSON object of the registry, `identity.json` or `results.json`, the JSON
 files the judge parses, and a JSON root other than an object are a tool
-failure. The judge's self-tests keep the entries in name order, one
-line each, as `pins` prints them, and
-apply these checks to the committed tree on every pull request, and require
-the entry of each control an obligation record cites to equal the text
-`control_text` of `scripts/verify-receipts.py` gives for that control, which
-`verify-receipts.py admit` requires the control's violation text to equal.
+failure. `pins` prints the entries in name order, one line each. The
+cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
+checks of the runner's names, of the `tests` list, of the `cases` map and of
+the `blocked` map, over parsed values, to rows recorded from the judge, and
+require the committed entry of each control an obligation record of the Quint
+job cites to equal the text `control_text` of `scripts/verify-receipts.py`
+gave for that control when the rows were recorded. `verify-receipts.py admit`
+requires the control's violation text to equal its `control_text` at the
+time it runs.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
@@ -172,7 +180,7 @@ the pin changes, with the pinned tools and worker count and an output
 directory that does not exist yet:
 
 ```sh
-python3 quint/check.py --quint BIN --workers 8 --case NAME --output DIR
+bash scripts/tool.sh quint-check --quint BIN --workers 8 --case NAME --output DIR
 ```
 
 The case's distinct count is the second element of its `states` in
@@ -324,8 +332,8 @@ relates the models to the implementation. A count measures reachable states:
 a change that removes transitions between states that stay reachable keeps the
 count, and a model whose `safety` conjunction loses a conjunct keeps its
 outcome text and its count. A change that edits a model and the registry
-together passes, and the registry diff shows it to the reviewer. Pull requests
-run the self-tests. The lane runs on the daily schedule and on a manual
+together passes, and the registry diff shows it to the reviewer. The lane
+runs on the daily schedule and on a manual
 dispatch, so the next scheduled run, or a lane the author dispatches on the
 branch, finds a changed count. The registry gains one line per case, and a
 change that adds a case edits the `cases` map beside the `tests` list, so two
@@ -3009,10 +3017,10 @@ single-model cases stay authoritative for their own models. Each join's
 `safety` keeps both source models' `safety` under the joint scheduler, and
 its own invariants state only the interface between them; none restates a
 stand-alone invariant under another name, and no join mutant carries the
-mutation list of a registered mutant
-([test-quint-check.py](../scripts/test-quint-check.py) checks the mutation
-lists, and checks the prefix-saturation floor rule against the prefix
-model's text).
+mutation list of a registered mutant. No case compares the mutation lists,
+and none holds the prefix-saturation floor rule to the prefix model's text:
+an editor of a join mutant reads the registered mutants' lists, and an editor
+of the floor rule or of the prefix model's shrink condition reads the other.
 
 A projection module imports two source models as instances (`import
 capture(BOUND = BOUND) as C from "./capture"`). Each joint step is one
@@ -3568,15 +3576,20 @@ refinement mapping to the implementation is claimed.
 
 ### Replay against the fill table
 
-`python3 quint/fill_check.py --quint QUINT --output DIR` writes nine traces
+`bash scripts/tool.sh fill_fixtures --quint QUINT --output DIR` writes nine traces
 with `quint run --mbt`: five directed recipes (`replacement`, `exhausted`,
 `full`, `in_progress`, `second_record`) and four traces of eight steps of the
 model's own `step` under pinned seeds. They are committed under
 `crates/kestrike/src/storage/fill_replay_fixtures`, each naming the
-model's sha256, its recipe, its seed and its step count, and
-`scripts/test-judge-quint.py` requires the committed traces to carry the
-names and the metadata `fill_check.fixtures()` declares and one state for
-`init` and one for each step. `storage::fill_replay_tests` replays them
+model's sha256, its recipe, its seed and its step count. The case
+`a_directory_binds_or_is_refused_at_its_first_fault` of
+`crates/kestrike-tools/src/quint_check/traces_tests.rs` requires those
+committed traces to carry the names and the metadata `fill_check.fixtures()`
+declares and a `states` value whose length is one more than the declared
+steps; its expected results are rows recorded from `quint/check.py` into
+`crates/kestrike-tools/src/quint_check/traces_recorded.json`, recorded again
+as the row `crates/kestrike-tools/src/quint_check/` of the table Rules held
+twice in `docs/agents/tools.md` says. `storage::fill_replay_tests` replays them
 against `Storage::begin_fill`, `Storage::invalidate`, `FillAttempt::abort`
 and `Storage::service_fills` on the heap-backed test platform, on one
 thread. The replay refuses a directed trace whose state records another
@@ -5060,7 +5073,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay of the visit model
 
-`python3 quint/visit_check.py --quint QUINT --output DIR` writes eight
+`bash scripts/tool.sh visit_fixtures --quint QUINT --output DIR` writes eight
 traces with `quint run --mbt`, with `BOUND` set to each trace's length: four
 directed recipes (`three_extents`, `right_held`, `beside`, `direct`) and four
 traces of sixteen steps of the model's own `step` under pinned seeds. They
@@ -6734,11 +6747,18 @@ fixtures and replays them.
 [detect_witness_fixtures.py](detect_witness_fixtures.py) declare the traces
 committed under `crates/kestrike/src/failover/creation_replay_fixtures`
 and `crates/kestrike/src/failover/detect_witness_fixtures`.
-`scripts/test-judge-quint.py` binds each directory to its declaration: the
-trace names, each trace's model digest, its recipe, its seed and step count
-where the declaration names them, and one state more than its steps. The
-`creation-replay` and `detect-witness-replay` cases check the same binding,
-regenerate each declared trace with Quint and require its states to equal
+The case `a_directory_binds_or_is_refused_at_its_first_fault` of
+`crates/kestrike-tools/src/quint_check/traces_tests.rs` binds each of these
+two directories to its declaration: the trace names, each trace's model
+digest, its recipe, its seed and step count where the declaration names them,
+and a `states` value one longer than its steps. Its expected results are rows
+recorded from `quint/check.py` into
+`crates/kestrike-tools/src/quint_check/traces_recorded.json`, recorded again
+as the row `crates/kestrike-tools/src/quint_check/` of the table Rules held
+twice in `docs/agents/tools.md` says. The `creation-replay` and
+`detect-witness-replay` cases of `quint/check.py` bind their directories in
+the same way, regenerate each declared trace with Quint and require its
+states to equal
 the committed fixture before the replay; the detect witness traces replay
 against the detector and arbiter cores.
 
@@ -7965,17 +7985,21 @@ and a fresh acquisition, 3).
 
 ## Binding end model
 
-No lane of this repository checks [endbind.qnt](endbind.qnt), and none holds
-the 27 committed traces under
-`crates/kestrike/src/failover/endbind_replay_fixtures` to it, until the Quint
-checks are ported to Rust. The replay in
+No lane of this repository checks [endbind.qnt](endbind.qnt) until the
+family is enrolled in the Rust runner. The case
+`the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts`
+in `crates/kestrike-tools/src/quint_check/endbind_tests.rs` holds the 27
+committed traces under `crates/kestrike/src/failover/endbind_replay_fixtures`
+to the model's digest and to their declaration in
+`crates/kestrike-tools/src/quint_check/endbind.rs`. The replay in
 `crates/kestrike/src/failover/endbind_replay_tests.rs` reads those traces
 against the reconciler and not against the model: it compares the digest
 each trace records with the model file's bytes, reads the actions of the
 model's `step` from its text, and runs no state of the model. The model's
-runner cases, and the generator that makes a trace, stand in no file here,
-so `safety` below is the model's statement and no checked result of this
-tree.
+runner cases stand in `crates/kestrike-tools/src/quint_check/endbind.rs`,
+where no lane runs them, and the generator that makes a trace stands in no
+file here, so `safety` below is the model's statement and no checked result
+of this tree.
 
 The file models the end of a live attach, the detach judge and the gone mark
 over one volume record whose entries bind instances:

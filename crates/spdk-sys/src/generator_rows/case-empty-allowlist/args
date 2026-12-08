@@ -1,0 +1,11 @@
+macro_closure
+all.h
+refused.h
+^(WANT_NOTHING)$
+cc
+-E
+-P
+-w
+-x
+c
+-

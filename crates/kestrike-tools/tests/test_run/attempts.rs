@@ -36,8 +36,8 @@ use crate::restart::{executable, role_needs_its_token, shell_token, shell_word, 
 
 const ROLE_TEST: &str = "test_run::attempts::role";
 const STARTS: &str = "TEST_RUN_ATTEMPTS_STARTS";
-const STATE: &str = "TEST_RUN_ATTEMPTS_STATE";
-const GRANDCHILD: &str = "TEST_RUN_ATTEMPTS_GRANDCHILD";
+pub(super) const STATE: &str = "TEST_RUN_ATTEMPTS_STATE";
+pub(super) const GRANDCHILD: &str = "TEST_RUN_ATTEMPTS_GRANDCHILD";
 const NAME: &str = "TEST_RUN_ATTEMPTS_NAME";
 /// The longest sleep of a role that hangs.
 const HANG: Duration = Duration::from_secs(60);
@@ -82,7 +82,7 @@ fn row_named(name: &str) -> &'static Object {
 
 /// `wrapper` returns the `sh` script for `<state>/kestrike`. The role claims the token the shell
 /// writes. The shell exports the last component of `$0` as the role's `NAME`.
-fn wrapper(state: &Path) -> String {
+pub(super) fn wrapper(state: &Path) -> String {
     let exe = std::env::current_exe().expect("the test executable is known");
     format!(
         "#!/bin/sh\nulimit -c 0\n{STARTS}={}\n{STATE}={}\n{NAME}=\"${{0##*/}}\"\nexport {STARTS} \
@@ -829,28 +829,27 @@ fn the_listing_and_attempts_run_from_the_package_root() {
     replayed(row_named(ROOT_ROW), Watch::None);
 }
 
-/// The rows hold the script's behavior only while its text is the one the recorder loaded, so a
-/// change of the script fails this case until the rows are recorded again.
+/// The rows hold the selector's reading of an attempt's output only while `scripts/select-tests.py`
+/// is the text the recorder loaded, so a change of the selector fails this case until the rows are
+/// recorded again.
 #[test]
-fn the_recorded_script_is_the_script_in_the_tree() {
+fn the_recorded_selector_is_the_selector_in_the_tree() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(
         top.join("Cargo.toml").is_file(),
         "the workspace's top is found"
     );
+    let path = "scripts/select-tests.py";
+    let script = match fs::read(top.join(path)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("{path}: {error}"),
+    };
     let loaded = object(recorded().get("loaded"));
-    for path in ["scripts/reproduce-test.py", "scripts/select-tests.py"] {
-        let script = match fs::read(top.join(path)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("{path}: {error}"),
-        };
-        assert_eq!(
-            string(loaded.get(path)),
-            kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&script),
-            "{path}"
-        );
-    }
+    assert_eq!(
+        string(loaded.get(path)),
+        kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&script),
+    );
 }
 
 /// The 30.0-second control shows that the same run can record attempt 1 and create

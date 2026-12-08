@@ -92,12 +92,9 @@ fn a_backing_the_host_keeps_rejects_the_run() {
 #[test]
 fn supervision_rows_name_the_current_binder_blob() {
     assert_eq!(word(field(&ROWS, "python")), "3.9.25");
-    let bytes =
-        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/guest-binder.py"))
-            .unwrap();
     assert_eq!(
         word(field(&ROWS, "blob")),
-        crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes)
+        super::decoding_tests::BINDER_BLOB
     );
 }
 
@@ -358,6 +355,7 @@ fn other_row(case: &str, dir: &Path, args: &Args, sup: Supervision<'_>) {
         "signals" | "sigchld" => signal_row(dir, args, &sup, case),
         "terminal" => terminal_rows(dir, args, &sup),
         "statuses" => missing_status(dir, args, &sup),
+        "foreign" => foreign_group(dir, args, &sup),
         _ => panic!("unknown row {case}"),
     }
 }
@@ -973,6 +971,61 @@ fn delayed_reader(dir: &Path, args: &Args, mut sup: Supervision<'_>, early: bool
 #[test]
 fn a_stop_without_a_status_refuses_even_when_the_leader_has_exited() {
     launch("statuses", "pass");
+}
+
+/// A failed read of the leader's state enters the stop unless `getpgid` of the leader's id names
+/// another group. The tested arm differs from the control arms in the group alone: the control arms
+/// give the leader's own id, a failed `getpgid` or the answer of `NORMAL.group`.
+#[test]
+fn a_failed_grace_read_of_an_id_in_another_group_enters_no_stop() {
+    launch("foreign", "pass");
+}
+
+fn foreign_group(dir: &Path, args: &Args, sup: &Supervision<'_>) {
+    let unread = || io::Error::new(io::ErrorKind::InvalidData, "names the process group 1");
+    let entered = Cell::new(0);
+    let counted = |child: &mut Child, policy: &GroupStop<'_>| {
+        entered.set(entered.get() + 1);
+        process::stop_group(child, policy)
+    };
+    let other = |_: u32| Ok(1);
+    let own = |pid: u32| Ok(pid);
+    let failed = |_: u32| Err(io::Error::from_raw_os_error(libc::ESRCH));
+    type Group<'g> = &'g dyn Fn(u32) -> io::Result<u32>;
+    let arms: [(Group<'_>, bool); 4] = [
+        (&other, false),
+        (&own, true),
+        (&failed, true),
+        (NORMAL.group, true),
+    ];
+    for (group, stops) in arms {
+        entered.set(0);
+        let mut record = Record::new(args);
+        let settings = Settings {
+            left: &|_, _| Err(unread()),
+            group,
+            stop: &counted,
+            ..NORMAL
+        };
+        let result = sup.run(&shell("exit 7"), dir, &mut record, &settings);
+        assert_eq!(entered.get(), usize::from(stops));
+        if stops {
+            assert_eq!(result, Err(Stop::resource(&unread())));
+            assert_eq!(
+                (record.qemu_exit, record.qemu_reaped),
+                (Some(7), Some(true))
+            );
+        } else {
+            assert_eq!(result, Err(Stop::resource(&"QEMU was reaped elsewhere")));
+            assert_eq!((record.qemu_exit, record.qemu_reaped), (None, Some(false)));
+            let pid = record.qemu_pid.unwrap().try_into().unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            while polled(pid).unwrap().is_none() {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
 }
 
 fn missing_status(dir: &Path, args: &Args, sup: &Supervision<'_>) {

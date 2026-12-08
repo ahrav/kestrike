@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use super::fixture::{CAUSE, Done, Fixture, shown, text_of, write_plant};
+use super::fixture::{CAUSE, Done, Fixture, record_of, shown, text_of, write_plant};
 use super::standins::NO_RECORD;
 
 /// `judge` starts the judge in the fixture's repository on the run's score and work directory, with
@@ -125,21 +125,19 @@ fn the_score_names_each_rerun_s_record_with_the_digest_of_the_bytes_that_stand_t
         let (head, head_digest) = log_of(&fx, name, "head");
         let (planted, planted_digest) = log_of(&fx, name, "plant");
         assert!(
-            head.starts_with("proof/artifacts/head-0/stand-in-")
+            head.starts_with("proof/artifacts/head-0/local-")
                 && head.ends_with("-1-local/artifact.json"),
             "{head}"
         );
         assert!(
-            planted.starts_with(&format!("proof/artifacts/plant-{name}/stand-in-"))
+            planted.starts_with(&format!("proof/artifacts/plant-{name}/local-"))
                 && planted.ends_with("-1-local/artifact.json"),
             "{planted}"
         );
         for (path, digest, exit) in [(&head, &head_digest, 0), (&planted, &planted_digest, 1)] {
             let bytes = fs::read(record_at(&fx, path)).expect("the named record reads");
             assert_eq!(*digest, hexdigest(&bytes), "{path}");
-            let Ok(Value::Object(record)) = json::parse(&String::from_utf8_lossy(&bytes)) else {
-                panic!("{path} holds a JSON object")
-            };
+            let record = record_of(&record_at(&fx, path), &bytes);
             assert_eq!(shown(record.get("exit")), exit.to_string(), "{path}");
         }
     }
@@ -150,12 +148,12 @@ fn the_score_names_each_rerun_s_record_with_the_digest_of_the_bytes_that_stand_t
 }
 
 #[test]
-fn a_rerun_whose_helper_leaves_no_record_keeps_its_result_and_the_judge_refuses_the_score() {
+fn a_rerun_whose_directory_holds_a_second_entry_keeps_its_result_and_the_judge_refuses_the_score() {
     let mut fx = Fixture::new();
     let done = fx.run(&["p-catch", "p-miss"], &[(NO_RECORD, r#"["pass"]"#)]);
     assert_eq!(done.code, 0, "{}", done.stderr);
-    let unnamed = "\np-miss: the record of the proof's rerun on the plant cannot be named: No such \
-                   file or directory\n";
+    let unnamed = "\np-miss: the record of the proof's rerun on the plant cannot be named: the \
+                   rerun's directory holds more than one entry\n";
     assert!(done.stderr.contains(unnamed), "{}", done.stderr);
     let record = fx.verdict("p-miss", "missed", "");
     assert_eq!(shown(record.get("proof_exits")), r#"{"head":0,"plant":1}"#);
@@ -221,7 +219,9 @@ fn the_judge_refuses_a_score_whose_record_disagrees_is_missing_or_is_another_run
     ran(&mut fx, &["p-catch", "p-miss"]);
     let (path, _) = log_of(&fx, "p-miss", "plant");
     let kept = fs::read(record_at(&fx, &path)).expect("the record reads");
-    let passed = String::from_utf8_lossy(&kept).replace(r#""exit":1"#, r#""exit":0"#);
+    let passed = std::str::from_utf8(&kept)
+        .expect("the record is UTF-8 text")
+        .replace(r#""exit": 1,"#, r#""exit": 0,"#);
     assert_ne!(passed.as_bytes(), kept, "the record states its exit");
     fs::write(record_at(&fx, &path), &passed).expect("the record is written");
     renamed(&fx, "p-miss", "plant", &path, passed.as_bytes());
@@ -561,6 +561,19 @@ fn the_judge_reads_a_score_of_more_than_64_mib_whole() {
     ran(&mut fx, &["p-catch", "p-miss"]);
     let mut padded = vec![b' '; 65 << 20];
     padded.extend(fs::read(&fx.score).expect("the score reads"));
+    let mut bounds = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    let needed = u64::try_from(padded.len()).expect("the score's length fits u64");
+    assert!(
+        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= needed,
+        "the soft file size limit of {} bytes is below the {needed} bytes of the padded score",
+        bounds.rlim_cur
+    );
     fs::write(&fx.score, padded).expect("the score takes 65 MiB of spaces ahead of its text");
     let length = fs::metadata(&fx.score).expect("the score's status").len();
     assert!(length > 64 << 20, "{length}");
@@ -590,7 +603,7 @@ fn the_judge_holds_a_record_s_target_to_the_plant_s_record_in_the_store() {
     for side in ["head", "plant"] {
         let (path, _) = log_of(&fx, "p-unit", side);
         let kept = fs::read_to_string(record_at(&fx, &path)).expect("the record reads");
-        let other = kept.replace(r#""target":"failover_unit""#, r#""target":"net_unit""#);
+        let other = kept.replace(r#""target": "failover_unit""#, r#""target": "net_unit""#);
         assert_ne!(other, kept, "the record states its target");
         fs::write(record_at(&fx, &path), &other).expect("the record is written");
         renamed(&fx, "p-unit", side, &path, other.as_bytes());

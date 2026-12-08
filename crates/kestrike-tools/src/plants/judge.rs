@@ -127,13 +127,13 @@ struct Record<'a> {
     cause: &'a Value,
 }
 
-fn member<'a>(object: &'a Object, name: &str, of: &str) -> Result<&'a Value, Text> {
+pub(super) fn member<'a>(object: &'a Object, name: &str, of: &str) -> Result<&'a Value, Text> {
     object
         .get(name)
         .ok_or_else(|| text!(of, " holds no `", name, "`"))
 }
 
-fn string<'a>(object: &'a Object, name: &str, of: &str) -> Result<&'a Text, Text> {
+pub(super) fn string<'a>(object: &'a Object, name: &str, of: &str) -> Result<&'a Text, Text> {
     match member(object, name, of)? {
         Value::String(found) => Ok(found),
         _ => Err(text!(of, " holds a `", name, "` that is no string")),

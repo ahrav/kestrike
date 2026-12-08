@@ -134,7 +134,7 @@ fn builder(fixture: &Fixture, label: &str, tool: Option<&str>, body: &str) -> Pa
     let dir = fixture.scratch(label);
     made(&dir);
     let mut script = String::from(
-        "#!/bin/sh\n[ \"$2\" = --fresh-build ] && [ \"$4\" = tla-check ] && [ \"$5\" = profiles ] || exit 66\n",
+        "#!/bin/sh\n[ \"$2\" = --fresh-build ] && [ \"$4\" = scan-tag-compare ] && [ \"$5\" = limits ] || exit 66\n",
     );
     if let Some(tool) = tool {
         let path = dir.join("tool");
@@ -153,7 +153,8 @@ fn builder(fixture: &Fixture, label: &str, tool: Option<&str>, body: &str) -> Pa
 /// `credit` runs `python3 scripts/verify-receipts.py credit` on the fixture's receipt for the module
 /// `scheduled` from the checkout's top. The child's environment unsets `GITHUB_STEP_SUMMARY`, sets
 /// `TMPDIR` to a new directory under the fixture's root, and puts `bin` first on `PATH` when
-/// supplied. Dropping the fixture removes that directory and any builds the verifier leaves there.
+/// supplied. Dropping the fixture removes its temporary directory. The verifier keeps its fresh
+/// build under the checkout's target directory and removes it on exit.
 /// The child's standard output and standard error are pipes. If the child exceeds
 /// [`VERIFIER_WITHIN`], `credit` kills and reaps the child, then panics.
 fn credit(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Ran {

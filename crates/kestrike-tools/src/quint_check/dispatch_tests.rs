@@ -30,7 +30,7 @@ const MADE: Family = Family {
         };
         Ok(forms::verify_argv(quint, dir, port, "made", "safety", step))
     },
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 const MADE_ROWS: Dispatch = Dispatch(&[
     ("allowance", &MADE),
@@ -52,7 +52,7 @@ const MADE_ROWS: Dispatch = Dispatch(&[
                     model.unwrap_or("absent").into(),
                 ])
             },
-            binds_traces: true,
+            binds_traces: Traces::Pending,
         },
     ),
 ]);
@@ -261,7 +261,7 @@ fn trace_binding_follows_both_settings_checks_and_precedes_the_input_read() {
         (
             "creation",
             &Family {
-                binds_traces: true,
+                binds_traces: Traces::Pending,
                 ..COUNT
             },
         ),
@@ -533,7 +533,11 @@ fn simulation_arguments_use_the_witnesses_of_their_listing() {
                         command: Command::Simulate,
                         ..fields("session")
                     })?];
-                    for name in model.unwrap().split('\n') {
+                    for name in model
+                        .unwrap()
+                        .split('\n')
+                        .filter(|line| line.starts_with("witness"))
+                    {
                         cases.push(forms::reach("session", name)?);
                     }
                     Ok(cases)
@@ -541,7 +545,12 @@ fn simulation_arguments_use_the_witnesses_of_their_listing() {
             },
             argv: |_, _, _, _, model| {
                 Ok(std::iter::once("--witnesses")
-                    .chain(model.unwrap_or_default().split('\n'))
+                    .chain(
+                        model
+                            .unwrap_or_default()
+                            .split('\n')
+                            .filter(|line| line.starts_with("witness")),
+                    )
                     .map(Into::into)
                     .collect())
             },
@@ -550,9 +559,9 @@ fn simulation_arguments_use_the_witnesses_of_their_listing() {
     )]);
     let root = Scratch::new("witness-listings");
     let path = root.0.join("model.qnt");
-    std::fs::write(&path, "witnessZ\r\nwitnessA").unwrap();
+    std::fs::write(&path, "witnessZ\r\nwitnessA\n  action step = any {\n  }").unwrap();
     let first = TABLE.load_cases(&root.0).unwrap();
-    std::fs::write(&path, "witnessB\rwitnessX").unwrap();
+    std::fs::write(&path, "witnessB\rwitnessX\n  action step = any {\n  }").unwrap();
     let second = TABLE.load_cases(&root.0).unwrap();
     std::fs::remove_file(path).unwrap();
     assert_eq!(first.cases()[0], second.cases()[0]);
@@ -617,6 +626,42 @@ fn callback_refusals_reach_the_caller_including_join_generation() {
             .to_string(),
         "argv failed"
     );
+}
+
+#[test]
+fn a_load_gives_each_member_of_a_group_the_witness_text_it_read() {
+    static SHARED: Module = Module {
+        witness_model: Some("model.qnt"),
+        cases: |_| Ok(Vec::new()),
+    };
+    const TABLE: Dispatch = Dispatch(&[
+        ("allowance", &MADE),
+        (
+            "detect",
+            &Family {
+                module: &SHARED,
+                ..MADE
+            },
+        ),
+        (
+            "route",
+            &Family {
+                module: &SHARED,
+                ..MADE
+            },
+        ),
+    ]);
+    let root = Scratch::new("witness-texts");
+    let path = root.0.join("model.qnt");
+    std::fs::write(&path, "first\r\nsecond\r").unwrap();
+    let loaded = TABLE.load_cases(&root.0).unwrap();
+    std::fs::write(&path, "changed").unwrap();
+    for family in ["detect", "route"] {
+        assert_eq!(loaded.model(family), Some("first\nsecond\n"), "{family}");
+    }
+    for family in ["allowance", "session", "nope"] {
+        assert_eq!(loaded.model(family), None, "{family}");
+    }
 }
 
 fn shared_modules_agree(table: &Dispatch) -> bool {

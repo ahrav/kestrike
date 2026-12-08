@@ -22,16 +22,15 @@
 
 mod trace;
 
-use std::fs::File;
-use std::io::{self, Write};
+use std::io;
+
+use crate::chaos_receipt_replay::defaulted;
 use std::path::Path;
-use std::time::Instant;
 
 use crate::pre_push_checks::push::{signal, top};
-use crate::process_support::{Pinned, marker};
+use crate::process_support::Pinned;
 use crate::restart::executable;
-use crate::rust_lane::{Lane, scanned};
-use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
+use crate::rust_lane::{Lane, pid_record, workflow_step};
 
 use trace::{HANG, Step, Stop, positive, stop_as_the_shell_s_wait_takes_the_timer_s_exit, tracer};
 
@@ -66,37 +65,6 @@ fn reaped(
     }
 }
 
-/// `handled` lists the ids of the commands that recorded the `SIGTERM` they handled, and is empty
-/// where no command recorded one.
-///
-/// # Panics
-///
-/// `handled` panics where the record's read fails other than for an absent file and where the
-/// record is no UTF-8 text.
-fn handled(lane: &Lane) -> Vec<String> {
-    let path = lane.path("pids.stopped");
-    let bytes = match marker(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => panic!("{}: {error}", path.display()),
-    };
-    let text = String::from_utf8(bytes)
-        .unwrap_or_else(|error| panic!("{} holds no UTF-8 text: {error}", path.display()));
-    text.split_whitespace().map(str::to_owned).collect()
-}
-
-/// `left` scans for the processes of `lane`'s marker until a scan finds none or [`HANG`] has
-/// passed, and returns one further scan. A process that took `SIGTERM` or `SIGKILL` can show in
-/// `/proc` after the shell that sent it has exited, for as long as the host takes to run it once.
-fn left(lane: &Lane) -> Vec<libc::pid_t> {
-    let scan = || scanned(lane.marker()).expect("/proc lists");
-    let limit = Instant::now() + HANG;
-    while !scan().is_empty() && Instant::now() < limit {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    scan()
-}
-
 /// `sysroot_inside` holds for a lane that made its Miri sysroot directory in the scratch
 /// directory's `tmp`, which the case gave the lane as `RUNNER_TEMP`.
 ///
@@ -129,6 +97,7 @@ fn a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lan
     let script = Path::new("scripts/rust-lane.sh");
     let mut command = lane.lane(top(), script, &["miri"]);
     command.env("RUNNER_TEMP", lane.path("tmp"));
+    defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM]);
     let mut step = Step::started(command);
     let to_the_timer = |timer: &Pinned| match timer.signal(libc::SIGTERM) {
         Ok(true) => Ok(()),
@@ -141,10 +110,12 @@ fn a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lan
     assert_eq!(status.code(), Some(143), "{status}");
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
     assert!(
-        handled(&lane).contains(&command.to_string()),
+        pid_record(&lane, "pids.stopped")
+            .unwrap_or_default()
+            .contains(&command),
         "the stop handler sent the command no TERM"
     );
-    assert_eq!(left(&lane), [], "a process of the stopped lane remains");
+    lane.assert_no_remaining_processes(HANG, "stopped lane");
     assert!(sysroot_inside(&lane), "the lane made its sysroot elsewhere");
 }
 
@@ -161,17 +132,8 @@ fn a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lan
 fn a_step_s_limit_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_leaves_no_command_behind_the_step()
  {
     let lane = Lane::new();
-    let script = lane.path("step.sh");
-    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)));
-    File::create_new(&script)
-        .and_then(|mut file| writeln!(file, "{}", commands.get("miri")))
-        .unwrap_or_else(|error| panic!("{}: {error}", script.display()));
-    let mut shell = lane.command("bash");
-    shell
-        .args(["--noprofile", "--norc", "-eo", "pipefail"])
-        .arg(&script)
-        .current_dir(top())
-        .env("RUNNER_TEMP", lane.path("tmp"));
+    let mut shell = workflow_step(&lane, "miri");
+    defaulted(&mut shell, &[libc::SIGINT, libc::SIGTERM]);
     let mut step = Step::started(shell);
     let limited = positive(step.id());
     let at_the_limit = |_: &Pinned| {
@@ -182,9 +144,11 @@ fn a_step_s_limit_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_leav
         return;
     };
     let status = step.ended_within(HANG).expect("the step did not end");
-    assert_eq!(left(&lane), [], "a process of the step outlived it");
+    lane.assert_no_remaining_processes(HANG, "timed-out step");
     assert!(
-        handled(&lane).contains(&command.to_string()),
+        pid_record(&lane, "pids.stopped")
+            .unwrap_or_default()
+            .contains(&command),
         "the stop handler sent the command no TERM"
     );
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
@@ -218,13 +182,15 @@ fn a_shell_that_is_not_the_step_s_gets_no_trace_and_no_signal_of_the_stop_at_the
         Err(refusal) => refusal,
         Ok(stop) => panic!("the helper came to {stop:?} for a shell that is not the step's"),
     };
-    let command = lane.read("pids");
+    let commands = pid_record(&lane, "pids").expect("the stand-in records its child");
+    let [command] = commands.as_slice() else {
+        panic!("the stand-in records one child: {commands:?}");
+    };
     assert_eq!(
         refusal,
         format!(
-            "the shell {} of the command {} is neither the step {} nor its child",
+            "the shell {} of the command {command} is neither the step {} nor its child",
             stand_in.id(),
-            command.trim_end(),
             step.id()
         )
     );

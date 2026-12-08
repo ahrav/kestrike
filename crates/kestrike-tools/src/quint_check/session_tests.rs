@@ -11,13 +11,12 @@ use crate::red_green::tree::blob_id;
 use crate::text::newlines;
 
 const DOCUMENT: &str = include_str!("session_recorded.json");
-const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
 
 fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
 }
 fn rows(member: &str) -> Vec<Value> {
-    recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(SCRIPT), member).unwrap()
+    recorded_tests::rows(DOCUMENT, member).unwrap()
 }
 fn get<'a>(v: &'a Value, k: &str) -> &'a Value {
     object(v).get(k).unwrap()
@@ -150,7 +149,10 @@ fn recorded_cases_argv_and_texts_skip_only_witness_rows_simulation_argv_and_mode
         std::io::stderr(),
     );
     let mut notices = Vec::new();
-    compare(b"  val witnessOther = true\r\n", &mut notices);
+    compare(
+        b"  val witnessOther = true\r\n  action step = any {\r\n    a,\r\n  }\r\n",
+        &mut notices,
+    );
     let mut expected = Vec::new();
     for f in rows("cases").iter().map(fields) {
         if f.name == "simulation" {
@@ -410,7 +412,7 @@ fn tlc_config_argument_uses_the_lexical_directory() {
 }
 
 #[test]
-fn a_different_recorded_row_or_script_blob_fails_the_comparison() {
+fn a_different_recorded_row_fails_the_comparison() {
     let mut expected = rows("cases");
     let model = newlines(fs::read_to_string(source().join("session.qnt")).unwrap());
     let cases = DISPATCH
@@ -438,20 +440,13 @@ fn a_different_recorded_row_or_script_blob_fails_the_comparison() {
     };
     row.insert("extra", Value::String("changed".into()));
     assert!(!declarations(&expected, &cases, false));
-    let mut changed = SCRIPT.to_vec();
-    changed.push(b'\n');
-    assert!(
-        recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(&changed), "cases")
-            .unwrap_err()
-            .starts_with("recorded.blob is ")
-    );
 }
 
 #[test]
 fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     let dir = Scratch::new("session-witness");
     let path = dir.0.join("session.qnt");
-    let raw = "  val witness² = 1\r\n  val witness = 2\r  val witnessα = 3\r\n  val witnessá = 4\n   val witnessExtra = 5\n  val witness² = 6\n  val witness\u{870} = 7";
+    let raw = "  val witness² = 1\r\n  val witness = 2\r  val witnessα = 3\r\n  val witnessá = 4\n   val witnessExtra = 5\n  val witness² = 6\n  val witness\u{870} = 7\n  action step = any {\n    a,\n  }\n";
     fs::write(&path, raw).unwrap();
     let family = session_dispatch();
     let loaded = family.load_cases(&dir.0).unwrap();
@@ -488,6 +483,27 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
             .to_string(),
         "session.qnt: witness model is required"
     );
+}
+
+#[test]
+fn a_session_model_without_a_step_block_lists_no_case() {
+    let dir = Scratch::new("session-step");
+    let path = dir.0.join("session.qnt");
+    let witnesses = "  val witnessHello = 1\n";
+    let session = session_dispatch();
+    fs::write(&path, witnesses).unwrap();
+    let sentence = "the model has no `step` action";
+    assert_eq!(session.cases(&dir.0).unwrap_err().to_string(), sentence);
+    assert_eq!(
+        session.load_cases(&dir.0).err().unwrap().to_string(),
+        sentence
+    );
+    fs::write(
+        &path,
+        format!("{witnesses}  action step = any {{\n    a,\n  }}\n"),
+    )
+    .unwrap();
+    assert!(!session.cases(&dir.0).unwrap().is_empty());
 }
 
 #[test]

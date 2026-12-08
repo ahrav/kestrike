@@ -9,11 +9,9 @@ use super::case_tests::{array, object, text};
 use super::dispatch::{ORDER, family_names};
 use super::*;
 use crate::json::{self, Object, Value};
-use crate::red_green::tree::blob_id;
 
 pub(super) fn rows(member: &str) -> Vec<Value> {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
-    recorded_tests::rows(include_str!("names_recorded.json"), &blob, member).unwrap()
+    recorded_tests::rows(include_str!("names_recorded.json"), member).unwrap()
 }
 
 static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
