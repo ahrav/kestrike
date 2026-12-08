@@ -363,6 +363,10 @@ self-test stay, cut to the items that standing scripts load, until those scripts
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
 `scripts/reproduce-test.py` and its self-test stay unchanged until the change that cuts the script's
 command (issue #1869), and a new starter starts the tool `reproduce-test`.
+The two generators of `crates/spdk-sys`, `crates/spdk-sys/native/macro_closure.rs` and
+`crates/spdk-sys/native/layout_table.rs`, with `crates/spdk-sys/native/pattern.rs` that both include,
+are Rust programs outside this crate: `crates/spdk-sys/regenerate.sh` compiles each with `rustc --edition 2024`
+and starts it, and the crate's unit tests run each entry in the test process.
 
 ## Rules held twice
 
