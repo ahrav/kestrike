@@ -10,11 +10,11 @@ use super::cases::{cases, family_cases};
 use super::family::{argv, inputs};
 use super::reduce::{Item, Items, Names, entries, items, mutated, prune};
 use super::tables::{MutantRecipeRow, RecipeRow, RunRow};
-use crate::json::{Object, Value};
+use crate::json::{self, Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, settings, text, texts};
-use crate::quint_check::recorded_tests::{blobs, rows};
+use crate::quint_check::recorded_tests::{blobs, rows, texts_hold, unmutated};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
 use crate::text::newlines;
@@ -346,6 +346,20 @@ fn digests(texts: &InputTexts) -> Vec<(String, String)> {
         .collect()
 }
 
+fn row_holds(
+    case: &Case,
+    recorded: &[(String, String)],
+    source: &Path,
+    same: bool,
+) -> Result<(), String> {
+    let probe = if same {
+        case.clone()
+    } else {
+        unmutated(case).map_err(|refusal| refusal.to_string())?
+    };
+    texts_hold(&probe, recorded, source, "standbys.qnt", same)
+}
+
 fn inputs_row(label: &str, row: &Value) {
     let case = subject(row);
     let Value::String(model) = field(row, "model") else {
@@ -356,6 +370,15 @@ fn inputs_row(label: &str, row: &Value) {
             assert_eq!(text(field(row, "result")), "FileNotFoundError");
             assert!(refusal.starts_with(&format!("{}: No such file", path.display())));
             return;
+        }
+        if text(field(row, "result")) == "ok" {
+            let same = *RECORDED_MODEL;
+            if !same {
+                let row = crate::python::repr(row);
+                eprintln!("{label}: passed over the digest of standbys.qnt of the row {row}");
+            }
+            let recorded = pairs(field(row, "value"));
+            return row_holds(&case, &recorded, &source(), same).unwrap();
         }
         if passed_over(label, row) {
             return;
@@ -465,24 +488,11 @@ fn every_case_gives_its_recorded_argv_and_texts() {
         let [name, recorded] = array(row) else {
             panic!("an inputs row holds a name and its texts: {row:?}")
         };
-        let found = match DISPATCH.inputs(named(text(name)), &source()) {
-            Ok(texts) => digests(&texts),
-            Err(refusal) if !*RECORDED_MODEL => {
-                eprintln!("{name:?}: passed over, the changed model refuses: {refusal}");
-                continue;
-            }
-            Err(refusal) => panic!("{name:?}: {refusal}"),
-        };
-        let recorded = pairs(recorded);
-        let names =
-            |pairs: &[(String, String)]| pairs.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&found), names(&recorded), "{name:?}");
-        assert_eq!(found[1], recorded[1], "{name:?}");
-        if *RECORDED_MODEL {
-            assert_eq!(found[0], recorded[0], "{name:?}");
-        } else {
+        let same = *RECORDED_MODEL;
+        if !same {
             eprintln!("{name:?}: passed over the digest of standbys.qnt");
         }
+        row_holds(named(text(name)), &pairs(recorded), &source(), same).unwrap();
     }
     let replay = DISPATCH.inputs(named("standbys-replay"), &source());
     assert_eq!(
@@ -552,5 +562,67 @@ fn the_argv_carries_the_callers_executable_directory_and_port() {
     assert_eq!(
         os_texts(&typecheck.unwrap()),
         ["/opt/pin/quint", "typecheck", "standbys.qnt"]
+    );
+}
+
+const MADE: &str = "module stray {\n  const N: int\n  pure def used(): int = 1\n  val safety = used() > 0\n  \
+                    action init = true\n  action step = true\n}\n";
+
+fn made_source(label: &str, model: &str) -> Scratch {
+    let root = Scratch::new(label);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.0.join("standbys.qnt"))
+        .unwrap();
+    file.write_all(model.as_bytes()).unwrap();
+    root
+}
+
+fn wrong(recorded: &[(String, String)], file: &str) -> Vec<(String, String)> {
+    let flipped = |digest: &str| {
+        let first = if digest.starts_with('0') { '1' } else { '0' };
+        format!("{first}{}", &digest[1..])
+    };
+    let pair = |(name, digest): &(String, String)| {
+        let digest = if name == file {
+            flipped(digest)
+        } else {
+            digest.clone()
+        };
+        (name.clone(), digest)
+    };
+    recorded.iter().map(pair).collect()
+}
+
+fn made_mutant() -> Case {
+    let mutations = r#"{"mutations": [["def used(): int = 1", "def used(): int = 2"]]}"#;
+    stray(&json::parse_unique(mutations).unwrap())
+}
+
+#[test]
+fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_text() {
+    let case = made_mutant();
+    let recorded = made_source("standbys-held", MADE);
+    let row = digests(&DISPATCH.inputs(&case, &recorded.0).unwrap());
+    let changed = MADE.replace("used(): int = 1", "used(): int = 3");
+    let changed = made_source("standbys-held-changed", &changed);
+    assert_eq!(
+        DISPATCH.inputs(&case, &changed.0).unwrap_err().to_string(),
+        "stray: mutation target is not unique"
+    );
+    assert_eq!(row_holds(&case, &row, &changed.0, false), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong(&row, "case.qnt"), &changed.0, false),
+        Err("stray: case.qnt differs from its recorded digest".into())
+    );
+    let unsplit = MADE.replace("  val safety", "  nondet h = 1\n  val safety");
+    let unsplit = made_source("standbys-held-unsplit", &unsplit);
+    assert_eq!(
+        row_holds(&case, &row, &unsplit.0, false),
+        Err(
+            "stray: the model holds a module-level line that opens no item: '  nondet h = 1'"
+                .into()
+        )
     );
 }

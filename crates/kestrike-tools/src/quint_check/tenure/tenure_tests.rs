@@ -15,7 +15,7 @@ use crate::json::{Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, text, texts};
-use crate::quint_check::recorded_tests::{blobs, rows};
+use crate::quint_check::recorded_tests::{blobs, rows, texts_hold, unmutated};
 use crate::quint_check::standbys::reduce::{Names, entries, prune};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
@@ -154,6 +154,20 @@ fn subject(row: &Value) -> Case {
     }
 }
 
+fn row_holds(
+    case: &Case,
+    recorded: &[(String, String)],
+    source: &Path,
+    same: bool,
+) -> Result<(), String> {
+    let probe = if same {
+        case.clone()
+    } else {
+        unmutated(case).map_err(|refusal| refusal.to_string())?
+    };
+    texts_hold(&probe, recorded, source, "tenure.qnt", same)
+}
+
 fn inputs_row(label: &str, row: &Value) {
     let case = subject(row);
     let Value::String(model) = field(row, "model") else {
@@ -167,6 +181,11 @@ fn inputs_row(label: &str, row: &Value) {
                 "{refusal}"
             );
             return;
+        }
+        if text(field(row, "result")) == "ok" {
+            let same = !passed_over(label, "the tenure.qnt digest", row);
+            let recorded = pairs(field(row, "value"));
+            return row_holds(&case, &recorded, &source(), same).unwrap();
         }
         if passed_over(label, "the whole comparison", row) {
             return;
