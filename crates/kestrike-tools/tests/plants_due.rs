@@ -1001,7 +1001,8 @@ fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() 
 #[test]
 fn a_launcher_that_fails_leaves_each_target_undecided_and_ends_no_run() {
     let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
-        let failing = "#!/bin/sh\necho 'tool.sh: no rustup on PATH' >&2\nexit 127\n";
+        let failing = "#!/bin/sh\necho 'tool.sh: no rustup on PATH' >&2\necho '{\"failover_unit\": \
+                       [\"crates/kestrike/src/failover_unit.rs\", true]}'\nexit 127\n";
         write(&checkout.path("scripts/tool.sh"), failing);
     });
     let said = |trees: usize| "tool.sh: no rustup on PATH\n".repeat(trees);
