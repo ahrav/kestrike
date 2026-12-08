@@ -11,19 +11,19 @@ static ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     recorded_tests::rows(include_str!("case_recorded.json"), &blob, "refusals").unwrap()
 });
 
-fn object(v: &Value) -> &Object {
+pub(super) fn object(v: &Value) -> &Object {
     let Value::Object(o) = v else {
         panic!("expected object: {v:?}")
     };
     o
 }
-fn array(v: &Value) -> &[Value] {
+pub(super) fn array(v: &Value) -> &[Value] {
     let Value::Array(a) = v else {
         panic!("expected array: {v:?}")
     };
     a
 }
-fn text(v: &Value) -> &str {
+pub(super) fn text(v: &Value) -> &str {
     let Value::String(t) = v else {
         panic!("expected text: {v:?}")
     };
@@ -60,7 +60,7 @@ fn count(v: &Value) -> Option<Integer> {
         _ => panic!("bad count: {v:?}"),
     }
 }
-fn fields(v: &Value) -> CaseFields {
+pub(super) fn fields(v: &Value) -> CaseFields {
     let mut f = CaseFields::new("stray");
     for (key, v) in object(v).iter() {
         match key.to_str().unwrap() {
