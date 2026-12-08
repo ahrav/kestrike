@@ -345,6 +345,22 @@ fn a_nested_line_that_contains_the_span_decides_after_one_that_does_not() {
     );
 }
 
+#[test]
+fn a_zero_span_with_a_smaller_positive_span_inside_it_is_evaluated() {
+    let inside = report(&[
+        header("CReturnStale", 2),
+        span(0, "Identity", (331, 8, 331, 26), 9),
+        span(0, "Identity", STALE, 0),
+        span(1, "Identity", (333, 37, 333, 41), 3),
+        span(0, "Identity", (333, 48, 333, 88), 9),
+    ]);
+    assert_eq!(unreached_of(&[inside]), []);
+    assert_eq!(
+        unreached_of(&[stale(2, 0)]),
+        [entry("CReturnStale", "Identity", STALE)]
+    );
+}
+
 /// `nested_calls` counts the `contains` calls that `unreached` makes on one section of `lines` spans,
 /// one per depth. Each span encloses the next; the innermost has count 0 and all others count 5.
 fn nested_calls(lines: usize) -> u64 {

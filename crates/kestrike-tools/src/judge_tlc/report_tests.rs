@@ -93,6 +93,19 @@ fn a_module_with_no_model_has_no_line_and_an_empty_model_one_empty_line() {
 }
 
 #[test]
+fn a_span_of_a_module_with_no_model_is_refused_by_its_relative_file() {
+    let held = [model("Identity.tla", b"x\n")];
+    assert_eq!(
+        text_of(&[], "Identity", ("1", "1"), ("1", "1")),
+        Err("span Identity 1:1-1:1 lies outside the text of tla/Identity.tla".to_owned())
+    );
+    assert_eq!(
+        text_of(&held, "Identity", ("1", "1"), ("1", "1")).as_deref(),
+        Ok("x")
+    );
+}
+
+#[test]
 fn model_bytes_that_are_no_utf8_are_refused() {
     let models = [model("M.tla", b"ok\n\xff\n"), model("N.tla", b"ok\n")];
     assert!(matches!(

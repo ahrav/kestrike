@@ -280,7 +280,39 @@ fn the_block_reader_holds_a_cr_lf_log_s_lines_once() {
     let ((lines, start, end), bytes) = crate::heap::asked(|| super::counterexample(&log));
     assert_eq!(
         (start, end, lines[1], lines[lines.len() - 2]),
-        (1, 20_004, "State 1: <Initial predicate>", value.trim_end_matches('\n'))
+        (
+            1,
+            20_004,
+            "State 1: <Initial predicate>",
+            value.trim_end_matches('\n')
+        )
     );
-    assert!(bytes < 3 * log.len(), "{bytes} bytes asked for a log of {}", log.len());
+    assert!(
+        bytes < 3 * log.len(),
+        "{bytes} bytes asked for a log of {}",
+        log.len()
+    );
+}
+
+/// `closed` differs from the first line only by the closing quote, so the refusal of that line rests on
+/// its open string.
+#[test]
+fn an_unterminated_string_of_escaped_quotes_refuses_its_step() {
+    let location = " line 1, col 1 to line 1, col 2 of module M>";
+    let escaped = "\\\"".repeat(16_000);
+    let trace = |line: &str| {
+        format!(
+            "{}\nState 1: <Initial predicate>\n{line}\n",
+            super::TRACE_HEADINGS[0]
+        )
+    };
+    for line in [
+        format!("State 2: <Exclude(\"{escaped}){location}"),
+        format!("/\\ x = \"{escaped}"),
+    ] {
+        assert!(!ends_with(&trace(&line), &["Exclude"]), "{}", &line[..20]);
+        assert!(!takes_step(&trace(&line), &["Exclude"]), "{}", &line[..20]);
+    }
+    let closed = format!("State 2: <Exclude(\"{escaped}\"){location}");
+    assert!(ends_with(&trace(&closed), &["Exclude"]));
 }
