@@ -82,6 +82,19 @@ impl Kernel {
     pub fn uname(&self) -> Text {
         Text::join(" ", &self.words)
     }
+
+    /// `words` reads `uname(2)` alone and returns the six words that [`Kernel::read`] holds: the
+    /// machine word again as the processor word, and each word `unknown` read as empty.
+    ///
+    /// # Errors
+    ///
+    /// `uname(2)` fails.
+    pub fn words() -> io::Result<[Text; 6]> {
+        let uname = uname()?;
+        let [.., machine] = &uname;
+        let processor = machine.clone();
+        Ok(Self::new(uname, processor, 0, [0, 0]).words)
+    }
 }
 
 /// `uname` decodes the five `uname(2)` words as UTF-8, keeping each undecodable byte as a surrogate

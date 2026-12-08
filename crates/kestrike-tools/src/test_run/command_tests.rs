@@ -44,3 +44,61 @@ fn the_watchdog_reads_the_texts_python_s_float_reads() {
         assert!(float(&Text::from(nan)).is_some_and(f64::is_nan), "{nan}");
     }
 }
+
+/// A signal recorded ahead of the ending turns a step's refusal into the interruption, and leaves a
+/// fault, as a group that cannot be stopped, at code 2 with its own words.
+#[test]
+fn a_recorded_signal_keeps_a_fault_and_interrupts_a_refusal() {
+    let environ = crate::environ::Environ::new();
+    let interrupt = crate::process::Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let quiet = || Ok(());
+    let fallback = || Text::from("local-1-2");
+    let host = || Err(Text::from("no host"));
+    let process = super::Process {
+        environ: &environ,
+        interrupt: &interrupt,
+        quiet: &quiet,
+        fallback: &fallback,
+        host: &host,
+    };
+    let fault = Text::from("rejected input: supervise: the group of 7 cannot be stopped");
+    for (fault_ending, exit, line) in [
+        (true, 2, fault.to_string()),
+        (
+            false,
+            5,
+            "interruption: interrupted by signal 15".to_owned(),
+        ),
+    ] {
+        let request = super::Request {
+            test: Text::from("t"),
+            package: Text::from("p"),
+            cargo: "cargo".into(),
+            artifacts: std::path::PathBuf::from("/nonexistent"),
+            run_id: None,
+            lane: "local".to_owned(),
+        };
+        let reproduction = super::Reproduction {
+            target: Text::from("lib"),
+            attempts: 1u64.into(),
+            watchdog: 30.0,
+            release: false,
+        };
+        let mut run = super::Run::reproducing(request, reproduction, &interrupt, &environ);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = super::ending(
+            &mut run,
+            &process,
+            (super::REJECTED, fault_ending),
+            &fault,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(
+            (code, String::from_utf8_lossy(&out).into_owned()),
+            (exit, format!("{line}\n")),
+            "fault {fault_ending}"
+        );
+    }
+}

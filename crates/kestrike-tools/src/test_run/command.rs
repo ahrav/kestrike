@@ -129,17 +129,12 @@ fn local() -> Text {
 }
 
 fn host() -> Result<Host, Text> {
-    let kernel = crate::hardware_host::Kernel::read()
+    let words = crate::hardware_host::Kernel::words()
         .map_err(|error| text!("the host's uname: ", error.to_string()))?;
-    let cpu = crate::cpuinfo::cpu_model(
-        None,
-        Path::new("/proc"),
-        kernel.machine(),
-        kernel.processor(),
-    )
-    .map_err(|error| text!("/proc/cpuinfo: ", error.to_string()))?;
+    let cpu = crate::cpuinfo::cpu_model(None, Path::new("/proc"), &words[4], &words[5])
+        .map_err(|error| text!("/proc/cpuinfo: ", error.to_string()))?;
     Ok(Host {
-        uname: kernel.uname(),
+        uname: Text::join(" ", &words),
         cpu,
     })
 }
@@ -227,6 +222,7 @@ pub fn reproduce(
     } else {
         steps(&mut run, process, &attempts, watchdog)
     };
+    let fault = matches!(stopped, Err(Stop::Fault(_)));
     let (code, message) = match stopped {
         Ok(()) => (
             NOT_REPRODUCED,
@@ -235,7 +231,7 @@ pub fn reproduce(
         Err(Stop::Refused { code, reason }) => (code, text!(result(code), ": ", reason)),
         Err(Stop::Fault(words)) => (REJECTED, text!(rejected(), words)),
     };
-    ending(&mut run, process, code, &message, out, err)
+    ending(&mut run, process, (code, fault), &message, out, err)
 }
 
 /// `steps` runs `open`, `resolve`, `build`, `select` and then the attempts from 1 to `attempts`, each
@@ -281,11 +277,12 @@ fn interrupted(signal: i32) -> Stop {
 
 /// `ending` reads the signal record after `quiet` returns. It passes [`REJECTED`] to [`finish`] if
 /// `quiet` fails; if `quiet` succeeds, a recorded signal overrides the supplied code and message
-/// only when `code != INTERRUPTED`.
+/// only when `code != INTERRUPTED` and the ending is no fault, so a fault such as a group that
+/// cannot be stopped keeps its code 2 and its words.
 fn ending(
     run: &mut Run<'_>,
     process: &Process<'_>,
-    code: i32,
+    (code, fault): (i32, bool),
     message: &Text,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -299,7 +296,7 @@ fn ending(
                 error.to_string()
             ),
         ),
-        (Ok(()), Some(signal)) if code != INTERRUPTED => (
+        (Ok(()), Some(signal)) if code != INTERRUPTED && !fault => (
             INTERRUPTED,
             text!(result(INTERRUPTED), ": interrupted by signal ", signal),
         ),
