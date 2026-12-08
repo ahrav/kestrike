@@ -22,8 +22,7 @@ fn no_python3_on_the_path_ends_the_check_at_the_start() {
         )
     );
     assert!(!tree.started());
-    let mut control = Tree::new("python");
-    control.models("runner", &ALL);
+    let control = Tree::new("python");
     assert_eq!(control.check(), lines(&[]));
     control.asked();
 }
@@ -49,7 +48,6 @@ fn answers_closed_between_two_cited_files_end_the_check() {
 fn a_child_that_exits_other_than_0_at_the_close_ends_a_passing_check() {
     let mut tree = Tree::new("close-exit");
     tree.env.push(("LINKS_EXIT".into(), "3".into()));
-    tree.models("runner", &ALL);
     assert_eq!(
         tree.check(),
         ended("the check stopped: `python3` exited 3 once its input closed")
@@ -59,16 +57,14 @@ fn a_child_that_exits_other_than_0_at_the_close_ends_a_passing_check() {
 
 #[test]
 fn a_model_path_with_a_nul_reads_as_outside_the_tree() {
-    let mut tree = Tree::new("nul");
+    let tree = Tree::new("nul");
     tree.enroll(string("tla/\u{0}.tla"), false);
-    tree.models("runner", &ALL);
     let refusal = "tla/\u{0}.tla: an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
                    the TLC runner reads its models";
     assert_eq!(tree.check(), lines(&[refusal]));
     tree.asked();
-    let mut control = Tree::new("nul-control");
+    let control = Tree::new("nul-control");
     control.enroll(string("tla/Absent.tla"), false);
-    control.models("runner", &ALL);
     assert_eq!(
         control.check(),
         ended("tla/Absent.tla cannot be read: No such file or directory (os error 2)")
@@ -186,7 +182,6 @@ fn a_line_that_ends_the_check_stands_where_the_close_then_fails() {
     let mut tree = Tree::new("line-then-close");
     tree.env.push(("LINKS_EXIT".into(), "3".into()));
     fs::write(tree.path("tla/Identity.tla"), b"\xff").expect("the model is written");
-    tree.models("runner", &ALL[..1]);
     assert_eq!(
         tree.check(),
         ended("tla/Identity.tla cannot be read: invalid utf-8 sequence of 1 bytes from index 0")
@@ -256,8 +251,7 @@ fn a_probe_that_says_stop_before_the_start_starts_no_child() {
     assert_eq!(tree.check_with(&mut || true), Outcome::Stopped);
     assert!(!tree.started());
     assert!(!tree.ended_at_input_end());
-    let mut control = Tree::new("stop-first-control");
-    control.models("runner", &ALL);
+    let control = Tree::new("stop-first-control");
     assert_eq!(control.check_with(&mut || false), lines(&[]));
     control.asked();
     assert!(control.ended_at_input_end());
@@ -282,7 +276,6 @@ fn a_close_that_fails_behind_refusals_ends_the_check_in_their_place() {
         let row = rows[at].clone();
         rows.push(row);
     });
-    tree.models("runner", &ALL);
     assert_eq!(
         tree.check(),
         ended("the check stopped: `python3` exited 3 once its input closed")
@@ -292,8 +285,7 @@ fn a_close_that_fails_behind_refusals_ends_the_check_in_their_place() {
 
 #[test]
 fn the_probe_is_asked_before_the_start_and_before_each_request() {
-    let mut tree = Tree::new("probe-count");
-    tree.models("runner", &ALL);
+    let tree = Tree::new("probe-count");
     let mut calls = 0_usize;
     let outcome = tree.check_with(&mut || {
         calls += 1;

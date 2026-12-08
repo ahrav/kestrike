@@ -685,11 +685,15 @@ fn a_refused_load_answer_stops_and_reaps_the_child() {
             SHAPE,
         ),
         (
-            "{\"n\": 0, \"failed\": {\"file\": \"tla/check.py\", \"kind\": \"exit\", \"class\": \"X\", \"text\": \"t\"}}\n",
+            "{\"n\": 0, \"failed\": {\"file\": \"scripts/judge-verus.py\", \"kind\": \"exit\", \"class\": \"X\", \"text\": \"t\"}}\n",
             SHAPE,
         ),
         (
-            "{\"n\": 0, \"step\": \"read\", \"failed\": {\"file\": \"tla/check.py\", \"text\": \"t\"}}\n",
+            "{\"n\": 0, \"step\": \"read\", \"failed\": {\"file\": \"scripts/judge-verus.py\", \"text\": \"t\"}}\n",
+            SHAPE,
+        ),
+        (
+            "{\"n\": 0, \"failed\": {\"file\": \"tla/check.py\", \"text\": \"t\"}}\n",
             SHAPE,
         ),
         (
@@ -1366,71 +1370,63 @@ fn a_refused_answer_stops_and_reaps_the_child() {
     let json = "an answer of `python3` is no JSON: ";
     let twice = "`python3` wrote more than one answer to a request";
     let rows = [
-        ('c', "not json\n", json),
-        ('c', "{\"n\": 1, \"ok\": [], \"ok\": []}\n", json),
-        ('c', "{\"n\": 1, \"ok\": 7}\n", SHAPE),
-        ('c', "{\"n\": 1, \"ok\": [7]}\n", SHAPE),
-        ('c', "{\"n\": 1, \"ok\": [[\"A\", 1]]}\n", SHAPE),
-        ('c', "{\"n\": 1}\n", SHAPE),
-        ('c', "{\"n\": \"1\", \"ok\": []}\n", SHAPE),
-        ('c', "{\"n\": 1, \"ok\": [], \"extra\": 1}\n", SHAPE),
-        ('c', "{\"n\": 1, \"ok\": [], \"step\": \"bad\"}\n", SHAPE),
+        ("not json", json),
         (
-            'c',
-            "{\"n\": 1, \"ok\": [], \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
+            "{\"n\": 1, \"ok\": {\"code\": \"x\", \"masked\": \"y\"}, \"ok\": {\"code\": \"x\", \"masked\": \"y\"}}",
+            json,
+        ),
+        ("{\"n\": 1, \"ok\": 7}", SHAPE),
+        ("{\"n\": 1}", SHAPE),
+        (
+            "{\"n\": \"1\", \"ok\": {\"code\": \"x\", \"masked\": \"y\"}}",
             SHAPE,
         ),
         (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\", \"text\": \"\"}}\n",
+            "{\"n\": 1, \"ok\": {\"code\": \"x\", \"masked\": \"y\"}, \"extra\": 1}",
             SHAPE,
         ),
         (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\", \"more\": 1}}\n",
+            "{\"n\": 1, \"ok\": {\"code\": \"x\", \"masked\": \"y\"}, \"step\": \"read\"}",
             SHAPE,
         ),
         (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"exit\", \"class\": \"X\"}}\n",
+            "{\"n\": 1, \"ok\": {\"code\": \"x\", \"masked\": \"y\"}, \"failed\": {\"kind\":\"type\",\"class\":\"list\"}}",
             SHAPE,
         ),
         (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"other\", \"class\": \"X\", \"text\": \"\"}}\n",
+            "{\"n\": 1, \"step\":\"read\", \"failed\": {\"kind\":\"type\",\"class\":\"list\",\"text\":\"\"}}",
             SHAPE,
         ),
-        ('c', "{\"n\": 2, \"ok\": []}\n", NUMBER),
-        ('c', "{\"n\": 0, \"ok\": []}\n", NUMBER),
         (
-            'c',
-            "{\"n\": 1, \"ok\": []}\n{\"n\": 2, \"ok\": []}\n",
+            "{\"n\": 1, \"step\":\"read\", \"failed\": {\"kind\":\"exit\",\"class\":\"X\"}}",
+            SHAPE,
+        ),
+        (
+            "{\"n\": 1, \"step\":\"read\", \"failed\": {\"kind\":\"reading\",\"class\":\"X\",\"text\":\"t\"}}",
+            SHAPE,
+        ),
+        (
+            "{\"n\": 1, \"step\":\"read\", \"failed\": {\"kind\":\"other\",\"class\":\"X\",\"text\":\"t\"}}",
+            SHAPE,
+        ),
+        (
+            "{\"n\": 2, \"ok\": {\"code\": \"x\", \"masked\": \"y\"}}",
+            NUMBER,
+        ),
+        (
+            "{\"n\": 0, \"ok\": {\"code\": \"x\", \"masked\": \"y\"}}",
+            NUMBER,
+        ),
+        (
+            "{\"n\": 1, \"ok\": {\"code\": \"x\", \"masked\": \"y\"}}\n{\"n\": 2, \"ok\": {\"code\": \"x\", \"masked\": \"y\"}}",
             twice,
         ),
-        (
-            'c',
-            "{\"n\": 1, \"step\": \"other\", \"failed\": {\"kind\": \"exception\", \"class\": \"X\", \"text\": \"t\"}}\n",
-            SHAPE,
-        ),
-        ('c', "{\"n\": 2}\n", NUMBER),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"exception\", \"class\": \"X\", \"text\": \"t\", \"more\": 1}}\n",
-            SHAPE,
-        ),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"pair\"}}\n",
-            ANSWERED_PAIR,
-        ),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"pair\", \"class\": \"X\"}}\n",
-            SHAPE,
-        ),
+        ("{\"n\": 2}", NUMBER),
+        ("{\"n\": 1, \"failed\": {\"kind\":\"pair\"}}", ANSWERED_PAIR),
     ];
-    for (_, answer, refusal) in rows {
-        let stand = Stand::new("links-refused", ONE_THEN_STAY, &[LOADED, answer]);
+    for (answer, refusal) in rows {
+        let answer = format!("{answer}\n");
+        let stand = Stand::new("links-refused", ONE_THEN_STAY, &[LOADED, &answer]);
         let (mut links, pid, started) = stand.loaded();
         let asked = Instant::now();
         let outcome = file(&mut links, &text("x"));
@@ -2616,25 +2612,34 @@ impl Host {
 
 #[test]
 fn the_host_s_python_runs_the_question_through_one_session() {
-    let host = Host::new("links-host-session");
-    let Ok(Started::Loaded(mut links)) = host.start() else {
-        panic!("the question loads the judge");
-    };
-    let named = host.root().join(OsStr::from_bytes(b"a\xff.rs"));
-    fs::write(&named, "fn a() {}\n").expect("the file is written");
-    assert_eq!(
-        links.file(&text("a.rs"), &named),
-        Ok(Ok(Source {
-            code: text("fn a() {}\n"),
-            masked: text("fn a() {}\n"),
-        }))
-    );
-    let undecoded = host.root().join("b.rs");
-    fs::write(&undecoded, b"fn b() { \xff }\n").expect("the file is written");
-    let read = links.file(&text("b.rs"), &undecoded);
-    assert!(
-        matches!(read, Ok(Err((Half::Read, Failed::Exception { .. })))),
-        "{read:?}"
-    );
-    assert_eq!(links.close(), Ok(()));
+    for present in [false, true] {
+        let host = Host::new("links-host-session");
+        let root = host.root();
+        if present {
+            fs::create_dir(root.join("tla")).unwrap();
+            std::io::Write::write_all(&mut fs::File::create_new(root.join("tla/check.py")).unwrap(), b"open(__file__ + '.started', 'w').close()\nraise RuntimeError('unexpected runner load')\n").unwrap();
+        }
+        let Ok(Started::Loaded(mut links)) = host.start() else {
+            panic!("the question loads the judge");
+        };
+        let named = host.root().join(OsStr::from_bytes(b"a\xff.rs"));
+        fs::write(&named, "fn a() {}\n").expect("the file is written");
+        assert_eq!(
+            links.file(&text("a.rs"), &named),
+            Ok(Ok(Source {
+                code: text("fn a() {}\n"),
+                masked: text("fn a() {}\n"),
+            }))
+        );
+        let undecoded = host.root().join("b.rs");
+        fs::write(&undecoded, b"fn b() { \xff }\n").expect("the file is written");
+        let read = links.file(&text("b.rs"), &undecoded);
+        assert!(
+            matches!(read, Ok(Err((Half::Read, Failed::Exception { .. })))),
+            "{read:?}"
+        );
+        assert_eq!(links.close(), Ok(()));
+        assert!(root.join("scripts/judge-verus.py.started").is_file());
+        assert!(!root.join("tla/check.py.started").exists());
+    }
 }
