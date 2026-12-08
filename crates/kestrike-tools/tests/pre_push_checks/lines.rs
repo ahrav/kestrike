@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use kestrike_tools::hook::{Check, Failure, Plan};
 
 use super::repository::{Repository, STUB, ZERO, child, id};
+use super::sent::tracks_an_unrelated_root;
 
 /// `fixture` is the self-test's base: the selection, admission and reconciliation scripts as stubs, a
 /// Verus inventory that names `crates/v.rs`, a plain Rust file and the test inventory, with
@@ -202,6 +203,7 @@ fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check(
     }
     let (repository, _) = fixture("no-base");
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     let head = repository.commit(&[(
         "crates/plain.rs",
         "#[test]\n#[ignore = \"slow\"]\nfn churn() {}\n",
@@ -649,10 +651,15 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
     let traced = std::fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = traced
         .lines()
-        .filter(|line| line.contains("cat-file") && line.contains(" -e "))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
+    let named = |verb: &str, name: &str| {
+        lookups
+            .iter()
+            .any(|line| line.contains(verb) && line.contains(name))
+    };
     assert!(
-        lookups.iter().any(|line| line.contains("^{commit}")),
+        named("cat-file -e", "^{commit}") && named("ls-tree", "verification/models/links.json"),
         "{traced}"
     );
     assert!(
@@ -695,6 +702,7 @@ fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts(
         let head = repository.commit(&[(edited, "edited\n")]);
         if !based {
             repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| repository.git(args));
         }
         let trace = repository.top.join("../trace");
         repository.in_child_with(
@@ -713,11 +721,11 @@ fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts(
         let traced = std::fs::read_to_string(&trace).expect("the trace reads");
         let lookups: Vec<&str> = traced
             .lines()
-            .filter(|line| line.contains("trace: built-in: git cat-file -e"))
+            .filter(|line| line.contains("trace: built-in: git "))
             .collect();
         assert!(
             !lookups.is_empty(),
-            "{name}: the trace records the plan's presence reads: {traced}"
+            "{name}: the trace records the plan's reads: {traced}"
         );
         assert_eq!(
             lookups

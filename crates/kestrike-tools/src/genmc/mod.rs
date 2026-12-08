@@ -2,10 +2,14 @@
 //! `#[path]`; [`sources::package_sources`] lists those files.
 
 pub mod case;
+pub mod command;
 pub mod correspondence;
 pub mod evidence;
+#[cfg(target_os = "linux")]
+pub mod identity;
 pub mod input;
 pub mod names;
+pub mod profile;
 pub mod refusal;
 pub mod sources;
 pub mod transcription;
