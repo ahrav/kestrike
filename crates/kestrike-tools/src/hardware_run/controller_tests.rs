@@ -36,6 +36,7 @@ fn controller_role() {
     answer
         .write_all(&fs::read(place.join("answer")).unwrap())
         .unwrap();
+    fs::write(place.join("answered"), "").unwrap();
     match mode.as_str() {
         "answer" => {}
         "silent" => thread::sleep(LIMIT),
@@ -392,7 +393,7 @@ fn fifo(path: &Path) {
 
 fn spawned(standin: &Standin) -> Child {
     let words = shell::split(&standin.command()).unwrap();
-    Command::new(words[0].to_os().unwrap())
+    let child = Command::new(words[0].to_os().unwrap())
         .args(words[1..].iter().map(|word| word.to_os().unwrap()))
         .args(["contain", "{}"])
         .stdin(Stdio::null())
@@ -400,7 +401,13 @@ fn spawned(standin: &Standin) -> Child {
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
-        .unwrap()
+        .unwrap();
+    let begun = Instant::now();
+    while !standin.place().join("answered").exists() {
+        assert!(begun.elapsed() < LIMIT, "the role writes its answer");
+        thread::sleep(Duration::from_millis(5));
+    }
+    child
 }
 
 fn killed(child: &mut Child) {
