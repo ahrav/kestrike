@@ -159,6 +159,7 @@ impl Lane {
         let bin = lane.bin();
         made(&bin);
         made(&dir.join("tmp"));
+        lane.tree.create(Path::new("git-config"), b"")?;
         executable(&bin.join("cargo"), STUB_CARGO);
         executable(&bin.join("rustc"), STUB_RUSTC);
         let mut env = vec![(OsString::from("PATH"), led_by(&bin))];
@@ -244,6 +245,8 @@ impl Lane {
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .env("RUNNER_TRACKING_ID", self.marker())
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.path("git-config"))
             .env_remove("WEAKEN_BUILD_RECORD")
             .env_remove("BASH_ENV")
             .env_remove("SHELLOPTS")
@@ -617,16 +620,16 @@ pub(crate) fn own_path() -> OsString {
     std::env::var_os("PATH").expect("the test process has a PATH")
 }
 
-/// `removed` holds for each inherited name [`Lane::command`] takes out by its form: a `STUB_`
-/// control of the stand-ins, an exported Bash function `BASH_FUNC_<name>`, and a runner Cargo
-/// reads for a target, `CARGO_TARGET_<TRIPLE>_RUNNER`.
 fn removed(name: &OsStr) -> bool {
     let name = name.as_encoded_bytes();
     let runner = name
         .strip_prefix(b"CARGO_TARGET_")
         .and_then(|rest| rest.strip_suffix(b"_RUNNER"))
         .is_some_and(|triple| !triple.is_empty());
-    runner || name.starts_with(b"STUB_") || name.starts_with(b"BASH_FUNC_")
+    runner
+        || name.starts_with(b"STUB_")
+        || name.starts_with(b"BASH_FUNC_")
+        || name.starts_with(b"GIT_")
 }
 
 pub(crate) fn marker() -> String {

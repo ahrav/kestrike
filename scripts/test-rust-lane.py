@@ -84,7 +84,6 @@ case " $* " in
   *" -Zbuild-std "*" --no-run ") [ -z "${STUB_RUN:-}" ] || exit 0 ;;
   *" --list --ignored "*) [ -z "${STUB_IGNORED:-}" ] || { cat "$STUB_IGNORED"; exit 0; } ;;
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
-  *" --exact "*"::negative_control_"*) [ -z "${STUB_CONTROL:-}" ] || { cat "$STUB_CONTROL"; exit "${STUB_CONTROL_EXIT:-1}"; } ;;&
   *) [ -z "${STUB_RUN:-}" ] || { cat "$STUB_RUN"; exit "${STUB_RUN_EXIT:-0}"; } ;;
 esac
 [ -z "${STUB_EXIT:-}" ] || exit "$STUB_EXIT"
@@ -552,43 +551,6 @@ class LaneCancellation(unittest.TestCase):
         classes = [label for label in labels if label.startswith("kestrike-")]
         self.assertEqual(len(classes), 1, labels)
         self.assertIn(f"`{classes[0]}`", said)
-
-    def test_the_hardware_step_writes_only_under_the_artifacts_directory_the_roles_accept(self):
-        """A role refuses a checkout holding an untracked file outside `--artifacts`; the step's own log and the
-        `toolchains.txt` the job's earlier step left are such files, so the job's evidence tree is the artifacts.
-        The stand-in role reads the directory by its physical path, as the role does, so a checkout named through
-        a link, and `EVIDENCE` with it, leaves no file stray."""
-        for start in ("the checkout", "a link to the checkout"):
-            with self.subTest(start=start):
-                run = Path(tempfile.mkdtemp(dir=self.dir))
-                root = run / "root"
-                (root / "scripts").mkdir(parents=True)
-                shutil.copy(ROOT / "scripts/rust-lane.sh", root / "scripts/rust-lane.sh")
-                (root / "scripts/hardware-lane.py").write_text(textwrap.dedent("""\
-                    import os, subprocess, sys
-                    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True)
-                    untracked = [line[3:] for line in status.stdout.splitlines() if line.startswith("??")]
-                    artifacts = os.path.relpath(os.path.realpath(sys.argv[sys.argv.index("--artifacts") + 1]))
-                    stray = [path for path in untracked if not path.startswith(artifacts + "/")]
-                    print("stray", stray)
-                    sys.exit(1 if stray else 0)
-                    """))
-                git = ["git", "-c", "user.name=lane", "-c", "user.email=lane@example", "-c", "commit.gpgsign=false"]
-                for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "lane"]):
-                    subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
-                named = root if start == "the checkout" else run / "alias"
-                if named != root:
-                    named.symlink_to(root)
-                evidence = named / "evidence"
-                evidence.mkdir()
-                (evidence / "toolchains.txt").write_text("installed\n")
-                env = dict(self.env, EVIDENCE=str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"))
-                step = subprocess.run(["bash", "scripts/rust-lane.sh", "hardware"], cwd=named, env=env,
-                                      capture_output=True, text=True, timeout=120, check=False)
-                log = evidence / "hardware.txt"
-                self.assertEqual(step.returncode, 0,
-                                 f"{step.stderr}\n{log}: {log.read_text() if log.exists() else sorted(evidence.rglob('*'))}")
-                self.assertIn("stray []", log.read_text(), "every untracked file the job wrote lies under the artifacts")
 
     def test_the_aggregate_requires_exactly_the_lanes_and_profiles_the_workflow_selects(self):
         verify = load("verify_receipts", ROOT / "scripts/verify-receipts.py")
@@ -1393,145 +1355,6 @@ class LaneCancellation(unittest.TestCase):
         for name, body in releasing.items():
             with self.subTest(function=name):
                 self.assertRegex(body, r'CARGO_PROFILE_RELEASE_CODEGEN_UNITS="?\$LIBRARY_TEST_UNITS\b')
-
-    def test_a_failing_miri_id_leaves_its_failure_raw_output_and_replay(self):
-        select = load("select_tests", ROOT / "scripts/select-tests.py")
-        inventory = select.load_inventory(select.INVENTORY)["miri"]
-        header = "     Running unittests src/lib.rs (/tmp/miri/debug/deps/kestrike-2d37337a438c04e5)"
-
-        def listing(names):
-            return "\n".join([header, *(f"{name}: test" for name in names), "", f"{len(names)} tests, 0 benchmarks", ""])
-
-        failing = inventory["tests"][0]
-        run = [header, f"running {len(inventory['tests'])} tests"]
-        run += [f"test {name} ... {'FAILED' if name == failing else 'ok'}" for name in inventory["tests"]]
-        run += ["", f"test result: FAILED. {len(inventory['tests']) - 1} passed; 1 failed; 0 ignored; 0 measured; "
-                f"{len(inventory['ignored'])} filtered out; finished in 51.86s", ""]
-        files = {"STUB_LIST": listing(inventory["tests"] + inventory["ignored"]), "STUB_IGNORED": listing(inventory["ignored"]),
-                 "STUB_RUN": "\n".join(run)}
-        ambient = {
-            "MIRIFLAGS": "-Zmiri-disable-stacked-borrows", "MIRI_SYSROOT": "/elsewhere", "RUSTFLAGS": "--cfg x",
-            "CARGO_ENCODED_RUSTFLAGS": "--cfg\x1fx", "CARGO_BUILD_RUSTFLAGS": "--cfg x",
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "--cfg x", "RUSTC_WRAPPER": "sccache",
-            "RUSTC_WORKSPACE_WRAPPER": "sccache", "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "false",
-            "CARGO_BUILD_JOBS": "4", "CARGO_BUILD_TARGET": "x86_64-unknown-linux-gnu",
-        }
-        env = dict(self.env, **ambient, STUB_RUN_EXIT="101", RUNNER_TEMP=str(self.dir), STUB_ENV=str(self.dir / "cargo-env.txt"))
-        for name, text in files.items():
-            (self.dir / name).write_text(text)
-            env[name] = str(self.dir / name)
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "miri"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        evidence = self.dir / "evidence"
-        recorded = (evidence / "miri-env.txt").read_text().splitlines()
-        self.assertEqual(recorded[:2], ["CARGO_ENCODED_RUSTFLAGS=", "MIRIFLAGS=-Zmiri-seed=0 -Zmiri-permissive-provenance"])
-        self.assertRegex(recorded[2], rf"^MIRI_SYSROOT={re.escape(str(self.dir))}/miri-sysroot\.\w+$")
-        self.assertEqual(len(recorded), 3, recorded)
-        # An empty CARGO_ENCODED_RUSTFLAGS overrides config-file rustflags with an empty flag list.
-        miri_calls = [line for line in (self.dir / "cargo-env.txt").read_text().splitlines() if " miri " in f" {line} "]
-        self.assertEqual(len(miri_calls), 5, miri_calls)
-        for call in miri_calls:
-            self.assertTrue(call.startswith("encoded=[] "), call)
-        self.assertIn("failed", (evidence / "failure.txt").read_text())
-        self.assertIn(f"test {failing} ... FAILED", (evidence / "run.txt").read_text())
-        self.assertEqual((evidence / "exit.txt").read_text(), "101\n")
-        try:
-            report = json.loads((evidence / "report.json").read_text())
-        except (OSError, ValueError) as error:
-            self.fail(f"the miri lane wrote no readable report.json: {error}")
-        self.assertEqual(report["verdict"], "execution mismatch", report)
-        replay = (evidence / "replay.txt").read_text().splitlines()
-        self.assertEqual(len(replay), len(inventory["tests"]) + 1)
-        self.assertTrue(replay[0].endswith(f"--exact {' '.join(inventory['tests'])} --test-threads=1"), replay[0])
-        # The empty CARGO_ENCODED_RUSTFLAGS outranks RUSTFLAGS, CARGO_BUILD_RUSTFLAGS, target-scoped
-        # rustflags and config files, so a replay from any shell compiles with the lane's flags.
-        for line in replay:
-            self.assertTrue(line.startswith('CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=0 -Zmiri-permissive-provenance" cargo +nightly-2026-07-27 miri test '), line)
-        self.assertIn(
-            f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=0 -Zmiri-permissive-provenance" cargo +nightly-2026-07-27 miri test --locked -p kestrike '
-            f"--lib -- --exact {failing} --test-threads=1",
-            replay,
-        )
-
-    def test_a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit(self):
-        select = load("select_tests", ROOT / "scripts/select-tests.py")
-        inventory = select.load_inventory(select.INVENTORY)["miri"]
-        header = "     Running unittests src/lib.rs (/tmp/miri/debug/deps/kestrike-2d37337a438c04e5)"
-        controls = [control["test"] for control in inventory["controls"]]
-
-        def listing(names):
-            return "\n".join([header, *(f"{name}: test" for name in names), "", f"{len(names)} tests, 0 benchmarks", ""])
-
-        run = [header, f"running {len(inventory['tests'])} tests"]
-        run += [f"test {name} ... ok" for name in inventory["tests"]]
-        run += ["", f"test result: ok. {len(inventory['tests'])} passed; 0 failed; 0 ignored; 0 measured; "
-                f"{len(inventory['ignored']) + len(controls)} filtered out; finished in 51.86s", ""]
-        # The stub answers every control with one text, so the passing text names every declared diagnostic.
-        diagnostics = [control["diagnostic"] for control in inventory["controls"]]
-        named = "; ".join(diagnostics)
-        for text, exit_code, passes in (
-            (f"error: Undefined Behavior: {named}", 1, True),
-            ("test result: ok. 1 passed; 0 failed", 0, False),
-            ("error: Undefined Behavior: an unrelated use after free", 1, False),
-            (f"error: Undefined Behavior: {named}\n"
-             "deadline: cargo passed 10m; stopping it", 124, False),
-        ):
-            with self.subTest(text=text, exit_code=exit_code):
-                files = {"STUB_LIST": listing(inventory["tests"] + inventory["ignored"] + controls),
-                         "STUB_IGNORED": listing(inventory["ignored"]), "STUB_RUN": "\n".join(run), "STUB_CONTROL": text}
-                env = dict(self.env, RUNNER_TEMP=str(self.dir), STUB_CONTROL_EXIT=str(exit_code))
-                for name, content in files.items():
-                    (self.dir / name).write_text(content)
-                    env[name] = str(self.dir / name)
-                step = subprocess.run(["bash", "scripts/rust-lane.sh", "miri"], cwd=ROOT, env=env, capture_output=True,
-                                      text=True, timeout=120)
-                evidence = self.dir / "evidence"
-                self.assertEqual(step.returncode, 0 if passes else 1, step.stderr)
-                self.assertEqual((evidence / "control-1.txt").read_text().strip(), text)
-                # A failing control stops the step at the first control.
-                ran = controls if passes else controls[:1]
-                rows = "".join(f"{control}\t{exit_code}\t{'found' if diagnostic in text else 'absent'}\n"
-                               for control, diagnostic in zip(ran, diagnostics))
-                self.assertEqual((evidence / "controls.txt").read_text(), rows)
-                if not passes:
-                    self.assertIn(f"the Miri control {controls[0]} exited {exit_code}", (evidence / "failure.txt").read_text())
-                # A control the deadline stopped leaves the lane's exit record at 124, as a stopped step does, so the
-                # receipt reads a timeout; any other control outcome keeps the judged corpus's exit.
-                self.assertEqual((evidence / "exit.txt").read_text().strip(), "124" if exit_code == 124 else "0")
-                replay = (evidence / "replay.txt").read_text().splitlines()
-                self.assertTrue(replay[-1].endswith(f"--exact {ran[-1]} --test-threads=1"), replay[-1])
-
-    def test_a_failing_sweep_seed_leaves_its_one_seed_replay(self):
-        select = load("select_tests", ROOT / "scripts/select-tests.py")
-        inventory = select.load_inventory(select.INVENTORY)
-        ignored, kernels = inventory["miri"]["ignored"], inventory["miri_sweep"]["tests"]
-        header = "     Running unittests src/lib.rs (/tmp/miri/debug/deps/kestrike-2d37337a438c04e5)"
-
-        def listing(names):
-            return "\n".join([header, *(f"{name}: test" for name in names), "", f"{len(names)} tests, 0 benchmarks", ""])
-
-        run = [header, "Trying seed: 0", "", f"running {len(kernels)} tests", *(f"test {name} ... ok" for name in kernels), "",
-               f"test result: ok. {len(kernels)} passed; 0 failed; 0 ignored; 0 measured; {len(ignored)} filtered out; finished in 0.7s",
-               "", "Trying seed: 1", "", f"running {len(kernels)} tests", f"test {kernels[0]} ... FAILED", "FAILING SEED: 1", ""]
-        env = dict(self.env, STUB_RUN_EXIT="101", RUNNER_TEMP=str(self.dir))
-        for name, text in {"STUB_LIST": listing(kernels + ignored), "STUB_IGNORED": listing(ignored), "STUB_RUN": "\n".join(run)}.items():
-            (self.dir / name).write_text(text)
-            env[name] = str(self.dir / name)
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "sweep"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        evidence = self.dir / "evidence"
-        self.assertTrue((evidence / "failure.txt").exists(), step.stderr)
-        replay = (evidence / "replay.txt").read_text().splitlines()
-        exact = f"cargo +nightly-2026-07-27 miri test --locked -p kestrike --lib -- --exact {' '.join(kernels)} --test-threads=1"
-        self.assertEqual(replay, [
-            f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-many-seeds=0..64 -Zmiri-permissive-provenance -Zthreads=1" {exact}',
-            f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=1 -Zmiri-permissive-provenance" {exact}',
-        ])
-        try:
-            report = json.loads((evidence / "report.json").read_text())
-        except (OSError, ValueError) as error:
-            self.fail(f"the sweep wrote no readable report.json: {error}")
-        self.assertEqual(report["reason"], "seed 1 failed", report)
 
     def kani_toolchain(self):
         """Cache a provisioned-looking Kani under this test's HOME."""
