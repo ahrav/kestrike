@@ -8,17 +8,25 @@
 //! read to their end and the supervisor is reaped or its state is unknown. The supervisor stops
 //! the tool's session when that pipe closes, so the end of this process ends the tool it started.
 //! A start waits for the supervisor itself for the limit's seconds and [`SLACK`] more.
+//!
+//! [`Starts::run`] ends a start early at a signal that [`Terminations::recorded`] returns and at
+//! the end of that wait. It then closes the write end of the supervisor's standard input, waits
+//! up to [`SLACK`] for the supervisor's exit, and only then sends the supervisor SIGKILL and
+//! waits up to [`GRACE`] for its exit.
 
 use std::ffi::{OsStr, OsString};
+use std::io;
 use std::num::NonZeroU32;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::shared::Crash;
+use super::terminations::Terminations;
 use crate::bounded_start::{PREFIX, REAP, REFUSED};
-use crate::process::{self, Interrupt, Interrupted};
+use crate::process::{self, FIRST_PAUSE, GRACE, POLL};
 use crate::text::{Text, text};
 
 /// The link that names the image this process runs, also where a build replaced the file at the
@@ -133,12 +141,17 @@ impl Starts {
     ///   reports a refused start this way.
     /// - A signal ends the supervisor.
     /// - The supervisor passes on more than `limit.bytes()` of standard output.
-    /// - The supervisor still runs after `limit.seconds()` seconds plus [`SLACK`]. `run` kills
-    ///   and reaps the supervisor; the tool's session can outlive that kill.
-    /// - A poll of the supervisor, a read of one of its streams, the start of a reader thread, or
-    ///   the kill or the wait at that deadline fails. `run` then closes the write end of the
-    ///   supervisor's standard input and returns; a supervisor that still runs stops its tool at
-    ///   that close, and stays unreaped behind a failed poll.
+    /// - [`Terminations::recorded`] returns a signal: before the launch, where `run` then starts
+    ///   nothing, or at a poll of [`followed`].
+    /// - [`followed`] returns [`Cut::Late`] after `limit.seconds()` seconds plus [`SLACK`].
+    /// - [`followed`] returns [`Cut::Readers`].
+    /// - A poll of the supervisor fails. `run` then closes the write end of the supervisor's
+    ///   standard input and returns immediately, so a supervisor that still runs stays unreaped
+    ///   and stops its tool at that close.
+    ///
+    /// When [`followed`] returns [`Cut::Signal`], [`Cut::Late`], or [`Cut::Readers`], `run`
+    /// calls [`stopped`], and the crash also says where [`stopped`] left the supervisor unreaped
+    /// or failed.
     pub fn run(
         &self,
         tool: &str,
@@ -148,6 +161,9 @@ impl Starts {
     ) -> Result<Ended, Crash> {
         let crash = |reason: &str| crash(tool, words, reason);
         process::refuse_ignored_sigchld().map_err(|reason| crash(&reason))?;
+        if let Some(signal) = Terminations::recorded() {
+            return Err(crash(&Cut::Signal(signal).reason(limit)));
+        }
         let mut command = Command::new(&self.image);
         command
             .arg(&self.top)
@@ -170,23 +186,24 @@ impl Starts {
             .spawn()
             .map_err(|error| crash(&format!("cannot start: {error}")))?;
         let wait = Duration::from_secs(u64::from(limit.seconds())).saturating_add(SLACK);
-        let captured = process::captured_from(&mut supervisor, wait, &Interrupt::new());
-        // Dropping the handle closes the write end of the supervisor's standard input.
-        drop(supervisor);
-        let output = match captured {
-            Ok(Ok(Some(output))) => output,
-            Ok(Ok(None)) => {
-                return Err(crash(&format!(
-                    "ran past its {} s and its supervisor past {} s more",
-                    limit.seconds(),
-                    SLACK.as_secs()
-                )));
-            }
-            Ok(Err(error)) => return Err(crash(&format!("cannot be followed: {error}"))),
-            Err(Interrupted(signal)) => {
-                return Err(crash(&format!("was interrupted by signal {signal}")));
+        let followed = followed(&mut supervisor, wait);
+        let output = match followed {
+            Ok(output) => output,
+            Err(cut @ Cut::Poll(_)) => return Err(crash(&cut.reason(limit))),
+            Err(cut) => {
+                let left = match stopped(&mut supervisor) {
+                    Ok(true) => String::new(),
+                    Ok(false) => format!(
+                        "; its supervisor is unreaped {} s behind a SIGKILL",
+                        GRACE.as_secs()
+                    ),
+                    Err(error) => format!("; its supervisor cannot be stopped: {error}"),
+                };
+                return Err(crash(&format!("{}{left}", cut.reason(limit))));
             }
         };
+        // Dropping the handle closes the write end of the supervisor's standard input.
+        drop(supervisor);
         let Some(code) = output.status.code() else {
             let signal = output.status.signal().unwrap_or_default();
             return Err(crash(&format!(
@@ -245,4 +262,102 @@ fn crash(tool: &str, words: &[OsString], reason: &str) -> Crash {
         shown = text!(shown, " ", **word);
     }
     Crash::new(text!(shown, " ", *reason))
+}
+
+/// Why [`followed`] returned without the supervisor's output.
+enum Cut {
+    /// The signal [`Terminations::recorded`] returned.
+    Signal(i32),
+    /// The wait passed.
+    Late,
+    /// Signal-mask setup or restoration, reader-thread startup, or a stream read failed.
+    Readers(io::Error),
+    /// `try_wait` failed, so the supervisor's state is unknown.
+    Poll(io::Error),
+}
+
+impl Cut {
+    fn reason(&self, limit: Limit) -> String {
+        match self {
+            Self::Signal(signal) => format!("was interrupted by signal {signal}"),
+            Self::Late => format!(
+                "ran past its {} s and its supervisor past {} s more",
+                limit.seconds(),
+                SLACK.as_secs()
+            ),
+            Self::Readers(error) | Self::Poll(error) => format!("cannot be followed: {error}"),
+        }
+    }
+}
+
+/// `followed` starts one reader thread for stdout and one for stderr, with
+/// [`process::SIGNALS`] blocked in both threads, and polls until `try_wait` has reported the
+/// supervisor's exit and both readers have finished. It keeps a reported status across polls.
+/// Between polls it pauses for [`FIRST_PAUSE`], doubling up to [`POLL`].
+///
+/// # Errors
+///
+/// Each poll that finds the supervisor running or a reader unfinished returns
+/// [`Cut::Signal`] if [`Terminations::recorded`] returns a signal, and otherwise [`Cut::Late`]
+/// once `wait` has elapsed from the clock reading taken after reader setup; a `wait` that the
+/// monotonic clock cannot add to its reading never passes. Both error paths drop the reader
+/// handles, detaching any unfinished readers. `followed` returns [`Cut::Readers`] if a thread
+/// cannot start, if the calling thread's mask cannot be changed or set back, or if a finished
+/// reader returns a read error, and [`Cut::Poll`] if `try_wait` fails.
+fn followed(supervisor: &mut Child, wait: Duration) -> Result<Output, Cut> {
+    let (out, err) = process::blocked(|| {
+        let out = process::drain(supervisor.stdout.take())?;
+        Ok((out, process::drain(supervisor.stderr.take())?))
+    })
+    .and_then(|readers| readers)
+    .map_err(Cut::Readers)?;
+    let cutoff = Instant::now().checked_add(wait);
+    let mut status = None;
+    let mut pause = FIRST_PAUSE;
+    loop {
+        if status.is_none() {
+            status = supervisor.try_wait().map_err(Cut::Poll)?;
+        }
+        if let Some(status) = status
+            && out.is_finished()
+            && err.is_finished()
+        {
+            let stdout = process::joined(out).map_err(Cut::Readers)?;
+            let stderr = process::joined(err).map_err(Cut::Readers)?;
+            return Ok(Output {
+                status,
+                stdout,
+                stderr,
+            });
+        }
+        if let Some(signal) = Terminations::recorded() {
+            return Err(Cut::Signal(signal));
+        }
+        if cutoff.is_some_and(|cutoff| Instant::now() >= cutoff) {
+            return Err(Cut::Late);
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(POLL);
+    }
+}
+
+/// `stopped` closes the write end of `supervisor`'s standard input and polls for its exit for up
+/// to [`SLACK`]. If the supervisor still runs then, `stopped` sends it SIGKILL and polls for up
+/// to [`GRACE`] more. It returns whether a poll reaped the supervisor. A supervisor that an
+/// earlier poll reaped makes `stopped` return `true` at the first check because `try_wait`
+/// returns the stored status.
+///
+/// The caller must be the supervisor's only waiter, so the id that `kill` signals names the
+/// supervisor until a poll of `stopped` reaps it.
+///
+/// # Errors
+///
+/// `stopped` returns the error of a failed poll or of the kill.
+fn stopped(supervisor: &mut Child) -> io::Result<bool> {
+    drop(supervisor.stdin.take());
+    if process::exited_within(supervisor, SLACK, None)?.is_some() {
+        return Ok(true);
+    }
+    supervisor.kill()?;
+    Ok(process::exited_within(supervisor, GRACE, None)?.is_some())
 }
