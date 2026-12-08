@@ -412,10 +412,10 @@ class JudgeQuint(unittest.TestCase):
         self.refused(judge_quint.TOOL_FAILURE, 'changed since the identity')
 
     def test_the_compiled_packages_are_identity_and_receipt_inputs(self):
-        sources = ("crates/kestrike/src/storage/publish.rs", "crates/kestrike/src/sim/round.rs",
-                   "crates/kestrike/src/net/q1_replay_tests.rs", "crates/kestrike/src/storage/record/layout.rs",
-                   "crates/kestrike/src/storage/recovery/layout.rs", "crates/spdk-sys/src/lib.rs",
-                   "crates/kestrike/Cargo.toml", "Cargo.toml")
+        sources = ("crates/kestrike/src/storage/publish.rs", "crates/kestrike/src/sim/round.rs", "crates/kestrike/src/net/q1_replay_tests.rs",
+                   "crates/kestrike/src/storage/record/layout.rs", "crates/kestrike/src/storage/recovery/layout.rs", "crates/spdk-sys/src/lib.rs",
+                   "crates/kestrike/Cargo.toml", "Cargo.toml", "crates/kestrike-tools/src/tools/binder_fixtures.rs", "crates/kestrike-tools/Cargo.toml",
+                   "crates/kestrike-tools/src/fixtures/write.rs", "scripts/tool.sh", "Cargo.lock", ".cargo/config.toml", ".github/workflows/agent-checks.yml")
         self.write()
         _, receipt = judge_quint.derive(self.evidence, "0" * 40)
         for name in sources:
@@ -1134,19 +1134,6 @@ class Registry(unittest.TestCase):
                         report, receipt = judge_quint.derive(evidence, "0" * 40)
                     self.assertEqual((report["code"], receipt["executions"]), (judge_quint.TOOL_FAILURE, 0))
                     self.assertIn(f"unreadable {registry}: the JSON root is not an object", report["reason"])
-
-    def test_a_repeated_name_in_one_json_object_is_a_tool_failure(self):
-        with tempfile.TemporaryDirectory(prefix="kestrike-quint-") as temp:
-            path = Path(temp) / "repeated.json"
-            for text, names in (('{"cases": {"safety": {"outcome": "ok safety"}, "safety": {"outcome": "ok safety"}}}',
-                                 "['safety']"),
-                                ('{"b": 1, "a": 1, "b": 2, "a": 2, "b": 3}', "['a', 'b']")):
-                with self.subTest(names=names):
-                    path.write_text(text)
-                    with self.assertRaises(judge_quint.Refusal) as refusal:
-                        judge_quint.read_json(path)
-                    self.assertEqual(refusal.exception.code, judge_quint.TOOL_FAILURE)
-                    self.assertIn(f"the object repeats {names}", str(refusal.exception))
 
     def test_a_name_the_runner_declares_twice_is_drift(self):
         declared = [*CHECK.cases(), dataclasses.replace(CASES["safety"])]

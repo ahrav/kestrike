@@ -91,7 +91,7 @@ pub struct Trace {
 impl Trace {
     /// A recipe with at least one action makes a directed trace of one step per action; `None` or an empty
     /// recipe makes a seeded trace of `steps` steps. `case` receives the step count and the recipe and returns
-    /// the text of `case.qnt`. `meta` holds the fields of the writer's record that follow `steps`.
+    /// the text of `case.qnt`.
     ///
     /// `name` names the trace directory `<output>/<name>/`, the trace `<output>/<name>.itf.json` and Quint's
     /// `--out-itf ../<name>.itf.json`, so it is one path component that Quint expands nothing in.
