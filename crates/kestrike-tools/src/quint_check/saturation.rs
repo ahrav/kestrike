@@ -109,8 +109,8 @@ fn argv(
     if f.command == Command::Typecheck {
         return Ok(forms::typecheck_argv(quint, "saturation.qnt"));
     }
-    let constants = super::DISPATCH.constants(case)?;
-    let init = constants
+    let init = f
+        .settings
         .entries()
         .iter()
         .find(|(key, _)| key == "INIT")
@@ -121,21 +121,30 @@ fn argv(
             f.name
         )));
     }
-    let Some(invariant) = f.invariant.as_deref() else {
+    let main = format!("{FAMILY_NAME}Case");
+    let invariant = f.invariant.as_deref().unwrap_or_default();
+    let mut argv = forms::verify_argv(quint, directory, port, &main, invariant, None);
+    argv.extend(["--init".into(), init.into()]);
+    if f.invariant.is_none() {
         let tlc = f.command == Command::Tlc;
+        let given = argv
+            .windows(2)
+            .find(|pair| pair[0] == "--step")
+            .map(|pair| pair[1].as_os_str());
         let reason = match f.step.as_deref().filter(|step| !step.is_empty()) {
-            Some(step) if tlc => format!("drops the case's step {step}"),
-            _ if tlc && !f.recipe.is_empty() => "drops the case's recipe".into(),
+            Some(step) if tlc && given != Some(OsStr::new(step)) => {
+                format!("drops the case's step {step}")
+            }
+            _ if tlc && !f.recipe.is_empty() && given != Some(OsStr::new("recipe")) => {
+                "drops the case's recipe".into()
+            }
             _ => "needs an invariant".into(),
         };
         return Err(Refusal(format!(
             "{}: the {FAMILY_NAME} command {reason}",
             f.name
         )));
-    };
-    let main = format!("{FAMILY_NAME}Case");
-    let mut argv = forms::verify_argv(quint, directory, port, &main, invariant, None);
-    argv.extend(["--init".into(), init.into()]);
+    }
     Ok(argv)
 }
 

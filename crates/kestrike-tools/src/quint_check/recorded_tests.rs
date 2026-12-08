@@ -367,7 +367,12 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
             let wanted = format!("{n}: the {name} replay requires committed traces");
             match DISPATCH.inputs(&probe, &source) {
                 Err(refusal) if refusal.to_string() == wanted => continue,
-                _ => {
+                Err(refusal) => {
+                    return Err(format!(
+                        "{n}: the dispatch refuses the inputs for another reason: {refusal}"
+                    ));
+                }
+                Ok(_) => {
                     return Err(format!(
                         "{n}: the dispatch gives inputs the recording has none of"
                     ));
@@ -413,14 +418,13 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     })
 }
 
-/// Prints any notice from [`compare`] for the checkout and returns the recorded case count and
-/// whether the tree's model has its recorded blob.
-pub(super) fn family(document: &str, name: &str) -> Result<(usize, bool), String> {
+/// Prints a notice when the checkout's model blob differs from the recorded blob.
+pub(super) fn family(document: &str, name: &str) -> Result<Compared, String> {
     let compared = compare(document, name, &top())?;
     if let Some(notice) = &compared.notice {
         println!("{notice}");
     }
-    Ok((compared.rows, compared.same))
+    Ok(compared)
 }
 
 fn replaced_at(document: &str, key: &str, digit: &str) -> String {
@@ -454,7 +458,7 @@ fn drifted(document: &str, name: &str, tree_model: &str) -> String {
         .unwrap()
 }
 
-type Change<'w> = &'w dyn Fn(&str, &str) -> String;
+type Change = fn(&str, &str) -> String;
 
 enum Held {
     Always,
@@ -471,8 +475,8 @@ pub(super) fn control(document: &str, name: &str, count: usize) {
         .find(|(path, _)| *path == model_path)
         .unwrap();
     let same = *id == tree_model;
-    assert_eq!(family(document, name), Ok((count, same)), "{name}");
-    controlled(document, name, count, same, &tree_model);
+    let compared = family(document, name);
+    controlled(document, name, count, same, &tree_model, compared);
 }
 
 fn changed_words(name: &str) -> (&'static str, &'static str) {
@@ -483,13 +487,15 @@ fn changed_words(name: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn controlled(document: &str, name: &str, count: usize, same: bool, tree_model: &str) {
-    let (words, changed) = changed_words(name);
-    let entry = DISPATCH
-        .family_checks(&forms::safety(name).unwrap())
-        .unwrap();
+fn controlled(
+    document: &str,
+    name: &str,
+    count: usize,
+    same: bool,
+    tree_model: &str,
+    compared: Result<Compared, String>,
+) {
     let reads = MODEL_WITNESSES.contains(&name);
-    assert_eq!(entry.module.witness_model.is_some(), reads, "{name}");
     let notice = |same: bool| {
         (!same).then(|| {
             format!(
@@ -506,7 +512,7 @@ fn controlled(document: &str, name: &str, count: usize, same: bool, tree_model: 
         })
     };
     let top = top();
-    assert_eq!(compare(document, name, &top), passed(same), "{name}");
+    assert_eq!(compared, passed(same), "{name}");
     let drift = drifted(document, name, tree_model);
     assert_eq!(compare(&drift, name, &top), passed(false), "{name}");
     let violation = r#""expected": "violation""#;
@@ -521,37 +527,40 @@ fn controlled(document: &str, name: &str, count: usize, same: bool, tree_model: 
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
     let changes: [(Change, String, Held); 9] = [
         (
-            &|d, _| d.replacen(r#""lasso": false"#, r#""lasso": true"#, 1),
+            |d, _| d.replacen(r#""lasso": false"#, r#""lasso": true"#, 1),
             "the cases differ from the recorded rows".into(),
             Held::Always,
         ),
         (
-            &|d, _| d.replacen(r#", "deadline": null"#, "", 1),
+            |d, _| d.replacen(r#", "deadline": null"#, "", 1),
             "a case row holds other members than the sixteen fields".into(),
             Held::Always,
         ),
         (
-            &|d, _| d.replacen(words, changed, 1),
+            |d, name| {
+                let (words, changed) = changed_words(name);
+                d.replacen(words, changed, 1)
+            },
             ": the argv differs from the recorded row".into(),
             Held::Always,
         ),
         (
-            &|d, _| flipped(d, r#"["case.qnt", ""#),
+            |d, _| flipped(d, r#"["case.qnt", ""#),
             ": case.qnt differs from its recorded digest".into(),
             Held::Always,
         ),
         (
-            &|d, _| d.replacen(r#"["case.qnt", ""#, r#"["casf.qnt", ""#, 1),
+            |d, _| d.replacen(r#"["case.qnt", ""#, r#"["casf.qnt", ""#, 1),
             ": the input texts differ in name".into(),
             Held::Always,
         ),
         (
-            &|d, name| flipped(d, &format!("\"quint/{name}_check.py\": \"")),
+            |d, name| flipped(d, &format!("\"quint/{name}_check.py\": \"")),
             format!("quint/{name}_check.py is blob "),
             Held::Always,
         ),
         (
-            &|d, _| {
+            |d, _| {
                 d.replacen(
                     r#""blobs": {"#,
                     &format!(r#""blobs": {{"quint/absent.qnt": "{ID}", "#),
@@ -562,12 +571,12 @@ fn controlled(document: &str, name: &str, count: usize, same: bool, tree_model: 
             Held::Always,
         ),
         (
-            &|d, name| flipped(d, &format!("[\"{name}.qnt\", \"")),
+            |d, name| flipped(d, &format!("[\"{name}.qnt\", \"")),
             format!(": {name}.qnt differs from its recorded digest"),
             Held::WhileSame,
         ),
         (
-            &|d, _| d.replacen(r#""expected": "violation""#, r#""expected": "ok""#, 1),
+            |d, _| d.replacen(r#""expected": "violation""#, r#""expected": "ok""#, 1),
             "the cases differ from the recorded rows".into(),
             Held::WhileSameOrStatic,
         ),
@@ -623,14 +632,6 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
         ),
     ];
     let dir = Scratch::new("listing-models");
-    for name in EIGHT {
-        let family = DISPATCH.family_checks(&forms::safety(name).unwrap());
-        let wanted = MODEL_WITNESSES
-            .contains(&name)
-            .then(|| format!("{name}.qnt"));
-        let model = family.unwrap().module.witness_model.map(String::from);
-        assert_eq!(model, wanted, "{name}");
-    }
     for &(name, family) in DISPATCH.0 {
         let wanted = match name {
             "session" => Some("session.qnt".to_string()),
@@ -643,7 +644,7 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
     }
     for &(name, family) in DISPATCH.0 {
         if let Some(file) = family.module.witness_model
-            && !EIGHT.contains(&name)
+            && !MODELS.iter().any(|(model, ..)| *model == name)
         {
             fs::copy(tree().join(file), dir.0.join(file)).unwrap();
         }
@@ -839,11 +840,6 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
         );
     }
     for &name in EIGHT.iter().chain(&SEVEN) {
-        let family = DISPATCH.family_checks(&forms::safety(name).unwrap());
-        assert!(
-            matches!(family.unwrap().binds_traces, Traces::None),
-            "{name}"
-        );
         let path = dir.0.join(format!("{name}.qnt"));
         let mut model = fs::OpenOptions::new()
             .write(true)
@@ -910,10 +906,9 @@ fn a_row_recorded_with_null_texts_holds_only_where_the_dispatch_refuses_its_inpu
     assert!(compare(document, "creation", &top).is_ok());
     let given = document.replacen(r#""texts": null"#, r#""texts": []"#, 1);
     assert_ne!(given, document);
-    assert!(
-        compare(&given, "creation", &top)
-            .unwrap_err()
-            .ends_with("creation-replay: the creation replay requires committed traces")
+    assert_eq!(
+        compare(&given, "creation", &top).unwrap_err(),
+        "creation-replay: the creation replay requires committed traces"
     );
     let row = r#"{"name": "creation-typecheck", "argv": ["quint", "typecheck", "creation.qnt"], "texts": "#;
     let at = document.find(row).unwrap() + row.len();
@@ -923,4 +918,67 @@ fn a_row_recorded_with_null_texts_holds_only_where_the_dispatch_refuses_its_inpu
         compare(&emptied, "creation", &top).unwrap_err(),
         "creation-typecheck: the dispatch gives inputs the recording has none of"
     );
+    let dir = Scratch::new("null-texts");
+    let quint = dir.0.join("quint");
+    fs::create_dir(&quint).unwrap();
+    let models = DISPATCH
+        .0
+        .iter()
+        .filter_map(|(_, f)| f.module.witness_model);
+    for file in ["check.py", "creation_check.py", "creation.qnt"]
+        .into_iter()
+        .chain(models)
+    {
+        fs::copy(tree().join(file), quint.join(file)).unwrap();
+    }
+    assert!(compare(document, "creation", &dir.0).is_ok());
+    let model = quint.join("creation.qnt");
+    fs::write(&model, b"module creation {}\n\xff\n").unwrap();
+    let typecheck = forms::typecheck("creation").unwrap();
+    let refusal = DISPATCH.inputs(&typecheck, &quint).unwrap_err().to_string();
+    assert!(
+        refusal.starts_with(&format!("{}: ", model.display())),
+        "{refusal}"
+    );
+    assert_eq!(
+        compare(&emptied, "creation", &dir.0).unwrap_err(),
+        format!(
+            "creation-typecheck: the dispatch refuses the inputs for another reason: {refusal}"
+        )
+    );
+}
+
+#[test]
+fn each_new_familys_constants_hold_its_declared_defaults_in_order_and_a_setting_in_its_place() {
+    let declared: [(&str, &[(&str, &str)]); 8] = [
+        ("creation", &[("BOUND", "14")]),
+        ("episode", &[("BOUND", "5"), ("ARMABLE", "true")]),
+        ("identity", &[("BOUND", "6")]),
+        ("parked", &[("BOUND", "12")]),
+        ("report", &[("BOUND", "7")]),
+        ("saturation", &[("BOUND", "8"), ("INIT", "init")]),
+        ("watermark", &[("BOUND", "9")]),
+        ("window", &[("BOUND", "14")]),
+    ];
+    let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|&(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    for (name, pairs) in declared {
+        let safety = forms::safety(name).unwrap();
+        let constants = DISPATCH.constants(&safety).unwrap();
+        assert_eq!(constants.entries(), owned(pairs), "{name}");
+        if let [bound, (second, _)] = pairs {
+            let mut f = safety.fields().clone();
+            f.settings.insert((*second).into(), "set".into());
+            let constants = DISPATCH.constants(&Case::try_from(f).unwrap()).unwrap();
+            assert_eq!(
+                constants.entries(),
+                owned(&[*bound, (second, "set")]),
+                "{name}"
+            );
+        }
+    }
 }

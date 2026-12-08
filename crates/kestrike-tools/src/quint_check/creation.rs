@@ -1,4 +1,4 @@
-//! Creation cases check safety, replay the committed traces, and check the reach cases, one
+//! Creation cases check safety, run the reconciler's creation replay test, and check the reach cases, one
 //! `creation-beside-<witness>` case for each row of the beside table, three directed runs and one
 //! mutant for each listed invariant.
 
@@ -16,7 +16,7 @@ mod tests;
 const FAMILY_NAME: &str = "creation";
 const BOUND: &str = "14";
 
-/// The ignored test that replays the committed creation traces against the reconciler.
+/// The `creation-replay` arguments select this ignored reconciler test.
 const REPLAY_TEST: &str =
     "failover::reconcile_tests::creation_replay::generated_creation_traces_replay";
 

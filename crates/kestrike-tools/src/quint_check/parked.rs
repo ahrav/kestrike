@@ -74,7 +74,9 @@ const MUTANTS: [(&str, Parts, forms::Mutation); 5] = [
         ("val slot = if (ahead != Set()) lowest(ahead) else lowest(t.due)", "val slot = lowest(parkedSlots(t))")),
 ];
 
-/// The mutants whose violating trace ends at the second `visit` of their recipe.
+/// The mutants whose violating trace ends at the second `visit` of their recipe. In the recipe of
+/// `OnlyOwedVisited` the first visit leaves slot 0 parked but no longer owed; with slot 2 still owed,
+/// the mutation's `lowest(parkedSlots(t))` picks slot 0 again at the second visit.
 const KILLS: [&str; 1] = ["OnlyOwedVisited"];
 
 /// The violating trace holds the initial state and one state for each action through the second
