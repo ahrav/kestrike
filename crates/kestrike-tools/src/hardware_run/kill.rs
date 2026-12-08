@@ -16,7 +16,10 @@ impl<C: Clocks> Lane<'_, C> {
     /// `kill` returns the leader's status beside the result of its steps. A leader that ended with an
     /// empty group makes `kill` return its status before the marker's write. A marker write failure
     /// or a signal recorded behind the marker's write withholds the kill: `kill` sets the entry's
-    /// `stop` and takes [`Lane::close`], and the status is `None`. Behind the SIGKILL the marker
+    /// `stop` and returns `(None, Lane::close(...))`. If the marker write succeeds and the signal
+    /// check passes, `kill` rechecks the leader and its group: where the leader has ended and no
+    /// member lives, it removes the marker and returns the leader's status before the SIGKILL step.
+    /// After SIGKILL the marker
     /// stays; `kill` appends the `killed` event, waits `case.grace` for the leader and its group to
     /// end, relays the case's last observations, and hands a group that still stands to
     /// [`Lane::leave_killed`].
@@ -93,6 +96,15 @@ impl<C: Clocks> Lane<'_, C> {
             unmark_sentinel(&self.directory, &name);
             entry.insert("stop", Value::String(text!("lane signal ", signal)));
             return Ok(Sent::Withheld);
+        }
+        // An unreaped leader keeps its group ID valid, so `killpg` succeeds after every member has
+        // ended. The liveness check reserves SIGKILL and the `killed` event for groups with a live
+        // member at the check.
+        if let Some(ended) = status(pid)?
+            && !alive(self)?
+        {
+            unmark_sentinel(&self.directory, &name);
+            return Ok(Sent::Status(Some(ended)));
         }
         send(&leader, libc::SIGKILL).map_err(Error::Custody)?;
         let delivered = Delivered::new();
@@ -208,3 +220,7 @@ pub(super) fn members_of(proc: &std::path::Path, pgid: u32) -> Result<Vec<Value>
     members.sort();
     Ok(members.into_iter().map(Value::Integer).collect())
 }
+
+#[cfg(test)]
+#[path = "kill_tests.rs"]
+pub(super) mod tests;
