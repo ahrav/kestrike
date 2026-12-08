@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{
-    Document, digested, named as source_named, read_document, scanned_sources, shape,
+    Document, Held, digested, named as source_named, read_document, scanned_sources, shape,
     source_digests, text as source_held, trusted,
 };
 use crate::environ::Environ;
@@ -73,6 +73,13 @@ fn count(value: &Value) -> usize {
         Value::Integer(integer) => integer.to_string().parse().expect("a count fits a usize"),
         other => panic!("an integer, not {other:?}"),
     }
+}
+
+fn bytes_of<'d>(documents: &[&'d Document]) -> Held<'d> {
+    documents
+        .iter()
+        .filter_map(|document| document.held())
+        .collect()
 }
 
 fn head() -> &'static Object {
@@ -641,8 +648,10 @@ fn each_digest_quote_and_scan_is_of_the_bytes_of_one_read() {
     let (digests, rows) = shape(inventory.value()).expect("the inventory has its shape");
     let names: HashSet<&Text> = digests.iter().map(|(name, _)| name).collect();
     let documents = [&declaration, &inventory];
-    let mut texts = digested(&top, digests, &documents, |_| true).expect("the digests match");
-    let mut unkept = digested(&top, digests, &documents, |_| false).expect("the digests match");
+    let mut texts =
+        digested(&top, digests, bytes_of(&documents), |_| true).expect("the digests match");
+    let mut unkept =
+        digested(&top, digests, bytes_of(&documents), |_| false).expect("the digests match");
     for (name, replacement) in [
         (
             DECLARATION,
@@ -667,7 +676,7 @@ fn each_digest_quote_and_scan_is_of_the_bytes_of_one_read() {
         ))
     };
     let again = |documents: &[&Document]| {
-        digested(&top, digests, documents, |_| true)
+        digested(&top, digests, bytes_of(documents), |_| true)
             .map(|_| ())
             .map_err(|error| error.to_string())
     };
@@ -702,9 +711,11 @@ fn a_document_gives_its_bytes_only_from_a_regular_file() {
     let (digests, _) = shape(inventory.value()).expect("the inventory has its shape");
     fs::remove_file(top.join(DECLARATION)).expect("the declaration is removed");
     let checked = |declaration: &Document| {
-        digested(&top, digests, &[declaration, &inventory], |_| true)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        digested(&top, digests, bytes_of(&[declaration, &inventory]), |_| {
+            true
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string())
     };
     assert_eq!(checked(&declaration), Ok(()));
     declaration.regular = false;

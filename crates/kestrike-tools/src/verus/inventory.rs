@@ -65,6 +65,13 @@ impl Document {
     pub fn value(&self) -> &Value {
         &self.value
     }
+
+    fn held(&self) -> Option<(OsString, Cow<'_, [u8]>)> {
+        self.regular.then(|| {
+            let bytes = Cow::Borrowed(self.text.as_bytes());
+            (self.path.clone().into_os_string(), bytes)
+        })
+    }
 }
 
 /// `read_document` opens `path`, following links, reads it whole as UTF-8, checks its nesting over the
@@ -110,7 +117,7 @@ pub fn read_document(path: &Path) -> Result<Document, Error> {
 
 /// `joined` joins `name` to `top` as a pure POSIX path: an absolute `name` replaces `top`, two leading
 /// slashes stay as `//`, and empty and `.` components drop.
-fn joined(top: &Path, name: &OsStr) -> PathBuf {
+pub(super) fn joined(top: &Path, name: &OsStr) -> PathBuf {
     let (root, names) = parts_os(name.as_bytes());
     let mut path = if root.is_empty() {
         top.to_path_buf()
@@ -170,7 +177,7 @@ fn named(top: &Path, name: &Text) -> Result<Source, Error> {
 /// `os` reads a lookup's error of kind [`io::ErrorKind::Other`], a link loop at a resolved path or
 /// directories nested past the walk's depth, as [`Error::Runtime`], and every other error as
 /// [`Error::Os`].
-fn os(error: io::Error) -> Error {
+pub(super) fn os(error: io::Error) -> Error {
     match error.kind() {
         io::ErrorKind::Other => Error::Runtime(error.to_string()),
         _ => Error::Os(error),
@@ -297,21 +304,48 @@ fn unshaped() -> Error {
 /// refusal.
 type Texts = HashMap<OsString, Result<String, NotUtf8>>;
 
+/// `Held` maps joined paths to retained file bytes. A `Document` contributes its bytes when its read
+/// opened a regular file.
+pub type Held<'b> = HashMap<OsString, Cow<'b, [u8]>>;
+
 /// `check_inventory` reads `verification/verus/expected.json` and `verification/verus/inventory.json`
-/// under `top` by [`read_document`] and checks, in order: the declaration; the inventory's shape; the
-/// least declared source without a digest and the least digest no row names; each digest, by
-/// [`digested`]; each row, by [`trusted`]; each scanned source's escapes; and the credited names, by
-/// [`check_items`].
+/// under `top` with [`read_document`]. It checks the declaration before reading the inventory, then
+/// calls [`check_held`] with the declaration's bytes where its read opened a regular file.
 ///
 /// # Errors
 ///
-/// `check_inventory` returns the first refusal of those steps, and the errors of the reads and the
-/// lookups they make.
+/// `check_inventory` returns the declaration's refusal, the errors of both reads and those of
+/// [`check_held`].
 pub fn check_inventory(top: &Path) -> Result<(), Error> {
     let declaration = read_document(&top.join(DECLARATION))?;
     let expected = declaration.value();
     check_declaration(expected)?;
     let inventory = read_document(&top.join(INVENTORY))?;
+    check_held(
+        top,
+        expected,
+        &inventory,
+        declaration.held().into_iter().collect(),
+    )
+}
+
+/// `check_held` checks `inventory` against `expected`, a declaration that [`check_declaration`] admits,
+/// in order: the inventory's shape; the least declared source without a digest and the least digest no
+/// row names; each digest, by [`digested`]; each row, by [`trusted`]; each scanned source's escapes;
+/// and the credited names, by [`check_items`]. `check_held` reuses the bytes `held` and `inventory`
+/// hold for a path as that path's read.
+///
+/// # Errors
+///
+/// `check_held` returns the first refusal of those steps, and the errors of the reads and the lookups
+/// they make.
+pub fn check_held<'b>(
+    top: &Path,
+    expected: &Value,
+    inventory: &'b Document,
+    mut held: Held<'b>,
+) -> Result<(), Error> {
+    held.extend(inventory.held());
     let (digests, rows) = shape(inventory.value())?;
     let tests = match expected {
         Value::Object(declared) => declared.get("tests"),
@@ -355,7 +389,7 @@ pub fn check_inventory(top: &Path) -> Result<(), Error> {
         read_later.contains(path.as_os_str())
             || (path.starts_with(&src) && path.as_os_str().as_bytes().ends_with(b".rs"))
     };
-    let mut texts = digested(top, digests, &[&declaration, &inventory], kept)?;
+    let mut texts = digested(top, digests, held, kept)?;
     let spans = trusted(top, &digested_names, &rows, &mut texts)?;
     let mut scanned = Sources::new();
     for source in sources(top, expected)? {
@@ -388,9 +422,9 @@ pub fn check_inventory(top: &Path) -> Result<(), Error> {
 }
 
 /// `digested` checks each name of `digests`, in ascending order, joins `top` at a regular file whose
-/// SHA-256 matches its digest. A regular document of `documents` gives its bytes to the name that joins
-/// `top` at its path. The returned `Texts` holds the decoded text or the [`NotUtf8`] refusal of each
-/// path read for which `kept` is true; a file it opens for another path keeps only its digest.
+/// SHA-256 matches its digest. `digested` hashes the bytes in `read` when it contains the joined path.
+/// The returned `Texts` holds the decoded text or the [`NotUtf8`] refusal of each path read for which
+/// `kept` is true; for other paths it opens, `digested` caches only the digest.
 ///
 /// # Errors
 ///
@@ -399,17 +433,9 @@ pub fn check_inventory(top: &Path) -> Result<(), Error> {
 fn digested(
     top: &Path,
     digests: &Object,
-    documents: &[&Document],
+    mut read: Held<'_>,
     kept: impl Fn(&Path) -> bool,
 ) -> Result<Texts, Error> {
-    let mut read: HashMap<OsString, Cow<'_, [u8]>> = documents
-        .iter()
-        .filter(|document| document.regular)
-        .map(|document| {
-            let bytes = Cow::Borrowed(document.text.as_bytes());
-            (document.path.clone().into_os_string(), bytes)
-        })
-        .collect();
     let mut hashed: HashMap<OsString, String> = HashMap::new();
     let mut names: Vec<&(Text, Value)> = digests.iter().collect();
     names.sort_by(|(left, _), (right, _)| left.cmp(right));
