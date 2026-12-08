@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use kestrike_tools::classes::{SPACE, WORD, compiled};
 use kestrike_tools::text::{Text, newlines};
 
 use crate::pre_push_checks::push::{Run, top};
@@ -22,14 +23,45 @@ const SCRIPT: &str = "scripts/rust-lane.sh";
 ///
 /// The lane script must be readable and contain exactly one numeric unit-count declaration.
 pub(crate) fn library_test_units() -> String {
-    let script = newlines(fs::read_to_string(top().join(SCRIPT)).unwrap());
+    declared_units(&read(SCRIPT))
+}
+
+fn declared_units(script: &str) -> String {
     let pattern = regex::Regex::new(r"(?m)^LIBRARY_TEST_UNITS=(\d+)$").unwrap();
     let units: Vec<_> = pattern
-        .captures_iter(&script)
+        .captures_iter(script)
         .map(|row| row[1].to_owned())
         .collect();
     assert_eq!(units.len(), 1, "{units:?}");
     units.into_iter().next().unwrap()
+}
+
+/// The binding check takes indented, annotated and augmented assignments to `name` as bindings.
+///
+/// # Panics
+///
+/// `path` must hold exactly one line that binds `name`, and that line must bind a quoted count.
+fn python_units(path: &str, name: &str) -> String {
+    let text = read(path);
+    let binding = compiled(&format!(
+        r"^[ \t]*{name}[ \t]*(?::[^=]*)?(?:\*\*|//|>>|<<|[-+*/%@&|^])?=(?:[^=]|$)"
+    ));
+    let literal = compiled(&format!(
+        r#"^{name}[ \t]*=[ \t]*(?:"(\d+)"|'(\d+)')[ \t]*(?:#.*)?$"#
+    ));
+    let bound: Vec<&str> = text.lines().filter(|line| binding.is_match(line)).collect();
+    let [line] = bound[..] else {
+        panic!("{path} binds {name} on one line: {bound:?}");
+    };
+    let count = literal
+        .captures(line)
+        .unwrap_or_else(|| panic!("{path} binds {name} to a quoted count: {line}"));
+    count
+        .get(1)
+        .or_else(|| count.get(2))
+        .unwrap()
+        .as_str()
+        .to_owned()
 }
 
 pub(super) fn record_lines(text: String) -> Vec<String> {
@@ -183,51 +215,50 @@ fn every_documented_loom_command_names_the_lanes_unit_count() {
     }
 }
 
-/// A function of the lane script that hands Cargo `--release` builds a test target holding the
-/// library's whole module tree, so its build takes the codegen units the orderings tool pins.
 #[test]
 fn every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count() {
-    let units = library_test_units();
-    for (path, pattern) in [
-        (
-            "crates/kestrike-tools/src/tools/weaken_orderings/pins.rs",
-            r#"(?m)^pub\(super\) const LIBRARY_TEST_UNITS: &str = "(\d+)";$"#,
-        ),
-        (
-            "scripts/scan-tag-compare.py",
-            r#"(?m)^CODEGEN_UNITS = "(\d+)"$"#,
-        ),
-        (
-            "scripts/reproduce-test.py",
-            r#"(?m)^LIBRARY_TEST_UNITS = "(\d+)"$"#,
-        ),
-    ] {
-        let text = newlines(fs::read_to_string(top().join(path)).unwrap());
-        let declared: Vec<&str> = regex::Regex::new(pattern)
-            .unwrap()
-            .captures_iter(&text)
-            .map(|row| row.get(1).unwrap().as_str())
+    let script = read(SCRIPT);
+    let units = declared_units(&script);
+    let pins = "crates/kestrike-tools/src/tools/weaken_orderings/pins.rs";
+    let declared: Vec<String> =
+        compiled(r#"(?m)^pub\(super\) const LIBRARY_TEST_UNITS: &str = "(\d+)";$"#)
+            .captures_iter(&read(pins))
+            .map(|row| row[1].to_owned())
             .collect();
-        assert_eq!(declared, [units.as_str()], "the unit count of {path}");
+    assert_eq!(declared, [units.as_str()], "the unit count of {pins}");
+    for (path, name) in [
+        ("scripts/scan-tag-compare.py", "CODEGEN_UNITS"),
+        ("scripts/reproduce-test.py", "LIBRARY_TEST_UNITS"),
+    ] {
+        assert_eq!(python_units(path, name), units, "the unit count of {path}");
     }
-    let script = newlines(fs::read_to_string(top().join(SCRIPT)).unwrap());
-    let release = regex::Regex::new(r"\s--release\s").unwrap();
-    let mut releasing: Vec<(&str, &str)> = regex::Regex::new(r"(?ms)^(\w+)\(\) \{\n(.*?)^\}$")
-        .unwrap()
-        .captures_iter(&script)
-        .map(|function| {
-            (
-                function.get(1).unwrap().as_str(),
-                function.get(2).unwrap().as_str(),
-            )
-        })
-        .filter(|(_, body)| release.is_match(body))
-        .collect();
+    let release = compiled(&format!("{SPACE}--release{SPACE}"));
+    let mut releasing: Vec<(&str, &str)> =
+        compiled(&format!(r"(?ms)^({WORD}+)\(\) \{{\n(.*?)^\}}$"))
+            .captures_iter(&script)
+            .map(|function| {
+                (
+                    function.get(1).unwrap().as_str(),
+                    function.get(2).unwrap().as_str(),
+                )
+            })
+            .filter(|(_, body)| release.is_match(body))
+            .collect();
     releasing.sort_unstable();
     let names: Vec<&str> = releasing.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, ["campaign_fuzz", "loom", "tag_compare"]);
-    let set = regex::Regex::new(r#"CARGO_PROFILE_RELEASE_CODEGEN_UNITS="?\$LIBRARY_TEST_UNITS\b"#)
-        .unwrap();
+    let placed: usize = releasing
+        .iter()
+        .map(|(_, body)| body.matches("--release").count())
+        .sum();
+    assert_eq!(
+        script.matches("--release").count(),
+        placed,
+        "a --release of {SCRIPT} stands outside the bodies of {names:?}"
+    );
+    let set = compiled(
+        r#"CARGO_PROFILE_RELEASE_CODEGEN_UNITS="?\$LIBRARY_TEST_UNITS(?:[^\p{L}\p{N}_]|\z)"#,
+    );
     for (name, body) in releasing {
         assert!(set.is_match(body), "{name} sets no unit count on its build");
     }
