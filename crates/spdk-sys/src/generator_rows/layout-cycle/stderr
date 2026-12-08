@@ -1,0 +1,19 @@
+Traceback (most recent call last):
+  File "layout_table.py", line 52, in <module>
+    fields = [] if "_bindgen_opaque_blob" in body else list(fields_of(body, ""))
+  File "layout_table.py", line 38, in fields_of
+    yield from fields_of(inner, f"{rust_prefix}{rust_field}.")
+  File "layout_table.py", line 38, in fields_of
+    yield from fields_of(inner, f"{rust_prefix}{rust_field}.")
+  File "layout_table.py", line 38, in fields_of
+    yield from fields_of(inner, f"{rust_prefix}{rust_field}.")
+  [Previous line repeated 992 more times]
+  File "layout_table.py", line 33, in fields_of
+    for f in re.finditer(r"^    pub (\w+):\s*(\S+)", body, re.M):
+  File "<python library>/re.py", line 248, in finditer
+    return _compile(pattern, flags).finditer(string)
+  File "<python library>/re.py", line 292, in _compile
+    flags = flags.value
+  File "<python library>/types.py", line 178, in __get__
+    return self.fget(instance)
+RecursionError: maximum recursion depth exceeded
