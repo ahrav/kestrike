@@ -110,9 +110,14 @@ fn refused(top: &Path, path: &Path) -> (String, String) {
 fn a_receipt_goes_into_a_directory_below_the_tree_s_receipts() {
     let (_scratch, top) = tree();
     let base = top.join("chaos/receipts");
+    let here = std::env::current_dir().expect("a working directory");
+    let mut relative: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    relative.push(base.strip_prefix("/").expect("an absolute path"));
+    assert!(relative.is_relative());
     for (path, name) in [
         (base.join("r-one/i.json"), "i.json"),
         (base.join("r-one/deep/../deep/j.json"), "j.json"),
+        (relative.join("r-one/k.json"), "k.json"),
     ] {
         let text = Text::from_os(path.as_os_str());
         let (folder, file) = receipt_directory(&top, &text).expect("a directory under receipts");
@@ -145,7 +150,7 @@ fn a_receipt_goes_into_a_directory_below_the_tree_s_receipts() {
         assert_eq!(refused(&top, &path), outside(&path), "{}", path.display());
     }
     let (class, _) = refused(&top, &base.join("absent/i.json"));
-    assert_eq!(class, "OSError");
+    assert_eq!(class, "FileNotFoundError");
 }
 
 #[test]

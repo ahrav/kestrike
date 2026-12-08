@@ -1,6 +1,7 @@
-//! The judges' shared core: the verdict forms and the row forms, available on every target, and the
-//! bounded file read, the evidence directory and the run record's readers, which open through `openat`
-//! and build on Linux.
+//! The verdict forms, the row forms and the value readers build on every target. The bounded file
+//! read, the evidence directory and the run record's readers open through `openat` and build on Linux.
+//! The verdict rules read through an `Evidence`, and a judge's whole run with its optional receipt
+//! opens the ledger and the receipt directory, so they build on Linux too.
 
 #[cfg(target_os = "linux")]
 pub mod evidence;
@@ -38,7 +39,7 @@ pub use listing::{Declared, Kinds, declaration, kinds};
 #[cfg(target_os = "linux")]
 pub use read::{ReadError, read_regular};
 #[cfg(target_os = "linux")]
-pub use receipt::{Start, receipt_directory, receipt_for};
+pub use receipt::{Judged, Refused, Start, receipt_directory, receipt_for};
 #[cfg(target_os = "linux")]
 pub use record::recorded_exit;
 #[cfg(target_os = "linux")]
