@@ -1,5 +1,5 @@
 use super::super::evidence_support::{CONTROL, Run, merged, object, scenario, told};
-use super::super::{BROKEN, Code, Family as _, HELD, INVALID, rule_digest};
+use super::super::{BROKEN, Code, Family as _, HELD, INVALID, Section, rule_digest};
 use super::{Invariant, Validity};
 use crate::json::{Object, Text, Value};
 
@@ -90,13 +90,26 @@ fn the_row_carries_its_rule_text_and_an_obligation_code_of_1_to_255() {
         };
         assert_eq!(decided(&planted), (INVALID, sentence.to_owned()), "{row}");
     }
-    let lowest = Planted {
-        row: r#"{"witness": {"obligation": 255}}"#,
+    for row in [
+        r#"{"witness": {"obligation": 1}}"#,
+        r#"{"witness": {"obligation": 255}}"#,
+    ] {
+        let bound = Planted {
+            row,
+            record: "{}",
+            status: "{}",
+            ..Planted::default()
+        };
+        assert_eq!(decided(&bound).0, HELD, "{row}");
+    }
+    let surrogate = Planted {
+        row: r#"{"control": {"expect": "\ud800"}}"#,
         record: "{}",
         status: "{}",
         ..Planted::default()
     };
-    assert_eq!(decided(&lowest).0, HELD);
+    let fault = "judge fault: the rule text has no UTF-8 form";
+    assert_eq!(decided(&surrogate), (INVALID, fault.to_owned()));
 }
 
 #[test]
@@ -148,10 +161,25 @@ fn a_control_is_broken_by_a_caught_run_under_the_row_s_rule_alone() {
     let over = control(
         r#"{"profiles": {"d-one": {"caught_rules": {"the rule": 3, "b": 0}, "caught": 2}}, "controls": {"caught": 2}}"#,
     );
-    assert_eq!(
-        over.1,
-        "d-one records counts no sweep writes: {\"caught\": 2, \"replays\": 2, \"runs\": 4}, caught_rules summing to 3"
-    );
+    let counts = "d-one records counts no sweep writes: {\"caught\": 2, \"replays\": 2, \"runs\": 4}, \
+                  caught_rules summing to 3";
+    assert_eq!(over, (INVALID, counts.to_owned()));
+}
+
+#[test]
+fn a_control_s_caught_run_breaks_no_row_on_records_no_verdict_rests_on() {
+    let unreplayed = control(r#"{"profiles": {"d-one": {"replays": 0}}}"#);
+    let sentence = "the control d-one has 4 runs, 0 replays and 0 missed; a valid control run has runs, a \
+                    replay and no miss";
+    assert_eq!(unreplayed, (INVALID, sentence.to_owned()));
+    let marked = control(r#"{"profiles": {"d-one": {"failing_history": true}}}"#);
+    let sentence = "the status marks d-one's failing_history True and the worker's listing declares no \
+                    failure of it";
+    assert_eq!(marked, (INVALID, sentence.to_owned()));
+    let beside = control(r#"{"profiles": {"alpha": {"history": true}}}"#);
+    let sentence =
+        "the status marks alpha's history True and the worker's listing gives it class 'cluster'";
+    assert_eq!(beside, (INVALID, sentence.to_owned()));
 }
 
 #[test]
@@ -165,7 +193,10 @@ fn a_control_that_declares_another_violation_than_the_row_s_is_invalid() {
         );
         let status = merged(
             &object(CONTROL.1),
-            &object(r#"{"profiles": {"d-one": {"failing_history": true, "history": true}}}"#),
+            &object(
+                r#"{"profiles": {"d-one": {"control": false, "failing_history": true, "history": true}},
+                    "controls": {"profiles": 0, "runs": 0, "caught": 0, "no_effect": 0}}"#,
+            ),
         );
         let (record, status) = (text(record), text(status));
         let more = &[("d-one", 4)];
@@ -209,6 +240,12 @@ fn live(status: &str, lines: &[(&str, u64)], findings: &[String]) -> (Code, Stri
         .iter()
         .map(|(key, number)| run.suspect("alpha", key, "violation", *number))
         .collect();
+    live_on("{}", status, suspects, findings)
+}
+
+/// `live_on` defaults to two `alpha` suspects under [`key`]; `record` and `status` merge into the
+/// run's record and status.
+fn live_on(record: &str, status: &str, suspects: String, findings: &[String]) -> (Code, String) {
     let findings = format!(r#"{{"findings": [{}]}}"#, findings.join(", "));
     let counted = format!(
         r#"{{"profiles": {{"alpha": {{"suspects": 2, "suspect_keys": {{"{}": 2}}}}}}}}"#,
@@ -217,7 +254,7 @@ fn live(status: &str, lines: &[(&str, u64)], findings: &[String]) -> (Code, Stri
     let status = text(merged(&object(&counted), &object(status)));
     let planted = Planted {
         row: "{}",
-        record: "{}",
+        record,
         status: &status,
         suspects: Some(suspects),
         findings: Some(findings),
@@ -247,6 +284,36 @@ fn a_suspect_under_the_rule_that_confirm_reproduced_breaks_the_row() {
                   campaign confirm reproduced 1 as findings f-one; the known-findings rows of #12, #14 explain \
                   them";
     assert_eq!(cited, (BROKEN, detail.to_owned()));
+    let later = live(
+        "{}",
+        &[(key.as_str(), 3), (key.as_str(), 7)],
+        &[finding("f-two", "{}"), finding("f-one", "{}")],
+    );
+    let detail = "2 suspects of alpha ended in the violation of the row's rule \"the rule\" (obligation 7); \
+                  campaign confirm reproduced 2 as findings f-two, f-one";
+    assert_eq!(later, (BROKEN, detail.to_owned()));
+    let run = Run::new("r-one");
+    let line = run.suspect("alpha", &key, "violation", 7);
+    let twice = format!("{}{line}", line.replace(r#""seed": 5"#, r#""seed": 6"#));
+    let second = live_on("{}", "{}", twice, &[finding("f-one", "{}")]);
+    let detail = "2 suspects of alpha ended in the violation of the row's rule \"the rule\" (obligation 7); \
+                  campaign confirm reproduced 1 as findings f-one";
+    assert_eq!(second, (BROKEN, detail.to_owned()));
+    let unwitnessed = r#"{"profiles": {"alpha": {"replays": 0}}}"#;
+    let unreplayed = live(unwitnessed, &listed, &[finding("f-one", "{}")]);
+    assert_eq!(unreplayed, (BROKEN, detail.to_owned()));
+    let suspects: String = listed
+        .iter()
+        .map(|(key, number)| run.suspect("alpha", key, "violation", *number))
+        .collect();
+    let exited = live_on(
+        r#"{"sweep_exit": 1}"#,
+        "{}",
+        suspects,
+        &[finding("f-one", "{}")],
+    );
+    let sentence = "campaign sweep exited 1 and its totals carry none of alarm, no_pass, unreached";
+    assert_eq!(exited, (INVALID, sentence.to_owned()));
 }
 
 #[test]
@@ -265,6 +332,7 @@ fn a_finding_of_another_job_reproduces_no_listed_suspect() {
         r#"{"verified": {"admission": {"job": {"experiment": {"pins": {"build": "b"}}}}}}"#,
         r#"{"verified": {"admission": {"job": {"experiment": {"counts": {"restarts": 4}}}}}}"#,
         r#"{"verified": {"admission": {"job": {"experiment": {"counts": {"restarts": null}}}}}}"#,
+        r#"{"verified": {"admission": {"job": {"experiment": {"counts": {"restarts": 3.0}}}}}}"#,
         r#"{"verified": {"artifact": {"summary": {"identity": "0201"}}}}"#,
         r#"{"verified": {"artifact": null}}"#,
     ];
@@ -295,6 +363,26 @@ fn a_violation_key_of_another_rule_or_an_unreadable_one_gives_no_break() {
         &[finding("f-one", "{}")],
     );
     assert_eq!(judged.0, HELD, "{}", judged.1);
+    let digest = rule_digest(&Text::from("another rule")).expect("a digest");
+    let other = format!(
+        "violation: 020107{}{digest}{}",
+        "0".repeat(8),
+        "0".repeat(10)
+    );
+    let status = format!(
+        r#"{{"profiles": {{"alpha": {{"suspect_keys": {{"{}": null, "{other}": 2}}}}}}}}"#,
+        key()
+    );
+    let observed = format!(
+        r#"{{"verified": {{"artifact": {{"summary": {{"identity": "{}"}}}}}}}}"#,
+        &other["violation: ".len()..]
+    );
+    let judged = live(
+        &status,
+        &[(other.as_str(), 7), (other.as_str(), 3)],
+        &[finding("f-one", &observed)],
+    );
+    assert_eq!(judged.0, HELD, "{}", judged.1);
     let odd = "violation: 0201";
     let status = format!(
         r#"{{"profiles": {{"alpha": {{"suspect_keys": {{"{}": null, "{odd}": 2}}}}}}}}"#,
@@ -312,22 +400,72 @@ fn a_violation_key_of_another_rule_or_an_unreadable_one_gives_no_break() {
     assert_eq!(judged.0, HELD, "{}", judged.1);
 }
 
+/// `declared_history` judges a live run whose `alpha` is a history that declares the row's violation
+/// and defaults to `caught: 8`; `entry` overrides fields in `alpha`'s status entry.
+fn declared_history(entry: &str, suspects: String) -> (Code, String) {
+    let record = r#"{"listing": {"alpha": {"class": "history", "cluster": false, "fails": "violation 7 the rule"}}}"#;
+    let base = r#"{"profiles": {"alpha": {"failing_history": true, "history": true, "pass": 0, "covered": 0, "caught": 8}}}"#;
+    let status = text(merged(
+        &object(base),
+        &object(&format!(r#"{{"profiles": {{"alpha": {entry}}}}}"#)),
+    ));
+    decided(&Planted {
+        row: "{}",
+        record,
+        status: &status,
+        suspects: Some(suspects),
+        ..Planted::default()
+    })
+}
+
+#[test]
+fn a_shown_break_stands_ahead_of_each_reason_that_refuses_held_and_the_reasons_keep_their_order() {
+    let key = key();
+    let listed = [(key.as_str(), 7), (key.as_str(), 3)];
+    let unread =
+        r#"{"profiles": {"alpha": {"suspects": 3, "suspect_keys": {"violation: 0201": 1}}}}"#;
+    let reproduced = "2 suspects of alpha ended in the violation of the row's rule \"the rule\" (obligation \
+                      7); campaign confirm reproduced 1 as findings f-one";
+    assert_eq!(
+        live(unread, &listed, &[finding("f-one", "{}")]),
+        (BROKEN, reproduced.to_owned())
+    );
+    let unreproduced = "2 suspects of alpha carry the row's rule \"the rule\" (obligation 7), and campaign \
+                        confirm reproduced none of their 2 listed runs as a finding";
+    assert_eq!(
+        live(unread, &listed, &[]),
+        (INVALID, unreproduced.to_owned())
+    );
+    let caught = "the history alpha of the scenario declares the row's violation and was caught 8 times \
+                  under the row's rule \"the rule\" (obligation 7)";
+    let beside = declared_history(
+        r#"{"caught_rules": {"the rule": 8}, "suspects": 1, "suspect_keys": {"violation: 0201": 1}}"#,
+        String::new(),
+    );
+    assert_eq!(beside, (BROKEN, caught.to_owned()));
+    let elsewhere = declared_history(
+        r#"{"caught_rules": {"another": 8}, "suspects": 1, "suspect_keys": {"violation: 0201": 1}}"#,
+        String::new(),
+    );
+    let unreadable = "alpha counts a violation whose rule the judge cannot read: 'violation: 0201'";
+    assert_eq!(elsewhere, (INVALID, unreadable.to_owned()));
+    let run = Run::new("r-one");
+    let suspects: String = listed
+        .iter()
+        .map(|(key, number)| run.suspect("alpha", key, "violation", *number))
+        .collect();
+    let entry = format!(
+        r#"{{"caught_rules": {{"the rule": 8}}, "suspects": 2, "suspect_keys": {{"{key}": 2}}}}"#
+    );
+    assert_eq!(
+        declared_history(&entry, suspects),
+        (BROKEN, caught.to_owned())
+    );
+}
+
 #[test]
 fn a_history_that_declares_the_row_s_violation_breaks_it_by_a_caught_run_under_the_text() {
-    let record = r#"{"listing": {"alpha": {"class": "history", "cluster": false, "fails": "violation 7 the rule"}}}"#;
-    let history = |entry: &str| {
-        let base = r#"{"profiles": {"alpha": {"failing_history": true, "history": true, "pass": 0, "covered": 0, "caught": 8}}}"#;
-        let status = text(merged(
-            &object(base),
-            &object(&format!(r#"{{"profiles": {{"alpha": {entry}}}}}"#)),
-        ));
-        decided(&Planted {
-            row: "{}",
-            record,
-            status: &status,
-            ..Planted::default()
-        })
-    };
+    let history = |entry: &str| declared_history(entry, String::new());
     let broken = "the history alpha of the scenario declares the row's violation and was caught 8 times \
                   under the row's rule \"the rule\" (obligation 7)";
     assert_eq!(
@@ -341,10 +479,12 @@ fn a_history_that_declares_the_row_s_violation_breaks_it_by_a_caught_run_under_t
         (INVALID, elsewhere.to_owned())
     );
     let uncaught = history(r#"{"caught": 0, "pass": 8, "caught_rules": {}}"#);
-    assert_eq!(
-        uncaught.1,
-        "minimum unmet: alpha has 0 runs under caught, and the row requires 1"
-    );
+    let unmet = "minimum unmet: alpha has 0 runs under caught, and the row requires 1";
+    assert_eq!(uncaught, (INVALID, unmet.to_owned()));
+    let unmarked = history(r#"{"caught_rules": {"the rule": 8}, "failing_history": false}"#);
+    let sentence = "the status marks alpha's failing_history False and the worker's listing declares \
+                    failure of it";
+    assert_eq!(unmarked, (INVALID, sentence.to_owned()));
     let other = r#"{"listing": {"alpha": {"class": "history", "cluster": false, "fails": "violation 8 the rule"}}}"#;
     let status = r#"{"profiles": {"alpha": {"failing_history": true, "history": true, "pass": 0, "covered": 0, "caught": 8, "caught_rules": {"the rule": 8}}}}"#;
     let judged = decided(&Planted {
@@ -368,4 +508,10 @@ fn the_validity_judge_holds_a_valid_run_and_gives_no_other_verdict_of_its_own() 
         .decide(&Object::new(), &scenario(), &mut evidence)
         .expect_err("no verdict");
     assert_eq!(refused.code(), INVALID);
+}
+
+#[test]
+fn each_judge_names_the_ledger_section_of_its_rows() {
+    assert_eq!(Invariant.section(), Section::Invariants);
+    assert_eq!(Validity.section(), Section::Scenarios);
 }
