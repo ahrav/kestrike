@@ -1,7 +1,7 @@
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -130,15 +130,11 @@ fn placed(row: &Object, parent: Option<&Path>) -> Option<(Scratch, PathBuf, Plac
         let name = PathBuf::from(name.to_os().expect("a file name stands for bytes"));
         let path = top.join(relative(&name).expect("a recorded file name is relative"));
         if *spec == null_device() {
-            let parent = path.parent().expect("a placed file has a parent");
-            let mut missing: Vec<&Path> = parent
-                .ancestors()
-                .take_while(|ancestor| fs::symlink_metadata(ancestor).is_err())
-                .collect();
-            missing.reverse();
-            for ancestor in missing {
-                private_dir(ancestor).expect("the parents are made");
-            }
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path.parent().expect("a placed file has a parent"))
+                .expect("the parents are made");
             std::os::unix::fs::symlink("/dev/null", &path).expect("the link is made");
             continue;
         }
@@ -1344,7 +1340,10 @@ fn a_judgment_top_with_a_colon_names_the_colon_where_a_row_fails_and_runs_a_row_
 {
     let scratch = Scratch::new("genmc-judgment-colon");
     let parent = scratch.0.join("a:b");
-    private_dir(&parent).expect("the parent is made");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the parent is made");
     assert!(matches!(
         replay(row("production-binding-weakened"), Some(&parent)),
         Replayed::Held
@@ -1359,7 +1358,10 @@ fn a_judgment_top_with_a_colon_names_the_colon_where_a_row_fails_and_runs_a_row_
 fn rows_that_start_children_replay_under_a_parent_with_a_space_quotes_and_a_dollar() {
     let scratch = Scratch::new("genmc-judgment-quoted");
     let parent = scratch.0.join("a b'\"$HOME");
-    private_dir(&parent).expect("the parent is made");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the parent is made");
     for name in [
         "record-names-another-genmc",
         "record-names-the-provisioned-genmc",
@@ -1377,7 +1379,10 @@ fn private_directory(scratch: &Scratch, name: &str) -> PathBuf {
     let path = fs::canonicalize(&scratch.0)
         .expect("the scratch directory resolves")
         .join(name);
-    private_dir(&path).expect("the directory is made");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&path)
+        .expect("the directory is made");
     path
 }
 
@@ -1421,7 +1426,10 @@ fn an_evidence_directory_whose_canonical_path_does_not_resolve_ends_the_run() {
     let scratch = Scratch::new("genmc-judgment-unresolved");
     let locked = private_directory(&scratch, "locked");
     let evidence = locked.join("evidence");
-    private_dir(&evidence).expect("the evidence directory is made");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&evidence)
+        .expect("the evidence directory is made");
     let outside = private_directory(&scratch, "outside");
     file_at(&outside.join("sb_sc.txt"), b"outside\n", 0o600);
     std::os::unix::fs::symlink(outside.join("sb_sc.txt"), evidence.join("genmc-sb_sc.txt"))
@@ -1794,7 +1802,10 @@ fn a_listing_refused_permission_gives_no_names_and_another_failure_its_error() {
     file_at(&unlistable.join("genmc-a.txt"), b"a\n", 0o600);
     let closed = private_directory(&scratch, "closed");
     let inner = closed.join("inner");
-    private_dir(&inner).expect("the directory is made");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&inner)
+        .expect("the directory is made");
     fs::set_permissions(&unlistable, fs::Permissions::from_mode(0o300)).expect("the mode is set");
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("the mode is set");
     let refused = super::listing(&unlistable);
@@ -1821,7 +1832,10 @@ fn patches_are_hashed_in_the_order_of_their_decoded_names() {
     let row = row("credited");
     let (_scratch, top, _places) = placed(row, None).expect("the credited row binds this process");
     let patches = top.join("verification/genmc/patches");
-    private_dir(&patches.join("\u{e9}.patch")).expect("the directory is made");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(patches.join("\u{e9}.patch"))
+        .expect("the directory is made");
     std::os::unix::fs::symlink(
         top.join("gone"),
         patches.join(OsString::from_vec(b"\x80.patch".to_vec())),
