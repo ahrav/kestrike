@@ -1,11 +1,12 @@
 //! A recorded member is usable only with the script blob the caller expects.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
 use super::case_tests::{array, fields, object, text};
-use super::{Case, CaseFields, Command, DISPATCH, forms};
+use super::{Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, Refusal, forms};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -514,20 +515,47 @@ fn registered_families_refuse_settings_they_take_none_of_and_keep_an_earlier_tra
 
 #[test]
 fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_registered_family() {
+    type Read = fn(&Case, &Path) -> Result<InputTexts, Refusal>;
+    thread_local! {
+        static READS: Cell<u32> = const { Cell::new(0) };
+        static READ: Cell<Option<Read>> = const { Cell::new(None) };
+    }
+    fn counted(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+        READS.set(READS.get() + 1);
+        READ.get().unwrap()(case, source)
+    }
+    let dir = Scratch::new("detect-replay");
     for &(name, family) in DISPATCH.0 {
         if family.binds_traces {
             continue;
         }
+        let file = format!("{name}.qnt");
+        fs::copy(tree().join(&file), dir.0.join(&file)).unwrap();
+        READ.set(Some(family.inputs));
+        let row: &'static Family = Box::leak(Box::new(Family {
+            constants: family.constants,
+            module: family.module,
+            inputs: counted,
+            argv: family.argv,
+            binds_traces: false,
+        }));
+        let one = Dispatch(Box::leak(Box::new([(name, row)])));
         let replay = |case: &str| {
             let mut f = forms::safety(name).unwrap().fields().clone();
             f.name = case.into();
             f.command = Command::Replay;
-            DISPATCH.inputs(&Case::try_from(f).unwrap(), &tree())
+            READS.set(0);
+            let texts = one.inputs(&Case::try_from(f).unwrap(), &dir.0);
+            (texts, READS.get())
         };
+        let (refused, reads) = replay("detect-witness-replay");
         assert_eq!(
-            replay("detect-witness-replay").unwrap_err().to_string(),
+            refused.unwrap_err().to_string(),
             format!("detect-witness-replay: the {name} replay requires committed traces")
         );
-        assert!(replay(&format!("{name}-replay")).is_ok(), "{name}");
+        assert_eq!(reads, 0, "{name}");
+        let (texts, reads) = replay(&format!("{name}-replay"));
+        let names: Vec<_> = texts.unwrap().into_iter().map(|(n, _)| n).collect();
+        assert_eq!((names, reads), (vec![file, "case.qnt".into()], 1));
     }
 }
