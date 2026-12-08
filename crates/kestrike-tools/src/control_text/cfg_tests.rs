@@ -5,12 +5,11 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
 
-use crate::json::{self, Object, Value};
+use crate::json::{self, Value};
 
 use super::cfg::{Node, name_of};
-use super::recorded_tests::{Pinned, pinned_text};
+use super::recorded_tests::{Pinned, array, checkout, field, object, pinned_text, string};
 use super::{Formula, Refusal, cfg_formula, cfg_truth};
 
 const SCRIPT: &str = "scripts/verify-receipts.py";
@@ -23,33 +22,6 @@ type Pair = (String, Option<String>);
 
 fn recorded() -> Value {
     json::parse_unique(RECORDED).unwrap()
-}
-
-fn object(value: &Value) -> &Object {
-    let Value::Object(members) = value else {
-        panic!("expected an object: {value:?}")
-    };
-    members
-}
-
-fn array(value: &Value) -> &[Value] {
-    let Value::Array(items) = value else {
-        panic!("expected an array: {value:?}")
-    };
-    items
-}
-
-fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
-    object(value)
-        .get(name)
-        .unwrap_or_else(|| panic!("no {name} in {value:?}"))
-}
-
-fn string(value: &Value) -> &str {
-    let Value::String(text) = value else {
-        panic!("expected a string: {value:?}")
-    };
-    text.to_str().unwrap()
 }
 
 fn rows<'a>(doc: &'a Value, member: &str) -> impl Iterator<Item = &'a Value> {
@@ -84,14 +56,6 @@ fn node_json(node: &Node) -> Value {
             value.as_deref().map_or(Value::Null, word),
         ],
     })
-}
-
-fn checkout() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
 }
 
 fn check_formula(row: &Value) {
