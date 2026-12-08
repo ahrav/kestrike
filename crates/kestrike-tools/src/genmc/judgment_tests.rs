@@ -1,7 +1,7 @@
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -14,7 +14,7 @@ use crate::genmc::identity::tests::{
     one_line, place, relative, utf8,
 };
 use crate::json::{self, Object, Value};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::python::hexdigest;
 use crate::text::Text;
 
@@ -660,15 +660,6 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(utf8(at(head, "commit")).len(), 40);
     assert_eq!(utf8(at(head, "release")), "3.9.25");
     assert_eq!(utf8(at(head, "locale")), "en_US.UTF-8");
-    let scripts = members(at(head, "scripts"));
-    for script in [
-        "scripts/judge-genmc.py",
-        "scripts/judge-rc11.py",
-        "scripts/hit-gate.py",
-        "crates/kestrike-tools/src/genmc/identity_recorded.json",
-    ] {
-        assert_eq!(utf8(at(scripts, script)).len(), 40, "{script}");
-    }
     assert!(utf8(at(head, "command")).contains("--no-replace-objects"));
     let differs = members(at(head, "differs"));
     let cases: Vec<&str> = rows().map(|row| utf8(at(row, "case"))).collect();
@@ -797,10 +788,7 @@ fn revision_names_the_commit_head_names_and_null_outside_a_repository() {
     let (repository, outside) = (root.join("repository"), root.join("outside"));
     let unborn = root.join("unborn");
     for directory in [&repository, &outside, &unborn] {
-        DirBuilder::new()
-            .mode(0o700)
-            .create(directory)
-            .expect("the directory is made");
+        private_dir(directory).expect("the directory is made");
     }
     let environ: Environ = [
         ("PATH", OsString::from("/usr/bin:/bin")),
@@ -983,15 +971,28 @@ fn complete_matching_runs_credit_every_case_of_the_checkouts_own_top() {
     );
     pins.push_str("\n");
     let evidence = base.join("evidence");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&evidence)
-        .expect("the evidence directory is made");
     written_file(&base.join("toolchain/identity.json"), &identity);
-    written_file(&evidence.join("identity.json"), &identity);
-    written_file(
-        &evidence.join("pins.txt"),
-        pins.to_str().expect("the pins are UTF-8"),
+    let environ = environ_of(row("credited"), &places);
+    let wrote: Vec<OsString> = vec![
+        "identity".into(),
+        "--toolchain".into(),
+        base.join("toolchain").into_os_string(),
+        "--evidence".into(),
+        evidence.clone().into_os_string(),
+    ];
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let exit = command(&top, &wrote, &environ, &mut stdout, &mut stderr);
+    assert_eq!(
+        (exit, String::from_utf8_lossy(&stderr).into_owned()),
+        (0, String::new())
+    );
+    assert_eq!(
+        fs::read_to_string(evidence.join("identity.json")).expect("the identity reads"),
+        identity
+    );
+    assert_eq!(
+        fs::read_to_string(evidence.join("pins.txt")).expect("the pins read"),
+        pins.to_str().expect("the pins are UTF-8")
     );
     written_file(&evidence.join("cargo-config.json"), "{}\n");
     let declared = Value::Object(head_declaration(&top));
@@ -1010,7 +1011,6 @@ fn complete_matching_runs_credit_every_case_of_the_checkouts_own_top() {
             written_file(&evidence.join(file), &text);
         }
     }
-    let environ = environ_of(row("credited"), &places);
     let args: Vec<OsString> = ["judge", "--profile", "pr", "--toolchain"]
         .into_iter()
         .map(OsString::from)
@@ -1239,8 +1239,9 @@ fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
         assert_eq!(
             entry_blob(&top, name),
             utf8(at(scripts, name)),
-            "{name} differs from the blob the rows ran beside {RECORDED_SCRIPT}; read the change against \
-             its row of Rules held twice in docs/agents/tools.md"
+            "{name} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
+             the change against the rows it touches and, where they still hold, pin its new blob in this \
+             case as CUT_SCRIPT pins the cut script, leaving the document's head as recorded"
         );
     }
     match fs::symlink_metadata(top.join("scripts/judge-genmc.py")) {

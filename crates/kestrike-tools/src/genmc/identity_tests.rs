@@ -1,8 +1,8 @@
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -14,7 +14,7 @@ use crate::fixtures::tests::script;
 use crate::genmc::command::command;
 use crate::genmc::refusal::{Error, parse_json};
 use crate::json::{self, Object, Value};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
@@ -245,11 +245,14 @@ fn expected_entries(names: &Object, places: &Places) -> Object {
 /// another mode.
 pub(crate) fn place(path: &Path, spec: &Value, places: &Places) {
     let parent = path.parent().expect("a placed file has a parent");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .expect("the parents are made");
+    let mut missing: Vec<&Path> = parent
+        .ancestors()
+        .take_while(|ancestor| fs::symlink_metadata(ancestor).is_err())
+        .collect();
+    missing.reverse();
+    for ancestor in missing {
+        private_dir(ancestor).expect("the parents are made");
+    }
     if let Value::Object(form) = spec {
         if let Some(target) = form.get("link") {
             let target = PathBuf::from(OsString::from_vec(bytes(target, places, false)));
@@ -264,10 +267,7 @@ pub(crate) fn place(path: &Path, spec: &Value, places: &Places) {
             return;
         }
         if form.get("directory").is_some() {
-            DirBuilder::new()
-                .mode(0o700)
-                .create(path)
-                .expect("the directory is made");
+            private_dir(path).expect("the directory is made");
             if let Some(mode) = form.get("mode") {
                 let mode = count(mode);
                 assert!(
@@ -781,14 +781,6 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(utf8(at(head, "commit")).len(), 40);
     assert_eq!(utf8(at(head, "release")), "3.9.25");
     assert_eq!(utf8(at(head, "locale")), "en_US.UTF-8");
-    let scripts = members(at(head, "scripts"));
-    for script in [
-        "scripts/judge-genmc.py",
-        "scripts/judge-rc11.py",
-        "scripts/hit-gate.py",
-    ] {
-        assert_eq!(utf8(at(scripts, script)).len(), 40, "{script}");
-    }
     assert!(utf8(at(head, "command")).contains("--no-replace-objects"));
     let differs = members(at(head, "differs"));
     let mut names: Vec<&str> = Vec::new();
@@ -826,8 +818,9 @@ fn the_document_names_the_blob_of_each_script_the_tree_holds() {
         assert_eq!(
             utf8(at(scripts, script)),
             entry_blob(&top, script),
-            "{script} differs from the blob the rows ran beside {RECORDED_SCRIPT}; read the change against \
-             its row of Rules held twice in docs/agents/tools.md"
+            "{script} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
+             the change against the rows it touches and, where they still hold, pin its new blob in this \
+             case as a literal, leaving the document's head as recorded"
         );
     }
 }
@@ -1002,10 +995,7 @@ fn a_top_with_a_colon_is_refused_and_one_without_is_taken() {
     assert!(separable(Path::new("/scratch/a b'\"\u{e9}/top")));
     let scratch = Scratch::new("genmc-identity-colon");
     let parent = scratch.0.join("a:b");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&parent)
-        .expect("the parent is made");
+    private_dir(&parent).expect("the parent is made");
     let row = rows()
         .find(|row| utf8(at(row, "name")) == "admitted")
         .expect("the document records the admitted row");
@@ -1055,10 +1045,7 @@ fn the_observer_refuses_a_special_file_and_a_root_link_out_of_the_top() {
     let scratch = Scratch::new("genmc-identity-observer");
     let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
     let evidence = top.join("evidence");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&evidence)
-        .expect("the evidence is made");
+    private_dir(&evidence).expect("the evidence is made");
     assert_eq!(listing(&evidence, &top), Value::Object(Object::new()));
     crate::genmc::case::tests::socket_at(&evidence.join("s"));
     let observed = std::panic::catch_unwind(|| listing(&evidence, &top));
@@ -1087,10 +1074,7 @@ fn the_observer_refuses_a_special_file_and_a_root_link_out_of_the_top() {
 fn rows_replay_under_a_top_whose_path_needs_quoting() {
     let scratch = Scratch::new("genmc-identity-quoted");
     let parent = scratch.0.join("a b'\"\u{e9}");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&parent)
-        .expect("the parent is made");
+    private_dir(&parent).expect("the parent is made");
     for name in ["admitted", "evidence-link-at-identity"] {
         let row = rows()
             .find(|row| utf8(at(row, "name")) == name)

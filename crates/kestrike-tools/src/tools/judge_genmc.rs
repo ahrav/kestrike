@@ -1,6 +1,6 @@
-//! On Linux, [`run`] catches SIGXFSZ and then serves the GenMC judge's commands `options`, `cases`,
-//! `identity`, `config` and `judge` through [`crate::genmc::command::run`]; on another host it
-//! calls that entry directly, which refuses `identity` and `judge`.
+//! [`crate::genmc::command`] defines the commands and options. On Linux the root catches SIGXFSZ
+//! first, so a write past the soft file size limit returns `EFBIG` to the writer and the process goes
+//! on to its exit code.
 
 pub const NAME: &str = "judge-genmc";
 
@@ -9,11 +9,10 @@ pub const NAME: &str = "judge-genmc";
 /// that write past the soft file size limit can end the process by the signal. Otherwise it returns
 /// the exit of [`crate::genmc::command::run`].
 ///
-/// The caller trusts what the module docs of [`crate::genmc::identity`] and
-/// [`crate::genmc::judgment`] name for the command it starts: the directories that `--toolchain` and
-/// `--evidence` name with their ancestors, the paths the toolchain record gives, the checkout at
-/// `top`, the working directory for a relative name, each `PATH` entry searched for `ldd` in
-/// `identity` and `judge`, and for `git` in a `judge` with no `--revision`.
+/// The caller trusts, for the command it starts, the directories that `--toolchain` and `--evidence`
+/// name with their ancestors, the paths the toolchain record gives, the checkout at `top`, the working
+/// directory for a relative name, each `PATH` entry searched for `ldd` in `identity` and `judge`, and
+/// each searched for `git` in a `judge` whose `--revision` is absent, empty or `--`.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
