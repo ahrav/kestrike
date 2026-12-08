@@ -19,7 +19,7 @@ use super::compare::compare;
 use super::declaration::{band_sources, batches, declaration, evidence_files, profile_cases};
 use super::identity::{Host, identity};
 use super::judge::{committed, derive, malformed};
-use super::run::{Clock, HostClock, Record, git_revision, record_run};
+use super::run::{Action, Clock, HostClock, Record, git_revision, record_run};
 use super::surface::check_inventory;
 use super::{ACTIONS, EXPECTED};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
@@ -431,6 +431,12 @@ fn record(
         return Err(Fault::Usage(format!("record {action} needs --index{also}")));
     }
     let (workers, cap, total) = (spelled("--workers"), given("--cap"), spelled("--total"));
+    let Some(action) = Action::parse(action) else {
+        return Err(Fault::Usage(format!(
+            "record needs one of the actions {}, and begin needs --profile NAME",
+            ACTIONS.join(", ")
+        )));
+    };
     let options = Record {
         action,
         profile: profile.as_deref(),

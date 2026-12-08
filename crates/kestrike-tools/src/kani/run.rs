@@ -10,9 +10,10 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use super::declaration::{BatchFiles, Declaration, batch_files, batches, declaration};
 use super::evidence::{Entry, Evidence};
@@ -21,9 +22,14 @@ use crate::decimal::nearest_double;
 use crate::environ::Environ;
 use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, listed, lookup, member};
 use crate::git::is_object_id;
+use crate::hardware_host::Clocks as _;
+use crate::host_stop::Seam as _;
 use crate::json::{Integer, Object, Value, indented};
 use crate::ownership::PathError;
-use crate::python::{equal, hexdigest, int, int_space, less, repr, repr_float, round, str_of};
+use crate::process::{INTERRUPT, Interrupted, captured_within, refuse_ignored_sigchld};
+use crate::python::{
+    ascii_digits, equal, hexdigest, int, int_space, less, repr, repr_float, round, str_of,
+};
 use crate::text::{Text, strip_str};
 
 /// `expected_command` returns the worker count of `argv`, a batch's one terse, parallel `cargo kani`
@@ -185,6 +191,12 @@ pub fn check_record(run: &Value, count: usize) -> Result<(), Error> {
     let Value::Object(record) = run else {
         return Err(failure(format!("{RUN_RECORD} names no invocation")));
     };
+    check_object(record, count).map(drop)
+}
+
+/// `check_object` is [`check_record`] on a record that is an object, returning its count of recorded
+/// batches.
+fn check_object(record: &Object, count: usize) -> Result<usize, Error> {
     if !matches!(record.get("invocation"), Some(Value::String(text)) if !text.is_empty()) {
         return Err(failure(format!("{RUN_RECORD} names no invocation")));
     }
@@ -235,20 +247,19 @@ pub fn check_record(run: &Value, count: usize) -> Result<(), Error> {
             shown(record.get("clock"))
         )));
     }
-    let entries: Vec<&Object> = match record.get("runs") {
+    let entries: Option<Vec<&Object>> = match record.get("runs") {
         Some(Value::Array(items)) => items
             .iter()
             .map(|item| match item {
                 Value::Object(entry) => Some(entry),
                 _ => None,
             })
-            .collect::<Option<_>>()
-            .unwrap_or_default(),
-        _ => Vec::new(),
+            .collect(),
+        _ => None,
     };
-    if !matches!(record.get("runs"), Some(Value::Array(items)) if items.len() == entries.len()) {
+    let Some(entries) = entries else {
         return Err(failure(format!("{RUN_RECORD} records no list of batches")));
-    }
+    };
     let indices: Vec<Value> = entries
         .iter()
         .map(|entry| entry.get("index").cloned().unwrap_or(Value::Null))
@@ -296,7 +307,7 @@ pub fn check_record(run: &Value, count: usize) -> Result<(), Error> {
             "{RUN_RECORD} is marked complete without its {count} batches or beside a timeout"
         )));
     }
-    Ok(())
+    Ok(entries.len())
 }
 
 fn check_entry(
@@ -516,17 +527,55 @@ pub fn read_batch(
     Ok((code, String::from_utf8_lossy(&txt).into_owned()))
 }
 
-fn git(environ: &Environ, args: &[&OsStr]) -> Result<Output, Error> {
-    crate::git::spawned(environ, "git", |command| {
-        command
-            .args(args)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        Ok(())
-    })
-    .and_then(std::process::Child::wait_with_output)
-    .map_err(|error| os(Path::new("git"), error))
+/// `GIT_SECONDS` bounds each Git child of a refresh, a tree sample or a revision lookup.
+pub(crate) const GIT_SECONDS: Duration = Duration::from_secs(60);
+
+/// `Git` starts each Git child in `environ` and captures it within `limit`.
+struct Git<'a> {
+    environ: &'a Environ,
+    limit: Duration,
+}
+
+impl Git<'_> {
+    /// `at` runs `git LEAD... -C TOP WORDS...` with inherited standard input and captures both output
+    /// streams. If the child still runs at `limit`, `at` kills and reaps it, then returns the refusal
+    /// `git WORDS did not end within N seconds` with no output.
+    fn at(&self, top: &Path, lead: &[&str], words: &[&str]) -> Result<Output, Error> {
+        refuse_ignored_sigchld().map_err(failure)?;
+        let child = crate::git::spawned(self.environ, "git", |command| {
+            command
+                .args(lead)
+                .arg("-C")
+                .arg(top)
+                .args(words)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            Ok(())
+        })
+        .map_err(|error| os(Path::new("git"), error))?;
+        match captured_within(child, self.limit, &INTERRUPT) {
+            Ok(Ok(Some(output))) => Ok(output),
+            Ok(Ok(None)) => Err(failure(format!(
+                "git {} did not end within {} seconds",
+                words.join(" "),
+                limit_text(self.limit)
+            ))),
+            Ok(Err(error)) => Err(os(Path::new("git"), error)),
+            Err(Interrupted(signal)) => Err(Error::Os(io::Error::new(
+                io::ErrorKind::Interrupted,
+                format!("git {}: signal {signal} arrived", words.join(" ")),
+            ))),
+        }
+    }
+}
+
+fn limit_text(limit: Duration) -> String {
+    if limit.subsec_nanos() == 0 {
+        limit.as_secs().to_string()
+    } else {
+        limit.as_secs_f64().to_string()
+    }
 }
 
 fn decoded(output: &Output) -> Result<String, Error> {
@@ -541,44 +590,22 @@ fn caller() -> Environ {
     std::env::vars_os().collect()
 }
 
-pub fn refresh_index(top: &Path) -> Result<(), Error> {
-    refresh_in(top, &caller())
-}
-
-fn refresh_in(top: &Path, environ: &Environ) -> Result<(), Error> {
-    let config = |args: &[&str]| -> Result<String, Error> {
-        let mut full = vec![OsStr::new("-C"), top.as_os_str(), OsStr::new("config")];
-        full.extend(args.iter().map(OsStr::new));
-        decoded(&git(environ, &full)?)
-    };
-    if config(&["--type=bool", "--get", "core.trustctime"])? == "false"
-        || config(&["--get", "core.checkStat"])?.to_lowercase() == "minimal"
+fn refresh_in(top: &Path, git: &Git) -> Result<(), Error> {
+    let config = |words: &[&str]| -> Result<String, Error> { decoded(&git.at(top, &[], words)?) };
+    if config(&["config", "--type=bool", "--get", "core.trustctime"])? == "false"
+        || config(&["config", "--get", "core.checkStat"])?.to_lowercase() == "minimal"
     {
         return Ok(());
     }
-    let args = ["-C", "", "update-index", "-q", "--refresh"].map(OsStr::new);
-    let mut args = args.to_vec();
-    args[1] = top.as_os_str();
-    git(environ, &args).map(drop)
+    git.at(top, &[], &["update-index", "-q", "--refresh"])
+        .map(drop)
 }
 
-/// `tree_state` returns the revision at `top` and whether every tracked file shows its commit's bytes:
+/// `tree_state_in` returns the revision at `top` and whether every tracked file shows its commit's bytes:
 /// the working tree and the index match HEAD, and every entry of `ls-files -v` carries the tag `H`. A
 /// HEAD that resolves to no commit object samples as `(None, false)`.
-pub fn tree_state(top: &Path) -> Result<(Option<String>, bool), Error> {
-    tree_state_in(top, &caller())
-}
-
-fn tree_state_in(top: &Path, environ: &Environ) -> Result<(Option<String>, bool), Error> {
-    let sampled = |args: &[&str]| {
-        let mut full = vec![
-            OsStr::new("--no-optional-locks"),
-            OsStr::new("-C"),
-            top.as_os_str(),
-        ];
-        full.extend(args.iter().map(OsStr::new));
-        git(environ, &full)
-    };
+fn tree_state_in(top: &Path, git: &Git) -> Result<(Option<String>, bool), Error> {
+    let sampled = |words: &[&str]| git.at(top, &["--no-optional-locks"], words);
     let status = sampled(&[
         "status",
         "--porcelain=v2",
@@ -609,7 +636,7 @@ fn tree_state_in(top: &Path, environ: &Environ) -> Result<(Option<String>, bool)
     let succeeded = status.status.success();
     let revision = match head.first() {
         Some(oid) if succeeded && oid != "(initial)" => Some(oid.clone()),
-        _ => git_revision_in(top, environ)?,
+        _ => git_revision_in(top, git)?,
     };
     let Some(revision) = revision.filter(|revision| is_object_id(revision)) else {
         return Ok((None, false));
@@ -627,22 +654,22 @@ fn tree_state_in(top: &Path, environ: &Environ) -> Result<(Option<String>, bool)
     ))
 }
 
+/// `git_revision` returns the commit object id HEAD resolves to at `top`, or `None`.
 pub fn git_revision(top: &Path) -> Result<Option<String>, Error> {
-    git_revision_in(top, &caller())
+    let environ = caller();
+    let git = Git {
+        environ: &environ,
+        limit: GIT_SECONDS,
+    };
+    git_revision_in(top, &git)
 }
 
-fn git_revision_in(top: &Path, environ: &Environ) -> Result<Option<String>, Error> {
-    let mut args = [
-        "-C",
-        "",
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "HEAD^{commit}",
-    ]
-    .map(OsStr::new);
-    args[1] = top.as_os_str();
-    let output = git(environ, &args)?;
+fn git_revision_in(top: &Path, git: &Git) -> Result<Option<String>, Error> {
+    let output = git.at(
+        top,
+        &[],
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )?;
     let revision = decoded(&output)?;
     Ok((output.status.success() && is_object_id(&revision)).then_some(revision))
 }
@@ -682,68 +709,92 @@ pub trait Clock {
     fn invocation(&self) -> io::Result<String>;
 }
 
-/// `HostClock` reads `CLOCK_MONOTONIC` and `CLOCK_REALTIME` and draws version 4 UUIDs from the
-/// kernel's random source.
+/// `HostClock` reads the host's `CLOCK_MONOTONIC`, whose readings separate processes compare, and the
+/// wall clock, and draws version 4 UUIDs from `/dev/urandom`.
 pub struct HostClock;
 
 impl Clock for HostClock {
     fn monotonic(&self) -> io::Result<f64> {
-        seconds_on(libc::CLOCK_MONOTONIC)
+        monotonic_seconds(crate::hardware_host::System.monotonic_ns()?)
     }
 
     fn time(&self) -> io::Result<f64> {
-        seconds_on(libc::CLOCK_REALTIME)
+        Ok(crate::host_stop::System.wall())
     }
 
     fn invocation(&self) -> io::Result<String> {
-        let mut bytes = [0u8; 16];
-        let mut filled = 0;
-        while filled < bytes.len() {
-            let rest = &mut bytes[filled..];
-            // SAFETY: `getrandom` writes at most `rest.len()` bytes into `rest`, a valid, writable slice.
-            let read = unsafe { libc::getrandom(rest.as_mut_ptr().cast(), rest.len(), 0) };
-            if read < 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::Interrupted {
-                    return Err(error);
-                }
-                continue;
-            }
-            filled += usize::try_from(read).map_err(io::Error::other)?;
+        let path = Path::new("/dev/urandom");
+        let mut source = fs::File::open(path).map_err(|error| path_error(path, error))?;
+        uuid_from(&mut source).map_err(|error| path_error(path, error))
+    }
+}
+
+/// `monotonic_seconds` converts a count of nanoseconds to seconds as [`fis_controller::seconds`]
+/// does, and refuses a count past `i64::MAX`, the range of a signed 64-bit nanosecond clock.
+///
+/// [`fis_controller::seconds`]: crate::fis_controller::seconds
+fn monotonic_seconds(nanoseconds: u64) -> io::Result<f64> {
+    if i64::try_from(nanoseconds).is_err() {
+        return Err(io::Error::other(
+            "the clock reads more nanoseconds than an i64 holds",
+        ));
+    }
+    Ok(crate::fis_controller::seconds(nanoseconds))
+}
+
+/// `uuid_from` reads 16 bytes from `source`, retrying partial reads, and returns a version 4 UUID in
+/// 32 lowercase hexadecimal digits.
+fn uuid_from(source: &mut dyn Read) -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    source.read_exact(&mut bytes)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(crate::python::hex(&bytes))
+}
+
+fn path_error(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), PathError::new(path, error))
+}
+
+/// `Action` is the action of one `record` command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Begin,
+    Remaining,
+    Batch,
+    Timeout,
+    Complete,
+}
+
+impl Action {
+    pub const ALL: [Self; 5] = [
+        Self::Begin,
+        Self::Remaining,
+        Self::Batch,
+        Self::Timeout,
+        Self::Complete,
+    ];
+
+    /// `word` is the action's word on the command line, one of [`ACTIONS`](super::ACTIONS).
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Begin => "begin",
+            Self::Remaining => "remaining",
+            Self::Batch => "batch",
+            Self::Timeout => "timeout",
+            Self::Complete => "complete",
         }
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        Ok(crate::python::hex(&bytes))
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.word() == word)
     }
 }
 
-/// `seconds_on` divides the nanosecond count of `clock` by 10⁹, in integers where the count is a
-/// whole number of seconds and in floating point otherwise.
-fn seconds_on(clock: libc::clockid_t) -> io::Result<f64> {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `clock_gettime` writes one `timespec` into `now`, a valid, writable local.
-    if unsafe { libc::clock_gettime(clock, &raw mut now) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let nanoseconds = now
-        .tv_sec
-        .checked_mul(1_000_000_000)
-        .and_then(|whole| whole.checked_add(now.tv_nsec))
-        .ok_or_else(|| io::Error::other("the clock reads more nanoseconds than an i64 holds"))?;
-    Ok(if nanoseconds % 1_000_000_000 == 0 {
-        (nanoseconds / 1_000_000_000) as f64
-    } else {
-        nanoseconds as f64 / 1e9
-    })
-}
-
-/// `Record` holds one `record` command's action from [`ACTIONS`](super::ACTIONS) and the text of each
-/// option it gave, `None` for an option it left out.
+/// `Record` holds one `record` command's action and the text of each option it gave, `None` for an
+/// option it left out.
 pub struct Record<'a> {
-    pub action: &'a str,
+    pub action: Action,
     pub profile: Option<&'a str>,
     pub evidence: &'a Path,
     pub workers: Option<&'a str>,
@@ -775,19 +826,23 @@ fn record_in(
     environ: &Environ,
 ) -> Result<(), Error> {
     let evidence = Evidence::new(record.evidence);
-    if record.action == "begin" {
-        return begin(top, record, clock, environ);
+    let git = Git {
+        environ,
+        limit: GIT_SECONDS,
+    };
+    if record.action == Action::Begin {
+        return begin(top, record, clock, &git);
     }
-    let mut run = evidence.json(RUN_RECORD)?;
+    let mut object = match evidence.json(RUN_RECORD)? {
+        Value::Object(object) => object,
+        _ => Object::new(),
+    };
     let expected = declaration(top, true)?;
-    let profile = match &run {
-        Value::Object(object) => match object.get("profile") {
-            Some(Value::String(profile)) => profile
-                .to_str()
-                .filter(|profile| expected.profiles.contains_key(*profile))
-                .map(str::to_owned),
-            _ => None,
-        },
+    let profile = match object.get("profile") {
+        Some(Value::String(profile)) => profile
+            .to_str()
+            .filter(|profile| expected.profiles.contains_key(*profile))
+            .map(str::to_owned),
         _ => None,
     };
     let Some(profile) = profile else {
@@ -796,8 +851,8 @@ fn record_in(
         )));
     };
     let count = batches(&expected, Some(&profile))?.len();
-    check_record(&run, count)?;
-    let sampled = instant(lookup(&run, "clock")?).unwrap_or_default();
+    let recorded = check_object(&object, count)?;
+    let sampled = instant(object.get("clock")).unwrap_or_default();
     let elapsed = clock.monotonic().map_err(Error::Os)? - sampled;
     if elapsed < 0.0 {
         return Err(failure(format!(
@@ -805,53 +860,59 @@ fn record_in(
             repr_float(sampled)
         )));
     }
-    if record.action == "remaining" {
-        return remaining(&run, elapsed, out);
+    if record.action == Action::Remaining {
+        return remaining(&Value::Object(object), elapsed, out);
     }
-    let recorded = listed(member(&run, "runs")?, "the recorded batches")?.len();
-    let timed_out = !matches!(member(&run, "timeout")?, Value::Null);
-    let complete = member(&run, "complete")? == &Value::Bool(true);
-    let mut index = 0;
-    if matches!(record.action, "batch" | "timeout") {
-        let given = whole(record.index, "--index", &Integer::from(1u64), None)?;
-        let follows = if record.action == "batch" {
-            given == Integer::from(recorded + 1)
-        } else {
-            given == Integer::from(recorded) || given == Integer::from(recorded + 1)
-        };
-        if given > Integer::from(count) || !follows || complete || timed_out {
-            return Err(failure(format!(
-                "record {} --index {given} does not follow the {recorded} recorded of {count} batches{}{}",
-                record.action,
-                if timed_out {
-                    " beside a recorded timeout"
-                } else {
-                    ""
-                },
-                if complete { " of a complete run" } else { "" }
-            )));
+    let present = |key: &str| {
+        object
+            .get(key)
+            .ok_or_else(|| Error::Key(Text::from(key).repr()))
+    };
+    let timed_out = !matches!(present("timeout")?, Value::Null);
+    let complete = present("complete")? == &Value::Bool(true);
+    let follows = |index: &Integer| match record.action {
+        Action::Batch => *index == Integer::from(recorded + 1),
+        _ => *index == Integer::from(recorded) || *index == Integer::from(recorded + 1),
+    };
+    let index = match record.action {
+        Action::Batch | Action::Timeout => {
+            let given = whole(record.index, "--index", &Integer::from(1u64), None)?;
+            if given > Integer::from(count) || !follows(&given) || complete || timed_out {
+                return Err(failure(format!(
+                    "record {} --index {given} does not follow the {recorded} recorded of {count} batches{}{}",
+                    record.action.word(),
+                    if timed_out {
+                        " beside a recorded timeout"
+                    } else {
+                        ""
+                    },
+                    if complete { " of a complete run" } else { "" }
+                )));
+            }
+            given
+                .to_string()
+                .parse::<usize>()
+                .map_err(|error| Error::Value(error.to_string()))?
         }
-        index = given
-            .to_string()
-            .parse::<usize>()
-            .map_err(|error| Error::Value(error.to_string()))?;
-    }
-    let Value::Object(object) = &mut run else {
-        return Err(failure(format!("{RUN_RECORD} names no invocation")));
+        Action::Begin | Action::Remaining | Action::Complete => 0,
     };
     match record.action {
-        "batch" => {
-            let entry = batch_entry(top, &evidence, record, environ, count, index, elapsed)?;
+        Action::Batch => {
+            let entry = batch_entry(top, &evidence, record, &git, count, index, elapsed)?;
             if let Some(Value::Array(entries)) = object.get_mut("runs") {
                 entries.push(Value::Object(entry));
             }
         }
-        "timeout" => object.insert("timeout", Value::Integer(Integer::from(index))),
-        _ => object.insert("complete", Value::Bool(recorded == count && !timed_out)),
+        Action::Timeout => object.insert("timeout", Value::Integer(Integer::from(index))),
+        Action::Complete => {
+            object.insert("complete", Value::Bool(recorded == count && !timed_out));
+        }
+        Action::Begin | Action::Remaining => {}
     }
+    let run = Value::Object(object);
     check_record(&run, count)?;
     let mut codes = recorded_codes(&evidence, &run, count)?;
-    if record.action == "batch" {
+    if record.action == Action::Batch {
         codes.truncate(recorded);
         codes.push(None);
     }
@@ -860,7 +921,7 @@ fn record_in(
 }
 
 #[cfg(target_os = "linux")]
-fn begin(top: &Path, record: &Record, clock: &dyn Clock, environ: &Environ) -> Result<(), Error> {
+fn begin(top: &Path, record: &Record, clock: &dyn Clock, git: &Git) -> Result<(), Error> {
     let workers = whole(
         record.workers,
         "--workers",
@@ -873,8 +934,8 @@ fn begin(top: &Path, record: &Record, clock: &dyn Clock, environ: &Environ) -> R
         _ => Value::Null,
     };
     let count = batches(&declaration(top, true)?, record.profile)?.len();
-    refresh_in(top, environ)?;
-    let (revision, clean) = tree_state_in(top, environ)?;
+    refresh_in(top, git)?;
+    let (revision, clean) = tree_state_in(top, git)?;
     let invocation = clock.invocation().map_err(Error::Os)?;
     let lock = lock_digest(top)?;
     let started = clock.time().map_err(Error::Os)?;
@@ -906,7 +967,7 @@ fn batch_entry(
     top: &Path,
     evidence: &Evidence,
     record: &Record,
-    environ: &Environ,
+    git: &Git,
     count: usize,
     index: usize,
     elapsed: f64,
@@ -930,7 +991,7 @@ fn batch_entry(
             repr_float(end)
         )));
     }
-    let (revision, clean) = tree_state_in(top, environ)?;
+    let (revision, clean) = tree_state_in(top, git)?;
     let harnesses = argv
         .windows(2)
         .filter(|pair| pair[0] == "--harness")
@@ -994,10 +1055,11 @@ fn whole(
 fn seconds(value: Option<&str>, name: &str) -> Result<f64, Error> {
     let shown = option_repr(value);
     let converted = value.and_then(|value| {
-        let number = value.trim_matches(|code: char| int_space(u32::from(code)));
+        let trimmed = value.trim_matches(|code: char| int_space(u32::from(code)));
+        let number = float_text(trimmed)?;
         let parsed = number.parse::<f64>().ok()?;
         Some(if number.bytes().any(|byte| byte.is_ascii_digit()) {
-            nearest_double(number.strip_prefix('+').unwrap_or(number))
+            nearest_double(number.strip_prefix('+').unwrap_or(&number))
         } else {
             parsed
         })
@@ -1020,6 +1082,25 @@ fn seconds(value: Option<&str>, name: &str) -> Result<f64, Error> {
 
 fn option_repr(value: Option<&str>) -> String {
     value.map_or_else(|| "None".to_owned(), |value| Text::from(value).repr())
+}
+
+/// `float_text` prepares `text` for parsing: it converts each Unicode 13.0 decimal digit to its ASCII
+/// digit and drops each underscore that stands between two digits. Any other underscore gives `None`.
+fn float_text(text: &str) -> Option<String> {
+    let chars: Vec<char> = ascii_digits(text).chars().collect();
+    let digit = |at: Option<usize>| {
+        at.and_then(|at| chars.get(at))
+            .is_some_and(char::is_ascii_digit)
+    };
+    let mut number = String::with_capacity(chars.len());
+    for (at, &c) in chars.iter().enumerate() {
+        if c != '_' {
+            number.push(c);
+        } else if !digit(at.checked_sub(1)) || !digit(Some(at + 1)) {
+            return None;
+        }
+    }
+    Some(number)
 }
 
 fn rounded(seconds: f64) -> f64 {

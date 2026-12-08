@@ -173,6 +173,15 @@ fn a_record_without_a_list_of_batch_objects_is_refused() {
     let reason = failed("kani-run.json records no list of batches");
     assert_eq!(checked(r#"{"runs": [1]}"#), reason);
     assert_eq!(checked(r#"{"runs": {}}"#), reason);
+    assert_eq!(
+        checked(
+            r#"{"complete": false, "runs": [{"index": 1, "harnesses": [], "digests": {},
+            "start": 2.5, "end": 5.0}, 1]}"#
+        ),
+        reason
+    );
+    check_record(&record(r#"{"complete": false, "runs": []}"#), 2)
+        .expect("an empty list of batches passes");
 }
 
 #[test]
@@ -466,7 +475,35 @@ fn the_command_is_the_batchs_one_terse_parallel_run() {
     extra.push("--extra".to_owned());
     let reversed = command(&["m::b", "m::a"], "2");
     let short = command(&["m::a", "m::b"], "2")[..10].to_vec();
-    for argv in [extra, reversed, short] {
+    let valid = command(&["m::a", "m::b"], "2");
+    let z = valid
+        .iter()
+        .position(|word| word == "-Z")
+        .expect("the command holds -Z");
+    let mut flagged = valid.clone();
+    flagged.insert(z, "--no-unwinding-checks".to_owned());
+    let mut sized = valid.clone();
+    *sized.last_mut().expect("the command has a last word") = "256".to_owned();
+    let mut passed = valid.clone();
+    passed.insert(valid.len() - 2, "--no-assertions".to_owned());
+    let untailed = valid[..valid.len() - 5].to_vec();
+    let unsized_tail = valid[..valid.len() - 2].to_vec();
+    let inexact: Vec<String> = valid
+        .iter()
+        .filter(|word| *word != "--exact")
+        .cloned()
+        .collect();
+    for argv in [
+        extra,
+        reversed,
+        short,
+        flagged,
+        sized,
+        passed,
+        untailed,
+        unsized_tail,
+        inexact,
+    ] {
         assert_eq!(
             expected_command(&expected, &harnesses, &argv),
             Err(refusal(&argv))
@@ -817,14 +854,21 @@ fn root(scratch: &Scratch) -> PathBuf {
     scratch.0.join("repo")
 }
 
+fn sampler(environ: &Environ) -> Git<'_> {
+    Git {
+        environ,
+        limit: GIT_SECONDS,
+    }
+}
+
 #[test]
 fn a_tree_whose_tracked_files_show_their_commit_is_clean() {
     let (scratch, revision) = repository("kani-run-clean", &[]);
     let root = root(&scratch);
-    refresh_in(&root, &isolated()).expect("the refresh runs");
+    refresh_in(&root, &sampler(&isolated())).expect("the refresh runs");
     fs::write(root.join("untracked.txt"), "u\n").expect("an untracked file is written");
     assert_eq!(
-        tree_state_in(&root, &isolated()).expect("the tree samples"),
+        tree_state_in(&root, &sampler(&isolated())).expect("the tree samples"),
         (Some(revision), true)
     );
 }
@@ -835,12 +879,12 @@ fn a_tracked_edit_makes_the_tree_changed() {
     let root = root(&scratch);
     fs::write(root.join("a.txt"), "edited\n").expect("a.txt is edited");
     assert_eq!(
-        tree_state_in(&root, &isolated()).expect("the tree samples"),
+        tree_state_in(&root, &sampler(&isolated())).expect("the tree samples"),
         (Some(revision.clone()), false)
     );
     fs::write(root.join("a.txt"), "a\n").expect("a.txt is restored");
     assert_eq!(
-        tree_state_in(&root, &isolated()).expect("the tree samples"),
+        tree_state_in(&root, &sampler(&isolated())).expect("the tree samples"),
         (Some(revision), true)
     );
 }
@@ -851,12 +895,12 @@ fn a_skip_worktree_flag_makes_the_tree_changed() {
     let root = root(&scratch);
     git_in(&root, &["update-index", "--skip-worktree", "a.txt"]);
     assert_eq!(
-        tree_state_in(&root, &isolated()).expect("the tree samples"),
+        tree_state_in(&root, &sampler(&isolated())).expect("the tree samples"),
         (Some(revision.clone()), false)
     );
     git_in(&root, &["update-index", "--no-skip-worktree", "a.txt"]);
     assert_eq!(
-        tree_state_in(&root, &isolated()).expect("the tree samples"),
+        tree_state_in(&root, &sampler(&isolated())).expect("the tree samples"),
         (Some(revision), true)
     );
 }
@@ -869,11 +913,11 @@ fn a_checkout_on_an_unborn_branch_samples_no_revision() {
     git_in(&root, &["init", "-q"]);
     git_in(&root, &["symbolic-ref", "HEAD"]);
     assert_eq!(
-        git_revision_in(&root, &isolated()).expect("the lookup runs"),
+        git_revision_in(&root, &sampler(&isolated())).expect("the lookup runs"),
         None
     );
     assert_eq!(
-        tree_state_in(&root, &isolated()).expect("the tree samples"),
+        tree_state_in(&root, &sampler(&isolated())).expect("the tree samples"),
         (None, false)
     );
 }
@@ -909,6 +953,7 @@ impl Lane {
         fs::create_dir(&top).expect("the checkout's directory is made");
         declared_in(&top);
         fs::write(top.join("Cargo.lock"), LOCK).expect("the lock is written");
+        fs::write(top.join("a.txt"), "a\n").expect("a.txt is written");
         git_in(&top, &["init", "-q"]);
         git_in(&top, &["add", "."]);
         git_in(&top, &["commit", "-qm", "declaration"]);
@@ -939,7 +984,7 @@ impl Lane {
         };
         let evidence = self.evidence();
         let record = Record {
-            action,
+            action: Action::parse(action).expect("the case names an action"),
             profile: option("profile"),
             evidence: &evidence,
             workers: option("workers"),
@@ -1161,12 +1206,15 @@ fn a_batch_after_an_exit_of_124_is_refused() {
     lane.begin("1800");
     lane.batch(1, "124\n")
         .expect("batch 1 is recorded before its timeout");
+    let path = lane.evidence().join(RUN_RECORD);
+    let before = fs::read(&path).expect("the stopped record reads");
     assert_eq!(
         refused(lane.batch(2, "0\n")),
         failed(
             "batch 1 exited 124, after which the lane stops, and kani-run.json records 1 batches after it"
         )
     );
+    assert_eq!(fs::read(&path).expect("the record still reads"), before);
 }
 
 #[test]
@@ -1275,6 +1323,10 @@ fn a_malformed_option_is_refused_and_writes_no_record() {
             &[("index", "1"), ("start", "x")],
             "record needs --start as a number: 'x'",
         ),
+        (
+            &[("index", "1"), ("start", "5__0")],
+            "record needs --start as a number: '5__0'",
+        ),
     ] {
         lane.refused("batch", options, reason);
     }
@@ -1308,6 +1360,105 @@ fn a_record_with_a_non_finite_member_is_not_written() {
     assert!(scratch.0.join(RUN_RECORD).exists());
 }
 
+/// `stand_in` writes `text` as an executable `git` into a new directory of mode 0700 under `scratch`
+/// and returns an environment whose `PATH` names that directory alone.
+fn stand_in(scratch: &Scratch, text: &str) -> (PathBuf, Environ) {
+    use std::os::unix::fs::DirBuilderExt;
+    let bin = scratch.0.join("bin");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&bin)
+        .expect("the stand-in's directory is new");
+    crate::fixtures::tests::script(&bin.join("git"), text);
+    let environ = vec![(OsString::from("PATH"), bin.clone().into_os_string())];
+    (bin, environ)
+}
+
+/// When the stand-in's `sleep 30` exceeds the 500 ms limit, the refusal names the Git command and its
+/// arguments, and the call returns within 20 seconds with the child already reaped. The capture stops
+/// the child. When the stand-in runs `sleep 0`, `refresh_in` returns `()`, `tree_state_in` returns
+/// `(None, false)` and `git_revision_in` returns `None`, all inside `Ok`.
+#[test]
+fn a_git_child_past_its_limit_is_refused_and_reaped() {
+    use std::time::{Duration, Instant};
+    let scratch = Scratch::new("kani-run-git-limit");
+    let (bin, environ) = stand_in(
+        &scratch,
+        "#!/bin/sh\necho $$ > \"${0%/*}/pid\"\nexec /usr/bin/sleep \"$(/usr/bin/cat \"${0%/*}/length\")\"\n",
+    );
+    let git = Git {
+        environ: &environ,
+        limit: Duration::from_millis(500),
+    };
+    let top = scratch.0.as_path();
+    let words = [
+        "config --type=bool --get core.trustctime",
+        "status --porcelain=v2 --branch --no-ahead-behind --untracked-files=no",
+        "rev-parse --verify --quiet HEAD^{commit}",
+    ];
+    fs::write(bin.join("length"), "30").expect("the length is written");
+    for (row, words) in words.iter().enumerate() {
+        let _ = fs::remove_file(bin.join("pid"));
+        let began = Instant::now();
+        let result = match row {
+            0 => refresh_in(top, &git).map(|()| None),
+            1 => tree_state_in(top, &git).map(|(revision, _)| revision),
+            _ => git_revision_in(top, &git),
+        };
+        assert_eq!(
+            refused(result),
+            failed(&format!("git {words} did not end within 0.5 seconds"))
+        );
+        assert!(began.elapsed() < Duration::from_secs(20), "{words}");
+        let pid = fs::read_to_string(bin.join("pid"))
+            .unwrap_or_else(|error| panic!("the stand-in for {words} started: {error}"));
+        let pid: u32 = pid.trim().parse().expect("the stand-in writes its id");
+        assert_eq!(
+            crate::process::held(pid).expect("the kernel answers"),
+            crate::process::Held::Gone,
+            "{words}"
+        );
+    }
+    fs::write(bin.join("length"), "0").expect("the length is written");
+    refresh_in(top, &git).expect("a prompt refresh passes");
+    assert_eq!(
+        tree_state_in(top, &git).expect("a prompt sample passes"),
+        (None, false)
+    );
+    assert_eq!(
+        git_revision_in(top, &git).expect("a prompt lookup passes"),
+        None
+    );
+}
+
+#[test]
+fn a_revision_lookup_that_exits_otherwise_than_0_gives_no_revision() {
+    let scratch = Scratch::new("kani-run-git-exit");
+    let (bin, environ) = stand_in(
+        &scratch,
+        &format!("#!/bin/sh\necho {REVISION}\nexit \"$(/usr/bin/cat \"${{0%/*}}/code\")\"\n"),
+    );
+    let git = sampler(&environ);
+    fs::write(bin.join("code"), "1").expect("the code is written");
+    assert_eq!(
+        git_revision_in(&scratch.0, &git).expect("the lookup runs"),
+        None
+    );
+    fs::write(bin.join("code"), "0").expect("the code is written");
+    assert_eq!(
+        git_revision_in(&scratch.0, &git).expect("the lookup runs"),
+        Some(REVISION.to_owned())
+    );
+}
+
+#[test]
+fn byte_lines_end_at_each_line_feed_carriage_return_and_pair() {
+    assert_eq!(
+        byte_lines(b"a\rb\r\nc\n\rd"),
+        [&b"a"[..], b"b", b"c", b"", b"d"]
+    );
+}
+
 #[test]
 fn the_host_invocation_is_a_version_4_uuid_in_hex() {
     let invocation = HostClock
@@ -1324,5 +1475,271 @@ fn the_host_invocation_is_a_version_4_uuid_in_hex() {
     assert!(
         matches!(&invocation[16..17], "8" | "9" | "a" | "b"),
         "{invocation}"
+    );
+}
+
+/// The test allows `HostClock.monotonic` to fall up to 1 µs outside the interval between two
+/// `CLOCK_MONOTONIC` readings and requires `HostClock.time` to differ from the wall clock by less than
+/// 60 seconds. Comparing each reading with its reference detects a clock swap.
+#[test]
+fn the_host_clocks_read_the_monotonic_and_the_wall_clock() {
+    use crate::hardware_host::{Clocks, System};
+    let before = System.monotonic_ns().expect("the clock reads") as f64 / 1e9;
+    let reading = HostClock.monotonic().expect("the monotonic clock reads");
+    let after = System.monotonic_ns().expect("the clock reads") as f64 / 1e9;
+    assert!(
+        before <= reading + 1e-6 && reading <= after + 1e-6,
+        "{before} {reading} {after}"
+    );
+    let wall = HostClock.time().expect("the wall clock reads");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the wall clock is past the epoch")
+        .as_secs_f64();
+    assert!((now - wall).abs() < 60.0, "{wall} {now}");
+}
+
+/// `Trickle` gives `bytes` at most three at a time, behind one interrupted read.
+struct Trickle {
+    bytes: Vec<u8>,
+    at: usize,
+    interrupted: bool,
+}
+
+impl io::Read for Trickle {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if !self.interrupted {
+            self.interrupted = true;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let count = buffer.len().min(3).min(self.bytes.len() - self.at);
+        buffer[..count].copy_from_slice(&self.bytes[self.at..self.at + count]);
+        self.at += count;
+        Ok(count)
+    }
+}
+
+#[test]
+fn the_invocation_holds_all_sixteen_bytes_with_the_version_and_variant_bits() {
+    let mut source = Trickle {
+        bytes: (0..16).collect(),
+        at: 0,
+        interrupted: false,
+    };
+    assert_eq!(
+        uuid_from(&mut source).expect("sixteen bytes read"),
+        "000102030405460788090a0b0c0d0e0f"
+    );
+    let mut short = Trickle {
+        bytes: (0..15).collect(),
+        at: 0,
+        interrupted: false,
+    };
+    let error = uuid_from(&mut short).expect_err("fifteen bytes are too few");
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+}
+
+#[test]
+fn a_nanosecond_count_converts_to_seconds_within_the_range_of_an_i64() {
+    for (nanoseconds, seconds) in [
+        (1_800_000_000_000_000_000, 1_800_000_000.0),
+        (3_000_000_000, 3.0),
+        (1_500_000_001, 1_500_000_001.0 / 1e9),
+        (i64::MAX as u64, i64::MAX as f64 / 1e9),
+    ] {
+        assert_eq!(
+            monotonic_seconds(nanoseconds).expect("the count converts"),
+            seconds,
+            "{nanoseconds}"
+        );
+    }
+    let error = monotonic_seconds(i64::MAX as u64 + 1).expect_err("the count passes an i64");
+    assert_eq!(
+        error.to_string(),
+        "the clock reads more nanoseconds than an i64 holds"
+    );
+}
+
+#[test]
+fn each_action_parses_from_its_word_and_no_other_text_parses() {
+    let words: Vec<&str> = Action::ALL.iter().map(|action| action.word()).collect();
+    assert_eq!(words, super::super::ACTIONS);
+    for action in Action::ALL {
+        assert_eq!(Action::parse(action.word()), Some(action));
+    }
+    for word in ["", "Begin", "completed", "batch "] {
+        assert_eq!(Action::parse(word), None, "{word:?}");
+    }
+}
+
+#[test]
+fn a_start_takes_underscores_between_digits_and_every_decimal_digit_of_unicode_13() {
+    for (text, wanted) in [
+        ("5_0", 50.0),
+        ("0.0_1", 0.01),
+        ("1e1_0", 1e10),
+        ("\u{661}\u{662}", 12.0),
+        ("\u{660}.\u{665}", 0.5),
+        (" 2.5\n", 2.5),
+    ] {
+        assert_eq!(
+            seconds(Some(text), "--start").expect("the start converts"),
+            wanted,
+            "{text:?}"
+        );
+    }
+    for text in ["5__0", "_5", "5_", "1_.0", "1._5", "1_e5", "\u{16ac1}"] {
+        assert_eq!(
+            refused(seconds(Some(text), "--start")),
+            failed(&format!(
+                "record needs --start as a number: {}",
+                Text::from(text).repr()
+            )),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_start_in_arabic_indic_digits_records_the_start_of_its_ascii_spelling() {
+    let lane = Lane::new("kani-run-digits");
+    lane.begin("1800");
+    lane.act("batch", &[("index", "1"), ("start", "\u{660}.\u{665}")])
+        .expect("batch 1 is recorded");
+    let run = lane.run();
+    let entries = listed(member(&run, "runs").expect("runs"), "runs").expect("a list");
+    assert_eq!(member(&entries[0], "start").expect("start"), &json("0.5"));
+}
+
+#[test]
+fn a_batch_start_past_the_total_or_before_the_last_end_leaves_the_record_as_it_was() {
+    let lane = Lane::new("kani-run-late-total");
+    lane.begin("2");
+    lane.refused(
+        "batch",
+        &[("index", "1"), ("start", "1.5")],
+        "kani-run.json records batch 1 from 1.5 s, where the total of 2 s leaves no whole second: the \
+         lane records the timeout at that batch",
+    );
+    let lane = Lane::new("kani-run-late-end");
+    lane.begin("1800");
+    lane.batch(1, "0\n").expect("batch 1 is recorded");
+    lane.refused(
+        "batch",
+        &[("index", "2"), ("start", "4.999")],
+        "kani-run.json records batch 2 from 4.999 s, before batch 1 ended at 5.0 s",
+    );
+}
+
+#[test]
+fn a_batch_after_an_exit_of_130_or_143_leaves_the_record_as_it_was() {
+    for code in ["130", "143"] {
+        let lane = Lane::new("kani-run-signalled");
+        lane.begin("1800");
+        lane.batch(1, &format!("{code}\n"))
+            .expect("batch 1 is recorded");
+        let path = lane.evidence().join(RUN_RECORD);
+        let before = fs::read(&path).expect("the record reads");
+        assert_eq!(
+            refused(lane.batch(2, "0\n")),
+            failed(&format!(
+                "batch 1 exited {code}, after which the lane stops, and kani-run.json records 1 batches \
+                 after it"
+            ))
+        );
+        assert_eq!(fs::read(&path).expect("the record still reads"), before);
+    }
+}
+
+/// `set_back` dates the index an hour back, so every entry reads as racily clean, and returns the
+/// index's bytes and modification time.
+fn set_back(root: &Path) -> (Vec<u8>, std::time::SystemTime) {
+    let index = root.join(".git/index");
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(&index)
+        .expect("the index opens")
+        .set_modified(past)
+        .expect("the index's time is set");
+    stamp(root)
+}
+
+fn stamp(root: &Path) -> (Vec<u8>, std::time::SystemTime) {
+    let index = root.join(".git/index");
+    let time = fs::metadata(&index)
+        .and_then(|metadata| metadata.modified())
+        .expect("the index's time reads");
+    (fs::read(&index).expect("the index reads"), time)
+}
+
+#[test]
+fn the_refresh_rewrites_the_index_unless_git_skips_the_change_time_or_the_full_stat() {
+    let (scratch, _) = repository("kani-run-refresh", &[]);
+    let root = root(&scratch);
+    let entries = git_in(&root, &["ls-files", "-s", "-z"]);
+    let before = set_back(&root);
+    refresh_in(&root, &sampler(&isolated())).expect("the refresh runs");
+    assert_ne!(stamp(&root).1, before.1, "the refresh rewrites the index");
+    assert_eq!(git_in(&root, &["ls-files", "-s", "-z"]), entries);
+    for config in [["core.trustctime", "false"], ["core.checkStat", "MINIMAL"]] {
+        let (scratch, _) = repository("kani-run-skip", &[]);
+        let skipped = scratch.0.join("repo");
+        git_in(&skipped, &["config", config[0], config[1]]);
+        let before = set_back(&skipped);
+        refresh_in(&skipped, &sampler(&isolated())).expect("the refresh runs");
+        assert_eq!(stamp(&skipped), before, "{config:?}");
+    }
+}
+
+/// A tree sample leaves a racily clean index as it was, where a plain `git status` on the same index
+/// rewrites it.
+#[test]
+fn a_tree_sample_leaves_the_index_as_it_was() {
+    let (scratch, revision) = repository("kani-run-sample", &[]);
+    let root = root(&scratch);
+    let before = set_back(&root);
+    assert_eq!(
+        tree_state_in(&root, &sampler(&isolated())).expect("the tree samples"),
+        (Some(revision), true)
+    );
+    assert_eq!(stamp(&root), before);
+    git_in(&root, &["status"]);
+    assert_ne!(
+        stamp(&root).1,
+        before.1,
+        "a plain status rewrites the index"
+    );
+}
+
+#[test]
+fn each_batch_records_the_tree_as_it_stands_at_that_batch() {
+    let lane = Lane::new("kani-run-tree");
+    lane.begin("1800");
+    fs::write(lane.top().join("a.txt"), "edited\n").expect("a.txt is edited");
+    lane.batch(1, "0\n").expect("batch 1 is recorded");
+    fs::write(lane.top().join("a.txt"), "a\n").expect("a.txt is restored");
+    lane.batch(2, "0\n").expect("batch 2 is recorded");
+    let run = lane.run();
+    let entries = listed(member(&run, "runs").expect("runs"), "runs").expect("a list");
+    let flags: Vec<&Value> = [&run, &entries[0], &entries[1]]
+        .into_iter()
+        .map(|value| member(value, "clean").expect("clean"))
+        .collect();
+    assert_eq!(
+        flags,
+        [&Value::Bool(true), &Value::Bool(false), &Value::Bool(true)]
+    );
+    let revision = &lane.revision;
+    assert_eq!(
+        refused(check_provenance(
+            &Evidence::new(&lane.evidence()),
+            &run,
+            Some(revision)
+        )),
+        failed(&format!(
+            "kani-run.json records batch 1 at revision '{revision}' on a changed tree; the run began at \
+             {revision} on a clean tree"
+        ))
     );
 }
