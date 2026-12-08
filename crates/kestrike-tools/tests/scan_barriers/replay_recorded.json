@@ -4785,7 +4785,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lk7_92jx/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lk7_92jx/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lk7_92jx/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lk7_92jx/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-trill3jn/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-trill3jn/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-trill3jn/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-trill3jn/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
       },
       "exit": 1,
       "after": {},
@@ -4830,7 +4830,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-g25jl2m5/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-g25jl2m5/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-g25jl2m5/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-g25jl2m5/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'dict'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1xpi443_/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1xpi443_/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1xpi443_/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1xpi443_/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'dict'\n"
       },
       "exit": 1,
       "after": {},
@@ -4914,7 +4914,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-beo9uv7l/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-beo9uv7l/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-beo9uv7l/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-beo9uv7l/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5edootme/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5edootme/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5edootme/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5edootme/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
       },
       "exit": 1,
       "after": {},
@@ -5579,7 +5579,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-z_lvyw71/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-z_lvyw71/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-z_lvyw71/top/scripts/scan-barriers.py\", line 257, in load_declaration\n    declaration = json.loads(Path(path).read_text())\n  File \"/usr/lib64/python3.9/json/__init__.py\", line 346, in loads\n    return _default_decoder.decode(s)\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 337, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 353, in raw_decode\n    obj, end = self.scan_once(s, idx)\nRecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5c3r661v/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5c3r661v/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5c3r661v/top/scripts/scan-barriers.py\", line 257, in load_declaration\n    declaration = json.loads(Path(path).read_text())\n  File \"/usr/lib64/python3.9/json/__init__.py\", line 346, in loads\n    return _default_decoder.decode(s)\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 337, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 353, in raw_decode\n    obj, end = self.scan_once(s, idx)\nRecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n"
       },
       "exit": 1,
       "after": {},
@@ -5682,7 +5682,7 @@
       }
     },
     {
-      "name": "declaration a path with a trailing slash",
+      "name": "declaration a path with a trailing slash, read as decl.json",
       "source": "generated",
       "words": [
         "scan",
@@ -5728,7 +5728,7 @@
       }
     },
     {
-      "name": "declaration a path with a final dot component",
+      "name": "declaration a path with a final dot component, read as decl.json",
       "source": "generated",
       "words": [
         "scan",
@@ -5774,7 +5774,7 @@
       }
     },
     {
-      "name": "declaration a path with two trailing slashes",
+      "name": "declaration a path with two trailing slashes, read as decl.json",
       "source": "generated",
       "words": [
         "scan",
@@ -5853,7 +5853,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-e8wlbj7w/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-e8wlbj7w/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-e8wlbj7w/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-e8wlbj7w/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lb48w7aa/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lb48w7aa/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lb48w7aa/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lb48w7aa/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
       },
       "exit": 1,
       "after": {},
@@ -5898,7 +5898,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vvuoon05/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vvuoon05/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vvuoon05/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vvuoon05/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'dict'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-jng94qye/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-jng94qye/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-jng94qye/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-jng94qye/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'dict'\n"
       },
       "exit": 1,
       "after": {},
@@ -6260,7 +6260,7 @@
       }
     },
     {
-      "name": "identity bad stdout before open",
+      "name": "identity lines of bad stdout before open",
       "source": "generated",
       "words": [
         "identity",
@@ -6300,7 +6300,7 @@
       "after": {}
     },
     {
-      "name": "identity bad stderr before status and open",
+      "name": "identity lines of bad stderr before status and open",
       "source": "generated",
       "words": [
         "identity",
@@ -6340,7 +6340,7 @@
       "after": {}
     },
     {
-      "name": "artifact one library",
+      "name": "artifact lines of one library",
       "source": "generated",
       "words": [
         "select",
@@ -6364,7 +6364,7 @@
       "after": {}
     },
     {
-      "name": "select one library",
+      "name": "select lines of one library",
       "source": "generated",
       "words": [
         "select",
@@ -6388,7 +6388,7 @@
       "after": {}
     },
     {
-      "name": "artifact none",
+      "name": "artifact lines of none",
       "source": "generated",
       "words": [
         "select",
@@ -6412,7 +6412,7 @@
       "after": {}
     },
     {
-      "name": "select none",
+      "name": "select lines of none",
       "source": "generated",
       "words": [
         "select",
@@ -6436,7 +6436,7 @@
       "after": {}
     },
     {
-      "name": "artifact two",
+      "name": "artifact lines of two",
       "source": "generated",
       "words": [
         "select",
@@ -6460,7 +6460,7 @@
       "after": {}
     },
     {
-      "name": "select two",
+      "name": "select lines of two",
       "source": "generated",
       "words": [
         "select",
@@ -6484,7 +6484,7 @@
       "after": {}
     },
     {
-      "name": "artifact test only",
+      "name": "artifact lines of test only",
       "source": "generated",
       "words": [
         "select",
@@ -6508,7 +6508,7 @@
       "after": {}
     },
     {
-      "name": "select test only",
+      "name": "select lines of test only",
       "source": "generated",
       "words": [
         "select",
@@ -6532,7 +6532,7 @@
       "after": {}
     },
     {
-      "name": "artifact three matches",
+      "name": "artifact lines of three matches",
       "source": "generated",
       "words": [
         "select",
@@ -6556,7 +6556,7 @@
       "after": {}
     },
     {
-      "name": "select three matches",
+      "name": "select lines of three matches",
       "source": "generated",
       "words": [
         "select",
@@ -6580,7 +6580,7 @@
       "after": {}
     },
     {
-      "name": "artifact fault after two matches",
+      "name": "artifact lines of fault after two matches",
       "source": "generated",
       "words": [
         "select",
@@ -6598,7 +6598,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-3nb42guu/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-3nb42guu/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-3nb42guu/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-3nb42guu/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-udk4gw71/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-udk4gw71/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-udk4gw71/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-udk4gw71/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
       },
       "exit": 1,
       "after": {},
@@ -6610,7 +6610,7 @@
       }
     },
     {
-      "name": "select fault after two matches",
+      "name": "select lines of fault after two matches",
       "source": "generated",
       "words": [
         "select",
@@ -6628,7 +6628,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9gsu336c/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9gsu336c/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9gsu336c/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9gsu336c/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9r_ho11o/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9r_ho11o/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9r_ho11o/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9r_ho11o/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
       },
       "exit": 1,
       "after": {},
@@ -6640,7 +6640,7 @@
       }
     },
     {
-      "name": "artifact directory",
+      "name": "artifact lines of directory",
       "source": "generated",
       "words": [
         "select",
@@ -6664,7 +6664,7 @@
       "after": {}
     },
     {
-      "name": "select directory",
+      "name": "select lines of directory",
       "source": "generated",
       "words": [
         "select",
@@ -6688,7 +6688,7 @@
       "after": {}
     },
     {
-      "name": "artifact missing",
+      "name": "artifact lines of missing",
       "source": "generated",
       "words": [
         "select",
@@ -6712,7 +6712,7 @@
       "after": {}
     },
     {
-      "name": "select missing",
+      "name": "select lines of missing",
       "source": "generated",
       "words": [
         "select",
@@ -6736,7 +6736,7 @@
       "after": {}
     },
     {
-      "name": "artifact loop",
+      "name": "artifact lines of loop",
       "source": "generated",
       "words": [
         "select",
@@ -6760,7 +6760,7 @@
       "after": {}
     },
     {
-      "name": "select loop",
+      "name": "select lines of loop",
       "source": "generated",
       "words": [
         "select",
@@ -6784,7 +6784,7 @@
       "after": {}
     },
     {
-      "name": "artifact symlink",
+      "name": "artifact lines of symlink",
       "source": "generated",
       "words": [
         "select",
@@ -6808,7 +6808,7 @@
       "after": {}
     },
     {
-      "name": "select symlink",
+      "name": "select lines of symlink",
       "source": "generated",
       "words": [
         "select",
@@ -6832,7 +6832,7 @@
       "after": {}
     },
     {
-      "name": "artifact non-directory component",
+      "name": "artifact lines of non-directory component",
       "source": "generated",
       "words": [
         "select",
@@ -6856,7 +6856,7 @@
       "after": {}
     },
     {
-      "name": "select non-directory component",
+      "name": "select lines of non-directory component",
       "source": "generated",
       "words": [
         "select",
@@ -6880,7 +6880,7 @@
       "after": {}
     },
     {
-      "name": "artifact NUL",
+      "name": "artifact lines of NUL",
       "source": "generated",
       "words": [
         "select",
@@ -6904,7 +6904,7 @@
       "after": {}
     },
     {
-      "name": "select NUL",
+      "name": "select lines of NUL",
       "source": "generated",
       "words": [
         "select",
@@ -6928,7 +6928,7 @@
       "after": {}
     },
     {
-      "name": "artifact denied",
+      "name": "artifact lines of denied",
       "source": "generated",
       "words": [
         "select",
@@ -6952,7 +6952,7 @@
       "after": {}
     },
     {
-      "name": "select denied",
+      "name": "select lines of denied",
       "source": "generated",
       "words": [
         "select",
@@ -6976,7 +6976,7 @@
       "after": {}
     },
     {
-      "name": "artifact two before path type",
+      "name": "artifact lines of two before path type",
       "source": "generated",
       "words": [
         "select",
@@ -7000,7 +7000,7 @@
       "after": {}
     },
     {
-      "name": "select two before path type",
+      "name": "select lines of two before path type",
       "source": "generated",
       "words": [
         "select",
@@ -7024,7 +7024,7 @@
       "after": {}
     },
     {
-      "name": "artifact pure path",
+      "name": "artifact lines of pure path",
       "source": "generated",
       "words": [
         "select",
@@ -7048,7 +7048,7 @@
       "after": {}
     },
     {
-      "name": "select pure path",
+      "name": "select lines of pure path",
       "source": "generated",
       "words": [
         "select",
@@ -7072,7 +7072,7 @@
       "after": {}
     },
     {
-      "name": "artifact text kind",
+      "name": "artifact lines of text kind",
       "source": "generated",
       "words": [
         "select",
@@ -7096,7 +7096,7 @@
       "after": {}
     },
     {
-      "name": "select text kind",
+      "name": "select lines of text kind",
       "source": "generated",
       "words": [
         "select",
@@ -7120,7 +7120,7 @@
       "after": {}
     },
     {
-      "name": "artifact object kind",
+      "name": "artifact lines of object kind",
       "source": "generated",
       "words": [
         "select",
@@ -7144,7 +7144,7 @@
       "after": {}
     },
     {
-      "name": "select object kind",
+      "name": "select lines of object kind",
       "source": "generated",
       "words": [
         "select",
@@ -7168,7 +7168,7 @@
       "after": {}
     },
     {
-      "name": "artifact short circuits",
+      "name": "artifact lines of short circuits",
       "source": "generated",
       "words": [
         "select",
@@ -7192,7 +7192,7 @@
       "after": {}
     },
     {
-      "name": "select short circuits",
+      "name": "select lines of short circuits",
       "source": "generated",
       "words": [
         "select",
@@ -7216,7 +7216,7 @@
       "after": {}
     },
     {
-      "name": "artifact message",
+      "name": "artifact lines of message",
       "source": "generated",
       "words": [
         "select",
@@ -7234,7 +7234,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7eln899f/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7eln899f/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7eln899f/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7eln899f/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xxxoyixx/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xxxoyixx/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xxxoyixx/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xxxoyixx/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
       },
       "exit": 1,
       "after": {},
@@ -7246,7 +7246,7 @@
       }
     },
     {
-      "name": "artifact profile",
+      "name": "artifact lines of profile",
       "source": "generated",
       "words": [
         "select",
@@ -7264,7 +7264,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-t8z53d51/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-t8z53d51/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-t8z53d51/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-t8z53d51/top/scripts/scan-barriers.py\", line 134, in artifact\n    and message.get(\"profile\", {}).get(\"test\") and target.get(\"name\") == \"kestrike\"\nAttributeError: 'int' object has no attribute 'get'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kt8vdu6r/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kt8vdu6r/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kt8vdu6r/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kt8vdu6r/top/scripts/scan-barriers.py\", line 134, in artifact\n    and message.get(\"profile\", {}).get(\"test\") and target.get(\"name\") == \"kestrike\"\nAttributeError: 'int' object has no attribute 'get'\n"
       },
       "exit": 1,
       "after": {},
@@ -7276,7 +7276,7 @@
       }
     },
     {
-      "name": "artifact target",
+      "name": "artifact lines of target",
       "source": "generated",
       "words": [
         "select",
@@ -7294,7 +7294,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-cao6y019/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-cao6y019/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-cao6y019/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-cao6y019/top/scripts/scan-barriers.py\", line 134, in artifact\n    and message.get(\"profile\", {}).get(\"test\") and target.get(\"name\") == \"kestrike\"\nAttributeError: 'list' object has no attribute 'get'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7g8rlnjj/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7g8rlnjj/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7g8rlnjj/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7g8rlnjj/top/scripts/scan-barriers.py\", line 134, in artifact\n    and message.get(\"profile\", {}).get(\"test\") and target.get(\"name\") == \"kestrike\"\nAttributeError: 'list' object has no attribute 'get'\n"
       },
       "exit": 1,
       "after": {},
@@ -7306,7 +7306,7 @@
       }
     },
     {
-      "name": "artifact executable",
+      "name": "artifact lines of executable",
       "source": "generated",
       "words": [
         "select",
@@ -7324,7 +7324,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-obch7_67/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-obch7_67/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-obch7_67/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-obch7_67/top/scripts/scan-barriers.py\", line 138, in artifact\n    if len(found) != 1 or not Path(executables[0]).is_file():\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1000, in __new__\n    self = cls._from_parts(args, init=False)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 625, in _from_parts\n    drv, root, parts = self._parse_args(args)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 609, in _parse_args\n    a = os.fspath(a)\nTypeError: expected str, bytes or os.PathLike object, not bool\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vzstpr38/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vzstpr38/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vzstpr38/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vzstpr38/top/scripts/scan-barriers.py\", line 138, in artifact\n    if len(found) != 1 or not Path(executables[0]).is_file():\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1000, in __new__\n    self = cls._from_parts(args, init=False)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 625, in _from_parts\n    drv, root, parts = self._parse_args(args)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 609, in _parse_args\n    a = os.fspath(a)\nTypeError: expected str, bytes or os.PathLike object, not bool\n"
       },
       "exit": 1,
       "after": {},
@@ -7336,7 +7336,7 @@
       }
     },
     {
-      "name": "artifact depth",
+      "name": "artifact lines of depth",
       "source": "generated",
       "words": [
         "select",
@@ -7354,7 +7354,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-dfqdqb1l/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-dfqdqb1l/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-dfqdqb1l/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-dfqdqb1l/top/scripts/scan-barriers.py\", line 129, in artifact\n    message = json.loads(line)\n  File \"/usr/lib64/python3.9/json/__init__.py\", line 346, in loads\n    return _default_decoder.decode(s)\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 337, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 353, in raw_decode\n    obj, end = self.scan_once(s, idx)\nRecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1g_l4i8s/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1g_l4i8s/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1g_l4i8s/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1g_l4i8s/top/scripts/scan-barriers.py\", line 129, in artifact\n    message = json.loads(line)\n  File \"/usr/lib64/python3.9/json/__init__.py\", line 346, in loads\n    return _default_decoder.decode(s)\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 337, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 353, in raw_decode\n    obj, end = self.scan_once(s, idx)\nRecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n"
       },
       "exit": 1,
       "after": {},
@@ -7366,7 +7366,7 @@
       }
     },
     {
-      "name": "artifact non-container 2",
+      "name": "artifact lines of non-container 2",
       "source": "generated",
       "words": [
         "select",
@@ -7384,7 +7384,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-gqdx6ciu/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-gqdx6ciu/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-gqdx6ciu/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-gqdx6ciu/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'int' is not iterable\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-omhyt2x2/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-omhyt2x2/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-omhyt2x2/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-omhyt2x2/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'int' is not iterable\n"
       },
       "exit": 1,
       "after": {},
@@ -7396,7 +7396,7 @@
       }
     },
     {
-      "name": "artifact non-container False",
+      "name": "artifact lines of non-container False",
       "source": "generated",
       "words": [
         "select",
@@ -7414,7 +7414,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-s6q6tpws/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-s6q6tpws/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-s6q6tpws/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-s6q6tpws/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'bool' is not iterable\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kpk1e22n/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kpk1e22n/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kpk1e22n/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kpk1e22n/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'bool' is not iterable\n"
       },
       "exit": 1,
       "after": {},
@@ -7426,7 +7426,7 @@
       }
     },
     {
-      "name": "artifact non-container None",
+      "name": "artifact lines of non-container None",
       "source": "generated",
       "words": [
         "select",
@@ -7444,7 +7444,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-wn3jq7v4/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-wn3jq7v4/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-wn3jq7v4/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-wn3jq7v4/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'NoneType' is not iterable\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xhdddz2p/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xhdddz2p/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xhdddz2p/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xhdddz2p/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'NoneType' is not iterable\n"
       },
       "exit": 1,
       "after": {},
@@ -7456,7 +7456,7 @@
       }
     },
     {
-      "name": "artifact membership ['cdylib', 'rlib']",
+      "name": "artifact lines of membership ['cdylib', 'rlib']",
       "source": "generated",
       "words": [
         "select",
@@ -7480,7 +7480,7 @@
       "after": {}
     },
     {
-      "name": "select membership ['cdylib', 'rlib']",
+      "name": "select lines of membership ['cdylib', 'rlib']",
       "source": "generated",
       "words": [
         "select",
@@ -7504,7 +7504,7 @@
       "after": {}
     },
     {
-      "name": "artifact membership ['other', 'lib']",
+      "name": "artifact lines of membership ['other', 'lib']",
       "source": "generated",
       "words": [
         "select",
@@ -7528,7 +7528,7 @@
       "after": {}
     },
     {
-      "name": "select membership ['other', 'lib']",
+      "name": "select lines of membership ['other', 'lib']",
       "source": "generated",
       "words": [
         "select",
@@ -7552,7 +7552,7 @@
       "after": {}
     },
     {
-      "name": "artifact membership binary",
+      "name": "artifact lines of membership binary",
       "source": "generated",
       "words": [
         "select",
@@ -7576,7 +7576,7 @@
       "after": {}
     },
     {
-      "name": "select membership binary",
+      "name": "select lines of membership binary",
       "source": "generated",
       "words": [
         "select",
@@ -7600,7 +7600,7 @@
       "after": {}
     },
     {
-      "name": "artifact membership {'other': 'lib'}",
+      "name": "artifact lines of membership {'other': 'lib'}",
       "source": "generated",
       "words": [
         "select",
@@ -7624,7 +7624,7 @@
       "after": {}
     },
     {
-      "name": "select membership {'other': 'lib'}",
+      "name": "select lines of membership {'other': 'lib'}",
       "source": "generated",
       "words": [
         "select",
@@ -7648,7 +7648,7 @@
       "after": {}
     },
     {
-      "name": "artifact missing profile",
+      "name": "artifact lines of missing profile",
       "source": "generated",
       "words": [
         "select",
@@ -7672,7 +7672,7 @@
       "after": {}
     },
     {
-      "name": "select missing profile",
+      "name": "select lines of missing profile",
       "source": "generated",
       "words": [
         "select",
@@ -7696,7 +7696,7 @@
       "after": {}
     },
     {
-      "name": "artifact missing target",
+      "name": "artifact lines of missing target",
       "source": "generated",
       "words": [
         "select",
@@ -7720,7 +7720,7 @@
       "after": {}
     },
     {
-      "name": "select missing target",
+      "name": "select lines of missing target",
       "source": "generated",
       "words": [
         "select",
@@ -7744,7 +7744,7 @@
       "after": {}
     },
     {
-      "name": "artifact missing kind",
+      "name": "artifact lines of missing kind",
       "source": "generated",
       "words": [
         "select",
@@ -7768,7 +7768,7 @@
       "after": {}
     },
     {
-      "name": "select missing kind",
+      "name": "select lines of missing kind",
       "source": "generated",
       "words": [
         "select",
@@ -7792,7 +7792,7 @@
       "after": {}
     },
     {
-      "name": "artifact unencodable",
+      "name": "artifact lines of unencodable",
       "source": "generated",
       "words": [
         "select",
@@ -7816,7 +7816,7 @@
       "after": {}
     },
     {
-      "name": "select unencodable",
+      "name": "select lines of unencodable",
       "source": "generated",
       "words": [
         "select",
@@ -7840,7 +7840,7 @@
       "after": {}
     },
     {
-      "name": "artifact escaped bytes",
+      "name": "artifact lines of escaped bytes",
       "source": "generated",
       "words": [
         "select",
@@ -7864,7 +7864,7 @@
       "after": {}
     },
     {
-      "name": "select escaped bytes",
+      "name": "select lines of escaped bytes",
       "source": "generated",
       "words": [
         "select",
@@ -7888,7 +7888,7 @@
       "after": {}
     },
     {
-      "name": "artifact full artifact",
+      "name": "artifact lines of full artifact",
       "source": "generated",
       "words": [
         "select",
@@ -7912,7 +7912,7 @@
       "after": {}
     },
     {
-      "name": "select full artifact",
+      "name": "select lines of full artifact",
       "source": "generated",
       "words": [
         "select",
@@ -7936,7 +7936,7 @@
       "after": {}
     },
     {
-      "name": "identity build identity",
+      "name": "identity lines of build identity",
       "source": "generated",
       "words": [
         "identity",
@@ -7976,7 +7976,7 @@
       "after": {}
     },
     {
-      "name": "identity unset LTO",
+      "name": "identity lines of unset LTO",
       "source": "generated",
       "words": [
         "identity",
@@ -8009,7 +8009,7 @@
       "after": {}
     },
     {
-      "name": "identity empty LTO",
+      "name": "identity lines of empty LTO",
       "source": "generated",
       "words": [
         "identity",
@@ -8044,7 +8044,7 @@
       "after": {}
     },
     {
-      "name": "identity empty features",
+      "name": "identity lines of empty features",
       "source": "generated",
       "words": [
         "identity",
@@ -8084,7 +8084,7 @@
       "after": {}
     },
     {
-      "name": "identity unset rustflags and CI",
+      "name": "identity lines of unset rustflags and CI",
       "source": "generated",
       "words": [
         "identity",
@@ -8119,7 +8119,7 @@
       "after": {}
     },
     {
-      "name": "identity environment bytes",
+      "name": "identity lines of environment bytes",
       "source": "generated",
       "words": [
         "identity",
@@ -8159,7 +8159,7 @@
       "after": {}
     },
     {
-      "name": "identity git absent",
+      "name": "identity lines of git absent",
       "source": "generated",
       "words": [
         "identity",
@@ -8199,7 +8199,7 @@
       "after": {}
     },
     {
-      "name": "identity git fails with id",
+      "name": "identity lines of git fails with id",
       "source": "generated",
       "words": [
         "identity",
@@ -8239,7 +8239,7 @@
       "after": {}
     },
     {
-      "name": "identity invalid id",
+      "name": "identity lines of invalid id",
       "source": "generated",
       "words": [
         "identity",
@@ -8279,7 +8279,7 @@
       "after": {}
     },
     {
-      "name": "identity short id",
+      "name": "identity lines of short id",
       "source": "generated",
       "words": [
         "identity",
@@ -8319,7 +8319,7 @@
       "after": {}
     },
     {
-      "name": "identity digest before no revision",
+      "name": "identity lines of digest before no revision",
       "source": "generated",
       "words": [
         "identity",
@@ -8359,7 +8359,7 @@
       "after": {}
     },
     {
-      "name": "identity empty feature argument",
+      "name": "identity lines of empty feature argument",
       "source": "generated",
       "words": [
         "identity",
@@ -8399,7 +8399,7 @@
       "after": {}
     },
     {
-      "name": "identity no file ahead of LTO",
+      "name": "identity lines of no file ahead of LTO",
       "source": "generated",
       "words": [
         "identity",
@@ -8432,7 +8432,7 @@
       "after": {}
     },
     {
-      "name": "identity LTO ahead of features",
+      "name": "identity lines of LTO ahead of features",
       "source": "generated",
       "words": [
         "identity",
@@ -8465,7 +8465,7 @@
       "after": {}
     },
     {
-      "name": "identity features ahead of Git",
+      "name": "identity lines of features ahead of Git",
       "source": "generated",
       "words": [
         "identity",
@@ -8505,7 +8505,7 @@
       "after": {}
     },
     {
-      "name": "identity escaped digest name",
+      "name": "identity lines of escaped digest name",
       "source": "generated",
       "words": [
         "identity",
@@ -8545,7 +8545,7 @@
       "after": {}
     },
     {
-      "name": "identity full profile",
+      "name": "identity lines of full profile",
       "source": "generated",
       "words": [
         "identity",
@@ -9029,10 +9029,13 @@
       },
       "difference": {
         "stated": "a death by signal reads `died with signal N.` (stated difference 3)",
-        "outputs": [
-          "stderr",
-          "r.json"
-        ]
+        "words": [
+          [
+            "died with <Signals.SIGKILL: 9>.",
+            "died with signal 9."
+          ]
+        ],
+        "outputs": []
       }
     },
     {
@@ -9076,8 +9079,7 @@
       "difference": {
         "stated": "the tool's statement in place of the interpreter's words (stated difference 3)",
         "outputs": [
-          "stderr",
-          "r.json"
+          "stderr"
         ]
       }
     },
@@ -9115,7 +9117,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-2b595kpt/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-2b595kpt/top/scripts/scan-barriers.py\", line 428, in main\n    code, report, extents = scan(args.executable, sites, args.demangler.split(), recorded)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-2b595kpt/top/scripts/scan-barriers.py\", line 351, in scan\n    \"demangler\": {\"command\": demangler, \"version\": tool_version(demangler)},\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-2b595kpt/top/scripts/scan-barriers.py\", line 249, in tool_version\n    result = subprocess.run([command[0], \"--version\"], capture_output=True, text=True, check=False)\nIndexError: list index out of range\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-96sojozp/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-96sojozp/top/scripts/scan-barriers.py\", line 428, in main\n    code, report, extents = scan(args.executable, sites, args.demangler.split(), recorded)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-96sojozp/top/scripts/scan-barriers.py\", line 351, in scan\n    \"demangler\": {\"command\": demangler, \"version\": tool_version(demangler)},\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-96sojozp/top/scripts/scan-barriers.py\", line 249, in tool_version\n    result = subprocess.run([command[0], \"--version\"], capture_output=True, text=True, check=False)\nIndexError: list index out of range\n"
       },
       "exit": 1,
       "after": {},
@@ -9678,7 +9680,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-llym5x4l/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-llym5x4l/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-llym5x4l/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-llym5x4l/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
+        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-8b1z_okv/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-8b1z_okv/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-8b1z_okv/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-8b1z_okv/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
       },
       "exit": 1,
       "after": {},
@@ -10653,13 +10655,13 @@
       "words": [
         "select",
         "--cargo-json",
-        "build.json"
+        "b.json"
       ],
       "env": {},
       "repository": false,
       "files": {
-        "build.json": {
-          "text": ""
+        "b.json": {
+          "text": "not json\r\n"
         }
       },
       "stdout": {

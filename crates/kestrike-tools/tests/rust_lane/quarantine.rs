@@ -85,7 +85,7 @@ esac
 "#;
 
 /// The launcher `scripts/tool.sh`, with `TOOL` for the tools executable's path. A query start
-/// sources `query` in the state directory if that file exists, and a start without
+/// sources `query` in the state directory if that file exists, and a start of `reproduce-test` without
 /// `--registry-key` sources `run` there if that file exists, so the case sets how a start ends; a
 /// fragment can start the tool through `tool`. Each start that reaches the last lines records an id
 /// in `reproducer.pid`: the content of `recorded` where the case wrote one, else the launcher's own
@@ -98,7 +98,7 @@ state=$FAKE_STATE
 tool() { 'TOOL' "${0%/*}/.." "$@"; }
 if [ "$2" = --registry-key ] && [ -f "$state/query" ]; then
   . "$state/query"
-elif [ "$2" != --registry-key ] && [ -f "$state/run" ]; then
+elif [ "$1" = reproduce-test ] && [ "$2" != --registry-key ] && [ -f "$state/run" ]; then
   . "$state/run"
 fi
 if [ -f "$state/recorded" ]; then

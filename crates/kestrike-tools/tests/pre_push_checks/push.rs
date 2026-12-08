@@ -485,9 +485,11 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    /// `new` builds the self-test's repository: the selection, admission and reconciliation scripts as
-    /// stubs, a Verus inventory that names `crates/v.rs`, a plain Rust file and the test inventory, with
-    /// `origin/main` at that commit.
+    /// `new` builds the self-test's repository: the admission script and `scripts/judge-verus.py` as
+    /// stubs, a Verus declaration and an inventory whose digest matches `crates/v.rs`, and a plain Rust
+    /// file, with `origin/main` at that commit. The admission is the one check of this tree that starts
+    /// `python3`. The tool's own image runs the Verus reconciliation on this tree, and the test
+    /// selection's check only at a tip to which a case commits a test inventory.
     pub fn new() -> Self {
         Self::with(&[])
     }
@@ -579,7 +581,6 @@ impl Fixture {
         fixture.git(&["init", "-q", "-b", "main", "--template="]);
         unpacked(&fixture.repo);
         fixture.base = fixture.commit(&[
-            ("scripts/test-select-tests.py", STUB),
             ("scripts/verify-receipts.py", STUB),
             ("scripts/judge-verus.py", STUB),
             ("verification/verus/expected.json", VERUS_DECLARATION),
@@ -587,7 +588,6 @@ impl Fixture {
             (VERUS_PACKAGE, ""),
             ("crates/v.rs", "v\n"),
             ("crates/plain.rs", "p\n"),
-            ("scripts/test-inventory.json", "{}"),
             ("Cargo.toml", "[workspace]\n"),
         ]);
         let base = fixture.base.clone();
