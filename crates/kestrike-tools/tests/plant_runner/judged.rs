@@ -125,12 +125,12 @@ fn the_score_names_each_rerun_s_record_with_the_digest_of_the_bytes_that_stand_t
         let (head, head_digest) = log_of(&fx, name, "head");
         let (planted, planted_digest) = log_of(&fx, name, "plant");
         assert!(
-            head.starts_with("proof/artifacts/head-0/stand-in-")
+            head.starts_with("proof/artifacts/head-0/local-")
                 && head.ends_with("-1-local/artifact.json"),
             "{head}"
         );
         assert!(
-            planted.starts_with(&format!("proof/artifacts/plant-{name}/stand-in-"))
+            planted.starts_with(&format!("proof/artifacts/plant-{name}/local-"))
                 && planted.ends_with("-1-local/artifact.json"),
             "{planted}"
         );
@@ -154,8 +154,8 @@ fn a_rerun_whose_helper_leaves_no_record_keeps_its_result_and_the_judge_refuses_
     let mut fx = Fixture::new();
     let done = fx.run(&["p-catch", "p-miss"], &[(NO_RECORD, r#"["pass"]"#)]);
     assert_eq!(done.code, 0, "{}", done.stderr);
-    let unnamed = "\np-miss: the record of the proof's rerun on the plant cannot be named: No such \
-                   file or directory\n";
+    let unnamed = "\np-miss: the record of the proof's rerun on the plant cannot be named: the \
+                   rerun's directory holds more than one entry\n";
     assert!(done.stderr.contains(unnamed), "{}", done.stderr);
     let record = fx.verdict("p-miss", "missed", "");
     assert_eq!(shown(record.get("proof_exits")), r#"{"head":0,"plant":1}"#);
@@ -221,7 +221,7 @@ fn the_judge_refuses_a_score_whose_record_disagrees_is_missing_or_is_another_run
     ran(&mut fx, &["p-catch", "p-miss"]);
     let (path, _) = log_of(&fx, "p-miss", "plant");
     let kept = fs::read(record_at(&fx, &path)).expect("the record reads");
-    let passed = String::from_utf8_lossy(&kept).replace(r#""exit":1"#, r#""exit":0"#);
+    let passed = String::from_utf8_lossy(&kept).replace(r#""exit": 1,"#, r#""exit": 0,"#);
     assert_ne!(passed.as_bytes(), kept, "the record states its exit");
     fs::write(record_at(&fx, &path), &passed).expect("the record is written");
     renamed(&fx, "p-miss", "plant", &path, passed.as_bytes());
@@ -590,7 +590,7 @@ fn the_judge_holds_a_record_s_target_to_the_plant_s_record_in_the_store() {
     for side in ["head", "plant"] {
         let (path, _) = log_of(&fx, "p-unit", side);
         let kept = fs::read_to_string(record_at(&fx, &path)).expect("the record reads");
-        let other = kept.replace(r#""target":"failover_unit""#, r#""target":"net_unit""#);
+        let other = kept.replace(r#""target": "failover_unit""#, r#""target": "net_unit""#);
         assert_ne!(other, kept, "the record states its target");
         fs::write(record_at(&fx, &path), &other).expect("the record is written");
         renamed(&fx, "p-unit", side, &path, other.as_bytes());

@@ -383,8 +383,9 @@ checkout, on a mount `campaign` accepts (xfs, or ext4 with a journal), under
 ancestors only you or root can write. Where `$TMPDIR` is unset or shared, as
 `/tmp` is, the bare command is rejected: pass `--work DIR` or set `TMPDIR` to
 such a directory. The runner runs on Linux alone and reads its umask from
-`/proc/thread-self/status`. It starts `python3`, the first on `PATH`, for
-each proof rerun of the head's copy of `scripts/reproduce-test.py`. The
+`/proc/thread-self/status`. It starts each proof rerun as the tool
+`reproduce-test` of its own image, `/proc/self/exe`, with the proof's
+worktree as the tool's top and working directory. The
 runner sweeps each plant's archive
 in a scratch worktree and writes `target/plants/score.json`, which reads
 "k of n plants at commit C". A run with `--plant` writes a score over the
@@ -436,8 +437,8 @@ The lane is green when the score names the checkout's
 once, each proof exits 0 on the head
 and 1 on its plant, each plant is `caught` or is `missed` with the
 `miss_cause` its record declares, and the runner exits 0. The judge reads
-each proof's two exits from the record that the head's
-`scripts/reproduce-test.py` wrote for each rerun under the work directory,
+each proof's two exits from the record that the tool `reproduce-test`
+wrote for each rerun under the work directory,
 `artifact.json`: the score names that file and the SHA-256 of its bytes in
 `proof_logs`, and the lane is red where a named record is missing, has other
 bytes, states another exit than the score's `proof_exits`, or is the record of
@@ -471,9 +472,7 @@ proofs' paths from the checkout's files and the change list from
 `BASE...HEAD`, so it reads a clean checkout as the change stands. A change
 to the runner, the tool `plant-runner` of the tools crate
 (`crates/kestrike-tools/src/plants/`, `crates/kestrike-tools/src/plants_tests.rs`,
-`crates/kestrike-tools/src/tools/plant_runner/`), to a script it copies
-beside a proof's worktree (`scripts/reproduce-test.py`,
-`scripts/select-tests.py`), to its cases
+`crates/kestrike-tools/src/tools/plant_runner/`), to its cases
 (`crates/kestrike-tools/tests/plant_runner/`), to the
 `Cargo.lock` at the checkout's top, which every tree the runner reruns a
 proof or builds an archive in holds as the head tracks it, or to a file of
@@ -568,7 +567,7 @@ Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
 plant, with a Cargo target directory of each tree's own:
 
 ```sh
-python3 scripts/reproduce-test.py --package kestrike --target lib --test PROOF --attempts 1
+bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF --attempts 1
 ```
 
 `PROOF` is the plant's `proof`. A proof that builds in another test target of
@@ -577,16 +576,18 @@ python3 scripts/reproduce-test.py --package kestrike --target lib --test PROOF -
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, and those of `net` in `net_unit`, but for the modules
 `net/mod.rs` keeps in the library's target. The library's executable does
-not list such a test, and the helper rejects an ID its target does not list
+not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
 `scripts/test-select-tests.py` holds each stored plant to the target its
 proof builds in. On the plant it must exit 1 through the
 regression's own assertion: name that assertion from the planted attempt's
 output, since a fixture panic or an earlier guard also exits 1. The runner
 reruns that command at the scored head, on the head and on each plant that
-applies, before it builds the plant's archive. Both reruns use the head's
-copy of the helper, kept outside the tree a patch changes, and the runner
-reads the verdict by its own texts. A
+applies, before it builds the plant's archive. Both reruns start the
+runner's own image as that tool, which a patch of the tree leaves as it is,
+and the runner reads the verdict by its own texts. The tool gives Cargo
+`--locked`, so a tree whose `Cargo.lock` does not satisfy its manifests ends
+the rerun with exit 2. A
 rerun counts when it exits 0 or 1, the last line of its output opens with
 the verdict of that exit,
 `not reproduced` or `reproduced`, and leaves the run's `Cargo.lock` in the

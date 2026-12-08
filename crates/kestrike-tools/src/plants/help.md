@@ -46,8 +46,11 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
 1. checks with `git apply --check --index` that the patch applies; one that
    Git refuses (exit 1) is `does not apply` and no miss, and a check that
    fails otherwise leaves no verdict;
-2. reruns the plant's `proof` with `scripts/reproduce-test.py --package
-   kestrike --target lib --test PROOF --attempts 1` of the head, with the
+2. reruns the plant's `proof` with the tool `reproduce-test
+   --package=kestrike --target=lib --attempts=1 --test=PROOF
+   --artifacts=<work>/proof/artifacts/<label>` of the running image, which
+   the run starts as `/proc/self/exe` with the proof's worktree as its top
+   and its working directory, with the
    record's `target` in the place of `lib` where it holds one, once on
    the head and once on the plant, in one more worktree of the head under
    `<work>/proof/` with the run's `Cargo.lock`, which Cargo resolves from
@@ -55,23 +58,26 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    the head tracks a regular `Cargo.lock` of exactly those bytes that the
    run can read, leaves as it stands, and with a Cargo target directory of
    its own.
-   Both reruns run the head's `reproduce-test.py` and `select-tests.py` from
-   copies under `<work>/proof/scripts/`, outside the tree a patch changes.
-   Each rerun starts the copy of the helper by its name with the first
-   `python3` on `PATH`; a run in which no patch applies starts none. The
+   Both reruns run the image that runs this tool, so a patch of the tree
+   changes no program they start. The tool gives Cargo `--locked`, so a tree
+   whose `Cargo.lock` is absent or does not satisfy its manifests ends the
+   rerun as rejected input, exit 2. A run in which no patch applies starts
+   no rerun. The
    run first reruns on the head the proof of each plant whose patch applies,
    then applies each such plant there in turn, reruns its proof and resets
    the tree. A rerun counts when the tree still holds a regular `Cargo.lock`
    of the run's bytes after it and the last line of its output, once white
    space is stripped from both ends of the whole output, opens with the
    verdict text this tool holds for its exit of 0 or 1, `not reproduced` or
-   `reproduced`, whatever text the head's helper gives that exit. A plant
+   `reproduced`, the words the tool prints for those exits. A plant
    whose proof's reruns both count, and do not exit 0
    on the head and 1 on the plant, is `not live`: `n` does not count it. Any
    other ending leaves the plant with no verdict: a build failure (3), a
    crash (4), a watchdog expiry (6), a rejected test ID (2), an exit of 0 or
-   1 without its verdict line, a changed or missing `Cargo.lock`, a patch
-   that changes a `Cargo.lock` the head tracks, or a helper
+   1 without its verdict line, any other exit (the tool's fault or
+   argument error, 2, its panic, 101, and a verdict it cannot write, 120,
+   among them), a changed or missing `Cargo.lock`, a patch
+   that changes a `Cargo.lock` the head tracks, or a rerun
    that cannot start or prints no UTF-8 text. The lockfile is checked after a
    rerun whose output is UTF-8 text; a rerun that prints no UTF-8 text gets
    that no verdict before the check, so the next rerun on the head still
@@ -79,7 +85,7 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    left without the run's `Cargo.lock` gets the no verdict of a patch that
    changes it, and its own rerun is skipped. A build failure on the head
    gives every proof of the same target not yet rerun there that reason. A setup of the proof's
-   worktree or of the helper's copies that fails, an apply or a reset there
+   worktree that fails, an apply or a reset there
    that fails, or a rerun whose check finds the `Cargo.lock` changed, leaves that plant
    and every later one with no verdict; a `Cargo.lock` that already stands in
    the worktree and is no regular file of the run's bytes that the run can
@@ -187,7 +193,7 @@ that judged the run, and the plants `--plant` selected (null for the whole
 store). A run with `--plant` writes a score over the selected plants alone.
 For each plant it holds `id`, `row`, `fix`, `files` and `proof` from its
 record, and `target` where the record holds one, the result and its reason, the proof's exits on the head and on the
-plant (`proof_exits`), where the helper's record of each of those two reruns
+plant (`proof_exits`), where the tool's record of each of those two reruns
 stands (`proof_logs`), the planted commit and tree, the archive's
 build digest, the campaign, the profiles, the counts, each profile's runs,
 `next`, run range, passes and suspects, the root's control and history

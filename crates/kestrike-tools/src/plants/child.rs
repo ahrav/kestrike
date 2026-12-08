@@ -27,9 +27,6 @@ use crate::process::{
 };
 use crate::text::{newlines, text};
 
-/// The program the run starts for the head's helper.
-pub(crate) const PYTHON: &str = "python3";
-
 /// `defaults` makes the child reset each handled signal that has a handler to its default action,
 /// unblock the three and set SIGXFSZ to its default action, whatever `session` is; when `session` is
 /// true, the child also starts the program as a new session leader.

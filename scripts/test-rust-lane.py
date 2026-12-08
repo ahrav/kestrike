@@ -1594,8 +1594,7 @@ class LaneCancellation(unittest.TestCase):
         due. The last line is the lane command that covers the change."""
         runner = ("crates/kestrike-tools/src/plants/proof.rs", "crates/kestrike-tools/src/plants_tests.rs",
                   "crates/kestrike-tools/src/tools/plant_runner/mod.rs",
-                  "crates/kestrike-tools/tests/plant_runner/proofs.rs", "scripts/reproduce-test.py",
-                  "scripts/select-tests.py")
+                  "crates/kestrike-tools/tests/plant_runner/proofs.rs")
         not_due = ("not due: {base}...HEAD changes no plant, no file a plant names, no file of the runner or its "
                    "self-tests, and not Cargo.lock")
         whole, named = "run: bash scripts/rust-lane.sh plants", "run: bash scripts/rust-lane.sh plants {}"

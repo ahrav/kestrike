@@ -433,8 +433,9 @@ fn a_sighup_inherited_as_ignored_stays_ignored() {
     assert_eq!(fx.state(), before);
 }
 
-/// The stand-ins of `campaign` and of the head's helper log the `GIT_NO_REPLACE_OBJECTS` each call
-/// sees, and the case's environment leaves it unset, so a line `1` a call is the run's own setting.
+/// The stand-ins of `campaign` and of each proof rerun's `cargo metadata` log the
+/// `GIT_NO_REPLACE_OBJECTS` each call sees, and the case's environment leaves it unset, so a line `1`
+/// a call is the run's own setting.
 #[test]
 fn every_child_is_given_no_replacement_objects() {
     let mut fx = Fixture::new();
@@ -442,7 +443,7 @@ fn every_child_is_given_no_replacement_objects() {
     assert_eq!(done.code, 0, "{}", done.stderr);
     let calls = [
         ("campaign", fx.calls(&[]).len()),
-        ("python3", fx.proof_log().len()),
+        ("cargo", fx.proof_log().len()),
     ];
     for (role, count) in calls {
         let seen = std::fs::read_to_string(fx.scratch.join(format!("{role}-no-replace")))

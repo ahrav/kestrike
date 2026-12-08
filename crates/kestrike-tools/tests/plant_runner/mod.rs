@@ -3,8 +3,9 @@
 //! [`repository::Repository`] and calls `kestrike_tools::plants::prepare` with the fixture's environment
 //! and directory as values; a judgment case takes its plant from such a fixture and calls
 //! `kestrike_tools::plants::judge` with the row's files and outputs. A case of a run builds a
-//! [`fixture::Fixture`] and starts the tool as a child process, beside stand-ins of `campaign` and
-//! `python3` that are this test executable started again in a role ([`standins`]); a case that installs
+//! [`fixture::Fixture`] and starts the tool as a child process, beside stand-ins of `campaign` and of
+//! the `cargo` and test executable of each proof rerun, which are this test executable started again in
+//! a role ([`standins`]); a case that installs
 //! the signal handlers or adopts orphaned processes starts this test executable again for itself. A
 //! case of the lane's judge starts `plant-runner judge` on what such a run left ([`judged`]). Each
 //! case preserves the test process's
