@@ -4472,13 +4472,13 @@ class LaneCancellation(unittest.TestCase):
 
     def test_a_checker_lane_whose_lock_changed_ends_ahead_of_its_judgment(self):
         """An RC11 lane whose stand-in herd7 appends to the starting directory's Cargo.lock ends with the lock's
-        reason in failure.txt before its judge starts: the stand-in judge, which writes receipt.json, never runs."""
-        herd7 = ('case "$1" in -version) echo "7.58, Rev: stub"; exit 0 ;; -libdir) echo /nonexistent; exit 0 ;; esac\n'
+        reason in failure.txt before its judge starts: the judge, which writes receipt.json, never runs."""
+        herd7 = ('case "$1" in -version) echo "7.58, Rev: stub"; exit 0 ;; -libdir) echo "$STUB_LIBDIR"; exit 0 ;; esac\n'
                  'printf "# resolved\\n" >> "$LOCK_FILE"\n')
-        python = ('  *"judge-rc11.py identity" | *"judge-rc11.py options") exit 0 ;;\n'
-                  '  *"judge-rc11.py judge") printf "{}\\n" > "$STUB_EVIDENCE/receipt.json"\n'
-                  '    printf \'{"reason": "stub"}\\n\' > "$STUB_EVIDENCE/report.json"; exit 0 ;;\n')
-        step, root = self.checker_lane(["rc11"], python, herd7)
+        (self.dir / "herdlib").mkdir()
+        for name in ("rc11.cat", "stdlib.cat"):
+            (self.dir / "herdlib" / name).write_text("let x = 0\n")
+        step, root = self.checker_lane(["rc11"], "", herd7, STUB_LIBDIR=str(self.dir / "herdlib"))
         self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in herd7 wrote the lock")
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
         self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
