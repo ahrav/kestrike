@@ -542,6 +542,53 @@ fn an_export_the_comparison_cannot_read_is_a_tool_failure() {
 }
 
 #[test]
+fn results_and_checks_held_in_an_object_or_a_string_iterate_as_python_iterates_them() {
+    let comparison = Comparison::new();
+    let path = comparison.export_path("with");
+    let lead = format!("{path} is no `cargo kani --export-json` file: ");
+    let exported = |results: &str| {
+        format!(
+            r#"{{"metadata": {{"kani_version": "0.68.0"}}, "tools": {{"cbmc": "{CBMC}"}},
+            "verification_results": {{"results": {results}}}}}"#
+        )
+    };
+    let harness = |checks: &str| {
+        exported(&format!(
+            r#"[{{"harness_id": "m::a", "status": "Success", "checks": {checks}}}]"#
+        ))
+    };
+    let all = base();
+    for checks in ["[]", "{}", r#""""#] {
+        comparison.record(&[("m::a", "Success", &all)], &[("m::a", "Success", &all)]);
+        for arm in ["without", "with"] {
+            fs::write(comparison.export_path(arm), harness(checks)).expect("the export is written");
+        }
+        assert_eq!(
+            comparison.compared().map(|(_, code)| code).ok(),
+            Some(0),
+            "{checks}"
+        );
+    }
+    let unread = format!("{lead}AttributeError(\"'str' object has no attribute 'get'\")");
+    for (text, reason) in [
+        (harness(r#"{"k": 1}"#), unread.clone()),
+        (harness(r#""k""#), unread),
+        (
+            exported("{}"),
+            format!("{path} holds no harness, where a comparison holds declared harnesses"),
+        ),
+        (
+            exported("5"),
+            format!("{lead}TypeError(\"'int' object is not iterable\")"),
+        ),
+    ] {
+        comparison.record(&[("m::a", "Success", &all)], &[("m::a", "Success", &all)]);
+        fs::write(&path, &text).expect("the export is written");
+        assert_eq!(refused(comparison.compared()), reason, "{text}");
+    }
+}
+
+#[test]
 fn an_array_member_in_both_exports_is_refused_at_the_first() {
     let comparison = Comparison::new();
     let listed = vec![check("f", "assertion", "d", "Success", "[7]")];

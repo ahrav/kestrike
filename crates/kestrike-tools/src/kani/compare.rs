@@ -96,14 +96,13 @@ fn type_word(value: &Value) -> &'static str {
     }
 }
 
-fn items(value: &Value) -> Result<&[Value], String> {
-    match value {
-        Value::Array(items) => Ok(items),
-        _ => Err(raised(
+fn items(value: &Value) -> Result<std::borrow::Cow<'_, [Value]>, String> {
+    crate::python::iterated(value).ok_or_else(|| {
+        raised(
             "TypeError",
             &format!("'{}' object is not iterable", type_name(value)),
-        )),
-    }
+        )
+    })
 }
 
 fn no_get(value: &Value) -> String {
@@ -173,9 +172,9 @@ fn read_export(path: &Path, data: &Value) -> Result<Exported, Unread> {
     let kani = get(get(data, "metadata")?, "kani_version")?.clone();
     let cbmc = get(get(data, "tools")?, "cbmc")?.clone();
     let mut harnesses: BTreeMap<String, Run> = BTreeMap::new();
-    for result in items(get(get(data, "verification_results")?, "results")?)? {
+    for result in items(get(get(data, "verification_results")?, "results")?)?.iter() {
         let mut checks = Checks::new();
-        for check in items(get(result, "checks")?)? {
+        for check in items(get(result, "checks")?)?.iter() {
             let check = read_check(check)?;
             checks.entry(key(&check)?).or_insert((check, 0)).1 += 1;
         }
