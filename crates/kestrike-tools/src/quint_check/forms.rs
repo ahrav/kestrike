@@ -1,10 +1,28 @@
 //! Shared family declarations, model mutations and arguments. Directed cases bind the action count to the recipe length.
 
 use super::{Case, CaseFields, Command, Expected, Refusal};
-use crate::paths;
+use crate::{classes, paths, python};
+use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::sync::LazyLock;
+
+/// Witness names retain their declaration order and duplicates in the normalized model text.
+pub(super) fn witnesses(model: &str) -> impl Iterator<Item = &str> {
+    static WITNESS: LazyLock<Regex> =
+        LazyLock::new(|| classes::compiled(&format!(r"(?m)^  val (witness{}+) =", *python::WORD)));
+    WITNESS.captures_iter(model).map(|c| c.extract::<1>().1[0])
+}
+
+#[test]
+fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
+    let model = "  val witness² = 1\n  val witness = 2\n   val witnessExtra = 3\n  val witnessα = 4\n  val witnessa\u{301} = 5\n  val witness² = 6";
+    assert_eq!(
+        witnesses(model).collect::<Vec<_>>(),
+        ["witness²", "witnessα", "witness²"]
+    );
+}
 
 fn declaration(family: &str, name: String) -> CaseFields {
     CaseFields {
