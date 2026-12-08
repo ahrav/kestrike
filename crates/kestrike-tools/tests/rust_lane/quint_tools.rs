@@ -3,20 +3,25 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use kestrike_tools::json::{self, Value};
 
 use crate::pre_push_checks::push::top;
 use crate::restart::executable;
 
+use super::lock::LOCK_REASON;
 use super::{Lane, led_by, made};
 
 const PYTHON: &str = r#"#!/bin/bash
 case "$1 $2" in
+  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;
+  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;
   "scripts/judge-quint.py identity" | "scripts/judge-quint.py judge") exit 0 ;;
   "quint/check.py --quint")
     printf '%s\n' "${KESTRIKE_REPLAY_TOOLS-unset}" > "$STUB_RUNNER"
     [ ! -x "${KESTRIKE_REPLAY_TOOLS-}" ] || echo executable >> "$STUB_RUNNER"
+    [ -z "${STUB_LOCK-}" ] || printf '# resolved\n' >> "$STUB_LOCK"
     exit 0 ;;
 esac
 PATH=${PATH#*:} exec python3 "$@"
@@ -55,9 +60,8 @@ fn prefix(home: &Path) -> PathBuf {
     home.join(".cache/kestrike-quint").join(name.join("-"))
 }
 
-#[test]
-fn the_quint_lane_gives_its_runner_a_tools_binary_built_in_a_new_directory_and_removes_it() {
-    let lane = Lane::new();
+/// The fixture keeps `Cargo.lock` local so the runner can modify it without changing the checkout.
+fn quint_lane(lane: &Lane, words: &[&str]) -> (Command, PathBuf) {
     let stub = lane.path("quint-bin");
     made(&stub);
     executable(&stub.join("python3"), PYTHON);
@@ -71,12 +75,19 @@ fn the_quint_lane_gives_its_runner_a_tools_binary_built_in_a_new_directory_and_r
         std::os::unix::fs::symlink(top().join(name), root.join(name)).expect("the link is made");
     }
     fs::write(root.join("Cargo.lock"), "# tracked\n").expect("the lock is written");
-    let mut command = lane.lane(&root, &top().join("scripts/rust-lane.sh"), &["quint"]);
+    let mut command = lane.lane(&root, &top().join("scripts/rust-lane.sh"), words);
     command
         .env("PATH", led_by(&stub))
         .env("HOME", lane.path("home"))
         .env("STUB_RUNNER", lane.path("runner"))
         .env("STUB_LAUNCHER", lane.path("launcher"));
+    (command, root)
+}
+
+#[test]
+fn the_quint_lane_gives_its_runner_a_tools_binary_built_in_a_new_directory_and_removes_it() {
+    let lane = Lane::new();
+    let (command, root) = quint_lane(&lane, &["quint"]);
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
 
@@ -110,4 +121,31 @@ fn the_quint_lane_gives_its_runner_a_tools_binary_built_in_a_new_directory_and_r
         source.contains(r#"std::env::var_os("KESTRIKE_REPLAY_TOOLS")"#),
         "the replay tests read the variable the lane sets"
     );
+}
+
+/// Its control is the case above, whose runner leaves the lock and whose lane exits 0.
+#[test]
+fn a_quint_shard_whose_lock_changed_ends_ahead_of_its_exit_record() {
+    let lane = Lane::new();
+    let (mut command, root) = quint_lane(&lane, &["quint", "1"]);
+    command.env("STUB_LOCK", root.join("Cargo.lock"));
+    let step = lane.run(command);
+    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("the lock reads");
+    assert!(
+        lock.contains("# resolved\n"),
+        "the stand-in runner wrote the lock"
+    );
+    assert_eq!(step.code, Some(1), "{}{}", step.stdout, step.stderr);
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        format!("{LOCK_REASON}\n")
+    );
+    assert!(
+        lane.path("evidence/quint.argv").exists(),
+        "the shard reached its runner"
+    );
+    assert!(!lane.path("evidence/quint.exit").exists());
+    let launcher = lane.read("launcher");
+    let directory = launcher.lines().nth(2).expect("the launcher's directory");
+    assert!(!Path::new(directory).exists(), "the lane removes its build");
 }

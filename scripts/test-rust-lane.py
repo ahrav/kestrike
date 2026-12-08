@@ -2846,55 +2846,6 @@ class LaneCancellation(unittest.TestCase):
             "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of "
             "32 MiB\n")
 
-    LOCK_REASON = "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
-
-    def checker_lane(self, lane, python, stubs=(), **env):
-        """Runs `lane` from a fresh directory that holds a regular Cargo.lock and links to the checkout's
-        `scripts`, `verification` and `quint`, under a stand-in `python3` whose case arms come first in `python` and
-        which hands every other call to this interpreter, and a `/bin/bash` script of each body of `stubs` by name.
-        LOCK_FILE names the directory's Cargo.lock for the stand-ins."""
-        stub = self.dir / "lock-bin"
-        stub.mkdir()
-        (stub / "python3").write_text(f'#!/usr/bin/env bash\ncase "$1 $2" in\n{python}esac\nexec {sys.executable} "$@"\n')
-        (stub / "python3").chmod(0o755)
-        for name, body in dict(stubs).items():
-            (stub / name).write_text(f"#!/bin/bash\n{body}")
-            (stub / name).chmod(0o755)
-        root = self.dir / "root"
-        root.mkdir(mode=0o700)
-        for name in ("scripts", "verification", "quint"):
-            (root / name).symlink_to(ROOT / name)
-        (root / "Cargo.lock").write_text("# tracked\n")
-        ran = subprocess.run(["bash", str(ROOT / "scripts/rust-lane.sh"), *lane], cwd=root, capture_output=True,
-                             text=True, timeout=120, check=False,
-                             env=dict(self.env, PATH=f"{stub}:{self.env['PATH']}", LOCK_FILE=str(root / "Cargo.lock"),
-                                      STUB_EVIDENCE=str(self.dir / "evidence"), **env))
-        return ran, root
-
-    def test_a_quint_shard_whose_lock_changed_ends_ahead_of_its_exit_record(self):
-        """A Quint shard whose stand-in runner appends to the starting directory's Cargo.lock and exits 0 ends with
-        the lock's reason in failure.txt, and the shard holds no quint.exit."""
-        expected = json.loads((ROOT / "verification/quint/expected.json").read_text())
-        digests = [expected[tool]["sha256"][:12] for tool in ("java", "node", "apalache", "quint")]
-        home = self.dir / "home"
-        quint = home / ".cache/kestrike-quint" / "-".join([*digests, expected["quint"]["install"][:12]])
-        quint = quint / "npm/node_modules/.bin/quint"
-        quint.parent.mkdir(parents=True)
-        quint.write_text("#!/usr/bin/env bash\nexit 0\n")
-        quint.chmod(0o755)
-        # The stand-in answers each of the judge's commands the shard runs, `artifact` among them, so the case
-        # reads no run from the environment of the process that starts it.
-        python = ('  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;\n'
-                  '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
-                  '  "scripts/judge-quint.py identity") exit 0 ;;\n'
-                  '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
-        step, root = self.checker_lane(["quint", "1"], python, {"bash": '[ "$1" != scripts/tool.sh ] || exit 0\nexec /bin/bash "$@"\n'}, HOME=str(home))
-        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
-        self.assertTrue((self.dir / "evidence" / "quint.argv").exists(), "the shard reached its runner")
-        self.assertFalse((self.dir / "evidence" / "quint.exit").exists())
-
     def test_the_quint_step_budget_holds_a_cold_tool_install_and_the_run(self):
         """The Quint step's `timeout` holds every deadline the lane may spend in sequence: one fetch per declared
         archive, the `npm ci`, the tools' build and the run, with the margin the Kani, Miri and workspace steps keep. The run deadline
