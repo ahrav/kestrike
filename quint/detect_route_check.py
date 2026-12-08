@@ -1,7 +1,5 @@
 """Detect and route model cases, legal witness schedules and local planted controls."""
 
-from pathlib import Path
-
 CONSTANTS = {"BOUND": "7"}
 # The case that regenerates the traces `detect_witness_fixtures.py` declares, requires them to equal the committed
 # ones and replays them against the detector and arbiter cores, and its ignored test.
@@ -230,37 +228,3 @@ def fixtures():
     """Each committed core trace of both families: its model and the recipe it records under `#meta.cores`."""
     return {name: (family + '.qnt', {'recipe': recipe})
             for family in ('detect', 'route') for name, recipe in fixture_recipes(family).items()}
-
-
-def generate(quint, family, output):
-    import hashlib
-    import json
-    import subprocess
-    from types import SimpleNamespace
-    source = Path(__file__).resolve().parent
-    for name, actions in fixture_recipes(family).items():
-        case = SimpleNamespace(name=name, family=family, mutations=[], extra='', recipe=actions, settings={'BOUND': str(len(actions) + 1)})
-        directory = output / name
-        directory.mkdir(parents=True)
-        for filename, text in inputs(case, source).items():
-            (directory / filename).write_text(text)
-        trace = output / (name + '.itf.json')
-        subprocess.run([quint, 'run', 'case.qnt', '--main', 'coreCase', '--step', 'recipe', '--backend', 'typescript', '--mbt', '--invariant', 'safety', '--seed', '0x1169', '--max-samples', '1', '--max-steps', str(len(actions) + 1), '--n-traces', '1', '--out-itf', str(trace)], cwd=directory, check=True, timeout=60)
-        try:
-            data = json.loads(trace.read_text())
-        except (OSError, json.JSONDecodeError) as error:
-            raise ValueError(f'{name}: Quint wrote no readable trace: {error}') from error
-        if len(data['states']) != len(actions) + 1:
-            raise ValueError(f'{name}: recipe stopped before its final action')
-        data['#meta']['cores'] = {'recipe': actions, 'model_sha256': hashlib.sha256((source / (family + '.qnt')).read_bytes()).hexdigest()}
-        trace.write_text(json.dumps(data, separators=(',', ':')) + '\n')
-
-
-if __name__ == '__main__':
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--quint', required=True)
-    parser.add_argument('--family', choices=['detect', 'route'], required=True)
-    parser.add_argument('--output', type=Path, required=True)
-    args = parser.parse_args()
-    generate(args.quint, args.family, args.output.resolve())
