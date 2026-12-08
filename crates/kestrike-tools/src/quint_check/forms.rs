@@ -2,11 +2,9 @@
 
 use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings};
 use crate::json::Integer;
-use crate::{classes, fixtures, paths, python, text::newlines};
+use crate::{classes, fixtures, paths, python};
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -240,12 +238,7 @@ pub(super) fn framed(
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
     let path = source.join(&file);
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut model = File::open(&path).map_err(failed)?;
-    let mut text = String::new();
-    let read = model.read_to_string(&mut text);
-    fixtures::close(model).map_err(failed)?;
-    let text = mutate(case, read.map(|_| newlines(text)).map_err(failed)?)?;
+    let text = mutate(case, super::dispatch::read_model(&path)?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = f.extra.clone() + &frame(Some(&recipe));

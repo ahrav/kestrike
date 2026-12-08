@@ -134,9 +134,11 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
-the toolchain the workflow pins, and the tool then replaces its own process
-with `python3 quint/check.py` and the operands it is given, so the script's
-exit is the run's and the script writes the output directory. The lane,
+the toolchain the workflow pins. The tool reads the operands, selects the
+cases in the runner's order and writes the output directory with its
+`results.json`. It runs the cases of the burst, gate, grace and lookup
+families in its own process, and each other case in a `python3` child that
+loads `quint/check.py` and runs that one case. The lane,
 `bash scripts/rust-lane.sh quint`, installs the pinned tools itself and
 starts the runner through the same command.
 
