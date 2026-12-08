@@ -1805,13 +1805,16 @@ fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
     assert_eq!(held("an empty attachment to --help").exit, 2);
 }
 
-/// The hit gate's check reads a case's `witnesses` as a list alone, and a run's id formats the plain
-/// fields alone. The script iterates a `witnesses` object and applies a field's format specification
-/// to its value.
 #[test]
-fn rules_the_library_holds_otherwise_give_the_entrys_outcome() {
-    let (found, recorded) = apart("check over a witness object");
-    assert_eq!(recorded.exit, 0);
+fn the_witness_dictionary_is_accepted_by_the_reference_and_refused_by_the_tool() {
+    let expected = row("check over a witness object");
+    let accepted = recorded_ran(row("check over the committed manifest in place"));
+    assert_eq!((accepted.exit, accepted.err.as_str()), (0, ""));
+    assert!(!accepted.out.is_empty());
+    assert_eq!(recorded_ran(expected), accepted);
+    let arranged = Arranged::of(expected);
+    let found = ran_at_tool_entry(&arranged);
+    assert_eq!(arranged.after(), recorded_after(expected));
     assert_eq!(
         found,
         Ran {
@@ -1821,6 +1824,10 @@ fn rules_the_library_holds_otherwise_give_the_entrys_outcome() {
                 .to_owned(),
         }
     );
+}
+
+#[test]
+fn rules_the_library_holds_otherwise_give_the_entrys_outcome() {
     let (found, recorded) = apart("a run identity with a format specification");
     assert_eq!(recorded.exit, 1);
     assert_eq!((found.exit, found.out.as_str()), (2, ""));

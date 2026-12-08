@@ -91,7 +91,7 @@ fn every_recorded_seam_row_is_used() {
         expected(
             "read",
             include_str!("read_guard_recorded.json"),
-            "3efdfbf29219a81533b1f1f2ae390f851845817d014d716cc7020ab464c7faa9",
+            "4254d5d9103fd9b4dc5dbfdb6563e6e510760cfb15151257f2999af3544ca069",
         ),
         expected(
             "tree",
@@ -113,6 +113,7 @@ fn every_recorded_seam_row_is_used() {
         .args([
             "hit_gate::command::tests::",
             "hit_gate::read::tests::the_read_guards_return_the_recorded_bytes_or_named_refusal",
+            "hit_gate::read::tests::a_failed_close_returns_reference_bytes_and_faults_in_rust",
             "hit_gate::tree::tests::",
             "hit_gate::write::tests::",
             "--nocapture",
