@@ -7,6 +7,8 @@ use std::path::Path;
 
 #[cfg(target_os = "linux")]
 use super::admit;
+#[cfg(target_os = "linux")]
+use super::aggregate_command;
 use super::{arguments, gate, report::Output};
 use crate::args::{Parsed, Values};
 use crate::environ::{self, Environ};
@@ -25,6 +27,8 @@ fn judged(top: &Path, values: &Values, environ: &Environ, results: Option<&[u8]>
     match values.get("command").and_then(OsStr::to_str) {
         #[cfg(target_os = "linux")]
         Some("admit") => admit::admit(top, values.get("--base"), environ),
+        #[cfg(target_os = "linux")]
+        Some("aggregate") => aggregate_command::aggregate_command(top, values, environ),
         Some("gate") => gate::judge(values.get("--event"), values.get("--action"), results),
         #[cfg(target_os = "linux")]
         Some("receipt" | "credit") => super::command::lane_command(top, values, environ),

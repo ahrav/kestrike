@@ -7,15 +7,21 @@ use std::path::{Path, PathBuf};
 use super::{Domain, LaneKey, lane_domains};
 use crate::json::{Integer, Text, Value};
 use crate::selector;
+use crate::verify_receipts::receipt::declared_lanes;
 use crate::verify_receipts::shared::read_json;
 
 fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn inventories() -> (Value, Value) {
+fn inventories() -> (Vec<Text>, Value) {
     let top = checkout();
     let committed = read_json(&top.join(selector::INVENTORY)).unwrap();
+    let committed: Vec<Text> = declared_lanes(&committed, true)
+        .unwrap()
+        .into_iter()
+        .cloned()
+        .collect();
     let declared = selector::load_inventory(
         &top.join(selector::INVENTORY),
         &top.join(selector::REGISTRY),
@@ -155,4 +161,39 @@ fn an_event_outside_the_policy_and_an_inventory_without_a_member_are_faults() {
             .to_string()
             .starts_with("Crash: unreadable /nonexistent/verification/rc11/expected.json")
     );
+}
+
+#[test]
+fn a_loom_module_s_ignored_test_is_outside_its_domain() {
+    let (qualified, declared) = inventories();
+    let Value::Object(mut declared) = declared else {
+        panic!("the declared inventory");
+    };
+    let Some(Value::Object(loom)) = declared.get_mut("loom") else {
+        panic!("the loom modules");
+    };
+    let module = loom.iter().next().unwrap().0.clone();
+    let Some(Value::Object(row)) = loom.get_mut(module.to_str().unwrap()) else {
+        panic!("a loom module");
+    };
+    let Some(Value::Array(tests)) = row.get("tests").cloned() else {
+        panic!("a loom module's tests");
+    };
+    let Value::String(ignored) = tests[0].clone() else {
+        panic!("a test's name");
+    };
+    row.insert("ignored", Value::Array(vec![tests[0].clone()]));
+    let domains = lane_domains(
+        "schedule",
+        &checkout(),
+        &qualified,
+        &Value::Object(declared),
+    )
+    .unwrap();
+    let names = lane(&domains, "loom", module.to_str())
+        .names
+        .clone()
+        .unwrap();
+    assert_eq!(names.len(), tests.len() - 1);
+    assert!(!names.contains(&ignored));
 }
