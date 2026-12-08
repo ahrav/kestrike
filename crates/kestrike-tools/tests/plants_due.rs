@@ -269,7 +269,30 @@ fn a_change_of_a_record_s_target_root_or_of_its_table_makes_its_plant_due() {
 #[test]
 fn a_change_that_touches_no_plant_with_a_target_reads_as_it_did() {
     let checkout = Checkout::new(MANIFEST, "failover_unit");
-    let rows: [Row; 6] = [
+    let rows: [Row; 9] = [
+        (
+            "the helper scripts/reproduce-test.py",
+            |checkout| write(&checkout.path("scripts/reproduce-test.py"), "# a helper\n"),
+            vec![NOT_DUE.to_owned()],
+        ),
+        (
+            "the selector scripts/select-tests.py",
+            |checkout| write(&checkout.path("scripts/select-tests.py"), "# a selector\n"),
+            vec![NOT_DUE.to_owned()],
+        ),
+        (
+            "a file of the runner",
+            |checkout| {
+                write(
+                    &checkout.path("crates/kestrike-tools/src/plants/proof.rs"),
+                    "\n",
+                )
+            },
+            vec![
+                "due, the whole store: crates/kestrike-tools/src/plants/proof.rs".to_owned(),
+                "run: bash scripts/rust-lane.sh plants".to_owned(),
+            ],
+        ),
         (
             "another target's table",
             |checkout| {

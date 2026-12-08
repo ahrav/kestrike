@@ -371,6 +371,19 @@ fn a_signal_to_the_group_during_a_proof_rerun_reaches_the_proof_only_through_the
     assert_eq!(code, 128 + libc::SIGHUP, "{err}");
     assert!(!fx.work.join("proof/target").exists());
     assert!(!fx.work.join("proof/tree").exists());
+    let out = std::fs::read_to_string(fx.work.join("proof/plant-p-hangproof.out"))
+        .expect("the rerun's log reads");
+    assert_eq!(out.trim_end(), "interruption: interrupted by signal 15");
+    let sessions: Vec<(String, String)> = fx
+        .proof_log()
+        .iter()
+        .map(|line| (text_of(&line[0]), text_of(&line[5])))
+        .collect();
+    assert_eq!(
+        sessions,
+        [("base", "true"), ("hangproof", "true")]
+            .map(|(mode, led)| (mode.to_owned(), led.to_owned()))
+    );
 }
 
 /// A tool started with SIGTERM blocked still takes it once its handlers stand: the handlers' install
@@ -402,6 +415,32 @@ fn a_sigterm_inherited_as_blocked_is_taken_once_the_handlers_stand() {
     std::fs::write(fx.scratch.join("release"), "").expect("released");
     let (code, err) = runner.finish();
     assert_eq!(code, 128 + libc::SIGTERM, "{err}");
+    assert!(!fx.score.exists());
+    assert_eq!(fx.state(), before);
+}
+
+/// A runner that inherits SIGTERM as ignored still stops a proof rerun: the rerun's tool starts with
+/// SIGTERM at its default action, so the SIGTERM the runner sends it on a SIGHUP reaches the tool,
+/// which stops the held test with SIGTERM.
+#[test]
+fn a_proof_rerun_takes_the_runner_s_sigterm_where_the_runner_inherited_it_as_ignored() {
+    let mut fx = Fixture::new();
+    fx.stock(&["p-hangproof"]);
+    let before = fx.state();
+    let mut runner = fx.spawn(
+        &["p-hangproof"],
+        &["sh", "-c", "trap '' TERM; exec \"$@\"", "sh"],
+        false,
+    );
+    wait_for(&fx.scratch.join("ready"), &mut runner.child);
+    runner.signal(libc::SIGHUP, false);
+    wait_for(&fx.scratch.join("handling"), &mut runner.child);
+    std::fs::write(fx.scratch.join("release"), "").expect("released");
+    let (code, err) = runner.finish();
+    assert_eq!(code, 128 + libc::SIGHUP, "{err}");
+    let terminated =
+        std::fs::read_to_string(fx.scratch.join("terminated")).expect("the stand-in ended");
+    assert_eq!(terminated, libc::SIGTERM.to_string());
     assert!(!fx.score.exists());
     assert_eq!(fx.state(), before);
 }

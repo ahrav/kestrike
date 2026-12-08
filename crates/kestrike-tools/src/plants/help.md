@@ -47,8 +47,10 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    Git refuses (exit 1) is `does not apply` and no miss, and a check that
    fails otherwise leaves no verdict;
 2. reruns the plant's `proof` with the tool `reproduce-test
-   --package=kestrike --target=lib --attempts=1 --test=PROOF
-   --artifacts=<work>/proof/artifacts/<label>` of the running image, which
+   --package=kestrike --target=lib --attempts=1 --test PROOF
+   --artifacts=<work>/proof/artifacts/<label>`, `--test` and the proof as
+   two words, so a proof that reads as an option ends the rerun with the
+   tool's usage and exit 2 before any Cargo start, of the running image, which
    the run starts as `/proc/self/exe` with the proof's worktree as its top
    and its working directory, with the
    record's `target` in the place of `lib` where it holds one, once on

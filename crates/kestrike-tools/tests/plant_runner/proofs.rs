@@ -103,6 +103,43 @@ fn a_plant_whose_proof_passes_on_the_plant_is_not_live_and_leaves_n() {
         r#"["test","-p","kestrike","--lib","--locked","--no-run","--message-format=json"]"#,
     ];
     assert_eq!(fx.lines("cargo-calls"), locked.repeat(3));
+    let started: Vec<String> = ["head-0", "plant-p-miss", "plant-p-notlive"]
+        .iter()
+        .map(|label| {
+            let words = [
+                "/proc/self/exe".to_owned(),
+                tree.display().to_string(),
+                "reproduce-test".to_owned(),
+                "--package=kestrike".to_owned(),
+                "--target=lib".to_owned(),
+                "--attempts=1".to_owned(),
+                "--test".to_owned(),
+                "a::test".to_owned(),
+                format!(
+                    "--artifacts={}",
+                    place.join("artifacts").join(label).display()
+                ),
+            ];
+            let texts: Vec<Value> = words
+                .iter()
+                .map(|word| Value::String(word.as_str().into()))
+                .collect();
+            json::text(&Value::Array(texts))
+        })
+        .collect();
+    assert_eq!(fx.lines("rerun-commands"), started);
+    assert_eq!(
+        super::fixture::names_in(&place),
+        [
+            "artifacts",
+            "head-0.err",
+            "head-0.out",
+            "plant-p-miss.err",
+            "plant-p-miss.out",
+            "plant-p-notlive.err",
+            "plant-p-notlive.out"
+        ]
+    );
 }
 
 /// `record_of` returns the JSON object of `artifact.json` in the one run directory under
@@ -113,14 +150,11 @@ fn record_of(fx: &Fixture, label: &str) -> kestrike_tools::json::Object {
     let [run] = runs.as_slice() else {
         panic!("{} holds one run: {runs:?}", kept.display());
     };
-    let path = kept.join(run).join("artifact.json");
-    let text = std::fs::read_to_string(&path).expect("the record reads");
-    match json::parse(&text) {
-        Ok(Value::Object(record)) => record,
-        other => panic!("{} holds no object: {other:?}", path.display()),
-    }
+    super::fixture::record_in(&kept.join(run))
 }
 
+/// The tool's record of each rerun, on the head and on the plant, holds its exit, target, test,
+/// package and revision, and its `result` is the verdict line of that rerun's own log.
 #[test]
 fn each_rerun_s_record_holds_its_exit_verdict_target_test_package_and_revision() {
     let mut fx = Fixture::new();
@@ -451,6 +485,9 @@ fn not_live_list(fx: &Fixture) -> String {
     shown(written.get("not_live"))
 }
 
+/// The runner starts from a second name of the built binary, and each rerun's `cargo` stand-in reads
+/// that name as its parent's image: the reruns run the runner's own image, whatever the plant's patch
+/// writes into the launcher and a tools source, and the plant reads the head's exits.
 #[test]
 fn a_plant_that_patches_the_launcher_reruns_the_runner_s_own_image() {
     let mut fx = Fixture::new();
@@ -599,6 +636,8 @@ fn a_proof_or_profile_that_no_process_takes_as_an_argument_is_rejected_before_an
     }
 }
 
+/// A head rerun that ends by a signal (exit 4) and one whose test the listing does not name (exit 2)
+/// each leave their own proof with no verdict; the proof between them still reruns and is judged.
 #[test]
 fn a_head_rerun_that_crashes_leaves_only_its_own_proof_with_no_verdict() {
     let mut fx = Fixture::new();
@@ -619,7 +658,7 @@ fn a_head_rerun_that_crashes_leaves_only_its_own_proof_with_no_verdict() {
     fx.commit("three proofs");
     let done = fx.run(
         &["p-miss", "p-bproof", "p-third"],
-        &[("STANDIN_HEAD_PROOFS", r#"{"b::test": 4}"#)],
+        &[("STANDIN_HEAD_PROOFS", r#"{"b::test": 4, "c::test": 2}"#)],
     );
     assert_eq!(done.code, 3, "{}", done.stderr);
     fx.verdict(
@@ -627,14 +666,76 @@ fn a_head_rerun_that_crashes_leaves_only_its_own_proof_with_no_verdict() {
         "no verdict",
         "the rerun of the proof b::test exited 4; its verdict is in proof/head-0.out",
     );
-    for name in ["p-miss", "p-third"] {
-        let record = fx.verdict(name, "missed", "each expected profile reached 300 runs");
-        assert_eq!(shown(record.get("proof_exits")), r#"{"head":0,"plant":1}"#);
-    }
+    fx.verdict(
+        "p-third",
+        "no verdict",
+        "the rerun of the proof c::test exited 2; its verdict is in proof/head-2.out",
+    );
+    let record = fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
+    assert_eq!(shown(record.get("proof_exits")), r#"{"head":0,"plant":1}"#);
     assert_eq!(
         fx.proof_tests(|mode| mode == "base"),
         ["b::test", "a::test", "c::test"]
     );
+}
+
+/// The build stand-in writes a long text into the plant rerun's log by name; the tool's verdict then
+/// overwrites its start alone, so the log's last line is no verdict and the runner's `reported` gives
+/// the plant no verdict.
+#[test]
+fn a_rerun_whose_last_line_is_not_its_exit_s_verdict_leaves_no_verdict() {
+    let mut fx = Fixture::new();
+    let log = fx.work.join("proof/plant-p-miss.out");
+    let written = format!("{}\nnot the verdict\n", "x".repeat(200));
+    let pair = format!(
+        "[{}, {}]",
+        json_text(&log.display().to_string()),
+        json_text(&written)
+    );
+    let done = fx.run(&["p-miss"], &[("STANDIN_REWRITE", &pair)]);
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    let plant = fx.verdict("p-miss", "no verdict", "without the verdict");
+    assert_eq!(
+        text_of(plant.get("reason").expect("a reason")),
+        "the rerun of the proof a::test exited 1 without the verdict `reproduced`; its output is in \
+         proof/plant-p-miss.out"
+    );
+    assert!(fx.calls(&["sim", "archive"]).is_empty());
+}
+
+/// `--test` and the proof reach the tool as two words, so a proof that reads as an option ends the
+/// rerun at the tool's usage, exit 2, before the tool makes a run directory or starts Cargo; the other
+/// plant's reruns make a run directory and start Cargo.
+#[test]
+fn a_proof_that_reads_as_an_option_ends_its_rerun_at_the_tool_s_usage() {
+    let mut fx = Fixture::new();
+    write_plant(
+        &fx.store,
+        "p-dash",
+        ("pass", &["a"], CAUSE, "base"),
+        &[("proof", "\"--release\"")],
+        None,
+    );
+    fx.commit("a proof that reads as an option");
+    let done = fx.run(&["p-dash", "p-miss"], &[]);
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    fx.verdict(
+        "p-dash",
+        "no verdict",
+        "the rerun of the proof --release exited 2; its verdict is in proof/head-0.out",
+    );
+    fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
+    let place = fx.work.join("proof");
+    let out = std::fs::read_to_string(place.join("head-0.out")).expect("the log reads");
+    assert_eq!(out, "");
+    let err = std::fs::read_to_string(place.join("head-0.err")).expect("the log reads");
+    assert!(err.contains("reproduce-test: error: "), "{err}");
+    assert!(!place.join("artifacts/head-0").exists());
+    assert_eq!(
+        super::fixture::names_in(&place.join("artifacts/head-1")).len(),
+        1
+    );
+    assert_eq!(fx.lines("cargo-calls").len(), 4);
 }
 
 /// A rerun that rewrites the run's lockfile leaves that plant and each later one no verdict.
@@ -714,12 +815,8 @@ fn the_proof_reruns_pin_the_tree_s_lockfile_over_the_caller_s_path() {
     assert_eq!(done.code, 0, "{}", done.stderr);
     fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
     assert_eq!(fx.proof_log().len(), 2);
-    let seen = std::fs::read_to_string(fx.scratch.join("lockfile-path"))
-        .expect("the rerun saw a lockfile path");
-    assert_eq!(
-        seen,
-        fx.work.join("proof/tree/Cargo.lock").display().to_string()
-    );
+    let tree_lock = fx.work.join("proof/tree/Cargo.lock").display().to_string();
+    assert_eq!(fx.lines("lockfile-paths"), vec![tree_lock; 4]);
 }
 
 fn rewrite(fx: &Fixture, text: &str) -> String {
@@ -1224,6 +1321,8 @@ fn an_archive_without_the_run_s_lockfile_leaves_no_verdict() {
     );
 }
 
+/// A rerun whose test executable ends by a signal (exit 4) and one whose test the listing does not
+/// name (exit 2) give their own plant no verdict; the runner still judges the next plant.
 #[test]
 fn a_rerun_that_exits_2_or_4_leaves_its_plant_alone_with_no_verdict() {
     let mut fx = Fixture::new();
@@ -1240,31 +1339,6 @@ fn a_rerun_that_exits_2_or_4_leaves_its_plant_alone_with_no_verdict() {
     assert_eq!(shown(record.get("proof_exits")), r#"{"head":0,"plant":1}"#);
     assert_eq!(not_live_list(&fx), "[]");
     assert_eq!(fx.calls(&["sim", "archive"]).len(), 1);
-}
-
-#[test]
-fn a_head_rerun_that_exits_2_stays_its_own_proof_s() {
-    let mut fx = Fixture::new();
-    other_proof(&mut fx);
-    let done = fx.run(
-        &["p-miss", "p-otherproof"],
-        &[("STANDIN_HEAD_PROOFS", r#"{"a::test": 2}"#)],
-    );
-    assert_eq!(done.code, 3, "{}", done.stderr);
-    fx.verdict(
-        "p-miss",
-        "no verdict",
-        "the rerun of the proof a::test exited 2; its verdict is in proof/head-0.out",
-    );
-    let (_, plants) = fx.results();
-    assert_eq!(
-        shown(plants["p-otherproof"].get("proof_exits")),
-        r#"{"head":0,"plant":1}"#
-    );
-    assert_eq!(
-        fx.proof_tests(|mode| mode == "base"),
-        ["a::test", "b::test"]
-    );
 }
 
 /// The proof applies the head's patch when the checkout's copy changes before it.
@@ -1439,6 +1513,9 @@ fn the_staged_patch_is_applied_by_name_after_the_proof_reruns() {
     assert_eq!(fx.proof_modes(), ["base", "pass"]);
 }
 
+/// A `git` shim makes `head-0.out` ahead of the first rerun, so the runner cannot create that log and
+/// records `no verdict` for the first proof; the runner leaves the planted log as it is and judges the
+/// second proof.
 #[test]
 fn a_rerun_that_cannot_start_leaves_its_own_proof_no_verdict() {
     let mut fx = Fixture::new();

@@ -912,11 +912,7 @@ fn run_dir() -> PathBuf {
 }
 
 fn recorded_test(run: &Path) -> String {
-    let text = read(&run.join("artifact.json"));
-    let Ok(Value::Object(record)) = json::parse(&text) else {
-        panic!("the record is a JSON object: {text}");
-    };
-    match record.get("test_id") {
+    match super::fixture::record_in(run).get("test_id") {
         Some(Value::String(test)) => test.to_string(),
         other => panic!("the record names its test: {other:?}"),
     }
@@ -951,8 +947,9 @@ fn proof_place() -> (PathBuf, PathBuf) {
     (place, log)
 }
 
-/// `cargo` acts out the tool's call of Cargo, `-V`, `metadata` or the build `test`, and appends the
-/// arguments of each `metadata` and `test` call as a JSON list to `cargo-calls`.
+/// `cargo` acts out the tool's call of Cargo, `-V`, `metadata` or the build `test`. For each `metadata`
+/// and `test` call it appends the arguments as a JSON list to `cargo-calls` and the value of
+/// `CARGO_RESOLVER_LOCKFILE_PATH`, or `unset`, as a line of `lockfile-paths`.
 fn cargo(args: &[String], out: &mut File) -> i32 {
     let call = args.first().map(String::as_str);
     if call == Some("-V") {
@@ -965,6 +962,9 @@ fn cargo(args: &[String], out: &mut File) -> i32 {
         &place.join("cargo-calls"),
         &format!("{}\n", json::text(&words)),
     );
+    let lockfile =
+        std::env::var("CARGO_RESOLVER_LOCKFILE_PATH").unwrap_or_else(|_| "unset".to_owned());
+    append(&place.join("lockfile-paths"), &format!("{lockfile}\n"));
     match call {
         Some("metadata") => metadata(&place, &log, out),
         Some("test") => build(args, out),
@@ -1002,11 +1002,18 @@ fn metadata(place: &Path, log: &Path, out: &mut File) -> i32 {
         &place.join("rerun-images"),
         &format!("{}\n", image.display()),
     );
+    let started = fs::read(format!("/proc/{parent}/cmdline")).expect("the tool's words are read");
+    let words: Vec<Value> = started
+        .split(|byte| *byte == 0)
+        .filter(|word| !word.is_empty())
+        .map(|word| string(&String::from_utf8_lossy(word)))
+        .collect();
+    append(
+        &place.join("rerun-commands"),
+        &format!("{}\n", json::text(&Value::Array(words))),
+    );
     if let Some(target) = target.as_deref().filter(|target| !target.is_empty()) {
         fs::create_dir_all(target).expect("the target is made");
-    }
-    if let Ok(lockfile) = std::env::var("CARGO_RESOLVER_LOCKFILE_PATH") {
-        write(&place.join("lockfile-path"), &lockfile);
     }
     let mut package = Object::new();
     package.insert("name", string("kestrike"));

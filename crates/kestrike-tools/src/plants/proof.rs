@@ -196,7 +196,8 @@ impl Run<'_> {
             joined(PACKAGE[0], OsStr::new(PACKAGE[1])),
             joined("--target", &os(target)),
             OsString::from(ATTEMPTS),
-            joined("--test", &os(proof)),
+            OsString::from("--test"),
+            os(proof),
             joined("--artifacts", kept.as_os_str()),
         ];
         let env = self.cargo_env(&place.join("target"), Some(&tree.join("Cargo.lock")), &[]);

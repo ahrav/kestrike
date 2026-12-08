@@ -2,7 +2,8 @@
 //!
 //! The run resolves each child's name through the supplied `PATH` and passes the supplied environment
 //! unchanged. In each child it resets SIGINT, SIGTERM and SIGHUP from a handler to their default action,
-//! keeping one that is ignored, unblocks the three, and sets SIGXFSZ to its default action. A logged
+//! keeping one that is ignored but for SIGTERM in a child that leads a session of its own, unblocks the
+//! three, and sets SIGXFSZ to its default action. A logged
 //! command inherits standard input. The run reads the signal record before it starts a logged command
 //! and while it waits for one. If the signal record changes during startup, the run acts on the signal
 //! once it holds the child's handle.
@@ -29,16 +30,20 @@ use crate::text::{newlines, text};
 
 /// `defaults` makes the child reset each handled signal that has a handler to its default action,
 /// unblock the three and set SIGXFSZ to its default action, whatever `session` is; when `session` is
-/// true, the child also starts the program as a new session leader.
+/// true, the child also starts the program as a new session leader with SIGTERM at its default action,
+/// even where the run inherited SIGTERM as ignored, since [`terminate`] stops the child by SIGTERM.
 fn defaults(command: &mut Command, session: bool) {
     let handled = handled_set();
-    // SAFETY: the hook runs in the forked child before `exec` and calls only `setsid`, then
-    // `child_defaults` and `file_size_signal_default`, whose contracts state that they call only
+    // SAFETY: the hook runs in the forked child before `exec` and calls only `setsid` and `signal`,
+    // then `child_defaults` and `file_size_signal_default`, whose contracts state that they call only
     // async-signal-safe functions (`sigaction`, `sigprocmask` and `signal`); the error path reads
     // `errno` alone. The closure owns its initialized `handled` set.
     unsafe {
         command.pre_exec(move || {
             if session && libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            if session && libc::signal(libc::SIGTERM, libc::SIG_DFL) == libc::SIG_ERR {
                 return Err(io::Error::last_os_error());
             }
             child_defaults(&handled)?;

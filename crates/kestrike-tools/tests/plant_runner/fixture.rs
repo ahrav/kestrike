@@ -482,9 +482,21 @@ pub struct Done {
     pub stderr: String,
 }
 
+/// `record_in` is the JSON object of `artifact.json` in the run directory `run`, read whole; a record
+/// that cannot be read or holds no object fails the caller with its path.
+pub fn record_in(run: &Path) -> Object {
+    let path = run.join("artifact.json");
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("the rerun left no readable {}: {error}", path.display()));
+    let Ok(Value::Object(record)) = json::parse(&text) else {
+        panic!("{} holds no JSON object: {text}", path.display());
+    };
+    record
+}
+
 /// `with_record` is the proof log's `line` with its run's directory, the last member, replaced by the
 /// words `--package`, `--target`, `--attempts` and `--test` with their values from that directory's
-/// `artifact.json`, then `--artifacts` and the run directory's parent.
+/// `artifact.json`.
 fn with_record(line: &[Value]) -> Vec<Value> {
     let Some((Value::String(run), logged)) = line.split_last() else {
         panic!("a proof log line ends with its run's directory: {line:?}");
@@ -497,12 +509,7 @@ fn with_record(line: &[Value]) -> Vec<Value> {
         "the run {} lies under no proof/artifacts/<label>/",
         run.display()
     );
-    let path = run.join("artifact.json");
-    let text = fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("the rerun left no readable {}: {error}", path.display()));
-    let Ok(Value::Object(record)) = json::parse(&text) else {
-        panic!("{} holds no JSON object: {text}", path.display());
-    };
+    let record = record_in(&run);
     let mut words = logged.to_vec();
     for (word, member) in [
         ("--package", "package"),
@@ -513,13 +520,11 @@ fn with_record(line: &[Value]) -> Vec<Value> {
         let value = match record.get(member) {
             Some(Value::String(value)) => value.to_string(),
             Some(Value::Integer(value)) => value.to_string(),
-            other => panic!("{} holds no {member}: {other:?}", path.display()),
+            other => panic!("{} holds no {member}: {other:?}", run.display()),
         };
         words.push(Value::String(word.into()));
         words.push(Value::String(value.as_str().into()));
     }
-    words.push(Value::String("--artifacts".into()));
-    words.push(Value::String(kept.to_string_lossy().as_ref().into()));
     words
 }
 
@@ -871,13 +876,6 @@ impl Fixture {
             .collect()
     }
 
-    /// `proof_log` is each proof rerun's record: the mode, the directory, the target and build
-    /// directories, the tree's lockfile and whether the rerun's tool led its session, as its `cargo
-    /// metadata` stand-in logged them, then the words `--package`, `--target`, `--attempts` and
-    /// `--test` with the `package`, `target`, `attempts_requested` and `test_id` of the
-    /// `artifact.json` in the run's directory that stand-in logged, and `--artifacts` with the run
-    /// directory's parent. A run's directory that lies under no `proof/artifacts/<label>/`, or that
-    /// holds no readable `artifact.json`, fails the case with its path.
     pub fn proof_log(&self) -> Vec<Vec<Value>> {
         Self::lines_of(&self.proofs)
             .into_iter()
