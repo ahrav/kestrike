@@ -8,6 +8,7 @@ use std::path::Path;
 use super::envelope::{
     console_gaps, lineage_gaps, namespace_ids, qualification_gaps, required_controls,
 };
+use crate::guest_binder::CONSOLE_BYTES;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -224,6 +225,16 @@ fn an_asan_envelope_off_its_rules_leaves_the_receipt_unqualified() {
         gaps(&[("executed", "[]")]),
         [("missing-result".to_owned(), unrun.to_owned())]
     );
+    assert_eq!(gaps(&[("ci", "0")]), []);
+
+    // A required test and an executed name that are numbers compare as Python's numbers do.
+    let numbered = INVENTORY.replace(r#"["shim_tests::control"]"#, "[7]");
+    let counted = |executed: &str| {
+        let receipt = planted(ASAN, &[("executed", executed)]);
+        let gaps = qualification_gaps(Domain::Asan, &receipt, &parsed(&numbered), &top.0);
+        gaps.expect("the receipt is read").len()
+    };
+    assert_eq!((counted("[7.0]"), counted("[8]")), (0, 1));
 }
 
 #[test]
@@ -520,6 +531,20 @@ fn a_console_other_than_the_guest_record_leaves_gaps() {
             "{exit}"
         );
     }
+    assert_eq!(
+        console_of(Some(&honest), &[("guest.reports", "")]),
+        [differ]
+    );
+
+    // The bound counts the characters behind the Cargo line: one short of it leaves no gap, and
+    // a two-byte character counts once.
+    let room = CONSOLE_BYTES - (honest.len() - HEADER.len());
+    let bounded = "the log reached its bound of 67108864 characters";
+    let padded = |pad: &str, count: usize| format!("{honest}{}", pad.repeat(count));
+    assert_eq!(console_of(Some(&padded("x", room - 1)), &[]), none);
+    assert_eq!(console_of(Some(&padded("\u{e9}", room - 1)), &[]), none);
+    assert_eq!(console_of(Some(&padded("x", room)), &[]), [bounded]);
+
     let failed = PASSED.replace("ok. 1 passed; 0 failed", "FAILED. 0 passed; 1 failed");
     assert_eq!(
         console_of(Some(&console(READY, &reports, &failed, &["0"])), &[]),
@@ -552,6 +577,12 @@ fn a_linked_console_and_a_member_of_another_kind_are_faults() {
     fs::write(scratch.0.join("run.txt"), [0xff, b'\n']).unwrap();
     let undecoded = console_gaps(&parsed(QEMU), &scratch.0, &ids).unwrap_err();
     assert_eq!(undecoded.class(), "UnicodeDecodeError");
+    assert_eq!(
+        namespace_ids(&parsed("{}")).unwrap_err().class(),
+        "KeyError"
+    );
+    let numbered = namespace_ids(&parsed(r#"{"qemu": 7}"#)).unwrap_err();
+    assert_eq!(numbered.class(), "TypeError");
 
     let top = top("envelope-faults");
     let class = |domain: Domain, receipt: &Value, inventory: &str| {
