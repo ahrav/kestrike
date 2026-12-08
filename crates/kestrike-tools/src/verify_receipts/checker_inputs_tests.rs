@@ -8,7 +8,9 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::checker::{Checker, Judges, checker_declaration, checker_inputs, kani_declaration};
+use super::checker::{
+    Checker, CheckerJudges, checker_declaration, checker_inputs, kani_declaration,
+};
 use super::credit::CheckerAnswers;
 use super::starts::{Limit, Starts};
 use crate::json::{self, Text, Value};
@@ -277,7 +279,7 @@ fn names(answer: Result<Vec<Value>, super::fault::Fault>) -> Result<String, Stri
 #[test]
 fn the_cases_of_a_genmc_profile_come_from_the_declaration_with_no_start() {
     let checkout = Checkout::new("answers-genmc", "");
-    let mut judges = Judges::new(&checkout.starts, BRIEF);
+    let mut judges = CheckerJudges::new(&checkout.starts, BRIEF);
     let expected = parsed(r#"{"profiles": {"pr": ["b", "a"], "scheduled": ["c"]}}"#);
     let mut cases = |module: &str| names(judges.profile_cases("genmc", &expected, &module.into()));
     assert_eq!(cases("scheduled"), Ok(r#"["a", "b", "c"]"#.to_owned()));
@@ -291,7 +293,7 @@ fn the_cases_of_a_genmc_profile_come_from_the_declaration_with_no_start() {
 #[test]
 fn the_cases_of_a_kani_or_tlc_profile_and_kani_s_evidence_files_are_the_judge_s_lines() {
     let checkout = Checkout::new("answers-lines", "bind::proofs::one\nbind::proofs::two\n");
-    let mut judges = Judges::new(&checkout.starts, BRIEF);
+    let mut judges = CheckerJudges::new(&checkout.starts, BRIEF);
     let listed = Ok(r#"["bind::proofs::one", "bind::proofs::two"]"#.to_owned());
     let (unread, module) = (Value::Null, Text::from("scheduled"));
     for (job, started) in [
@@ -312,7 +314,7 @@ fn the_cases_of_a_kani_or_tlc_profile_and_kani_s_evidence_files_are_the_judge_s_
 fn printed_lines_other_than_distinct_nonempty_names_that_each_end_in_a_line_feed_are_a_crash() {
     let answer = |printed: &str| {
         let checkout = Checkout::new("answers-planted", printed);
-        let mut judges = Judges::new(&checkout.starts, BRIEF);
+        let mut judges = CheckerJudges::new(&checkout.starts, BRIEF);
         names(judges.profile_cases("kani", &Value::Null, &Text::from("pr")))
     };
     let refused = |reason: &str| {
@@ -330,7 +332,7 @@ fn printed_lines_other_than_distinct_nonempty_names_that_each_end_in_a_line_feed
 #[test]
 fn a_job_with_no_profiles_and_a_job_that_is_no_checker_are_refused_with_no_start() {
     let checkout = Checkout::new("answers-refused", "a\n");
-    let mut judges = Judges::new(&checkout.starts, BRIEF);
+    let mut judges = CheckerJudges::new(&checkout.starts, BRIEF);
     assert_eq!(
         names(judges.profile_cases("rc11", &Value::Null, &Text::from("pr"))),
         Err("KeyError: 'rc11'".to_owned())

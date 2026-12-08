@@ -3,9 +3,12 @@
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use super::fault::Fault;
 use super::records::records_of;
@@ -63,11 +66,17 @@ fn refusals_match(document: &Object, code: i32) -> bool {
 /// `document` starts `bash scripts/tool.sh classify-atomics check --catalog FILE --inventory
 /// FILE`, each FILE a file of a new private directory that holds its value as JSON, with standard
 /// input from the null device. `document` attempts to remove the directory and its files before
-/// it validates the output, and ignores the removal's error.
+/// it validates the output, and ignores the removal's error. When the handler records SIGTERM or
+/// SIGHUP, [`Terminations`] kills and reaps the child, removes the directory and ends this
+/// process by that signal.
 fn document(top: &Path, catalog: Value, inventory: &Value) -> Result<Object, Fault> {
     let shown = format!("bash scripts/tool.sh {TOOL} check");
-    let directory = make_temp_dir(&format!("{TOOL}-"), &std::env::temp_dir())
-        .map_err(|error| crash(format!("{shown} cannot start: {error}")))?;
+    let terminations =
+        Terminations::install().map_err(|error| crash(format!("{shown} cannot start: {error}")))?;
+    let directory =
+        crate::process::blocked(|| make_temp_dir(&format!("{TOOL}-"), &std::env::temp_dir()))
+            .map_err(|error| crash(format!("{shown} cannot start: {error}")))?
+            .map_err(|error| crash(format!("{shown} cannot start: {error}")))?;
     let ran = (|| {
         let mut command = Command::new("bash");
         command
@@ -86,8 +95,14 @@ fn document(top: &Path, catalog: Value, inventory: &Value) -> Result<Object, Fau
         }
         command
             .stdin(Stdio::null())
-            .output()
-            .map_err(|error| crash(format!("{shown} cannot start: {error}")))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = command
+            .spawn()
+            .map_err(|error| crash(format!("{shown} cannot start: {error}")))?;
+        terminations
+            .output(child, &directory)
+            .map_err(|error| crash(format!("{shown} cannot be followed: {error}")))
     })();
     let _ = fs::remove_dir_all(&directory);
     let run = ran?;
@@ -141,4 +156,106 @@ pub(super) fn census_judgment(
     }
     let reported = document.get("reported").cloned().unwrap_or(Value::Null);
     Ok((refusals, reported))
+}
+
+/// The signal [`Terminations`] recorded, or 0 where none arrived.
+static TERMINATED: AtomicI32 = AtomicI32::new(0);
+
+const TERMINATING: [i32; 2] = [libc::SIGTERM, libc::SIGHUP];
+
+/// `Terminations` records a SIGTERM or SIGHUP that arrives while the census runs, for each of
+/// the two signals that the process does not ignore, and drops its handlers when it drops.
+struct Terminations(Vec<signal_hook::SigId>);
+
+impl Terminations {
+    fn install() -> io::Result<Self> {
+        let mut ids = Vec::new();
+        for signal in TERMINATING {
+            // SAFETY: a null new action makes `sigaction` only write the current disposition into
+            // `current`, a zeroed `sigaction` that outlives the call.
+            let current = unsafe {
+                let mut current: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(signal, std::ptr::null(), &mut current) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                current.sa_sigaction
+            };
+            if current == libc::SIG_IGN {
+                continue;
+            }
+            // SAFETY: the action stores into an atomic of a static, which takes no lock and
+            // allocates nothing, so it is async-signal-safe.
+            let id = unsafe {
+                signal_hook::low_level::register(signal, move || {
+                    TERMINATED.store(signal, Ordering::SeqCst)
+                })
+            }?;
+            ids.push(id);
+        }
+        Ok(Self(ids))
+    }
+
+    /// `output` reads both streams of `child` to their end and reaps it. Where a terminating
+    /// signal is observed before `try_wait` reports exit, `output` attempts to kill and reap the
+    /// child and remove `directory`, ignores cleanup errors, sets the signal's disposition to its
+    /// default and raises it.
+    fn output(&self, mut child: Child, directory: &Path) -> io::Result<Output> {
+        let drained = |stream: Option<Box<dyn Read + Send>>| {
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                if let Some(mut stream) = stream {
+                    stream.read_to_end(&mut bytes)?;
+                }
+                Ok::<_, io::Error>(bytes)
+            })
+        };
+        let out = drained(
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        );
+        let err = drained(
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        );
+        let status = loop {
+            let signal = TERMINATED.load(Ordering::SeqCst);
+            if signal != 0 {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_dir_all(directory);
+                // SAFETY: `SIG_DFL` is a valid disposition for `signal`, and `raise` sends the
+                // signal to the calling thread. The signal's default action ends the process.
+                unsafe {
+                    libc::signal(signal, libc::SIG_DFL);
+                    libc::raise(signal);
+                }
+            }
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let joined = |handle: thread::JoinHandle<io::Result<Vec<u8>>>| {
+            handle
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("a reader ended")))
+        };
+        Ok(Output {
+            status,
+            stdout: joined(out)?,
+            stderr: joined(err)?,
+        })
+    }
+}
+
+impl Drop for Terminations {
+    fn drop(&mut self) {
+        for id in self.0.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+    }
 }
