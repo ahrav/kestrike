@@ -749,7 +749,7 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 50
+    timeout-minutes: 55
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:

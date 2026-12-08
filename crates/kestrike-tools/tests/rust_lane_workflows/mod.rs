@@ -384,7 +384,17 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
                     .count()
             })
             .sum();
-        assert_eq!(budgets.len(), 2 + added, "lane {lane}: {body}");
+        assert_eq!(
+            budgets.len(),
+            2 + added + usize::from(lane == "rc11"),
+            "lane {lane}: {body}"
+        );
+        if lane == "rc11" {
+            assert_eq!(
+                budgets[0], 5,
+                "the RC11 credit prerequisite gets five minutes"
+            );
+        }
         let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
         let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();

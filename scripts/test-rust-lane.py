@@ -1818,8 +1818,8 @@ class LaneCancellation(unittest.TestCase):
         jobs = workflow_jobs(workflow)
         body = jobs["rc11"]
         self.assertEqual(re.findall(r"scripts/rust-lane\.sh ([\w-]+)", body), ["herdtools", "rc11", "summary"])
-        self.assertEqual(re.findall(r"--kill-after=(\d+)s (\d+)m", body), [("60", "25"), ("60", "15")])
-        self.assertIn("timeout-minutes: 50", body)
+        self.assertEqual(re.findall(r"--kill-after=(\d+)s (\d+)m", body), [("30", "5"), ("60", "25"), ("60", "15")])
+        self.assertIn("timeout-minutes: 55", body)
         self.assertIn('HERDTOOLS7: "7.58"', workflow)
         self.assertIn(
             "if: >-\n      github.event_name != 'pull_request' ||\n"
