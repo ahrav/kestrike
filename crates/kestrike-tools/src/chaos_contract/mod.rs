@@ -6,8 +6,10 @@ pub mod ledger;
 pub mod project;
 pub mod reads;
 pub mod receipt_files;
+pub mod receipts;
 pub mod run;
 pub mod scenarios;
+pub mod status;
 pub mod values;
 
 pub use checker::{Arguments, Checker};
