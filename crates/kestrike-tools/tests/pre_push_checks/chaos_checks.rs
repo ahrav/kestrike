@@ -371,21 +371,22 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     assert_eq!(cargo_runs(&fx), Vec::<String>::new());
 }
 
-/// `root_reads` pushes `tip` over `base` under a Git trace and returns the count of the trace's
-/// `cat-file` lines that name the module's root, with the lines the stand-in `cargo` logged. The trace
-/// holds the tool's other lookups, which the helper asserts.
+/// `root_reads` pushes `tip` over `base` under a Git trace, asserts the exit `code`, and returns the
+/// count of the Git commands in the trace that name the module's root, with the lines the stand-in
+/// `cargo` logged. The trace holds the tool's other Git commands, which the helper asserts.
 #[cfg(target_os = "linux")]
-fn root_reads(fx: &mut Fixture, tip: &str, base: &str) -> (usize, Vec<String>) {
+fn root_reads(fx: &mut Fixture, tip: &str, base: &str, code: i32) -> (usize, Vec<String>) {
     let trace = fx.temp.join("trace.log");
     let _ = fs::remove_file(&trace);
     fx.clear();
     fx.set("GIT_TRACE", trace.clone());
-    let _ = fx.push(&[(tip, base)]);
+    let run = fx.push(&[(tip, base)]);
+    assert_eq!(run.code, Some(code), "{}", run.stderr);
     fx.unset("GIT_TRACE");
     let text = fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = text
         .lines()
-        .filter(|line| line.contains("cat-file"))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
     assert!(
         !lookups.is_empty(),
@@ -410,11 +411,11 @@ fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_chang
     let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/check.py", "# a\n")]);
     let script = fx.commit(&[("tla/check.py", "# b\n")]);
     assert_eq!(
-        root_reads(&mut fx, &script, &held),
+        root_reads(&mut fx, &script, &held, 0),
         (1, vec![TLA_CHECK_RUN.to_owned()])
     );
     let unrelated = fx.commit(&[("docs/notes.md", "n\n")]);
-    assert_eq!(root_reads(&mut fx, &unrelated, &script), (0, Vec::new()));
+    assert_eq!(root_reads(&mut fx, &unrelated, &script, 0), (0, Vec::new()));
     let both = fx.commit(&[
         ("tla/check.py", "# c\n"),
         (
@@ -423,7 +424,7 @@ fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_chang
         ),
     ]);
     assert_eq!(
-        root_reads(&mut fx, &both, &unrelated),
+        root_reads(&mut fx, &both, &unrelated, 1),
         (0, vec![TLA_CHECK_RUN.to_owned()])
     );
 }
@@ -468,7 +469,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = text
         .lines()
-        .filter(|line| line.contains("cat-file"))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
     assert!(
         !lookups.is_empty(),
@@ -487,7 +488,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     assert!(
         text.lines()
-            .any(|line| line.contains("cat-file") && line.contains(HOST_STOP_CASES)),
+            .any(|line| line.contains("ls-tree") && line.contains(HOST_STOP_CASES)),
         "a push that changes a file the cases read asks Git for the cases' module: {text}"
     );
     assert!(fx.ran().iter().any(|line| line.starts_with("cargo")));
