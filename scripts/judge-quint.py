@@ -160,7 +160,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = ROOT / "verification/quint/expected.json"
 MODELS = ROOT / "quint"
-WRITER = tuple(ROOT / name for name in ("crates/kestrike-tools", "scripts/tool.sh", "Cargo.lock", ".cargo/config.toml", ".github/workflows/agent-checks.yml"))
+WRITER = tuple(ROOT / name for name in ("crates/kestrike-tools", "crates/kept-threads", "crates/unit-test-attribute", "scripts/tool.sh", "Cargo.lock", ".cargo/config.toml", ".github/workflows/agent-checks.yml"))
 CREDITED, MISMATCH, TOOL_FAILURE, INCOMPLETE = 0, 1, 2, 3
 VERDICTS = {CREDITED: "credited", MISMATCH: "outcome mismatch", TOOL_FAILURE: "tool failure", INCOMPLETE: "incomplete"}
 INTERRUPTED = (124, 130, 143)
