@@ -25,13 +25,17 @@ const CFG_KEYWORDS: &[&str] = &[
 /// The words that [`cfg_formula`] refuses behind `r#`.
 const NEVER_RAW: &[&str] = &["Self", "crate", "self", "super", "_"];
 
-/// A `cfg` predicate as [`cfg_formula`] reads it. `true` is the `All` of an empty list and `false`
-/// the `Any` of an empty list.
+/// A `cfg` predicate as [`cfg_formula`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Formula {
-    All(Vec<Formula>),
-    Any(Vec<Formula>),
-    Not(Box<Formula>),
+pub struct Formula(pub(super) Node);
+
+/// A node of a [`Formula`]. `true` is the `All` of an empty list and `false` the `Any` of an
+/// empty list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Node {
+    All(Vec<Node>),
+    Any(Vec<Node>),
+    Not(Box<Node>),
     /// An option by its word, with the value of a key-value pair, or `None` for a bare option.
     Is {
         word: String,
@@ -43,7 +47,7 @@ pub enum Formula {
 /// space, the text its sentence quotes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The predicate is outside rustc's grammar of `cfg` predicates.
+    /// The predicate is outside the grammar that [`cfg_formula`] reads.
     Unparsed(String),
     /// The running count of `(` tokens less `)` tokens passes 64 at some token.
     Depth(String),
@@ -85,7 +89,7 @@ pub fn cfg_formula(predicate: &str) -> Result<Formula, Refusal> {
     }
     parse(&tokens, 0)
         .filter(|&(_, at)| matches!(tokens[at..], [] | [","]))
-        .map(|(formula, _)| formula)
+        .map(|(node, _)| Formula(node))
         .ok_or_else(|| Refusal::Unparsed(text()))
 }
 
@@ -98,26 +102,28 @@ pub fn cfg_truth<E>(
     formula: &Formula,
     mut held: impl FnMut(&str, Option<&str>) -> Result<bool, E>,
 ) -> Result<bool, E> {
-    truth(formula, &mut held)
+    truth(&formula.0, &mut held)
 }
 
-fn truth<E, F>(formula: &Formula, held: &mut F) -> Result<bool, E>
+fn truth<E, F>(node: &Node, held: &mut F) -> Result<bool, E>
 where
     F: FnMut(&str, Option<&str>) -> Result<bool, E>,
 {
-    match formula {
-        Formula::Is { word, value } => held(word, value.as_deref()),
-        Formula::Not(part) => Ok(!truth(part, held)?),
-        Formula::All(parts) => parts
-            .iter()
-            .try_fold(true, |all, part| Ok(truth(part, held)? && all)),
-        Formula::Any(parts) => parts
-            .iter()
-            .try_fold(false, |any, part| Ok(truth(part, held)? || any)),
+    match node {
+        Node::Is { word, value } => held(word, value.as_deref()),
+        Node::Not(part) => Ok(!truth(part, held)?),
+        Node::All(parts) => parts.iter().try_fold(true, |all, part| {
+            let holds = truth(part, held)?;
+            Ok(all && holds)
+        }),
+        Node::Any(parts) => parts.iter().try_fold(false, |any, part| {
+            let holds = truth(part, held)?;
+            Ok(any || holds)
+        }),
     }
 }
 
-fn parse(tokens: &[&str], at: usize) -> Option<(Formula, usize)> {
+fn parse(tokens: &[&str], at: usize) -> Option<(Node, usize)> {
     let name = *tokens.get(at)?;
     if matches!(name, "all" | "any" | "not") && tokens.get(at + 1) == Some(&"(") {
         let mut parts = Vec::new();
@@ -132,19 +138,19 @@ fn parse(tokens: &[&str], at: usize) -> Option<(Formula, usize)> {
                 _ => return None,
             }
         }
-        let formula = match name {
-            "all" => Formula::All(parts),
-            "any" => Formula::Any(parts),
+        let node = match name {
+            "all" => Node::All(parts),
+            "any" => Node::Any(parts),
             _ => {
-                let [part] = <[Formula; 1]>::try_from(parts).ok()?;
-                Formula::Not(Box::new(part))
+                let [part] = <[Node; 1]>::try_from(parts).ok()?;
+                Node::Not(Box::new(part))
             }
         };
-        return Some((formula, at + 1));
+        return Some((node, at + 1));
     }
     match name {
-        "true" => return Some((Formula::All(Vec::new()), at + 1)),
-        "false" => return Some((Formula::Any(Vec::new()), at + 1)),
+        "true" => return Some((Node::All(Vec::new()), at + 1)),
+        "false" => return Some((Node::Any(Vec::new()), at + 1)),
         _ => {}
     }
     let named = name_of(name);
@@ -157,30 +163,20 @@ fn parse(tokens: &[&str], at: usize) -> Option<(Formula, usize)> {
     if !is_identifier(word) || reserved.contains(&word) {
         return None;
     }
-    if tokens.get(at + 1) == Some(&"=") {
-        let value = cfg_value(tokens.get(at + 2)?)?;
-        return Some((
-            Formula::Is {
-                word: word.to_owned(),
-                value: Some(value),
-            },
-            at + 3,
-        ));
-    }
-    Some((
-        Formula::Is {
-            word: word.to_owned(),
-            value: None,
-        },
-        at + 1,
-    ))
+    let (value, next) = if tokens.get(at + 1) == Some(&"=") {
+        (Some(cfg_value(tokens.get(at + 2)?)?), at + 3)
+    } else {
+        (None, at + 1)
+    };
+    let word = word.to_owned();
+    Some((Node::Is { word, value }, next))
 }
 
-fn name_of(written: &str) -> String {
+pub(super) fn name_of(written: &str) -> String {
     written.nfc().collect()
 }
 
-fn word_of(name: &str) -> &str {
+pub(super) fn word_of(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
@@ -230,32 +226,28 @@ fn string_end(text: &str, at: usize) -> Option<usize> {
 /// Returns the end of the raw string that opens at `at`: `r`, k marks `#` and `"`, then the
 /// shortest text that a `"` with k marks behind it ends.
 fn raw_end(text: &str, at: usize) -> Option<usize> {
-    let marks = text[at + 1..]
-        .bytes()
-        .take_while(|&byte| byte == b'#')
-        .count();
-    let open = at + 1 + marks;
-    if text.as_bytes().get(open) != Some(&b'"') {
-        return None;
-    }
-    let close = format!("\"{}", &text[at + 1..open]);
-    text[open + 1..]
-        .find(&close)
-        .map(|offset| open + 1 + offset + close.len())
+    let (marks, body) = raw_open(&text[at..])?;
+    let open = text.len() - body.len();
+    let close = format!("\"{marks}");
+    body.find(&close).map(|offset| open + offset + close.len())
+}
+
+fn raw_open(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix('r')?;
+    let marks = &rest[..rest.bytes().take_while(|&byte| byte == b'#').count()];
+    Some((marks, rest[marks.len()..].strip_prefix('"')?))
 }
 
 fn name_end(text: &str, at: usize) -> Option<usize> {
-    let run = |from: usize| {
-        text[from..]
-            .find(|c| !is_name_character(c))
-            .map_or(text.len(), |offset| from + offset)
-    };
     let from = if text[at..].starts_with("r#") {
         at + 2
     } else {
         at
     };
-    Some(run(from)).filter(|&end| end > from)
+    let end = text[from..]
+        .find(|c| !is_name_character(c))
+        .map_or(text.len(), |offset| from + offset);
+    (end > from).then_some(end)
 }
 
 fn is_name_character(c: char) -> bool {
@@ -273,10 +265,8 @@ fn cfg_value(token: &str) -> Option<String> {
     if let Some(text) = raw_text(&token) {
         return (!text.contains('\r')).then(|| text.to_owned());
     }
-    let mut chars = token.chars();
-    if chars.next() != Some('"') || chars.next_back().is_none() {
-        return None;
-    }
+    let mut chars = token.strip_prefix('"')?.chars();
+    chars.next_back()?;
     let mut value = String::new();
     while let Some(c) = chars.next() {
         match c {
@@ -289,12 +279,8 @@ fn cfg_value(token: &str) -> Option<String> {
 }
 
 fn raw_text(token: &str) -> Option<&str> {
-    let rest = token.strip_prefix('r')?;
-    let marks = &rest[..rest.bytes().take_while(|&byte| byte == b'#').count()];
-    rest[marks.len()..]
-        .strip_prefix('"')?
-        .strip_suffix(marks)?
-        .strip_suffix('"')
+    let (marks, body) = raw_open(token)?;
+    body.strip_suffix(marks)?.strip_suffix('"')
 }
 
 /// Reads the escape behind a `\` from `chars` and appends the character it names to `value`; a

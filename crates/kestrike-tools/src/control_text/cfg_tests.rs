@@ -2,22 +2,27 @@
 //! the answers for the options it names and the expected truth or refusal. The `rule` of a formula
 //! row names the test that compares the library's result with that row.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use crate::json::{self, Object, Value};
 
+use super::cfg::{Node, name_of};
 use super::recorded_tests::{Pinned, pinned_text};
 use super::{Formula, Refusal, cfg_formula, cfg_truth};
-use crate::paths::tests::Scratch;
 
 const SCRIPT: &str = "scripts/verify-receipts.py";
+const RECORDED: &str = include_str!("cfg_recorded.json");
+const _: () = assert!(RECORDED.len() <= 1 << 20);
+const SURROGATE: &str = "a text that holds a lone surrogate has no form the library takes";
+const LATER: &str = "the library's NFC tables are Unicode 18.0, where the script's are 13.0";
 
 type Pair = (String, Option<String>);
 
 fn recorded() -> Value {
-    json::parse_unique(include_str!("cfg_recorded.json")).unwrap()
+    json::parse_unique(RECORDED).unwrap()
 }
 
 fn object(value: &Value) -> &Object {
@@ -63,13 +68,17 @@ fn pairs(value: &Value) -> Vec<Pair> {
 }
 
 fn json_of(formula: &Formula) -> Value {
-    let list = |parts: &[Formula]| Value::Array(parts.iter().map(json_of).collect());
+    node_json(&formula.0)
+}
+
+fn node_json(node: &Node) -> Value {
+    let list = |parts: &[Node]| Value::Array(parts.iter().map(node_json).collect());
     let word = |word: &str| Value::String(word.into());
-    Value::Array(match formula {
-        Formula::All(parts) => vec![word("all"), list(parts)],
-        Formula::Any(parts) => vec![word("any"), list(parts)],
-        Formula::Not(part) => vec![word("not"), json_of(part)],
-        Formula::Is { word: name, value } => vec![
+    Value::Array(match node {
+        Node::All(parts) => vec![word("all"), list(parts)],
+        Node::Any(parts) => vec![word("any"), list(parts)],
+        Node::Not(part) => vec![word("not"), node_json(part)],
+        Node::Is { word: name, value } => vec![
             word("is"),
             word(name),
             value.as_deref().map_or(Value::Null, word),
@@ -86,14 +95,30 @@ fn checkout() -> &'static Path {
 }
 
 fn check_formula(row: &Value) {
-    if object(row).get("difference").is_some() {
-        let Value::String(text) = field(row, "predicate") else {
-            panic!("expected a predicate: {row:?}")
-        };
+    let members = object(row);
+    assert!(
+        members.get("formula").is_some() != members.get("class").is_some(),
+        "{row:?}"
+    );
+    assert_eq!(
+        members.get("class").is_some(),
+        members.get("sentence").is_some(),
+        "{row:?}"
+    );
+    let difference = members.get("difference").map(string);
+    let Value::String(text) = field(row, "predicate") else {
+        panic!("expected a predicate: {row:?}")
+    };
+    if difference == Some(SURROGATE) {
         assert!(text.to_str().is_none(), "{row:?}");
         return;
     }
     let predicate = string(field(row, "predicate"));
+    match difference {
+        None => {}
+        Some(LATER) => assert_ne!(name_of(predicate), string(field(row, "nfc")), "{row:?}"),
+        Some(other) => panic!("unknown difference {other:?}"),
+    }
     let found = cfg_formula(predicate);
     match object(row).get("class").map(string) {
         None => assert_eq!(
@@ -143,6 +168,14 @@ fn check_truth(row: &Value) {
     let formula = cfg_formula(predicate).unwrap();
     assert_eq!(&json_of(&formula), field(row, "formula"), "{predicate:?}");
     let (holds, refuses) = (pairs(field(row, "holds")), pairs(field(row, "refuses")));
+    let recorded = pairs(field(row, "asked"));
+    for pair in holds.iter().chain(&refuses) {
+        assert!(recorded.contains(pair), "{predicate:?} {pair:?}");
+    }
+    assert!(
+        holds.iter().all(|pair| !refuses.contains(pair)),
+        "{predicate:?}"
+    );
     let mut asked = Vec::new();
     let truth = cfg_truth(&formula, |word, value| {
         let pair = (word.to_owned(), value.map(str::to_owned));
@@ -153,7 +186,7 @@ fn check_truth(row: &Value) {
             Ok(holds.contains(&pair))
         }
     });
-    assert_eq!(asked, pairs(field(row, "asked")), "{predicate:?}");
+    assert_eq!(asked, recorded, "{predicate:?}");
     match field(row, "truth") {
         &Value::Bool(expected) => assert_eq!(truth, Ok(expected), "{predicate:?}"),
         Value::Null => {
@@ -236,54 +269,84 @@ fn every_part_of_a_list_is_asked() {
 fn a_name_outside_ascii_is_read_in_its_nfc_form() {
     check_rule("names");
     let doc = recorded();
-    let different = rows(&doc, "formulas")
-        .filter(|row| object(row).get("difference").is_some())
-        .count();
-    assert_eq!(different, 3);
+    let differences: Vec<_> = rows(&doc, "formulas")
+        .filter_map(|row| object(row).get("difference").map(string))
+        .collect();
+    assert_eq!(differences, [SURROGATE, SURROGATE, LATER, SURROGATE]);
     assert_eq!(
         cfg_formula("cafe\u{301}"),
-        Ok(Formula::Is {
+        Ok(Formula(Node::Is {
             word: "caf\u{e9}".to_owned(),
             value: None
-        })
+        }))
     );
 }
 
-const PINNED: [(&str, Pinned, usize); 3] = [
-    ("functions", Pinned::Function, 5),
-    ("assignments", Pinned::Assignment, 6),
-    ("classes", Pinned::Class, 1),
+const PINNED: [(&str, Pinned, &[&str]); 3] = [
+    (
+        "functions",
+        Pinned::Function,
+        &[
+            "cfg_formula",
+            "cfg_truth",
+            "cfg_value",
+            "name_of",
+            "word_of",
+        ],
+    ),
+    (
+        "assignments",
+        Pinned::Assignment,
+        &[
+            "CFG_DEPTH",
+            "CFG_ESCAPE",
+            "CFG_KEYWORDS",
+            "CFG_TOKEN",
+            "NAME_CHARACTER",
+            "NEVER_RAW",
+        ],
+    ),
+    ("classes", Pinned::Class, &["Unparsed"]),
 ];
 
-fn changed_in(source: &str) -> Vec<String> {
-    let doc = recorded();
-    let pinned = field(field(field(&doc, "recording"), "texts"), SCRIPT);
-    PINNED
-        .iter()
-        .flat_map(|&(member, kind, _)| {
-            object(field(pinned, member))
-                .iter()
-                .map(move |(name, digest)| (kind, name.to_str().unwrap(), string(digest)))
-        })
-        .filter(|&(kind, name, digest)| {
-            crate::python::hexdigest(pinned_text(source, kind, name).as_bytes()) != digest
-        })
-        .map(|(_, name, _)| name.to_owned())
-        .collect()
-}
-
-fn changed_texts(path: &Path) -> Option<Vec<String>> {
-    match fs::read_to_string(path) {
-        Ok(source) => Some(changed_in(&source)),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => panic!("{}: {error}", path.display()),
+fn changed_in(doc: &Value, source: &str) -> Vec<String> {
+    let pinned = field(field(field(doc, "recording"), "texts"), SCRIPT);
+    let mut changed = Vec::new();
+    for (member, kind, names) in PINNED {
+        for &name in names {
+            let item = pinned_text(source, kind, name);
+            let decorated = source[..source.find(item).unwrap()]
+                .lines()
+                .next_back()
+                .is_some_and(|line| line.starts_with('@'));
+            let digest = crate::python::hexdigest(item.as_bytes());
+            if digest != string(field(field(pinned, member), name))
+                || kind == Pinned::Class && decorated
+            {
+                changed.push(name.to_owned());
+            }
+        }
     }
+    changed
 }
 
-fn planted(source: &str, kind: Pinned, name: &str, from: &str, to: &str) -> String {
+fn read_script(opened: io::Result<File>) -> Option<String> {
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+        Err(error) => panic!("{SCRIPT}: {error}"),
+    };
+    assert!(file.metadata().unwrap().is_file(), "{SCRIPT}");
+    let mut source = String::new();
+    file.read_to_string(&mut source).unwrap();
+    Some(source)
+}
+
+fn planted(source: &str, kind: Pinned, name: &str) -> String {
     let item = pinned_text(source, kind, name);
-    assert_eq!(item.matches(from).count(), 1, "{from}");
-    source.replacen(item, &item.replacen(from, to, 1), 1)
+    let last = item.trim_end().len();
+    let changed = format!("{} {}", &item[..last], &item[last..]);
+    source.replacen(item, &changed, 1)
 }
 
 #[test]
@@ -298,39 +361,37 @@ fn the_script_s_cfg_texts_hold_their_recorded_digests() {
         .filter(|(_, kind)| string(kind) != "imports")
         .map(|(name, _)| name.to_str().unwrap())
         .collect();
-    let mut held = Vec::new();
-    for (member, _, count) in PINNED {
-        let digests = object(field(pinned, member));
-        assert_eq!(digests.len(), count, "{member}");
-        held.extend(digests.iter().map(|(name, _)| name.to_str().unwrap()));
+    let mut held: Vec<&str> = Vec::new();
+    for (member, _, names) in PINNED {
+        let mut recorded: Vec<_> = object(field(pinned, member))
+            .iter()
+            .map(|(name, _)| name.to_str().unwrap())
+            .collect();
+        recorded.sort_unstable();
+        assert_eq!(recorded, names, "{member}");
+        held.extend(names);
     }
     held.sort_unstable();
     walked.sort_unstable();
     assert_eq!(held, walked);
 
-    let scratch = Scratch::new("cfg-pins");
-    assert_eq!(changed_texts(&scratch.0.join("verify-receipts.py")), None);
-    let Some(changed) = changed_texts(&checkout().join(SCRIPT)) else {
+    assert_eq!(read_script(Err(ErrorKind::NotFound.into())), None);
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(checkout().join(SCRIPT));
+    let Some(source) = read_script(opened) else {
         return;
     };
-    assert_eq!(changed, Vec::<String>::new());
-    let source = fs::read_to_string(checkout().join(SCRIPT)).unwrap();
-    let pattern = planted(
-        &source,
-        Pinned::Assignment,
-        "CFG_TOKEN",
-        "re.compile(",
-        "re.compile( ",
-    );
-    assert_eq!(changed_in(&pattern), ["CFG_TOKEN"]);
-    let function = planted(
-        &source,
-        Pinned::Function,
-        "word_of",
-        "return name",
-        "return  name",
-    );
-    assert_eq!(changed_in(&function), ["word_of"]);
+    assert_eq!(changed_in(&doc, &source), Vec::<String>::new());
+    for (_, kind, names) in PINNED {
+        for &name in names {
+            let changed = planted(&source, kind, name);
+            assert_eq!(changed_in(&doc, &changed), [name]);
+        }
+    }
+    let decorated = source.replacen("class Unparsed(", "@final\nclass Unparsed(", 1);
+    assert_eq!(changed_in(&doc, &decorated), ["Unparsed"]);
     let other = format!("{source}\ndef unpinned_probe():\n    return 0\n");
-    assert_eq!(changed_in(&other), Vec::<String>::new());
+    assert_eq!(changed_in(&doc, &other), Vec::<String>::new());
 }
