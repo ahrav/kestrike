@@ -8,6 +8,7 @@ mod entry;
 mod fault;
 mod gate;
 mod items;
+mod lane;
 mod policy;
 mod report;
 mod results;
@@ -18,6 +19,9 @@ mod views;
 pub use entry::run;
 pub use fault::Fault;
 pub use items::{Item, Items, Kind};
+pub use lane::{
+    Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
+};
 pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
 pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
@@ -33,6 +37,8 @@ mod entry_tests;
 mod fault_tests;
 #[cfg(test)]
 mod items_tests;
+#[cfg(test)]
+mod lane_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
