@@ -231,10 +231,6 @@ fn stopped(signal: i32) -> End {
 /// `RUN  <name>` to `out`. Incomplete cases return `End::Incomplete` before `PASS`. After writing
 /// `PASS <name> (<seconds>s)`, `run_case` returns `End::Passed` if record construction succeeds or
 /// `End::Failed` if it fails. A signal leaves the directory and the log as the stop left them.
-///
-/// This process writes a replay's `bin/quint`, and the command starts it. Other threads must keep
-/// their forks outside the interval from that write to the replay's start: a child forked inside it
-/// holds the written file open, and the start then fails with `ETXTBSY`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_case(
     runner: &Runner<'_>,

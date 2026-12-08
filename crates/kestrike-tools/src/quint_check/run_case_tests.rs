@@ -628,7 +628,7 @@ fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
         &Interrupt::new(),
     );
     assert!(ran.output.0.join("plain").is_dir());
-    for name in ["..", "a/b", "/abs"] {
+    for name in ["..", "a/b", "../escaped"] {
         let ran = own(
             &typecheck(name, None),
             "#!/bin/sh\nexit 0\n",
