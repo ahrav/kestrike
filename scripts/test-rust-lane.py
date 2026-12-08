@@ -847,7 +847,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("- name: Evidence\n        if: always()", body)
         self.assertIn("retention-days: ${{ job.status == 'success' && 14 || 90 }}", body)
         self.assertIn("if-no-files-found: error", body)
-        self.assertIn("python3 scripts/test-scan-barriers.py", WORKFLOW.read_text())
 
     AARCH64_CPUINFO = ("processor\t: 0\nBogoMIPS\t: 2100.00\nCPU implementer\t: 0x41\nCPU architecture: 8\n"
                        "CPU variant\t: 0x1\nCPU part\t: 0xd40\nCPU revision\t: 1\n\n"
@@ -1100,7 +1099,7 @@ class LaneCancellation(unittest.TestCase):
                                                          "#define SPDK_VERSION_PATCH 1\n")
         (run / "cpuinfo").write_text(self.AARCH64_CPUINFO if machine == "aarch64" else self.X86_CPUINFO)
         (root / "scripts/rust-lane.sh").write_text((ROOT / "scripts/rust-lane.sh").read_text().replace("/proc/cpuinfo", str(run / "cpuinfo")))
-        for script in ("scan-tag-compare.py", "scan-barriers.py", "judge-rc11.py"):
+        for script in ("scan-tag-compare.py", "judge-rc11.py"):
             (root / "scripts" / script).symlink_to(ROOT / "scripts" / script)
         (root / "verification").symlink_to(ROOT / "verification")
         exe = run / "kestrike-0000000000000002"

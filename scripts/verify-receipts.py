@@ -785,7 +785,7 @@ def checker_inputs(job):
     if job in ("tlc", "quint"):
         return [CHECKER_JOBS[job], *judge_call(job, lambda judge: judge.model_files())]
     if job in TAG_COMPARE:
-        return [CHECKER_JOBS[job], CHECKER_JUDGES[job], ROOT / "scripts/scan-barriers.py"]
+        return [CHECKER_JOBS[job], CHECKER_JUDGES[job]]
     declaration = CHECKER_JOBS[job]
     declared = read_json(declaration)
     if "tests" in declared:
