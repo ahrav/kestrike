@@ -100,7 +100,7 @@ fn an_altered_receipt_verdict_fails_the_replay() {
 fn credit_replays_its_recorded_rows() {
     assert_eq!(
         replayed(&Library, "lanes", &selected(LANES, "credit")),
-        Ok(62)
+        Ok(70)
     );
 }
 

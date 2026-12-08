@@ -96,7 +96,15 @@
     "import-workspace",
     "import-workspace-differs",
     "import-workspace-shape",
-    "workspace-cancelled"
+    "workspace-cancelled",
+    "credit-empty-workspace",
+    "credit-empty-campaigns",
+    "credit-empty-miri",
+    "credit-empty-sweep",
+    "credit-empty-asan",
+    "credit-empty-qemu",
+    "credit-empty-loom",
+    "import-shaped"
    ],
    "receipt": [
     "receipt-ledger",
@@ -2534,6 +2542,230 @@
     "e/report.json": "{\"baseline\": \"1111111111111111111111111111111111111111\", \"cfg\": \"ordinary\", \"code\": 0, \"credited\": true, \"module\": null, \"policy_gaps\": [], \"reason\": null, \"rows\": [], \"targets\": {\"replay\": {\"declared_ignored\": 1, \"executed\": 4, \"failed\": 0, \"filtered\": 0, \"listed\": 5, \"observed_ignored\": 1, \"runnable\": 4, \"witnesses\": {\"controls\": [\"unit::negative_control\", \"unit::one\", \"unit::two\"], \"executed_modules\": {\"unit\": 3}, \"runnable_modules\": {\"unit\": 3}}}}, \"verdict\": \"credited\"}\n",
     "e/run.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\n\nrunning 5 tests\ntest camp::runs ... ok\ntest guest::binds ... ignored\ntest unit::negative_control - should panic ... ok\ntest unit::one ... ok\ntest unit::two ... ok\n\ntest result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s\nTerminated\n",
     "e/unheld.txt": "test unit::two ... ok\n"
+   }
+  },
+  {
+   "args": [
+    "credit",
+    "--job",
+    "workspace",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "credit-empty-workspace",
+   "rule": "an empty evidence directory of workspace earns no credit",
+   "script": {
+    "code": 1,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "verify-receipts: skipped: the lane wrote no report.json\nverify-receipts: missing-provenance: the receipt names no tool provenance; the lane wrote no pins\nverify-receipts: zero-executions: the receipt counts no executions\nverify-receipts: missing-result: unit::one has no ok outcome\nverify-receipts: missing-result: control unit::negative_control has no ok outcome\nverify-receipts: missing-result: unit::two has no ok outcome\n",
+    "stdout": "{\"code\": 1, \"command\": \"credit\", \"completion\": \"skipped\", \"credited\": false, \"executions\": 0, \"job\": \"workspace\", \"module\": null, \"obligations\": [\"unit-one\", \"unit-two\"], \"refusals\": [{\"code\": \"skipped\", \"reason\": \"the lane wrote no report.json\", \"record\": null}, {\"code\": \"missing-provenance\", \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\", \"record\": null}, {\"code\": \"zero-executions\", \"reason\": \"the receipt counts no executions\", \"record\": null}, {\"code\": \"missing-result\", \"reason\": \"unit::one has no ok outcome\", \"record\": \"unit-one\"}, {\"code\": \"missing-result\", \"reason\": \"control unit::negative_control has no ok outcome\", \"record\": \"unit-one\"}, {\"code\": \"missing-result\", \"reason\": \"unit::two has no ok outcome\", \"record\": \"unit-two\"}]}\n",
+    "written": {
+     "e/credit.json": "{\n  \"completion\": \"skipped\",\n  \"executions\": 0,\n  \"job\": \"workspace\",\n  \"module\": null,\n  \"obligations\": [\n    \"unit-one\",\n    \"unit-two\"\n  ],\n  \"refusals\": [\n    {\n      \"code\": \"skipped\",\n      \"reason\": \"the lane wrote no report.json\",\n      \"record\": null\n    },\n    {\n      \"code\": \"missing-provenance\",\n      \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\",\n      \"record\": null\n    },\n    {\n      \"code\": \"zero-executions\",\n      \"reason\": \"the receipt counts no executions\",\n      \"record\": null\n    },\n    {\n      \"code\": \"missing-result\",\n      \"reason\": \"unit::one has no ok outcome\",\n      \"record\": \"unit-one\"\n    },\n    {\n      \"code\": \"missing-result\",\n      \"reason\": \"control unit::negative_control has no ok outcome\",\n      \"record\": \"unit-one\"\n    },\n    {\n      \"code\": \"missing-result\",\n      \"reason\": \"unit::two has no ok outcome\",\n      \"record\": \"unit-two\"\n    }\n  ]\n}\n",
+     "e/receipt.json": "{\n  \"assumptions\": [],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"workspace\",\n  \"lane\": \"workspace\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh workspace\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "credit",
+    "--job",
+    "campaigns",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "credit-empty-campaigns",
+   "rule": "an empty evidence directory of campaigns earns no credit",
+   "script": {
+    "code": 1,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "verify-receipts: uncovered-lane: no record names the lane campaigns; nothing to credit\nverify-receipts: skipped: the lane wrote no report.json\nverify-receipts: missing-provenance: the receipt names no tool provenance; the lane wrote no pins\nverify-receipts: zero-executions: the receipt counts no executions\n",
+    "stdout": "{\"code\": 1, \"command\": \"credit\", \"completion\": \"skipped\", \"credited\": false, \"executions\": 0, \"job\": \"campaigns\", \"module\": null, \"obligations\": [], \"refusals\": [{\"code\": \"uncovered-lane\", \"reason\": \"no record names the lane campaigns; nothing to credit\", \"record\": \"campaigns\"}, {\"code\": \"skipped\", \"reason\": \"the lane wrote no report.json\", \"record\": null}, {\"code\": \"missing-provenance\", \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\", \"record\": null}, {\"code\": \"zero-executions\", \"reason\": \"the receipt counts no executions\", \"record\": null}]}\n",
+    "written": {
+     "e/credit.json": "{\n  \"completion\": \"skipped\",\n  \"executions\": 0,\n  \"job\": \"campaigns\",\n  \"module\": null,\n  \"obligations\": [],\n  \"refusals\": [\n    {\n      \"code\": \"uncovered-lane\",\n      \"reason\": \"no record names the lane campaigns; nothing to credit\",\n      \"record\": \"campaigns\"\n    },\n    {\n      \"code\": \"skipped\",\n      \"reason\": \"the lane wrote no report.json\",\n      \"record\": null\n    },\n    {\n      \"code\": \"missing-provenance\",\n      \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\",\n      \"record\": null\n    },\n    {\n      \"code\": \"zero-executions\",\n      \"reason\": \"the receipt counts no executions\",\n      \"record\": null\n    }\n  ]\n}\n",
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"the worker's cases on one thread under the workspace dev profile\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"campaigns\",\n  \"lane\": \"campaigns\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh campaigns\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "credit",
+    "--job",
+    "miri",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "credit-empty-miri",
+   "rule": "an empty evidence directory of miri earns no credit",
+   "script": {
+    "code": 1,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "verify-receipts: uncovered-lane: no record names the lane miri; nothing to credit\nverify-receipts: skipped: the lane wrote no report.json\nverify-receipts: missing-provenance: the receipt names no tool provenance; the lane wrote no pins\nverify-receipts: zero-executions: the receipt counts no executions\nverify-receipts: missing-result: control heap::negative_control_reads_freed has no recorded failing run\n",
+    "stdout": "{\"code\": 1, \"command\": \"credit\", \"completion\": \"skipped\", \"credited\": false, \"executions\": 0, \"job\": \"miri\", \"module\": null, \"obligations\": [], \"refusals\": [{\"code\": \"uncovered-lane\", \"reason\": \"no record names the lane miri; nothing to credit\", \"record\": \"miri\"}, {\"code\": \"skipped\", \"reason\": \"the lane wrote no report.json\", \"record\": null}, {\"code\": \"missing-provenance\", \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\", \"record\": null}, {\"code\": \"zero-executions\", \"reason\": \"the receipt counts no executions\", \"record\": null}, {\"code\": \"missing-result\", \"reason\": \"control heap::negative_control_reads_freed has no recorded failing run\", \"record\": null}]}\n",
+    "written": {
+     "e/credit.json": "{\n  \"completion\": \"skipped\",\n  \"executions\": 0,\n  \"job\": \"miri\",\n  \"module\": null,\n  \"obligations\": [],\n  \"refusals\": [\n    {\n      \"code\": \"uncovered-lane\",\n      \"reason\": \"no record names the lane miri; nothing to credit\",\n      \"record\": \"miri\"\n    },\n    {\n      \"code\": \"skipped\",\n      \"reason\": \"the lane wrote no report.json\",\n      \"record\": null\n    },\n    {\n      \"code\": \"missing-provenance\",\n      \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\",\n      \"record\": null\n    },\n    {\n      \"code\": \"zero-executions\",\n      \"reason\": \"the receipt counts no executions\",\n      \"record\": null\n    },\n    {\n      \"code\": \"missing-result\",\n      \"reason\": \"control heap::negative_control_reads_freed has no recorded failing run\",\n      \"record\": null\n    }\n  ]\n}\n",
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"interpreted heap and simulated-device paths only; the SPDK and DPDK pins are build-time inputs\",\n    \"default Stacked Borrows and detectors, seed 0, one test thread\",\n    \"one sampled schedule; weak-memory emulation is bounded and incomplete\",\n    \"integer-to-pointer casts accepted without warning; strict provenance unestablished\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"controls\": [],\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"miri\",\n  \"lane\": \"miri\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh miri\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo miri test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "credit",
+    "--job",
+    "sweep",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "credit-empty-sweep",
+   "rule": "an empty evidence directory of sweep earns no credit",
+   "script": {
+    "code": 1,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "verify-receipts: uncovered-lane: no record names the lane sweep; nothing to credit\nverify-receipts: skipped: the lane wrote no report.json\nverify-receipts: missing-provenance: the receipt names no tool provenance; the lane wrote no pins\nverify-receipts: zero-executions: the receipt counts no executions\n",
+    "stdout": "{\"code\": 1, \"command\": \"credit\", \"completion\": \"skipped\", \"credited\": false, \"executions\": 0, \"job\": \"sweep\", \"module\": null, \"obligations\": [], \"refusals\": [{\"code\": \"uncovered-lane\", \"reason\": \"no record names the lane sweep; nothing to credit\", \"record\": \"sweep\"}, {\"code\": \"skipped\", \"reason\": \"the lane wrote no report.json\", \"record\": null}, {\"code\": \"missing-provenance\", \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\", \"record\": null}, {\"code\": \"zero-executions\", \"reason\": \"the receipt counts no executions\", \"record\": null}]}\n",
+    "written": {
+     "e/credit.json": "{\n  \"completion\": \"skipped\",\n  \"executions\": 0,\n  \"job\": \"sweep\",\n  \"module\": null,\n  \"obligations\": [],\n  \"refusals\": [\n    {\n      \"code\": \"uncovered-lane\",\n      \"reason\": \"no record names the lane sweep; nothing to credit\",\n      \"record\": \"sweep\"\n    },\n    {\n      \"code\": \"skipped\",\n      \"reason\": \"the lane wrote no report.json\",\n      \"record\": null\n    },\n    {\n      \"code\": \"missing-provenance\",\n      \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\",\n      \"record\": null\n    },\n    {\n      \"code\": \"zero-executions\",\n      \"reason\": \"the receipt counts no executions\",\n      \"record\": null\n    }\n  ]\n}\n",
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"seeds are samples of the interpreter's schedules and weak-memory outcomes\",\n    \"SC-fence weakening evidence belongs to the RC11 lanes\",\n    \"removing the sequence bracket's Release fence went undetected over all 64 seeds\",\n    \"the publication bracket's physical clock sample lies outside the kernels\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"sweep\",\n  \"lane\": \"sweep\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh sweep\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo miri test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "credit",
+    "--job",
+    "asan",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "credit-empty-asan",
+   "rule": "an empty evidence directory of asan earns no credit",
+   "script": {
+    "code": 1,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "verify-receipts: skipped: the lane wrote no report.json\nverify-receipts: missing-provenance: the receipt names no tool provenance; the lane wrote no pins\nverify-receipts: zero-executions: the receipt counts no executions\nverify-receipts: unqualified: the receipt carries no qualified envelope; the lane wrote no readable qualified.json\n",
+    "stdout": "{\"code\": 1, \"command\": \"credit\", \"completion\": \"skipped\", \"credited\": false, \"executions\": 0, \"job\": \"asan\", \"module\": null, \"obligations\": [], \"refusals\": [{\"code\": \"skipped\", \"reason\": \"the lane wrote no report.json\", \"record\": null}, {\"code\": \"missing-provenance\", \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\", \"record\": null}, {\"code\": \"zero-executions\", \"reason\": \"the receipt counts no executions\", \"record\": null}, {\"code\": \"unqualified\", \"reason\": \"the receipt carries no qualified envelope; the lane wrote no readable qualified.json\", \"record\": null}]}\n",
+    "written": {
+     "e/credit.json": "{\n  \"completion\": \"skipped\",\n  \"executions\": 0,\n  \"job\": \"asan\",\n  \"module\": null,\n  \"obligations\": [],\n  \"refusals\": [\n    {\n      \"code\": \"skipped\",\n      \"reason\": \"the lane wrote no report.json\",\n      \"record\": null\n    },\n    {\n      \"code\": \"missing-provenance\",\n      \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\",\n      \"record\": null\n    },\n    {\n      \"code\": \"zero-executions\",\n      \"reason\": \"the receipt counts no executions\",\n      \"record\": null\n    },\n    {\n      \"code\": \"unqualified\",\n      \"reason\": \"the receipt carries no qualified envelope; the lane wrote no readable qualified.json\",\n      \"record\": null\n    }\n  ]\n}\n",
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"address sanitizer over the Rust and native code of the spdk-sys and kestrike library tests; leak detection is off and earns no credit\",\n    \"the sanitized install's compilers and the Rust sanitizer runtime are recorded, and their compatibility is evidenced by the shim overflow control alone\",\n    \"the unfiltered run attributes the bind, native and index modules; the three stay attributable beside it through the selection report\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"asan\",\n  \"lane\": \"asan\",\n  \"module\": null,\n  \"qualified\": null,\n  \"replay\": \"bash scripts/rust-lane.sh asan\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test -Zbuild-std -Zsanitizer=address\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "credit",
+    "--job",
+    "qemu",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "credit-empty-qemu",
+   "rule": "an empty evidence directory of qemu earns no credit",
+   "script": {
+    "code": 1,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "verify-receipts: skipped: the lane wrote no report.json\nverify-receipts: missing-provenance: the receipt names no tool provenance; the lane wrote no pins\nverify-receipts: zero-executions: the receipt counts no executions\nverify-receipts: unqualified: guest console: namespace witnesses differ: expected ['namespace tools ready', 'namespace guest::namespace_converges passed'], got []\nverify-receipts: unqualified: guest console: the console's handshake None differs from the guest record's ready facts\nverify-receipts: unqualified: guest console: the guest reports exit None, not one exit 0\nverify-receipts: unqualified: guest console: the guest's test summary [] is not one passing test\nverify-receipts: unqualified: the receipt carries no qualified envelope; the lane wrote no readable qualified.json\nverify-receipts: unqualified: the receipt carries no guest record; the harness wrote no guest.json\nverify-receipts: missing-result: the replay control guest::binds has no ok outcome\n",
+    "stdout": "{\"code\": 1, \"command\": \"credit\", \"completion\": \"skipped\", \"credited\": false, \"executions\": 0, \"job\": \"qemu\", \"module\": null, \"obligations\": [], \"refusals\": [{\"code\": \"skipped\", \"reason\": \"the lane wrote no report.json\", \"record\": null}, {\"code\": \"missing-provenance\", \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\", \"record\": null}, {\"code\": \"zero-executions\", \"reason\": \"the receipt counts no executions\", \"record\": null}, {\"code\": \"unqualified\", \"reason\": \"guest console: namespace witnesses differ: expected ['namespace tools ready', 'namespace guest::namespace_converges passed'], got []\", \"record\": null}, {\"code\": \"unqualified\", \"reason\": \"guest console: the console's handshake None differs from the guest record's ready facts\", \"record\": null}, {\"code\": \"unqualified\", \"reason\": \"guest console: the guest reports exit None, not one exit 0\", \"record\": null}, {\"code\": \"unqualified\", \"reason\": \"guest console: the guest's test summary [] is not one passing test\", \"record\": null}, {\"code\": \"unqualified\", \"reason\": \"the receipt carries no qualified envelope; the lane wrote no readable qualified.json\", \"record\": null}, {\"code\": \"unqualified\", \"reason\": \"the receipt carries no guest record; the harness wrote no guest.json\", \"record\": null}, {\"code\": \"missing-result\", \"reason\": \"the replay control guest::binds has no ok outcome\", \"record\": null}]}\n",
+    "written": {
+     "e/credit.json": "{\n  \"completion\": \"skipped\",\n  \"executions\": 0,\n  \"job\": \"qemu\",\n  \"module\": null,\n  \"obligations\": [],\n  \"refusals\": [\n    {\n      \"code\": \"skipped\",\n      \"reason\": \"the lane wrote no report.json\",\n      \"record\": null\n    },\n    {\n      \"code\": \"missing-provenance\",\n      \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\",\n      \"record\": null\n    },\n    {\n      \"code\": \"zero-executions\",\n      \"reason\": \"the receipt counts no executions\",\n      \"record\": null\n    },\n    {\n      \"code\": \"unqualified\",\n      \"reason\": \"guest console: namespace witnesses differ: expected ['namespace tools ready', 'namespace guest::namespace_converges passed'], got []\",\n      \"record\": null\n    },\n    {\n      \"code\": \"unqualified\",\n      \"reason\": \"guest console: the console's handshake None differs from the guest record's ready facts\",\n      \"record\": null\n    },\n    {\n      \"code\": \"unqualified\",\n      \"reason\": \"guest console: the guest reports exit None, not one exit 0\",\n      \"record\": null\n    },\n    {\n      \"code\": \"unqualified\",\n      \"reason\": \"guest console: the guest's test summary [] is not one passing test\",\n      \"record\": null\n    },\n    {\n      \"code\": \"unqualified\",\n      \"reason\": \"the receipt carries no qualified envelope; the lane wrote no readable qualified.json\",\n      \"record\": null\n    },\n    {\n      \"code\": \"unqualified\",\n      \"reason\": \"the receipt carries no guest record; the harness wrote no guest.json\",\n      \"record\": null\n    },\n    {\n      \"code\": \"missing-result\",\n      \"reason\": \"the replay control guest::binds has no ok outcome\",\n      \"record\": null\n    }\n  ]\n}\n",
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"one disposable QEMU guest over an emulated NVMe controller behind the guest IOMMU; physical DMA and containment stay with the hardware lanes\",\n    \"the guest's test executable and kernel are runner inputs recorded by digest; the host listing at the same revision binds the guest's census\",\n    \"the portable artifact reference is checked against the committed bindings, and the lane requires its install to select them and to hold the archives it names\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"guest\": null,\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"qemu\",\n  \"lane\": \"qemu\",\n  \"module\": null,\n  \"qualified\": null,\n  \"replay\": \"bash scripts/rust-lane.sh qemu\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"scripts/guest-binder.py\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "credit",
+    "--job",
+    "loom",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--module",
+    "model"
+   ],
+   "name": "credit-empty-loom",
+   "rule": "an empty evidence directory of a Loom module earns no credit",
+   "script": {
+    "code": 1,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "verify-receipts: uncovered-lane: no record names the lane loom model; nothing to credit\nverify-receipts: skipped: the lane wrote no report.json\nverify-receipts: missing-provenance: the receipt names no tool provenance; the lane wrote no pins\nverify-receipts: zero-executions: the receipt counts no executions\n",
+    "stdout": "{\"code\": 1, \"command\": \"credit\", \"completion\": \"skipped\", \"credited\": false, \"executions\": 0, \"job\": \"loom\", \"module\": \"model\", \"obligations\": [], \"refusals\": [{\"code\": \"uncovered-lane\", \"reason\": \"no record names the lane loom model; nothing to credit\", \"record\": \"loom model\"}, {\"code\": \"skipped\", \"reason\": \"the lane wrote no report.json\", \"record\": null}, {\"code\": \"missing-provenance\", \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\", \"record\": null}, {\"code\": \"zero-executions\", \"reason\": \"the receipt counts no executions\", \"record\": null}]}\n",
+    "written": {
+     "e/credit.json": "{\n  \"completion\": \"skipped\",\n  \"executions\": 0,\n  \"job\": \"loom\",\n  \"module\": \"model\",\n  \"obligations\": [],\n  \"refusals\": [\n    {\n      \"code\": \"uncovered-lane\",\n      \"reason\": \"no record names the lane loom model; nothing to credit\",\n      \"record\": \"loom model\"\n    },\n    {\n      \"code\": \"skipped\",\n      \"reason\": \"the lane wrote no report.json\",\n      \"record\": null\n    },\n    {\n      \"code\": \"missing-provenance\",\n      \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\",\n      \"record\": null\n    },\n    {\n      \"code\": \"zero-executions\",\n      \"reason\": \"the receipt counts no executions\",\n      \"record\": null\n    }\n  ]\n}\n",
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"covers the shimmed model only\",\n    \"release profile: debug assertions disabled\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"loom\",\n  \"lane\": \"loom model\",\n  \"module\": \"model\",\n  \"replay\": \"bash scripts/rust-lane.sh loom model\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "credit",
+    "--job",
+    "campaigns",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--receipt",
+    "{work}/r.json",
+    "--read-only"
+   ],
+   "name": "import-shaped",
+   "rule": "a shaped receipt that binds nothing is unbound",
+   "script": {
+    "code": 1,
+    "stderr": "verify-receipts: unbound-input: the imported receipt differs from the receipt derived from the evidence\nverify-receipts: uncovered-lane: no record names the lane campaigns; nothing to credit\nverify-receipts: unbound-input: the receipt binds no digest for scripts/test-inventory.json\nverify-receipts: unbound-input: the receipt binds no digest for scripts/test-registry.json\nverify-receipts: unbound-input: the receipt binds no digest for verification/obligations.json\nverify-receipts: unbound-input: the receipt binds no digest for report.json\nverify-receipts: unbound-input: the receipt binds no digest for pins.txt\nverify-receipts: unbound-input: the receipt binds no digest for list.txt\nverify-receipts: unbound-input: the receipt binds no digest for ignored.txt\nverify-receipts: unbound-input: the receipt binds no digest for run.txt\nverify-receipts: unbound-input: the receipt binds no digest for exit.txt\nverify-receipts: selection-refused: the saved report.json is not credited\nverify-receipts: missing-provenance: the receipt names no tool provenance; the lane wrote no pins\n",
+    "stdout": "{\"code\": 1, \"command\": \"credit\", \"completion\": \"completed\", \"credited\": false, \"executions\": 3, \"job\": \"campaigns\", \"module\": null, \"obligations\": [], \"refusals\": [{\"code\": \"unbound-input\", \"reason\": \"the imported receipt differs from the receipt derived from the evidence\", \"record\": null}, {\"code\": \"uncovered-lane\", \"reason\": \"no record names the lane campaigns; nothing to credit\", \"record\": \"campaigns\"}, {\"code\": \"unbound-input\", \"reason\": \"the receipt binds no digest for scripts/test-inventory.json\", \"record\": null}, {\"code\": \"unbound-input\", \"reason\": \"the receipt binds no digest for scripts/test-registry.json\", \"record\": null}, {\"code\": \"unbound-input\", \"reason\": \"the receipt binds no digest for verification/obligations.json\", \"record\": null}, {\"code\": \"unbound-input\", \"reason\": \"the receipt binds no digest for report.json\", \"record\": null}, {\"code\": \"unbound-input\", \"reason\": \"the receipt binds no digest for pins.txt\", \"record\": null}, {\"code\": \"unbound-input\", \"reason\": \"the receipt binds no digest for list.txt\", \"record\": null}, {\"code\": \"unbound-input\", \"reason\": \"the receipt binds no digest for ignored.txt\", \"record\": null}, {\"code\": \"unbound-input\", \"reason\": \"the receipt binds no digest for run.txt\", \"record\": null}, {\"code\": \"unbound-input\", \"reason\": \"the receipt binds no digest for exit.txt\", \"record\": null}, {\"code\": \"selection-refused\", \"reason\": \"the saved report.json is not credited\", \"record\": null}, {\"code\": \"missing-provenance\", \"reason\": \"the receipt names no tool provenance; the lane wrote no pins\", \"record\": null}]}\n",
+    "written": {}
+   },
+   "work": {
+    "e/": "",
+    "r.json": "{\"job\": \"campaigns\", \"revision\": \"0123456789abcdef0123456789abcdef01234567\", \"completion\": \"completed\", \"executions\": 3, \"inputs\": {}, \"ci\": {}}"
    }
   }
  ]
