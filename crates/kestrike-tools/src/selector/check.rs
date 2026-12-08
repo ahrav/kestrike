@@ -1477,9 +1477,8 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let mut problems = Vec::new();
     for (directory, _) in listed(&store)? {
         let path = directory.join("plant.json");
-        match fs::metadata(&path) {
-            Ok(status) if status.is_file() => records.push(path),
-            Ok(_) => {}
+        match fs::symlink_metadata(&path) {
+            Ok(_) => records.push(path),
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound
                     || error.raw_os_error() == Some(libc::ENOTDIR) => {}

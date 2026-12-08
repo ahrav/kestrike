@@ -903,6 +903,32 @@ fn a_plant_with_no_proof_or_a_target_that_is_no_text_is_a_problem() {
 }
 
 #[test]
+fn a_directory_or_a_dangling_link_at_a_plant_record_s_path_is_that_plant_s_problem() {
+    let record = "{\"proof\": \"storage::a_case\"}";
+    for arm in ["regular", "directory", "dangling"] {
+        let scratch = Top::new();
+        let plant = with_plants(&scratch).join("zz-planted");
+        fs::create_dir(&plant).expect("the plant is made");
+        let path = plant.join("plant.json");
+        match arm {
+            "regular" => fs::write(&path, record).expect("written"),
+            "directory" => fs::create_dir(&path).expect("the directory is made"),
+            _ => symlink(plant.join("absent"), &path).expect("the link is made"),
+        }
+        let found = super::plant_targets(&scratch.loaded()).map(|found| shown(&found));
+        match found {
+            Ok(found) => assert_eq!((arm, found), ("regular", Vec::new())),
+            Err(error) => {
+                let words = shown(&[super::problem_of(&error)]).join("");
+                assert_ne!(arm, "regular", "{words}");
+                let named = format!("unexpected {}: ", path.display());
+                assert!(words.starts_with(&named), "{arm}: {words}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_miri_row_of_another_cause_than_its_ordinary_row_is_a_problem() {
     let scratch = Top::new();
     let mut id = String::new();
