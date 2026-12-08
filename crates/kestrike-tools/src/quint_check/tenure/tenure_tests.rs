@@ -550,6 +550,35 @@ fn tenure_s_prune_refuses_what_items_cannot_split() {
 }
 
 #[test]
+fn a_quoted_span_behind_another_across_lines_is_refused_by_its_own_line() {
+    let continues = "continues onto a line not indented past two spaces";
+    let rows = [
+        (
+            "module stray {\n  val a = 1 /* one\n   two */\n  val b = 2 /* three\nbad */\n}\n",
+            format!("{continues}: 'bad */'"),
+        ),
+        (
+            "module stray {\n  val a = \"one\n   two\"\n  val b = \"three\nbad\"\n}\n",
+            format!("{continues}: 'bad\"'"),
+        ),
+        (
+            "module stray {\n  val a = 1 /* one\n   two */\n  val b = \"open\n}\n",
+            "has no end: '  val b = \"open'".to_owned(),
+        ),
+    ];
+    for (model, refusal) in &rows {
+        for names in [Names::TypesApart, Names::Shared] {
+            let found = prune(model, &BTreeSet::new(), "stray", names);
+            assert_eq!(
+                found.unwrap_err().to_string(),
+                format!("stray: the model holds a string or a block comment that {refusal}"),
+                "{names:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_dispatch_gives_the_family_s_constants_and_reads_the_model_by_its_pure_path() {
     let named = |name: &str| ALL.iter().find(|c| c.fields().name == name).unwrap();
     let bound = |name: &str| DISPATCH.constants(named(name)).unwrap().entries().to_vec();

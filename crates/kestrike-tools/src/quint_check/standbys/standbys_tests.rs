@@ -330,6 +330,22 @@ fn items_refuses_what_it_cannot_split() {
             _ => expect(row, found.map(owned), split_value),
         }
     }
+    let two_spans = [
+        (
+            "module stray {\n  val a = 1 /* one\n   two */\n  val b = 2 /* three\nbad */\n}\n",
+            "continues onto a line not indented past two spaces: 'bad */'",
+        ),
+        (
+            "module stray {\n  val a = 1 /* one\n   two */\n  val b = \"open\n}\n",
+            "has no end: '  val b = \"open'",
+        ),
+    ];
+    for (model, refusal) in two_spans {
+        assert_eq!(
+            items(model, "stray").unwrap_err().to_string(),
+            format!("stray: the model holds a string or a block comment that {refusal}")
+        );
+    }
 }
 
 fn subject(row: &Value) -> Case {
