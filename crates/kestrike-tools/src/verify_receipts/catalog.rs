@@ -5,23 +5,23 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::checker::{Checker, PROFILED, TAG_COMPARE};
+use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
 use super::records::records_of;
 use super::report::Refusal;
 use super::shapes::check_shape;
-use super::shared::{nonblank, read_json, spelled};
+use super::shared::nonblank;
 use super::starts::{REJUDGE, Starts};
 use super::values::{member, members};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::Reader;
-use crate::json::{self, Integer, Object, Text, Value};
+use crate::json::{Integer, Object, Text, Value};
 use crate::quint_check::{DISPATCH, Expected, forms};
 use crate::selector::selection_of;
 use crate::text::text;
@@ -204,21 +204,6 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
     }
 }
 
-/// # Errors
-///
-/// `kani_declaration` propagates `Starts::output` failures and returns `JSONDecodeError` for
-/// output that is no UTF-8 JSON.
-fn kani_declaration(top: &Path, checker: &Checker) -> Result<Value, Fault> {
-    let printed = Starts::own(top).output(checker.tool(), &["profiles".into()], REJUDGE, &[])?;
-    let profiles = std::str::from_utf8(&printed)
-        .map_err(|error| error.to_string())
-        .and_then(|text| json::parse(text).map_err(|error| error.to_string()))
-        .map_err(|reason| Fault::new("JSONDecodeError", reason))?;
-    let mut declared = Object::new();
-    declared.insert("profiles", profiles);
-    Ok(Value::Object(declared))
-}
-
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
 /// cases and each control's text once, since the checkout's sources stay unchanged for the call.
 pub(super) struct Catalog<'a> {
@@ -255,10 +240,6 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    fn path(&self, relative: &str) -> PathBuf {
-        spelled(&self.top.join(relative))
-    }
-
     /// `checker_declaration` returns the declaration for `job`. For Kani, the judge expands the
     /// returned object's `profiles`.
     ///
@@ -271,11 +252,7 @@ impl<'a> Catalog<'a> {
             Checker::of(job).ok_or_else(|| Fault::new("KeyError", Text::from(job).repr()))?;
         let name = checker.job();
         if !self.declarations.contains_key(name) {
-            let declared = if name == "kani" {
-                kani_declaration(self.top, checker)?
-            } else {
-                read_json(&self.path(checker.declaration()))?
-            };
+            let declared = checker_declaration(&Starts::own(self.top), REJUDGE, checker)?;
             self.declarations.insert(name, declared);
         }
         Ok(&self.declarations[name])
