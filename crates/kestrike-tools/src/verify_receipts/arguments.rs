@@ -1,15 +1,20 @@
 //! Ambiguous options take precedence over the command word, which takes precedence over later help.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+
+use super::policy::EVENT_HEAVY;
 
 use super::report::TOOL;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any};
 use crate::text::Text;
 
-const USAGE: &str = "usage: verify-receipts [options] gate";
-const HELP: &str = "usage: verify-receipts [options] gate\n\nJudge the CI jobs for --event EVENT and --action ACTION.\n\
-    gate refuses --base and accepts the following options without reading their values:\n\
-    --lanes --run --run-attempt --job --module --evidence --revision --receipt --read-only\n";
+const USAGE: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}";
+const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\n\n\
+    Admit obligation records and credit them from lane receipts.\n\n\
+    options: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n\
+    --receipt --read-only --base\n";
+
+pub(super) const COMMANDS: [&str; 5] = ["admit", "receipt", "credit", "aggregate", "gate"];
 
 const fn value(names: &'static [&'static str]) -> Opt {
     Opt {
@@ -66,9 +71,9 @@ pub(super) fn parse(args: &[OsString]) -> Parsed<Values> {
                 let word = values
                     .get("command")
                     .expect("command is a required positional");
-                if word != "gate" {
+                if !COMMANDS.iter().any(|command| word == *command) {
                     return reader.refuse(format!(
-                        "argument command: invalid choice: {} (choose from 'gate')",
+                        "argument command: invalid choice: {} (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')",
                         Text::from_os(word).repr()
                     ));
                 }
@@ -77,9 +82,57 @@ pub(super) fn parse(args: &[OsString]) -> Parsed<Values> {
         }
     }
     match reader.parse(args) {
-        Parsed::Run(values) if values.get("--base").is_some() => {
-            reader.refuse("--base names the commit admit compares the catalog with".into())
-        }
+        Parsed::Run(values) => match checked(&values) {
+            Some(reason) => reader.refuse(reason),
+            None => Parsed::Run(values),
+        },
         parsed => parsed,
     }
+}
+
+fn present(values: &Values, name: &str) -> bool {
+    values.get(name).is_some_and(|value| !value.is_empty())
+}
+
+/// `checked` returns the first argument error in this order: `--base` on a command other than
+/// `admit`; for `aggregate`, missing `--lanes` or an unrecognized or missing `--event`, then a
+/// missing or empty `--revision`, `--run`, or `--run-attempt`; for `receipt` and `credit`,
+/// missing `--job` or `--evidence`, then missing `--module` for jobs `loom`, `genmc`, `kani`, or
+/// `tlc`.
+fn checked(values: &Values) -> Option<String> {
+    let command = values.get("command")?;
+    if values.get("--base").is_some() && command != "admit" {
+        return Some("--base names the commit admit compares the catalog with".into());
+    }
+    if command == "gate" || command == "admit" {
+        return None;
+    }
+    if command == "aggregate" {
+        let event = values.get("--event");
+        let known = EVENT_HEAVY
+            .iter()
+            .any(|(name, _)| event == Some(OsStr::new(name)));
+        if values.get("--lanes").is_none() || !known {
+            return Some(
+                "aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']"
+                    .into(),
+            );
+        }
+        if !(present(values, "--revision")
+            && present(values, "--run")
+            && present(values, "--run-attempt"))
+        {
+            return Some("aggregate needs the expected --revision, --run and --run-attempt".into());
+        }
+        return None;
+    }
+    let command = Text::from_os(command);
+    if values.get("--job").is_none() || values.get("--evidence").is_none() {
+        return Some(format!("{command} needs --job and --evidence"));
+    }
+    let job = values.get("--job").map(Text::from_os)?;
+    let modular = ["loom", "genmc", "kani", "tlc"]
+        .iter()
+        .any(|name| job == *name);
+    (modular && values.get("--module").is_none()).then(|| format!("the {job} job needs --module"))
 }

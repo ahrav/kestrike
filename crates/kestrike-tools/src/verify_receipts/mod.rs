@@ -3,7 +3,11 @@
 //! for an unset variable), and the two output streams. The caller handles startup failures
 //! before submitting those inputs.
 
+mod admit;
 mod arguments;
+mod catalog;
+mod census;
+mod checkers;
 mod completion;
 mod contract;
 mod controls;
@@ -42,7 +46,7 @@ pub use contract::{
     names_record,
 };
 pub use controls::{control_gaps, control_runs};
-pub use entry::run;
+pub use entry::{run, serve};
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
 pub use histories::history_names;
@@ -52,7 +56,7 @@ pub use lane::{
     Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
 };
 pub use lane_listings::{LaneJudge, libtest_roots};
-pub use models::model_gap;
+pub use models::{Models, model_gap};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};

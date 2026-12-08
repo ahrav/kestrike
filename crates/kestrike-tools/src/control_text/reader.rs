@@ -5,8 +5,9 @@ use std::path::Path;
 
 use crate::ownership::PathError;
 
-use super::items::direct_items;
+use super::items::{direct_items, headers};
 use super::module_scopes;
+use crate::rust_text;
 
 /// Reads a trusted checkout whose paths stay stable during the lookup. `*` searches all packages.
 /// An empty result means the id has no unique definition across the reached scopes of one
@@ -40,4 +41,27 @@ pub fn control_text(top: &Path, test: &str, crate_name: &OsStr) -> Result<String
         }
     }
     Ok(selected.unwrap_or_default().to_owned())
+}
+
+/// `declares_test` returns whether a scope that `test`'s module path reaches in `crate_name`
+/// declares the test's name as a direct `fn` whose header starts its item text and whose run of
+/// attribute lines above the signature holds the line `#[test]`.
+///
+/// # Errors
+///
+/// Propagates the path and error of a failed [module lookup](module_scopes).
+pub fn declares_test(top: &Path, test: &str, crate_name: &OsStr) -> Result<bool, PathError> {
+    let name = test.rsplit("::").next().unwrap_or(test);
+    Ok(module_scopes(top, test, crate_name)?.iter().any(|scope| {
+        direct_items(&scope.text, name).iter().any(|item| {
+            headers(item, &rust_text::code(item), name)
+                .first()
+                .is_some_and(|header| header.start == 0)
+                && item
+                    .split('\n')
+                    .map(|line| line.trim_start_matches([' ', '\t']))
+                    .take_while(|line| line.starts_with("#[") && line.ends_with(']'))
+                    .any(|line| line == "#[test]")
+        })
+    }))
 }

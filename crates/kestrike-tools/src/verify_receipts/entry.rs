@@ -1,10 +1,13 @@
 //! `run` writes to `stderr` before `stdout`, even when both share a destination.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
 
-use super::{arguments, gate, report::Output};
-use crate::args::Parsed;
+use super::{admit, arguments, gate, report::Output};
+use crate::args::{Parsed, Values};
+use crate::environ::{self, Environ};
 
 const STREAM_FAILED: u8 = 120;
 
@@ -16,19 +19,34 @@ fn deliver(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
-/// Stdout takes the help or JSON document; stderr takes usage errors and refusal reasons.
-/// Help and admission return 0. A refusal returns 1. A container result for a policy job,
-/// excessive nesting or a failed reader reservation returns 1 with a diagnostic alone.
-/// Command-line errors and crash documents return 2. A write or flush error on either
-/// nonempty stream takes precedence and returns 120. The return code alone reports a delivery error.
-pub fn run(
+fn judged(top: &Path, values: &Values, environ: &Environ) -> Output {
+    let results = environ::get(environ, "RESULTS").map(|value| value.as_bytes());
+    match values.get("command").and_then(OsStr::to_str) {
+        Some("admit") => admit::admit(top, values.get("--base"), environ),
+        Some("gate") => gate::judge(values.get("--event"), values.get("--action"), results),
+        Some(command) => Output::crashed(
+            command,
+            format!("Crash: the command {command} has no judgment in this tool"),
+        ),
+        None => Output::diagnostic(2, String::new()),
+    }
+}
+
+/// `serve` runs the command `args` name with the checkout at `top` and the variables of
+/// `environ`. Stdout takes the help or JSON document; stderr takes usage errors, notices and
+/// refusal reasons. Help and admission return 0. A refusal returns 1. A container result for a
+/// policy job, excessive nesting or a failed reader reservation returns 1 with a diagnostic alone.
+/// Command-line errors and crash documents return 2. A write or flush error on either nonempty
+/// stream takes precedence and returns 120. The return code alone reports a delivery error.
+pub fn serve(
+    top: &Path,
     args: &[OsString],
-    results: Option<&[u8]>,
+    environ: &Environ,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> u8 {
     let output = match arguments::parse(args) {
-        Parsed::Run(values) => gate::judge(values.get("--event"), values.get("--action"), results),
+        Parsed::Run(values) => judged(top, &values, environ),
         Parsed::Help(stdout) => Output {
             code: 0,
             stdout,
@@ -43,4 +61,17 @@ pub fn run(
     } else {
         STREAM_FAILED
     }
+}
+
+pub fn run(
+    args: &[OsString],
+    results: Option<&[u8]>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
+    let mut environ = Environ::new();
+    if let Some(results) = results {
+        environ.push(("RESULTS".into(), OsString::from_vec(results.to_vec())));
+    }
+    serve(Path::new(""), args, &environ, stdout, stderr)
 }
