@@ -1,5 +1,6 @@
 //! The module checks a lane's committed measurement, run host, guest settings and deadlines against
 //! the rules for `asan` or `qemu`, and reports one sentence per gap in rule order.
+//! [`command`] writes a qualified envelope or a step deadline to the supplied streams.
 //!
 //! The rules inspect JSON [`Value`](crate::json::Value) data and report gaps as
 //! [`Text`](crate::text::Text). The deadline and host rules take a [`Basis`], which [`Basis::new`]
@@ -10,14 +11,17 @@
 //! for each level of the value's nesting, so the rules need each value they read within
 //! [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, the JSON reader's limit.
 
+mod command;
 mod deadline;
 mod fault;
 mod host;
 mod measurement;
 mod records;
 mod refusal;
+mod steps;
 mod writer;
 
+pub use command::command;
 pub use deadline::{FACTORS, deadline_gaps, unmeasured_seconds};
 pub use fault::Fault;
 pub use host::{guest_resource_gaps, host_gaps};

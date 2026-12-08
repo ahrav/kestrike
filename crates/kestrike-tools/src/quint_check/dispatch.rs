@@ -1,0 +1,328 @@
+//! Family lookup follows name order. Case generation follows module order and trusts the caller's source directory.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+
+use super::case::property_repr;
+use super::{Case, Command, Refusal, Settings, forms};
+use crate::text::newlines;
+
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod tests;
+
+pub(super) const ORDER: &[&[&str]] = &[
+    &["session"],
+    &["detect", "route"],
+    &["tenure"],
+    &["prefix"],
+    &["coverage"],
+    &["capture"],
+    &["preserve"],
+    &["suffix"],
+    &["fill"],
+    &["watchdog"],
+    &["put"],
+    &["identity"],
+    &["board"],
+    &["read"],
+    &["burst"],
+    &["escrow"],
+    &["mempool"],
+    &["custody"],
+    &["settle"],
+    &["episode"],
+    &["claims"],
+    &["pool"],
+    &["gate"],
+    &["grace"],
+    &["window"],
+    &["visit"],
+    &["reclaim"],
+    &["extent"],
+    &["watermark"],
+    &["loss"],
+    &["lookup"],
+    &["allowance"],
+    &["report"],
+    &["creation"],
+    &["standbys"],
+    &["parked"],
+    &["register"],
+    &["marklog"],
+    &["mint"],
+    &["saturation"],
+    &["keyops"],
+    &["join"],
+    &["binder"],
+    &["overlap"],
+];
+
+pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
+    ORDER.iter().flat_map(|group| group.iter().copied())
+}
+
+/// Input filenames and contents in write order.
+pub type InputTexts = Vec<(String, String)>;
+type Argv = fn(&Case, &OsStr, &Path, Option<u16>, Option<&str>) -> Result<Vec<OsString>, Refusal>;
+
+pub(super) const DETECT_WITNESS_REPLAY: &str = "detect-witness-replay";
+
+/// Co-registered members of a group share one static module and its interleaved generator.
+pub(super) struct Module {
+    /// Source-relative UTF-8 model; the generator receives its text with normalized line endings.
+    pub(super) witness_model: Option<&'static str>,
+    /// The join generator supplies projections; dispatch prepends the join typecheck.
+    pub(super) cases: fn(Option<&str>) -> Result<Vec<Case>, Refusal>,
+}
+
+/// A case's owner supplies its input texts and argv, even when another module generated the case.
+pub struct Family {
+    pub(super) constants: &'static [(&'static str, &'static str)],
+    pub(super) module: &'static Module,
+    pub(super) inputs: fn(&Case, &Path) -> Result<InputTexts, Refusal>,
+    pub(super) argv: Argv,
+    pub(super) binds_traces: bool,
+}
+
+/// Registration names must be unique and strictly ascending for binary lookup.
+pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
+
+pub const DISPATCH: Dispatch = Dispatch(&[
+    ("burst", &super::burst::FAMILY),
+    ("gate", &super::gate::FAMILY),
+    ("grace", &super::grace::FAMILY),
+    ("lookup", &super::lookup::FAMILY),
+    ("loss", &super::loss::LOSS),
+    ("reclaim", &super::reclaim::FAMILY),
+    ("register", &super::register::FAMILY),
+    ("session", &super::session::FAMILY),
+    ("settle", &super::settle::FAMILY),
+    ("watchdog", &super::watchdog::FAMILY),
+]);
+
+/// Ordered cases and the normalized witness texts from their load.
+pub struct LoadedCases<'d> {
+    dispatch: &'d Dispatch,
+    cases: Vec<Case>,
+    models: Vec<(&'static [&'static str], String)>,
+}
+
+impl LoadedCases<'_> {
+    pub fn cases(&self) -> &[Case] {
+        &self.cases
+    }
+
+    /// Uses the case owner's witness text from this load, even if the source has since changed.
+    pub fn command(
+        &self,
+        case: &Case,
+        quint: &OsStr,
+        directory: &Path,
+        port: Option<u16>,
+    ) -> Result<Vec<OsString>, Refusal> {
+        let model = self
+            .models
+            .iter()
+            .find(|(group, _)| group.contains(&case.fields().family.as_str()));
+        self.dispatch.command(
+            case,
+            quint,
+            directory,
+            port,
+            model.map(|(_, text)| text.as_str()),
+        )
+    }
+}
+
+impl Dispatch {
+    fn registered(&self, name: &str) -> Option<&Family> {
+        self.0
+            .binary_search_by_key(&name, |(key, _)| key)
+            .ok()
+            .map(|i| self.0[i].1)
+    }
+
+    pub fn family_checks(&self, case: &Case) -> Result<&Family, Refusal> {
+        let f = case.fields();
+        self.registered(&f.family).ok_or_else(|| {
+            let reason = if family_names().any(|name| name == f.family) {
+                format!("family {} is not registered", f.family)
+            } else {
+                format!("unknown family {}", f.family)
+            };
+            Refusal(format!("{}: {reason}", f.name))
+        })
+    }
+
+    pub fn constants(&self, case: &Case) -> Result<Settings, Refusal> {
+        let mut result = Settings::default();
+        for &(k, v) in self.family_checks(case)?.constants {
+            result.insert(k.into(), v.into());
+        }
+        for (k, v) in case.fields().settings.entries() {
+            result.insert(k.clone(), v.clone());
+        }
+        Ok(result)
+    }
+
+    /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
+    /// A replay named [`DETECT_WITNESS_REPLAY`] requires committed traces in every family.
+    pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+        let family = self.family_checks(case)?;
+        let f = case.fields();
+        let settings = f.settings.entries();
+        let mut unknown: Vec<_> = settings
+            .iter()
+            .map(|(k, _)| k)
+            .filter(|k| !family.constants.iter().any(|(key, _)| key == k))
+            .collect();
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            let names = unknown
+                .into_iter()
+                .map(|k| property_repr(k))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(Refusal(format!(
+                "{}: settings [{names}] name no {} constant",
+                f.name, f.family
+            )));
+        }
+        if !settings.is_empty() && matches!(f.command, Command::Typecheck | Command::Replay) {
+            let kind = if f.command == Command::Replay {
+                "replay"
+            } else {
+                "typecheck"
+            };
+            return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
+        }
+        if f.command == Command::Replay && (family.binds_traces || f.name == DETECT_WITNESS_REPLAY)
+        {
+            return Err(Refusal(format!(
+                "{}: the {} replay requires committed traces",
+                f.name, f.family
+            )));
+        }
+        (family.inputs)(case, source)
+    }
+
+    /// Pass the normalized witness text used for generation. TLC step and recipe checks compare
+    /// only the argument following the first `--step`.
+    pub fn command(
+        &self,
+        case: &Case,
+        quint: &OsStr,
+        directory: &Path,
+        port: Option<u16>,
+        model: Option<&str>,
+    ) -> Result<Vec<OsString>, Refusal> {
+        let argv = (self.family_checks(case)?.argv)(case, quint, directory, port, model)?;
+        checked_argv(case, argv)
+    }
+
+    /// Lists the named family's cases from its own module using caller-supplied normalized text,
+    /// or `None` for a model-free generator. The bulk listing also includes cases from other modules.
+    pub fn family_cases(&self, case: &Case, model: Option<&str>) -> Result<Vec<Case>, Refusal> {
+        let family = self.family_checks(case)?;
+        let name = &case.fields().family;
+        Ok(module_cases(name, family, model)?
+            .into_iter()
+            .filter(|c| &c.fields().family == name)
+            .collect())
+    }
+
+    /// List-only entry. Use [`Self::load_cases`] to build commands with the same witness texts.
+    /// Undeclared owners remain visible for selection and are refused on family lookup.
+    pub fn cases(&self, source: &Path) -> Result<Vec<Case>, Refusal> {
+        Ok(self.load_cases(source)?.cases)
+    }
+
+    /// All witness reads and closes precede generation. Keep the listing to build commands from those texts.
+    pub fn load_cases(&self, source: &Path) -> Result<LoadedCases<'_>, Refusal> {
+        self.load_closing(source, crate::fixtures::close)
+    }
+
+    fn load_closing(
+        &self,
+        source: &Path,
+        mut close: impl FnMut(File) -> io::Result<()>,
+    ) -> Result<LoadedCases<'_>, Refusal> {
+        let mut loaded = Vec::new();
+        for &group in ORDER {
+            if let Some((name, family)) = group
+                .iter()
+                .find_map(|&name| Some((name, self.registered(name)?)))
+            {
+                let model = family
+                    .module
+                    .witness_model
+                    .map(|file| {
+                        let path = source.join(file);
+                        let failed = |e| Refusal(format!("{}: {e}", path.display()));
+                        let mut file = File::open(&path).map_err(failed)?;
+                        let mut text = String::new();
+                        let read = file.read_to_string(&mut text);
+                        close(file).map_err(failed)?;
+                        read.map(|_| newlines(text)).map_err(failed)
+                    })
+                    .transpose()?;
+                loaded.push((group, name, family, model));
+            }
+        }
+        let mut cases = Vec::new();
+        let mut models = Vec::new();
+        for (group, name, family, model) in loaded {
+            for case in module_cases(name, family, model.as_deref())? {
+                let owner = case.fields().family.as_str();
+                if self.registered(owner).is_some() || !family_names().any(|f| f == owner) {
+                    cases.push(case);
+                }
+            }
+            if let Some(text) = model {
+                models.push((group, text));
+            }
+        }
+        Ok(LoadedCases {
+            dispatch: self,
+            cases,
+            models,
+        })
+    }
+}
+
+fn module_cases(name: &str, family: &Family, model: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    if name != "join" {
+        return (family.module.cases)(model);
+    }
+    let mut cases = vec![forms::typecheck(name)?];
+    cases.extend((family.module.cases)(model)?);
+    Ok(cases)
+}
+
+fn checked_argv(case: &Case, argv: Vec<OsString>) -> Result<Vec<OsString>, Refusal> {
+    let f = case.fields();
+    if f.command == Command::Tlc {
+        let step = argv
+            .windows(2)
+            .find(|pair| pair[0] == "--step")
+            .map(|pair| pair[1].as_os_str());
+        if let Some(wanted) = f.step.as_deref().filter(|s| !s.is_empty())
+            && step != Some(OsStr::new(wanted))
+        {
+            return Err(Refusal(format!(
+                "{}: the {} command drops the case's step {wanted}",
+                f.name, f.family
+            )));
+        }
+        if !f.recipe.is_empty() && step != Some(OsStr::new("recipe")) {
+            return Err(Refusal(format!(
+                "{}: the {} command drops the case's recipe",
+                f.name, f.family
+            )));
+        }
+    }
+    Ok(argv)
+}

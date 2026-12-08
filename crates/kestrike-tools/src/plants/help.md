@@ -56,22 +56,17 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    run can read, leaves as it stands, and with a Cargo target directory of
    its own.
    Both reruns run the head's `reproduce-test.py` and `select-tests.py` from
-   copies under `<work>/proof/scripts/`, outside the tree a patch changes,
-   and the run asks the helper, which `python3` loads from the bytes the run
-   read once when it made the copies, for the verdict texts of exits 0 and 1
-   in its `RESULTS` and whether its `reported` counts each rerun's last line
-   beside its exit. A selector the helper loads by its path through Python's
-   source file loader, as the repository's helper does, comes from those
-   bytes too; a helper that reads its selector another way reads the copy as
-   it stands. Each rerun starts the copy of the helper by its name. Each
-   rerun and each of those questions starts the first `python3` on `PATH`; a
-   run in which no patch applies starts none. The
+   copies under `<work>/proof/scripts/`, outside the tree a patch changes.
+   Each rerun starts the copy of the helper by its name with the first
+   `python3` on `PATH`; a run in which no patch applies starts none. The
    run first reruns on the head the proof of each plant whose patch applies,
    then applies each such plant there in turn, reruns its proof and resets
    the tree. A rerun counts when the tree still holds a regular `Cargo.lock`
-   of the run's bytes after it and its exit of 0 or 1 stands beside the
-   verdict line the helper prints last for that exit, `not reproduced` or
-   `reproduced`. A plant whose proof's reruns both count, and do not exit 0
+   of the run's bytes after it and the last line of its output, once white
+   space is stripped from both ends of the whole output, opens with the
+   verdict text this tool holds for its exit of 0 or 1, `not reproduced` or
+   `reproduced`, whatever text the head's helper gives that exit. A plant
+   whose proof's reruns both count, and do not exit 0
    on the head and 1 on the plant, is `not live`: `n` does not count it. Any
    other ending leaves the plant with no verdict: a build failure (3), a
    crash (4), a watchdog expiry (6), a rejected test ID (2), an exit of 0 or
@@ -84,7 +79,7 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    left without the run's `Cargo.lock` gets the no verdict of a patch that
    changes it, and its own rerun is skipped. A build failure on the head
    gives every proof of the same target not yet rerun there that reason. A setup of the proof's
-   worktree or of the helper's check that fails, an apply or a reset there
+   worktree or of the helper's copies that fails, an apply or a reset there
    that fails, or a rerun whose check finds the `Cargo.lock` changed, leaves that plant
    and every later one with no verdict; a `Cargo.lock` that already stands in
    the worktree and is no regular file of the run's bytes that the run can
@@ -192,7 +187,8 @@ that judged the run, and the plants `--plant` selected (null for the whole
 store). A run with `--plant` writes a score over the selected plants alone.
 For each plant it holds `id`, `row`, `fix`, `files` and `proof` from its
 record, and `target` where the record holds one, the result and its reason, the proof's exits on the head and on the
-plant, the planted commit and tree, the archive's
+plant (`proof_exits`), where the helper's record of each of those two reruns
+stands (`proof_logs`), the planted commit and tree, the archive's
 build digest, the campaign, the profiles, the counts, each profile's runs,
 `next`, run range, passes and suspects, the root's control and history
 totals, the verdict keys, the confirmed suspects whose seeds fail on the
@@ -203,6 +199,26 @@ base archive's digest is null when no seed check built it or its build failed.
 The `campaign` digest is of the file read at the start; replacing the binary
 during a run is unsupported, and so is replacing `target` or `target/plants`
 of the checkout, which the run judges once, at its start. A reason names the work directory as `<work>`.
+
+`proof_logs` is null until both of a plant's reruns count. It then holds, for
+`head` and for `plant`, the `path` of the rerun's `artifact.json` from the
+work directory, `proof/artifacts/<label>/<run>/artifact.json` with the label
+`head-<n>` or `plant-<id>`, and the `sha256` of its bytes, taken from the
+run's one read of the file; a side is null where the run cannot list the
+rerun's directory as one entry or cannot read a regular file of at most
+16 MiB there. A record the run cannot read changes no result; for a plant
+whose two reruns both count and whose reset of the proof's worktree
+succeeds, the run then
+writes `ID: the record of the proof's rerun on the SIDE cannot be named:
+CAUSE` to standard error behind the plant's proof line.
+
+Where the first argument is the word `judge`, the tool judges a run's score
+and starts no run: `plant-runner judge --help` gives its options, what it
+credits and what a credit does not hold. The lane `plants` of
+`scripts/rust-lane.sh` calls it behind a run. It reads each rerun's exit
+from the record `proof_logs` names and refuses a score whose `proof_exits`
+that record does not state; it credits a run that writes false records, since
+the run writes the records' names and digests too.
 
 Exit 0: every plant is caught or missed and every miss has its cause. Exit 1:
 a miss has no `miss_cause`. Exit 3: no miss lacks its cause, and a plant has
@@ -238,8 +254,7 @@ list, and exits 128 plus the signal number without a score. A signal that
 lands once the run has begun to write its score ends nothing: the run
 finishes with its score and its own exit. A signal the run inherited as
 ignored stays ignored. A Git command that runs when the signal arrives gets
-SIGKILL and a wait of at most 10 s; a worktree add, a child's start, the
-question to the head's copy of `reproduce-test.py` for its verdict check,
+SIGKILL and a wait of at most 10 s; a worktree add, a child's start,
 the removals of the proof's worktree and of an
 archive's target directory, and the cleanup each run whole first. A progress
 line waits until standard error reports room, and a signal ends that wait

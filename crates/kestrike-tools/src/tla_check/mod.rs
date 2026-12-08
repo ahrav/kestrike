@@ -2,7 +2,9 @@
 //! failure type, [`Error`]. The family modules
 //! `lifecycle`, `identity`, `recovery` and `device` are private, so callers access each family's cases
 //! only through [`cases`].
+//! [`member`] reads one member of the TLC jar and returns [`Archive`] for each failure.
 
+mod archive;
 mod case;
 mod configuration;
 mod definitions;
@@ -15,8 +17,9 @@ mod log;
 mod recovery;
 
 #[cfg(test)]
-mod recorded_support;
+pub(crate) mod recorded_support;
 
+pub use archive::{Archive, member};
 pub use case::{
     COMPLETED, Case, EXIT_STATUS, PROFILES, Settings, cases, completes, exit_status, killing,
     violation,

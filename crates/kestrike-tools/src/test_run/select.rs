@@ -23,8 +23,9 @@ use crate::text::{Text, text};
 /// listed and <m> ignored tests` ([`REJECTED`]). A call ahead of [`Run::open`] or [`Run::resolve`], a
 /// test ID or a package root that cannot be encoded, an executable that cannot start, a failed read
 /// and a failed save are faults. Each listing runs as [`supervise()`](super::supervise()) runs a child,
-/// and `select` returns its refusals as they stand, with `ignored` unset and the record unsaved: a
-/// refused output file ([`REJECTED`]) and a recorded signal ([`INTERRUPTED`](super::INTERRUPTED)).
+/// and `select` returns its refusals as they stand, with `ignored` as it stood and the record
+/// unsaved: a refused output file ([`REJECTED`]) and a recorded signal
+/// ([`INTERRUPTED`](super::INTERRUPTED)).
 pub fn select(run: &mut Run<'_>, executable: &Path) -> Result<bool, Stop> {
     let test = run.request().test.clone();
     let root = package_root(run, "select")?;

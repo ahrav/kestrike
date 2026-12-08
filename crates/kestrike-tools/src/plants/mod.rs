@@ -29,13 +29,16 @@
 //! (`suspects.jsonl`, `confirm.err` and a profile's manifest) and take every other input as a value;
 //! each child a judgment needs, it asks of its caller.
 //!
-//! [`Run`] runs the checked plants: the run's worktrees, the proof reruns in the proof's worktree with
-//! the head's staged helper as their judge, the planted commits, the archives, the sweeps and the
+//! [`Run`] runs the checked plants: the run's worktrees, the proof reruns in the proof's worktree, the
+//! planted commits, the archives, the sweeps and the
 //! children a judgment asks for. [`publish`] makes the score's directory where it is absent and writes
 //! the score's bytes through a staging file, [`publish_with`] writes another tool's file through a
 //! staging file in an existing directory, [`publish_staged`] a file with the staging name's suffix, its
 //! mode, its time and a
 //! gate for its rename, and [`conclude`] writes the score and prints its lines.
+//!
+//! [`judge_lane`] is the lane's judgment of a finished run: it holds the score against the checkout,
+//! the store and the record each proof rerun's helper wrote, which the score names in `proof_logs`.
 
 mod campaign;
 mod child;
@@ -43,12 +46,14 @@ mod ending;
 mod entry;
 pub(crate) mod files;
 pub mod git;
+mod judge;
 mod judgment;
 mod lock;
 mod options;
 mod output;
 mod prepare;
 mod proof;
+mod proof_log;
 mod publish;
 mod record;
 mod removal;
@@ -68,6 +73,7 @@ mod work;
 pub use child::{Logged, logged};
 pub use ending::{Halt, Stopped};
 pub use entry::{Entry, Finished};
+pub use judge::judge_lane;
 pub use judgment::{Ask, Sweep, judge};
 pub use options::{FLOOR, Options};
 pub use output::{Pins, archive_pins, first_object, last_object};
@@ -79,7 +85,7 @@ pub use publish::{
 };
 pub use record::{FIELDS, Plant, RECORD_BOUND};
 pub(crate) use removal::remove;
-pub use rerun::{HelperVerdict, Rerun, judge_rerun};
+pub use rerun::{Rerun, judge_rerun};
 pub(crate) use run::progress;
 pub(crate) use run::said;
 pub(crate) use run::stands;
