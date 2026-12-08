@@ -56,6 +56,8 @@ const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
 /// The module of the suite tool's cases, whose presence at a tip says the tip holds them.
 const SUITE: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.rs";
+/// The committed test inventory, whose presence at a tip runs the test selection's check there.
+const INVENTORY: &str = "scripts/test-inventory.json";
 /// The root of the TLC runner's library module, whose presence at a tip says the tip holds the module's
 /// unit cases.
 const TLA_CHECK: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
@@ -69,10 +71,10 @@ const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 pub const ORDER: [Row; 12] = [
     Row {
         check: Check::SelectTests,
-        argv: &["python3", "scripts/test-select-tests.py"],
-        held: None,
+        argv: &["bash", "scripts/tool.sh", "select-tests", "check"],
+        held: Some(INVENTORY),
         tools_target: false,
-        image: false,
+        image: true,
     },
     Row {
         check: Check::Admit,
@@ -246,11 +248,9 @@ pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`] and [`INTAKE_PREFIX`].
-const SELECTION_INPUTS: [&str; 16] = [
+const SELECTION_INPUTS: [&str; 14] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
-    "scripts/select-tests.py",
-    "scripts/test-select-tests.py",
     "verification/obligations.json",
     "verification/control-less.json",
     ".github/workflows/agent-checks.yml",
@@ -266,6 +266,8 @@ const SELECTION_INPUTS: [&str; 16] = [
 ];
 
 const INTAKE_PREFIX: &str = "verification/intake/";
+
+const SELECTOR_PREFIX: &str = "crates/kestrike-tools/src/selector/";
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
 /// the match may end before one final line feed.
@@ -381,10 +383,8 @@ const SUITE_OWN: [&str; 2] = [
     "crates/kestrike-tools/tests/suite_with_selection/",
 ];
 
-/// The files of the tree the suite tool's cases read: the committed selection judge, which the tool
-/// starts, and the inventory, the registry and the catalog that judge loads.
-const SUITE_READS: [&str; 4] = [
-    "scripts/select-tests.py",
+/// The files of the tree the suite tool's cases read: the inventory, the registry and the catalog.
+const SUITE_READS: [&str; 3] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "verification/obligations.json",
@@ -543,6 +543,7 @@ pub fn checks_for<S: AsRef<str>>(
             SELECTION_INPUTS.contains(&path)
                 || SELECTION_PATTERN.is_match(path)
                 || path.starts_with(INTAKE_PREFIX)
+                || path.starts_with(SELECTOR_PREFIX)
         })
     {
         checks.extend([Check::SelectTests, Check::Admit]);

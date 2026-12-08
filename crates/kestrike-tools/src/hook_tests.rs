@@ -16,7 +16,7 @@ use crate::text::Text;
 fn the_rows_hold_the_hooks_checks_in_run_order() {
     let argvs: Vec<&[&str]> = ORDER.iter().map(|row| row.argv).collect();
     let expected: [&[&str]; 12] = [
-        &["python3", "scripts/test-select-tests.py"],
+        &["bash", "scripts/tool.sh", "select-tests", "check"],
         &["python3", "scripts/verify-receipts.py", "admit"],
         &["python3", "scripts/judge-verus.py", "reconcile"],
         &["bash", "scripts/tool.sh", "model-links", "check"],
@@ -104,7 +104,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         assert_eq!(row.check as usize, at);
         assert_eq!(
             row.image,
-            matches!(row.check, Check::Links | Check::Replay),
+            matches!(row.check, Check::SelectTests | Check::Links | Check::Replay),
             "{:?}",
             row.check
         );
@@ -383,10 +383,11 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
     );
 }
 
-/// Each selection input, and each path under the intake directory, selects the test selection and the
-/// receipt admission; a directory that only starts like the intake directory selects nothing. The four
-/// inputs that the suite tool's cases read select those cases too at a tip that holds them, so the
-/// selection is taken at a tip that holds none.
+/// Each selection input, each path under the intake directory and each path under the selector
+/// library's directory selects the test selection and the receipt admission; a directory that only starts
+/// like the intake directory or the selector's selects neither. The inputs that the suite tool's cases
+/// read select those cases too at a tip that holds them, so the selection is taken at a tip that holds
+/// none.
 #[test]
 fn each_admission_input_runs_its_checks() {
     let none = Members::default();
@@ -394,8 +395,6 @@ fn each_admission_input_runs_its_checks() {
     for path in [
         "scripts/test-inventory.json",
         "scripts/test-registry.json",
-        "scripts/select-tests.py",
-        "scripts/test-select-tests.py",
         "verification/obligations.json",
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
@@ -429,6 +428,21 @@ fn each_admission_input_runs_its_checks() {
         [Check::SelectTests, Check::Admit, Check::Reconcile]
     );
     assert!(selected(&["tla/check.py"], Some(&none), Some(&none)).starts_with(&both));
+    for path in [
+        "crates/kestrike-tools/src/selector/mod.rs",
+        "crates/kestrike-tools/src/selector/samples.json",
+    ] {
+        assert!(
+            selected(&[path], Some(&none), Some(&none)).starts_with(&both),
+            "{path}"
+        );
+    }
+    let beside = selected(
+        &["crates/kestrike-tools/src/selector_tests.rs"],
+        Some(&none),
+        Some(&none),
+    );
+    assert!(!beside.contains(&Check::SelectTests), "{beside:?}");
     let outside = selected(
         &["verification/intake-old/dsw-4.json"],
         Some(&none),
