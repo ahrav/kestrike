@@ -6741,8 +6741,8 @@ The case `a_directory_binds_or_is_refused_at_its_first_fault` of
 to its declaration, held to rows recorded from `quint/check.py`: the trace
 names, each trace's model digest, its recipe, its seed and step count where
 the declaration names them, and one state more than its steps.
-`scripts/test-judge-quint.py` checks that each replay counts the declared
-traces and steps. The
+`scripts/test-judge-quint.py` checks the declared steps that these two
+replays and the other replays of its tables count. The
 `creation-replay` and `detect-witness-replay` cases check the same binding,
 regenerate each declared trace with Quint and require its states to equal
 the committed fixture before the replay; the detect witness traces replay

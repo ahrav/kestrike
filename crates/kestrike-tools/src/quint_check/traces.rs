@@ -1,18 +1,21 @@
-//! Committed replay traces bind to the declaration their family gives a replay case. Each trace and each
-//! model opens once; the reader refuses a symbolic link at the final path component and uses the same
-//! bytes for the digest and the parse. The caller supplies trace and source directories it trusts as part
-//! of the checkout.
+//! Committed replay traces bind to the declaration their family gives a replay case. Binding reads each
+//! distinct declared model once and digests those bytes, then reads each declared trace once and parses
+//! those bytes. Each read opens its file once, refuses a symbolic link at the final path component and
+//! takes at most `LIMIT` bytes. The caller supplies trace and source directories it trusts as part of
+//! the checkout.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 use super::{Case, Command, Dispatch, Refusal};
-use crate::gameday::{FILE_LIMIT, ReadError, read_file};
+use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
+use crate::paths;
 use crate::python;
 use crate::text::Text;
 
@@ -21,6 +24,9 @@ use crate::text::Text;
 mod tests;
 
 const ENDING: &str = ".itf.json";
+
+/// The largest trace or model [`read`] takes, in bytes.
+const LIMIT: u64 = 64 << 20;
 
 /// `metadata` holds `steps`, `recipe` or both, so [`Trace::steps`] always has a count.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,10 +110,7 @@ impl Declaration {
         key: impl Into<String>,
         traces: Vec<Trace>,
     ) -> Result<Self, Refusal> {
-        let mut seen = BTreeSet::new();
-        if let Some(trace) = traces.iter().find(|t| !seen.insert(t.name.as_str())) {
-            return Err(Refusal(format!("{}: declared twice", trace.name)));
-        }
+        unique(&traces)?;
         Ok(Self {
             directory: directory.into(),
             key: key.into(),
@@ -131,8 +134,13 @@ impl Declaration {
 /// The `Bound` function takes the case because one family's replays can name distinct directories.
 #[derive(Clone, Copy, Debug)]
 pub enum Traces {
+    /// [`Dispatch::replay_traces`] and [`Dispatch::replay_steps`] return `Ok(None)` for its replays.
     None,
+    /// [`Dispatch::replay_traces`], [`Dispatch::replay_steps`] and [`Dispatch::inputs`] refuse its
+    /// replays.
     Pending,
+    /// The function gives a replay case its declaration, which [`Dispatch::inputs`] verifies before the
+    /// family reads its input texts.
     Bound(fn(&Case) -> Result<Declaration, Refusal>),
 }
 
@@ -176,14 +184,28 @@ impl Dispatch {
     }
 }
 
+/// `verify_fixtures` binds the traces in `directory` to `declared`, reading each model under `source` and
+/// each trace's `#meta[key]` object.
+///
+/// # Errors
+///
+/// `verify_fixtures` returns the first refusal. A repeated name in `declared` gives `<name>: declared
+/// twice`. When the directory's `.itf.json` names, with that suffix stripped, differ from the declared
+/// name set, it gives `<the directory's last component>: fixture names differ from the declaration`; a
+/// missing path, a non-directory, a link loop or a denied scan gives an empty listing, and other listing
+/// failures name the directory's path. After the names match, `verify_fixtures` reads each distinct model
+/// in the order the declaration first names it, then checks each trace in declaration order: a failed
+/// read, nesting past `json::MAX_DEPTH` and a reservation the JSON reader cannot make name the trace's
+/// path, and the other refusals are `<name>: fixture is malformed: <reason>`, `<name>: fixture model,
+/// recipe or bounds drifted` and `<name>: fixture stopped before its final action`.
 pub fn verify_fixtures(
     directory: &Path,
     source: &Path,
     key: &str,
     declared: &[Trace],
 ) -> Result<(), Refusal> {
+    let names = unique(declared)?;
     let found = listed(directory)?;
-    let names: BTreeSet<&str> = declared.iter().map(Trace::name).collect();
     let same = found.len() == names.len()
         && found
             .iter()
@@ -191,25 +213,28 @@ pub fn verify_fixtures(
     if !same {
         return Err(Refusal(format!(
             "{}: fixture names differ from the declaration",
-            last(directory)
+            paths::name(&directory.to_string_lossy())
         )));
     }
-    let mut digests: Vec<(&str, String)> = Vec::new();
+    let mut digests = BTreeMap::new();
     for trace in declared {
-        if !digests.iter().any(|(model, _)| *model == trace.model) {
+        if !digests.contains_key(trace.model.as_str()) {
             let bytes = read(&source.join(&trace.model))?;
-            digests.push((&trace.model, python::hexdigest(&bytes)));
+            digests.insert(trace.model.as_str(), python::hexdigest(&bytes));
         }
     }
     for trace in declared {
-        let digest = digests
-            .iter()
-            .find(|(model, _)| *model == trace.model)
-            .map(|(_, digest)| digest.as_str())
-            .expect("every declared model has its digest");
-        check(directory, key, trace, digest)?;
+        check(directory, key, trace, &digests[trace.model.as_str()])?;
     }
     Ok(())
+}
+
+fn unique(traces: &[Trace]) -> Result<BTreeSet<&str>, Refusal> {
+    let mut seen = BTreeSet::new();
+    if let Some(trace) = traces.iter().find(|t| !seen.insert(t.name.as_str())) {
+        return Err(Refusal(format!("{}: declared twice", trace.name)));
+    }
+    Ok(seen)
 }
 
 fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(), Refusal> {
@@ -218,12 +243,13 @@ fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(),
     let bytes = read(&path)?;
     let malformed = |reason: &str| Refusal(format!("{name}: fixture is malformed: {reason}"));
     let text = std::str::from_utf8(&bytes).map_err(|e| malformed(&e.to_string()))?;
-    let data = match json::parse(text) {
-        Ok(data) => data,
-        Err(e) if e.reason() == json::DEPTH_REASON => {
+    let data = match json::try_parse(text) {
+        Ok(Ok(data)) => data,
+        Ok(Err(e)) if e.reason() == json::DEPTH_REASON => {
             return Err(Refusal(format!("{}: {e}", path.display())));
         }
-        Err(e) => return Err(malformed(&e.to_string())),
+        Ok(Err(e)) => return Err(malformed(&e.to_string())),
+        Err(unfit) => return Err(Refusal(format!("{}: {unfit}", path.display()))),
     };
     let (recorded, states) = parts(&data, key).map_err(malformed)?;
     let digest = Value::String(Text::from(digest));
@@ -263,23 +289,32 @@ fn parts<'d>(data: &'d Value, key: &str) -> Result<(&'d Object, usize), &'static
 
 fn listed(directory: &Path) -> Result<Vec<OsString>, Refusal> {
     let failed = |e: io::Error| Refusal(format!("{}: {e}", directory.display()));
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound
-                    | io::ErrorKind::NotADirectory
-                    | io::ErrorKind::PermissionDenied
-            ) || e.raw_os_error() == Some(libc::ELOOP) =>
-        {
-            return Ok(Vec::new());
-        }
+    match fs::metadata(directory) {
+        Ok(info) if info.is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(e) if unlisted(&e) => return Ok(Vec::new()),
         Err(e) => return Err(failed(e)),
-    };
+    }
+    match scanned(directory) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
+        scan => scan.map_err(failed),
+    }
+}
+
+/// `listed` returns an empty listing when `unlisted` matches a status error: `InvalidInput` (including a
+/// NUL in the path), `ENOENT`, `ENOTDIR`, `EBADF` and `ELOOP`.
+fn unlisted(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::InvalidInput
+        || matches!(
+            e.raw_os_error(),
+            Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+        )
+}
+
+fn scanned(directory: &Path) -> io::Result<Vec<OsString>> {
     let mut stems = Vec::new();
-    for entry in entries {
-        let name = entry.map_err(failed)?.file_name();
+    for entry in fs::read_dir(directory)? {
+        let name = entry?.file_name();
         if let Some(stem) = name.as_bytes().strip_suffix(ENDING.as_bytes()) {
             stems.push(OsStr::from_bytes(stem).to_owned());
         }
@@ -287,19 +322,66 @@ fn listed(directory: &Path) -> Result<Vec<OsString>, Refusal> {
     Ok(stems)
 }
 
-fn last(directory: &Path) -> String {
-    match directory.components().next_back() {
-        Some(Component::Normal(name)) => name.to_string_lossy().into_owned(),
-        Some(Component::ParentDir) => "..".into(),
-        _ => String::new(),
+/// `read` returns the bytes of the regular file at `path`. The one open uses `O_NOFOLLOW | O_NONBLOCK`,
+/// so a link at the last component fails the open and a named pipe opens at once and is refused as no
+/// regular file. The type and the size come from the opened file, and the read asks for one byte past
+/// the size to tell a file that grew. A failed close replaces every other outcome.
+fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
+    #[cfg(test)]
+    tests::OPENED.with_borrow_mut(|opened| opened.push(path.to_path_buf()));
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err(Refusal(format!(
+            "{}: the path holds a NUL byte",
+            path.display()
+        )));
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| unread(path, &e))?;
+    let outcome = whole(&file, path);
+    match close(file) {
+        Ok(()) => outcome,
+        Err(e) => Err(Refusal(format!("{}: {}", path.display(), reason(&e)))),
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
-    let what = Text::from(path.display().to_string());
-    read_file(path, None, &what, FILE_LIMIT, false).map_err(|e| match e {
-        ReadError::Nul => Refusal(format!("{}: the path holds a NUL byte", path.display())),
-        ReadError::Refused(refusal) => Refusal(refusal.to_string()),
-        ReadError::Closed(reason) => Refusal(format!("{}: {reason}", path.display())),
-    })
+fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+    let info = file.metadata().map_err(|e| unread(path, &e))?;
+    if !info.is_file() {
+        return Err(Refusal(format!("{} is no regular file", path.display())));
+    }
+    let size = info.len();
+    if size > LIMIT {
+        return Err(Refusal(format!(
+            "{} holds more than {LIMIT} bytes",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(size.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| unread(path, &e))?;
+    if u64::try_from(bytes.len()).is_ok_and(|read| read > size) {
+        return Err(Refusal(format!(
+            "{} grew while it was read",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+fn unread(path: &Path, e: &io::Error) -> Refusal {
+    Refusal(format!("{} cannot be read: {}", path.display(), reason(e)))
+}
+
+fn reason(e: &io::Error) -> String {
+    let shown = e.to_string();
+    match e.raw_os_error() {
+        Some(code) => shown
+            .strip_suffix(&format!(" (os error {code})"))
+            .map_or_else(|| shown.clone(), str::to_owned),
+        None => shown,
+    }
 }
