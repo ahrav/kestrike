@@ -90,12 +90,14 @@ fn a_relative_top_lists_what_its_absolute_spelling_lists() {
         fs::create_dir_all(top.join(package).join("src")).expect("the package is made");
         fs::write(top.join(package).join("src/lib.rs"), "\n").expect("the source is written");
     }
-    let environ = crate::git::caller_environ();
+    let environ: Environ = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
     let git = |args: &[&str]| {
-        let status = Command::new("git")
+        let status = Command::new("/usr/bin/git")
             .arg("-C")
             .arg(&top)
             .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
             .env("GIT_CEILING_DIRECTORIES", &scratch.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
