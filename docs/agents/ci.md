@@ -782,7 +782,10 @@ when the step's test selection or the nightly pin changes.
   with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
   2023, since the script takes the clang of that distribution alone
   (`clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`).
-- The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Runner
+- The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Its
+  program is the tool `guest-binder` (`bash scripts/tool.sh guest-binder`),
+  and a qemu receipt names its harness scripts/guest-binder.py in
+  `tool.name`, the name each stored qemu receipt holds. Runner
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
   lane's header lists them. `verification/qemu/measurement.json` records a
   KVM measurement under the heavy runner's 4-CPU, 12 GiB quota with a guest

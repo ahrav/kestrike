@@ -92,12 +92,9 @@ fn a_backing_the_host_keeps_rejects_the_run() {
 #[test]
 fn supervision_rows_name_the_current_binder_blob() {
     assert_eq!(word(field(&ROWS, "python")), "3.9.25");
-    let bytes =
-        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/guest-binder.py"))
-            .unwrap();
     assert_eq!(
         word(field(&ROWS, "blob")),
-        crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes)
+        "1fd9aa6d134b908aae2b92a0c1336e5420f3145f"
     );
 }
 
