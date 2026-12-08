@@ -8,8 +8,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -36,18 +36,47 @@ pub struct Supervision<'a> {
     pub interrupt: &'a Interrupt,
 }
 
-type Drain = (bool, io::Result<()>, Receiver<Arc<File>>);
+type Drain = (bool, io::Result<()>, Arc<File>);
+
+pub(super) struct Completion {
+    result: Receiver<Drain>,
+    accepting: Arc<Mutex<bool>>,
+}
+
+impl Completion {
+    pub(super) fn pair() -> (impl FnOnce(Drain) -> Result<(), Drain>, Self) {
+        let (done, result) = mpsc::channel();
+        let accepting = Arc::new(Mutex::new(true));
+        let gate = accepting.clone();
+        let publish = move |drain| {
+            let open = gate.lock().unwrap();
+            if *open {
+                done.send(drain).map_err(|e| e.0)
+            } else {
+                Err(drain)
+            }
+        };
+        (publish, Self { result, accepting })
+    }
+
+    pub(super) fn wait(&self, bound: Duration) -> Result<Drain, RecvTimeoutError> {
+        match self.result.recv_timeout(bound) {
+            Err(RecvTimeoutError::Timeout) => {
+                // The gate orders cancellation against publication. A queued result belongs to
+                // the supervisor; once the gate closes, the reader retains the file.
+                *self.accepting.lock().unwrap() = false;
+                self.result
+                    .try_recv()
+                    .map_err(|_| RecvTimeoutError::Timeout)
+            }
+            other => other,
+        }
+    }
+}
 
 pub(super) struct Reader {
     pub(super) lines: Receiver<String>,
-    pub(super) end: Receiver<Drain>,
-}
-
-fn collect(end: Receiver<Drain>) -> Result<(bool, io::Result<()>, Arc<File>), RecvTimeoutError> {
-    let began = Instant::now();
-    let (cut, read, handoff) = end.recv_timeout(READER_WAIT)?;
-    let log = handoff.recv_timeout(READER_WAIT.saturating_sub(began.elapsed()))?;
-    Ok((cut, read, log))
+    pub(super) end: Completion,
 }
 
 type ReaderStart<'a> = dyn Fn(Arc<PipeReader>, Arc<File>, usize) -> io::Result<Reader> + 'a;
@@ -114,7 +143,7 @@ fn start(argv: &[OsString]) -> Result<(Child, PipeReader), Stop> {
 
 fn read_console(input: Arc<PipeReader>, log: Arc<File>, limit: usize) -> io::Result<Reader> {
     let (send, lines) = mpsc::channel();
-    let (done, end) = mpsc::channel();
+    let (publish, end) = Completion::pair();
     thread::Builder::new().spawn(move || {
         let mut following = true;
         let result = log_console(&*input, &*log, limit, |part| {
@@ -123,10 +152,8 @@ fn read_console(input: Arc<PipeReader>, log: Arc<File>, limit: usize) -> io::Res
             }
         });
         let (cut, read) = result;
-        let (give, handoff) = mpsc::sync_channel(0);
-        let _ = done.send((cut, read, handoff));
+        let _ = publish((cut, read, log));
         drop(send);
-        let _ = give.send(log);
     })?;
     Ok(Reader { lines, end })
 }
@@ -202,7 +229,8 @@ impl Supervision<'_> {
     /// ignores SIGXFSZ. QEMU starts with SIGINT, SIGTERM and SIGHUP unblocked. For each of these,
     /// a caught signal takes its default disposition in QEMU and an ignored signal stays ignored.
     /// The child runs untraced: a trace stop can fill the handle's status cache while the child
-    /// still lives. Give each attempt a separate trusted directory and a fresh `record`: a
+    /// still lives. Each attempt needs a fresh `record`, a trusted directory and a log inode
+    /// distinct from every active reader's log, including hard-link aliases: a
     /// reader pending after its ten-second wait retains the pipe and log, can write after return,
     /// and leaves the record's console fields unset.
     ///
@@ -325,7 +353,7 @@ impl Supervision<'_> {
         // The supervisor's reader keeps QEMU's writes valid during group cleanup.
         drop(pipe);
         if let Some(end) = end {
-            match collect(end) {
+            match end.wait(READER_WAIT) {
                 Ok((cut, result, log)) => {
                     completed_log = Some(log);
                     record.console_truncated = cut;

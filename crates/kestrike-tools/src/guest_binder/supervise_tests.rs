@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, mpsc};
 use std::time::{Duration, Instant};
 
 use super::check_tests::{args_in, restarted};
-use super::supervise::{NORMAL, Settings};
+use super::supervise::{Completion, NORMAL, Settings};
 use super::{
     Args, Ended, Environment, Outcome, Record, Run, Stop, Supervision, TEST, guest_argv,
     namespace_ids,
@@ -741,13 +741,35 @@ fn the_drain_result_is_available_as_soon_as_the_line_channel_closes() {
         reader.lines.recv_timeout(Duration::from_secs(5)),
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
-    let (cut, result, handoff) = reader
+    let (cut, result, log) = reader
         .end
-        .try_recv()
+        .wait(Duration::ZERO)
         .expect("drain result available at observed EOF");
-    let log = handoff.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!cut);
     assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    for early in [false, true] {
+        let (publish, end) = Completion::pair();
+        let result = (
+            true,
+            Err(io::Error::from_raw_os_error(libc::ENOSPC)),
+            log.clone(),
+        );
+        let delivered = if early {
+            publish(result).unwrap();
+            end.wait(Duration::ZERO).unwrap()
+        } else {
+            assert_eq!(
+                end.wait(Duration::ZERO).unwrap_err(),
+                mpsc::RecvTimeoutError::Timeout
+            );
+            let returned = publish(result).expect_err("the live receiver cancelled delivery");
+            drop(end);
+            returned
+        };
+        assert!(delivered.0);
+        assert_eq!(delivered.1.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        assert!(Arc::ptr_eq(&delivered.2, &log));
+    }
     crate::fixtures::close(Arc::into_inner(log).unwrap()).unwrap();
 }
 
@@ -772,7 +794,7 @@ fn terminal_rows(dir: &Path, args: &Args, normal: &Supervision<'_>) {
                     return (NORMAL.reader)(pipe, log, limit);
                 }
                 let mut reader = (NORMAL.reader)(pipe, log, limit)?;
-                reader.end = mpsc::channel().1;
+                reader.end = Completion::pair().1;
                 Ok(reader)
             },
             ..NORMAL
@@ -894,8 +916,14 @@ fn a_cut_before_reader_timeout_stays_out_of_the_record() {
 fn delayed_reader(dir: &Path, args: &Args, mut sup: Supervision<'_>, early: bool) {
     use std::io::Write;
     let writer = Cell::new(None);
+    let after_stop = Cell::new(None);
     let settings = Settings {
         limit: 1,
+        stop: &|child, policy| {
+            let result = process::stop_group(child, policy);
+            after_stop.set(Some(Instant::now()));
+            result
+        },
         reader: &|_, log, limit| {
             let (input, mut output) = io::pipe()?;
             if early {
@@ -917,11 +945,12 @@ fn delayed_reader(dir: &Path, args: &Args, mut sup: Supervision<'_>, early: bool
     let mut record = with_bounds(args, &sup);
     let result = sup.run(&shell("exit 0"), dir, &mut record, &settings);
     assert_eq!(result, Ok(Outcome::Deadline));
+    let wait = after_stop.take().unwrap().elapsed();
     assert!(
-        (10.0..19.0).contains(&record.seconds.unwrap()),
-        "reader wait: {:?}",
-        record.seconds
+        (Duration::from_secs(10)..Duration::from_secs(19)).contains(&wait),
+        "reader wait: {wait:?}"
     );
+    assert!(record.seconds.unwrap() >= 10.0);
     assert!(!record.console_truncated);
     assert_eq!(record.console_error, None);
     let mut output = writer.take().unwrap();
