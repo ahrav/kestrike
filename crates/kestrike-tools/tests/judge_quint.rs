@@ -320,6 +320,46 @@ fn model_files_prints_the_librarys_listing_with_the_judges_sources_behind_it() {
 }
 
 #[test]
+fn outcomes_prints_each_case_s_expected_word_beside_its_two_properties() {
+    let ended = ran(&["outcomes"], &[]);
+    assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
+    let Ok(Value::Object(printed)) = json::parse_unique(&ended.out) else {
+        panic!("outcomes prints no JSON object");
+    };
+    let line = |name: &str| {
+        json::line_sorted(
+            printed
+                .get(name)
+                .unwrap_or_else(|| panic!("no case {name}")),
+        )
+    };
+    assert_eq!(
+        line("simulation"),
+        r#"{"expected": "ok", "invariant": "safety", "temporal": null}"#
+    );
+    assert_eq!(
+        line("typecheck"),
+        r#"{"expected": "ok", "invariant": null, "temporal": null}"#
+    );
+    let mut words = BTreeSet::new();
+    for (name, case) in printed.iter() {
+        let Value::Object(case) = case else {
+            panic!("the case {name} is no object");
+        };
+        let keys: Vec<&str> = case
+            .iter()
+            .map(|(key, _)| key.to_str().expect("a UTF-8 key"))
+            .collect();
+        assert_eq!(keys, ["expected", "invariant", "temporal"], "{name}");
+        let Some(Value::String(expected)) = case.get("expected") else {
+            panic!("the case {name} has no expected word");
+        };
+        words.insert(expected.to_string());
+    }
+    assert_eq!(words.into_iter().collect::<Vec<_>>(), ["ok", "violation"]);
+}
+
+#[test]
 fn derive_prints_one_object_of_receipt_and_report_at_exit_0_for_refused_evidence() {
     let scratch = Scratch::new();
     let evidence = scratch.0.join("evidence");

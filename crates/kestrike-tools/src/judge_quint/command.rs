@@ -21,7 +21,7 @@ use super::identity::{Paths, Shard, identity};
 use super::installation::{REGISTRY, trees};
 use super::models::{bound_files, model_digests};
 use super::readers::{read_json, write_output};
-use super::registry::{Pinned, blocked_cases, declared_cases, outcome, shard_cases};
+use super::registry::{Pinned, blocked_cases, declared_cases, shard_cases};
 use super::roster::roster;
 use super::run::{CI_RUN, HOST_RUN, host_run_name, shard_name, shard_run};
 use super::shards::shard_manifest;
@@ -33,6 +33,7 @@ use crate::git::git_spawned;
 use crate::json::{self, Object, Value};
 use crate::process::{Interrupt, captured_within};
 use crate::python::hexdigest;
+use crate::quint_check::Expected;
 use crate::quint_check::served::Served;
 use crate::stream::Unbuffered;
 use crate::text::Text;
@@ -538,9 +539,9 @@ fn model_files(top: &Path, environ: &Environ) -> Result<Done, Error> {
     let mut lines = Vec::new();
     for path in bound_files(top, environ)? {
         if seen.insert(path.clone()) {
-            let Some(path) = path.to_str() else {
+            let Some(path) = path.to_str().filter(|path| !path.contains('\n')) else {
                 return Err(tool_failure(format!(
-                    "the bound file {} is no UTF-8 path",
+                    "the bound file {} is no UTF-8 path of one line",
                     Text::from_os(path.as_os_str()).repr()
                 )));
             };
@@ -563,10 +564,27 @@ fn blocked(top: &Path) -> Result<Done, Error> {
 fn outcomes(top: &Path) -> Result<Done, Error> {
     let mut document = Object::new();
     for case in roster(top)? {
-        document.insert(
-            case.fields().name.as_str(),
-            Value::String(outcome(&case).into()),
-        );
+        let fields = case.fields();
+        let name = fields.name.as_str();
+        if document.get(name).is_some() {
+            return Err(tool_failure(format!(
+                "the runner lists the case {name} twice"
+            )));
+        }
+        let property = |property: &Option<String>| {
+            property
+                .as_deref()
+                .map_or(Value::Null, |property| Value::String(property.into()))
+        };
+        let mut members = Object::new();
+        let expected = match fields.expected {
+            Expected::Ok => "ok",
+            Expected::Violation => "violation",
+        };
+        members.insert("expected", Value::String(expected.into()));
+        members.insert("invariant", property(&fields.invariant));
+        members.insert("temporal", property(&fields.temporal));
+        document.insert(name, Value::Object(members));
     }
     Ok(Done::Printed(line_of(json::line_sorted(&Value::Object(
         document,

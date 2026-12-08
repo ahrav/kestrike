@@ -649,12 +649,19 @@ def quint_json(*words, run=None):
 
 
 def quint_outcomes():
-    """Return the text `judge-quint outcomes` gives each runner case by its name: its declared outcome and, for a
-    TLC case, the property it checks."""
+    """Return the cases `judge-quint outcomes` gives by name, each with its `expected` word and its `invariant` and
+    `temporal` properties."""
     outcomes = quint_json("outcomes")
-    if not isinstance(outcomes, dict) or not all(isinstance(text, str) for text in outcomes.values()):
-        raise Crash("judge-quint outcomes printed no object of texts")
-    return outcomes
+    members = {"expected", "invariant", "temporal"}
+    if not isinstance(outcomes, dict) or not all(isinstance(case, dict) and case.keys() == members and
+                                                 case["expected"] in ("ok", "violation") and
+                                                 all(case[key] is None or isinstance(case[key], str) for key in members)
+                                                 for case in outcomes.values()):
+        raise Crash("judge-quint outcomes printed no object of cases")
+    return {name: QuintCase(**case) for name, case in outcomes.items()}
+
+
+QuintCase = collections.namedtuple("QuintCase", "expected invariant temporal")
 
 
 def quint_properties(file, text):
@@ -1196,7 +1203,8 @@ def control_text(test, job=None, crate="*"):
         cases = runner_cases(job)
         if test not in cases:
             return ""
-        return cases[test].expected if job == "tlc" else cases[test]
+        case = cases[test]
+        return case.expected if job == "tlc" else f"{case.expected} {case.invariant or case.temporal}"
     if job in TAG_COMPARE:
         return next((site.get("flags", "") for site in read_json(CHECKER_JOBS[job])["sites"] if site["site"] == test), "")
     name = test.rsplit("::", 1)[-1]
