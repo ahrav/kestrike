@@ -11,7 +11,7 @@
 # name with other contents fails the run, and an output no record names is
 # removed.
 # Usage: crates/spdk-sys/regenerate.sh
-# Requires bindgen-cli 0.73.2, clang 15.0.7 (libclang) and rustfmt 1.10.0, and
+# Requires bindgen-cli 0.73.2, clang 15.0.7 (libclang), rustfmt 1.10.0 and rustc, and
 # reads the install through SPDK_PKG_CONFIG_PATH (default
 # /usr/local/lib/pkgconfig). To check that the checked-in files are current:
 #   crates/spdk-sys/regenerate.sh && git diff --exit-code -- crates/spdk-sys
@@ -116,7 +116,8 @@ vars+='|RTE_ETH_MQ_.*|RTE_BAD_IOVA|RTE_MAX_MEMSEG_LISTS|RTE_VFIO_DEFAULT_CONTAIN
 # line markers preserve system-header status.
 vars_re="^($vars)$"
 clang -E -dD -x c "${source_args[@]}" native/bindings.h -o "$pp/all.h"
-python3 native/macro_closure.py "$pp/all.h" "$pp/bindings.h" "$vars_re" \
+rustc --edition 2024 -o "$work/macro_closure" native/macro_closure.rs
+"$work/macro_closure" "$pp/all.h" "$pp/bindings.h" "$vars_re" \
   clang -E -P -w -x c "${reduced_args[@]}" -
 # The kept definitions are live while bindgen preprocesses declarations the first pass already
 # expanded, so both headers must preprocess to the same declarations.
@@ -148,7 +149,8 @@ bindgen "$pp/bindings.h" \
   --raw-line "// bindgen $(bindgen --version | cut -d' ' -f2), $(clang --version | head -1), $(rustfmt --version)." \
   -- "${reduced_args[@]}"
 
-python3 native/layout_table.py "$out/bindings.rs" "$out/layout.inc" "$out/layout_table.rs" "^($enums)$"
+rustc --edition 2024 -o "$work/layout_table" native/layout_table.rs
+"$work/layout_table" "$out/bindings.rs" "$out/layout.inc" "$out/layout_table.rs" "^($enums)$"
 rustfmt --edition 2024 "$out/layout_table.rs"
 
 output=$(native/output-digest.sh "$out")
