@@ -2,6 +2,7 @@
 
 use super::{Case, CaseFields, Command, Expected, Refusal, forms};
 
+/// Budget for the exhaustive search with three faults.
 const SAFETY_SECONDS: u64 = 5400;
 
 pub(super) fn witness_model(model: Option<&str>) -> Result<&str, Refusal> {
@@ -66,6 +67,7 @@ fn mutants() -> [CaseFields; 8] {
         "          reopen(peer) },",
     );
     reboot.extra = "  val unreached = not(witnessReboot)\n".into();
+    // Removing the reboot action makes `unreached` hold throughout the search.
     reboot.expected = Expected::Ok;
     [
         mutant(
