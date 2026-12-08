@@ -366,6 +366,9 @@ the tree, and a port's own script is listed until the change that deletes it.
 | --- | --- | --- |
 | `crates/kestrike-tools/src/acceptance/lane.rs` | `scripts/verify-receipts.py` | The command the lane adapter starts and what it reads of that command's output: the words `credit --job <job> --evidence <evidence> --revision <revision> --receipt <receipt> --read-only`, followed by `--module <module>` for a module that is not empty, behind the verifier's path, started by the adapter's interpreter in the checkout's top with the caller's variables less `GITHUB_STEP_SUMMARY`; the report on the first line of standard output, decoded with replacement, read as the verifier's report where it is an object that holds `obligations`, whatever else it holds, and otherwise refused as `verify-receipts credited nothing (exit <status>): <crash>; <last line of standard error>`, where `<crash>` is an object's `crash` member (`None` where it holds none), the line itself where it is no object, or `no report` for an empty line; ahead of both, a first line nested deeper than `json::MAX_DEPTH` levels is the fault `the report of verify-receipts credit nests deeper than <limit> levels`, which names the depth alone. With `crates/kestrike-tools/src/acceptance/verdict.rs`, whose `lane_verdict` reads the report's shape: `blocked` as an object from a record id to that record's withheld values; `obligations` as the records the credit judged; and `refusals`, each an object with `code`, `reason` and `record`: a refusal applies to a record where its `record` is absent, is `null` or equals the record's id, and the verifier also writes other values there, such as the label of a lane that no record names or the name of a census surface. `missing` is the acceptance judge's own entry for a lane it refused, which `lane_verdict` reads ahead of the report's members; the verifier writes none. |
 | `crates/kestrike-tools/src/chaos_replay/` | `chaos/harness/run_scenario.py` | The judge's wait and argument vector and what its exit and receipt mean: `JUDGE_WAIT` in the Rust module and `JUDGE_WAIT_S` in the Python file, 600 seconds; the outcome of each exit, `expected` in the Rust module and `OUTCOMES` in the Python file (0 `held`, 1 `broken`, 2 `invalid`, 3 `incomplete`); a judge's argument vector, `python3 -I -B <judge file> <row> --evidence <evidence> --receipt <receipt>`, which the Python file starts with its own interpreter; and the rule text a broken receipt's detail holds, the row's `control.expect` as a substring of `key.detail` where that detail is a string; the Python file refuses a detail of another kind, and the Rust module also finds the rule as an exact member of a list detail or a key of an object detail. |
+| `crates/kestrike-tools/src/control_text/declarations.rs` | `scripts/verify-receipts.py` | Direct `mod` headers, in source order: comments, literals and closed inline module spans mask nested declarations. Attributes determine the path override, the empty scope for a path attribute the reader cannot parse and exclusion under `cfg(any())`. A letter or number present in only one Unicode table can change a match. |
+| `crates/kestrike-tools/src/control_text/roots.rs` | `scripts/verify-receipts.py` | Read library then binary as UTF-8 with universal newlines. Expand a root's sibling include once where its semicolon is code. On a stable tree the sibling must resolve within the package, open as a regular file of at most 8 MiB, decode as UTF-8 and contain only closed block comments. Resolution checks the path before the separate open. Rust uses the UTF-8 bytes of the include name; the verifier spells it in the interpreter's filesystem encoding. Strip its leading byte-order mark and normalize CRLF alone. A rejected include keeps its text. Where the platform refuses a chain longer than its link limit, or a link target with a regular file before `/..`, `/.` or a trailing slash, Rust keeps the include line. If the interpreter resolves the same path to a readable sibling, the verifier inserts its text. A root read fault names the path and carries the I/O error. |
+| `crates/kestrike-tools/src/control_text/walk.rs` | `scripts/verify-receipts.py` | Follow the test id up to its last component from each root, taking every matching declaration in order. Inline blocks, path overrides and ordinary module files determine the two directories for the next step. `*` searches every package in name order; another selector names one directory literally, looked up where `crates` is a directory: an absent or denied `crates` yields no packages. For a directory checkout, a selector with no single name returns `InvalidInput`. A denied listing yields no packages. A denied package classification ends the listing with its collected prefix; a denied `src` lookup skips just that package. Only the retained entries are sorted. A wildcard entry takes its kind from the listing where its joined path is at most 4,095 bytes; a longer one is asked by that path and the lookup returns `ENAMETOOLONG` for it, where the verifier skips such an entry that the listing types as no directory and raises only where the listing gives no type. Rust sorts names as UTF-8 with surrogate escapes and spells paths from source as UTF-8; a different interpreter filesystem encoding can change both. Each result owns its text and identifies its directory and root. An unrecognized override contributes an empty scope even partway through the id; it takes precedence over an unclosed block and gives the empty scope there too, and as component 128 it gives the empty scope where a module's text would be refused. A root or module status or read fault reports the path and Rust error. The walk refuses at module depth 128 with `InvalidData` naming the containing file, even where the interpreter still has recursion frames available. An unresolved id that stops earlier does not reach this limit. |
 | `crates/kestrike-tools/src/cpuinfo.rs` | `scripts/reproduce-test.py` | The processor readers of `/proc/cpuinfo`'s text, under the same names in both: `cpu_records`, with its blocks split where a line feed, a run of Python's whitespace and a line feed meet, the key and the value at a line's first colon, both stripped, a line without a colon skipped, and the empty result for a block that repeats a key or that lacks `processor` and holds `flags`, `Features` or an identity line of `IDENTITY_LINES`; `cpu_features`, the sorted words every record reports on `flags`, or on `Features` where it has no `flags`; `cpu_identity`, the identity lines of a machine with their one value across the records, in the order of `IDENTITY_LINES`; and `cpu_model`, the first non-empty `model name` of the records in their order, else the identity as `<line> <value>` joined by `, `, else the processor word, else `unknown`. The Rust module's `cpu_model` takes the root of `/proc`, the machine and the processor word as arguments, where the Python file reads `/proc/cpuinfo`, `platform.machine()` and `platform.processor()` (lines 297 to 305). Stated differences: the read of `/proc/cpuinfo` decodes UTF-8 where the Python file decodes the locale's encoding, and bytes that are no UTF-8 give `FromUtf8Error` where the Python file raises `UnicodeDecodeError` (line 297); that read keeps its bytes where the close of the file fails, where the Python file reads the empty text (lines 295 to 298); and that read opens the pure form of `<proc>/cpuinfo` without waiting and reads a FIFO or a device there as the empty text, where the Python file waits for a FIFO's writer and takes the text a FIFO or a device gives (line 297). |
 | `crates/kestrike-tools/src/fis_controller/` | `scripts/hardware-lane.py` | The seconds of a call: `finite_seconds`, which the Rust module holds as the call's refusal in `Deadlines::new`. The controller judges a lane receipt through `hardware_lane::judge_launch`, passing the launch's recorded identity and its manifest. The controller checks the manifest's file type before the library opens it. The caller keeps the manifest and its path stable through the controller's final lookup, when it records the resolved path with the manifest digest from the credited receipt. The controller hashes the receipt bytes separately. Reading the manifest and judging the receipt run outside the registry deadline. After checking the manifest, the judgment checks its profiles with `hardware_host::registry_rows_under`. The registry child decodes the profiles with its interpreter's JSON reader; a recursion error there leaves the receipt unjudged even if the manifest passed the Rust reader. The row for `crates/kestrike-tools/src/hardware_lane/judge.rs` gives the manifest and receipt limits: a UTF-16 or UTF-32 manifest is unjudged, and the receipt reader accepts up to 1,000 levels of JSON nesting, where Python 3.9.25 can reach its recursion limit earlier. As the row for `crates/kestrike-tools/src/hardware_lane/order.rs` states, a conversion in a closed conjunction field faults if the formatter reaches it. The row for `crates/kestrike-tools/src/hardware_lane/defects.rs` explains why a lone surrogate on an otherwise unrelated summary line prevents that summary from passing. The registry check and the default `--lane` that `read` composes in `command.rs`, `python3` with the top's `scripts/hardware-lane.py`, start Python. A caller's `--lane` replaces only the case's start. The lane's output that the case's end reads: the line `receipt: <path>` that the lane's run prints, which the Rust module holds as `RECEIPT_LINE`, and the receipt's `hardware` members `credited`, `first_failure`, `manifest_sha256` and `cases` with each case's `summary` and `exit`, which `read_receipt` and `Episode::credit` read. |
 | `crates/kestrike-tools/src/fis_controller/mappings.rs` | `crates/kestrike/src/bind/mappings.rs` | The byte bound on a mappings file, `MAPPINGS_BYTES` in both: the next hops of `MAX_PEERS` peers at `NEXT_HOP_BYTES`, 34 bytes each, plus 1 MiB, 3,276,766 bytes. The binder's constant is `pub(crate)` in a private module and is built from its own `NEXT_HOP_BYTES` and from `MAX_PEERS` of `crates/kestrike/src/net/datagram.rs`; the reader's is the number `65535 * 34 + (1 << 20)`. `the_reader_s_byte_bound_is_the_binder_s_declared_bound` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` reads the binder's declarations of `NEXT_HOP_BYTES` and `MAPPINGS_BYTES`, its `use` of `MAX_PEERS` and the declaration of `MAX_PEERS` as source text, each as a whole line that stands once outside comments and literals, requires the `pub use datagram::{...}` group of `crates/kestrike/src/net/mod.rs` to list `MAX_PEERS` under its own name, and compares the reader's constant with `usize::from(u16::MAX) * 34 + (1 << 20)`. |
@@ -569,6 +572,122 @@ trims from a watched path, so the watch line would name another file: the messag
 asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
+
+## The bounded start
+
+```sh
+bash scripts/tool.sh bounded-start --seconds <n> --bytes <n> -- <tool> [argument ...]
+```
+
+The tool starts `<tool>` of its own binary and ports no script, so its name follows no script's stem.
+Its program is the link `/proc/self/exe`, the image the supervisor runs, followed by the top level, the
+tool's name and its arguments, so a start judges with the supervisor's own build where the file at its
+path was replaced or removed. `--seconds` and `--bytes` are read as the crate's integer reads a number,
+as Python's `int` reads one; `--seconds` is a whole number of seconds. The child's standard input is the
+null device and its standard output and standard error are pipes to the supervisor. The child leads a
+session of its own, keeps the supervisor's environment, working directory and resource limits, the
+address-space limit among them, and holds descriptors 0, 1 and 2 alone: every descriptor above 2 is
+marked close-on-exec ahead of its `execve` through `close_range`, which needs Linux 5.11; a start
+that fails with `ENOSYS`, `EINVAL` or `EPERM` names that call in its reason.
+
+The ends:
+
+- `-h` or `--help`: the usage on standard output, exit 0, no start.
+- A usage fault (a missing `--seconds`, `--bytes` or tool name, a word ahead of `--`, a value the
+  integer reader refuses): the crate's usage refusal on standard error, exit 2, no start.
+- A clean end: the leader exited, both streams reached their end, standard output holds at most
+  `--bytes` bytes, standard error is empty or one line of at most 4,096 bytes with its line feed (a last
+  line without a line feed passes as it stands), and a reading of the leader's state saw that end
+  complete. The supervisor reads the leader's state at most 20 ms apart and once more when the
+  clock reads the limit, so an end that a reading sees complete is clean whatever the clock reads
+  then. The tool can run past the limit by the wait's own pauses, about 2 ms (the poll's timeout is
+  rounded up to whole milliseconds, so a remainder under a millisecond waits one, and a pause of up
+  to 1 ms between two readings can pass the limit), by the scheduler's delay, and by the time a
+  watch takes to read a large capture ahead of the clock's reading. The supervisor writes that
+  line to its standard error, then the tool's standard output whole to its own, and exits with the
+  tool's exit code, whatever it is.
+- Every other end behind a start writes nothing to standard output and one line
+  `bounded-start: <reason>` of at most 4,096 bytes to standard error, and exits 125: the limit passed;
+  standard output passed `--bytes`;
+  standard error held a byte behind its first line feed or a 4,097th byte; the leader exited while a
+  process it started holds a stream open; a read, a poll or the wait failed; the supervisor's standard
+  input polled readable, at its end or with a byte, at any poll up to the leader's exit, also behind
+  the end of both streams; the tool was ended by a signal; the supervisor took
+  SIGHUP, SIGINT or SIGTERM up to the stop's return; another waiter reaped the leader, behind which
+  the supervisor sends no signal and the reason says that the session may still run.
+- A write of a clean end that fails exits 125. Behind an empty standard error the supervisor writes
+  its one line. Behind the tool's own line it writes no further line, so standard error then holds
+  the tool's line, or a part of it, and standard output can hold a part of the tool's output: exit
+  125 without the prefix is this end or a tool's own 125.
+- Refusals ahead of any start, each one line and exit 125: an ignored SIGCHLD or one with
+  `SA_NOCLDWAIT`; a SIGXFSZ that cannot be caught; a `--seconds` that is
+  not above zero, or that the monotonic clock cannot add to its reading; a `--bytes` below zero, or of
+  `isize::MAX` or more, which no capture holds; a tool
+  named `bounded-start`; a capture buffer that cannot be reserved; a signal the supervisor took
+  ahead of the start (`took signal <n>`); a host that refuses `pidfd_open` on the supervisor's own
+  id, or that lets the open through and refuses through that descriptor the wait the group stop
+  makes first (`waitid` with `WEXITED | WNOWAIT | WNOHANG`, whose answer `ECHILD` shows the
+  host's support), where the group stop could signal nothing; a probe whose open fails refuses
+  with the open's error, whatever the error; a start that failed, as for a
+  program path that names no file; a standard input that polls readable ahead of the start, as the
+  null device, a
+  pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
+  the null device, do. The look at standard input and at the signal record comes last, behind the
+  probe and the command's preparation and directly ahead of the spawn, and bounds the refusal
+  with no start: a close, a byte or a signal behind it stops the tool at the wait's first turn,
+  except where the spawn itself returns behind the limit: the wait then returns at the limit
+  before it looks at standard input, and the line names the limit, or a signal, which the end
+  reads from the signal record itself.
+
+Between two readings of the leader's state, at most 20 ms apart, the supervisor waits in `poll` on
+both pipes and its standard input, reads each pipe as its bytes arrive, up to 32 reads of a pipe
+between two looks at its standard input and its signal record, and returns to the leader at once
+when a pipe reaches its end or the clock reads the limit. Behind the leader's exit, a pipe whose
+read end does not report `POLLHUP` still has a writer, which ends the start as a held stream; a pipe
+that reports it is read to its end, and a read of it that returns `WouldBlock` while it is open and
+empty shows a writer that reopened it, which ends the start as a held stream too, unless the same
+watch records a cut (the requester's close or byte, or the other stream's bound), whose reason
+stands. The limit, the
+requester's end and a signal take effect once
+the spawn has returned: the time the kernel takes to start the program counts toward the limit and
+is watched by nothing.
+
+At every end behind a start, the clean one included, the supervisor stops the leader's process group
+through `stop_group` of `crates/kestrike-tools/src/process.rs` while it holds the leader unreaped as its
+only waiter: SIGTERM and SIGKILL to the group with no grace between them, then a reap within 10
+seconds. At a clean end the group holds no process but a descendant that stayed in it behind closed
+streams, and that descendant ends with the group where the supervisor may signal it. A descendant in a group or a session of its own is
+outside the stop, and so is a member of the group that the supervisor may not signal, as a
+set-user-ID program it started: the leader's reap shows the leader's end alone, so a requester
+starts through the supervisor only tools that keep its credentials. The supervisor signals nothing else, waits for no stream's end behind the kill, and
+sends nothing behind the reap. A stop that fails or a leader still unreaped behind the reap's 10
+seconds is named in the reason, which then says that the session may still run.
+
+The exit 125 is one that no constant of the crate and no launcher returns; a tool that passes a child's
+status on can, and the prefix `bounded-start: ` tells the two apart. A tool whose own one line opens
+with that prefix beside its own exit 125 reads as the supervisor's.
+
+Behind the stop the supervisor sets each of SIGHUP, SIGINT and SIGTERM whose handler it installed
+back to its default action and then writes its report; a signal ignored at its start stays
+ignored. A signal its handlers recorded up to that reset turns a clean end into the line
+`bounded-start: took signal <n>` with exit 125, and a reset that fails turns it into the line
+`bounded-start: the signal handlers cannot be reset: <error>` with exit 125. One of the three at its
+default action that arrives during the writes ends the supervisor by that signal, with what it had
+written, unless the supervisor is the first process of a PID namespace, whose kernel drops a signal
+at its default action; the stop of the tool's group has returned by then.
+
+The requester's contract. The requester holds the write end of the supervisor's standard input alone,
+makes it behind any fork of its own and closes it only behind its read, and writes nothing to it: a
+close of that end, the requester's death among them, or a byte through it ends the start. Python's
+`communicate` closes standard input first and so ends the start. The requester reads standard output to
+its end and then the line of standard error, which fits a pipe's buffer, and reads a refusal of the
+tool from exit 125 together with the prefix. A requester that holds a deadline counts the limit, the
+reap's 10 seconds, the supervisor's start and its writes, which run outside the limit; through
+`scripts/tool.sh` also the launcher's build and its wait on Cargo's lock, which stand ahead of the
+supervisor's count and have no bound. A supervisor ended by a signal it does not handle and whose
+default action ends a process, SIGKILL and SIGQUIT among them, leaves the tool's
+session to run until a write of the tool to its closed pipe fails, where the tool ends as it ends at
+a failed write.
 
 ## The research-artifact scan
 
