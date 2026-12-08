@@ -6,10 +6,11 @@
 //! `LIMIT`, and a row's `env` file holds the environment of a compiled program's run.
 
 use std::boxed::Box;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{OsStr, OsString, c_int};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::{String, ToString};
@@ -822,16 +823,33 @@ fn bytes_at(path: &Path) -> Option<Vec<u8>> {
     }
 }
 
-/// Starts `launcher` with `program` and `args` behind it in `dir`, and returns the exit code
-/// (a signal as its negative number) and standard error.
+/// Starts `launcher` with `program` and `args` behind it in `dir`, with an empty signal mask and
+/// `SHELLOPTS` removed from its environment, and returns the exit code (a signal as its
+/// negative number) and standard error.
 fn launched(dir: &Path, launcher: &[&str], program: &Path, args: &[&str]) -> (Option<i32>, String) {
-    let ran = Command::new(launcher[0])
+    unsafe extern "C" {
+        fn sigprocmask(how: c_int, set: *const [u64; 16], old: *mut [u64; 16]) -> c_int;
+    }
+    const SIG_SETMASK: c_int = 2;
+    let mut command = Command::new(launcher[0]);
+    command
         .current_dir(dir)
         .args(&launcher[1..])
         .arg(program)
         .args(args)
-        .output()
-        .unwrap();
+        .env_remove("SHELLOPTS");
+    let unblocked = || {
+        // SAFETY: the 128 zero bytes of `[0; 16]` are an empty Linux `sigset_t`, and
+        // `sigprocmask` takes a null `old`.
+        match unsafe { sigprocmask(SIG_SETMASK, &[0; 16], std::ptr::null_mut()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+    // SAFETY: `unblocked` runs in the forked child ahead of `exec` and calls `sigprocmask`
+    // with a stack-allocated signal set. `sigprocmask` is async-signal-safe; on failure,
+    // `unblocked` returns `io::Error::last_os_error()`, which allocates nothing.
+    let ran = unsafe { command.pre_exec(unblocked) }.output().unwrap();
     assert!(
         ran.stdout.is_empty(),
         "{:?}",
@@ -1090,11 +1108,11 @@ fn the_row_comparison_reports_a_changed_byte_a_changed_listing_and_a_changed_exi
     assert_eq!(kept, Vec::<String>::new());
 }
 
-struct Failing(io::ErrorKind);
+struct Failing(io::PipeWriter, io::ErrorKind);
 
 impl io::Write for Failing {
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        Err(self.0.into())
+        Err(self.1.into())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -1102,9 +1120,23 @@ impl io::Write for Failing {
     }
 }
 
+impl AsRawFd for Failing {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
 #[test]
 fn a_write_to_the_preprocessor_fails_on_every_error_but_a_broken_pipe() {
-    let fed = |kind| macro_closure::feed(Some(Failing(kind)), b"#define WANT 1\n");
+    let fed = |kind| {
+        let (_unread, stdin) = io::pipe().unwrap();
+        let ended = [io::pipe().unwrap().0, io::pipe().unwrap().0];
+        let stdin = Failing(stdin, kind);
+        let exchange = macro_closure::exchanged(stdin, b"#define WANT 1\n", ended, 100);
+        let whole = [Ok(String::new()), Ok(String::new())];
+        assert_eq!((exchange.read, exchange.cut), (whole, false));
+        exchange.fed
+    };
     assert_eq!(fed(io::ErrorKind::BrokenPipe), Ok(()));
     let failed = fed(io::ErrorKind::InvalidInput).unwrap_err();
     assert!(
@@ -1207,7 +1239,7 @@ impl io::Read for Pipe {
     }
 }
 
-impl std::os::fd::AsRawFd for Pipe {
+impl AsRawFd for Pipe {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         self.reader.as_raw_fd()
     }
@@ -1215,35 +1247,42 @@ impl std::os::fd::AsRawFd for Pipe {
 
 type Writer = Box<dyn FnOnce(io::PipeWriter) -> io::Result<()> + Send>;
 
-/// Runs `read_both` on two pipes with a bound of 100, the first failing its reads where `fails`,
-/// while each writer runs on its own thread. After `read_both` returns, `piped` sends `()`
-/// through `parked` before joining the writers.
+/// Runs `exchanged` with no input on two pipes with a bound of 100, the first failing its reads
+/// where `fails`, while each writer runs on its own thread. After `exchanged` returns, `piped`
+/// sends `()` through `parked` before joining the writers. `piped` returns the two texts,
+/// whether `exchanged` cut the exchange, and the kind of each writer's error.
 fn piped(
     writers: [Writer; 2],
     fails: bool,
     parked: std::sync::mpsc::Sender<()>,
-) -> ([Result<String, String>; 2], Vec<Option<io::ErrorKind>>) {
+) -> (
+    [Result<String, String>; 2],
+    bool,
+    Vec<Option<io::ErrorKind>>,
+) {
     let mut readers = Vec::new();
     let mut threads = Vec::new();
     for (at, write) in writers.into_iter().enumerate() {
         let (reader, writer) = io::pipe().unwrap();
-        readers.push(Some(Pipe {
+        readers.push(Pipe {
             reader,
             fails: fails && at == 0,
-        }));
+        });
         threads.push(std::thread::spawn(move || write(writer)));
     }
-    let [first, second]: [Option<Pipe>; 2] = readers.try_into().ok().unwrap();
+    let pipes: [Pipe; 2] = readers.try_into().ok().unwrap();
+    let (_unread, stdin) = io::pipe().unwrap();
     let (sent, read) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sent.send(macro_closure::read_both([first, second], 100)));
+    std::thread::spawn(move || sent.send(macro_closure::exchanged(stdin, b"", pipes, 100)));
     let read = read.recv_timeout(std::time::Duration::from_secs(60));
-    let read = read.expect("read_both returns within 60 s");
+    let exchange = read.expect("exchanged returns within 60 s");
+    assert_eq!(exchange.fed, Ok(()));
     let _ = parked.send(());
     let ends = threads
         .into_iter()
         .map(|thread| thread.join().unwrap().err().map(|error| error.kind()))
         .collect();
-    (read, ends)
+    (exchange.read, exchange.cut, ends)
 }
 
 #[test]
@@ -1260,9 +1299,9 @@ fn both_pipes_are_read_to_their_ends_and_close_together_past_the_drain_bound() {
     let (sender, _) = std::sync::mpsc::channel();
     let whole = vec![None, None];
     let read = piped([Box::new(payload), Box::new(rows)], false, sender.clone());
-    assert_eq!(read, ([past(), Ok(row.to_string())], whole.clone()));
+    assert_eq!(read, ([past(), Ok(row.to_string())], false, whole.clone()));
     let read = piped([Box::new(rows), Box::new(payload)], false, sender);
-    assert_eq!(read, ([Ok(row.to_string()), past()], whole));
+    assert_eq!(read, ([Ok(row.to_string()), past()], false, whole));
     for (first, fails, want) in [
         (Box::new(endless) as Writer, false, past()),
         (
@@ -1283,7 +1322,7 @@ fn both_pipes_are_read_to_their_ends_and_close_together_past_the_drain_bound() {
         };
         let read = piped([first, Box::new(park)], fails, parked);
         let closed = vec![Some(io::ErrorKind::BrokenPipe); 2];
-        assert_eq!(read, ([want, Ok(String::new())], closed));
+        assert_eq!(read, ([want, Ok(String::new())], true, closed));
     }
 }
 
@@ -1351,14 +1390,19 @@ pub unsafe extern "C" fn close(fd: c_int) -> c_int {
 }
 "#;
 
-#[test]
-fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs() {
-    let dir = scratch("failed-close");
-    fs::write(dir.join("failing_close.rs"), FAILING_CLOSE).unwrap();
+/// Writes `source` as `<stem>.rs` in `dir`, compiles it with `--crate-type <kind>` into
+/// `lib<stem>.so` for a `cdylib` and into `<stem>` for any other kind, and returns that path.
+fn built(dir: &Path, kind: &str, stem: &str, source: &str) -> PathBuf {
+    let file = format!("{stem}.rs");
+    let output = match kind {
+        "cdylib" => format!("lib{stem}.so"),
+        _ => stem.to_string(),
+    };
+    fs::write(dir.join(&file), source).unwrap();
     let built = Command::new(env!("SPDK_SYS_RUSTC"))
-        .current_dir(&dir)
-        .args(["--edition", "2024", "--crate-type", "cdylib", "-o"])
-        .args(["libfailing_close.so", "failing_close.rs"])
+        .current_dir(dir)
+        .args(["--edition", "2024", "--crate-type", kind, "-o"])
+        .args([&output, &file])
         .output()
         .unwrap();
     assert!(
@@ -1366,7 +1410,13 @@ fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs(
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    let preload = dir.join("libfailing_close.so");
+    dir.join(output)
+}
+
+#[test]
+fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs() {
+    let dir = scratch("failed-close");
+    let preload = built(&dir, "cdylib", "failing_close", FAILING_CLOSE);
     let stand_in = ": >started; cat >/dev/null; printf '\"WANT\" 1\\n'";
     let mut runs = Vec::new();
     for (stem, input, args) in [
@@ -1480,27 +1530,223 @@ fn past_the_drain_bound_both_pipes_close_with_no_signal_where_the_starter_ignore
         launched(&dir, &ignored, &closure, &args),
         (Some(1), past.clone())
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !dir.join("ended").exists() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    assert!(appears(&dir.join("ended")));
     let ended = fs::read_to_string(dir.join("ended")).unwrap_or_default();
     assert_eq!(
         ended, "141\n",
         "the writer behind the preprocessor ends by SIGPIPE"
     );
-    let sleeper = "cat >/dev/null; sleep 120 >/dev/null & echo $! >pid; mv pid sleeper; exec yes";
-    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", sleeper];
+    let holder = format!(
+        "cat >/dev/null; ( {UNTIL_STOP}; : >stopping; mv stopping stopped ) >/dev/null & exec yes"
+    );
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", &holder];
     let ran = launched(&dir, &["timeout", "30"], &closure, &args);
-    let pid = fs::read_to_string(dir.join("sleeper")).unwrap();
-    let pid = pid.trim();
-    let command = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-    if command == b"sleep\x00120\x00" {
-        let stopped = Command::new("kill").arg(pid).status().unwrap();
-        assert!(stopped.success(), "the sleeper {pid} ends");
-    }
     assert_eq!(ran, (Some(1), past));
+    assert!(
+        !dir.join("stopped").exists(),
+        "the holder of standard error outlives the refusal"
+    );
+    fs::write(dir.join("stop"), "").unwrap();
+    assert!(appears(&dir.join("stopped")));
     assert!(!dir.join("kept.h").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The stand-in keeps its pipes open across its case's 30 s `timeout` by requesting 1,200
+/// sleeps of 0.05 s each, unless the loop finds the file `stop` in its working directory.
+const UNTIL_STOP: &str =
+    "n=0; while [ ! -e stop ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done";
+
+fn appears(path: &Path) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !path.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    path.exists()
+}
+
+/// The header exceeds 1 MiB, enough to fill a default 16-page pipe even with 64 KiB pages, and
+/// the preprocessor reads none of it, so the write of the input stays blocked. The
+/// preprocessor ignores SIGPIPE, so it survives the close of its standard output at the drain
+/// bound and goes on into `UNTIL_STOP`.
+#[test]
+fn a_preprocessor_that_runs_on_behind_its_closed_pipes_does_not_hold_the_refusal() {
+    let dir = scratch("runs-on");
+    let closure = compiled(&dir, "macro_closure");
+    let header: String = (0..50_000)
+        .map(|at| format!("#define WANT_{at} {at}\n"))
+        .collect();
+    assert!(header.len() > 1 << 20);
+    fs::write(dir.join("all.h"), header).unwrap();
+    let child = format!("trap '' PIPE; yes; {UNTIL_STOP}; : >ending; mv ending ended");
+    let args = ["all.h", "kept.h", "^(WANT_.*)$", "sh", "-c", &child];
+    let past = format!(
+        "macro_closure: cannot read the preprocessor's standard output: it holds more than {LIMIT} \
+         bytes\n"
+    );
+    let ran = launched(&dir, &["timeout", "30"], &closure, &args);
+    assert_eq!(ran, (Some(1), past));
+    assert!(
+        !dir.join("ended").exists(),
+        "the preprocessor outlives the refusal"
+    );
+    fs::write(dir.join("stop"), "").unwrap();
+    assert!(appears(&dir.join("ended")));
+    assert!(!dir.join("kept.h").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The kernel writes a `Pid:` line into the `fdinfo` entry of a pidfd. A `Pid:` value equal to
+/// the preprocessor's process number identifies the program's pidfd for that child.
+#[test]
+fn the_program_holds_a_descriptor_that_names_the_preprocessor_while_it_runs() {
+    let dir = scratch("descriptor");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    let child = "grep -lx \"Pid:[[:space:]]*$$\" /proc/$PPID/fdinfo/* >named; cat >/dev/null; \
+                 printf '\"WANT\" 1\\n'";
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", child];
+    assert_eq!(
+        launched(&dir, &["env"], &closure, &args),
+        (Some(0), String::new())
+    );
+    let named = fs::read_to_string(dir.join("named")).unwrap();
+    assert_eq!(named.lines().count(), 1, "{named:?}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `SIGUSR1` is signal 10, bit 9 of the mask that `SigBlk` of `/proc/<pid>/status` shows.
+#[test]
+fn the_preprocessor_inherits_the_signal_mask_of_the_program_s_starter() {
+    let dir = scratch("mask");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    let child = "grep SigBlk /proc/self/status >mask; cat >/dev/null; printf '\"WANT\" 1\\n'";
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", child];
+    for (launcher, mask) in [
+        (&["env", "--block-signal=USR1"][..], "0000000000000200"),
+        (&["env"][..], "0000000000000000"),
+    ] {
+        assert_eq!(
+            launched(&dir, launcher, &closure, &args),
+            (Some(0), String::new())
+        );
+        let blocked = fs::read_to_string(dir.join("mask")).unwrap();
+        assert_eq!(blocked, format!("SigBlk:\t{mask}\n"));
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A library for `LD_PRELOAD` whose `signal` and `sigaction` append the process's number as a
+/// line to the file `SIGNAL_LOG` names where the call sets a disposition of SIGXFSZ, and then
+/// call the C library's function.
+const NOTING_SIGNALS: &str = r#"
+use std::ffi::{c_char, c_int, c_void};
+use std::io::Write;
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+fn noted(signal: c_int) {
+    if signal == 25 && let Some(log) = std::env::var_os("SIGNAL_LOG") {
+        let mut log = std::fs::OpenOptions::new().append(true).create(true).open(log).unwrap();
+        writeln!(log, "{}", std::process::id()).unwrap();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn signal(signal: c_int, handler: usize) -> usize {
+    noted(signal);
+    let next = unsafe { dlsym(-1isize as *mut c_void, c"signal".as_ptr()) };
+    let next: unsafe extern "C" fn(c_int, usize) -> usize = unsafe { std::mem::transmute(next) };
+    unsafe { next(signal, handler) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigaction(signal: c_int, new: *const c_void, old: *mut c_void) -> c_int {
+    if !new.is_null() {
+        noted(signal);
+    }
+    let next = unsafe { dlsym(-1isize as *mut c_void, c"sigaction".as_ptr()) };
+    let next: unsafe extern "C" fn(c_int, *const c_void, *mut c_void) -> c_int =
+        unsafe { std::mem::transmute(next) };
+    unsafe { next(signal, new, old) }
+}
+"#;
+
+/// `SETTING_SIGXFSZ` is the positive control for `NOTING_SIGNALS`.
+const SETTING_SIGXFSZ: &str = r#"
+unsafe extern "C" {
+    fn signal(signal: std::ffi::c_int, handler: usize) -> usize;
+}
+fn main() {
+    unsafe { signal(25, 0) };
+}
+"#;
+
+/// The positive control distinguishes a count of zero from a library that misses a change of
+/// SIGXFSZ's disposition. The preprocessor and its children load the library too, so the count
+/// is of the lines that hold the started program's own process number.
+#[test]
+fn the_program_sets_no_disposition_of_sigxfsz_in_its_own_process() {
+    let dir = scratch("own-signals");
+    let closure = compiled(&dir, "macro_closure");
+    let preload = built(&dir, "cdylib", "noting_signals", NOTING_SIGNALS);
+    let setting = built(&dir, "bin", "setting_sigxfsz", SETTING_SIGXFSZ);
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    let noted = |program: &Path, args: &[&str]| {
+        let _ = fs::remove_file(dir.join("log"));
+        let child = Command::new(program)
+            .current_dir(&dir)
+            .args(args)
+            .env("LD_PRELOAD", &preload)
+            .env("SIGNAL_LOG", dir.join("log"))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = child.id().to_string();
+        let ran = child.wait_with_output().unwrap();
+        let log = bytes_at(&dir.join("log")).unwrap_or_default();
+        let own = log
+            .split(|&byte| byte == b'\n')
+            .filter(|line| *line == id.as_bytes());
+        let stderr = String::from_utf8(ran.stderr).unwrap();
+        (ran.status.code(), stderr, own.count())
+    };
+    let stand_in = "cat >/dev/null; printf '\"WANT\" 1\\n'";
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", stand_in];
+    assert_eq!(noted(&closure, &args), (Some(0), String::new(), 0));
+    assert!(dir.join("kept.h").exists());
+    assert_eq!(noted(&setting, &[]), (Some(0), String::new(), 1));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The preprocessor's first run writes `LIMIT` bytes of standard error and one row at exit 0.
+/// An address space of 1,000 MiB holds the program with those bytes three times: the text and
+/// the results of its two line-ending conversions. A fourth buffer of `LIMIT` bytes exceeds it.
+#[test]
+fn a_stream_of_the_bound_s_length_is_decoded_within_an_address_space_of_1000_mib() {
+    let dir = scratch("at-bound");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    const { assert!(3 * LIMIT < 1000 << 20 && 1000 << 20 < 4 * LIMIT) };
+    let child = format!(
+        "cat >/dev/null; [ -e filled ] || head -c {LIMIT} /dev/zero >&2; : >filled; \
+         printf '\"WANT\" 1\\n'"
+    );
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", &child];
+    let limit = [
+        "timeout",
+        "120",
+        "prlimit",
+        "--as=1048576000",
+        "--core=0",
+        "--",
+    ];
+    assert_eq!(
+        launched(&dir, &limit, &closure, &args),
+        (Some(0), String::new())
+    );
+    let kept = bytes_at(&dir.join("kept.h"));
+    assert_eq!(kept.as_deref(), Some(&b"#define WANT 1\n"[..]));
     fs::remove_dir_all(&dir).unwrap();
 }
 
