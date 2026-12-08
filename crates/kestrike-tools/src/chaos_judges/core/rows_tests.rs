@@ -2,7 +2,8 @@ use super::super::INVALID;
 use super::super::evidence_support::{object, told, value};
 use super::super::values::{count, counted, natural, total};
 use super::{
-    distinct, is_count_key, is_decimal, is_name, minimum, scenario_counts, scenario_profiles,
+    distinct, is_count_key, is_decimal, is_digest, is_name, minimum, scenario_counts,
+    scenario_profiles,
 };
 use crate::json::Text;
 
@@ -22,6 +23,19 @@ fn a_name_is_lowercase_groups_joined_by_single_hyphens() {
             && !is_decimal("")
             && !is_decimal("1a")
     );
+    let digest = "0123456789abcdef".repeat(4);
+    assert!(is_digest(&Text::from(digest.as_str())));
+    let refused = [
+        digest.to_uppercase(),
+        digest.replace('f', "g"),
+        digest[1..].to_owned(),
+        format!("{digest}0"),
+        format!("{digest}\n"),
+        String::new(),
+    ];
+    for refused in refused {
+        assert!(!is_digest(&Text::from(refused.as_str())), "{refused:?}");
+    }
 }
 
 #[test]
@@ -82,13 +96,19 @@ fn a_count_is_an_integer_from_0_through_the_width_of_a_sweep_s_counts() {
 #[test]
 fn a_minimum_is_an_integer_of_at_least_1() {
     let row = object(
-        r#"{"id": "i-one", "threshold": {"floor": 1, "none": 0, "half": 0.5, "flag": true}}"#,
+        r#"{"id": "i-one", "threshold": {"floor": 1, "none": 0, "half": 0.5, "flag": true,
+            "most": 18446744073709551615, "past": 18446744073709551616}}"#,
     );
     assert_eq!(
         minimum(&row, "threshold", "floor").map_err(|v| told(&v)),
         Ok(1)
     );
+    assert_eq!(
+        minimum(&row, "threshold", "most").map_err(|v| told(&v)),
+        Ok(u64::MAX)
+    );
     let refused = [
+        ("past", "18446744073709551616"),
         ("none", "0"),
         ("half", "0.5"),
         ("flag", "True"),

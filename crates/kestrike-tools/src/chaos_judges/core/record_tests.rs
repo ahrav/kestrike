@@ -1,6 +1,13 @@
 use super::super::evidence_support::{Run, object, scenario, told, value};
 use super::super::{INCOMPLETE, INVALID};
 use super::recorded_exit;
+use crate::json::Value;
+
+const UNMARKED: &str = "run.json does not mark the run complete: campaign sweep did not return by itself \
+                        or the evidence was not written";
+const ROW: &str = "the scenario row differs from the row the run started with";
+const HASHED: &str = "run.json marks the run complete and the campaign binary hashed otherwise after the \
+                      last command than before the first";
 
 fn checked(changes: &str) -> Option<(super::super::Code, String)> {
     let run = Run::new("r-one");
@@ -45,6 +52,8 @@ fn the_recorded_sweep_exit_is_0_or_1_and_every_other_value_has_its_verdict() {
         ("2", "2"),
         ("true", "True"),
         ("1.0", "1.0"),
+        ("-1.0", "-1.0"),
+        ("3.0", "3.0"),
         ("null", "None"),
         ("\"0\"", "'0'"),
     ] {
@@ -79,8 +88,114 @@ fn the_check_names_the_first_field_the_record_lacks() {
             "{changes}"
         );
     }
-    let named = invalid(r#"{"run_id": "r-two"}"#);
+    let named = invalid(r#"{"run_id": "r-two", "schema": 2}"#);
     assert_eq!(named, "run.json names run 'r-two' and sits in 'r-one'");
+}
+
+#[test]
+fn the_check_names_the_first_rule_that_fails_where_several_fail() {
+    let fields = [
+        ("schema", "2", "schema 1"),
+        ("scenario", r#""""#, "scenario"),
+        ("system_build", r#""abc""#, "system_build"),
+        ("campaign", r#""other""#, "campaign, which is the run id"),
+        ("mode", r#""dry""#, "mode, live or control"),
+        ("defect", "1", "defect"),
+        ("harness", "{}", "harness"),
+        ("started", r#""then""#, "started"),
+        ("counts", "[]", "counts"),
+        ("profiles", "[]", "profiles"),
+    ];
+    for (first, (_, _, field)) in fields.iter().enumerate() {
+        let broken = fields[first..].iter();
+        let members: Vec<String> = broken
+            .map(|(key, value, _)| format!(r#""{key}": {value}"#))
+            .collect();
+        let changes = format!(r#"{{{}, "complete": false}}"#, members.join(", "));
+        let sentence = format!("run.json lacks its {field}");
+        assert_eq!(invalid(&changes), sentence, "{changes}");
+    }
+    let stale = "b".repeat(64);
+    let rule = "; a live run names no defect and a control names one";
+    let mode = format!("run.json records mode live with the defect 'd-one'{rule}");
+    let exit = |exit: u8| format!(r#"{{"sweep_exit": {exit}, "scenario_row": "{stale}"}}"#);
+    let refused = "campaign sweep exited 2: it refused its arguments or an input record";
+    let held = "campaign sweep exited 4, so the root's records are no complete sweep";
+    let head = "run.json marks the run complete and campaign ";
+    let dispatch = format!("{head}confirm reported dispatch 'held'");
+    let listing = format!("{head}sim capabilities exited 1");
+    let rules = [
+        (
+            r#"{"defect": "d-one", "complete": false}"#.to_owned(),
+            INVALID,
+            mode.as_str(),
+        ),
+        (
+            r#"{"complete": false, "signal": 15}"#.to_owned(),
+            INCOMPLETE,
+            UNMARKED,
+        ),
+        (
+            r#"{"signal": 15, "sweep_exit": 2}"#.to_owned(),
+            INCOMPLETE,
+            "the run was stopped: deadline fired False, signal 15",
+        ),
+        (exit(2), INVALID, refused),
+        (exit(4), INCOMPLETE, held),
+        (
+            format!(r#"{{"scenario_row": "{stale}", "listing_exit": 1}}"#),
+            INVALID,
+            ROW,
+        ),
+        (
+            r#"{"listing_exit": 1, "status_exit": 1}"#.to_owned(),
+            INVALID,
+            listing.as_str(),
+        ),
+        (
+            r#"{"confirm_dispatch": "held", "campaign_binary": null}"#.to_owned(),
+            INVALID,
+            dispatch.as_str(),
+        ),
+    ];
+    for (changes, code, detail) in rules {
+        let verdict = Some((code, detail.to_owned()));
+        assert_eq!(checked(&changes), verdict, "{changes}");
+    }
+    assert_eq!(checked(r#"{"sweep_exit": 1}"#), None);
+}
+
+#[test]
+fn an_absent_member_and_a_null_member_have_one_verdict() {
+    let head = "run.json marks the run complete and campaign ";
+    let status = format!("{head}sweep-status exited None");
+    let dispatch = format!("{head}confirm reported dispatch None");
+    let exit = "campaign sweep exited None: it refused its arguments or an input record";
+    let stopped = "the run was stopped: deadline fired None, signal None";
+    let rows = [
+        ("defect", Some((INVALID, "run.json lacks its defect"))),
+        ("complete", Some((INCOMPLETE, UNMARKED))),
+        ("deadline_fired", Some((INCOMPLETE, stopped))),
+        ("signal", None),
+        ("sweep_exit", Some((INVALID, exit))),
+        ("scenario_row", Some((INVALID, ROW))),
+        ("status_exit", Some((INVALID, status.as_str()))),
+        ("confirm_dispatch", Some((INVALID, dispatch.as_str()))),
+        ("campaign_binary", Some((INVALID, HASHED))),
+    ];
+    for (key, verdict) in rows {
+        let run = Run::new("r-one");
+        let null = run.record_with(&format!(r#"{{"{key}": null}}"#));
+        assert_eq!(null.get(key), Some(&Value::Null), "{key}");
+        let absent = run.record_less(key);
+        assert_eq!(absent.get(key), None, "{key}");
+        let expected = verdict.map(|(code, detail)| (code, detail.to_owned()));
+        let mut evidence = run.opened(&null);
+        let check = |held: &mut super::Evidence| held.check(&scenario()).err().map(|v| told(&v));
+        assert_eq!(check(&mut evidence), expected, "{key}: null");
+        let judged = evidence.judged_as(absent, None, check);
+        assert_eq!(judged, expected, "{key}: absent");
+    }
 }
 
 #[test]
@@ -101,15 +216,13 @@ fn a_live_run_names_no_defect_and_a_control_names_one() {
 
 #[test]
 fn a_run_that_did_not_end_by_itself_is_incomplete_ahead_of_a_changed_row() {
-    let unmarked = "run.json does not mark the run complete: campaign sweep did not return by itself \
-                    or the evidence was not written";
     for changes in [
         r#"{"complete": false, "scenario_row": "x"}"#,
         r#"{"complete": 1}"#,
     ] {
         assert_eq!(
             checked(changes),
-            Some((INCOMPLETE, unmarked.to_owned())),
+            Some((INCOMPLETE, UNMARKED.to_owned())),
             "{changes}"
         );
     }
@@ -133,11 +246,10 @@ fn a_run_that_did_not_end_by_itself_is_incomplete_ahead_of_a_changed_row() {
     }
     let exit = checked(r#"{"sweep_exit": 4, "scenario_row": "x"}"#).expect("refused");
     assert_eq!(exit.0, INCOMPLETE);
-    let changed = invalid(r#"{"scenario_row": "x"}"#);
-    assert_eq!(
-        changed,
-        "the scenario row differs from the row the run started with"
-    );
+    for stale in ["x".to_owned(), "b".repeat(64)] {
+        let changes = format!(r#"{{"scenario_row": "{stale}"}}"#);
+        assert_eq!(invalid(&changes), ROW, "{stale}");
+    }
 }
 
 #[test]
@@ -168,8 +280,6 @@ fn a_complete_record_names_each_command_s_exit_the_dispatch_and_one_binary_diges
     for (changes, words) in rules {
         assert_eq!(invalid(changes), format!("{head}{words}"), "{changes}");
     }
-    let hashed =
-        "the campaign binary hashed otherwise after the last command than before the first";
     let digest = "a".repeat(64);
     let other = "b".repeat(64);
     let binaries = [
@@ -185,7 +295,7 @@ fn a_complete_record_names_each_command_s_exit_the_dispatch_and_one_binary_diges
     ];
     for binary in binaries {
         let changes = format!(r#"{{"campaign_binary": {binary}}}"#);
-        assert_eq!(invalid(&changes), format!("{head}{hashed}"), "{changes}");
+        assert_eq!(invalid(&changes), HASHED, "{changes}");
     }
 }
 
@@ -226,6 +336,14 @@ fn a_status_of_another_campaign_or_other_counts_is_invalid() {
     let sentence = "the status names campaign 'r-one' with counts {'restarts': 3.0}, and the run swept \
                     'r-one' with {'restarts': 3}";
     assert_eq!(told(&refused), (INVALID, sentence.to_owned()));
+    let (_run, mut evidence) = with_file(
+        "sweep-status.json",
+        r#"{"campaign": "r-two", "profiles": {}, "counts": {"restarts": 3}}"#,
+    );
+    let refused = evidence.status().expect_err("refused");
+    let sentence = "the status names campaign 'r-two' with counts {'restarts': 3}, and the run swept \
+                    'r-one' with {'restarts': 3}";
+    assert_eq!(told(&refused), (INVALID, sentence.to_owned()));
 }
 
 #[test]
@@ -247,20 +365,45 @@ fn a_suspect_line_names_its_key_profile_class_run_and_seed() {
     let good = r#"{"key": "k", "profile": "alpha", "class": "violation", "run": 0, "seed": 18446744073709551616}"#;
     let (_run, mut evidence) = with_file("suspects.jsonl", &format!("{good}\n"));
     assert_eq!(*evidence.suspects().expect("a formed line"), [value(good)]);
+    let long = "\u{e9}".repeat(100);
     let lines = [
-        r#"[1]"#,
-        r#"{"key": 1, "profile": "alpha", "class": "violation", "run": 0, "seed": 0}"#,
-        r#"{"key": "k", "profile": "alpha", "run": 0, "seed": 0}"#,
-        r#"{"key": "k", "profile": "alpha", "class": "violation", "run": -1, "seed": 0}"#,
-        r#"{"key": "k", "profile": "alpha", "class": "violation", "run": 0, "seed": true}"#,
+        (r#"[1]"#.to_owned(), "[1]".to_owned()),
+        (
+            r#"{"key": 1, "profile": "alpha", "class": "violation", "run": 0, "seed": 0}"#
+                .to_owned(),
+            "{'key': 1, 'profile': 'alpha', 'class': 'violation', 'run': 0, 'seed': 0}".to_owned(),
+        ),
+        (
+            r#"{"key": "k", "profile": 1, "class": "violation", "run": 0, "seed": 0}"#.to_owned(),
+            "{'key': 'k', 'profile': 1, 'class': 'violation', 'run': 0, 'seed': 0}".to_owned(),
+        ),
+        (
+            r#"{"key": "k", "profile": "alpha", "run": 0, "seed": 0}"#.to_owned(),
+            "{'key': 'k', 'profile': 'alpha', 'run': 0, 'seed': 0}".to_owned(),
+        ),
+        (
+            r#"{"key": "k", "profile": "alpha", "class": "violation", "run": -1, "seed": 0}"#
+                .to_owned(),
+            "{'key': 'k', 'profile': 'alpha', 'class': 'violation', 'run': -1, 'seed': 0}"
+                .to_owned(),
+        ),
+        (
+            r#"{"key": "k", "profile": "alpha", "class": "violation", "run": 0, "seed": true}"#
+                .to_owned(),
+            "{'key': 'k', 'profile': 'alpha', 'class': 'violation', 'run': 0, 'seed': True}"
+                .to_owned(),
+        ),
+        (format!(r#""{long}""#), "\u{e9}".repeat(80)),
+        (
+            format!(r#"{{"key": "{long}", "profile": 1}}"#),
+            format!("{{'key': '{}", "\u{e9}".repeat(71)),
+        ),
     ];
-    for line in lines {
+    for (line, shown) in lines {
         let (_run, mut evidence) = with_file("suspects.jsonl", &format!("{good}\n{line}\n"));
-        let (code, detail) = told(&evidence.suspects().expect_err("refused"));
-        assert_eq!(code, INVALID, "{line}");
+        let refused = told(&evidence.suspects().expect_err("refused"));
         let head = "suspects.jsonl holds a line without its key, profile, class, run or seed: ";
-        assert!(detail.starts_with(head), "{detail}");
-        assert!(detail.chars().count() <= head.len() + 80, "{detail}");
+        assert_eq!(refused, (INVALID, format!("{head}{shown}")), "{line}");
     }
 }
 
@@ -278,16 +421,29 @@ fn a_finding_stands_in_the_verified_or_the_held_form_and_once_in_its_form() {
         [value(verified), value(held)]
     );
     let neither = "findings.json holds the finding 'f' in neither the verified nor the held form";
+    let long = "\u{e9}".repeat(90);
+    let cut = format!(
+        "findings.json holds the finding '{}' in neither the verified nor the held form",
+        "\u{e9}".repeat(80)
+    );
+    let resolved = verified.replace("false", "true");
+    let other = held.replace("why", "another reason");
     let rows = [
         (r#"{"findings": {}}"#.to_owned(), "findings.json holds no list of findings"),
         (r#"{"findings": [1]}"#.to_owned(), "findings.json holds no list of findings"),
+        (r#"{"findings": [{"id": ""}, 1]}"#.to_owned(), "findings.json holds no list of findings"),
+        (r#"{"findings": [{"id": "f", "verified": {"kind": 1}, "resolved": false, "blocker": true}]}"#.to_owned(), neither),
+        (r#"{"findings": [{"id": "f", "verified": {"kind": "v"}, "resolved": false, "blocker": 1}]}"#.to_owned(), neither),
+        (r#"{"findings": [{"id": "f", "held": 1, "held_code": "c", "blocker": true}]}"#.to_owned(), neither),
+        (r#"{"findings": [{"id": "f", "held": "why", "held_code": null, "blocker": true}]}"#.to_owned(), neither),
+        (format!(r#"{{"findings": [{{"id": "{long}", "held": 1}}]}}"#), cut.as_str()),
         (r#"{"findings": [{"id": ""}]}"#.to_owned(), "findings.json holds a finding without its id"),
         (r#"{"findings": [{"id": "f", "verified": {"kind": "v"}, "resolved": 0, "blocker": true}]}"#.to_owned(), neither),
         (r#"{"findings": [{"id": "f", "verified": {"kind": "v"}, "resolved": true, "blocker": true, "held": "x"}]}"#.to_owned(), neither),
         (r#"{"findings": [{"id": "f", "held": "why", "held_code": "c", "blocker": false}]}"#.to_owned(), neither),
         (r#"{"findings": [{"id": "f", "held": "why", "held_code": "c", "blocker": true, "verified": null}]}"#.to_owned(), neither),
-        (format!(r#"{{"findings": [{verified}, {verified}]}}"#), "findings.json holds two verified findings 'f'"),
-        (format!(r#"{{"findings": [{held}, {verified}, {held}]}}"#), "findings.json holds two held findings 'f'"),
+        (format!(r#"{{"findings": [{verified}, {resolved}]}}"#), "findings.json holds two verified findings 'f'"),
+        (format!(r#"{{"findings": [{held}, {verified}, {other}]}}"#), "findings.json holds two held findings 'f'"),
     ];
     for (document, sentence) in rows {
         let (_run, mut evidence) = with_file("findings.json", &document);
@@ -310,6 +466,17 @@ fn the_history_holds_one_line_for_each_swept_profile() {
     let history = evidence.history().expect("one line");
     assert_eq!(history.get("alpha"), Some(&object(line)));
     assert_eq!(history.len(), 1);
+    let weighted = Run::new("r-one");
+    let other = r#"{"profile": "beta", "runs": {"first": 8, "next": 9}}"#;
+    weighted.write("history.jsonl", format!("{other}\n{line}\n").as_bytes());
+    let record = weighted.record_with(r#"{"profiles": ["alpha", "beta", "alpha"]}"#);
+    let history = weighted.opened(&record).history().expect("each name once");
+    let held: Vec<_> = history.into_iter().collect();
+    let lines = [
+        ("alpha".to_owned(), object(line)),
+        ("beta".to_owned(), object(other)),
+    ];
+    assert_eq!(held, lines);
     let sentence = "history.jsonl does not hold one line for each swept profile";
     for lines in [
         "",
