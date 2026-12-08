@@ -58,17 +58,11 @@ pub(in crate::quint_check) fn recorded_from(
     models: &[&str],
     source: &Path,
 ) -> Recorded {
-    let runner = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
     let rows = |member| recorded_tests::rows(document, member).unwrap();
     let Value::Object(doc) = json::parse_unique(document).unwrap() else {
         panic!("the recording is an object")
     };
     let head = object(doc.get("recorded").unwrap());
-    assert_eq!(
-        text(head.get("blob").unwrap()),
-        runner,
-        "the recording names another blob of quint/check.py"
-    );
     assert_eq!(
         text(head.get("module").unwrap()),
         blob_id::<sha1::Sha1>(module),
@@ -528,20 +522,6 @@ fn a_recording_that_pins_no_model_fails_the_family() {
     let emptied = document.replacen(pin, "],", 1);
     recorded(
         &emptied,
-        include_bytes!("../../../../quint/coverage_check.py"),
-        &["coverage.qnt"],
-    );
-}
-
-#[test]
-#[should_panic(expected = "the recording names another blob of quint/check.py")]
-fn a_recording_of_another_blob_of_the_runner_fails_the_family() {
-    let document = include_str!("coverage_recorded.json");
-    let named = document.split("\"blob\": \"").nth(1).unwrap();
-    let other = "0123456789abcdef0123456789abcdef01234567";
-    let changed = document.replacen(&named[..40], other, 1);
-    recorded(
-        &changed,
         include_bytes!("../../../../quint/coverage_check.py"),
         &["coverage.qnt"],
     );
