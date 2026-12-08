@@ -1,5 +1,3 @@
-//! Editing the runner, the family module or the model invalidates the recording's blob IDs.
-
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -263,7 +261,7 @@ fn named<'c>(cases: &'c [Case], name: &str) -> &'c CaseFields {
 }
 
 #[test]
-fn each_mutant_follows_its_own_recipe_or_its_run_s_with_the_run_s_settings() {
+fn original_mutants_use_their_runs_settings_and_the_selected_recipe() {
     let generated = generated();
     let mut own = 0;
     for &(name, run, property, mutations) in MUTANTS {
@@ -297,7 +295,7 @@ fn each_mutant_follows_its_own_recipe_or_its_run_s_with_the_run_s_settings() {
 }
 
 #[test]
-fn a_directed_run_twin_declares_no_trace_length_and_a_mutant_its_recipe_length_plus_one() {
+fn the_original_run_twins_leave_trace_unset_and_their_mutants_set_it_to_recipe_length_plus_one() {
     let generated = generated();
     for case in &generated {
         let f = case.fields();

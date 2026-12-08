@@ -294,8 +294,6 @@ fn run_settings(run: &str) -> Pairs {
         .map_or(&[], |&(_, settings)| settings)
 }
 
-/// `cases` returns cases in module order and takes witness names from `WITNESSES`.
-///
 /// # Errors
 ///
 /// `cases` returns `Refusal` for an unknown mutant run name or a case validation failure.
