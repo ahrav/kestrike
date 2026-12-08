@@ -106,6 +106,8 @@ fn a_control_credits_only_from_its_own_bound_log() {
     assert_eq!(flags(&unfailed), [true, true, false]);
     let outcome = format!("test {test} ... okay\nerror: {diagnostic}\n{FAILED}");
     assert_eq!(flags(&outcome), [true, true, true]);
+    let nameless = format!("{log}test  ... ok\ntest\u{a0}other ... ok\n");
+    assert_eq!(flags(&nameless), [true, true, true]);
 
     for passing in [
         format!("test {test} ... ok\nerror: {diagnostic}\n{FAILED}"),
