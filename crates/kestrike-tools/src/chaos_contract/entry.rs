@@ -10,8 +10,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
-use crate::chaos_contract::project::{claim, resolved};
-use crate::chaos_contract::reads::{Refusal, load, read_text};
+use crate::chaos_contract::project::claim;
+use crate::chaos_contract::reads::{Refusal, load, read_text, resolved};
 use crate::chaos_contract::{Arguments, Checker};
 use crate::classes::compiled;
 use crate::environ::Environ;
