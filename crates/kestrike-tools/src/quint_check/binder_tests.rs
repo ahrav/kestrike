@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use super::super::dispatch::DETECT_WITNESS_REPLAY;
 use super::super::{Case, DISPATCH, Expected};
 use super::*;
 
@@ -138,6 +139,22 @@ fn the_replay_binds_the_committed_traces_of_its_declaration() {
         argv(&replay, None),
         forms::replay_argv("bind::replay_tests::generated_traces_replay")
     );
+}
+
+#[test]
+fn a_replay_under_the_detect_witness_name_is_refused_ahead_of_the_input_read() {
+    let mut f = named("binder-replay").fields().clone();
+    f.name = DETECT_WITNESS_REPLAY.into();
+    let reserved = Case::try_from(f).unwrap();
+    let refusal = "detect-witness-replay: the binder replay requires committed traces";
+    let traces = DISPATCH.replay_traces(&reserved);
+    assert_eq!(traces.unwrap_err().to_string(), refusal);
+    let steps = DISPATCH.replay_steps(&reserved);
+    assert_eq!(steps.unwrap_err().to_string(), refusal);
+    let absent = source().join("absent");
+    assert!(!absent.exists());
+    let texts = DISPATCH.inputs(&reserved, &absent);
+    assert_eq!(texts.unwrap_err().to_string(), refusal);
 }
 
 #[test]
