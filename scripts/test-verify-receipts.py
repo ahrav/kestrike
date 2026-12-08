@@ -4945,9 +4945,11 @@ class Aggregate(unittest.TestCase):
 
     def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
         self.fast()
+        self.barriers()
         scan_tool_binary.cache_clear()
         self.addCleanup(scan_tool_binary.cache_clear)
         with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), \
+                mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}), \
                 mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), mock.patch.object(verify.atexit, "register") as register:
             complete, lanes, _ = self.verdict("schedule")
         self.assertIn("workspace", lanes)
@@ -4962,16 +4964,30 @@ class Aggregate(unittest.TestCase):
             scan_tool_document("scan-tag-compare", ["limits"])
         self.assertEqual((str(raised.exception).startswith("scan-tag-compare exited 0: "), time.monotonic() - started < 30), (True, True))
 
-    def test_the_parent_builds_the_tool_for_a_selected_barrier_lane_alone_and_counts_no_link(self):
+    def test_the_parent_builds_the_tool_for_a_selected_barrier_artifact_with_a_report_alone_and_counts_no_link(self):
         def built():
             calls.append(lanes)
-        for selected, name, link, count in ((True, "evidence-barriers-7-1", False, 1), (True, "evidence-barriers-7-1", True, 0),
-                                            (False, "evidence-barriers-7-1", False, 0), (True, "other", False, 1)):
-            calls, lanes = [], Path(tempfile.mkdtemp(dir=self.tmp.name))
-            (lanes / name).symlink_to(self.lanes, target_is_directory=True) if link else (lanes / name).mkdir()
+        for selected, name, link, report, count in ((True, "evidence-barriers-7-1", False, True, 1), (True, "evidence-barriers-7-1", True, True, 0),
+                                                    (False, "evidence-barriers-7-1", False, True, 0), (True, "other", False, True, 0),
+                                                    (True, "evidence-barriers-7-1", False, False, 0)):
+            calls, lanes, real = [], Path(tempfile.mkdtemp(dir=self.tmp.name)), Path(tempfile.mkdtemp(dir=self.tmp.name))
+            (real / "report.json").write_text("{}") if report else None
+            (lanes / name).symlink_to(real, target_is_directory=True) if link else real.rename(lanes / name)
             with mock.patch.object(verify, "scan_tool_binary", built), mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers") if selected else verify.FAST_JOBS):
                 verify.aggregate(lanes, "schedule", expected("1"), self.INVENTORY)
-            self.assertEqual(len(calls), count, (selected, name, link))
+            self.assertEqual(len(calls), count, (selected, name, link, report))
+
+    def test_a_selected_barrier_artifact_gets_the_parent_s_build_after_the_other_artifacts_and_is_judged_in_its_fork(self):
+        self.fast()
+        self.barriers()
+        events, start = [], verify.contained
+        with mock.patch.object(verify, "scan_tool_binary", lambda: events.append("build")), \
+                mock.patch.object(verify, "contained", lambda call, what, seconds=None: events.append(what) or start(call, what, seconds)), \
+                mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
+            complete, lanes, _ = self.verdict("schedule")
+        reads = [event for event in events if event.startswith("reading ")]
+        self.assertEqual((events.count("build"), reads[-1], events.index("build") + 1), (1, "reading evidence-barriers-7-1", events.index(reads[-1])))
+        self.assertTrue(lanes["barriers"]["complete"], lanes["barriers"])
 
     def test_a_lane_that_needs_no_tool_is_judged_without_a_build_where_no_barrier_receipt_is_eligible(self):
         self.lane("evidence-workspace-7-1", "workspace")

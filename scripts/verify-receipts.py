@@ -4074,14 +4074,19 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
-    if any(job in ("barriers",) for job, _ in domains) and lanes.is_dir() and any(path.is_dir() and not path.is_symlink() for path in lanes.iterdir()):
-        scan_tool_binary.seconds = min(900, ends - time.monotonic())
-        scan_tool_binary()
-    for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
+    tools = any(job == "barriers" for job, _ in domains)
+
+    def judged_by_tool(path):
+        """Whether the fork of `ingest` judges `path` with the tool: a selected barrier artifact with a report, no link."""
+        return tools and path.name.startswith("evidence-barriers-") and not path.is_symlink() and (path / "report.json").is_file()
+    for evidence in sorted((path for path in lanes.iterdir() if path.is_dir()), key=lambda path: (judged_by_tool(path), path)) if lanes.is_dir() else []:
         left = ends - time.monotonic()
         if left <= 0:
             refused[evidence.name] = f"the aggregate's {AGGREGATE_SECONDS} s ran out before the artifact was read"
             continue
+        if judged_by_tool(evidence):
+            scan_tool_binary.seconds = min(900, left)
+            scan_tool_binary()
         try:
             read = contained(lambda evidence=evidence: ingest(evidence, expected), f"reading {evidence.name}",
                              min(REJUDGE_SECONDS, left))
