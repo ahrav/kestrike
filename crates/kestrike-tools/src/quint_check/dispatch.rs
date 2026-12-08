@@ -194,7 +194,9 @@ impl Dispatch {
             };
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
-        if f.command == Command::Replay && family.binds_traces {
+        if f.command == Command::Replay
+            && (family.binds_traces || f.name == "detect-witness-replay")
+        {
             return Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",
                 f.name, f.family
