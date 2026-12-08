@@ -111,4 +111,6 @@ mod configuration;
 #[path = "facts_tests.rs"]
 mod facts;
 #[cfg(test)]
+mod replay_tests;
+#[cfg(test)]
 mod surface_tests;

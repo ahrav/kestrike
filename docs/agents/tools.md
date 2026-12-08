@@ -749,6 +749,12 @@ The judgment's codes: 0 credited, 1 an outcome mismatch, 2 a tool failure, 3 an 
 judge reads each evidence file once, refuses a link at an evidence name and a file above 1 GiB, and
 reads a FIFO as no regular file.
 
+The cases of `crates/kestrike-tools/src/kani/replay_tests.rs` hold the tool, through its library entry
+and through its root as the binary starts it, to the rows of
+`crates/kestrike-tools/src/kani/replay_recorded.json`, which a recorder kept outside the tree wrote from
+the starts of the judge's Python file at the commit and blob the document's head names, with the
+recorder's SHA-256 as `recorder`, its method as `method` and each mark of a recorded text under `marks`.
+
 ## The bounded start
 
 ```sh
