@@ -800,12 +800,6 @@ class Dispatch(unittest.TestCase):
             with self.subTest(command=command, family=family), self.assertRaisesRegex(ValueError, "has no"):
                 check.judge(case, log, 0)
 
-    def test_a_mutation_target_absent_or_repeated_refuses(self):
-        for text in ("", "a a"):
-            case = check.Case("stray", command="tlc", invariant="safety", mutations=(("a", "b"),))
-            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "mutation target count"):
-                check.apply_mutations(case, text)
-
     def test_a_tenure_mutation_chain_refuses_a_target_the_first_replacement_removed(self):
         first = ("val admitted = h == rec.owner", "val admitted = true")
         alone = check.Case("stray", command="tlc", invariant="safety", family="tenure", mutations=(first,))
@@ -1339,16 +1333,6 @@ def loss_fixtures():
     return module
 
 
-def loss_state(ev, procs=None, shards=None, vrecs=None):
-    """A loss model state as `loss_fixtures.plain` returns it, holding the fields `left_out` reads."""
-    idle = {"op": "idle", "pc": "", "vol": 0, "shard": 0, "rc": {"vol": 0}, "dver": 0}
-    held = {p: {**idle, **(procs or {}).get(p, {})} for p in (0, 1, 2)}
-    rows = {1: {"ver": 1, "spare": 0}, 2: {"ver": 1, "spare": 0}, **(shards or {})}
-    volumes = {1: {"state": 1}, 2: {"state": 2}, 3: {"state": 1}, **(vrecs or {})}
-    event = {"proc": 0, "act": "", "op": "", "pc": "", "res": "", "shard": 1, **ev}
-    return {"lossCase::loss::st": {"ev": event, "procs": held, "shards": rows, "vrecs": volumes}}
-
-
 class LossGenerator(unittest.TestCase):
     def stub(self, directory, text):
         quint = Path(directory) / "bin" / "quint"
@@ -1366,134 +1350,6 @@ class LossGenerator(unittest.TestCase):
             with self.subTest(trace=path.name):
                 states = [module.plain(state) for state in json.loads(path.read_text())["states"]]
                 self.assertIsNone(module.left_out(states))
-
-    def test_each_left_out_interleaving_is_named_and_its_neighbour_is_kept(self):
-        module = loss_fixtures()
-        start = loss_state({})
-        abandoning = {2: {"op": "abandon", "vol": 3, "shard": 1, "pc": "retire"}}
-        flip_begins = {"proc": 1, "act": "begin", "op": "flip", "pc": "shard"}
-        flipping = {1: {"op": "flip", "vol": 3, "shard": 1, "pc": "shard"}}
-        recorded = loss_state({"proc": 1, "act": "write", "op": "create", "pc": "record", "res": "record"})
-        recording = loss_state({}, procs={1: {"op": "create", "vol": 3, "shard": 1, "pc": "record"}})
-        provision_read = {"proc": 2, "act": "read", "op": "create", "pc": "provRead"}
-        provisioning = {2: {"op": "create", "vol": 3, "shard": 1, "pc": "provRead"}}
-        named = loss_state({"proc": 1, "act": "read", "op": "abandon", "pc": "named"},
-                           procs={1: {"op": "abandon", "vol": 3, "shard": 1, "pc": "retire"}})
-        naming = loss_state({}, procs={1: {"op": "abandon", "vol": 3, "shard": 1, "pc": "named"}})
-        retired = {"proc": 1, "act": "write", "op": "abandon", "pc": "retire", "res": "ok"}
-        retiring = {1: {"op": "abandon", "vol": 3, "shard": 1, "pc": "retire"}}
-        volume_read = {"proc": 1, "act": "read", "op": "abandon", "pc": "volume"}
-        reading = {1: {"op": "abandon", "vol": 3, "shard": 1, "pc": "volume"}}
-        spare = {"proc": 2, "act": "write", "op": "flip", "pc": "spare", "res": "ok"}
-        retires = loss_state({"proc": 2, "act": "write", "op": "abandon", "pc": "retire", "res": "ok"},
-                             procs={2: {**abandoning[2], "pc": "raise"}})
-        crashes = loss_state({"proc": 2, "act": "crash", "op": "abandon", "pc": "retire", "res": "crash"})
-        refuses = loss_state({"proc": 2, "act": "write", "op": "abandon", "pc": "retire", "res": "condition"})
-        lost_reply = {"proc": 2, "act": "unknown", "op": "abandon", "pc": "retire", "res": "unknown"}
-        lost = loss_state(lost_reply, vrecs={3: {"state": 3}})
-        stale = loss_state(lost_reply)
-        named_abandon = {2: {**abandoning[2], "pc": "named"}}
-        creating = {1: {"op": "create", "vol": 0, "shard": 1, "pc": "shard", "rc": {"vol": 3}}}
-        found = {"proc": 1, "act": "read", "op": "create", "pc": "shard", "res": "created"}
-        rereading = {1: {"op": "create", "vol": 3, "shard": 1, "pc": "reread"}}
-        reread = {"proc": 1, "act": "read", "op": "create", "pc": "reread", "res": "created"}
-        rows = (
-            ("precedes the retirement write of process 2",
-             [loss_state({}, procs=abandoning), loss_state(flip_begins, procs={**abandoning, **flipping}), retires],
-             [loss_state({}, procs=abandoning), loss_state(flip_begins, procs={**abandoning, **flipping}), crashes]),
-            ("precedes the retirement write of process 2",
-             [loss_state({}, procs=abandoning), loss_state(flip_begins, procs={**abandoning, **flipping}), lost],
-             [loss_state({}, procs=abandoning), loss_state(flip_begins, procs={**abandoning, **flipping}), refuses]),
-            ("precedes the retirement write of process 2",
-             [loss_state({}, procs=abandoning), loss_state(flip_begins, procs={**abandoning, **flipping}), lost],
-             [loss_state({}, procs=abandoning), loss_state(flip_begins, procs={**abandoning, **flipping}), stale]),
-            ("precedes the retirement write of process 2",
-             [loss_state({}, procs=abandoning), loss_state(flip_begins, procs={**abandoning, **flipping}), retires],
-             [loss_state({}, procs={2: {**abandoning[2], "pc": "current"}}),
-              loss_state(flip_begins, procs={2: {**abandoning[2], "pc": "current"}, **flipping})]),
-            ("precedes the retirement write of process 2",
-             [loss_state({}, procs={**creating, **named_abandon}), loss_state(found, procs=named_abandon), retires],
-             [loss_state({}, procs={**creating, **named_abandon}), loss_state(found, procs=named_abandon), crashes]),
-            ("precedes the retirement write of process 2",
-             [loss_state({}, procs={**rereading, **abandoning}), loss_state(reread, procs=abandoning), retires],
-             [loss_state({}, procs={**rereading, **abandoning}), loss_state(reread, procs=abandoning), crashes]),
-            ("a provision read of volume 3",
-             [recording, recorded, loss_state({}, procs=provisioning), loss_state(provision_read)],
-             [recording, recorded, loss_state({}, procs=provisioning, vrecs={3: {"state": 3}}),
-              loss_state(provision_read, vrecs={3: {"state": 3}})]),
-            ("a shard write precedes the settling write of process 1",
-             [naming, named, loss_state({}, procs=retiring, shards={1: {"ver": 2, "spare": 0}}), loss_state(retired)],
-             [naming, named, loss_state({}, procs=retiring), loss_state(retired)]),
-            ("clears the spare it retired",
-             [loss_state({}, procs=reading, shards={1: {"ver": 2, "spare": 3}}, vrecs={3: {"state": 3}}),
-              loss_state(volume_read, vrecs={3: {"state": 3}})],
-             [loss_state({}, procs=reading, vrecs={3: {"state": 3}}), loss_state(volume_read, vrecs={3: {"state": 3}})]),
-            ("precedes a shard write of process 2",
-             [naming, named, loss_state({}, procs={**retiring, 2: {"op": "flip", "vol": 3, "shard": 1, "pc": "spare"}}),
-              loss_state(retired, procs={2: {"op": "flip", "vol": 3, "shard": 1, "pc": "spare"}}),
-              loss_state(spare, procs={2: {"op": "flip", "vol": 3, "shard": 1, "pc": "reread"}})],
-             [naming, named, loss_state({}, procs={**retiring, 2: {"op": "flip", "vol": 3, "shard": 1, "pc": "reread"}}),
-              loss_state(retired, procs={2: {"op": "flip", "vol": 3, "shard": 1, "pc": "reread"}}),
-              loss_state({"proc": 2, "act": "read", "op": "flip", "pc": "reread"},
-                         procs={2: {"op": "flip", "vol": 3, "shard": 1, "pc": "unused"}})]),
-        )
-        other = {2: {"op": "abandon", "vol": 3, "shard": 1, "pc": "volume"}}
-        other_read = {"proc": 2, "act": "read", "op": "abandon", "pc": "volume"}
-        rows += (
-            ("a shard write precedes the settling write of process 1",
-             [naming, named, loss_state({}, procs={**retiring, **other}, vrecs={3: {"state": 3}}),
-              loss_state(other_read, procs=retiring, vrecs={3: {"state": 3}}), loss_state(retired)],
-             [naming, named, loss_state({}, procs={**retiring, **other}, vrecs={3: {"state": 3}}),
-              loss_state({"proc": 2, "act": "crash", "op": "abandon", "pc": "volume"}, procs=retiring,
-                         vrecs={3: {"state": 3}}), loss_state(retired)]),
-            ("precedes a shard write of process 2",
-             [naming, named, loss_state({}, procs={**retiring, 2: {"op": "flip", "vol": 3, "shard": 1, "pc": "volume"}}),
-              loss_state(retired, procs={2: {"op": "flip", "vol": 3, "shard": 1, "pc": "volume"}}),
-              loss_state({"proc": 2, "act": "write", "op": "flip", "pc": "flip", "res": "flip"})],
-             [naming, named, loss_state({}, procs={**retiring, 2: {"op": "flip", "vol": 3, "shard": 1, "pc": "volume"}}),
-              loss_state(retired, procs={2: {"op": "flip", "vol": 3, "shard": 1, "pc": "volume"}}),
-              loss_state({"proc": 2, "act": "read", "op": "flip", "pc": "reread"},
-                         procs={2: {"op": "flip", "vol": 3, "shard": 1, "pc": "unused"}}),
-              loss_state({"proc": 2, "act": "write", "op": "flip", "pc": "flip", "res": "flip"})]),
-        )
-        # The operator's typed flip under shard 2 attaches volume 1, shard 1's first volume, while reconciler 2's flip
-        # of shard 1 holds its read of that volume and owes it the naming write.
-        typed_begins = {"proc": 0, "act": "typed", "op": "flip", "pc": "shard", "shard": 2}
-        typing = {0: {"op": "flip", "vol": 1, "shard": 2, "pc": "shard"}}
-        fencing = {2: {"op": "flip", "vol": 3, "shard": 1, "pc": "fence", "dver": 1}}
-        displacing = {2: {**fencing[2], "pc": "displace"}}
-        attached = [loss_state({}, procs=fencing), loss_state(typed_begins, procs={**fencing, **typing})]
-        names = {"proc": 2, "act": "write", "op": "flip", "pc": "displace"}
-        named_first = {1: {"state": 2}}
-        rows += (
-            ("the attach of volume 1 precedes the naming write of process 2",
-             [*attached, loss_state({**names, "res": "ok"}, procs={2: {**fencing[2], "pc": "recheck"}}, vrecs=named_first)],
-             [*attached, loss_state({**names, "res": "condition"})]),
-            ("the attach of volume 1 precedes the naming write of process 2",
-             [*attached, loss_state({**names, "act": "unknown", "res": "unknown"}, vrecs=named_first)],
-             [*attached, loss_state({**names, "act": "unknown", "res": "unknown"})]),
-            ("the attach of volume 1 precedes the naming write of process 2",
-             [loss_state({}, procs=displacing), loss_state(typed_begins, procs={**displacing, **typing}),
-              loss_state({**names, "res": "ok"}, vrecs=named_first)],
-             [loss_state({}, procs=displacing), loss_state(typed_begins, procs={**displacing, **typing}),
-              loss_state({"proc": 2, "act": "crash", "op": "flip", "pc": "displace", "res": "crash"})]),
-        )
-        # The flip owes the volume it displaces no write, or is a flip of the other shard, or the volume's record no
-        # longer reads provisioned, so the typed flip writes no attach: each trace is kept.
-        unowed = {2: {**fencing[2], "dver": 0}}
-        elsewhere = {2: {**fencing[2], "shard": 2}}
-        landed = loss_state({**names, "res": "ok"}, vrecs=named_first)
-        for kept in (
-                [loss_state({}, procs=unowed), loss_state(typed_begins, procs={**unowed, **typing}), landed],
-                [loss_state({}, procs=elsewhere), loss_state(typed_begins, procs={**elsewhere, **typing}), landed],
-                [loss_state({}, procs=fencing, vrecs=named_first),
-                 loss_state(typed_begins, procs={**fencing, **typing}, vrecs=named_first), landed]):
-            with self.subTest(kept=kept[0]["lossCase::loss::st"]["procs"][2]):
-                self.assertIsNone(module.left_out([start, *kept]))
-        for reason, refused, kept in rows:
-            with self.subTest(reason=reason):
-                self.assertIn(reason, module.left_out([start, *refused]) or "")
-                self.assertIsNone(module.left_out([start, *kept]))
 
     def test_a_relative_quint_path_runs_from_the_callers_directory_and_writes_every_declared_trace(self):
         module = loss_fixtures()

@@ -68,6 +68,8 @@ pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
 pub type InputTexts = Vec<(String, String)>;
 type Argv = fn(&Case, &OsStr, &Path, Option<u16>, Option<&str>) -> Result<Vec<OsString>, Refusal>;
 
+pub(super) const DETECT_WITNESS_REPLAY: &str = "detect-witness-replay";
+
 /// Co-registered members of a group share one static module and its interleaved generator.
 pub(super) struct Module {
     /// Source-relative UTF-8 model; the generator receives its text with normalized line endings.
@@ -88,7 +90,18 @@ pub struct Family {
 /// Registration names must be unique and strictly ascending for binary lookup.
 pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
-pub const DISPATCH: Dispatch = Dispatch(&[("coverage", &super::coverage::FAMILY)]);
+pub const DISPATCH: Dispatch = Dispatch(&[
+    ("burst", &super::burst::FAMILY),
+    ("coverage", &super::coverage::FAMILY),
+    ("gate", &super::gate::FAMILY),
+    ("grace", &super::grace::FAMILY),
+    ("lookup", &super::lookup::FAMILY),
+    ("reclaim", &super::reclaim::FAMILY),
+    ("register", &super::register::FAMILY),
+    ("session", &super::session::FAMILY),
+    ("settle", &super::settle::FAMILY),
+    ("watchdog", &super::watchdog::FAMILY),
+]);
 
 /// Ordered cases and the normalized witness texts from their load.
 pub struct LoadedCases<'d> {
@@ -156,6 +169,7 @@ impl Dispatch {
     }
 
     /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
+    /// A replay named [`DETECT_WITNESS_REPLAY`] requires committed traces in every family.
     pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         let family = self.family_checks(case)?;
         let f = case.fields();
@@ -185,7 +199,8 @@ impl Dispatch {
             };
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
-        if f.command == Command::Replay && family.binds_traces {
+        if f.command == Command::Replay && (family.binds_traces || f.name == DETECT_WITNESS_REPLAY)
+        {
             return Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",
                 f.name, f.family

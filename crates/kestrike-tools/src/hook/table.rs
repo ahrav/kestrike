@@ -215,6 +215,7 @@ pub const ORDER: [Row; 12] = [
             "--lib",
             "--",
             "tla_check::",
+            "judge_tlc::",
         ],
         held: Some(TLA_CHECK),
         tools_target: true,
@@ -389,13 +390,20 @@ const SUITE_READS: [&str; 4] = [
     "verification/obligations.json",
 ];
 
-/// The directory of the TLC runner's library module, which holds its unit cases and the recorded
-/// documents they replay. A change at or under it runs the module's cases at any tip.
-const TLA_CHECK_OWN: [&str; 1] = ["crates/kestrike-tools/src/tla_check/"];
+/// The directories of the TLC runner's library module and of the TLC judge's, which hold their unit
+/// cases and the recorded documents they replay. A change at or under one runs the cases of both at any
+/// tip.
+const TLA_CHECK_OWN: [&str; 2] = [
+    "crates/kestrike-tools/src/judge_tlc/",
+    "crates/kestrike-tools/src/tla_check/",
+];
 
-/// The cases read the runner script, whose blob each recording names, the four base configurations,
-/// the eight models named by the definitions recording, and the checker's declaration of its cases.
-const TLA_CHECK_READS: [&str; 14] = [
+/// The files of the tree the cases of both modules read: the judge script and the runner script, whose
+/// blob ids the recorded documents name and the cases compare with the tree's, the four base
+/// configurations, the eight models named by the definitions recording, and the checker's declaration
+/// of its cases.
+const TLA_CHECK_READS: [&str; 15] = [
+    "scripts/judge-tlc.py",
     "tla/check.py",
     "tla/Device.cfg",
     "tla/Device.tla",
@@ -412,8 +420,8 @@ const TLA_CHECK_READS: [&str; 14] = [
     "verification/tlc/expected.json",
 ];
 
-/// `tla_check_own` holds for a path at or under the directory of [`TLA_CHECK_OWN`], a change to which
-/// runs the module's cases at any tip.
+/// `tla_check_own` holds for a path at or under a directory of [`TLA_CHECK_OWN`], a change to which
+/// runs the cases of both modules at any tip.
 pub(super) fn tla_check_own(path: &str) -> bool {
     at_or_under(&TLA_CHECK_OWN, path)
 }
@@ -516,8 +524,9 @@ impl Default for Held {
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
 /// The suite tool's cases run the same way: at any tip for a change at or under the tool's directory or
 /// the cases' directory, and at a tip that holds them for a change to a file they read.
-/// The cases of the TLC runner's library module run the same way: at any tip for a change at or under
-/// the module's directory, and at a tip that holds them for a change to a file they read.
+/// The cases of the TLC runner's and the TLC judge's library modules run the same way: at any tip for a
+/// change at or under either module's directory, and at a tip that holds them for a change to a file
+/// they read.
 /// A changed path for which [`links_own`] holds selects `Check::LinksSelfTest` at any tip, and a changed
 /// path at or under the directory of [`LINKS_RULES`] selects `Check::Links`.
 pub fn checks_for<S: AsRef<str>>(

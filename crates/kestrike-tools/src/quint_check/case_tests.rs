@@ -29,10 +29,10 @@ pub(super) fn text(v: &Value) -> &str {
     };
     t.to_str().unwrap()
 }
-fn texts(v: &Value) -> Vec<String> {
+pub(super) fn texts(v: &Value) -> Vec<String> {
     array(v).iter().map(|v| text(v).into()).collect()
 }
-fn pairs(v: &Value) -> Vec<(String, String)> {
+pub(super) fn pairs(v: &Value) -> Vec<(String, String)> {
     array(v)
         .iter()
         .map(|v| {
@@ -43,7 +43,7 @@ fn pairs(v: &Value) -> Vec<(String, String)> {
         })
         .collect()
 }
-fn settings(v: &Value) -> Settings {
+pub(super) fn settings(v: &Value) -> Settings {
     let mut result = Settings::default();
     for (key, v) in object(v).iter() {
         result.insert(key.to_str().unwrap().into(), text(v).into());
