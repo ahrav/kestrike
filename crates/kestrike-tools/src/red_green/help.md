@@ -187,7 +187,11 @@ the command reads the record between its steps and at pauses of at most 20 ms
 while it waits. On a signal before the legs end, the command sends a running
 runner SIGTERM, which stops the runner's supervised process group, waits for
 the runner to exit and both its streams to end, removes the worktrees and
-exits 128 plus the signal number with no result line and no `receipt.json`. A
+exits 128 plus the signal number with no result line and no `receipt.json`.
+Where the runner answers that SIGTERM with exit 2 and a verdict that opens
+with `rejected input: supervise: the group of`, its supervised group could
+not be stopped: the command removes the worktrees and exits 1 with the line
+`red-green: the runner could not stop its process group: VERDICT`. A
 Git step before the legs end, outside the steps named below, is killed on a
 signal. A signal that
 lands while the temporary directory, a worktree or the overlay is being
