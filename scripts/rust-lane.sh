@@ -1425,9 +1425,9 @@ rc11() {
   unset HERDLIB
   work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rc11.XXXXXX")
   cd "$work"
-  step identity python3 "$root/scripts/judge-rc11.py" identity --herd7 "$herd" --libdir "$(herd7 -libdir)" \
+  step identity bash "$root/scripts/tool.sh" judge-rc11 identity --herd7 "$herd" --libdir "$(herd7 -libdir)" \
     --evidence "$EVIDENCE"
-  mapfile -t options < <(python3 "$root/scripts/judge-rc11.py" options)
+  mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 options)
   mkdir -p "$EVIDENCE/graphs"
   # The judge reads herd-<test>.argv, so the record and the run share one array.
   for test in "$root"/verification/rc11/litmus/*.litmus; do
@@ -1441,7 +1441,7 @@ rc11() {
   cd "$root"
   lock_check
   code=0
-  python3 scripts/judge-rc11.py judge --evidence "$EVIDENCE" > /dev/null || code=$?
+  bash scripts/tool.sh judge-rc11 judge --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the RC11 judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
