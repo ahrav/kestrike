@@ -51,34 +51,34 @@ static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     }
 });
 
-fn items(value: &Value) -> &[Value] {
+pub(in crate::verus) fn items(value: &Value) -> &[Value] {
     match value {
         Value::Array(items) => items,
         other => panic!("an array, not {other:?}"),
     }
 }
 
-fn members(value: &Value) -> &Object {
+pub(in crate::verus) fn members(value: &Value) -> &Object {
     match value {
         Value::Object(members) => members,
         other => panic!("an object, not {other:?}"),
     }
 }
 
-fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
+pub(in crate::verus) fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
     object
         .get(key)
         .unwrap_or_else(|| panic!("the object holds {key}"))
 }
 
-fn utf8(value: &Value) -> &str {
+pub(in crate::verus) fn utf8(value: &Value) -> &str {
     match value {
         Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
         other => panic!("a string, not {other:?}"),
     }
 }
 
-fn count(value: &Value) -> usize {
+pub(in crate::verus) fn count(value: &Value) -> usize {
     match value {
         Value::Integer(integer) => integer.to_string().parse().expect("a count fits a usize"),
         other => panic!("an integer, not {other:?}"),
