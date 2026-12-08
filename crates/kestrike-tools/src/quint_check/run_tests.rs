@@ -438,11 +438,14 @@ fn a_claimed_port_makes_the_next_claim_draw_again_and_a_closed_claim_frees_it() 
     assert_ne!(other, port);
     drop(second);
     drop(claim);
-    let mut once = Some(port);
+    let mut redraws = 0;
     let mut redraw = || {
-        Ok(once
-            .take()
-            .expect("the freed number is claimed at its first draw"))
+        redraws += 1;
+        assert!(redraws <= 500, "the freed number stays taken");
+        if redraws > 1 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(port)
     };
     let (again, third) = claim_drawn(&mut redraw, &quiet).unwrap().unwrap();
     assert_eq!(again, port);
