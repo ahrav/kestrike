@@ -1019,15 +1019,15 @@ fn a_list_read_back_from_a_file_keeps_its_bytes_and_its_faults() {
     assert_eq!(read, 5);
 }
 
-/// `held_block` cuts from `script` the lines from the one line that starts with `head` through each
+/// `held_block` cuts from `text` the lines from the one line that starts with `head` through each
 /// following line that is blank or indented deeper than `head`, trailing blank lines dropped, and
 /// gives `None` where no line starts with `head`.
 ///
 /// # Panics
 ///
 /// `held_block` panics where two lines start with `head`.
-fn held_block(script: &str, head: &str) -> Option<String> {
-    let lines: Vec<&str> = script.split('\n').collect();
+fn held_block(text: &str, head: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split('\n').collect();
     let starts: Vec<usize> = (0..lines.len())
         .filter(|&at| lines[at].starts_with(head))
         .collect();
@@ -1055,6 +1055,15 @@ fn held_digest(texts: &[&str]) -> String {
     kestrike_tools::python::hexdigest(&bytes)
 }
 
+const HELD_HEADS: [&str; 6] = [
+    "    def test_each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault(",
+    "SUBJECTS = ",
+    "def regular_bytes(",
+    "def subject_faults(",
+    "def subject_text(",
+    "def subject_list(",
+];
+
 #[test]
 fn each_held_text_is_the_block_its_head_cuts_and_the_texts_give_the_recorded_digest() {
     let held: Vec<(String, String)> = match rule::member(rule::head(), "held") {
@@ -1067,12 +1076,14 @@ fn each_held_text_is_the_block_its_head_cuts_and_the_texts_give_the_recorded_dig
             .collect(),
         other => panic!("held is a list, not {other:?}"),
     };
-    assert!(held.iter().any(|(head, _)| head == "def subject_faults("));
+    let heads: Vec<&str> = held.iter().map(|(head, _)| head.as_str()).collect();
+    assert_eq!(heads, HELD_HEADS);
     let texts: Vec<&str> = held.iter().map(|(_, text)| text.as_str()).collect();
     let recorded = rule::utf8(rule::string(rule::head(), "held_sha256"));
     assert_eq!(held_digest(&texts), recorded);
+    let joined = texts.join("\n\n\n");
     for (head, text) in &held {
-        assert_eq!(held_block(text, head).as_ref(), Some(text), "{head:?}");
+        assert_eq!(held_block(&joined, head).as_ref(), Some(text), "{head:?}");
     }
 }
 
