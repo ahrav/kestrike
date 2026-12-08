@@ -771,7 +771,7 @@ standard error and exit 2; a failed write to standard output exits 120.
 
 The judgment's codes: 0 credited, 1 an outcome mismatch, 2 a tool failure, 3 an interrupted run. The
 judge reads each evidence file once, refuses a link at an evidence name and a file above 1 GiB, and
-reads a FIFO as no regular file.
+reads a FIFO, a socket or a device as no regular file from its status, ahead of any open.
 
 The cases of `crates/kestrike-tools/src/kani/replay_tests.rs` hold the tool, through its library entry
 and through `bash scripts/tool.sh judge-kani` started in a checkout the cases make, to the rows of

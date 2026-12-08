@@ -1,9 +1,11 @@
 //! The reader of a Kani run's evidence directory.
 //!
 //! [`Evidence`] keeps the first successful [`Entry`] of each name, so a judgment and the receipt it
-//! derives hash the bytes the judgment read. The directory itself may be a link; the reader opens
-//! the name below it with `O_NOFOLLOW` and `O_NONBLOCK`, so it refuses a link at the name before any
-//! read and tells a FIFO from a file without blocking on the open.
+//! derives hash the bytes the judgment read. The directory itself may be a link; the reader takes
+//! the type of the name below it from the name's own status, so a link at the name is refused and
+//! a FIFO, a socket, a device or a directory reads as [`Entry::Irregular`] before any open. It
+//! opens a regular file with `O_NOFOLLOW` and `O_NONBLOCK`, which refuse a link and return from a
+//! FIFO that took the name between the status and the open.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -179,17 +181,26 @@ fn gone(error: &io::Error) -> bool {
 
 fn read_entry(directory: &Path, name: &OsStr) -> Result<Entry, Error> {
     let shown = Text::from_os(name);
+    let link = || {
+        tool_failure(format!(
+            "{shown} is a symbolic link in the evidence directory"
+        ))
+    };
+    let path = directory.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(found) if found.file_type().is_symlink() => return Err(link()),
+        Ok(found) if !found.is_file() => return Ok(Entry::Irregular),
+        Ok(_) => {}
+        Err(error) if gone(&error) => return Ok(Entry::Absent),
+        Err(error) => return Err(Error::Os(error)),
+    }
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(directory.join(name));
+        .open(path);
     let file = match opened {
         Ok(file) => file,
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
-            return Err(tool_failure(format!(
-                "{shown} is a symbolic link in the evidence directory"
-            )));
-        }
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(link()),
         Err(error) if gone(&error) => return Ok(Entry::Absent),
         Err(error) => return Err(Error::Os(error)),
     };

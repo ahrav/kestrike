@@ -140,6 +140,20 @@ fn a_fifo_reads_as_irregular_without_blocking_and_a_missing_name_as_absent() {
     assert!(gone.names().expect("an absent directory lists").is_empty());
 }
 
+/// A read-only open of a socket fails with `ENXIO`; the reader takes the entry's type from its
+/// status.
+#[test]
+fn a_socket_reads_as_irregular() {
+    let scratch = Scratch::new("kani-evidence-socket");
+    crate::genmc::case::tests::socket_at(&scratch.0.join("pins.txt"));
+    let evidence = Evidence::new(&scratch.0);
+    assert!(matches!(
+        evidence.entry(OsStr::new("pins.txt")).as_deref(),
+        Ok(Entry::Irregular)
+    ));
+    assert!(matches!(evidence.file("pins.txt"), Ok(None)));
+}
+
 #[test]
 fn a_file_one_byte_above_the_bound_is_refused_and_one_at_it_is_read() {
     let scratch = Scratch::new("kani-evidence-bound");

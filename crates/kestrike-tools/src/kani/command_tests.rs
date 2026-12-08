@@ -616,6 +616,32 @@ fn a_refused_judgment_whose_pins_cannot_be_read_exits_2_with_no_document() {
     }
 }
 
+/// When `pins.txt` is a socket, the receipt records an empty `provenance` array, and `judge`
+/// writes its two documents and exits with the report's code.
+#[test]
+fn a_refused_judgment_with_a_socket_at_the_pins_writes_both_documents() {
+    let scratch = Scratch::new("kani-command-socket");
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    crate::genmc::case::tests::socket_at(&evidence.join("pins.txt"));
+    let (code, out, err) = ran(&checkout(), &judge_args(&evidence, &scratch));
+    let err = String::from_utf8_lossy(&err).into_owned();
+    assert_eq!(code, 2, "{err}");
+    assert!(!out.is_empty(), "{err}");
+    assert_eq!(
+        names_in(&evidence),
+        ["pins.txt", "receipt.json", "report.json"]
+    );
+    let receipt = read_json(&evidence.join("receipt.json")).expect("the receipt reads");
+    let tool = lookup(&receipt, "tool")
+        .expect("an object")
+        .expect("the receipt's tool");
+    assert_eq!(
+        lookup(tool, "provenance").expect("an object"),
+        Some(&Value::Array(Vec::new()))
+    );
+}
+
 /// `judge` writes `receipt.json` and `report.json` under the `--evidence` path that ends in the
 /// byte 0xff, and the sibling spelled with U+FFFD in that place keeps its one file.
 #[test]
