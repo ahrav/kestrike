@@ -4,15 +4,18 @@
 //! holds the library's outcome where it differs from the script's and names the difference in
 //! `stated`; a row with `kept` holds a defect of the script that the library returns as well.
 //! `library_started` counts the library's child starts where they differ from the script's.
-//! A row with `moved` has its lane directory renamed to that name before the call.
-//! `<scratch>` in a row stands for the row's own directory.
+//! A row with `moved` has its lane directory renamed to that name before the call, and a row whose
+//! `image` is false has its stand-in image removed.
+//! `<scratch>` in a row stands for the row's own directory, and `<judge>` for the digest of
+//! [`lane_judge`]. `switched` records the row differences between `scripts/verify-receipts.py` and
+//! `verify-receipts`.
 //!
-//! When a case starts a child, `/bin/sh` runs a stand-in verifier that the case writes into its own
-//! scratch directory: the stand-in appends each start to `log`, prints `stdout` and `stderr`, and
-//! sources `act`.
+//! When a case starts a child, the child is a stand-in image, a `/bin/sh` script that the case
+//! writes into its own scratch directory: the stand-in appends each start to `log`, prints `stdout`
+//! and `stderr`, and sources `act`.
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, symlink};
@@ -20,13 +23,13 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{LANE_TIMEOUT, LaneAdapter, QUINT, lane_pins};
+use super::{LANE_JUDGES, LANE_TIMEOUT, LaneAdapter, QUINT, lane_judge, lane_pins};
 use crate::acceptance::lane_support::{
-    Bench, DOCUMENT, REPORT, adapter_at, directory, made, populate, string_of, verifier,
+    Bench, DOCUMENT, IMAGE, JUDGE, REPORT, adapter_at, directory, judge, made, populate, string_of,
 };
-use crate::hit_gate::test_support::sparse;
-use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
+use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
+use crate::judges;
 use crate::python::hexdigest;
 use crate::restart::{Start, started_again};
 use crate::text::Text;
@@ -55,7 +58,7 @@ fn recorded_rows(document: &Value) -> Result<&[Value], String> {
     }) {
         return Err("the recorded commit is no 40 hexadecimal digits".into());
     }
-    for key in ["python", "command", "input"] {
+    for key in ["python", "command", "input", "switched"] {
         if string_of(recorded.get(key)).is_none_or(str::is_empty) {
             return Err(format!("the recorded {key} is no text"));
         }
@@ -109,13 +112,9 @@ fn action(name: &str) -> &'static str {
             "/usr/bin/cp lane/receipt.json lane/receipt.new && /usr/bin/mv lane/receipt.new lane/receipt.json"
         }
         "remove" => "/usr/bin/rm lane/receipt.json",
-        "rewrite" => {
-            "printf '%s' 'another judge' > verify-receipts.py.new && /usr/bin/mv verify-receipts.py.new verify-receipts.py"
-        }
         "repin" => "printf ' ' >> catalog.json",
         "requint" => "printf ' ' >> expected.json",
         "uncatalog" => "/usr/bin/rm catalog.json",
-        "unjudge" => "/usr/bin/rm verify-receipts.py",
         other => panic!("no action {other}"),
     }
 }
@@ -186,15 +185,8 @@ fn row_bench(row: &Object) -> Bench {
             Some(bytes) => bench.put(name, &raw(bytes)),
         }
     }
-    if matches!(row.get("judge"), Some(Value::Bool(false))) {
-        bench.remove("verify-receipts.py");
-    }
-    if string_of(row.get("judge")) == Some("oversize") {
-        let verifier = OpenOptions::new()
-            .write(true)
-            .open(bench.path("verify-receipts.py"))
-            .expect("the verifier opens");
-        sparse(&verifier, READ_LIMIT + 1);
+    if matches!(row.get("image"), Some(Value::Bool(false))) {
+        bench.remove(IMAGE);
     }
     if let Some(moved) = string_of(row.get("moved")) {
         assert!(crate::paths::single(moved.as_ref()), "{moved} is one name");
@@ -223,7 +215,7 @@ fn row_bench(row: &Object) -> Bench {
     let mut act: Vec<String> = during.iter().map(|name| action(name).to_owned()).collect();
     if matches!(row.get("outlast"), Some(Value::Bool(true))) {
         act.push("exec /usr/bin/sleep 30".to_owned());
-    } else if !during.contains(&"rewrite") {
+    } else {
         act.push(ending(row.get("status")));
     }
     bench.put("act", format!("{}\n", act.join("\n")).as_bytes());
@@ -266,7 +258,9 @@ fn agrees(found: &Result<Value, Refusal>, expected: &Value, top: &Text) -> bool 
             refusal.kind() == Kind::Fault && *refusal.sentence() == placed(sentence, top)
         }
         (Ok(value), Some((key, result))) if *key == "result" => {
-            json::text(value) == json::text(result)
+            let judge = judge();
+            let digest = judge.to_str().expect("a digest is hexadecimal");
+            json::text(value) == json::text(result).replace(JUDGE, digest)
         }
         _ => false,
     }
@@ -277,7 +271,7 @@ fn agrees(found: &Result<Value, Refusal>, expected: &Value, top: &Text) -> bool 
 /// `tree/escaped-spelling` takes the `argv` of `tree/one-code-point` and `receipt/depth-1000` that
 /// of `credit/plain`. The check returns an error if a logged start lacks a recorded `argv` or if
 /// the selected `argv` is not an array. The first start must use the bench directory and match
-/// `argv[1..]` after that directory replaces `<scratch>`.
+/// `argv` after that directory replaces `<scratch>`.
 fn started_as_recorded(row: &Object, bench: &Bench) -> Result<(), String> {
     let starts = bench.starts();
     let count = json::text(
@@ -311,7 +305,6 @@ fn started_as_recorded(row: &Object, bench: &Bench) -> Result<(), String> {
     let top = Text::from_os(bench.top().as_os_str());
     let expected: Vec<OsString> = argv
         .iter()
-        .skip(1)
         .map(|part| match part {
             Value::String(part) => placed(part, &top).to_os().expect("an argument names bytes"),
             other => panic!("an argument is a text, not {other:?}"),
@@ -360,7 +353,7 @@ fn each_row_gives_the_recorded_outcome_and_starts_the_recorded_children() {
 fn a_document_without_its_recording_its_verifier_or_its_rows_is_refused() {
     assert!(recorded_rows(&DOCUMENT).is_ok());
     let recorded = format!(
-        r#""recorded": {{"commit": "{}", "python": "3.9.25", "command": "c", "input": "i"}}"#,
+        r#""recorded": {{"commit": "{}", "python": "3.9.25", "command": "c", "input": "i", "switched": "s"}}"#,
         "0".repeat(40)
     );
     for (document, reason) in [
@@ -397,6 +390,13 @@ fn a_document_without_its_recording_its_verifier_or_its_rows_is_refused() {
                 "0".repeat(40)
             ),
             "the recorded input is no text",
+        ),
+        (
+            format!(
+                r#"{{"recorded": {{"commit": "{}", "python": "3.9.25", "command": "c", "input": "i"}}}}"#,
+                "0".repeat(40)
+            ),
+            "the recorded switched is no text",
         ),
         (format!("{{{recorded}}}"), "the document holds no verifier"),
         (
@@ -499,6 +499,15 @@ fn each_row_is_named_once_and_a_library_outcome_differs_by_its_stated_class_alon
                     "{name}"
                 );
             }
+            "unread-judge" => {
+                assert!(*kind == "sentence" && *library_kind == "sentence", "{name}");
+                let expected = script_said.replace(
+                    ", the committed catalog or the lane judge changed",
+                    " or the committed catalog changed",
+                );
+                assert_ne!(expected, script_said, "{name}");
+                assert_eq!(said, expected, "{name}");
+            }
             other => panic!("{name}: no stated class {other}"),
         }
     }
@@ -506,7 +515,7 @@ fn each_row_is_named_once_and_a_library_outcome_differs_by_its_stated_class_alon
 
 #[test]
 fn the_document_holds_its_count_of_rows_and_the_four_kept_ones() {
-    assert_eq!(rows().len(), 106);
+    assert_eq!(rows().len(), 99);
     let mut kept: Vec<&str> = rows()
         .iter()
         .map(fields)
@@ -553,6 +562,64 @@ fn lane_pins_gives_the_catalogs_digest_then_the_manifests() {
     );
 }
 
+#[test]
+fn the_lane_judge_digests_one_line_for_the_walk_and_one_for_the_verifier() {
+    assert_eq!(LANE_JUDGES, ["control_text", "verify_receipts"]);
+    let mut lines = String::new();
+    for judge in LANE_JUDGES {
+        let digest = judges::digest(judge).expect("a judge of the build");
+        lines.push_str(&format!("{digest}  {judge}\n"));
+    }
+    let digest = judge();
+    assert_eq!(lane_judge(), Ok(digest.clone()));
+    assert_eq!(digest, Text::from(hexdigest(lines.as_bytes())));
+    for judge in LANE_JUDGES {
+        assert_ne!(digest.to_str(), judges::digest(judge), "{judge}");
+    }
+}
+
+#[test]
+fn the_words_of_a_start_are_words_the_verifiers_credit_takes() {
+    let bench = Bench::new("lane-words");
+    let module = Text::from("m");
+    let revision = Text::from("c".repeat(40));
+    bench
+        .adapter(LONG)
+        .lane(
+            &Text::from("tlc"),
+            Some(&module),
+            &bench.text("lane"),
+            &revision,
+        )
+        .expect("the lane is credited");
+    let start = &bench.starts()[0];
+    assert_eq!(start[2], bench.top().as_os_str());
+    assert_eq!(start[3], crate::tools::verify_receipts::NAME);
+    let served = |words: &[OsString]| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let top = bench.path("lane");
+        let code = crate::verify_receipts::serve(&top, words, &Vec::new(), &mut out, &mut err);
+        let out = String::from_utf8(out).expect("the document is UTF-8");
+        (
+            code,
+            out,
+            String::from_utf8(err).expect("the lines are UTF-8"),
+        )
+    };
+    let (code, out, _) = served(&start[4..]);
+    let Ok(Value::Object(document)) = json::parse(out.trim_end()) else {
+        panic!("the entry prints one document, not {out:?}")
+    };
+    assert_eq!(string_of(document.get("command")), Some("credit"));
+    assert!(document.get("crash").is_some(), "{out}");
+    assert_eq!(code, 2);
+    let mut more = start[4..].to_vec();
+    more.push(OsString::from("--unread"));
+    let (code, out, err) = served(&more);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.starts_with("usage: verify-receipts "), "{err}");
+}
+
 fn relative_to_working_directory(target: &Path) -> PathBuf {
     let here = std::env::current_dir().expect("the working directory is read");
     let here: Vec<Component> = here.components().collect();
@@ -586,16 +653,15 @@ fn the_adapter_binds_the_receipt_the_child_judged_and_names_each_failure() {
         string_of(result.get("receipt_sha256")),
         Some(hexdigest(b"{}").as_str())
     );
-    assert_eq!(
-        string_of(result.get("judge_sha256")),
-        Some(hexdigest(verifier().as_bytes()).as_str())
-    );
+    assert_eq!(result.get("judge_sha256"), Some(&Value::String(judge())));
     let receipt = lane.join("receipt.json");
-    let verifier_path = bench.path("verify-receipts.py");
+    let image = bench.path(IMAGE);
     let revision = "c".repeat(40);
     let expected: Vec<&std::ffi::OsStr> = vec![
         bench.top().as_os_str(),
-        verifier_path.as_os_str(),
+        image.as_os_str(),
+        bench.top().as_os_str(),
+        "verify-receipts".as_ref(),
         "credit".as_ref(),
         "--job".as_ref(),
         "workspace".as_ref(),
@@ -610,7 +676,7 @@ fn the_adapter_binds_the_receipt_the_child_judged_and_names_each_failure() {
     assert_eq!(bench.starts()[0], expected);
 
     let changed = format!(
-        "the lane receipt of {}, the committed catalog or the lane judge changed while it was judged",
+        "the lane receipt of {} or the committed catalog changed while it was judged",
         evidence.repr()
     );
     bench.put(
@@ -619,9 +685,9 @@ fn the_adapter_binds_the_receipt_the_child_judged_and_names_each_failure() {
     );
     assert_eq!(refused(&credit(&adapter, &evidence)), changed);
     bench.put("nested/lane/receipt.json", b"{}");
-    bench.put("act", format!("{}\n", action("rewrite")).as_bytes());
+    bench.put("act", format!("{}\nexit 0\n", action("repin")).as_bytes());
     assert_eq!(refused(&credit(&adapter, &evidence)), changed);
-    bench.put("verify-receipts.py", verifier().as_bytes());
+    let adapter = bench.adapter(LONG);
 
     bench.put("act", b"exec /usr/bin/sleep 30\n");
     let late = bench.adapter(Duration::from_secs(1));
@@ -761,7 +827,6 @@ fn a_refusal_ahead_of_the_child_starts_none_and_the_credit_starts_one() {
         ("receipt/absent", 0),
         ("receipt/not-json", 0),
         ("inputs/absolute", 0),
-        ("judge/oversize", 0),
         ("credit/plain", 1),
     ] {
         let row = row_named(name);
@@ -773,8 +838,7 @@ fn a_refusal_ahead_of_the_child_starts_none_and_the_credit_starts_one() {
             Some(count.to_string()),
             "{name}"
         );
-        let status = Command::new("/bin/sh")
-            .arg(bench.path("verify-receipts.py"))
+        let status = Command::new(bench.path(IMAGE))
             .current_dir(bench.top())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -792,10 +856,10 @@ fn the_child_gets_the_callers_variables_less_the_step_summary_in_the_top_directo
     bench.put("act", b"/usr/bin/cat /proc/$$/environ > environ\nexit 0\n");
     let mut adapter = bench.adapter(LONG);
     directory(&bench.path("held"));
-    for name in ["verify-receipts.py", "catalog.json", "expected.json"] {
+    for name in [IMAGE, "catalog.json", "expected.json"] {
         fs::rename(bench.path(name), bench.path("held").join(name)).expect("the file moves");
     }
-    adapter.verifier = bench.path("held/verify-receipts.py");
+    adapter.image = bench.path("held").join(IMAGE);
     adapter.catalog = bench.path("held/catalog.json");
     adapter.quint = bench.path("held/expected.json");
     adapter.environ = vec![
@@ -819,35 +883,36 @@ fn the_child_gets_the_callers_variables_less_the_step_summary_in_the_top_directo
     );
     let start = &bench.starts()[0];
     assert_eq!(start[0], bench.top().as_os_str());
-    assert_eq!(start[1], bench.path("held/verify-receipts.py").as_os_str());
+    assert_eq!(start[1], bench.path("held").join(IMAGE).as_os_str());
+    assert_eq!(start[2], bench.top().as_os_str());
 }
 
 #[test]
-fn an_interpreter_that_does_not_start_is_a_fault_beside_one_that_starts() {
+fn an_image_that_does_not_start_is_a_fault_beside_one_that_starts() {
     let bench = Bench::new("lane-unstarted");
     let mut adapter = bench.adapter(LONG);
-    adapter.interpreter = bench.path("missing");
+    adapter.image = bench.path("missing");
     assert_eq!(
         fault(&credit(&adapter, &bench.text("lane"))),
         format!(
             "`{}` is not started: No such file or directory (os error 2)",
-            adapter.interpreter.display()
+            adapter.image.display()
         )
     );
     assert!(bench.starts().is_empty());
-    adapter.interpreter = PathBuf::from("/bin/sh");
+    adapter.image = bench.path(IMAGE);
     credit(&adapter, &bench.text("lane")).expect("the lane is credited");
     assert_eq!(bench.starts().len(), 1);
 }
 
 #[test]
-fn a_relative_verifier_catalog_or_manifest_is_a_fault_ahead_of_the_pins_beside_absolute_ones() {
+fn a_relative_image_catalog_or_manifest_is_a_fault_ahead_of_the_pins_beside_absolute_ones() {
     let bench = Bench::new("lane-relative");
-    for member in ["verifier", "catalog", "quint"] {
+    for member in ["image", "catalog", "quint"] {
         let mut adapter = bench.adapter(LONG);
         let relative = PathBuf::from("relative.json");
         match member {
-            "verifier" => adapter.verifier = relative,
+            "image" => adapter.image = relative,
             "catalog" => adapter.catalog = relative,
             _ => adapter.quint = relative,
         }
@@ -869,7 +934,10 @@ fn a_variable_name_with_an_equals_sign_is_a_fault_beside_one_without() {
     adapter.environ = vec![("A=B".into(), "1".into())];
     assert_eq!(
         fault(&credit(&adapter, &bench.text("lane"))),
-        "`/bin/sh` is not started: illegal environment variable name"
+        format!(
+            "`{}` is not started: illegal environment variable name",
+            adapter.image.display()
+        )
     );
     assert!(bench.starts().is_empty());
     adapter.environ = vec![("AB".into(), "1".into())];
@@ -953,7 +1021,8 @@ fn an_ignored_sigchld_is_a_fault_before_the_start_beside_the_default_that_credit
     assert_eq!(
         fs::read_to_string(bench.path("result")).expect("the role wrote its result"),
         format!(
-            "Fault: `/bin/sh` is not started: {}",
+            "Fault: `{}` is not started: {}",
+            bench.path(IMAGE).display(),
             crate::process::SIGCHLD_IGNORED
         )
     );
@@ -1011,8 +1080,7 @@ fn the_debug_form_names_each_member_and_counts_the_variables() {
     adapter.environ = vec![(OsString::from("TOKEN"), OsString::from("hidden"))];
     let shown = format!("{adapter:?}");
     let LaneAdapter {
-        interpreter: _,
-        verifier: _,
+        image: _,
         catalog: _,
         quint: _,
         top: _,
@@ -1020,15 +1088,7 @@ fn the_debug_form_names_each_member_and_counts_the_variables() {
         pinned: _,
         environ,
     } = adapter;
-    let members = [
-        "interpreter",
-        "verifier",
-        "catalog",
-        "quint",
-        "top",
-        "limit",
-        "pinned",
-    ];
+    let members = ["image", "catalog", "quint", "top", "limit", "pinned"];
     for member in members {
         assert!(shown.contains(&format!("{member}: ")), "{member}: {shown}");
     }
@@ -1056,6 +1116,6 @@ fn an_evidence_directory_whose_name_is_no_utf8_is_credited_under_its_bytes() {
     let [start] = starts.as_slice() else {
         panic!("one child starts, not {}", starts.len());
     };
-    assert_eq!(start[6], lane.as_os_str());
-    assert_eq!(start[10], lane.join("receipt.json").as_os_str());
+    assert_eq!(start[8], lane.as_os_str());
+    assert_eq!(start[12], lane.join("receipt.json").as_os_str());
 }

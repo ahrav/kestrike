@@ -20,7 +20,7 @@ use super::{
     PINS, RECORD_LIMIT, SUBJECT, check, checkout_commit, context, entry_digest, guard_output,
     modified_files, pinned, pinned_files,
 };
-use crate::acceptance::{self, Digests, ExistingJudges, LANE_TIMEOUT, LaneAdapter, QUINT};
+use crate::acceptance::{self, Digests, ExistingJudges, IMAGE, LANE_TIMEOUT, LaneAdapter, QUINT};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
 use crate::hardware_host::registry_rows;
@@ -58,9 +58,9 @@ pub const HIT_GATE: &str = "hit-gate";
 pub struct OwningKeys {
     /// Each pair holds a receipt key and the name of the module of [`crate::judges::NAMES`] that the
     /// key stands for, in that order.
-    pub judges: [(&'static str, &'static str); 7],
+    pub judges: [(&'static str, &'static str); 9],
     /// Each key names the file `scripts/<key>`.
-    pub scripts: [&'static str; 3],
+    pub scripts: [&'static str; 2],
     /// The game-day judge's key.
     pub tool: &'static str,
 }
@@ -69,18 +69,16 @@ pub struct OwningKeys {
 pub const OWNING: OwningKeys = OwningKeys {
     judges: [
         (ACCEPTANCE, "acceptance"),
+        ("control-text", "control_text"),
         ("hardware-lane", "hardware_lane"),
         (HIT_GATE, "hit_gate"),
         ("measurement-frame", "measurement_frame"),
         ("recovery-packages", "recovery_packages"),
         ("select-tests", "selector"),
         ("sizing-worksheet", "sizing_worksheet"),
+        ("verify-receipts", "verify_receipts"),
     ],
-    scripts: [
-        "verify-receipts.py",
-        "hardware-lane.py",
-        "reproduce-test.py",
-    ],
+    scripts: ["hardware-lane.py", "reproduce-test.py"],
     tool: gameday_judge::NAME,
 };
 
@@ -171,8 +169,8 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// and start the lister, the Python command and Git's listing of the tracked files there, each child
 /// under the limit of the `Sources`, counted on [`std::time::Instant`] from the spawn's return to the
 /// end of both streams and the exit; `pin` runs in the calling process alone. `judge` starts those
-/// children too, the registry's child of the Python command under the same limit, the receipt
-/// verifier under [`LANE_TIMEOUT`], and Git's children of the checkout's commit and state and the
+/// children too, the registry's child of the Python command under the same limit, the tool
+/// `verify-receipts` of this process's image under [`LANE_TIMEOUT`], and Git's children of the checkout's commit and state and the
 /// rerun's child with no bound. Where `--output` names a path, `judge` writes its receipt there, and
 /// the caller trusts each directory on that path. The caller also trusts
 /// the record that `--record` names and each directory on the path it resolves to, and keeps every
@@ -430,8 +428,7 @@ fn judged(
     );
     let digests = digests(&owning);
     let adapter = LaneAdapter {
-        interpreter: PathBuf::from(&python),
-        verifier: script(root, "verify-receipts.py"),
+        image: PathBuf::from(IMAGE),
         catalog: root.join(OBLIGATIONS),
         quint: root.join(QUINT),
         top: root.to_path_buf(),

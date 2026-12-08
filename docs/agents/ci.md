@@ -1468,7 +1468,7 @@ scripts/tool.sh acceptance check` refuses a citation that crosses evidence kinds
 classes or claims cold retention, and lists the open gates and unrun domains.
 CI runs `check`. `bash scripts/tool.sh acceptance judge --inputs F` re-derives
 each supplied lane, package and comparison receipt through its own judge (a
-lane's through `scripts/verify-receipts.py credit` under `python3`, a package's
+lane's through the tool `verify-receipts` of its own image, command `credit`, a package's
 and a comparison's through the library calls `recovery_packages::judge` and
 `measurement_frame::report`) and writes per class the structural verdict
 of each column by evidence kind and its quantitative verdict, with H under
@@ -1489,7 +1489,7 @@ inputs file's `receipt` member naming the new receipt's path and the SHA-256
 of its bytes, before the acceptance tool admits it. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
 inconclusive, and either keeps the column from passing. Lane credit runs
-`scripts/verify-receipts.py credit --read-only`, which leaves the lane's
+`verify-receipts credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
 the measurement frame's check, which builds its source lister with `cargo` and
 reads each cited Python source through `python3`, so they need the pinned Rust
@@ -1669,7 +1669,7 @@ then re-derives each supplied receipt through its owning judge, read-only:
 the acceptance inputs through the acceptance judge of
 `crates/kestrike-tools/src/acceptance/` (recovery package
 campaigns go in that file, since the acceptance record owns them), a lane
-whose receipt names the judged revision through `scripts/verify-receipts.py credit --receipt --read-only`
+whose receipt names the judged revision through the tool `verify-receipts` of the judge's own image, command `credit --receipt --read-only`
 (a lane receipt of another revision reads STALE with no run of `credit`), a hit-gate
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
 receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`; `scripts/hardware-lane.py`
@@ -1730,8 +1730,9 @@ the receipt's owning judges and `GAMEDAY_JUDGES` naming a package exactly where 
 function that confirms its run record by the judge's rerun. A run record reads
 VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
-holds the build-time digest of each of the seven judge modules of `OWNING`, the SHA-256
-of each of the three files of `OWNING.scripts` and, under `gameday-judge`, the
+holds the build-time digest of each of the nine judge modules of `OWNING`, `verify_receipts` and
+`control_text` among them, the SHA-256
+of each of the two files of `OWNING.scripts` and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
 rerun started it, or null where no tool printed one, as at exit 126 and 127.
 The digest identifies the image that ran and is no proof of the revision. A run
@@ -1762,7 +1763,7 @@ the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
 open gate and no lift the evidence contradicts. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files, the committed
-evidence and the three files of `OWNING.scripts` from the tree it runs in, so it runs in
+evidence and the two files of `OWNING.scripts` from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
 commit or with a tracked file that differs from that commit. Untracked files,
 such as the inputs, the evidence and the receipt, are admitted. It runs by
