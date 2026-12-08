@@ -1,6 +1,6 @@
 //! A read relative to an open directory goes through `read::opened_under`. The evidence directory's
-//! listing and a receipt's creation use `read::entry_of`, the descriptor's entry under procfs, and
-//! fail if that entry is missing.
+//! listing uses `read::entry_of`, the descriptor's entry under procfs, and fails if that entry is
+//! missing.
 
 mod decode;
 pub mod evidence;
