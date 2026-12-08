@@ -8,7 +8,10 @@
 //! [`read`] reads one file, and [`load_registry`] reads the registry's file through [`read`]. Each other
 //! function computes its result from its arguments alone.
 
+mod check;
+mod command;
 mod day;
+mod documents;
 mod fleet_scenarios;
 mod input;
 mod judges;
@@ -18,11 +21,14 @@ mod pattern;
 mod registry;
 mod report;
 mod rows;
+mod samples;
+mod stubs;
 mod summaries;
 
+pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;
 pub use fleet_scenarios::judge_fleet_scenarios;
-pub use input::{READ_BYTES, read};
+pub use input::{READ_BYTES, read, read_stream};
 pub use judges::{
     MIRI_SELECTIONS, SCOPED, check_scoped_filter, judge_asan, judge_loom, judge_miri,
     judge_ordinary, judge_qualified, judge_run, judge_scoped, judge_sweep, loom_summaries,
@@ -45,6 +51,7 @@ pub use rows::{
     FLEET_LINK_ROUNDS, custom_harnesses, judge_fleet_cycle_set, judge_fleet_cycles, judge_rows,
     libtest_lane, test_outputs,
 };
+pub use stubs::*;
 pub use summaries::{
     EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,
     parse_summaries, target_of,

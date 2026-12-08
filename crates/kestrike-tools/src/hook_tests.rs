@@ -466,6 +466,20 @@ fn each_admission_input_runs_its_checks() {
     assert_eq!(outside, []);
 }
 
+/// The suite tool's cases read the inventory, the registry and the catalog at the selector's own paths,
+/// so those paths are suite inputs.
+#[test]
+fn the_suite_inputs_are_the_selector_s_three_files() {
+    for path in [
+        crate::selector::INVENTORY,
+        crate::selector::REGISTRY,
+        crate::selector::CATALOG,
+    ] {
+        assert!(crate::hook::table::suite_input(path), "{path}");
+    }
+    assert!(!crate::hook::table::suite_input("scripts/select-tests.py"));
+}
+
 /// A path the inventory names or one under `verification/verus/` runs reconciliation, and an inventory
 /// that could not be read runs it on any change but none for no change.
 #[test]
