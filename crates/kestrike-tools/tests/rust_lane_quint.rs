@@ -7,9 +7,9 @@ use std::process::Command;
 
 use crate::fis_support::absent;
 use crate::fis_support::entry_rejections::root;
-use crate::pre_push_checks::push::{Run, directory, top, which};
+use crate::pre_push_checks::push::{Run, directory, signal, top, waited, which};
 use crate::restart::executable;
-use crate::rust_lane::{Lane, lock::LOCK_REASON};
+use crate::rust_lane::{LIMIT, Lane, lock::LOCK_REASON};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -49,11 +49,22 @@ exec "$STUB_PYTHON" "$@"
 
 const BASH: &str = r#"#!/bin/bash
 case "$1 $2" in
-  "scripts/tool.sh binder_fixtures") echo tools >> "$STUB_CALLS"; exit 0 ;;
+  "scripts/tool.sh --fresh-build")
+    echo tools >> "$STUB_CALLS"
+    printf '%s\n' "$@"
+    [ -n "$(ls -A "$3")" ] || echo empty
+    [ "${STUB_BUILD:-}" != fails ] || exit 1
+    [ "${STUB_BUILD:-}" != bare ] || exit 0
+    mkdir -p "$3/stub-host/debug"
+    printf '#!/bin/bash\n' > "$3/stub-host/debug/kestrike-tools"
+    chmod +x "$3/stub-host/debug/kestrike-tools"
+    exit 0 ;;
   "scripts/tool.sh quint-check")
     echo runner >> "$STUB_CALLS"
-    printf 'replay tools override: %s\n' "${KESTRIKE_REPLAY_TOOLS-unset}"
+    printf 'replay tools: %s\n' "${KESTRIKE_REPLAY_TOOLS-unset}"
+    [ ! -x "${KESTRIKE_REPLAY_TOOLS-}" ] || echo executable
     [ -z "${STUB_LOCK:-}" ] || printf '# resolved\n' >> "$STUB_LOCK"
+    [ -z "${STUB_HELD:-}" ] || { : > "$STUB_HELD"; while :; do sleep 0.05; done; }
     exit 0 ;;
 esac
 exec /bin/bash "$@"
@@ -82,8 +93,36 @@ fn a_quint_shard_whose_lock_changed_ends_ahead_of_its_exit_record() {
     assert!(absent(&lane.path("evidence/quint.exit")));
 }
 
+fn built(lane: &Lane, root: &Path) -> (PathBuf, PathBuf) {
+    let text = lane.read("evidence/quint-tools.txt");
+    let words: Vec<&str> = text.lines().collect();
+    let [
+        "scripts/tool.sh",
+        "--fresh-build",
+        directory,
+        "binder_fixtures",
+        "--help",
+        "empty",
+    ] = words[..]
+    else {
+        panic!("the launcher's words: {words:?}");
+    };
+    let directory = PathBuf::from(directory);
+    let target = fs::canonicalize(root)
+        .expect("the starting directory resolves")
+        .join("target");
+    assert_eq!(directory.parent(), Some(target.as_path()));
+    let name = directory.file_name().expect("the directory has a name");
+    assert!(
+        name.as_encoded_bytes().starts_with(b"quint-tools."),
+        "{name:?}"
+    );
+    let binary = directory.join("stub-host/debug/kestrike-tools");
+    (directory, binary)
+}
+
 #[test]
-fn quint_runner_receives_no_inherited_replay_tools_override() {
+fn the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one() {
     for words in [&["quint"][..], &["quint", "1"]] {
         let lane = Lane::new();
         let root = rooted(&lane, true);
@@ -92,12 +131,61 @@ fn quint_runner_receives_no_inherited_replay_tools_override() {
         let step = lane.run(command);
         assert_eq!(step.code, Some(0), "{words:?}: {}", shown(&step));
         assert_eq!(lane.read("evidence/quint.exit"), "0\n", "{words:?}");
+        let (directory, binary) = built(&lane, &root);
         assert_eq!(
             lane.read("evidence/quint.txt"),
-            "replay tools override: unset\n",
+            format!("replay tools: {}\nexecutable\n", binary.display()),
             "{words:?}"
         );
+        assert!(absent(&directory), "{words:?}: the lane removes its build");
     }
+    let reader = read(&top().join("crates/kestrike/src/bind/fixture.rs"));
+    assert!(
+        reader.contains(r#"std::env::var_os("KESTRIKE_REPLAY_TOOLS")"#),
+        "the replay tests read the variable the lane sets"
+    );
+}
+
+#[test]
+fn a_tools_build_that_fails_or_leaves_no_binary_ends_the_lane_and_removes_its_directory() {
+    for build in ["fails", "bare"] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        let mut command = quint(&lane, &root, &["quint", "1"]);
+        command.env("STUB_BUILD", build);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{build}: {}", shown(&step));
+        assert_eq!(calls(&lane), "identity\ntools\n", "{build}");
+        let (directory, _) = built(&lane, &root);
+        let reason = match build {
+            "fails" => "quint-tools failed; see quint-tools.txt in the evidence\n".to_owned(),
+            _ => format!(
+                "the tools' build left no one binary under {}\n",
+                directory.display()
+            ),
+        };
+        assert_eq!(lane.read("evidence/failure.txt"), reason, "{build}");
+        assert!(absent(&directory), "{build}: the lane removes its build");
+    }
+}
+
+#[test]
+fn a_stop_during_the_runner_removes_the_lanes_tools_build() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("STUB_HELD", lane.path("held"));
+    let running = lane.start(command);
+    assert!(
+        waited(|| lane.path("held").exists()),
+        "the stand-in runner started"
+    );
+    let (directory, binary) = built(&lane, &root);
+    assert!(binary.is_file(), "the build stands while the runner runs");
+    signal(running.pid(), libc::SIGTERM);
+    let (status, stdout, stderr) = running.wait(LIMIT);
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert!(absent(&directory), "the stopped lane removes its build");
 }
 
 const EXPORTED: &str = "RUST_LANE_QUINT_EXPORTED";

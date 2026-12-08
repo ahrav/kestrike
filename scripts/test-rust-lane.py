@@ -532,7 +532,7 @@ class LaneCancellation(unittest.TestCase):
         """The join uses the lane's runner deadline. The producer refuses an evidence directory it may not clear, then
         removes an earlier run's records ahead of every later step, so no step that fails leaves one beside its failure."""
         lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nquint() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertRegex(lane, r'\n  \[ ! -L "\$EVIDENCE" \] \|\| fail [^\n]*\n(?s:.*)\n  rm -rf "\$EVIDENCE/quint" "\$EVIDENCE"/\{results\.json,quint\.exit,quint\.argv,report\.json,receipt\.json,exit\.txt,failure\.txt\}\n  if \[ -n "\$shard" \]; then\n(?s:.*)\n  prefix=\$\(quint_prefix\)\n  step quinttools quint_tools\n(?s:.*)\n  step identity [^\n]*\n(?:    [^\n]*\n)*(?:  (?:\[|changed=|hidden=)[^\n]*\n(?:    [^\n]*\n)*)*  step quint-tools deadline 30m bash scripts/tool\.sh binder_fixtures --help\n  argv=')
+        self.assertRegex(lane, r'\n  \[ ! -L "\$EVIDENCE" \] \|\| fail [^\n]*\n(?s:.*)\n  rm -rf "\$EVIDENCE/quint" "\$EVIDENCE"/\{results\.json,quint\.exit,quint\.argv,report\.json,receipt\.json,exit\.txt,failure\.txt\}\n  if \[ -n "\$shard" \]; then\n(?s:.*)\n  prefix=\$\(quint_prefix\)\n  step quinttools quint_tools\n(?s:.*)\n  step identity [^\n]*\n(?:    [^\n]*\n)*(?:  (?:\[|changed=|hidden=)[^\n]*\n(?:    [^\n]*\n)*)*  trap [^\n]* EXIT\n  mkdir -p target\n  QUINT_TOOLS=\$\(mktemp -d [^\n]*\n  step quint-tools deadline 30m bash scripts/tool\.sh --fresh-build "\$QUINT_TOOLS" binder_fixtures --help\n  built=[^\n]*\n  \[ [^\n]*\n  export KESTRIKE_REPLAY_TOOLS=\$\{built\[0\]\}\n  argv=')
         judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
         self.assertEqual(re.findall(r"\n  (?:step [\w-]+ )?deadline (\d+)m ", lane), ["30", str(judge.SHARD_DEADLINE_MINUTES)])
 
@@ -1999,7 +1999,7 @@ class LaneCancellation(unittest.TestCase):
         python = ('  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;\n'
                   '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
                   '  "scripts/judge-quint.py identity") exit 0 ;;\n')
-        launcher = 'case "$1 $2" in "scripts/tool.sh binder_fixtures") exit 0 ;; "scripts/tool.sh quint-check") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;; esac\nexec /bin/bash "$@"\n'
+        launcher = 'case "$1 $2" in "scripts/tool.sh --fresh-build") mkdir -p "$3/host/debug" && cp /bin/true "$3/host/debug/kestrike-tools"; exit ;; "scripts/tool.sh quint-check") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;; esac\nexec /bin/bash "$@"\n'
         step, root = self.checker_lane(["quint", "1"], python, {"git": "exit 0\n", "bash": launcher}, HOME=str(home), RUSTUP_HOME=os.path.abspath(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup"), CARGO_HOME=os.path.abspath(os.environ.get("CARGO_HOME") or Path.home() / ".cargo"))
         self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)

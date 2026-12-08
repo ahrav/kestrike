@@ -1996,7 +1996,7 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name changed hidden resolved tracked
-  local -a argv identity=() artifact=()
+  local -a argv identity=() artifact=() built
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
@@ -2038,7 +2038,6 @@ quint() {
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
   # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
   export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
-  unset -v KESTRIKE_REPLAY_TOOLS
   target_dir
   step identity python3 scripts/judge-quint.py identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
@@ -2050,7 +2049,13 @@ quint() {
   hidden=$(git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
     | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
   [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
-  step quint-tools deadline 30m bash scripts/tool.sh binder_fixtures --help
+  trap 'rm -rf "${QUINT_TOOLS:-}"' EXIT
+  mkdir -p target
+  QUINT_TOOLS=$(mktemp -d "$(pwd -P)/target/quint-tools.XXXXXX")
+  step quint-tools deadline 30m bash scripts/tool.sh --fresh-build "$QUINT_TOOLS" binder_fixtures --help
+  built=("$QUINT_TOOLS"/*/debug/kestrike-tools)
+  [ "${#built[@]}" -eq 1 ] && [ -x "${built[0]}" ] || fail "the tools' build left no one binary under $QUINT_TOOLS"
+  export KESTRIKE_REPLAY_TOOLS=${built[0]}
   argv=(bash scripts/tool.sh quint-check --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then
