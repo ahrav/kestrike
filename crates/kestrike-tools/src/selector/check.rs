@@ -312,7 +312,7 @@ fn last_segment(id: &str) -> String {
 
 /// `registry_causes` compares, as multisets of fn name and cause, the rows of `ordinary`, `loom` and
 /// `asan` with the sources' `#[ignore = "..."]` attributes, and the rows of `miri` with the
-/// `#[cfg_attr(miri, ignore = "...")]` attributes plus each plain ignore that an `ordinary` row of
+/// interpreter's conditional ignore attributes plus each plain ignore that an `ordinary` row of
 /// `kestrike` repeats, since the interpreter keeps that ignore.
 fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let mut problems = Vec::new();
@@ -329,7 +329,8 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 .to_string();
             problems.push(text!(
                 shown,
-                " carries cfg_attr(miri, ignore) attributes without cause text on a test fn"
+                " carries cfg_attr",
+                "(miri, ignore) attributes without cause text on a test fn"
             ));
         }
         interpreted.extend(found);
