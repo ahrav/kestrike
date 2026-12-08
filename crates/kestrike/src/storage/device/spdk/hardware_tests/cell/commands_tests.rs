@@ -2636,10 +2636,6 @@ fn guarded(
 #[test]
 fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_or_state_path() {
     let host = super::binding::Host::system();
-    if host.in_initial_pid_namespace().ok() != Some(true) {
-        eprintln!("skipped: the guard matrix needs the host's PID namespace");
-        return;
-    }
     let _quiet = super::binding::spawn_quiet();
     let scratch = private_scratch();
     let root = scratch.path();
@@ -2757,6 +2753,10 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         NOT_ROOT_WHY,
         "a missing state path and a caller that is not root",
     );
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the state-path rows need the host's PID namespace");
+        return;
+    }
     let rows = [
         (
             shared.join("state"),
@@ -6924,27 +6924,33 @@ fn started_as<U: Units>(
 }
 
 #[test]
-fn host_pid_namespace_skip_precedes_private_scratch_setup() {
+fn host_pid_namespace_skip_keeps_the_four_caller_refusals() {
     let source = include_str!("commands_tests.rs");
-    let cases = [
-        "each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_or_state_path",
-        "start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle_alone",
-    ];
-    let skip = "ifhost.in_initial_pid_namespace().ok()!=Some(true){eprintln!(\"\");return;}";
-    let mut out_of_order = Vec::new();
-    for case in cases {
+    let body = |case| {
         let (_, body) = source.split_once(&format!("\nfn {case}() {{")).unwrap();
         let (body, _) = body.split_once("\n}\n").unwrap();
-        let body = crate::oracle::guard_tests::tokens(body).concat();
-        let setup = body.find("private_scratch()").unwrap();
-        if !body[..setup].contains(skip) {
-            out_of_order.push(case);
-        }
-    }
-    assert!(
-        out_of_order.is_empty(),
-        "PID namespace skip must precede scratch: {out_of_order:?}"
+        crate::oracle::guard_tests::tokens(body).concat()
+    };
+    let skip = "ifhost.in_initial_pid_namespace().ok()!=Some(true){eprintln!(\"\");return;}";
+    let matrix = body(
+        "each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_or_state_path",
     );
+    let skipped = matrix.find(skip).unwrap();
+    for row in [
+        "refused(&state,(1000,&host),NOT_ROOT_WHY,",
+        "refused(&state,(0,&foreign),NOT_HOST_PID_WHY,",
+        "refused(&state,(0,&unread),NOT_HOST_PID_WHY,",
+        "refused(&fresh,(1000,&host),NOT_ROOT_WHY,",
+    ] {
+        assert!(
+            matrix[..skipped].contains(row),
+            "PID namespace skip hides {row}"
+        );
+    }
+    assert!(skipped < matrix.find("letrows=[").unwrap());
+    let start =
+        body("start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle_alone");
+    assert!(start.find(skip).unwrap() < start.find("private_scratch()").unwrap());
 }
 
 #[test]
