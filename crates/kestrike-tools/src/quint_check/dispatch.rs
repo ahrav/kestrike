@@ -134,7 +134,7 @@ impl LoadedCases<'_> {
         &self.cases
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg_attr(any(not(test), not(target_os = "linux")), expect(dead_code))]
     pub(super) fn dispatch(&self) -> &Dispatch {
         self.dispatch
     }

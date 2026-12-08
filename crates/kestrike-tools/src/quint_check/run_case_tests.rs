@@ -141,7 +141,12 @@ fn made(name: &str) -> Made {
     let mut files = BTreeMap::new();
     for entry in tree.iter().flatten().filter(|entry| !entry.ends_with('/')) {
         let path = directory.join(entry);
-        let bytes = mask(&fs::read(&path).unwrap());
+        let mut bytes = mask(&fs::read(&path).unwrap());
+        if entry == "quint.log" && case.fields().command == Command::Replay {
+            let started = b"argv: test --locked -p";
+            assert!(bytes.windows(started.len()).any(|w| w == started), "{name}");
+            bytes = replaced(&bytes, started, b"argv: test -p");
+        }
         let mode = fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o7777;
         files.insert(entry.clone(), (bytes, mode));
     }
@@ -612,6 +617,29 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
         .find_map(|word| word.strip_prefix("127.0.0.1:"));
     let port: u16 = endpoint.unwrap().trim().parse().unwrap();
     assert_ne!(port, 0);
+}
+
+#[test]
+fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
+    let ran = own(
+        &typecheck("plain", None),
+        "#!/bin/sh\nexit 0\n",
+        600,
+        &Interrupt::new(),
+    );
+    assert!(ran.output.0.join("plain").is_dir());
+    for name in ["..", "a/b", "/abs"] {
+        let ran = own(
+            &typecheck(name, None),
+            "#!/bin/sh\nexit 0\n",
+            600,
+            &Interrupt::new(),
+        );
+        let sentence = format!("{name}: the case name is no file name");
+        assert_eq!(ran.end, End::Failed(sentence));
+        assert_eq!(ran.lines, "");
+        assert_eq!(fs::read_dir(&ran.output.0).unwrap().count(), 0, "{name}");
+    }
 }
 
 #[test]
