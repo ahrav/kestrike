@@ -591,6 +591,9 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
         "crates/kestrike-tools/tests/restart",
         "crates/kestrike-tools/tests/restart/token.rs",
         "crates/kestrike-tools/tests/restart/ran.rs",
+        "crates/kestrike/src/restart",
+        "crates/kestrike/src/restart/own.rs",
+        "crates/kestrike/src/restart/token.rs",
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),

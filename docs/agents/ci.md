@@ -1861,8 +1861,8 @@ the crate once its workflow is enabled, and no CI job runs them until then. The
 pre-push hook runs both, built into `target/tools`, at a tip
 that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
 changes a file at or under `crates/kestrike-tools/src/gameday/`,
-`crates/kestrike-tools/src/restart/` or `crates/kestrike-tools/tests/restart/`
-(the helper the judge's unit cases start their test executable through), or changes
+`crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/` or
+`crates/kestrike/src/restart/` (the restart helper and its shared token code), or changes
 `crates/kestrike-tools/src/tools/gameday_judge.rs`,
 `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
@@ -2991,9 +2991,9 @@ require:
   `crates/kestrike-tools/tests/links/`,
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
-  cases read, at or under `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
-  cases start their test executable again, to
+  cases read, at or under `crates/kestrike-tools/src/restart/`,
+  `crates/kestrike-tools/tests/restart/` or `crates/kestrike/src/restart/`, the
+  restart helper and its shared token code, to
   `crates/kestrike-tools/src/links_tests.rs`, or to one of the three files of
   other case modules that the cases take helpers from,
   `crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
@@ -3098,9 +3098,9 @@ require:
   `verification/readiness/gamedays.json` or a file that declares one of the
   tool's `FLEET_BOUNDS` (`crates/kestrike/src/failover/zone_loop/directory.rs`,
   `crates/kestrike/src/failover/standbys.rs`), or at or under
-  `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
-  cases start their test executable again. A push that removes the cases
+  `crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/`
+  or `crates/kestrike/src/restart/`, the restart helper and its shared token
+  code. A push that removes the cases
   runs no row for them, and the weakened-test scan blocks the removal. On a
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
@@ -3490,8 +3490,9 @@ require:
   `process_support/`, `fis_support/` and `restart/` themselves run in the `workspace` job, outside the row's filter); at a
   tip that lacks the cases the filter matches no case, and the weakened-test
   scan reports the removal. The row's cases stand in the `tools` test
-  executable alone, which compiles `crates/kestrike-tools/tests/restart/` and
-  no file of `crates/kestrike-tools/src/restart/`. A change to a path under
+  executable alone, which uses the helper under
+  `crates/kestrike-tools/tests/restart/` and the shared token code under
+  `crates/kestrike/src/restart/`; a change under either runs them. A change to a path under
   `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, to
   `verification/readiness/gamedays.json` or to a file that declares one of the
   package's list bounds (`crates/kestrike/src/failover/zone_loop/directory.rs`,
@@ -3603,10 +3604,11 @@ another case module neither selects the row nor is one of these three, and
 where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
 `crate::` path does not. The library's
-unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
-of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
-game-day row, which run with `--lib`, name both directories, and the host stop
-row, which runs the `tools` test executable alone, names the second. The suite
+unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
+from `crates/kestrike-tools/tests/restart/` and shared token code from
+`crates/kestrike/src/restart/`. The links and game-day rows name all three
+directories. The host stop row runs only the `tools` test executable and
+names the latter two directories. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/` and the

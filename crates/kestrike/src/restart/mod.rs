@@ -1,12 +1,10 @@
 //! A single-use token identifies a child of the test process that issued it.
 
-#[path = "../../../kestrike-tools/tests/restart/own.rs"]
 mod own;
 #[allow(
     dead_code,
     reason = "the tools tests also receive absolute paths and query unclaimed tokens"
 )]
-#[path = "../../../kestrike-tools/tests/restart/token.rs"]
 mod token;
 
 use std::path::{Path, PathBuf};
