@@ -51,7 +51,8 @@ static FUZZ_COUNTS: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!("^fuzz: ([a-z]+){fields}$"))
 });
 
-fn count(value: &Value) -> Option<i64> {
+/// `count` is `value` as a count: an integer from 0 below [`FUZZ_COUNT`].
+pub(super) fn count(value: &Value) -> Option<i64> {
     let Value::Integer(whole) = value else {
         return None;
     };
