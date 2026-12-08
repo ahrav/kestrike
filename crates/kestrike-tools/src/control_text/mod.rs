@@ -5,7 +5,7 @@ mod cfg;
 mod cfg_tests;
 mod declarations;
 #[cfg(test)]
-mod recorded_tests;
+pub(crate) mod recorded_tests;
 mod roots;
 #[cfg(test)]
 mod roots_tests;
