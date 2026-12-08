@@ -1,12 +1,15 @@
 //! The state of one check of a chaos contract: the ledger, the arguments, the findings in the order they
 //! are added, and the rows each later check reads.
 
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
 
 use crate::chaos_contract::values::{
     Parameters, Rows, Table, as_dict, get, number, out_of_range, rows_by_id, text,
 };
 use crate::json::{Object, Text, Value};
+use crate::paths::pure_os;
 use crate::text::text;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,7 +27,8 @@ pub struct Arguments {
 pub struct Checker {
     pub(super) doc: Object,
     pub(super) args: Arguments,
-    /// `root` preserves the argument's path spelling and holds `None` for an absent or empty argument.
+    /// `root` is the argument in the pure POSIX form [`pure_os`] gives, and holds `None` for an absent or
+    /// empty argument.
     pub(super) root: Option<PathBuf>,
     pub(super) findings: Vec<Text>,
     pub(super) invariants: Rows,
@@ -41,7 +45,7 @@ impl Checker {
             .as_ref()
             .filter(|root| !root.is_empty())
             .and_then(Text::to_os)
-            .map(PathBuf::from);
+            .map(|root| PathBuf::from(OsString::from_vec(pure_os(root.as_bytes()))));
         let invariants = rows_by_id(get(&doc, "invariants"));
         let scenarios = rows_by_id(get(&doc, "scenarios"));
         Self {
@@ -117,7 +121,7 @@ impl Checker {
     }
 
     /// `parameters` checks a parameter object in document order: a member that
-    /// [`Parameters::text_keys`] names holds [`text`], and every other member is a [`number`] that
+    /// [`Parameters::text_keys`] names holds [`text()`], and every other member is a [`number`] that
     /// satisfies the key's range check. For any other non-null `value`, `parameters` adds one
     /// `bad-parameter` finding.
     pub fn parameters(&mut self, row: Option<&Text>, which: Parameters, value: &Value) {
@@ -150,3 +154,7 @@ impl Checker {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "checker_tests.rs"]
+mod tests;

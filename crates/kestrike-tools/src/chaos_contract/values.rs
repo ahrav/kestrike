@@ -2,6 +2,7 @@
 //! digests, a parameter's range, the rows of a section by id, and the paths a ledger may name. An absent
 //! member and `null` are one state: [`get`] gives `null` for both.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -11,6 +12,7 @@ use crate::classes::compiled;
 use crate::json::{Integer, Object, Text, Value};
 use crate::paths::parts_os;
 use crate::python::{equal, less};
+use crate::text::is_space;
 
 static NULL: Value = Value::Null;
 static EMPTY: LazyLock<Object> = LazyLock::new(Object::new);
@@ -140,7 +142,11 @@ pub fn get<'a>(object: &'a Object, key: &str) -> &'a Value {
 /// `text` holds for a string with a code point outside Python's white space, so U+00A0 and U+001F are no
 /// text and U+200B and U+FEFF are.
 pub fn text(value: &Value) -> bool {
-    matches!(value, Value::String(text) if !text.strip().is_empty())
+    matches!(value, Value::String(text) if nonblank(text))
+}
+
+fn nonblank(text: &Text) -> bool {
+    text.code_points().any(|code| !is_space(code))
 }
 
 /// `number` holds for an integer of any size and a finite float; a boolean is no number.
@@ -157,19 +163,17 @@ pub fn positive(value: &Value) -> bool {
 /// the limit.
 pub fn out_of_range(key: &Text, value: &Value) -> Option<&'static str> {
     let below = |left: &Value, right: &Value| less(left, right) == Some(true);
-    let (min, max) = (
-        key.starts_with(&Text::from("min_")),
-        key.starts_with(&Text::from("max_")),
-    );
+    let key = key.as_bytes();
+    let (min, max) = (key.starts_with(b"min_"), key.starts_with(b"max_"));
     if below(value, &ZERO) {
         Some("is a number of at least 0")
-    } else if key.ends_with(&Text::from("_share")) {
+    } else if key.ends_with(b"_share") {
         (below(&ONE, value) || (max && equal(value, &ONE)) || (min && equal(value, &ZERO))).then_some(
             "is a share: from 0 to 1, below 1 for a maximum and above 0 for a minimum, so that some run can miss it",
         )
     } else if min && equal(value, &ZERO) {
         Some("is a minimum above 0: a minimum of 0 asks for nothing")
-    } else if *key == "quantile" && !(below(&ZERO, value) && !below(&ONE, value)) {
+    } else if key == b"quantile" && !(below(&ZERO, value) && !below(&ONE, value)) {
         Some("is a quantile above 0 and at most 1")
     } else {
         None
@@ -182,7 +186,7 @@ pub fn digests(value: &Value) -> bool {
     };
     !object.is_empty()
         && object.iter().all(|(path, digest)| {
-            text(&Value::String(path.clone()))
+            nonblank(path)
                 && matches!(digest, Value::String(digest) if digest.to_str().is_some_and(|digest| SHA256.is_match(digest)))
         })
 }
@@ -221,47 +225,55 @@ pub fn names(value: &Value) -> Vec<&Text> {
 /// The rows of one ledger section by id, in the order each id first stands. A later row with an id
 /// that already appears replaces the stored row in place.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Rows(Vec<(Text, Object)>);
+pub struct Rows {
+    rows: Vec<(Text, Object)>,
+    places: HashMap<Text, usize>,
+}
 
 impl Rows {
     pub fn get(&self, id: &Text) -> Option<&Object> {
-        self.0
-            .iter()
-            .find(|(name, _)| name == id)
-            .map(|(_, row)| row)
+        self.places.get(id).map(|&at| &self.rows[at].1)
     }
 
     pub fn contains(&self, id: &Text) -> bool {
-        self.get(id).is_some()
+        self.places.contains_key(id)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &(Text, Object)> {
-        self.0.iter()
+        self.rows.iter()
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.rows.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.rows.is_empty()
     }
 }
 
-/// `rows_by_id` indexes the objects of the array `section` by their string `id` member.
+/// `rows_by_id` indexes the objects of the array `section` by their string `id` member. The copy of a
+/// row recurses to the nesting depth of that row; [`parse`] limits the values it returns to [`NESTING`]
+/// levels.
+///
+/// [`parse`]: crate::chaos_judges::core::parse
+/// [`NESTING`]: crate::chaos_judges::core::NESTING
 pub fn rows_by_id(section: &Value) -> Rows {
-    let mut rows: Vec<(Text, Object)> = Vec::new();
+    let mut rows = Rows::default();
     for row in as_list(section) {
         let Some(id) = row_id(row) else {
             continue;
         };
         let content = as_dict(row).clone();
-        match rows.iter_mut().find(|(name, _)| name == id) {
-            Some((_, slot)) => *slot = content,
-            None => rows.push((id.clone(), content)),
+        match rows.places.get(id) {
+            Some(&at) => rows.rows[at].1 = content,
+            None => {
+                rows.places.insert(id.clone(), rows.rows.len());
+                rows.rows.push((id.clone(), content));
+            }
         }
     }
-    Rows(rows)
+    rows
 }
 
 /// `inside` holds for a [`text`] path that starts with no `/` and has no `..` component; empty and `.`
@@ -271,11 +283,11 @@ pub fn inside(path: &Value) -> bool {
         return false;
     };
     let bytes = path.as_bytes();
-    text(&Value::String(path.clone()))
-        && !bytes.starts_with(b"/")
-        && !parts_os(bytes).1.contains(&b"..".as_slice())
+    nonblank(path) && !bytes.starts_with(b"/") && !parts_os(bytes).1.contains(&b"..".as_slice())
 }
 
+/// `under` holds where `path` equals an entry of `frozen` without its trailing slashes, or starts with
+/// that entry and a `/`. `under` compares the paths byte for byte.
 pub fn under(path: &Text, frozen: &[Text]) -> bool {
     let path = path.as_bytes();
     frozen.iter().any(|entry| {
