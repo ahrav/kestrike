@@ -429,7 +429,7 @@ fn a_setting_that_names_no_constant_of_either_family_refuses_and_bound_reaches_t
                 .to_string(),
             format!("stray: settings ['BOUNDS'] name no {family} constant")
         );
-        for (setting, bound) in [(Some("BOUND"), "9"), (None, BOUND)] {
+        for (setting, bound) in [(Some("BOUND"), "9"), (None, "7")] {
             let texts = DISPATCH.inputs(&stray(setting), &source()).unwrap();
             let import = format!("  import {family}(BOUND = {bound}).* from");
             assert!(texts[1].1.contains(&import), "{family} {setting:?}");
