@@ -9,7 +9,6 @@ use std::path::Path;
 use super::checker::{Checker, TAG_COMPARE};
 use super::fault::Fault;
 use super::policy::{EVENT_HEAVY, HEAVY_JOBS, selected_jobs};
-use super::receipt::declared_lanes;
 use super::shared::read_json;
 use super::values::member;
 use crate::genmc;
@@ -115,9 +114,8 @@ fn genmc_fault(error: &genmc::refusal::Error) -> Fault {
 }
 
 /// `lane_domains` returns each lane `event` selects with its [`Domain`], keyed by job and
-/// module. `committed` is the value of the committed inventory file, whose `qualified` lanes
-/// with a target are the qualified test lanes, and `declared` is the inventory the selector
-/// loads from it.
+/// module. `qualified` names the committed inventory's qualified test lanes, and `declared` is
+/// the inventory the selector loads from the committed one.
 ///
 /// Every event selects [`FAST_LANES`], the RC11 lane with its declared tests as names, the
 /// barrier lane with its declared sites as names where the policy selects that job, and each
@@ -135,7 +133,7 @@ fn genmc_fault(error: &genmc::refusal::Error) -> Fault {
 pub fn lane_domains(
     event: &str,
     top: &Path,
-    committed: &Value,
+    qualified: &[Text],
     declared: &Value,
 ) -> Result<BTreeMap<LaneKey, Domain>, Fault> {
     let Some(&(_, heavy)) = EVENT_HEAVY.iter().find(|(name, _)| *name == event) else {
@@ -168,7 +166,7 @@ pub fn lane_domains(
         let sites = Value::Array(sites);
         domains.insert(key("barriers", None), named(&sites, "the barrier sites")?);
     }
-    for lane in declared_lanes(committed, true)? {
+    for lane in qualified {
         if lane.to_str().is_some_and(|lane| selected.contains(&lane)) {
             let declared = member(declared, "qualified")?;
             let declared = match declared {

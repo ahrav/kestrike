@@ -7,15 +7,21 @@ use std::path::{Path, PathBuf};
 use super::{Domain, LaneKey, lane_domains};
 use crate::json::{Integer, Text, Value};
 use crate::selector;
+use crate::verify_receipts::receipt::declared_lanes;
 use crate::verify_receipts::shared::read_json;
 
 fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn inventories() -> (Value, Value) {
+fn inventories() -> (Vec<Text>, Value) {
     let top = checkout();
     let committed = read_json(&top.join(selector::INVENTORY)).unwrap();
+    let committed: Vec<Text> = declared_lanes(&committed, true)
+        .unwrap()
+        .into_iter()
+        .cloned()
+        .collect();
     let declared = selector::load_inventory(
         &top.join(selector::INVENTORY),
         &top.join(selector::REGISTRY),
