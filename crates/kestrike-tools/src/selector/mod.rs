@@ -49,3 +49,7 @@ pub use summaries::{
     EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,
     parse_summaries, target_of,
 };
+
+#[cfg(test)]
+#[path = "lane_build_tests.rs"]
+mod lane_build_tests;
