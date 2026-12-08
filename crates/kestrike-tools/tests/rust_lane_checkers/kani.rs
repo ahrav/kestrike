@@ -10,8 +10,8 @@ use kestrike_tools::shell;
 use kestrike_tools::text::Text;
 
 use super::{
-    SCRIPT, borrowed, checkout, cleared, commands, count, env_dump, exists, integer, items, made,
-    member, names, object, parsed, read_file, run_file, string, text, written,
+    SCRIPT, borrowed, checkout, cleared, commands, count, env_dump, exists, items, made, member,
+    names, object, parsed, read_file, run_file, string, text, written,
 };
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
@@ -359,7 +359,7 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
         );
         let record = parsed(&evidence.join("kani-run.json"));
         assert_eq!(member(&record, "complete"), &Value::Bool(true), "{row}");
-        assert_eq!(integer(member(&record, "count")), 1, "{row}");
+        assert_eq!(member(&record, "count"), &count(1), "{row}");
         let ran: Vec<String> = items(member(&items(member(&record, "runs"))[0], "harnesses"))
             .iter()
             .map(string)

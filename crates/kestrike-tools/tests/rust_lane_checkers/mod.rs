@@ -119,16 +119,6 @@ fn items(value: &Value) -> &[Value] {
     }
 }
 
-fn integer(value: &Value) -> i64 {
-    match value {
-        Value::Integer(number) => number
-            .to_string()
-            .parse()
-            .unwrap_or_else(|error| panic!("{number} fits an i64: {error}")),
-        other => panic!("{other:?} is no integer"),
-    }
-}
-
 fn text(value: impl Into<String>) -> Value {
     Value::String(Text::from(value.into()))
 }
