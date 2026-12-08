@@ -6,8 +6,15 @@
 //! refusals' codes with the row's rule, and the tree's files with the files written.
 //!
 //! [`standing`] holds the corpus to its record before a row runs: the digest of the record's
-//! members, the base and the rows, a row for each code of [`CODES`], and each refusing row to the
-//! one code it names.
+//! members, the base and the rows, the base census's surfaces to [`SURFACES`], a row for each code
+//! of [`CODES`], and each refusing row to the one code it names.
+//!
+//! The rows hold the check's rules as they stood at the recording, so a change that departs from
+//! one of them on purpose fails the rows that rule decides. Such a change retires those rows in
+//! the same change and names them with its reason, and the corpus stays in the repository's
+//! history. A change that adds or renames a surface of [`SURFACES`] is one: every row names the
+//! 21 surfaces, so [`standing`] refuses the corpus with [`RETIRED`] and the change retires them
+//! all.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -17,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use kestrike_tools::classify_atomics::SURFACES;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::temp_dir::make_temp_dir;
 use sha2::{Digest, Sha256};
@@ -61,6 +69,13 @@ const CODES: [&str; 28] = [
     "untracked-access",
     "writer-without-write",
 ];
+
+/// The base's census, by its path from the tree's top.
+const CENSUS: &str = "verification/atomics/census.json";
+
+/// The refusal of a corpus whose base census names other surfaces than [`SURFACES`].
+const RETIRED: &str = "the rows were recorded over another list of surfaces than the check holds; \
+                       a change of the list retires the rows in the same change and names them";
 
 /// The members of the record that say what the rows were recorded from: the commit, the three
 /// blobs the recorded command loaded there, the interpreter's version and the command.
@@ -214,6 +229,17 @@ fn refused(stdout: &str) -> Result<Vec<(String, Option<String>)>, String> {
         .collect()
 }
 
+/// `surfaces` is each surface name of the base's census, in the census's order.
+fn surfaces(base: &[(String, String)]) -> Result<Vec<String>, String> {
+    let census = base.iter().find(|(path, _)| path == CENSUS);
+    let (_, census) = census.ok_or("the base holds no census")?;
+    let census = json::parse(census).map_err(|error| format!("{error:?}"))?;
+    list(member(&census, "surfaces")?)?
+        .iter()
+        .map(|surface| text(member(surface, "surface")?))
+        .collect()
+}
+
 /// `isolated` holds a run to its row's rule: a row with a rule exits 1 and refuses under that
 /// code alone, at least once, and a row without one exits 0 and refuses nothing.
 fn isolated(row: &Row, stdout: &str, exit: i32) -> Result<(), String> {
@@ -238,7 +264,7 @@ fn isolated(row: &Row, stdout: &str, exit: i32) -> Result<(), String> {
 ///
 /// `standing` returns an error where the record's digest is another than its members, the base
 /// and the rows give, where one of the record's four object ids is no 40 hexadecimal digits,
-/// where the corpus holds no row or two rows of one name, where a row's recorded outputs
+/// where the base census names other surfaces than [`SURFACES`], where the corpus holds no row or two rows of one name, where a row's recorded outputs
 /// leave its rule, where a row names a rule outside [`CODES`], and where a code of [`CODES`] has
 /// no row.
 fn standing(corpus: &Corpus) -> Result<(), String> {
@@ -252,6 +278,9 @@ fn standing(corpus: &Corpus) -> Result<(), String> {
     let id = |text: &String| text.len() == 40 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
     if let Some(at) = corpus.record.iter().take(4).position(|text| !id(text)) {
         return Err(format!("the record's {} names no object", RECORD[at]));
+    }
+    if surfaces(&corpus.base)? != SURFACES {
+        return Err(RETIRED.to_owned());
     }
     if corpus.rows.is_empty() {
         return Err("the corpus holds no row".to_owned());
@@ -443,7 +472,7 @@ fn refusal(result: Result<(), String>) -> String {
 
 /// The runner refuses each corpus that leaves its record, each with its own reason: a row
 /// without its standard output, a row or a member of the record changed under the recorded digest, a record whose script is no
-/// object id, a code with no row, a
+/// object id, a base census that names another surface than the check's list, a code with no row, a
 /// corpus with no row, and a row whose outputs leave its rule. The control arm is the corpus as
 /// recorded, which stands.
 #[test]
@@ -482,6 +511,15 @@ fn the_runner_refuses_a_corpus_that_leaves_its_record() {
         standing(&sealed(unnamed)),
         Err("the record's script names no object".to_owned())
     );
+
+    let mut moved = corpus.clone();
+    let census = moved
+        .base
+        .iter_mut()
+        .find(|(path, _)| path == CENSUS)
+        .expect("the base holds its census");
+    census.1 = census.1.replacen(SURFACES[0], "bind/another word", 1);
+    assert_eq!(standing(&sealed(moved)), Err(RETIRED.to_owned()));
 
     let mut short = corpus.clone();
     short
