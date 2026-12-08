@@ -1,4 +1,5 @@
-//! Each recorded row supplies a case's expected fields, argument vector and input digests.
+//! A case row supplies expected `fields` and `argv`. The optional `inputs` field holds recorded
+//! input digests. A refusal row supplies `label`, `change` and `result`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
