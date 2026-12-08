@@ -22,14 +22,14 @@ static QUOTED: LazyLock<Regex> =
 
 const PRUNABLE: [&str; 4] = ["action", "def", "val", "pure def"];
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub(in crate::quint_check) struct Item<'t> {
     pub(in crate::quint_check) kind: &'t str,
     pub(in crate::quint_check) name: &'t str,
     pub(in crate::quint_check) lines: Vec<&'t str>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub(in crate::quint_check) struct Items<'t> {
     pub(in crate::quint_check) head: Vec<&'t str>,
     pub(in crate::quint_check) found: Vec<Item<'t>>,
@@ -242,19 +242,4 @@ pub(super) fn prune(text: &str, keep: &BTreeSet<String>, case: &str) -> Result<S
         .chain(tail)
         .collect::<Vec<_>>()
         .join("\n"))
-}
-
-pub(in crate::quint_check) fn mutated<'m>(
-    text: &str,
-    mutations: impl IntoIterator<Item = &'m (String, String)>,
-    case: &str,
-) -> Result<String, Refusal> {
-    let mut text = text.to_owned();
-    for (old, new) in mutations {
-        if text.matches(old.as_str()).count() != 1 {
-            return Err(Refusal(format!("{case}: mutation target is not unique")));
-        }
-        text = text.replace(old.as_str(), new);
-    }
-    Ok(text)
 }

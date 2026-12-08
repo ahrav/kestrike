@@ -90,9 +90,8 @@ fn later_mutations_require_one_target_in_the_edited_model() {
         ("ab", "b", "b", None),
         ("a", "b", "a", None),
     ] {
-        let mut f = safety("board").unwrap().fields().clone();
-        f.mutations = vec![("a".into(), first.into()), (target.into(), "done".into())];
-        let result = mutate(&Case::try_from(f).unwrap(), model.into());
+        let mutations = [("a".into(), first.into()), (target.into(), "done".into())];
+        let result = mutate("board-safety", model.into(), &mutations);
         match expected {
             Some(text) => assert_eq!(result.unwrap(), text),
             None => assert_eq!(
