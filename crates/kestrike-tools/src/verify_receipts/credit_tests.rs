@@ -1,0 +1,684 @@
+//! Each case plants the receipt, the evidence or the catalog a rule of `credit` refuses beside the
+//! honest one, so a rule that stopped refusing fails here.
+
+use std::cell::Cell;
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+use super::credit::{CheckerAnswers, Lane, Workspace, blocked_lines, credit, credited_modules};
+use super::fault::Fault;
+use crate::json::{self, Integer, Object, Text, Value};
+use crate::paths::tests::Scratch;
+use crate::python;
+
+const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+
+const CATALOG: &str = r#"{"records": [
+    {"id": "alpha", "job": "campaigns", "tests": ["a::one"],
+     "controls": [{"test": "a::control", "violation": "x"}]},
+    {"id": "negative", "job": "campaigns", "tests": [],
+     "controls": [{"test": "a::plant", "violation": "x"}]},
+    {"id": "pr-record", "job": "genmc", "module": "pr", "tests": ["g::pr"], "controls": []},
+    {"id": "nightly-record", "job": "genmc", "module": "scheduled", "tests": ["g::nightly"],
+     "controls": []},
+    {"id": "open", "job": "quint", "tests": ["q1"], "controls": []},
+    {"id": "withheld", "job": "quint", "tests": ["q2"], "controls": []},
+    {"id": "built", "job": "workspace", "tests": ["w::one"], "controls": []},
+    {"id": "interpreted", "job": "miri", "tests": ["m::one"], "controls": []}
+]}"#;
+
+const INVENTORY: &str = r#"{
+    "miri": {"controls": [{"test": "m::control", "diagnostic": "UB"}]},
+    "asan": {"required": {}},
+    "qemu": {"target": "kestrike", "tests": [], "namespace_cases": [], "member_drain_seconds": 0}
+}"#;
+const PINS: &str = "- rustc 1.99.0\n";
+const COMMITTED: &str = "verification/obligations.json";
+const CONTRACT: &str = "test contract::case ... ok\n";
+const PEAK: &str = "lib-0a\texited\t4194304\n";
+
+fn parsed(text: &str) -> Value {
+    json::parse(text).expect("the case's JSON")
+}
+
+fn object(value: &mut Value) -> &mut Object {
+    match value {
+        Value::Object(members) => members,
+        _ => panic!("the case edits an object"),
+    }
+}
+
+/// `put` sets the member at the dotted `path` of `receipt` to the JSON `value`, or removes it for
+/// an empty `value`. A path that starts with `inputs:` names one bound file whole.
+fn put(receipt: &mut Value, path: &str, value: &str) {
+    let (holders, name) = match path.strip_prefix("inputs:") {
+        Some(name) => ("inputs", name),
+        None => path.rsplit_once('.').unwrap_or(("", path)),
+    };
+    let mut at = receipt;
+    for holder in holders.split('.').filter(|holder| !holder.is_empty()) {
+        at = object(at).get_mut(holder).expect("the path stands");
+    }
+    if value.is_empty() {
+        object(at).remove(name);
+    } else {
+        object(at).insert(name, parsed(value));
+    }
+}
+
+type Edits<'a> = &'a [(&'a str, &'a str)];
+
+/// A checkout's top level with the committed catalog, the Quint declaration and one lane's
+/// evidence directory.
+struct World {
+    top: Scratch,
+}
+
+impl World {
+    fn new(name: &str) -> Self {
+        let top = Scratch::new(name);
+        for (file, bytes) in [
+            (COMMITTED, CATALOG),
+            (
+                "verification/quint/expected.json",
+                r#"{"tests": ["q1", "q2"], "blocked": {"q2": "gate 15"}}"#,
+            ),
+            ("evidence/report.json", "{}"),
+            ("evidence/pins.txt", PINS),
+            ("evidence/contract.txt", CONTRACT),
+            ("evidence/peak-rss.txt", PEAK),
+            ("evidence/extra.txt", "kept"),
+        ] {
+            let path = top.0.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        symlink("report.json", top.0.join("evidence/linked.json")).unwrap();
+        Self { top }
+    }
+
+    fn evidence(&self) -> std::path::PathBuf {
+        self.top.0.join("evidence")
+    }
+}
+
+/// `honest` is a completed receipt of `job` that binds each committed and evidence file by its
+/// digest, holds a credited selection under the JSON `cfg`, and executed every test and control
+/// of the catalog. `module` is JSON: a quoted name or `null`.
+fn honest(job: &str, module: &str, cfg: &str) -> Value {
+    let digest = |bytes: &str| python::hexdigest(bytes.as_bytes());
+    parsed(&format!(
+        r#"{{
+        "revision": "{REVISION}", "job": "{job}", "module": {module}, "completion": "completed",
+        "inputs": {{"{COMMITTED}": "{}", "report.json": "{}", "pins.txt": "{}",
+                    "contract.txt": "{}", "peak-rss.txt": "{}"}},
+        "selection": {{"credited": true, "cfg": {cfg}, "module": "{job}", "unbound": [],
+                       "report": {{"credited": true, "differs": []}}}},
+        "tool": {{"provenance": ["- rustc 1.99.0"]}},
+        "executions": 3,
+        "executed": ["a::one", "a::control", "a::plant", "g::pr", "g::nightly", "q1", "q2",
+                     "w::one", "m::one"],
+        "failed": []
+    }}"#,
+        digest(CATALOG),
+        digest("{}"),
+        digest(PINS),
+        digest(CONTRACT),
+        digest(PEAK)
+    ))
+}
+
+fn planted(mut receipt: Value, edits: Edits<'_>) -> Value {
+    for (path, value) in edits {
+        put(&mut receipt, path, value);
+    }
+    receipt
+}
+
+/// `Declared` returns its stored declaration. `profile_cases` starts with `runner` cases, then
+/// appends cases from `pr` and `module`, in that order, when their entries are arrays.
+struct Declared {
+    declaration: Value,
+    runner: Vec<Value>,
+    asked: usize,
+}
+
+impl Declared {
+    fn new(declaration: &str, runner: &[&str]) -> Self {
+        Self {
+            declaration: parsed(declaration),
+            runner: runner
+                .iter()
+                .map(|case| Value::String((*case).into()))
+                .collect(),
+            asked: 0,
+        }
+    }
+}
+
+impl CheckerAnswers for Declared {
+    fn declaration(&mut self, _job: &str) -> Result<Value, Fault> {
+        self.asked += 1;
+        Ok(self.declaration.clone())
+    }
+
+    fn profile_cases(
+        &mut self,
+        _job: &str,
+        expected: &Value,
+        module: &Text,
+    ) -> Result<Vec<Value>, Fault> {
+        let Value::Object(expected) = expected else {
+            panic!("the declaration is an object");
+        };
+        let Some(Value::Object(profiles)) = expected.get("profiles") else {
+            panic!("the declaration holds its profiles");
+        };
+        let mut cases = self.runner.clone();
+        for profile in [profiles.get("pr"), profiles.get_text(module)] {
+            if let Some(Value::Array(declared)) = profile {
+                cases.extend(declared.iter().cloned());
+            }
+        }
+        Ok(cases)
+    }
+}
+
+const PROFILES: &str = r#"{"profiles": {"pr": ["c1"], "scheduled": ["c2"]}}"#;
+
+type Refusals = Vec<(String, String, String)>;
+
+/// `judge` credits `receipt` as the lane `job` and `module` of `world`, and returns the ids of
+/// the records judged and each refusal's code, record as JSON and reason as text. `unheld` is
+/// the gap the lane's unheld rule returns, and `asked` counts that rule's calls.
+fn judge(
+    world: &World,
+    (job, module): (&str, Option<&str>),
+    receipt: &Value,
+    unheld: Option<&str>,
+    asked: &Cell<usize>,
+) -> Result<(Vec<String>, Refusals), Fault> {
+    let texts = |names: &[&str]| -> Vec<Text> { names.iter().map(|name| (*name).into()).collect() };
+    let (job_text, revision) = (Text::from(job), Text::from(REVISION));
+    let module = module.map(Text::from);
+    let unheld_gap = |_: &Path, _: &Value| {
+        asked.set(asked.get() + 1);
+        Ok(unheld.map(Text::from))
+    };
+    let lane = Lane {
+        job: &job_text,
+        module: module.as_ref(),
+        revision: &revision,
+        evidence: &world.evidence(),
+        top: &world.top.0,
+        committed: &texts(&[COMMITTED]),
+        evidence_files: &texts(&["report.json", "pins.txt"]),
+        cfg: match job {
+            "campaigns" | "search" => Some("qualified"),
+            "workspace" => Some("ordinary"),
+            "miri" | "asan" | "qemu" => Some(job),
+            _ => None,
+        },
+        qualified: &texts(&["campaigns", "search"]),
+        fuzz: &texts(&["fuzz"]),
+        workspace: Workspace {
+            contract_case: "contract::case",
+            processes: &[OsStr::new("lib-[0-9a-f]+")],
+            peak_mib: &Integer::from(4096u64),
+            unheld_gap: &unheld_gap,
+        },
+    };
+    let catalog = parsed(CATALOG);
+    let mut answers = Declared::new(PROFILES, &[]);
+    let (records, refusals) = credit(&catalog, receipt, &lane, &parsed(INVENTORY), &mut answers)?;
+    let id = |record: &&Value| match record {
+        Value::Object(record) => python::str_of(record.get("id").unwrap()).to_string(),
+        _ => panic!("a record is an object"),
+    };
+    let row = |refusal: &super::credit::Refused| {
+        let reason = python::str_of(&refusal.reason).to_string();
+        (refusal.code.to_owned(), json::line(&refusal.record), reason)
+    };
+    Ok((
+        records.iter().map(id).collect(),
+        refusals.iter().map(row).collect(),
+    ))
+}
+
+fn one(code: &str, reason: &str) -> Refusals {
+    vec![(code.to_owned(), "null".to_owned(), reason.to_owned())]
+}
+
+fn under(code: &str, record: &str, reason: &str) -> (String, String, String) {
+    (code.to_owned(), format!(r#""{record}""#), reason.to_owned())
+}
+
+fn campaigns(world: &World, edits: Edits<'_>) -> Refusals {
+    let receipt = planted(honest("campaigns", "null", r#""qualified""#), edits);
+    let (records, refusals) = judge(world, ("campaigns", None), &receipt, None, &Cell::new(0))
+        .expect("credit judges the receipt");
+    assert_eq!(records, ["alpha", "negative"]);
+    refusals
+}
+
+#[test]
+fn a_receipt_off_its_revision_lane_inputs_completion_or_selection_is_refused() {
+    let world = World::new("credit-bound");
+    assert_eq!(campaigns(&world, &[]), []);
+    let kept = format!(r#""{}""#, python::hexdigest(b"kept"));
+    assert_eq!(campaigns(&world, &[("inputs:extra.txt", &kept)]), []);
+    let linked = format!(r#""{}""#, python::hexdigest(b"{}"));
+    let stray = |name: &str| {
+        format!("the receipt binds '{name}', no committed or declared input of the lane")
+    };
+    let changed = |name: &str| format!("{name} changed since the receipt or is missing");
+    let cases: [(Edits<'_>, &str, &str); 22] = [
+        (
+            &[("revision", r#""ffff""#)],
+            "unbound-revision",
+            &format!("receipt revision 'ffff', expected {REVISION}"),
+        ),
+        (
+            &[("job", r#""search""#)],
+            "unbound-lane",
+            "receipt lane 'search' module None, expected 'campaigns' module None",
+        ),
+        (
+            &[("inputs:report.json", "")],
+            "unbound-input",
+            "the receipt binds no digest for report.json",
+        ),
+        (
+            &[("inputs:report.json", r#""00""#)],
+            "unbound-input",
+            &changed("report.json"),
+        ),
+        (
+            &[("inputs:report.json", "7")],
+            "unbound-input",
+            &changed("report.json"),
+        ),
+        (
+            &[("inputs:verification/obligations.json", r#""00""#)],
+            "unbound-input",
+            &changed(COMMITTED),
+        ),
+        (
+            &[("inputs:../outside.txt", &kept)],
+            "unbound-input",
+            &stray("../outside.txt"),
+        ),
+        (
+            &[("inputs:/etc/hostname", &kept)],
+            "unbound-input",
+            &stray("/etc/hostname"),
+        ),
+        (
+            &[("inputs:verification/quint/expected.json", &kept)],
+            "unbound-input",
+            &stray("verification/quint/expected.json"),
+        ),
+        (
+            &[("inputs:linked.json", &linked)],
+            "unbound-input",
+            &changed("linked.json"),
+        ),
+        (
+            &[("inputs:absent.txt", &kept)],
+            "unbound-input",
+            &changed("absent.txt"),
+        ),
+        (
+            &[("completion", r#""timeout""#), ("detail", r#""ran past""#)],
+            "timeout",
+            "ran past",
+        ),
+        (
+            &[("completion", r#""correspondence drift""#)],
+            "correspondence-drift",
+            "completion 'correspondence drift'",
+        ),
+        (
+            &[("completion", r#""odd""#)],
+            "tool-failure",
+            "completion 'odd'",
+        ),
+        (&[("completion", "")], "tool-failure", "completion None"),
+        (
+            &[
+                ("selection.credited", "false"),
+                ("selection.reason", r#""two targets""#),
+            ],
+            "selection-refused",
+            "two targets",
+        ),
+        (
+            &[("selection.report.credited", "false")],
+            "selection-refused",
+            "the saved report.json is not credited",
+        ),
+        (
+            &[("selection.cfg", r#""ordinary""#)],
+            "unbound-lane",
+            "the selection was judged under cfg 'ordinary', expected 'qualified'",
+        ),
+        (
+            &[("selection.module", r#""search""#)],
+            "unbound-lane",
+            "the selection was judged for lane 'search', expected 'campaigns'",
+        ),
+        (
+            &[("failed", r#"["a::two"]"#)],
+            "raw-failed",
+            "FAILED outcomes ['a::two']",
+        ),
+        (
+            &[("tool.provenance", r#"["- other"]"#)],
+            "missing-provenance",
+            "the receipt's tool provenance differs from the lane's pins.txt",
+        ),
+        (
+            &[("executions", "0")],
+            "zero-executions",
+            "the receipt counts no executions",
+        ),
+    ];
+    for (edits, code, reason) in cases {
+        assert_eq!(campaigns(&world, edits), one(code, reason), "{edits:?}");
+    }
+    assert_eq!(
+        campaigns(&world, &[("tool", "{}")]),
+        one(
+            "missing-provenance",
+            "the receipt names no tool provenance; the lane wrote no pins"
+        )
+    );
+}
+
+#[test]
+fn a_record_is_credited_by_the_ok_outcome_of_each_test_and_control() {
+    let world = World::new("credit-records");
+    assert_eq!(
+        campaigns(&world, &[("executed", r#"["a::control", "a::plant"]"#)]),
+        [under("missing-result", "alpha", "a::one has no ok outcome")]
+    );
+    assert_eq!(
+        campaigns(&world, &[("executed", r#"["a::one"]"#)]),
+        [
+            under(
+                "missing-result",
+                "alpha",
+                "control a::control has no ok outcome"
+            ),
+            under(
+                "missing-result",
+                "negative",
+                "control a::plant has no ok outcome"
+            ),
+        ]
+    );
+    let met = |violation: &str| {
+        let violation = format!(r#""{violation}""#);
+        campaigns(
+            &world,
+            &[("completion", r#""violation""#), ("violation", &violation)],
+        )
+    };
+    let positive = |violation: &str| {
+        let reason = format!("a positive obligation met the violation '{violation}'");
+        under("wrong-violation", "alpha", &reason)
+    };
+    assert_eq!(met("x"), [positive("x")]);
+    let other = "receipt violation 'y', record 'x'";
+    assert_eq!(
+        met("y"),
+        [
+            under("wrong-violation", "alpha", other),
+            positive("y"),
+            under("wrong-violation", "negative", other),
+        ]
+    );
+
+    let search = honest("search", "null", r#""qualified""#);
+    let (records, refusals) =
+        judge(&world, ("search", None), &search, None, &Cell::new(0)).unwrap();
+    assert_eq!(records, [] as [&str; 0]);
+    assert_eq!(
+        refusals,
+        [under(
+            "uncovered-lane",
+            "search",
+            "no record names the lane search; nothing to credit"
+        )]
+    );
+}
+
+#[test]
+fn a_profiled_receipt_credits_each_profile_whose_cases_its_run_judges() {
+    let modules = |job: &str, module: &str, declared: &mut Declared| -> Vec<String> {
+        let credited = credited_modules(job, &Text::from(module), declared).unwrap();
+        credited.iter().map(ToString::to_string).collect()
+    };
+    let mut declared = Declared::new(PROFILES, &[]);
+    assert_eq!(
+        modules("genmc", "scheduled", &mut declared),
+        ["pr", "scheduled"]
+    );
+    assert_eq!(modules("kani", "pr", &mut declared), ["pr"]);
+    assert_eq!(
+        modules("genmc", "undeclared", &mut declared),
+        ["undeclared"]
+    );
+    assert_eq!(
+        modules("loom", "grace_model", &mut declared),
+        ["grace_model"]
+    );
+    assert_eq!(declared.asked, 3, "a Loom lane asks no judge");
+    // The runner's `scheduled` profile judges `c1` from `pr` and `c3` from `runner`.
+    let tiers = r#"{"profiles": {"pr": ["c1"], "nightly": ["c3"], "soak": ["c1", "c4"]}}"#;
+    let mut runner = Declared::new(tiers, &["c3"]);
+    assert_eq!(modules("tlc", "scheduled", &mut runner), ["pr", "nightly"]);
+    assert_eq!(modules("genmc", "scheduled", &mut runner), ["scheduled"]);
+
+    let world = World::new("credit-profiled");
+    let lane = |module: &str| {
+        let receipt = honest("genmc", &format!(r#""{module}""#), "null");
+        judge(
+            &world,
+            ("genmc", Some(module)),
+            &receipt,
+            None,
+            &Cell::new(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        lane("scheduled"),
+        (vec!["pr-record".into(), "nightly-record".into()], vec![])
+    );
+    assert_eq!(lane("pr"), (vec!["pr-record".into()], vec![]));
+    let other = honest("genmc", r#""pr""#, "null");
+    let (records, refusals) = judge(
+        &world,
+        ("genmc", Some("scheduled")),
+        &other,
+        None,
+        &Cell::new(0),
+    )
+    .unwrap();
+    assert_eq!(records, ["pr-record", "nightly-record"]);
+    assert_eq!(
+        refusals,
+        one(
+            "unbound-lane",
+            "receipt lane 'genmc' module 'pr', expected 'genmc' module 'scheduled'"
+        )
+    );
+}
+
+#[test]
+fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
+    let world = World::new("credit-quint");
+    let quint = |edits: Edits<'_>| {
+        let receipt = planted(honest("quint", "null", "null"), edits);
+        judge(&world, ("quint", None), &receipt, None, &Cell::new(0)).unwrap()
+    };
+    assert_eq!(quint(&[]), (vec!["open".into()], vec![]));
+    // A Quint join receipt must bind both `quint-shards.json` and `pins.txt` by digest.
+    let shards = world.evidence().join("quint-shards.json");
+    fs::write(shards, "[]").unwrap();
+    let bound = format!(r#""{}""#, python::hexdigest(b"[]"));
+    let join: Edits<'_> = &[
+        ("inputs:quint-shards.json", &bound),
+        ("inputs:pins.txt", ""),
+    ];
+    assert_eq!(
+        quint(join).1,
+        one("unbound-input", "the receipt binds no digest for pins.txt")
+    );
+    assert_eq!(quint(&[("inputs:quint-shards.json", &bound)]).1, []);
+
+    let Value::Object(withheld) = parsed(r#"{"b": {"y": "g2", "x": "g1"}, "a": {"z": "g3"}}"#)
+    else {
+        panic!("the withheld records are an object");
+    };
+    let lines: Vec<String> = blocked_lines(&withheld)
+        .unwrap()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "- a: z withheld at g3; no credit",
+            "- b: x withheld at g1; no credit",
+            "- b: y withheld at g2; no credit",
+        ]
+    );
+}
+
+#[test]
+fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld_run() {
+    let world = World::new("credit-workspace");
+    let asked = Cell::new(0);
+    let workspace = |edits: Edits<'_>, unheld: Option<&str>| {
+        let receipt = planted(honest("workspace", "null", r#""ordinary""#), edits);
+        judge(&world, ("workspace", None), &receipt, unheld, &asked)
+            .unwrap()
+            .1
+    };
+    assert_eq!(workspace(&[], None), []);
+    assert_eq!(
+        workspace(&[], Some("unheld.txt holds no passing run")),
+        one("missing-result", "unheld.txt holds no passing run")
+    );
+    assert_eq!(asked.get(), 2);
+    assert_eq!(
+        workspace(&[("completion", r#""timeout""#)], Some("unasked")),
+        one("timeout", "completion 'timeout'")
+    );
+    assert_eq!(
+        asked.get(),
+        2,
+        "a receipt short of completion asks no workspace rule"
+    );
+
+    let evidence = world.evidence();
+    let rebind = |name: &str, bytes: &str| {
+        fs::write(evidence.join(name), bytes).unwrap();
+        format!(r#""{}""#, python::hexdigest(bytes.as_bytes()))
+    };
+    let failed = rebind("contract.txt", "test contract::case ... FAILED\n");
+    assert_eq!(
+        workspace(&[("inputs:contract.txt", &failed)], None),
+        one(
+            "missing-result",
+            "the protocol contract case contract::case has no passing line in the contract.txt \
+             the receipt binds"
+        )
+    );
+    rebind("contract.txt", CONTRACT);
+    let gap = "the library's test process has no peak within its bound of 4096 MiB in the \
+               peak-rss.txt the receipt binds";
+    let over = rebind("peak-rss.txt", "lib-0a\texited\t4194305\n");
+    let line = "the library's test process lib-0a (exited) peaked at 4097 MiB resident, above \
+                its bound of 4096 MiB";
+    assert_eq!(
+        workspace(&[("inputs:peak-rss.txt", &over)], None),
+        one("missing-result", &format!("{gap}: {line}"))
+    );
+    let mut unbound = one(
+        "unbound-input",
+        "peak-rss.txt changed since the receipt or is missing",
+    );
+    unbound.extend(one("missing-result", gap));
+    assert_eq!(workspace(&[], None), unbound);
+}
+
+#[test]
+fn the_miri_and_enveloped_lanes_add_their_own_rules() {
+    let world = World::new("credit-lanes");
+    let lane = |job: &str| {
+        let receipt = honest(job, "null", &format!(r#""{job}""#));
+        judge(&world, (job, None), &receipt, None, &Cell::new(0)).unwrap()
+    };
+    assert_eq!(
+        lane("miri"),
+        (
+            vec!["interpreted".into()],
+            one(
+                "missing-result",
+                "control m::control has no recorded failing run"
+            )
+        )
+    );
+    let unenveloped = "the receipt carries no qualified envelope; the lane wrote no readable \
+                       qualified.json";
+    assert_eq!(lane("asan"), (vec![], one("unqualified", unenveloped)));
+    let (records, refusals) = lane("qemu");
+    assert_eq!(records, [] as [&str; 0]);
+    let reasons: Vec<&str> = refusals
+        .iter()
+        .map(|(code, record, reason)| {
+            assert_eq!((code.as_str(), record.as_str()), ("unqualified", "null"));
+            reason.as_str()
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "guest console: namespace witnesses differ: expected ['namespace tools ready'], \
+             got []",
+            "guest console: the console's handshake None differs from the guest record's ready \
+             facts",
+            "guest console: the guest reports exit None, not one exit 0",
+            "guest console: the guest's test summary [] is not one passing test",
+            unenveloped,
+            "the receipt carries no guest record; the harness wrote no guest.json",
+        ]
+    );
+}
+
+#[test]
+fn a_receipt_member_of_another_kind_is_a_fault() {
+    let world = World::new("credit-faults");
+    let class = |receipt: &Value| {
+        judge(&world, ("campaigns", None), receipt, None, &Cell::new(0))
+            .unwrap_err()
+            .class()
+    };
+    let edited = |edits: Edits<'_>| planted(honest("campaigns", "null", r#""qualified""#), edits);
+    assert_eq!(class(&parsed("[]")), "AttributeError");
+    assert_eq!(class(&edited(&[("inputs", "[1]")])), "AttributeError");
+    assert_eq!(class(&edited(&[("inputs", "7")])), "TypeError");
+    assert_eq!(class(&edited(&[("tool", r#""cargo""#)])), "AttributeError");
+    assert_eq!(class(&edited(&[("executed", "7")])), "TypeError");
+    let met = ("completion", r#""violation""#);
+    assert_eq!(class(&edited(&[met, ("selection", "")])), "KeyError");
+    assert_eq!(
+        class(&edited(&[met, ("selection", "[1]")])),
+        "AttributeError"
+    );
+}
