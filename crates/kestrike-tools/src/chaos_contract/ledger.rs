@@ -1,8 +1,9 @@
 //! `Checker` checks the ledger's shape, its fences, its invariant rows and each row's judge command.
 //! Each method adds its findings through [`Checker::add`] in the order it reads the ledger.
 
-use std::io;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -14,9 +15,13 @@ use crate::chaos_contract::values::{
 };
 use crate::classes::compiled;
 use crate::json::{Integer, Text, Value};
-use crate::python::{equal, str_of};
+use crate::ownership;
+use crate::paths::pure_os;
+use crate::python::str_of;
 use crate::text::text;
 
+/// `ID` matches one or more `[a-z0-9]+` segments joined by hyphens, with an optional final line feed;
+/// an id with that line feed and the same segments without it are two ids.
 pub static ID: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[a-z0-9]+(-[a-z0-9]+)*\n?\z"));
 pub const KINDS: [&str; 4] = ["history", "threshold", "recovery", "state"];
 pub const CONTROLS: [&str; 2] = ["seeded-defect", "seeded-evidence"];
@@ -34,50 +39,15 @@ fn one_of(value: &Value, words: &[&str]) -> bool {
     words.iter().any(|word| is_string(value, word))
 }
 
-/// `is_file` follows links and holds for a regular file. A missing name, a name below a file, a link
-/// loop and a path no file name encodes give false.
-///
-/// # Errors
-///
-/// `is_file` returns `Ok(false)` for `InvalidInput`, `ENOENT`, `ENOTDIR`, `EBADF` and `ELOOP`, and
-/// returns every other error of the status call.
-fn is_file(path: Option<PathBuf>) -> Result<bool, io::Error> {
-    let Some(path) = path else {
-        return Ok(false);
-    };
-    match std::fs::metadata(&path) {
-        Ok(status) => Ok(status.is_file()),
-        Err(error)
-            if error.kind() == io::ErrorKind::InvalidInput
-                || matches!(
-                    error.raw_os_error(),
-                    Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-                ) =>
-        {
-            Ok(false)
-        }
-        Err(error) => Err(error),
-    }
-}
-
 impl Checker {
-    /// `judge` checks a row's judge command: its first word, the script, is a path inside the
-    /// repository and, when `root` is set, resolves to a regular file under `root`. `judge` flags the
-    /// first later word that names an invariant or scenario other than `row`.
-    ///
     /// # Errors
     ///
-    /// `judge` returns a [`Refusal`] if [`is_file`] returns an error for the script.
+    /// `judge` returns a [`Refusal`] where [`ownership::is_file`] returns an error for the script.
     pub fn judge(&mut self, row: Option<&Text>, command: &Value) -> Result<(), Refusal> {
-        let Value::String(command) = command.clone() else {
-            self.add(
-                row,
-                "missing-judge",
-                Text::from("the row needs the command that decides it"),
-            );
-            return Ok(());
+        let words = match command {
+            Value::String(command) => command.split(),
+            _ => Vec::new(),
         };
-        let words = command.split();
         let Some((script, rest)) = words.split_first() else {
             self.add(
                 row,
@@ -92,9 +62,18 @@ impl Checker {
                 " must be a path inside the repository with no `..`"
             );
             self.add(row, "bad-judge-path", detail);
-        } else if let Some(root) = self.root.clone() {
-            let found = is_file(script.to_os().map(|script| root.join(script)))
-                .map_err(|error| Refusal::failed(text!("OSError: ", error.to_string())))?;
+        } else if self.args.root.as_ref().is_some_and(|root| !root.is_empty()) {
+            let path = self
+                .root
+                .as_ref()
+                .zip(script.to_os())
+                .map(|(root, script)| root.join(OsString::from_vec(pure_os(script.as_bytes()))));
+            let found = match path {
+                Some(path) => ownership::is_file(&path).map_err(|error| {
+                    Refusal::failed(text!("OSError: ", error.error().to_string()))
+                })?,
+                None => false,
+            };
             if !found {
                 self.add(
                     row,
@@ -120,11 +99,9 @@ impl Checker {
     /// `shape` checks the top level: its members, `schema` as the integer 1, `system`, the three
     /// sections, and each row's id across all three sections.
     pub fn shape(&mut self) {
-        let doc = self.doc.clone();
+        let doc = std::mem::take(&mut self.doc);
         self.unknown(None, Table::Top, &doc);
-        let schema = get(&doc, "schema");
-        if !matches!(schema, Value::Integer(_))
-            || !equal(schema, &Value::Integer(Integer::from(1u64)))
+        if !matches!(get(&doc, "schema"), Value::Integer(schema) if *schema == Integer::from(1u64))
         {
             self.add(
                 None,
@@ -144,7 +121,7 @@ impl Checker {
                 self.add(None, code, text!(section, " must hold at least one row"));
             }
         }
-        let mut seen: Vec<Text> = Vec::new();
+        let mut seen: HashSet<Text> = HashSet::new();
         for (section, _) in SECTIONS {
             for row in as_list(get(&doc, section)) {
                 let ident =
@@ -168,15 +145,19 @@ impl Checker {
                             Text::from("the id is used by another row"),
                         );
                     }
-                    Some(ident) => seen.push(ident.clone()),
+                    Some(ident) => {
+                        seen.insert(ident.clone());
+                    }
                 }
             }
         }
+        self.doc = doc;
     }
 
     /// `fences` checks elements in document order and treats each non-object as an empty object.
     pub fn fences(&mut self) {
-        for raw in as_list(get(&self.doc.clone(), "fences")) {
+        let doc = std::mem::take(&mut self.doc);
+        for raw in as_list(get(&doc, "fences")) {
             let row = as_dict(raw);
             let ident = row_id(raw);
             self.unknown(ident, Table::Fence, row);
@@ -195,6 +176,7 @@ impl Checker {
                 self.add(ident, "missing-fence-probe", Text::from(detail));
             }
         }
+        self.doc = doc;
     }
 
     /// `invariant_rows` checks each invariant row of the checker's map in its order.
@@ -203,7 +185,7 @@ impl Checker {
     ///
     /// `invariant_rows` stops and returns the first [`Refusal`] from [`Checker::judge`].
     pub fn invariant_rows(&mut self) -> Result<(), Refusal> {
-        let used: Vec<Text> = self
+        let used: HashSet<Text> = self
             .scenarios
             .iter()
             .flat_map(|(_, row)| names(get(row, "invariants")).into_iter().cloned())

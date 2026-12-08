@@ -30,7 +30,7 @@ pub struct Checker {
     pub(super) doc: Object,
     pub(super) args: Arguments,
     /// `root` is the argument in the pure POSIX form [`pure_os`] gives, and holds `None` for an absent or
-    /// empty argument.
+    /// empty argument and for an argument that no file name encodes.
     pub(super) root: Option<PathBuf>,
     pub(super) findings: Vec<Text>,
     pub(super) invariants: Rows,

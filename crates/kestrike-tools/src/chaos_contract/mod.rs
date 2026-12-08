@@ -1,3 +1,6 @@
+//! A check appends each finding to its [`Checker`] as a line and continues; a [`Refusal`] ends the
+//! check with no verdict.
+
 pub mod checker;
 pub mod ledger;
 pub mod reads;

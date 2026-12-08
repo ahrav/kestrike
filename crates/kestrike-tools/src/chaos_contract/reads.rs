@@ -1,10 +1,15 @@
-//! The validator reads each file once per check through [`Files`].
+//! The validator's reads: [`Files`] reads each path once for the life of a check, under
+//! [`EVIDENCE_BOUND`], and answers its digests and its mode from that read; its JSON object comes from
+//! that read or, after a digest ask, from a second read whose SHA-256 equals the first's. [`load`]
+//! follows links and reads under [`LEDGER_BOUND`]; [`git`] refuses an embedded NUL before it attempts
+//! to start one Git child.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::Read as _;
-use std::os::unix::ffi::OsStrExt as _;
+use std::collections::hash_map::Entry as Slot;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read as _};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -14,7 +19,8 @@ use sha2::Sha256;
 use crate::chaos_judges::core::{EVIDENCE_BYTES, LEDGER_BYTES, NESTING, ParseError, nesting};
 use crate::environ::Environ;
 use crate::git;
-use crate::json::{self, Object, Text, Value};
+use crate::json::{self, Object, Text, Unfit, Value};
+use crate::paths::pure_os;
 use crate::python::hexdigest;
 use crate::red_green::tree;
 use crate::text::text;
@@ -51,93 +57,176 @@ fn embedded_nul() -> Refusal {
     Refusal::failed(Text::from("ValueError: embedded null byte"))
 }
 
-fn large(path: &Path, bound: u64) -> Refusal {
+fn memory(unfit: Unfit) -> Refusal {
+    Refusal::failed(text!("MemoryError: ", unfit.to_string()))
+}
+
+fn large(shown: Text, bound: u64) -> Refusal {
     Refusal::fatal(text!(
-        Text::from_os(path.as_os_str()),
+        shown,
         " holds more than ",
         bound.to_string(),
         " bytes"
     ))
 }
 
-#[derive(Debug)]
-enum Entry {
-    /// The last name is a link; the bytes are its target's.
-    Link(Vec<u8>),
-    Regular {
-        executable: bool,
-        data: Vec<u8>,
-        sha256: String,
-    },
-    /// A directory, a FIFO, a device or a socket.
-    Other,
-    /// The open, the status call or the read failed.
-    Failed,
+fn pure(path: &OsStr) -> PathBuf {
+    PathBuf::from(OsString::from_vec(pure_os(path.as_bytes())))
 }
 
-/// `read` opens `path` once with `O_NOFOLLOW | O_NONBLOCK`, returns a final link's target bytes, checks
-/// the file type on the open descriptor and reads at most `bound + 1` bytes of a regular file.
-fn read(path: &Path, bound: u64) -> Result<Entry, Refusal> {
-    let opened = File::options()
+#[derive(Debug)]
+struct Entry {
+    /// The mode Git records for the entry, or the empty text where it records none.
+    mode: &'static str,
+    /// The SHA-256 of a regular file's bytes.
+    sha256: Option<String>,
+    /// The SHA-1 and the SHA-256 blob ids of a link's target or a regular file's bytes.
+    blobs: Option<(String, String)>,
+    object: Parse,
+}
+
+#[derive(Debug)]
+enum Parse {
+    /// A regular file whose read served a digest ask alone.
+    Unasked,
+    Done(Option<Object>),
+}
+
+fn bare(mode: &'static str) -> Entry {
+    Entry {
+        mode,
+        sha256: None,
+        blobs: None,
+        object: Parse::Done(None),
+    }
+}
+
+fn blobs(data: &[u8]) -> (String, String) {
+    (tree::blob_id::<Sha1>(data), tree::blob_id::<Sha256>(data))
+}
+
+fn file_mode(status: &Metadata) -> &'static str {
+    if status.permissions().mode() & 0o100 != 0 {
+        tree::EXECUTABLE
+    } else {
+        tree::FILE
+    }
+}
+
+/// `open` returns at once for a FIFO, leaves the controlling terminal as it is, and with `follow` false
+/// fails with `ELOOP` where the last name is a link.
+fn open(path: &Path, follow: bool) -> io::Result<File> {
+    let last = if follow { 0 } else { libc::O_NOFOLLOW };
+    File::options()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path);
-    let file = match opened {
-        Ok(file) => file,
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
-            return Ok(fs::read_link(path)
-                .map(|target| Entry::Link(target.into_os_string().into_encoded_bytes()))
-                .unwrap_or(Entry::Failed));
-        }
-        Err(_) => return Ok(Entry::Failed),
-    };
-    let Ok(status) = file.metadata() else {
-        return Ok(Entry::Failed);
-    };
+        .custom_flags(last | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+}
+
+enum Contents {
+    /// The open descriptor refers to a file type other than a regular file.
+    Irregular,
+    /// The file holds more than the bound.
+    Large,
+    Bytes(Metadata, Vec<u8>),
+}
+
+/// `contents` tests the kind on the open descriptor and reads at most `bound + 1` bytes of a regular
+/// file.
+///
+/// # Errors
+///
+/// The status call or the read fails.
+fn contents(file: File, bound: u64) -> io::Result<Contents> {
+    let status = file.metadata()?;
     if !status.is_file() {
-        return Ok(Entry::Other);
+        return Ok(Contents::Irregular);
     }
     let mut data = Vec::new();
-    if file
-        .take(bound.saturating_add(1))
-        .read_to_end(&mut data)
-        .is_err()
-    {
-        return Ok(Entry::Failed);
-    }
+    file.take(bound.saturating_add(1)).read_to_end(&mut data)?;
     if u64::try_from(data.len()).map_or(true, |count| count > bound) {
-        return Err(large(path, bound));
+        return Ok(Contents::Large);
     }
-    let executable = status.permissions().mode() & 0o100 != 0;
-    let sha256 = hexdigest(&data);
-    Ok(Entry::Regular {
-        executable,
-        data,
-        sha256,
-    })
+    Ok(Contents::Bytes(status, data))
+}
+
+/// `read` opens `path` once, refuses a link at the last name at the open, and reads a regular file of
+/// at most `bound` bytes. A failed open, status call or read gives the entry of [`unopened`].
+///
+/// # Errors
+///
+/// A regular file past `bound` ends the check.
+fn read(path: &Path, bound: u64, parse: bool) -> Result<Entry, Refusal> {
+    Ok(
+        match open(path, false).and_then(|file| contents(file, bound)) {
+            Ok(Contents::Bytes(status, data)) => Entry {
+                mode: file_mode(&status),
+                sha256: Some(hexdigest(&data)),
+                blobs: Some(blobs(&data)),
+                object: if parse {
+                    Parse::Done(object_of(&data)?)
+                } else {
+                    Parse::Unasked
+                },
+            },
+            Ok(Contents::Large) => return Err(large(Text::from_os(path.as_os_str()), bound)),
+            Ok(Contents::Irregular) => bare(""),
+            Err(_) => unopened(path),
+        },
+    )
+}
+
+/// `unopened` classifies `path` by `lstat`: a link gets [`tree::LINK`] and, where `read_link` succeeds,
+/// the blob ids of the target's bytes; a regular file gets its mode and no digest; every other entry and
+/// a failed `lstat` get the empty mode.
+fn unopened(path: &Path) -> Entry {
+    match fs::symlink_metadata(path) {
+        Ok(status) if status.file_type().is_symlink() => Entry {
+            mode: tree::LINK,
+            sha256: None,
+            blobs: fs::read_link(path)
+                .ok()
+                .map(|target| blobs(target.as_os_str().as_bytes())),
+            object: Parse::Done(None),
+        },
+        Ok(status) if status.is_file() => bare(file_mode(&status)),
+        _ => bare(""),
+    }
 }
 
 /// `parsed` reads strict UTF-8 as one JSON document, where a member named twice keeps its first place
 /// and its last value, and refuses nesting past [`NESTING`].
-fn parsed(data: &[u8]) -> Result<Value, ParseError> {
-    let text =
-        std::str::from_utf8(data).map_err(|error| ParseError::Unicode(error.valid_up_to()))?;
-    let value = json::parse(text).map_err(|error| match error.reason() {
-        json::DEPTH_REASON => ParseError::Deep,
-        json::DIGITS_REASON => ParseError::Digits(error),
-        _ => ParseError::Syntax(error),
-    })?;
+///
+/// # Errors
+///
+/// The outer error is a reservation the JSON reader cannot make.
+fn parsed(data: &[u8]) -> Result<Result<Value, ParseError>, Unfit> {
+    let text = match std::str::from_utf8(data) {
+        Ok(text) => text,
+        Err(error) => return Ok(Err(ParseError::Unicode(error.valid_up_to()))),
+    };
+    let value = match json::try_parse(text)? {
+        Ok(value) => value,
+        Err(error) => {
+            return Ok(Err(match error.reason() {
+                json::DEPTH_REASON => ParseError::Deep,
+                json::DIGITS_REASON => ParseError::Digits(error),
+                _ => ParseError::Syntax(error),
+            }));
+        }
+    };
     if nesting(&value) > NESTING {
-        return Err(ParseError::Deep);
+        return Ok(Err(ParseError::Deep));
     }
-    Ok(value)
+    Ok(Ok(value))
 }
 
-/// For one check, `Files` answers repeated requests for each path from that path's first read, a
-/// failed one included.
+/// `Files` refuses a path with a NUL before the lookup and keeps the first read of every other path,
+/// a failed read and a refusal included, for the life of one check. The key and the opened name are the
+/// pure POSIX form of [`pure_os`], so two spellings of one form share one read.
 #[derive(Debug, Default)]
 pub struct Files {
-    entries: HashMap<PathBuf, Entry>,
+    entries: HashMap<PathBuf, Result<Entry, Refusal>>,
 }
 
 impl Files {
@@ -145,45 +234,36 @@ impl Files {
         Self::default()
     }
 
-    /// # Errors
-    ///
-    /// A path with a NUL, and a regular file past [`EVIDENCE_BOUND`], end the check.
     fn entry(&mut self, path: &Path) -> Result<&Entry, Refusal> {
         if path.as_os_str().as_bytes().contains(&0) {
             return Err(embedded_nul());
         }
-        if !self.entries.contains_key(path) {
-            let entry = read(path, EVIDENCE_BOUND)?;
-            self.entries.insert(path.to_owned(), entry);
-        }
-        Ok(&self.entries[path])
+        self.entries
+            .entry(pure(path.as_os_str()))
+            .or_insert_with_key(|name| read(name, EVIDENCE_BOUND, false))
+            .as_ref()
+            .map_err(Refusal::clone)
     }
 
+    /// `sha256_file` returns the SHA-256 of the bytes of a regular file at the final path component,
+    /// and `None` for a link, every other file type and a failed read.
+    ///
     /// # Errors
     ///
-    /// As [`Files::entry`].
+    /// A path with a NUL, and a regular file past [`EVIDENCE_BOUND`], end the check.
     pub fn sha256_file(&mut self, path: &Path) -> Result<Option<String>, Refusal> {
-        Ok(match self.entry(path)? {
-            Entry::Regular { sha256, .. } => Some(sha256.clone()),
-            _ => None,
-        })
+        Ok(self.entry(path)?.sha256.clone())
     }
 
     /// `tree_mode` is the mode Git records for the entry: a link, a regular file with the owner's
-    /// execute bit, another regular file, or the empty text for every other entry and a failed read.
+    /// execute bit, another regular file, or the empty text for every other entry. A regular file whose
+    /// bytes fail to read keeps its mode.
     ///
     /// # Errors
     ///
-    /// As [`Files::entry`].
+    /// A path with a NUL, and a regular file past [`EVIDENCE_BOUND`], end the check.
     pub fn tree_mode(&mut self, path: &Path) -> Result<&'static str, Refusal> {
-        Ok(match self.entry(path)? {
-            Entry::Link(_) => tree::LINK,
-            Entry::Regular {
-                executable: true, ..
-            } => tree::EXECUTABLE,
-            Entry::Regular { .. } => tree::FILE,
-            Entry::Other | Entry::Failed => "",
-        })
+        Ok(self.entry(path)?.mode)
     }
 
     /// `blob_id` is the Git object id of a link's target or a regular file's bytes, under SHA-256 where
@@ -192,48 +272,70 @@ impl Files {
     ///
     /// # Errors
     ///
-    /// As [`Files::entry`].
+    /// A path with a NUL, and a regular file past [`EVIDENCE_BOUND`], end the check.
     pub fn blob_id(&mut self, path: &Path, like: &Text) -> Result<String, Refusal> {
         let wide = like.len() == 64;
-        Ok(match self.entry(path)? {
-            Entry::Link(data) | Entry::Regular { data, .. } if wide => {
-                tree::blob_id::<Sha256>(data)
-            }
-            Entry::Link(data) | Entry::Regular { data, .. } => tree::blob_id::<Sha1>(data),
-            Entry::Other | Entry::Failed => "unreadable".to_owned(),
+        Ok(match &self.entry(path)?.blobs {
+            Some((_, id)) if wide => id.clone(),
+            Some((id, _)) => id.clone(),
+            None => "unreadable".to_owned(),
         })
     }
 
-    /// `read_object` is the JSON object a regular file holds, with the digest of its bytes. It gives none
-    /// for a path with a NUL, an entry that is no regular file, a failed read, bytes that are no strict
-    /// UTF-8 or no JSON, a document past [`NESTING`] and a value that is no object.
+    /// `read_object` gives the JSON object of a regular file's bytes with their SHA-256, from the
+    /// path's read in `Files`. Where a digest ask made that read, a second read parses the bytes, and its
+    /// object stands where its SHA-256 equals the first read's. It gives `None` for a path with a NUL,
+    /// a link, another file type, a failed read, invalid UTF-8 or JSON, nesting beyond [`NESTING`] and
+    /// a JSON value of another type.
     ///
     /// # Errors
     ///
-    /// A regular file past [`EVIDENCE_BOUND`] ends the check.
+    /// A regular file larger than [`EVIDENCE_BOUND`] or a failed JSON reader allocation ends the check.
     pub fn read_object(&mut self, path: &Path) -> Result<Option<(Object, String)>, Refusal> {
         if path.as_os_str().as_bytes().contains(&0) {
             return Ok(None);
         }
-        Ok(match self.entry(path)? {
-            Entry::Regular { data, sha256, .. } => match parsed(data) {
-                Ok(Value::Object(object)) => Some((object, sha256.clone())),
-                _ => None,
-            },
+        let name = pure(path.as_os_str());
+        let entry = match self.entries.entry(name.clone()) {
+            Slot::Occupied(found) => found.into_mut(),
+            Slot::Vacant(slot) => slot.insert(read(&name, EVIDENCE_BOUND, true)),
+        };
+        let entry = entry.as_mut().map_err(|refusal| refusal.clone())?;
+        if matches!(entry.object, Parse::Unasked) {
+            let again = read(&name, EVIDENCE_BOUND, true)?;
+            entry.object = if again.sha256 == entry.sha256 {
+                again.object
+            } else {
+                Parse::Done(None)
+            };
+        }
+        Ok(match (&entry.object, &entry.sha256) {
+            (Parse::Done(Some(object)), Some(sha256)) => Some((object.clone(), sha256.clone())),
             _ => None,
         })
     }
 }
 
-/// `load` follows symbolic links and opens `path` once with `O_NONBLOCK`. It reads up to
-/// `LEDGER_BOUND + 1` bytes to detect an oversize file, and on success returns the JSON object and the
-/// digest of the file's bytes.
+/// # Errors
+///
+/// A failed JSON reader allocation ends the check.
+fn object_of(data: &[u8]) -> Result<Option<Object>, Refusal> {
+    Ok(match parsed(data).map_err(memory)? {
+        Ok(Value::Object(object)) => Some(object),
+        _ => None,
+    })
+}
+
+/// Where `path.to_os()` succeeds and the name holds no NUL, `load` makes one `O_NONBLOCK` open of the
+/// pure path, following symbolic links. It reads up to `LEDGER_BOUND + 1` bytes to detect an oversize
+/// file, and on success returns the JSON object and the digest of the file's bytes.
 ///
 /// # Errors
 ///
-/// `cannot read <path>: <words>` for a failed open or read, an entry that is no regular file, bytes that
-/// are no strict UTF-8 or no JSON and a document past [`NESTING`]; `<path> holds more than <bound>
-/// bytes`; `<path> is not a JSON object`.
+/// `cannot read <path>: <words>` for a failed open or read, an entry of a file type other than a
+/// regular file, invalid UTF-8, invalid JSON and nesting beyond [`NESTING`]; `<path> holds more than
+/// <bound> bytes`; `<path> is not a JSON object`; the `decided nothing` refusal for a failed JSON reader
+/// allocation. `<path>` is the argument as given.
 pub fn load(path: &Text) -> Result<(Object, String), Refusal> {
     let cannot = |words: Text| Refusal::fatal(text!("cannot read ", path, ": ", words));
     let Some(name) = path.to_os() else {
@@ -244,48 +346,44 @@ pub fn load(path: &Text) -> Result<(Object, String), Refusal> {
     if name.as_bytes().contains(&0) {
         return Err(cannot(Text::from("ValueError: embedded null byte")));
     }
-    let name = Path::new(&name);
-    let system = |error: std::io::Error| cannot(text!("OSError: ", error.to_string()));
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(name)
-        .map_err(system)?;
-    if !file.metadata().map_err(system)?.is_file() {
-        return Err(cannot(Text::from(
+    let system = |error: io::Error| cannot(text!("OSError: ", error.to_string()));
+    let file = open(&pure(&name), true).map_err(system)?;
+    match contents(file, LEDGER_BOUND).map_err(system)? {
+        Contents::Irregular => Err(cannot(Text::from(
             "OSError: the path names no regular file",
-        )));
-    }
-    let mut data = Vec::new();
-    file.take(LEDGER_BOUND.saturating_add(1))
-        .read_to_end(&mut data)
-        .map_err(system)?;
-    if u64::try_from(data.len()).map_or(true, |count| count > LEDGER_BOUND) {
-        return Err(large(name, LEDGER_BOUND));
-    }
-    match parsed(&data) {
-        Ok(Value::Object(object)) => Ok((object, hexdigest(&data))),
-        Ok(_) => Err(Refusal::fatal(text!(path, " is not a JSON object"))),
-        Err(error) => Err(cannot(text!(error.class(), ": ", error.to_string()))),
+        ))),
+        Contents::Large => Err(large(path.clone(), LEDGER_BOUND)),
+        Contents::Bytes(_, data) => match parsed(&data).map_err(memory)? {
+            Ok(Value::Object(object)) => Ok((object, hexdigest(&data))),
+            Ok(_) => Err(Refusal::fatal(text!(path, " is not a JSON object"))),
+            Err(error) => Err(cannot(text!(error.class(), ": ", error.to_string()))),
+        },
     }
 }
 
-/// `git` starts one child, `git -C <root> <arguments>` in `environ`, with the null device as its
-/// standard input, and waits indefinitely for the child to exit. Exit 0 gives the standard output
-/// bytes; every other end, a signal included, gives the first line of the stripped standard error,
-/// decoded with replacement characters and cut to 200 code points, or `git gave no reason`.
+/// After checking `root` and `arguments` for NUL bytes, `git` attempts to start
+/// `git -C <root> <arguments>` in `environ` through [`git::output`], which sets
+/// `GIT_NO_REPLACE_OBJECTS=1` and gives the null device as standard input, and waits indefinitely for
+/// the child to exit. Exit 0 gives the standard output bytes; every other end, a signal included, gives
+/// the first line of the stripped standard error, decoded with replacement characters and cut to 200
+/// code points, or `git gave no reason`.
 ///
 /// # Errors
 ///
-/// `git` returns a [`Refusal`] if the child fails to start or exits successfully with more than
+/// `git` returns the `decided nothing` refusal for a root or an argument with a NUL and for a child that
+/// fails to start, and a [`Refusal`] for a child that exits successfully with more than
 /// [`EVIDENCE_BOUND`] bytes on standard output.
 pub fn git(
     environ: &Environ,
     root: &Path,
     arguments: &[&OsStr],
 ) -> Result<Result<Vec<u8>, Text>, Refusal> {
+    let root = pure(root.as_os_str());
     let mut words: Vec<&OsStr> = vec![OsStr::new("-C"), root.as_os_str()];
     words.extend_from_slice(arguments);
+    if words.iter().any(|word| word.as_bytes().contains(&0)) {
+        return Err(embedded_nul());
+    }
     let output = git::output(environ, &words)
         .map_err(|error| Refusal::failed(text!("OSError: ", error.to_string())))?;
     if !output.status.success() {
