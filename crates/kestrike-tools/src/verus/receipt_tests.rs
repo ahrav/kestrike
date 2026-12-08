@@ -1037,6 +1037,7 @@ fn a_written_report_that_does_not_open_ends_judge_with_exit_2_and_no_receipt() {
                 "--test-threads=1",
             ])
             .env(MASKED_TOP, placed.top())
+            .env_remove("KESTRIKE_VERUS_MASKED_CASE_CONTROL")
             .current_dir(placed.evidence())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
