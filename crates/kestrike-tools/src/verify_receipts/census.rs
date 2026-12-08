@@ -39,7 +39,7 @@ fn crash(reason: String) -> Fault {
 /// its `id`, `job`, `tests` and the `test` of each of its controls.
 fn admitted(catalog: &Value, fuzz: &[Text]) -> Result<Value, Fault> {
     let mut records = Vec::new();
-    for record in records_of(catalog)? {
+    for record in records_of(catalog)?.iter() {
         if check_shape(record, fuzz).is_some() {
             continue;
         }

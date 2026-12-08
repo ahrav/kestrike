@@ -93,7 +93,7 @@ pub fn contract_judgment(
         })
         .collect();
     let (mut refusals, mut changes) = (Vec::new(), Vec::new());
-    for record in records_of(catalog)? {
+    for record in records_of(catalog)?.iter() {
         let Value::Object(record) = record else {
             continue;
         };
@@ -189,7 +189,7 @@ fn base_invariants(held: &[u8]) -> Result<HashMap<Text, Value>, String> {
     let catalog = strict_json(text)?;
     let records = records_of(&catalog).map_err(|fault| fault.reason().to_string())?;
     let mut invariants = HashMap::new();
-    for record in records {
+    for record in records.iter() {
         if let Value::Object(record) = record
             && let Some(Value::String(id)) = record.get("id")
         {
