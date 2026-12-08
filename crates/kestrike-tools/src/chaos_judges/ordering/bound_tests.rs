@@ -1,7 +1,9 @@
 #![cfg(target_os = "linux")]
 
 use super::super::figure::{MOST_CONFIDENCE, MOST_RUNS};
-use super::{Rounding, ceiling, floored, lgamma, lower_bound, percent, shortest, tail, written};
+use super::{
+    Rounding, ceiling, floored, lgamma, lower_bound, percent, shortest, tail, written, yardstick,
+};
 use crate::measurement_frame::numbers_support::release;
 
 /// The greatest relative distance of a tail or a bound from its recorded value on a host other than
@@ -211,5 +213,68 @@ fn the_ceiling_of_a_rate_without_a_catch_is_rounded_up_to_one_decimal() {
         (0.9999999, "16.2"),
     ] {
         assert_eq!(ceiling(confidence), printed);
+    }
+}
+
+/// The decimal digits of 2 to the power `exponent`.
+fn power_of_two(exponent: u32) -> String {
+    let mut digits = vec![1_u8];
+    for _ in 0..exponent {
+        let mut carry = 0;
+        for digit in &mut digits {
+            let doubled = *digit * 2 + carry;
+            (*digit, carry) = (doubled % 10, doubled / 10);
+        }
+        if carry > 0 {
+            digits.push(carry);
+        }
+    }
+    digits
+        .iter()
+        .rev()
+        .map(|digit| char::from(b'0' + digit))
+        .collect()
+}
+
+/// Python 3.9.25 gave each row's quotient for `1 / (n * k ** (depth - 1))`, the expression of
+/// `measured` in `chaos/judges/ordering/figure.py`.
+#[test]
+fn the_yardstick_is_the_quotient_python_gives_for_a_product_of_any_size() {
+    let two = power_of_two;
+    let ending = |digit: char| {
+        let mut digits = two(1075);
+        assert_eq!(digits.pop(), Some('8'));
+        digits.push(digit);
+        digits
+    };
+    let (ten_160, ten_400) = (
+        format!("1{}", "0".repeat(160)),
+        format!("1{}", "0".repeat(400)),
+    );
+    let nines = "9".repeat(4300);
+    let rows: [(&str, &str, u64, f64); 19] = [
+        ("20", "12", 1, 0.05),
+        ("20", "12", 2, 0.004166666666666667),
+        ("26", "20000", 3, 9.615384615384615e-11),
+        ("1", "1", 3, 1.0),
+        (&two(53), "12", 2, 9.25185853854297e-18),
+        ("9007199254740993", "1", 1, 1.1102230246251564e-16),
+        ("9007199254740993", "3", 2, 3.700743415417188e-17),
+        (&two(64), "12", 1, 5.421010862427522e-20),
+        ("20", &two(64), 2, 2.7105054312137612e-21),
+        ("1152921504606859321", "1", 1, 8.673617379883943e-19),
+        ("7", &ten_160, 2, 1.4285714285714287e-161),
+        ("3", &two(537), 2, 7.409195831616925e-163),
+        (&two(1074), "1", 1, 5e-324),
+        (&two(58), &two(508), 3, 5e-324),
+        (&ending('7'), "1", 1, 5e-324),
+        (&two(1075), "1", 1, 0.0),
+        (&ending('9'), "1", 1, 0.0),
+        (&ten_400, "1", 1, 0.0),
+        (&nines, &nines, 3, 0.0),
+    ];
+    for (at, (n, k, depth, quotient)) in rows.into_iter().enumerate() {
+        let gave = yardstick(n, k, depth).expect("the integers fit the memory");
+        assert_eq!(gave.to_bits(), quotient.to_bits(), "row {at}: {gave:e}");
     }
 }
