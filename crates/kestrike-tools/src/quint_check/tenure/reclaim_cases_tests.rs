@@ -175,6 +175,7 @@ fn a_missing_run_root_or_action_is_refused_and_yields_no_case() {
 
 #[test]
 fn a_bound_that_fits_usize_is_written_and_one_past_it_is_refused() {
+    let past = (usize::MAX as u128 + 1).to_string();
     let mut widest = RECLAIM_ROOTS.to_vec();
     widest[0].2 = usize::MAX;
     let cases = reclaim(&widest, &*RECLAIM_RUNS);
@@ -182,14 +183,16 @@ fn a_bound_that_fits_usize_is_written_and_one_past_it_is_refused() {
     assert_eq!(bound(serving), usize::MAX.to_string());
     assert_eq!(
         serving.depth.as_ref().map(Depth::as_str),
-        Some("18446744073709551616")
+        Some(past.as_str())
     );
-    let mut past = RECLAIM_ROOTS.to_vec();
-    past[1].2 = usize::MAX;
+    let mut over = RECLAIM_ROOTS.to_vec();
+    over[1].2 = usize::MAX;
     let expected = "tenure-reclaim-takenOver-h3: its bound overflows";
-    assert_eq!(refusal(&past, &*RECLAIM_RUNS), expected);
+    assert_eq!(refusal(&over, &*RECLAIM_RUNS), expected);
     let arm = arm_root_cases(&[], usize::MAX, &[], &[], &[]).unwrap();
     assert_eq!(bound(arm[0].fields()), usize::MAX.to_string());
+    let depth = arm[0].fields().depth.as_ref();
+    assert_eq!(depth.map(Depth::as_str), Some(past.as_str()));
     let refused = arm_root_cases(
         ARM_ROOT,
         usize::MAX,
@@ -318,25 +321,28 @@ fn each_control_takes_the_run_s_edits_and_end_as_its_row_names() {
     let draining = "END-drainingReportRecordsAbsence";
     #[rustfmt::skip]
     let rows = [
-        ("preemptAfterOwnKeyRemovedRefuses-ignores-issuer", false, Some(UNREGISTERED_END)),
-        ("preemptAfterOwnKeyRemovedRefuses-names-later-key", false, None),
-        ("selfPreemptAfterOwnKeyRemovedRefuses-ignores-issuer", false, Some(SELF_PREEMPT_END)),
-        ("nonHolderSelfPreemptEndsOwnRegistration-keeps-registration", true, Some(named)),
-        ("drainingReportRecordsAbsence-active-alone", false, Some(draining)),
-        ("armPreemptAfterOwnKeyRemovedRefuses-names-unshown-key", true, None),
-        ("takeoverChainDepthFive-one-level", false, None),
+        ("preemptAfterOwnKeyRemovedRefuses", "ignores-issuer", false, Some(UNREGISTERED_END)),
+        ("preemptAfterOwnKeyRemovedRefuses", "names-later-key", false, None),
+        ("selfPreemptAfterOwnKeyRemovedRefuses", "ignores-issuer", false, Some(SELF_PREEMPT_END)),
+        ("nonHolderSelfPreemptEndsOwnRegistration", "keeps-registration", true, Some(named)),
+        ("drainingReportRecordsAbsence", "active-alone", false, Some(draining)),
+        ("armPreemptAfterOwnKeyRemovedRefuses", "names-unshown-key", true, None),
+        ("takeoverChainDepthFive", "one-level", false, None),
     ];
-    for (name, keeps, end) in rows {
-        let control = case(&cases, &format!("tenure-run-{name}"));
-        let marks = control
-            .mutations
+    for (run, suffix, keeps, end) in rows {
+        let name = format!("tenure-run-{run}-{suffix}");
+        let control = case(&cases, &name);
+        let marks: Vec<&str> = control.mutations.iter().map(|m| m.0.as_str()).collect();
+        let (edit, kept) = marks.split_last().unwrap();
+        assert!(!edit.starts_with("MARK-"), "{name}");
+        let marked: Vec<&str> = kept
             .iter()
-            .filter(|m| m.0.starts_with("MARK-"));
-        assert_eq!(marks.count(), usize::from(keeps), "{name}");
-        assert!(
-            !control.mutations.last().unwrap().0.starts_with("MARK-"),
-            "{name}"
-        );
+            .copied()
+            .filter(|m| m.starts_with("MARK-"))
+            .collect();
+        let expected = format!("MARK-{run}");
+        let expected: Vec<&str> = if keeps { vec![&expected] } else { Vec::new() };
+        assert_eq!(marked, expected, "{name}");
         match end {
             Some(end) => assert!(
                 control.extra.contains(&format!("implies ({end})")),
