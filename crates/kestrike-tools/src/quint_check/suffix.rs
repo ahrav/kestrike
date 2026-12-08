@@ -1,6 +1,3 @@
-//! The suffix family lists cases in this order: typecheck, free-scheduler safety, one case per property,
-//! reachability witnesses, directed runs and planted mutants. Each case supplies input texts and argv.
-//!
 //! A run is a recipe of model actions that restricts the scheduler to one schedule. Its safety case checks
 //! `safety` over the whole recipe and the run's outcome in its last state; its `-reached` twin shows the recipe
 //! ends in a state holding that outcome. A mutant replaces model text and declares a violating trace of its
