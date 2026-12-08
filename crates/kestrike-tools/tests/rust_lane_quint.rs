@@ -145,6 +145,17 @@ fn cleared(evidence: &Path, shown: &str) {
     }
 }
 
+fn kept(evidence: &Path, shown: &str) {
+    assert_eq!(
+        read(&evidence.join("quint/results.json")),
+        "earlier\n",
+        "{shown}"
+    );
+    for name in &EARLIER[..6] {
+        assert_eq!(read(&evidence.join(name)), "earlier\n", "{shown}: {name}");
+    }
+}
+
 #[test]
 fn a_failed_tools_step_leaves_no_result_of_an_earlier_run() {
     for words in [&["quint"][..], &["quint", "1"]] {
@@ -161,6 +172,58 @@ fn a_failed_tools_step_leaves_no_result_of_an_earlier_run() {
             "fetch failed; see fetch.txt in the evidence\n",
             "{words:?}"
         );
+    }
+}
+
+#[test]
+fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
+    let lead = "a Quint run removes the earlier records under EVIDENCE, and";
+    for (arm, words) in [
+        ("link", &["quint"][..]),
+        ("step", &["quint", "1"]),
+        ("top", &["quint"]),
+        ("tracked", &["quint", "1"]),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let held = match arm {
+            "top" => root.clone(),
+            "tracked" => root.join("held"),
+            _ => lane.path("held"),
+        };
+        earlier(&held);
+        let (named, reason) = match arm {
+            "link" => {
+                let link = lane.path("link");
+                symlink(&held, &link).expect("the link is made");
+                let reason = format!("{lead} {} is a symbolic link\n", link.display());
+                (link, reason)
+            }
+            "step" => {
+                let spelled = lane.path("evidence/../held");
+                let reason = format!("{lead} {} holds a .. step\n", spelled.display());
+                (spelled, reason)
+            }
+            "top" => (
+                held.clone(),
+                format!("{lead} {} is the checkout's top\n", held.display()),
+            ),
+            _ => {
+                git(&lane, &root, &["add", "held/quint.argv"]);
+                let reason = format!(
+                    "{lead} Git tracks held/quint.argv under {}\n",
+                    held.display()
+                );
+                (held.clone(), reason)
+            }
+        };
+        let mut command = quint(&lane, &root, words);
+        command.env("EVIDENCE", &named);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{arm}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{arm}");
+        assert_eq!(read(&held.join("failure.txt")), reason, "{arm}");
+        kept(&held, arm);
     }
 }
 
