@@ -490,6 +490,51 @@ fn callers_gaps_prints_the_gaps_for_the_names_given() {
 }
 
 #[test]
+fn a_word_spelled_callers_gaps_in_another_command_keeps_its_trailing_words() {
+    let scratch = Scratch::new("tag-gaps-word");
+    let evidence = scratch.0.join("evidence");
+    made(&evidence);
+    fs::write(evidence.join("report.json"), "kept\n").unwrap();
+    fs::write(evidence.join("receipt.json"), "kept\n").unwrap();
+    let args: [&dyn AsRef<OsStr>; 7] = [
+        &"judge",
+        &"--evidence",
+        &evidence,
+        &"--revision",
+        &"callers-gaps",
+        &"--",
+        &"stray",
+    ];
+    let fault = ran(&checkout(), &args, &[]);
+    assert_eq!((fault.code, fault.out.as_str()), (2, ""));
+    assert!(
+        fault.err.contains("unrecognized arguments:") && fault.err.ends_with("stray\n"),
+        "{}",
+        fault.err
+    );
+    for name in ["report.json", "receipt.json"] {
+        assert_eq!(fs::read_to_string(evidence.join(name)).unwrap(), "kept\n");
+    }
+}
+
+#[test]
+fn a_caller_name_past_the_pattern_compiler_s_size_is_matched_as_a_line() {
+    let scratch = Scratch::new("tag-gaps-long");
+    let evidence = scratch.0.join("evidence");
+    made(&evidence);
+    let long = format!("{}(.*)", "n".repeat(330_000));
+    callers(&evidence, &[&long], "0", 1);
+    let passed = super::run::callers_gaps(&evidence, &[long.as_str().into()]);
+    assert!(passed.as_ref().is_ok_and(Vec::is_empty), "{passed:?}");
+    let other = format!("{long}x");
+    let missed = super::run::callers_gaps(&evidence, &[other.as_str().into()]).unwrap();
+    assert_eq!(
+        missed.first().map(ToString::to_string),
+        Some(format!("no ok line for {other}"))
+    );
+}
+
+#[test]
 fn a_report_that_is_a_link_is_refused_and_its_target_keeps_its_bytes() {
     let scratch = Scratch::new("tag-link");
     let top = top(&scratch, &declaration());

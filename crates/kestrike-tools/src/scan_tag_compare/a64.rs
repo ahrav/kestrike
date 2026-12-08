@@ -80,10 +80,13 @@ fn kind(machine: &Machine, destination: &Text) -> Result<char, End> {
 }
 
 fn tiled(row: &[Dependency], count: i128) -> Result<Vec<Dependency>, End> {
-    let count = usize::try_from(count).unwrap_or(0);
-    if (row.len() as i128).saturating_mul(count as i128) > LONGEST {
+    if count <= 0 {
+        return Ok(Vec::new());
+    }
+    if (row.len() as i128).saturating_mul(count) > LONGEST {
         return Err(End::range());
     }
+    let count = usize::try_from(count).map_err(|_| End::range())?;
     Ok(row.repeat(count))
 }
 
@@ -365,7 +368,11 @@ fn computed(
         };
         let pattern = &pattern.to_le_bytes()[..size as usize];
         let current = machine.read(destination)?;
-        let tiles = usize::try_from(width / size).unwrap_or(0);
+        let tiles = width / size;
+        if tiles > 0 && size.saturating_mul(tiles) > LONGEST {
+            return Err(End::range());
+        }
+        let tiles = usize::try_from(tiles).unwrap_or(0);
         let fill: Vec<u8> = pattern
             .iter()
             .copied()
