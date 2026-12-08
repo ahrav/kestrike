@@ -233,7 +233,7 @@ fn a_manifest_that_does_not_parse_refuses_with_the_parser_reason() {
     }
 }
 
-/// The reader is TOML 1.1's: an inline table with a trailing comma or a line feed inside it and a
+/// The reader reads TOML 1.1: an inline table with a trailing comma or a line feed inside it and a
 /// bare `\e` escape parse, where a TOML 1.0 reader refuses them.
 #[test]
 fn a_manifest_in_toml_1_1_syntax_parses() {
