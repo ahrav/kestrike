@@ -97,8 +97,8 @@ not authorize fixes, commits, pushes, or tracker changes.
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
   state. A test that failed once in CI follows the flaky-test policy there.
   Each ignored test has a `scripts/test-registry.json` row whose class matches
-  its cause. Report each `select-tests: policy gap:` line that
-  `scripts/select-tests.py` prints as a `policy gap`, without blocking the PR.
+  its cause. Report each `select-tests: policy gap:` line that the tool
+  `select-tests` prints as a `policy gap`, without blocking the PR.
   A nightly pass or a "not reproduced" result is not evidence of a fix.
 - Read [the TLA+ guide](tla/README.md) when reviewing protocol models. Finite
   safety checks do not establish unbounded correctness, liveness, or

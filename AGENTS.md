@@ -32,16 +32,17 @@ block device.
   environment they are given. To reproduce a CI failure use the failing lane's
   own recipe (`docs/agents/ci.md`), and use the plain dev profile when
   debugging needs full symbols.
-- Before pushing changes to the test inventory, test registry, test-selection
-  scripts, obligation catalog, its list of control-less records
+- Before pushing changes to the test inventory, test registry, test selector
+  (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
   receipt validation scripts, run
-  `python3 scripts/test-select-tests.py` and
+  `bash scripts/tool.sh select-tests check` and
   `python3 scripts/verify-receipts.py admit`. Both must pass; Cargo checks do
-  not exercise these Python contracts. While editing qualified inventory rows,
-  get quick fixture-coverage feedback with
-  `python3 scripts/test-select-tests.py SelectTests.test_every_qualified_test_row_has_exactly_one_witness_fixture`;
-  this does not replace the full script before pushing. `admit` compares no
+  not exercise these contracts. While editing qualified inventory rows,
+  get quick sample-line feedback with
+  `bash scripts/tool.sh select-tests samples`, which refuses a row with no
+  lines in `crates/kestrike-tools/src/selector/samples.json`;
+  this does not replace the full check before pushing. `admit` compares no
   base list, so review reports a pull request that adds an entry to
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)

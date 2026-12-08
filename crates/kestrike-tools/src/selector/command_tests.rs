@@ -1,0 +1,383 @@
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use super::{HELP, USAGE, serve};
+use crate::json::{self, Value};
+use crate::paths::tests::Scratch;
+
+const LOOM_HEADER: &str =
+    "     Running unittests src/lib.rs (/tmp/loom-target/release/deps/kestrike-9b91aa9cade47514)";
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn words(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+fn served(args: &[&str]) -> (u8, String, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = serve(&top(), &words(args), &mut out, &mut err);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8 streams");
+    (code, text(out), text(err))
+}
+
+fn at<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
+    path.iter().fold(value, |value, key| match value {
+        Value::Object(object) => object
+            .get(key)
+            .unwrap_or_else(|| panic!("{key} in {value:?}")),
+        other => panic!("{other:?} is no object"),
+    })
+}
+
+fn names(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => text.to_str().expect("UTF-8").to_owned(),
+                other => panic!("{other:?} is no name"),
+            })
+            .collect(),
+        other => panic!("{other:?} is no list"),
+    }
+}
+
+fn declared() -> Value {
+    let (code, out, err) = served(&["inventory"]);
+    assert_eq!(code, 0, "{err}");
+    json::parse(out.trim_end()).expect("the declared inventory is JSON")
+}
+
+fn listing(names: &[String], header: &str) -> String {
+    let mut text = format!("{header}\n");
+    text.extend(names.iter().map(|name| format!("{name}: test\n")));
+    let plural = if names.len() == 1 { "" } else { "s" };
+    text.push_str(&format!("\n{} test{plural}, 0 benchmarks\n", names.len()));
+    text
+}
+
+/// `Loom` writes the listings and a run of the Loom module `credit_model` as its lane makes them: the run
+/// marks a runnable test `FAILED` where its name matches `failed` and `ok` otherwise, then lists each
+/// ignored test as `ignored` and ends with one summary.
+struct Loom {
+    scratch: Scratch,
+    tests: Vec<String>,
+    ignored: Vec<String>,
+}
+
+impl Loom {
+    fn new() -> Self {
+        let inventory = declared();
+        let module = at(&inventory, &["loom", "credit_model"]);
+        let tests = names(at(module, &["tests"]));
+        let ignored = names(at(module, &["ignored"]));
+        let scratch = Scratch::new("selector-command");
+        let loom = Self {
+            scratch,
+            tests,
+            ignored,
+        };
+        loom.write("list.txt", &listing(&loom.tests, LOOM_HEADER));
+        loom.write("ignored.txt", &listing(&loom.ignored, LOOM_HEADER));
+        loom
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.scratch
+            .0
+            .join(name)
+            .to_str()
+            .expect("a UTF-8 path")
+            .to_owned()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.scratch.0.join(name), text).expect("the input is written");
+    }
+
+    fn run_text(&self, failed: Option<&str>) -> String {
+        let ran: Vec<&String> = self
+            .tests
+            .iter()
+            .filter(|name| !self.ignored.contains(name))
+            .collect();
+        let mut text = format!("{LOOM_HEADER}\n\nrunning {} tests\n", self.tests.len());
+        for name in &ran {
+            let outcome = if failed == Some(name.as_str()) {
+                "FAILED"
+            } else {
+                "ok"
+            };
+            text.push_str(&format!("test {name} ... {outcome}\n"));
+        }
+        for name in &self.ignored {
+            text.push_str(&format!("test {name} ... ignored, needs the fence\n"));
+        }
+        let failures = usize::from(failed.is_some());
+        let status = if failures == 0 { "ok" } else { "FAILED" };
+        text.push_str(&format!(
+            "\ntest result: {status}. {} passed; {failures} failed; {} ignored; 0 measured; 1484 filtered out; finished in 0.79s\n",
+            ran.len() - failures,
+            self.ignored.len()
+        ));
+        text
+    }
+
+    fn judged(&self, command: &str, extra: &[&str]) -> (u8, Value, String) {
+        let (list, ignored) = (self.path("list.txt"), self.path("ignored.txt"));
+        let mut args = vec![
+            command,
+            "--cfg",
+            "loom",
+            "--module",
+            "credit_model",
+            "--list",
+            &list,
+            "--ignored",
+            &ignored,
+        ];
+        args.extend_from_slice(extra);
+        let (code, out, err) = served(&args);
+        assert!(
+            out.ends_with('\n') && out.matches('\n').count() == 1,
+            "{out:?}"
+        );
+        (
+            code,
+            json::parse(out.trim_end()).expect("the report is JSON"),
+            err,
+        )
+    }
+}
+
+#[test]
+fn help_prints_the_judge_s_options_and_exits_0() {
+    let (code, out, err) = served(&["-h"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, HELP, ""));
+}
+
+#[test]
+fn an_argument_fault_writes_the_usage_and_exits_2() {
+    for (args, words) in [
+        (
+            &[][..],
+            "the following arguments are required: command, --cfg, --list, --ignored",
+        ),
+        (
+            &["foo", "--cfg", "loom", "--list", "a", "--ignored", "b"][..],
+            "argument command: invalid choice: 'foo' (choose from 'listing', 'run')",
+        ),
+        (
+            &["run", "--cfg", "x", "--list", "a", "--ignored", "b"][..],
+            "argument --cfg: invalid choice: 'x' (choose from 'ordinary', 'loom', 'miri', 'miri-sweep', 'qualified', 'asan', 'qemu')",
+        ),
+        (
+            &["run", "--cfg", "loom", "--list", "a", "--ignored", "b"][..],
+            "run needs --output and --exit",
+        ),
+        (
+            &[
+                "run",
+                "--cfg",
+                "loom",
+                "--list",
+                "a",
+                "--ignored",
+                "b",
+                "--output",
+                "c",
+                "--exit",
+                "x",
+            ][..],
+            "argument --exit: invalid int value: 'x'",
+        ),
+    ] {
+        let (code, out, err) = served(args);
+        assert_eq!(code, 2, "{args:?}");
+        assert_eq!(out, "", "{args:?}");
+        assert_eq!(
+            err,
+            format!("{USAGE}\nselect-tests: error: {words}\n"),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn a_credited_loom_listing_and_run_write_one_report_and_nothing_on_standard_error() {
+    let loom = Loom::new();
+    let (code, report, err) = loom.judged("listing", &["--today", "2026-01-01"]);
+    assert_eq!(code, 0, "{report:?}");
+    assert!(
+        err.lines()
+            .all(|line| line.starts_with("select-tests: policy gap: ")),
+        "{err}"
+    );
+    assert_eq!(at(&report, &["verdict"]), &Value::String("credited".into()));
+    assert_eq!(
+        at(&report, &["module"]),
+        &Value::String("credit_model".into())
+    );
+    assert_eq!(at(&report, &["reason"]), &Value::Null);
+    loom.write("run.txt", &loom.run_text(None));
+    let output = loom.path("run.txt");
+    let (code, report, _) = loom.judged(
+        "run",
+        &["--output", &output, "--exit", "0", "--today", "2026-01-01"],
+    );
+    assert_eq!(code, 0, "{report:?}");
+    let runnable = loom.tests.len() - loom.ignored.len();
+    assert_eq!(
+        at(&report, &["targets", "credit_model", "executed"]),
+        &crate::selector::count(runnable)
+    );
+}
+
+#[test]
+fn a_refused_run_reports_its_code_and_writes_its_reason_on_standard_error() {
+    let loom = Loom::new();
+    let failed = loom
+        .tests
+        .iter()
+        .find(|name| !loom.ignored.contains(name))
+        .expect("a runnable test")
+        .clone();
+    loom.write("run.txt", &loom.run_text(Some(&failed)));
+    let output = loom.path("run.txt");
+    let (code, report, err) = loom.judged(
+        "run",
+        &[
+            "--output",
+            &output,
+            "--exit",
+            "101",
+            "--today",
+            "2026-01-01",
+        ],
+    );
+    assert_eq!(code, 4, "{report:?}");
+    assert_eq!(
+        at(&report, &["verdict"]),
+        &Value::String("execution mismatch".into())
+    );
+    let Value::String(reason) = at(&report, &["reason"]) else {
+        panic!("a refusal has a reason");
+    };
+    assert!(
+        err.starts_with(&format!("select-tests: {reason}\n")),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_unknown_module_and_an_unreadable_input_are_tool_failures() {
+    let loom = Loom::new();
+    let (list, ignored) = (loom.path("list.txt"), loom.path("ignored.txt"));
+    let (code, out, err) = served(&[
+        "listing",
+        "--cfg",
+        "loom",
+        "--module",
+        "nowhere",
+        "--list",
+        &list,
+        "--ignored",
+        &ignored,
+    ]);
+    assert_eq!(code, 2);
+    assert!(
+        out.contains(
+            "\"reason\": \"the loom cfg needs --module; module 'nowhere' is not in the inventory\""
+        ),
+        "{out}"
+    );
+    assert!(
+        err.starts_with("select-tests: the loom cfg needs --module"),
+        "{err}"
+    );
+    let (code, out, _) = served(&[
+        "listing",
+        "--cfg",
+        "qualified",
+        "--list",
+        &list,
+        "--ignored",
+        &ignored,
+    ]);
+    assert_eq!(code, 2);
+    assert!(
+        out.contains("the qualified cfg needs --module naming a test lane; None is not one"),
+        "{out}"
+    );
+    let absent = loom.path("absent.txt");
+    let (code, out, _) = served(&[
+        "listing",
+        "--cfg",
+        "loom",
+        "--module",
+        "credit_model",
+        "--list",
+        &absent,
+        "--ignored",
+        &ignored,
+    ]);
+    assert_eq!(code, 2);
+    assert!(out.contains("unreadable input"), "{out}");
+}
+
+#[test]
+fn an_unparsable_day_is_a_fault_of_the_judgment() {
+    let loom = Loom::new();
+    let (code, report, err) = loom.judged("listing", &["--today", "2026-1-1"]);
+    assert_eq!(code, 2);
+    let reason = "unexpected ValueError: Invalid isoformat string: '2026-1-1'";
+    assert_eq!(at(&report, &["reason"]), &Value::String(reason.into()));
+    assert_eq!(
+        at(&report, &["targets"]),
+        &Value::Object(json::Object::new())
+    );
+    assert!(!matches!(at(&report, &["baseline"]), Value::Null));
+    assert!(
+        err.starts_with(&format!("select-tests: {reason}\n")),
+        "{err}"
+    );
+}
+
+/// A writer whose every write fails.
+struct Failing;
+
+impl Write for Failing {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(libc::EBADF))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_failed_write_of_the_report_exits_120() {
+    let loom = Loom::new();
+    let (list, ignored) = (loom.path("list.txt"), loom.path("ignored.txt"));
+    let args = words(&[
+        "listing",
+        "--cfg",
+        "loom",
+        "--module",
+        "credit_model",
+        "--list",
+        &list,
+        "--ignored",
+        &ignored,
+    ]);
+    let mut err = Vec::new();
+    assert_eq!(serve(&top(), &args, &mut Failing, &mut err), 120);
+    let mut out = Vec::new();
+    assert_eq!(serve(&top(), &words(&["-h"]), &mut Failing, &mut out), 120);
+}

@@ -654,7 +654,7 @@
 //! ## The owning judges
 //!
 //! The owning judges ([`OWNING`]) are seven modules of this crate that grade evidence, each under
-//! the digest [`crate::judges::digest`] gives its sources at build time, and the four files of
+//! the digest [`crate::judges::digest`] gives its sources at build time, and the three files of
 //! `OWNING.scripts` under `scripts/`, each under the SHA-256 of its bytes, among them
 //! `verify-receipts.py`, which the lane runner runs as a command, and `hardware-lane.py`, which the
 //! registry's child loads. `judge` reads that map at its first step and again at its end, and
