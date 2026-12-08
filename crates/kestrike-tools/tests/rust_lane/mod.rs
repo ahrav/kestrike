@@ -26,6 +26,7 @@ pub(crate) mod cancel;
 mod group_number;
 pub(crate) mod lock;
 mod records;
+pub(crate) mod suite;
 mod support;
 
 use std::ffi::{OsStr, OsString};
