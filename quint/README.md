@@ -3572,7 +3572,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay against the fill table
 
-`python3 quint/fill_check.py --quint QUINT --output DIR` writes nine traces
+`bash scripts/tool.sh fill_fixtures --quint QUINT --output DIR` writes nine traces
 with `quint run --mbt`: five directed recipes (`replacement`, `exhausted`,
 `full`, `in_progress`, `second_record`) and four traces of eight steps of the
 model's own `step` under pinned seeds. They are committed under
