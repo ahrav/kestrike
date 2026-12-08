@@ -1,3 +1,5 @@
+//! Tenure runs use named recipes, ends, and model-text replacements.
+//!
 //! A recipe is the list of model actions a run's scheduler steps in order, one state per action after `init`. An
 //! end is a model predicate the run's last state must satisfy. A [`Replacement`] edits the model text before a check.
 

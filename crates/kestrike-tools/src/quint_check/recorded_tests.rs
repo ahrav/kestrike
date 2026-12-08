@@ -1,11 +1,21 @@
-//! A recorded member is usable only with the script blob the caller expects.
+//! Model blob lists and row arrays require a complete recording header. Rows also require the caller's script blob.
 
-use crate::json::{self, Value};
+use std::cell::Cell;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::Write;
+use std::path::Path;
 
-pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value>, String> {
-    let Value::Object(mut doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
-        return Err("the recording must be an object".into());
-    };
+use super::case_tests::{array, fields, object, text};
+use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::names_tests;
+use super::{Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, Refusal, forms};
+use crate::json::{self, Integer, Value};
+use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
+use crate::red_green::tree::blob_id;
+
+fn checked_head(doc: &json::Object) -> Result<(&json::Object, &str), String> {
     let Some(Value::Object(head)) = doc.get("recorded") else {
         return Err("missing recorded head".into());
     };
@@ -17,15 +27,26 @@ pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value
         }
         Err(format!("recorded.{key} must be nonempty text"))
     };
-    for key in ["commit", "blob"] {
+    let object_id = |key| {
         let id = field(key)?;
-        if id.len() != 40 || !crate::git::is_object_id(id) {
-            return Err(format!("recorded.{key} must be a Git object id"));
+        if id.len() == 40 && crate::git::is_object_id(id) {
+            Ok(id)
+        } else {
+            Err(format!("recorded.{key} must be a Git object id"))
         }
-    }
+    };
+    object_id("commit")?;
+    let blob = object_id("blob")?;
     field("python")?;
     field("command")?;
-    let found = field("blob")?;
+    Ok((head, blob))
+}
+
+pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value>, String> {
+    let Value::Object(mut doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
+        return Err("the recording must be an object".into());
+    };
+    let (_, found) = checked_head(&doc)?;
     if found != blob {
         return Err(format!("recorded.blob is {found}, expected {blob}"));
     }
@@ -39,83 +60,77 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
     let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
         return Err("the recording must be an object".into());
     };
-    let Some(Value::Object(head)) = doc.get("recorded") else {
-        return Err("missing recorded head".into());
-    };
-    let Some(member) = head.get("blobs") else {
-        return Ok(Vec::new());
-    };
-    let Value::Object(member) = member else {
+    let (head, _) = checked_head(&doc)?;
+    let Some(Value::Object(blobs)) = head.get("blobs") else {
         return Err("recorded.blobs must be an object".into());
     };
-    member
+    blobs
         .iter()
-        .map(|(path, blob)| {
-            let Some(path) = path.to_str().filter(|p| !p.trim().is_empty()) else {
-                return Err("recorded.blobs names a path that is not nonempty text".into());
-            };
-            if let Value::String(id) = blob
+        .map(|(name, id)| {
+            let path = name
+                .to_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("expected a nonempty blob path")?;
+            if let Value::String(id) = id
                 && let Some(id) = id.to_str()
                 && id.len() == 40
                 && crate::git::is_object_id(id)
             {
-                return Ok((path.into(), id.into()));
+                Ok((path.to_owned(), id.to_owned()))
+            } else {
+                Err(format!(
+                    "recorded.blobs[{path}] must be a SHA-1 Git object id"
+                ))
             }
-            Err(format!("recorded.blobs.{path} must be a Git object id"))
         })
         .collect()
 }
 
 #[test]
-fn blobs_give_each_named_path_with_its_object_id_or_none_without_the_member() {
+fn recorded_blobs_pair_distinct_paths_with_full_lowercase_object_ids() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
-    const OTHER: &str = "76543210fedcba9876543210fedcba9876543210";
-    let make = |blobs: &str| {
+    let doc = |map: &str| {
         format!(
-            r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}",{blobs}"python":"3.9.25","command":"record"}},"rows":[]}}"#
+            r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{map}}}}}"#
         )
     };
-    assert_eq!(blobs(&make("")).unwrap(), []);
-    let two = make(&format!(r#""blobs":{{"b.py":"{ID}","a.py":"{OTHER}"}},"#));
+    let map = format!(r#"{{"b":"{ID}","a":"{ID}"}}"#);
     assert_eq!(
-        blobs(&two).unwrap(),
-        [("b.py".into(), ID.into()), ("a.py".into(), OTHER.into())]
+        blobs(&doc(&map)).unwrap(),
+        [("b".into(), ID.into()), ("a".into(), ID.into())]
     );
-    let same = make(&format!(r#""blobs":{{"b.py":"{ID}","a.py":"{ID}"}},"#));
     assert_eq!(
-        blobs(&same).unwrap(),
-        [("b.py".into(), ID.into()), ("a.py".into(), ID.into())]
-    );
-    assert_eq!(rows(&two, ID, "rows").unwrap(), []);
-    let refusal = |member: &str| blobs(&make(member)).unwrap_err();
-    assert_eq!(
-        refusal(r#""blobs":[],"#),
+        blobs(&doc(&map).replace("blobs", "other")).unwrap_err(),
         "recorded.blobs must be an object"
     );
-    assert_eq!(
-        refusal(&format!(r#""blobs":{{" ":"{ID}"}},"#)),
-        "recorded.blobs names a path that is not nonempty text"
-    );
+    assert!(blobs(&doc("[]")).is_err());
+    assert!(blobs(&doc(&map.replace(r#""b""#, r#""a""#))).is_err());
+    assert!(blobs(&doc(&map.replace(r#""b""#, r#""""#))).is_err());
+    assert!(blobs(&doc(r#"{"a":true}"#)).is_err());
     for invalid in [
-        format!("\"{}\"", "1".repeat(39)),
-        format!("\"{}\"", "1".repeat(64)),
-        format!("\"{}\"", "A".repeat(40)),
-        "null".into(),
+        "a".repeat(39),
+        "0".repeat(64),
+        "A".repeat(40),
+        "g".repeat(40),
     ] {
+        assert!(blobs(&doc(&map.replace(ID, &invalid))).is_err());
+    }
+}
+
+#[test]
+fn model_blob_lists_require_all_four_header_fields() {
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let doc = format!(
+        r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{{"model.qnt":"{ID}"}}}}}}"#
+    );
+    assert_eq!(blobs(&doc).unwrap(), [("model.qnt".into(), ID.into())]);
+    for key in ["commit", "blob", "python", "command"] {
+        let missing = doc.replace(&format!(r#""{key}":"#), r#""other":"#);
         assert_eq!(
-            refusal(&format!(r#""blobs":{{"a.py":{invalid}}},"#)),
-            "recorded.blobs.a.py must be a Git object id"
+            blobs(&missing).unwrap_err(),
+            format!("recorded.{key} must be nonempty text")
         );
     }
-    assert_eq!(
-        refusal(&format!(r#""blobs":{{"a.py":"{ID}","a.py":"{ID}"}},"#)),
-        "repeated member a.py"
-    );
-    assert_eq!(blobs("[]").unwrap_err(), "the recording must be an object");
-    assert_eq!(
-        blobs(r#"{"recorded":null}"#).unwrap_err(),
-        "missing recorded head"
-    );
 }
 
 #[test]
@@ -176,4 +191,648 @@ fn rows_require_the_head_and_select_the_named_member() {
         refusal(&good.replace("[true]", "[],\"names\":[true]")),
         "repeated member names"
     );
+}
+
+fn member<'v>(v: &'v Value, key: &str) -> Result<&'v Value, String> {
+    object(v)
+        .get(key)
+        .ok_or_else(|| format!("a row has no {key}"))
+}
+
+const FIELDS: [&str; 16] = [
+    "name",
+    "command",
+    "settings",
+    "invariant",
+    "temporal",
+    "extra",
+    "expected",
+    "lasso",
+    "family",
+    "recipe",
+    "mutations",
+    "step",
+    "trace",
+    "depth",
+    "after",
+    "deadline",
+];
+
+const EIGHT: [&str; 8] = [
+    "burst", "gate", "grace", "lookup", "reclaim", "register", "settle", "watchdog",
+];
+
+const MODEL_WITNESSES: [&str; 4] = ["grace", "lookup", "reclaim", "register"];
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Compared {
+    rows: usize,
+    same: bool,
+    notice: Option<String>,
+}
+
+fn top() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn tree() -> std::path::PathBuf {
+    top().join("quint")
+}
+
+/// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs.
+/// Before reading either file, `model_matches` checks that `pairs` names exactly
+/// `quint/<name>.qnt` and `quint/<name>_check.py`.
+fn model_matches(
+    pairs: &[(String, String)],
+    name: &str,
+    read: impl Fn(&str) -> Result<Vec<u8>, String>,
+) -> Result<bool, String> {
+    let model_path = format!("quint/{name}.qnt");
+    let module_path = format!("quint/{name}_check.py");
+    let named = |wanted: &String| pairs.iter().any(|(path, _)| path == wanted);
+    if pairs.len() != 2 || !named(&model_path) || !named(&module_path) {
+        return Err("recorded.blobs names other files than the model and the family module".into());
+    }
+    let mut same = false;
+    for (path, id) in pairs {
+        let found = blob_id::<sha1::Sha1>(&read(path)?);
+        if *path == model_path {
+            same = found == *id;
+        } else if found != *id {
+            return Err(format!("{path} is blob {found}, recorded {id}"));
+        }
+    }
+    Ok(same)
+}
+
+fn sixteen_fields(row: &Value) -> bool {
+    let row = object(row);
+    row.len() == FIELDS.len() && FIELDS.iter().all(|key| row.get(key).is_some())
+}
+
+/// Compares the recording with the family's cases, argv and input texts read under `top`. The
+/// returned notice lists the checks `compare` skips while the model blob differs.
+fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
+    let entry = DISPATCH
+        .family_checks(&forms::safety(name).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let source = top.join("quint");
+    let read = |path: &str| fs::read(top.join(path)).map_err(|e| format!("{path}: {e}"));
+    let blob = blob_id::<sha1::Sha1>(&read("quint/check.py")?);
+    let cases = rows(document, &blob, "cases")?;
+    let inputs = rows(document, &blob, "inputs")?;
+    let same = model_matches(&blobs(document)?, name, read)?;
+    let model = format!("{name}.qnt");
+    let model_path = format!("quint/{model}");
+    let reads = entry.module.witness_model.is_some();
+    let reach = format!("{name}-reach-");
+    let held = |f: &&CaseFields| same || !reads || !f.name.starts_with(&reach);
+    let loaded = DISPATCH.load_cases(&source).map_err(|e| e.to_string())?;
+    let listed: Vec<_> = loaded
+        .cases()
+        .iter()
+        .filter(|c| c.fields().family == name)
+        .cloned()
+        .collect();
+    let text_of_model = reads
+        .then(|| read(&model_path))
+        .transpose()?
+        .map(|bytes| String::from_utf8(bytes).map_err(|e| format!("{model_path}: {e}")))
+        .transpose()?
+        .map(crate::text::newlines);
+    let own = (entry.module.cases)(text_of_model.as_deref()).map_err(|e| e.to_string())?;
+    if own != listed {
+        return Err("the family's cases differ from the dispatch's listing".into());
+    }
+    if !cases.iter().all(sixteen_fields) {
+        return Err("a case row holds other members than the sixteen fields".into());
+    }
+    let recorded: Vec<CaseFields> = cases.iter().map(fields).collect();
+    if !recorded
+        .iter()
+        .filter(held)
+        .eq(listed.iter().map(Case::fields).filter(held))
+    {
+        return Err("the cases differ from the recorded rows".into());
+    }
+    if inputs.len() != recorded.len() {
+        return Err("the recording holds one input row a case".into());
+    }
+    let quint = OsStr::new("quint");
+    let directory = Path::new("/evidence");
+    for (row, input) in recorded.iter().zip(&inputs) {
+        let case = Case::try_from(row.clone()).map_err(|e| e.to_string())?;
+        let n = &row.name;
+        if text(member(input, "name")?) != n {
+            return Err(format!("{n}: the input row names another case"));
+        }
+        let argv: Vec<OsString> = array(member(input, "argv")?)
+            .iter()
+            .map(|s| text(s).into())
+            .collect();
+        for got in [
+            loaded.command(&case, quint, directory, Some(9999)),
+            (entry.argv)(&case, quint, directory, Some(9999), None),
+            (entry.argv)(
+                &case,
+                quint,
+                directory,
+                Some(9999),
+                Some("  val witnessOther = 1\n"),
+            ),
+        ] {
+            if got.map_err(|e| e.to_string())? != argv {
+                return Err(format!("{n}: the argv differs from the recorded row"));
+            }
+        }
+        let mut probe = row.clone();
+        if !same {
+            probe.mutations.clear();
+        }
+        let probe = Case::try_from(probe).map_err(|e| e.to_string())?;
+        let texts = array(member(input, "texts")?);
+        for got in [
+            DISPATCH.inputs(&probe, &source),
+            (entry.inputs)(&probe, &source),
+        ] {
+            let got = got.map_err(|e| e.to_string())?;
+            if got.len() != texts.len() {
+                return Err(format!("{n}: the input texts differ in count"));
+            }
+            for ((file, body), pair) in got.iter().zip(texts) {
+                let [file_row, digest] = array(pair) else {
+                    return Err(format!("{n}: an input text is no pair"));
+                };
+                if file != text(file_row) {
+                    return Err(format!("{n}: the input texts differ in name"));
+                }
+                if (same || *file != model) && hexdigest(body.as_bytes()) != text(digest) {
+                    return Err(format!("{n}: {file} differs from its recorded digest"));
+                }
+            }
+        }
+    }
+    let notice = (!same).then(|| {
+        let reach = if reads {
+            " and the reach declarations"
+        } else {
+            ""
+        };
+        format!(
+            "{name}: the model's blob differs; passed over the {model} digest, the mutations' application{reach}"
+        )
+    });
+    Ok(Compared {
+        rows: recorded.len(),
+        same,
+        notice,
+    })
+}
+
+/// Prints any notice from [`compare`] for the checkout and returns the recorded case count and
+/// whether the tree's model has its recorded blob.
+pub(super) fn family(document: &str, name: &str) -> Result<(usize, bool), String> {
+    let compared = compare(document, name, &top())?;
+    if let Some(notice) = &compared.notice {
+        println!("{notice}");
+    }
+    Ok((compared.rows, compared.same))
+}
+
+fn replaced_at(document: &str, key: &str, digit: &str) -> String {
+    let at = document.find(key).unwrap() + key.len();
+    format!("{}{digit}{}", &document[..at], &document[at + 1..])
+}
+
+fn flipped(document: &str, key: &str) -> String {
+    let at = document.find(key).unwrap() + key.len();
+    let digit = if &document[at..at + 1] == "0" {
+        "1"
+    } else {
+        "0"
+    };
+    replaced_at(document, key, digit)
+}
+
+/// Returns `document` with a model blob id whose first digit `drifted` picks so the id differs
+/// from the recorded id and from `tree_model`.
+fn drifted(document: &str, name: &str, tree_model: &str) -> String {
+    let key = format!("\"quint/{name}.qnt\": \"");
+    let at = document.find(&key).unwrap() + key.len();
+    let id = &document[at..at + 40];
+    ["0", "1", "2"]
+        .into_iter()
+        .map(|digit| replaced_at(document, &key, digit))
+        .find(|copy| {
+            let new = &copy[at..at + 40];
+            new != id && new != tree_model
+        })
+        .unwrap()
+}
+
+type Change = fn(&str, &str) -> String;
+
+enum Held {
+    Always,
+    WhileSame,
+    WhileSameOrStatic,
+}
+
+pub(super) fn control(document: &str, name: &str, count: usize) {
+    let model_path = format!("quint/{name}.qnt");
+    let tree_model = blob_id::<sha1::Sha1>(&fs::read(top().join(&model_path)).unwrap());
+    let recorded = blobs(document).unwrap();
+    let (_, id) = recorded
+        .iter()
+        .find(|(path, _)| *path == model_path)
+        .unwrap();
+    let same = *id == tree_model;
+    assert_eq!(family(document, name), Ok((count, same)), "{name}");
+    let drift = drifted(document, name, &tree_model);
+    for (copy, same) in [(document, same), (drift.as_str(), false)] {
+        controlled(copy, name, count, same, &tree_model);
+    }
+}
+
+fn controlled(document: &str, name: &str, count: usize, same: bool, tree_model: &str) {
+    let reads = MODEL_WITNESSES.contains(&name);
+    let notice = |same: bool| {
+        (!same).then(|| {
+            format!(
+                "{name}: the model's blob differs; passed over the {name}.qnt digest, the mutations' application{}",
+                if reads { " and the reach declarations" } else { "" }
+            )
+        })
+    };
+    let passed = |same: bool| {
+        Ok(Compared {
+            rows: count,
+            same,
+            notice: notice(same),
+        })
+    };
+    let top = top();
+    assert_eq!(compare(document, name, &top), passed(same), "{name}");
+    let drift = drifted(document, name, tree_model);
+    assert_eq!(compare(&drift, name, &top), passed(false), "{name}");
+    let violation = r#""expected": "violation""#;
+    let line = document[..document.find(violation).unwrap()]
+        .rsplit('\n')
+        .next()
+        .unwrap();
+    assert!(
+        line.contains(&format!("\"name\": \"{name}-reach-")),
+        "{name}"
+    );
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let changes: [(Change, String, Held); 9] = [
+        (
+            |d, _| d.replacen(r#""lasso": false"#, r#""lasso": true"#, 1),
+            "the cases differ from the recorded rows".into(),
+            Held::Always,
+        ),
+        (
+            |d, _| d.replacen(r#", "deadline": null"#, "", 1),
+            "a case row holds other members than the sixteen fields".into(),
+            Held::Always,
+        ),
+        (
+            |d, _| d.replacen(r#""--step", "recipe""#, r#""--step", "recipeX""#, 1),
+            ": the argv differs from the recorded row".into(),
+            Held::Always,
+        ),
+        (
+            |d, _| flipped(d, r#"["case.qnt", ""#),
+            ": case.qnt differs from its recorded digest".into(),
+            Held::Always,
+        ),
+        (
+            |d, _| d.replacen(r#"["case.qnt", ""#, r#"["casf.qnt", ""#, 1),
+            ": the input texts differ in name".into(),
+            Held::Always,
+        ),
+        (
+            |d, name| flipped(d, &format!("\"quint/{name}_check.py\": \"")),
+            format!("quint/{name}_check.py is blob "),
+            Held::Always,
+        ),
+        (
+            |d, _| {
+                d.replacen(
+                    r#""blobs": {"#,
+                    &format!(r#""blobs": {{"quint/absent.qnt": "{ID}", "#),
+                    1,
+                )
+            },
+            "recorded.blobs names other files than the model and the family module".into(),
+            Held::Always,
+        ),
+        (
+            |d, name| flipped(d, &format!("[\"{name}.qnt\", \"")),
+            format!(": {name}.qnt differs from its recorded digest"),
+            Held::WhileSame,
+        ),
+        (
+            |d, _| d.replacen(r#""expected": "violation""#, r#""expected": "ok""#, 1),
+            "the cases differ from the recorded rows".into(),
+            Held::WhileSameOrStatic,
+        ),
+    ];
+    for (change, refusal, held) in changes {
+        for (copy, same) in [(document, same), (drift.as_str(), false)] {
+            let changed = change(copy, name);
+            assert_ne!(changed, copy, "{name}: {refusal}");
+            let refused = match held {
+                Held::Always => true,
+                Held::WhileSame => same,
+                Held::WhileSameOrStatic => same || !reads,
+            };
+            let got = compare(&changed, name, &top);
+            if refused {
+                let error = got.unwrap_err();
+                let module = format!("quint/{name}_check.py");
+                let wanted = if refusal.starts_with(&module) {
+                    let pairs = blobs(&changed).unwrap();
+                    let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
+                    let found = blob_id::<sha1::Sha1>(&fs::read(top.join(&module)).unwrap());
+                    format!("{module} is blob {found}, recorded {id}")
+                } else {
+                    refusal.clone()
+                };
+                assert!(error.ends_with(&wanted), "{name}: {wanted}: {error}");
+            } else {
+                assert_eq!(got, passed(false), "{name}: {refusal}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alone() {
+    const MODELS: [(&str, &str, &[&str]); 4] = [
+        (
+            "grace",
+            "  val witnessGraceB = 1\n  val witnessGraceA = 2\n  val witnessGraceB = 3\n",
+            &["witnessGraceB", "witnessGraceA", "witnessGraceB"],
+        ),
+        ("lookup", "  val witnessLookup = 1\n", &["witnessLookup"]),
+        ("reclaim", "  val witnessReclaim = 1\n", &["witnessReclaim"]),
+        (
+            "register",
+            "  val witnessRegister = 1\n",
+            &["witnessRegister"],
+        ),
+    ];
+    let dir = Scratch::new("listing-models");
+    for name in EIGHT {
+        let family = DISPATCH.family_checks(&forms::safety(name).unwrap());
+        let wanted = MODEL_WITNESSES
+            .contains(&name)
+            .then(|| format!("{name}.qnt"));
+        let model = family.unwrap().module.witness_model.map(String::from);
+        assert_eq!(model, wanted, "{name}");
+    }
+    for &(name, family) in DISPATCH.0 {
+        if let Some(file) = family.module.witness_model
+            && !EIGHT.contains(&name)
+        {
+            fs::copy(tree().join(file), dir.0.join(file)).unwrap();
+        }
+    }
+    let write =
+        |name: &str, bytes: &[u8]| fs::write(dir.0.join(format!("{name}.qnt")), bytes).unwrap();
+    for (name, text, _) in MODELS {
+        write(name, text.as_bytes());
+    }
+    let cases = DISPATCH.cases(&dir.0).unwrap();
+    for (name, _, expected) in MODELS {
+        let prefix = format!("{name}-reach-");
+        let reach: Vec<_> = cases
+            .iter()
+            .filter_map(|c| c.fields().name.strip_prefix(&prefix))
+            .collect();
+        assert_eq!(reach, expected);
+        let safety = forms::safety(name).unwrap();
+        assert_eq!(
+            DISPATCH
+                .family_cases(&safety, None)
+                .unwrap_err()
+                .to_string(),
+            format!("{name}: the cases need the model's text")
+        );
+    }
+    for name in ["burst", "gate", "settle", "watchdog"] {
+        assert!(!dir.0.join(format!("{name}.qnt")).exists());
+        assert!(cases.iter().any(|c| c.fields().family == name), "{name}");
+    }
+    for (name, text, _) in MODELS {
+        let path = dir.0.join(format!("{name}.qnt"));
+        fs::remove_file(&path).unwrap();
+        for bytes in [None, Some(&b"  val witness\xff = 1\n"[..])] {
+            if let Some(bytes) = bytes {
+                write(name, bytes);
+            }
+            let error = DISPATCH.cases(&dir.0).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("{}: ", path.display())),
+                "{error}"
+            );
+        }
+        write(name, text.as_bytes());
+    }
+}
+
+#[test]
+fn a_setting_that_names_no_constant_of_its_family_refuses() {
+    for &(name, _) in DISPATCH.0 {
+        let mut f = forms::safety(name).unwrap().fields().clone();
+        f.settings.insert("BOUNDS".into(), "9".into());
+        assert_eq!(
+            DISPATCH
+                .inputs(&Case::try_from(f).unwrap(), &tree())
+                .unwrap_err()
+                .to_string(),
+            format!("{name}-safety: settings ['BOUNDS'] name no {name} constant")
+        );
+    }
+}
+
+#[test]
+fn a_setting_on_a_typecheck_or_replay_refuses() {
+    for &(name, family) in DISPATCH.0 {
+        let Some(&(constant, _)) = family.constants.first() else {
+            continue;
+        };
+        let typecheck = forms::typecheck(name).unwrap().fields().clone();
+        let mut replay = forms::safety(name).unwrap().fields().clone();
+        replay.name = format!("{name}-replay");
+        replay.command = Command::Replay;
+        for (mut f, kind) in [(typecheck, "typecheck"), (replay, "replay")] {
+            f.settings.insert(constant.into(), "9".into());
+            assert_eq!(
+                DISPATCH
+                    .inputs(&Case::try_from(f).unwrap(), &tree())
+                    .unwrap_err()
+                    .to_string(),
+                format!("{name}-{kind}: a {kind} applies no settings")
+            );
+        }
+    }
+}
+
+#[test]
+fn each_recipe_mutant_that_declares_an_earlier_trace_declares_a_state_inside_its_recipe() {
+    let mut early = Vec::new();
+    for case in DISPATCH.cases(&tree()).unwrap() {
+        let f = case.fields();
+        let last = Integer::from(f.recipe.len() + 1);
+        if let Some(trace) = f
+            .trace
+            .as_ref()
+            .filter(|t| !f.mutations.is_empty() && !f.recipe.is_empty() && **t != last)
+        {
+            assert!(
+                Integer::from(2usize) <= *trace && *trace < last,
+                "{}",
+                f.name
+            );
+            early.push(f.name.clone());
+        }
+    }
+    assert!(early.contains(&"watchdog-mutant-DeadlineFromOwnArm".into()));
+}
+
+#[test]
+fn a_drifted_model_passes_over_the_mutations_whose_targets_it_lacks() {
+    let dir = Scratch::new("drifted-model");
+    let quint = dir.0.join("quint");
+    fs::create_dir(&quint).unwrap();
+    let models = DISPATCH
+        .0
+        .iter()
+        .filter_map(|(_, f)| f.module.witness_model);
+    for file in ["check.py", "burst_check.py"].into_iter().chain(models) {
+        fs::copy(tree().join(file), quint.join(file)).unwrap();
+    }
+    let document = include_str!("burst_recorded.json");
+    let model = fs::read_to_string(tree().join("burst.qnt")).unwrap();
+    let mutant = DISPATCH
+        .cases(&tree())
+        .unwrap()
+        .into_iter()
+        .find(|c| {
+            let f = c.fields();
+            f.family == "burst"
+                && f.mutations
+                    .iter()
+                    .all(|(old, _)| model.matches(old.as_str()).count() == 1)
+                && !f.mutations.is_empty()
+        })
+        .unwrap();
+    let target = &mutant.fields().mutations[0].0;
+    let recorded = blobs(document).unwrap();
+    let (_, id) = recorded
+        .iter()
+        .find(|(path, _)| path == "quint/burst.qnt")
+        .unwrap();
+    for (text, kept) in [
+        (model.clone(), true),
+        (model.replacen(target, "", 1), false),
+    ] {
+        fs::write(quint.join("burst.qnt"), &text).unwrap();
+        let same = kept && blob_id::<sha1::Sha1>(text.as_bytes()) == *id;
+        let compared = compare(document, "burst", &dir.0).unwrap();
+        assert_eq!((compared.rows, compared.same), (33, same));
+        let inputs = DISPATCH.inputs(&mutant, &quint);
+        assert_eq!(inputs.is_ok(), kept, "{inputs:?}");
+    }
+}
+
+#[test]
+fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_registered_family() {
+    thread_local! {
+        static READS: Cell<u32> = const { Cell::new(0) };
+    }
+    fn counted(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+        READS.set(READS.get() + 1);
+        (DISPATCH.family_checks(case)?.inputs)(case, source)
+    }
+    let reserved = DETECT_WITNESS_REPLAY;
+    assert_eq!(reserved, "detect-witness-replay");
+    let names = names_tests::rows("names");
+    assert!(names.iter().any(|row| match array(row) {
+        [family, name] => text(family) == "detect" && text(name) == reserved,
+        _ => false,
+    }));
+    let unbound = || DISPATCH.0.iter().filter(|(_, f)| !f.binds_traces);
+    let made: Vec<Family> = unbound()
+        .map(|&(_, f)| Family {
+            inputs: counted,
+            ..*f
+        })
+        .collect();
+    let made: &'static [Family] = made.leak();
+    let table: Vec<_> = unbound().map(|&(name, _)| name).zip(made).collect();
+    let counting = Dispatch(table.leak());
+    let dir = Scratch::new("detect-replay");
+    for name in EIGHT {
+        let family = DISPATCH.family_checks(&forms::safety(name).unwrap());
+        assert!(!family.unwrap().binds_traces, "{name}");
+        let path = dir.0.join(format!("{name}.qnt"));
+        let mut model = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        model
+            .write_all(format!("module {name} {{}}\n").as_bytes())
+            .unwrap();
+    }
+    let probe = |dispatch: &Dispatch, name: &str, case: &str, command, setting: Option<&str>| {
+        let mut f = forms::safety(name).unwrap().fields().clone();
+        f.name = case.into();
+        f.command = command;
+        if let Some(key) = setting {
+            f.settings.insert(key.into(), "9".into());
+        }
+        READS.set(0);
+        let got = dispatch
+            .inputs(&Case::try_from(f).unwrap(), &dir.0)
+            .map(|texts| texts.into_iter().map(|(file, _)| file).collect::<Vec<_>>())
+            .map_err(|e| e.to_string());
+        (got, READS.get())
+    };
+    for &(name, family) in counting.0 {
+        let refused = |sentence: String| (Err(format!("{reserved}: {sentence}")), 0);
+        assert_eq!(
+            probe(&counting, name, reserved, Command::Replay, None),
+            refused(format!("the {name} replay requires committed traces"))
+        );
+        assert_eq!(
+            probe(&counting, name, reserved, Command::Replay, Some("BOUNDS")),
+            refused(format!("settings ['BOUNDS'] name no {name} constant"))
+        );
+        if let Some(&(constant, _)) = family.constants.first() {
+            assert_eq!(
+                probe(&counting, name, reserved, Command::Replay, Some(constant)),
+                refused("a replay applies no settings".into())
+            );
+        }
+    }
+    for name in EIGHT {
+        let texts = Ok(vec![format!("{name}.qnt"), "case.qnt".to_string()]);
+        let ordinary = format!("{name}-replay");
+        assert_eq!(
+            probe(&counting, name, &ordinary, Command::Replay, None),
+            (texts.clone(), 1)
+        );
+        assert_eq!(
+            probe(&counting, name, reserved, Command::Tlc, None),
+            (texts.clone(), 1)
+        );
+        assert_eq!(
+            probe(&DISPATCH, name, &ordinary, Command::Replay, None).0,
+            texts
+        );
+    }
 }

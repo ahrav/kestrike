@@ -111,7 +111,7 @@ pub const BIND_WITHOUT_EVENT: Replacement = (
     "not(retired.contains(rec.active)),\n    not(bound.contains((rec.active, h)))",
 );
 
-/// A model mutant holds at least one replacement; [`MUTANTS`] fails to compile on a row without one.
+/// [`MUTANTS`] requires at least one replacement per mutant at compile time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ModelMutant {
     name: &'static str,
@@ -133,21 +133,33 @@ impl ModelMutant {
     }
 }
 
-const fn mutant(
+pub(super) const fn mutant(
     name: &'static str,
     invariant: &'static str,
     replacements: &'static [Replacement],
 ) -> ModelMutant {
-    assert!(
-        !replacements.is_empty(),
-        "a model mutant needs a replacement"
-    );
     ModelMutant {
         name,
         invariant,
         replacements,
     }
 }
+
+pub(super) const fn every_row_replaces(rows: &[ModelMutant]) -> bool {
+    let mut at = 0;
+    while at < rows.len() {
+        if rows[at].replacements.is_empty() {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+const _: () = assert!(
+    every_row_replaces(&MUTANTS),
+    "a model mutant needs a replacement"
+);
 
 #[rustfmt::skip]
 pub const MUTANTS: [ModelMutant; 51] = [

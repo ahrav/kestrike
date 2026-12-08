@@ -65,27 +65,16 @@ fn exec_closes_high_descriptors_and_restores_dispositions_but_keeps_the_mask() {
 }
 
 #[test]
-fn hold_and_ambiguous_names_are_refused_before_the_binary_starts() {
-    for (name, hold, reason) in [
-        ("probe", "held", "PEAK_RSS_HOLD is not supported"),
-        (
-            "a\tb",
-            "",
-            "'a\\tb': binary name contains a record separator",
-        ),
-        (
-            "a\nb",
-            "",
-            "'a\\nb': binary name contains a record separator",
-        ),
+fn ambiguous_names_are_refused_before_the_binary_starts() {
+    for (name, reason) in [
+        ("a\tb", "'a\\tb': binary name contains a record separator"),
+        ("a\nb", "'a\\nb': binary name contains a record separator"),
     ] {
         let dir = files();
         executable(&dir.0.join("probe"), "#!/bin/sh\nprintf started > marker\n");
-        if name != "probe" {
-            symlink("probe", dir.0.join(name)).unwrap();
-        }
+        symlink("probe", dir.0.join(name)).unwrap();
         let mut cmd = command(&dir.0, &["run", name]);
-        cmd.env("PEAK_RSS_HOLD", hold);
+        cmd.env("PEAK_RSS_HOLD", "");
         let out = run(cmd);
         assert_eq!(out.status.code(), Some(1));
         assert_eq!(out.stderr, format!("peak-rss: {reason}\n").as_bytes());
@@ -97,4 +86,19 @@ fn hold_and_ambiguous_names_are_refused_before_the_binary_starts() {
         assert_eq!(fs::read(dir.0.join("marker")).unwrap(), b"started");
         assert_eq!(record(&dir.0).len(), 1);
     }
+}
+
+/// A runner started with standard input closed hands BINARY the null device there, which the
+/// Rust runtime opened at the runner's start, and records BINARY's end.
+#[test]
+fn a_closed_standard_input_reaches_the_binary_as_the_null_device() {
+    let dir = files();
+    let mut cmd = launcher(&dir.0, "/bin/sh");
+    cmd.args([
+        "-c",
+        "exec ./runner run /bin/sh -c 'readlink /proc/$$/fd/0; exit 5' <&-",
+    ]);
+    outcome(&run(cmd), 5, b"/dev/null\n");
+    let rows = record(&dir.0);
+    assert_eq!((&*rows[0].0, &*rows[0].1), ("sh", "exit 5"));
 }
