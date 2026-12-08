@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use super::super::dispatch::DETECT_WITNESS_REPLAY;
 use super::super::{Case, DISPATCH, Expected};
 use super::*;
 
@@ -94,6 +95,13 @@ fn a_recipe_reaches_the_instance_and_the_argv_and_a_setting_keeps_its_constant_s
             .1
             .contains("binder(LOCK_GAP = false, COOPERATING = Set((0, 1))).*")
     );
+    let gap = named("binder-mutant-lock-gap");
+    let texts = DISPATCH.inputs(&gap, &source()).unwrap();
+    assert!(
+        texts[1]
+            .1
+            .contains("binder(LOCK_GAP = true, COOPERATING = Set((0, 1), (1, 0))).*")
+    );
 }
 
 #[test]
@@ -131,4 +139,113 @@ fn the_replay_binds_the_committed_traces_of_its_declaration() {
         argv(&replay, None),
         forms::replay_argv("bind::replay_tests::generated_traces_replay")
     );
+}
+
+#[test]
+fn a_replay_under_the_detect_witness_name_is_refused_ahead_of_the_input_read() {
+    let mut f = named("binder-replay").fields().clone();
+    f.name = DETECT_WITNESS_REPLAY.into();
+    let reserved = Case::try_from(f).unwrap();
+    let refusal = "detect-witness-replay: the binder replay requires committed traces";
+    let traces = DISPATCH.replay_traces(&reserved);
+    assert_eq!(traces.unwrap_err().to_string(), refusal);
+    let steps = DISPATCH.replay_steps(&reserved);
+    assert_eq!(steps.unwrap_err().to_string(), refusal);
+    let absent = source().join("absent");
+    assert!(!absent.exists());
+    let texts = DISPATCH.inputs(&reserved, &absent);
+    assert_eq!(texts.unwrap_err().to_string(), refusal);
+}
+
+#[test]
+fn a_check_with_no_invariant_named_and_a_simulation_are_refused() {
+    let base = named("binder-safety").fields().clone();
+    for invariant in [None, Some(String::new())] {
+        let mut f = base.clone();
+        f.invariant = invariant.clone();
+        f.temporal = Some("live".into());
+        let case = Case::try_from(f).unwrap();
+        let refused = DISPATCH.command(&case, OsStr::new("quint"), Path::new("/e"), Some(7), None);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "binder-safety: a binder check names an invariant",
+            "{invariant:?}"
+        );
+    }
+    let mut f = base;
+    f.command = Command::Simulate;
+    let case = Case::try_from(f).unwrap();
+    for port in [None, Some(7)] {
+        let refused = DISPATCH.command(&case, OsStr::new("quint"), Path::new("/e"), port, None);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "binder-safety: a binder case runs no simulation",
+            "{port:?}"
+        );
+    }
+}
+
+#[test]
+fn the_model_reads_as_utf_8_with_line_feeds_and_a_failed_read_names_its_path() {
+    let scratch = crate::paths::tests::Scratch::new("binder-model");
+    let case = named("binder-safety");
+    let model = scratch.0.join(MODEL);
+    let prefix = format!("{}: ", model.display());
+    let missing = DISPATCH.inputs(&case, &scratch.0).unwrap_err().to_string();
+    assert!(missing.starts_with(&prefix), "{missing}");
+    std::fs::write(&model, b"module binder {\xff}\n").unwrap();
+    let invalid = DISPATCH.inputs(&case, &scratch.0).unwrap_err().to_string();
+    assert!(invalid.starts_with(&prefix), "{invalid}");
+    std::fs::write(&model, "a\r\nb\rc\n").unwrap();
+    let texts = DISPATCH.inputs(&case, &scratch.0).unwrap();
+    assert_eq!(texts[0], (MODEL.to_owned(), "a\nb\nc\n".to_owned()));
+}
+
+#[test]
+fn every_case_builds_its_inputs_and_argv_and_each_declared_edit_changes_the_model() {
+    let model = newlines(std::fs::read_to_string(source().join(MODEL)).unwrap());
+    let mut edited = 0;
+    for case in cases().unwrap() {
+        let f = case.fields();
+        for (target, replacement) in &f.mutations {
+            assert_ne!(target, replacement, "{}", f.name);
+            assert_eq!(
+                model.matches(target.as_str()).count(),
+                1,
+                "{}: {target}",
+                f.name
+            );
+        }
+        let texts = DISPATCH.inputs(&case, &source()).unwrap();
+        assert_eq!(texts[0].0, MODEL, "{}", f.name);
+        assert_eq!(texts[0].1 != model, !f.mutations.is_empty(), "{}", f.name);
+        edited += usize::from(!f.mutations.is_empty());
+        argv(&case, (f.command == Command::Tlc).then_some(7));
+    }
+    assert_eq!(edited, 10);
+}
+
+#[test]
+fn the_reach_tables_and_the_campaign_name_every_action_and_outcome_of_the_model() {
+    let model = std::fs::read_to_string(source().join(MODEL)).unwrap();
+    let declared: Vec<&str> = model
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("action "))
+        .filter_map(|rest| rest.split(['(', ' ', ':']).next())
+        .filter(|name| !["init", "commit", "step"].contains(name))
+        .collect();
+    assert_eq!(declared, ACTIONS);
+    let literals: std::collections::BTreeSet<&str> = model
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split('"').skip(1).step_by(2))
+        .filter(|text| !text.is_empty() && *text != "init" && !ACTIONS.contains(text))
+        .collect();
+    assert_eq!(literals, OUTCOMES.into_iter().collect());
+    let taken: std::collections::BTreeSet<String> = campaign()
+        .iter()
+        .filter_map(|action| action.split('(').next())
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(taken, ACTIONS.map(str::to_owned).into_iter().collect());
 }

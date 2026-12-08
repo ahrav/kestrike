@@ -43,7 +43,7 @@ pub use identity::{Paths, Shard, identity};
 #[cfg(target_os = "linux")]
 pub use installation::{check_identity, trees};
 #[cfg(target_os = "linux")]
-pub use models::{ENDINGS, Listing, MODELS, model_digests, model_files};
+pub use models::{ENDINGS, Listing, MODELS, WRITER, model_digests, model_files};
 #[cfg(target_os = "linux")]
 pub use readers::{Read, finite, joined, read_below, read_json, resolved, write_output};
 pub use registry::{

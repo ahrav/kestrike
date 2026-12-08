@@ -168,58 +168,68 @@ fn a_recipe_writer_refuses_a_seeded_trace_and_records_a_directed_one_s_recipe_an
     let scratch = Scratch::new("recipe-style");
     let quint = scratch.0.join("quint");
     script(&quint, &writer("", ""));
-    let output = scratch.0.join("out");
-    let outcome = generate(
-        &model,
-        &checkout(),
-        quint.as_os_str(),
-        &output,
-        &[seeded("first", 0)],
-        keep,
-    );
-    assert_eq!(
-        outcome,
-        Err("first: a trace of this style follows a recipe".to_owned())
-    );
-    assert!(!output.join("first").exists());
-    let directed = Trace::new("first".to_owned(), 1, Some(&[]), 0, case::gate, Vec::new());
-    let outcome = generate(
-        &model,
-        &checkout(),
-        quint.as_os_str(),
-        &output,
-        &[directed],
-        keep,
-    );
-    assert!(
-        outcome.is_err(),
-        "an empty recipe is no recipe: {outcome:?}"
-    );
+    for (at, recipe) in [None, Some::<&[&str]>(&[])].into_iter().enumerate() {
+        let output = scratch.0.join(format!("refused-{at}"));
+        let trace = Trace::new("first".to_owned(), 1, recipe, 0, case::gate, Vec::new());
+        let outcome = generate(
+            &model,
+            &checkout(),
+            quint.as_os_str(),
+            &output,
+            &[trace],
+            keep,
+        );
+        assert_eq!(
+            outcome,
+            Err("first: a trace of this style follows a recipe".to_owned()),
+            "{recipe:?}"
+        );
+        assert!(!output.join("first").exists(), "{recipe:?}");
+    }
     let raw = r##"{"#meta":{"format":"ITF"},"states":[{},{}]}"##;
+    let calls = scratch.0.join("calls");
     script(
         &quint,
-        &format!("#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s' '{raw}' > \"$out\"\n"),
+        &format!(
+            "#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s\\n' \"$out\" >> '{}'\nprintf '%s' '{raw}' > \"$out\"\n",
+            calls.display()
+        ),
     );
     let output = scratch.0.join("directed");
-    let one = Trace::new(
-        "one".to_owned(),
-        1,
-        Some(&["act"]),
-        0,
-        case::gate,
-        Vec::new(),
-    );
+    let directed = |name: &str| {
+        Trace::new(
+            name.to_owned(),
+            1,
+            Some(&["act"]),
+            0,
+            case::gate,
+            Vec::new(),
+        )
+    };
+    let batch = [
+        directed("one"),
+        Trace::new("two".to_owned(), 1, None, 1, case::gate, Vec::new()),
+        directed("three"),
+    ];
     assert_eq!(
         generate(
             &model,
             &checkout(),
             quint.as_os_str(),
             &output,
-            &[one],
+            &batch,
             keep
         ),
-        Ok(())
+        Err("two: a trace of this style follows a recipe".to_owned())
     );
+    assert_eq!(
+        fs::read_to_string(&calls).expect("the stand-in logs its calls"),
+        "../one.itf.json\n"
+    );
+    for name in ["two", "three"] {
+        assert!(!output.join(name).exists(), "{name}");
+        assert!(!output.join(format!("{name}.itf.json")).exists(), "{name}");
+    }
     let model_bytes = fs::read(checkout().join("quint/binder.qnt")).expect("the model reads");
     let found = record(&output.join("one.itf.json"), "binder");
     let keys: Vec<&str> = found
@@ -227,6 +237,10 @@ fn a_recipe_writer_refuses_a_seeded_trace_and_records_a_directed_one_s_recipe_an
         .map(|(key, _)| key.to_str().expect("a key holds no surrogate"))
         .collect();
     assert_eq!(keys, ["recipe", "model_sha256"]);
+    assert_eq!(
+        found.get("recipe"),
+        Some(&Value::Array(vec![Value::String("act".into())]))
+    );
     assert_eq!(
         found.get("model_sha256"),
         Some(&Value::String(sha256(&model_bytes).into()))

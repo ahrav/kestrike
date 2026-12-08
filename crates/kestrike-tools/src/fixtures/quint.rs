@@ -1,4 +1,4 @@
-//! [`run`] starts one `quint run` and waits for it, under a time limit where the caller gives one.
+//! [`run`] starts one `quint run` and waits for it under an optional time limit.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -46,8 +46,8 @@ impl fmt::Display for Failure {
 /// The Linux launcher skips a final `PATH` entry of at least `PATH_MAX` bytes.
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
-/// The launcher calls `stdout_factory` during command configuration. The timer starts once the launch returns;
-/// with no `limit` the wait ends only at the child's exit.
+/// The launcher calls `stdout_factory` during command configuration.
+/// With `limit` as `None`, `run` waits until the child exits.
 ///
 /// An ignored SIGCHLD is a Linux startup error.
 /// On Linux, `run` also fails at startup if the SIGCHLD disposition has `SA_NOCLDWAIT` set.

@@ -1980,16 +1980,29 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name
+  local prefix workers code=0 shard=$1 names name changed hidden tracked
   local -a argv identity=() artifact=()
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
     [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
     [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    rm -f "$EVIDENCE/failure.txt"
     quint_judge
     return
   fi
+  [ ! -L "$EVIDENCE" ] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
+  [[ /$EVIDENCE/ != */../* ]] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
+  [ ! "$EVIDENCE" -ef . ] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
+  if [[ $(cd "$EVIDENCE" && pwd -P)/ == "$(pwd -P)"/* ]]; then
+    tracked=$(git ls-files -- "$EVIDENCE") || fail "git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
+    [ -z "$tracked" ] || fail "a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+  fi
+  if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+    [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+    fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+  fi
+  rm -rf "$EVIDENCE/quint" "$EVIDENCE"/{results.json,quint.exit,quint.argv,report.json,receipt.json,exit.txt,failure.txt}
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
@@ -2013,8 +2026,14 @@ quint() {
   step identity python3 scripts/judge-quint.py identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  deadline 30m bash scripts/tool.sh binder_fixtures --help > "$EVIDENCE/quint-tools.txt" 2>&1 || fail "the tools binary did not build before the runner; see quint-tools.txt"
-  rm -rf "$EVIDENCE/quint" "$EVIDENCE/results.json"
+  [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
+  changed=$(git status --porcelain -z --untracked-files=all -- crates/kestrike-tools crates/kept-threads \
+    crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
+  [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
+  hidden=$(git ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
+    | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
+  [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
+  step quint-tools deadline 30m bash scripts/tool.sh binder_fixtures --help
   argv=(python3 quint/check.py --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then
@@ -2542,13 +2561,12 @@ sys.exit(1 if red else 0)
 EOF
 }
 
-# The runner's files: the runner, which is the tool `plant-runner` of the tools crate, the cases that hold it, and
-# the scripts the runner copies beside the proof's worktree. A name that ends in `/` is a directory and stands for
+# A name that ends in `/` is a directory and stands for
 # every file under it. The modules of the tools crate that the runner shares with other tools stand outside the
 # rule.
 PLANTS_RUNNER_FILES=(crates/kestrike-tools/src/plants/ crates/kestrike-tools/src/plants_tests.rs
   crates/kestrike-tools/src/tools/plant_runner/ crates/kestrike-tools/tests/plant_runner/
-  scripts/reproduce-test.py scripts/select-tests.py)
+)
 # The files whose change makes the whole plant store due: the runner's, and the checkout's lock. Every tree the
 # runner reruns a proof or builds an archive in is a worktree of the head and holds the head's lock, and the runner
 # gives no verdict in a tree with another, so a change of the lock changes the dependencies of every plant's run,

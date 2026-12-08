@@ -325,10 +325,10 @@ class JudgeQuint(unittest.TestCase):
         self.refused(judge_quint.TOOL_FAILURE, 'changed since the identity')
 
     def test_the_compiled_packages_are_identity_and_receipt_inputs(self):
-        sources = ("crates/kestrike/src/storage/publish.rs", "crates/kestrike/src/sim/round.rs",
-                   "crates/kestrike/src/net/q1_replay_tests.rs", "crates/kestrike/src/storage/record/layout.rs",
-                   "crates/kestrike/src/storage/recovery/layout.rs", "crates/spdk-sys/src/lib.rs",
-                   "crates/kestrike/Cargo.toml", "Cargo.toml")
+        sources = ("crates/kestrike/src/storage/publish.rs", "crates/kestrike/src/sim/round.rs", "crates/kestrike/src/net/q1_replay_tests.rs",
+                   "crates/kestrike/src/storage/record/layout.rs", "crates/kestrike/src/storage/recovery/layout.rs", "crates/spdk-sys/src/lib.rs",
+                   "crates/kestrike/Cargo.toml", "Cargo.toml", "crates/kestrike-tools/src/tools/binder_fixtures.rs", "crates/kestrike-tools/Cargo.toml",
+                   "crates/kestrike-tools/src/fixtures/write.rs", "scripts/tool.sh", "Cargo.lock", ".cargo/config.toml", ".github/workflows/agent-checks.yml", "crates/kept-threads/Cargo.toml", "crates/unit-test-attribute/src/lib.rs")
         self.write()
         _, receipt = judge_quint.derive(self.evidence, "0" * 40)
         for name in sources:

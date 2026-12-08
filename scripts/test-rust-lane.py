@@ -470,12 +470,12 @@ class LaneCancellation(unittest.TestCase):
         self.assertFalse((behind / "exit.txt").exists() or (behind / "report.json").exists())
 
     def test_the_judge_holds_a_host_shards_start_to_the_lanes_runner_deadline(self):
-        """The join holds a host shard's start to the minutes the lane gives a shard's runner, which the judge
-        states as a constant of its own: the two are one number."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        deadlines = re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])
+        """The join uses the lane's runner deadline. The producer refuses an evidence directory it may not clear, then
+        removes an earlier run's records ahead of every later step, so no step that fails leaves one beside its failure."""
+        lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nquint() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertRegex(lane, r'\n  \[ ! -L "\$EVIDENCE" \] \|\| fail [^\n]*\n(?s:.*)\n  rm -rf "\$EVIDENCE/quint" "\$EVIDENCE"/\{results\.json,quint\.exit,quint\.argv,report\.json,receipt\.json,exit\.txt,failure\.txt\}\n  if \[ -n "\$shard" \]; then\n(?s:.*)\n  prefix=\$\(quint_prefix\)\n  step quinttools quint_tools\n(?s:.*)\n  step identity [^\n]*\n(?:    [^\n]*\n)*(?:  (?:\[|changed=|hidden=)[^\n]*\n(?:    [^\n]*\n)*)*  step quint-tools deadline 30m bash scripts/tool\.sh binder_fixtures --help\n  argv=')
         judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
-        self.assertEqual(deadlines, ["30", str(judge.SHARD_DEADLINE_MINUTES)])
+        self.assertEqual(re.findall(r"\n  (?:step [\w-]+ )?deadline (\d+)m ", lane), ["30", str(judge.SHARD_DEADLINE_MINUTES)])
 
     def test_a_process_that_leaves_between_two_reads_of_it_is_not_listed(self):
         """`tracked` reads three files of a process under /proc, and a process can leave between two of the reads, as
@@ -2855,11 +2855,8 @@ class LaneCancellation(unittest.TestCase):
         LOCK_FILE names the directory's Cargo.lock for the stand-ins."""
         stub = self.dir / "lock-bin"
         stub.mkdir()
-        (stub / "python3").write_text(f'#!/usr/bin/env bash\ncase "$1 $2" in\n{python}esac\nexec {sys.executable} "$@"\n')
-        (stub / "python3").chmod(0o755)
-        for name, body in dict(stubs).items():
-            (stub / name).write_text(f"#!/bin/bash\n{body}")
-            (stub / name).chmod(0o755)
+        for name, body in {"python3": f'case "$1 $2" in\n{python}esac\nexec {sys.executable} "$@"\n', **dict(stubs)}.items():
+            (stub / name).write_text(f"#!/bin/bash\n{body}"), (stub / name).chmod(0o755)
         root = self.dir / "root"
         root.mkdir(mode=0o700)
         for name in ("scripts", "verification", "quint"):
@@ -2888,7 +2885,7 @@ class LaneCancellation(unittest.TestCase):
                   '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
                   '  "scripts/judge-quint.py identity") exit 0 ;;\n'
                   '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
-        step, root = self.checker_lane(["quint", "1"], python, {"bash": '[ "$1" != scripts/tool.sh ] || exit 0\nexec /bin/bash "$@"\n'}, HOME=str(home))
+        step, root = self.checker_lane(["quint", "1"], python, {"bash": '[ "$1" != scripts/tool.sh ] || exit 0\nexec /bin/bash "$@"\n', "git": "exit 0\n"}, HOME=str(home))
         self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
         self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
@@ -2904,7 +2901,7 @@ class LaneCancellation(unittest.TestCase):
         archives = re.findall(r'\("\w+", "[\w.]+"\)', install)
         fetch = [int(m) for m in re.findall(r"step fetch deadline (\d+)m ", install)]
         npm = [int(m) for m in re.findall(r"step npm deadline (\d+)m ", install)]
-        run = [int(m) for m in re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])]
+        run = [int(m) for m in re.findall(r"\n  (?:step [\w-]+ )?deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])]
         self.assertEqual((len(archives), len(fetch), len(npm), len(run)), (4, 1, 1, 2), (archives, fetch, npm, run))
         nested = [*fetch * len(archives), *npm, *run]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())[RUNNERS["quint"]])]

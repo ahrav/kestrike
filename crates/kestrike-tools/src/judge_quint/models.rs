@@ -21,6 +21,17 @@ use crate::text::Text;
 pub const MODELS: &str = "quint";
 /// The endings of the names under [`MODELS`] that a judgment binds.
 pub const ENDINGS: [&str; 2] = [".qnt", ".py"];
+/// A judgment binds the tracked files that match these pathspecs in addition to those under
+/// `crates/kestrike` and `crates/spdk-sys`.
+pub const WRITER: [&str; 7] = [
+    "crates/kestrike-tools",
+    "crates/kept-threads",
+    "crates/unit-test-attribute",
+    "scripts/tool.sh",
+    "Cargo.lock",
+    ".cargo/config.toml",
+    ".github/workflows/agent-checks.yml",
+];
 
 /// The digest of each distinct listed path, in the order of its first place, with the error of a
 /// read that failed in place of its digest.
@@ -62,7 +73,8 @@ impl Listing {
 /// `model_files` returns the paths below `top` a judgment binds: each entry directly under
 /// `<top>/quint` whose name ends in one of [`ENDINGS`], of any kind, sorted by name, and then what
 /// [`compiled_sources`] lists: the workspace manifest and both crate manifests, followed by the
-/// tracked paths under the two crates. A `quint` that is absent, no directory, a link loop or a
+/// tracked paths under `crates/kestrike` and `crates/spdk-sys` and those matching the pathspecs in
+/// [`WRITER`]. A `quint` that is absent, no directory, a link loop or a
 /// directory that may not be listed gives no entry.
 ///
 /// # Errors
@@ -72,7 +84,7 @@ impl Listing {
 /// `EBADF` or `ELOOP`, for `read_dir` errors other than `PermissionDenied`, and for every error
 /// met while iterating the directory's entries.
 pub fn model_files(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
-    let sources = compiled_sources(top, environ)?;
+    let sources = compiled_sources(top, environ, &WRITER)?;
     let mut names = quint_names(top)?;
     names.sort_by_cached_key(|name| Text::from_os(name));
     Ok(names
