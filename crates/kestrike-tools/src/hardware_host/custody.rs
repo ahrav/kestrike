@@ -26,7 +26,7 @@ pub enum CustodyError {
     Listing(io::Error),
     /// The path of the process table is empty, or a listing of the table or a read in it failed.
     Processes(io::Error),
-    /// A process's `stat` record is no UTF-8.
+    /// The fields after the command in a process's `stat` record contain invalid UTF-8.
     Undecodable(PathBuf),
     /// A member key of a marker holds more digits than an integer holds, or an entry name of the process
     /// table or a field of a `stat` record holds digits that read as no integer.
@@ -413,9 +413,9 @@ fn group_members(proc: &Path, pgid: &Integer) -> Result<Group, CustodyError> {
 ///
 /// # Errors
 ///
-/// [`CustodyError::Processes`] for a listing that fails, [`CustodyError::Undecodable`] for a record
-/// that is no UTF-8, and [`CustodyError::Number`] for a group field, a start time or an entry name
-/// that reads as no integer.
+/// [`CustodyError::Processes`] for a listing that fails, [`CustodyError::Undecodable`] for invalid
+/// UTF-8 in the fields after the command, and [`CustodyError::Number`] for a group field, start
+/// time or entry name that reads as no integer.
 pub(super) fn group_census(
     proc: &Path,
     pgid: &Integer,
@@ -472,7 +472,7 @@ pub(super) fn process_root(proc: &Path) -> Result<PathBuf, CustodyError> {
 ///
 /// # Errors
 ///
-/// A record that is no UTF-8.
+/// Invalid UTF-8 in the bytes after the last `)`, or in the whole record when it has no `)`.
 pub(super) fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
     let Ok(bytes) = read_closed(path) else {
         return Ok(None);
@@ -486,7 +486,7 @@ pub(super) fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError
 /// # Errors
 ///
 /// [`CustodyError::Processes`] for every other error of `read_closed`, and
-/// [`CustodyError::Undecodable`] for invalid UTF-8.
+/// [`CustodyError::Undecodable`] for invalid UTF-8 in the fields that follow the command.
 pub(super) fn present_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
     match read_closed(path) {
         Ok(bytes) => decoded_fields(path, bytes).map(Some),
@@ -501,8 +501,13 @@ pub(super) fn present_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyEr
 }
 
 fn decoded_fields(path: &Path, bytes: Vec<u8>) -> Result<Vec<Text>, CustodyError> {
-    let text = String::from_utf8(bytes).map_err(|_| CustodyError::Undecodable(path.to_owned()))?;
-    Ok(Text::from(text).rpartition(b')').1.split())
+    let start = bytes
+        .iter()
+        .rposition(|&byte| byte == b')')
+        .map_or(0, |end| end + 1);
+    let fields = std::str::from_utf8(&bytes[start..])
+        .map_err(|_| CustodyError::Undecodable(path.to_owned()))?;
+    Ok(Text::from(fields).split())
 }
 
 /// Whether a state field is a substring of `ZX`: a zombie or a dead task, read as holding no memory. The
