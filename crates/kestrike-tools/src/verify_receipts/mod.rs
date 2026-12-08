@@ -87,6 +87,8 @@ pub use checker::{
 };
 #[cfg(target_os = "linux")]
 pub use children::{JUDGE, READ, Started, is_child, serve_child};
+#[cfg(target_os = "linux")]
+pub use command::child;
 pub use completion::Completion;
 #[cfg(target_os = "linux")]
 pub use contained::{child_document, child_value, ran_past, returned_more};
