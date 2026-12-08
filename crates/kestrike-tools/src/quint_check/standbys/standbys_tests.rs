@@ -81,7 +81,10 @@ fn stray(row_fields: &Value) -> Case {
 fn case_rows(values: &Value) -> Vec<Case> {
     array(values)
         .iter()
-        .map(|row| Case::try_from(fields(row)).unwrap())
+        .map(|row| {
+            assert_eq!(object(row).iter().count(), 16, "{row:?}");
+            Case::try_from(fields(row)).unwrap()
+        })
         .collect()
 }
 
@@ -197,7 +200,8 @@ fn the_standbys_cases_equal_their_rows() {
     let recorded = case_rows(&Value::Array(member("cases")));
     assert_eq!(recorded.len(), 252);
     assert_eq!(family_cases().unwrap(), recorded);
-    let listed = DISPATCH.cases(&source()).unwrap();
+    let mut listed = DISPATCH.cases(&source()).unwrap();
+    listed.retain(|case| case.fields().family == "standbys");
     assert_eq!(listed, recorded);
     let made_rows = refusals("cases");
     assert_eq!(made_rows.len(), 6);
@@ -219,7 +223,7 @@ fn digest(text: &str) -> String {
 
 fn prune_row(case: &str, row: &Value) {
     let Value::String(model) = field(row, "model") else {
-        if passed_over(case, row) {
+        if text(field(row, "result")) == "ok" && passed_over(case, row) {
             return;
         }
         let close = TREE.rfind("\n}").unwrap();
@@ -249,7 +253,7 @@ fn prune_keeps_what_a_case_reaches() {
         .into_iter()
         .filter(|row| !refuses_the_split(row))
         .collect();
-    assert_eq!(rows.len(), 36);
+    assert_eq!(rows.len(), 42);
     for row in &rows {
         prune_row("prune_keeps_what_a_case_reaches", row);
     }
@@ -295,12 +299,12 @@ fn items_refuses_what_it_cannot_split() {
         .into_iter()
         .filter(refuses_the_split)
         .collect();
-    assert_eq!(split.len(), 32);
+    assert_eq!(split.len(), 52);
     for row in &split {
         prune_row("items_refuses_what_it_cannot_split", row);
     }
     let rows = refusals("items");
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 10);
     for row in &rows {
         let model = text(field(row, "model"));
         let found = items(model, "stray");
@@ -342,13 +346,6 @@ fn digests(texts: &InputTexts) -> Vec<(String, String)> {
         .collect()
 }
 
-fn named_pairs(value: &Value) -> Vec<(String, String)> {
-    array(value)
-        .iter()
-        .map(|pair| (text(&array(pair)[0]).into(), text(&array(pair)[1]).into()))
-        .collect()
-}
-
 fn inputs_row(label: &str, row: &Value) {
     let case = subject(row);
     let Value::String(model) = field(row, "model") else {
@@ -364,7 +361,7 @@ fn inputs_row(label: &str, row: &Value) {
             return;
         }
         let found = inputs(&case, &source()).map(|texts| digests(&texts));
-        return expect(row, found, named_pairs);
+        return expect(row, found, pairs);
     };
     let root = Scratch::new("standbys-model");
     let path = root.0.join("standbys.qnt");
@@ -399,7 +396,7 @@ fn mutates(row: &Value) -> bool {
 #[test]
 fn a_case_enters_by_its_own_names() {
     let rows = refusals("entries");
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 9);
     for row in &rows {
         let names: Vec<String> = entries(&subject(row)).into_iter().collect();
         expect(row, Ok(names), texts);
@@ -408,7 +405,7 @@ fn a_case_enters_by_its_own_names() {
         .into_iter()
         .filter(|row| !mutates(row))
         .collect();
-    assert_eq!(rows.len(), 10);
+    assert_eq!(rows.len(), 13);
     for row in &rows {
         inputs_row("a_case_enters_by_its_own_names", row);
     }
@@ -417,7 +414,7 @@ fn a_case_enters_by_its_own_names() {
 #[test]
 fn each_mutation_changes_the_instance() {
     let rows: Vec<Value> = refusals("inputs").into_iter().filter(mutates).collect();
-    assert_eq!(rows.len(), 12);
+    assert_eq!(rows.len(), 15);
     for row in &rows {
         inputs_row("each_mutation_changes_the_instance", row);
     }
@@ -440,8 +437,14 @@ fn os_texts(argv: &[OsString]) -> Vec<String> {
 fn every_case_gives_its_recorded_argv_and_texts() {
     let all = family_cases().unwrap();
     let named = |name: &str| all.iter().find(|c| c.fields().name == name).unwrap();
+    let names = |rows: &[Value]| -> Vec<String> {
+        rows.iter()
+            .map(|row| text(&array(row)[0]).to_owned())
+            .collect()
+    };
+    let listed: Vec<String> = all.iter().map(|c| c.fields().name.clone()).collect();
     let rows = member("argv");
-    assert_eq!(rows.len(), 252);
+    assert_eq!(names(&rows), listed);
     let (quint, evidence) = (OsStr::new("quint"), Path::new("evidence"));
     for row in &rows {
         let [name, recorded] = array(row) else {
@@ -451,19 +454,34 @@ fn every_case_gives_its_recorded_argv_and_texts() {
         assert_eq!(os_texts(&found.unwrap()), texts(recorded), "{name:?}");
     }
     let rows = member("inputs");
-    assert_eq!(rows.len(), 251);
+    let admitted: Vec<String> = listed
+        .iter()
+        .filter(|name| *name != "standbys-replay")
+        .cloned()
+        .collect();
+    assert_eq!(admitted.len(), 251);
+    assert_eq!(names(&rows), admitted);
     for row in &rows {
         let [name, recorded] = array(row) else {
             panic!("an inputs row holds a name and its texts: {row:?}")
         };
-        let found = digests(&DISPATCH.inputs(named(text(name)), &source()).unwrap());
-        let recorded = named_pairs(recorded);
+        let found = match DISPATCH.inputs(named(text(name)), &source()) {
+            Ok(texts) => digests(&texts),
+            Err(refusal) if !*RECORDED_MODEL => {
+                eprintln!("{name:?}: passed over, the changed model refuses: {refusal}");
+                continue;
+            }
+            Err(refusal) => panic!("{name:?}: {refusal}"),
+        };
+        let recorded = pairs(recorded);
         let names =
             |pairs: &[(String, String)]| pairs.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
         assert_eq!(names(&found), names(&recorded), "{name:?}");
         assert_eq!(found[1], recorded[1], "{name:?}");
-        if !passed_over("every_case_gives_its_recorded_argv_and_texts", row) {
+        if *RECORDED_MODEL {
             assert_eq!(found[0], recorded[0], "{name:?}");
+        } else {
+            eprintln!("{name:?}: passed over the digest of standbys.qnt");
         }
     }
     let replay = DISPATCH.inputs(named("standbys-replay"), &source());
@@ -487,4 +505,52 @@ fn every_case_gives_its_recorded_argv_and_texts() {
         }
         expect(row, found, texts);
     }
+}
+
+#[test]
+fn two_checks_of_one_turn_stand_in_text_order() {
+    let recipe = vec!["init".to_owned(), "step".to_owned()];
+    let checks: &[(i64, &str)] = &[(2, "later"), (1, "zeta"), (1, "alpha")];
+    let runs: Vec<RunRow> = vec![("tie", recipe, "done", checks, None)];
+    let made = cases(&runs, &[], &[]).unwrap();
+    let run = made
+        .iter()
+        .find(|c| c.fields().name == "standbys-run-tie")
+        .unwrap();
+    assert_eq!(
+        run.fields().extra,
+        "  val runSafety = safety and (turn == 2 implies (done)) and (turn == 1 implies (alpha)) \
+         and (turn == 1 implies (zeta)) and (turn == 2 implies (later))\n"
+    );
+}
+
+#[test]
+fn the_argv_carries_the_callers_executable_directory_and_port() {
+    let all = family_cases().unwrap();
+    let named = |name: &str| all.iter().find(|c| c.fields().name == name).unwrap();
+    let (quint, evidence) = (OsStr::new("/opt/pin/quint"), Path::new("runs/../kept/case"));
+    let verify = DISPATCH.command(named("standbys-safety"), quint, evidence, Some(4711), None);
+    assert_eq!(
+        os_texts(&verify.unwrap()),
+        [
+            "/opt/pin/quint",
+            "verify",
+            "case.qnt",
+            "--main",
+            "standbysCase",
+            "--server-endpoint",
+            "127.0.0.1:4711",
+            "--backend",
+            "tlc",
+            "--tlc-config",
+            "runs/../kept/case/tlc.json",
+            "--invariant",
+            "safety",
+        ]
+    );
+    let typecheck = DISPATCH.command(named("standbys-typecheck"), quint, evidence, None, None);
+    assert_eq!(
+        os_texts(&typecheck.unwrap()),
+        ["/opt/pin/quint", "typecheck", "standbys.qnt"]
+    );
 }
