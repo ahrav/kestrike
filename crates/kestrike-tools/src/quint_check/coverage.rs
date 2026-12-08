@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use super::dispatch::{Family, Module};
-use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings, forms};
+use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::{grouped, module};
 use crate::text::newlines;
 
@@ -564,5 +564,5 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: false,
+    binds_traces: Traces::None,
 };

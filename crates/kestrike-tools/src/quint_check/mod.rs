@@ -23,6 +23,7 @@ mod settings;
 mod settle;
 pub mod standbys;
 pub mod tenure;
+mod traces;
 mod watchdog;
 
 #[cfg(test)]
@@ -40,3 +41,4 @@ pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use settings::{ProjectionSettings, Settings};
+pub use traces::{Declaration, Trace, Traces, verify_fixtures};
