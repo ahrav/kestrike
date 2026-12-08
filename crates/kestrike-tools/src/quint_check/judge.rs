@@ -29,7 +29,7 @@ pub enum Refused {
     /// The command stopped before its declared outcome completed.
     Incomplete(String),
     /// A dispatch refusal, a command without a verdict for its family, a log number or pair the
-    /// judgment cannot read, or a `BOUND` it cannot read or print.
+    /// judgment cannot read, or a `BOUND` or a declared depth it cannot read or print.
     Value(String),
     /// A loop or a prefix of the trace names a state that holds no block.
     Key(String),
@@ -213,9 +213,7 @@ fn lasso(log: &str) -> Result<Value, Refused> {
 /// case its state counts, its depth (null where the log names none), a violation's trace length and the
 /// broken variant's loop. A passing typecheck returns an empty object. Only the TLC arm reads the
 /// case's `expected`; a typecheck, a replay or a simulation passes on status 0 and its log checks.
-/// `session` comes from the load that lists `case`. `status` nests within
-/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, because a refusal writes out a non-integer
-/// status whole.
+/// `session` comes from the load that lists `case`.
 ///
 /// # Errors
 ///
@@ -233,18 +231,28 @@ pub fn judge(
     let constants = dispatch.constants(case).unwrap_or_default();
     let bound = constants.entries().iter().find(|(name, _)| name == "BOUND");
     let bound = bound.map(|(_, text)| text.as_str());
-    let family = dispatch
-        .family_checks(case)
-        .map(|_| case.fields().family == "session");
-    verdict(
-        case,
-        log,
-        status,
-        family,
-        dispatch.replay_steps(case),
-        bound,
-        session,
-    )
+    let session_family = |_| case.fields().family == "session";
+    let family = dispatch.family_checks(case).map(session_family);
+    let steps = dispatch.replay_steps(case);
+    verdict(case, log, status, family, steps, bound, session)
+}
+
+/// `nests_past` holds where `value` nests more than [`json::MAX_DEPTH`](crate::json::MAX_DEPTH)
+/// levels. Its walk keeps its own stack, so a value of any depth returns.
+fn nests_past(value: &Value) -> bool {
+    let mut open = vec![(value, 1)];
+    while let Some((value, depth)) = open.pop() {
+        let members: Vec<&Value> = match value {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(object) => object.iter().map(|(_, member)| member).collect(),
+            _ => continue,
+        };
+        if depth > crate::json::MAX_DEPTH {
+            return true;
+        }
+        open.extend(members.into_iter().map(|member| (member, depth + 1)));
+    }
+    false
 }
 
 fn verdict(
@@ -258,6 +266,9 @@ fn verdict(
 ) -> Facts {
     let f = case.fields();
     let Value::Integer(code) = status else {
+        if nests_past(status) {
+            refuse! { Mismatch, f.name, "exit status nests past {} levels", crate::json::MAX_DEPTH }
+        }
         refuse! { Mismatch, f.name, "exit status {} is not an integer", python::repr(status) }
     };
     let small = |n: u64| Integer::from(n);

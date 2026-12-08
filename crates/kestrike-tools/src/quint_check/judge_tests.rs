@@ -649,3 +649,33 @@ fn a_declared_depth_past_the_digit_limit_is_a_value_end() {
         assert_eq!(class(&refused.unwrap_err()).0, class_of);
     }
 }
+
+#[test]
+fn a_status_nested_past_the_reader_depth_is_a_mismatch() {
+    let nested = |levels: usize| {
+        let mut status = Value::Null;
+        for _ in 0..levels {
+            status = Value::Array(vec![status]);
+        }
+        status
+    };
+    let case = command_case(Command::Typecheck);
+    let session = recorded_session();
+    for (levels, sentence) in [
+        (
+            crate::json::MAX_DEPTH + 1,
+            "stray: exit status nests past 1000 levels".to_owned(),
+        ),
+        (
+            2,
+            "stray: exit status [[None]] is not an integer".to_owned(),
+        ),
+    ] {
+        let status = nested(levels);
+        let refused = verdict(&case, "", &status, Ok(false), Ok(None), None, &session);
+        assert_eq!(
+            class(&refused.unwrap_err()),
+            ("mismatch", sentence.as_str())
+        );
+    }
+}
