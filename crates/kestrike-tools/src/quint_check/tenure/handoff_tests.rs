@@ -1,6 +1,8 @@
 //! These tests check the handoff values and builders against recorded rows, all four tables in order, and all 72
 //! cases field by field.
 
+use std::sync::LazyLock;
+
 use super::*;
 use crate::json::{Integer, Value};
 use crate::quint_check::case_tests::{array, fields, object, text};
@@ -9,7 +11,18 @@ use crate::quint_check::{Case, CaseFields, Depth, Refusal};
 
 const DOCUMENT: &str = include_str!("handoff_recorded.json");
 
+static FAMILY_BLOBS: LazyLock<()> = LazyLock::new(|| {
+    let tenure = include_bytes!("../../../../../quint/tenure_check.py");
+    let standbys = include_bytes!("../../../../../quint/standbys_check.py");
+    let families: [(&str, &[u8]); 2] = [
+        ("quint/tenure_check.py", tenure),
+        ("quint/standbys_check.py", standbys),
+    ];
+    recorded_tests::script_blobs_hold(DOCUMENT, &families).unwrap();
+});
+
 fn member(name: &str) -> Vec<Value> {
+    LazyLock::force(&FAMILY_BLOBS);
     recorded_tests::rows(DOCUMENT, name).unwrap()
 }
 
@@ -307,15 +320,16 @@ fn handoff_cases_builds_from_the_tables_it_is_given() {
         vec!["c".into(), "d".into()],
         vec![edit("mutant", "edit")],
     )];
-    let cases = handoff_cases(
-        &roots,
-        &reaches,
-        &runs,
-        &mutants,
-        &*RECLAIM_MUTANTS,
-        &MUTANTS,
-    )
-    .unwrap();
+    let reads = "reclaim-restart-reads-ended-own-attach";
+    let reclaim: Vec<ReclaimMutant> = vec![(
+        reads,
+        "Made",
+        vec!["e".into()],
+        vec![edit("reclaim", "edit")],
+    )];
+    const ON_READ_EDITS: &[Replacement] = &[("model", "edit"), ("second", "unread")];
+    let model = [mutant("target-activates-on-read", "Made", ON_READ_EDITS)];
+    let cases = handoff_cases(&roots, &reaches, &runs, &mutants, &reclaim, &model).unwrap();
     let f: Vec<&CaseFields> = cases.iter().map(Case::fields).collect();
     assert_eq!(
         names(&cases),
@@ -340,13 +354,14 @@ fn handoff_cases_builds_from_the_tables_it_is_given() {
         (f[2].recipe.clone(), f[2].mutations.clone()),
         (runs[0].1.clone(), runs[0].3.clone())
     );
-    let reads = RECLAIM_MUTANTS
-        .iter()
-        .find(|m| m.0 == "reclaim-restart-reads-ended-own-attach")
-        .unwrap();
+    let crate_s = |row: &&ReclaimMutant| row.0 == reads;
+    assert_ne!(
+        RECLAIM_MUTANTS.iter().find(crate_s).unwrap().3,
+        reclaim[0].3
+    );
     assert_eq!(
         (f[4].recipe.clone(), f[4].mutations.clone()),
-        (runs[0].1.clone(), reads.3.clone())
+        (runs[0].1.clone(), reclaim[0].3.clone())
     );
     assert!(
         f[4].extra
@@ -355,5 +370,14 @@ fn handoff_cases_builds_from_the_tables_it_is_given() {
     assert_eq!(
         (f[5].mutations.clone(), f[5].trace.clone()),
         (mutants[0].3.clone(), Some(Integer::from(3u64)))
+    );
+    let crate_s = |row: &&ModelMutant| row.name() == "target-activates-on-read";
+    assert_ne!(
+        MUTANTS.iter().find(crate_s).unwrap().replacements()[0],
+        ON_READ_EDITS[0]
+    );
+    assert_eq!(
+        (f[6].mutations.len(), f[6].mutations[0].clone()),
+        (3, edit("model", "edit"))
     );
 }

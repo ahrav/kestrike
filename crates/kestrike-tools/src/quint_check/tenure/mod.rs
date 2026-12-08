@@ -24,7 +24,7 @@ mod runs_tests;
 #[cfg(test)]
 mod tenure_tests;
 
-pub use handoff::*;
+use handoff::*;
 pub use head::*;
 pub use reclaim::*;
 pub use reclaim_cases::*;

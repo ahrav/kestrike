@@ -15,7 +15,9 @@ use crate::json::{Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, text, texts};
-use crate::quint_check::recorded_tests::{blobs, rows};
+use crate::quint_check::recorded_tests::{
+    blobs, other_blob, rows, script_blobs_hold, texts_hold, unmutated,
+};
 use crate::quint_check::standbys::reduce::{Names, entries, prune};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
@@ -50,10 +52,10 @@ static TREE: LazyLock<String> =
     LazyLock::new(|| newlines(fs::read_to_string(source().join("tenure.qnt")).unwrap()));
 
 static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
-    let tree = blob_id::<sha1::Sha1>(&fs::read(source().join("tenure.qnt")).unwrap());
     let recorded = blobs(RECORDED).unwrap();
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
-    if *recorded != tree {
+    let other = other_blob(&source().join("tenure.qnt"), recorded);
+    if let Some(tree) = &other {
         let notice = format!("{MODEL} is blob {tree}, recorded {recorded}");
         writeln!(
             std::io::stderr(),
@@ -61,11 +63,11 @@ static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
         )
         .unwrap();
     }
-    *recorded == tree
+    other.is_none()
 });
 
-fn passed_over(case: &str, what: &str, row: &Value) -> bool {
-    if *RECORDED_MODEL {
+fn passes_over(same: bool, case: &str, what: &str, row: &Value) -> bool {
+    if same {
         return false;
     }
     let row = crate::python::repr(row);
@@ -75,6 +77,10 @@ fn passed_over(case: &str, what: &str, row: &Value) -> bool {
     )
     .unwrap();
     true
+}
+
+fn passed_over(case: &str, what: &str, row: &Value) -> bool {
+    passes_over(*RECORDED_MODEL, case, what, row)
 }
 
 fn field<'v>(row: &'v Value, key: &str) -> &'v Value {
@@ -153,6 +159,20 @@ fn subject(row: &Value) -> Case {
     }
 }
 
+fn row_holds(
+    case: &Case,
+    recorded: &[(String, String)],
+    source: &Path,
+    same: bool,
+) -> Result<(), String> {
+    let probe = if same {
+        case.clone()
+    } else {
+        unmutated(case).map_err(|refusal| refusal.to_string())?
+    };
+    texts_hold(&probe, recorded, source, "tenure.qnt", same)
+}
+
 fn inputs_row(label: &str, row: &Value) {
     let case = subject(row);
     let Value::String(model) = field(row, "model") else {
@@ -166,6 +186,11 @@ fn inputs_row(label: &str, row: &Value) {
                 "{refusal}"
             );
             return;
+        }
+        if text(field(row, "result")) == "ok" {
+            let same = !passed_over(label, "the tenure.qnt digest", row);
+            let recorded = pairs(field(row, "value"));
+            return row_holds(&case, &recorded, &source(), same).unwrap();
         }
         if passed_over(label, "the whole comparison", row) {
             return;
@@ -284,16 +309,10 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         let [name, recorded] = array(row) else {
             panic!("an inputs row holds a name and its texts: {row:?}")
         };
-        let found = digests(&DISPATCH.inputs(named(text(name)), &source()).unwrap());
-        let recorded = pairs(recorded);
-        let files =
-            |pairs: &[(String, String)]| pairs.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-        assert_eq!(files(&found), files(&recorded), "{name:?}");
-        assert_eq!(found[1], recorded[1], "{name:?}");
         let label = "every_tenure_case_gives_its_recorded_argv_and_texts";
-        if !passed_over(label, "the tenure.qnt digest", row) {
-            assert_eq!(found[0], recorded[0], "{name:?}");
-        }
+        let same = !passed_over(label, "the tenure.qnt digest", row);
+        let case = named(text(name));
+        texts_hold(case, &pairs(recorded), &source(), "tenure.qnt", same).unwrap();
     }
     let replay = DISPATCH.inputs(named("tenure-replay"), &source());
     assert_eq!(
@@ -383,7 +402,10 @@ fn a_tenure_case_enters_by_its_own_names() {
 fn each_tenure_mutation_changes_the_instance() {
     let rows: Vec<Value> = refusals("inputs").into_iter().filter(mutates).collect();
     let made = |row: &&Value| matches!(field(row, "model"), Value::String(_));
-    assert_eq!((rows.len(), rows.iter().filter(made).count()), (20, 9));
+    assert_eq!((rows.len(), rows.iter().filter(made).count()), (21, 10));
+    let second = "stray: mutation 2 cannot be left out: a later mutation needs it";
+    let needed = |row: &&Value| text(field(row, "result")) == second;
+    assert_eq!(rows.iter().filter(made).filter(needed).count(), 1);
     for row in &rows {
         inputs_row("each_tenure_mutation_changes_the_instance", row);
     }
@@ -455,8 +477,42 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
 }
 
 #[test]
+fn cases_builds_from_the_rows_it_is_given() {
+    const MADE: &[Replacement] = &[("made old", "made new")];
+    let made = vec![("made old".to_owned(), "made new".to_owned())];
+    let mut runs = RUNS.to_vec();
+    let unregisters = |run: &&mut Run| run.0 == "midTenureResetUnregisters";
+    runs.iter_mut().find(unregisters).unwrap().2 = "madeEnd";
+    let mut edits = RUN_MUTATIONS.to_vec();
+    let reused = |row: &&mut RunEdits| row.0 == "reusedAttachmentKey";
+    edits.iter_mut().find(reused).unwrap().1 = MADE;
+    let mut mutants = MUTANTS.to_vec();
+    let drops = |m: &&mut ModelMutant| m.name() == "restart-drops-report-2";
+    let dropped = mutants.iter_mut().find(drops).unwrap();
+    *dropped = mutant(dropped.name(), dropped.invariant(), MADE);
+    let built = cases(&runs, &edits, &mutants).unwrap();
+    let named = |cases: &'_ [Case], name: &str| -> crate::quint_check::CaseFields {
+        let case = cases.iter().find(|c| c.fields().name == name);
+        case.unwrap().fields().clone()
+    };
+    for name in [
+        "tenure-run-reusedAttachmentKey",
+        "tenure-run-midTenureReset-drop-report-2",
+        "tenure-mutant-restart-drops-report-2",
+    ] {
+        assert_eq!(named(&built, name).mutations, made, "{name}");
+        assert_ne!(named(&ALL, name).mutations, made, "{name}");
+    }
+    let keeps = "tenure-run-midTenureResetUnregisters-keeps-registration";
+    assert!(named(&built, keeps).extra.ends_with(" implies (madeEnd)\n"));
+    assert!(!named(&ALL, keeps).extra.contains("madeEnd"));
+}
+
+#[test]
 fn tenure_s_prune_refuses_what_items_cannot_split() {
     let standbys = include_str!("../standbys/standbys_recorded.json");
+    let family = include_bytes!("../../../../../quint/standbys_check.py");
+    script_blobs_hold(standbys, &[("quint/standbys_check.py", family)]).unwrap();
     let split: Vec<Value> = rows(standbys, "refusals")
         .unwrap()
         .into_iter()
@@ -495,6 +551,35 @@ fn tenure_s_prune_refuses_what_items_cannot_split() {
 }
 
 #[test]
+fn a_quoted_span_behind_another_across_lines_is_refused_by_its_own_line() {
+    let continues = "continues onto a line not indented past two spaces";
+    let rows = [
+        (
+            "module stray {\n  val a = 1 /* one\n   two */\n  val b = 2 /* three\nbad */\n}\n",
+            format!("{continues}: 'bad */'"),
+        ),
+        (
+            "module stray {\n  val a = \"one\n   two\"\n  val b = \"three\nbad\"\n}\n",
+            format!("{continues}: 'bad\"'"),
+        ),
+        (
+            "module stray {\n  val a = 1 /* one\n   two */\n  val b = \"open\n}\n",
+            "has no end: '  val b = \"open'".to_owned(),
+        ),
+    ];
+    for (model, refusal) in &rows {
+        for names in [Names::TypesApart, Names::Shared] {
+            let found = prune(model, &BTreeSet::new(), "stray", names);
+            assert_eq!(
+                found.unwrap_err().to_string(),
+                format!("stray: the model holds a string or a block comment that {refusal}"),
+                "{names:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_dispatch_gives_the_family_s_constants_and_reads_the_model_by_its_pure_path() {
     let named = |name: &str| ALL.iter().find(|c| c.fields().name == name).unwrap();
     let bound = |name: &str| DISPATCH.constants(named(name)).unwrap().entries().to_vec();
@@ -526,4 +611,62 @@ fn the_standbys_family_keeps_init_beside_a_case_s_own_initial_action() {
         texts[0].1.contains("  action init = true\n")
     };
     assert_eq!((kept("standbys"), kept("tenure")), (true, false));
+}
+
+const MADE: &str = "module stray {\n  const BOUND: int\n  pure def used(): int = 1\n  val safety = used() > 0\n  \
+                    action init = true\n  action step = true\n}\n";
+
+fn made_source(label: &str, model: &str) -> Scratch {
+    let root = Scratch::new(label);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.0.join("tenure.qnt"))
+        .unwrap();
+    file.write_all(model.as_bytes()).unwrap();
+    root
+}
+
+fn wrong(recorded: &[(String, String)], file: &str) -> Vec<(String, String)> {
+    let flipped = |digest: &str| {
+        let first = if digest.starts_with('0') { '1' } else { '0' };
+        format!("{first}{}", &digest[1..])
+    };
+    let pair = |(name, digest): &(String, String)| {
+        let digest = if name == file {
+            flipped(digest)
+        } else {
+            digest.clone()
+        };
+        (name.clone(), digest)
+    };
+    recorded.iter().map(pair).collect()
+}
+
+#[test]
+fn equal_model_blobs_hold_a_row_to_its_model_digest_and_other_blobs_pass_it_over() {
+    let mutations = r#"{"mutations": [["def used(): int = 1", "def used(): int = 2"]]}"#;
+    let case = stray(&crate::json::parse_unique(mutations).unwrap(), "tenure");
+    let source = made_source("tenure-blobs", MADE);
+    let file = source.0.join("tenure.qnt");
+    let recorded = blob_id::<sha1::Sha1>(MADE.as_bytes());
+    let another = blob_id::<sha1::Sha1>(b"module other {}\n");
+    assert_eq!(other_blob(&file, &recorded), None);
+    assert_eq!(other_blob(&file, &another), Some(recorded.clone()));
+    let row = digests(&DISPATCH.inputs(&case, &source.0).unwrap());
+    let wrong_model = wrong(&row, "tenure.qnt");
+    let same = other_blob(&file, &recorded).is_none();
+    assert_eq!(row_holds(&case, &row, &source.0, same), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong_model, &source.0, same),
+        Err("stray: tenure.qnt differs from its recorded digest".into())
+    );
+    let same = other_blob(&file, &another).is_none();
+    assert_eq!(row_holds(&case, &wrong_model, &source.0, same), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong(&row, "case.qnt"), &source.0, same),
+        Err("stray: case.qnt differs from its recorded digest".into())
+    );
+    let skipped = |same| passes_over(same, "control", "the digest", &Value::Null);
+    assert_eq!((skipped(true), skipped(false)), (false, true));
 }
