@@ -4,12 +4,9 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::json::{Integer, Object, Value};
-use crate::red_green::tree::blob_id;
 
-static ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
-    recorded_tests::rows(include_str!("case_recorded.json"), &blob, "refusals").unwrap()
-});
+static ROWS: LazyLock<Vec<Value>> =
+    LazyLock::new(|| recorded_tests::rows(include_str!("case_recorded.json"), "refusals").unwrap());
 
 pub(super) fn object(v: &Value) -> &Object {
     let Value::Object(o) = v else {
