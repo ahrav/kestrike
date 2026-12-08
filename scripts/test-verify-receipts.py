@@ -4708,6 +4708,8 @@ class Aggregate(unittest.TestCase):
         complete, lanes, _ = self.verdict("schedule")
         self.assertFalse(complete)
         self.assertIn("which the schedule event does not select", lanes["barriers"]["reason"])
+        (path := self.lanes / "evidence-barriers-7-1" / "report.json").write_text(json.dumps({**(report := read_json(path)), "identity": {**report["identity"], "ci": {**report["identity"]["ci"], "GITHUB_RUN_ATTEMPT": "9"}}}))
+        self.assertEqual(self.verdict("schedule")[::2], (True, [{"lane": "evidence-barriers-7-1", "attempt": "9"}]))
 
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:

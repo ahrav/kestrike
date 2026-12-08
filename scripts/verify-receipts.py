@@ -385,7 +385,6 @@ without a report.
 import argparse
 import atexit
 import collections
-import contextlib
 import hashlib
 import importlib.util
 import itertools
@@ -583,8 +582,11 @@ def load_script(name, path):
 @cache
 def scan_tool_binary():
     """Build the tools binary once, into a fresh directory of this process's own under the checkout's `target/` that
-    `atexit` removes, and return its path. The launcher runs in a session of its own, whose group this process kills
-    past 900 seconds; a failed build is a `Crash` with the last line of the launcher's last 64 KiB of output."""
+    `atexit` removes, and return its path, or the failed build's `Crash` with the last line of the launcher's last 64 KiB
+    of output. The launcher runs in a session of its own, whose group this process kills past 900 seconds. In a fork of
+    `contained` the call returns the parent's cached result, a failure included, and a `Crash` where the parent built none."""
+    if getattr(contained, "forked", False):
+        return Crash("the tools binary is built by the aggregate's parent, which built none")
     built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-", dir=(ROOT / "target").mkdir(exist_ok=True) or ROOT / "target"))
     atexit.register(shutil.rmtree, built, ignore_errors=True)
     with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
@@ -599,7 +601,7 @@ def scan_tool_binary():
         tail = log.read()
     binary = next(built.glob("*/debug/kestrike-tools"), None)
     if done.returncode or binary is None:
-        raise Crash(f"the tools binary is not built: {(tail.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
+        return Crash(f"the tools binary is not built: {(tail.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
     return binary
 
 
@@ -610,9 +612,11 @@ SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(64 << 20))
 def scan_tool_document(tool, words, accepted=(0,)):
     """Return the exit and the one JSON document of TOOL WORDS, run by `bounded-start` under `SCAN_TOOL_LIMITS` from this
     process's own build with standard input a pipe this process holds until the start ends; anything else is `Crash`."""
-    done, last = None, ""
+    done, last, binary = None, "", scan_tool_binary()
+    if isinstance(binary, Crash):
+        raise binary
     try:
-        with subprocess.Popen([str(scan_tool_binary()), str(ROOT), "bounded-start", *SCAN_TOOL_LIMITS, "--", tool, *words],
+        with subprocess.Popen([str(binary), str(ROOT), "bounded-start", *SCAN_TOOL_LIMITS, "--", tool, *words],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done:
             out, err = done.stdout.read(), done.stderr.read()
             done.wait()
@@ -3951,7 +3955,7 @@ def contained(call, what, seconds=None):
     pid = os.fork()
     if pid == 0:
         os.close(reader)
-        code = 1
+        code, contained.forked = 1, True
         try:
             pages = int(Path("/proc/self/statm").read_text().split()[0])
             hard = resource.getrlimit(resource.RLIMIT_AS)[1]
@@ -4016,12 +4020,14 @@ def ingest(evidence, expected, selected):
         if present and saved is None:
             refusals.append({"code": "unbound-input", "record": None, "reason": "the lane's receipt.json holds null"})
         return {"receipt": receipt, "refusals": refusals}
+    if barrier and not selected and (evidence / "report.json").is_file():
+        return {"receipt": {"job": "barriers", "module": None, "ci": dict_of(dict_of(read_json(evidence / "report.json")).get("identity")).get("ci")}, "refusals": None}
     if saved is None:
-        return {"receipt": {"job": "barriers", "module": None}, "refusals": None} if barrier and not selected else {"unread": True}
+        return {"unread": True}
     if (gap := receipt_shape_gap(saved)) is not None:
         return {"refused": gap}
     if barrier:
-        return {"receipt": saved, "refusals": [{"code": "unbound-input", "record": None,
+        return {"receipt": {**saved, "job": "barriers", "module": None}, "refusals": [{"code": "unbound-input", "record": None,
                                                 "reason": "the barrier lane's artifact holds no report.json to judge its scan from"}]}
     return {"receipt": saved, "refusals": None}
 
@@ -4056,8 +4062,7 @@ def aggregate(lanes, event, expected, inventory):
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
     if lanes.is_dir() and any(path.name.startswith(("evidence-barriers-", "evidence-tag-compare-")) for path in lanes.iterdir()):
-        with contextlib.suppress(Crash):
-            scan_tool_binary()
+        scan_tool_binary()
     for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
         left = ends - time.monotonic()
         if left <= 0:
