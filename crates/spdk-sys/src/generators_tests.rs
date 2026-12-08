@@ -1672,14 +1672,28 @@ fn the_program_holds_a_descriptor_that_names_the_preprocessor_while_it_runs() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A preprocessor that writes the `SigBlk` line of its own `/proc/self/status` into the file
+/// `mask`, reads its input to the end and prints the row of `WANT`. It runs no shell, so the
+/// mask it reads is the one it started with, and it holds one descriptor above 2 at a time.
+const READING_MASK: &str = r#"
+use std::io::{Read, Write};
+fn main() {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let blocked = status.lines().find(|line| line.starts_with("SigBlk:")).unwrap();
+    std::fs::write("mask", format!("{blocked}\n")).unwrap();
+    std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+    std::io::stdout().write_all(b"\"WANT\" 1\n").unwrap();
+}
+"#;
+
 /// `SIGUSR1` is signal 10, bit 9 of the mask that `SigBlk` of `/proc/<pid>/status` shows.
 #[test]
 fn the_preprocessor_inherits_the_signal_mask_of_the_program_s_starter() {
     let dir = scratch("mask");
     let closure = compiled(&dir, "macro_closure");
+    built(&dir, "bin", "reading_mask", READING_MASK);
     fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
-    let child = "grep SigBlk /proc/self/status >mask; cat >/dev/null; printf '\"WANT\" 1\\n'";
-    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", child];
+    let args = ["all.h", "kept.h", "^(WANT)$", "./reading_mask"];
     for (launcher, mask) in [
         (&["env", "--block-signal=USR1"][..], "0000000000000200"),
         (&["env"][..], "0000000000000000"),
@@ -1946,8 +1960,8 @@ fn a_descriptor_limit_that_fits_the_six_pipe_ends_holds_a_whole_run() {
     let limited = "n=2; free=0; while [ $free -lt 6 ]; do n=$((n+1)); \
                    [ -e /proc/$$/fd/$n ] || free=$((free+1)); done; ulimit -n $((n+1)); \
                    exec \"$@\"";
-    let stand_in = "cat >/dev/null; printf '\"WANT\" 1\\n'";
-    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", stand_in];
+    built(&dir, "bin", "reading_mask", READING_MASK);
+    let args = ["all.h", "kept.h", "^(WANT)$", "./reading_mask"];
     assert_eq!(
         launched(&dir, &["sh", "-c", limited, "sh"], &closure, &args),
         (Some(0), String::new())

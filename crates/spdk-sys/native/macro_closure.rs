@@ -127,7 +127,9 @@ const _: () = assert!(
 );
 
 unsafe extern "C" {
-    static environ: *const *const c_char;
+    /// The C library's pointer to the process's environment. The C library and the standard
+    /// library write it when they change the environment.
+    static mut environ: *const *const c_char;
     fn poll(fds: *mut PollFd, count: u64, timeout: c_int) -> c_int;
     fn sigemptyset(set: *mut SignalSet) -> c_int;
     fn sigaddset(set: *mut SignalSet, signal: c_int) -> c_int;
@@ -439,9 +441,10 @@ fn spawned(program: &CString, arguments: &[CString], stdio: [c_int; 3]) -> io::R
     // objects before any other call reads them. `spawned` destroys `attributes` and `actions`
     // once each, after their `init` calls succeed. `program` is a NUL-terminated string. `argv`
     // ends with a null pointer, and each other pointer of it names a NUL-terminated string
-    // that outlives the call. `environ` is the C library's environment, which `posix_spawnp`
-    // also reads for `PATH`; the caller's process changes its environment in no other thread
-    // during the call.
+    // that outlives the call. `spawned` reads the C library's `environ` once, through a raw
+    // pointer, because the C library can replace its value. `posix_spawnp` reads the same
+    // environment for `PATH`; the caller keeps the process's environment unchanged from that
+    // read until `posix_spawnp` returns.
     unsafe {
         if sigemptyset(&mut defaults) != 0
             || sigaddset(&mut defaults, SIGPIPE) != 0
@@ -469,7 +472,7 @@ fn spawned(program: &CString, arguments: &[CString], stdio: [c_int; 3]) -> io::R
                 &actions,
                 &attributes,
                 argv.as_ptr(),
-                environ,
+                (&raw const environ).read(),
             ))
         };
         let spawned = spawn();
