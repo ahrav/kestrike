@@ -517,6 +517,11 @@ fn a_command_other_than_the_declared_one_is_refused_on_the_host_and_away_from_it
             "not herd7 -model rc11.cat -speedcheck false -show prop -o DIR {name}.litmus"
         )));
     }
+    let nul = format!("{litmus}\0x");
+    assert_eq!(
+        check(&argv(&[&base, &display, &[&nul]]), true).map_err(|failure| failure.to_string()),
+        Err("ValueError('embedded null byte')".to_owned())
+    );
     let away = format!("/srv/another-checkout/verification/rc11/litmus/{name}.litmus");
     let parts = ["/", "srv", "another-checkout"].map(str::to_owned).to_vec();
     assert_eq!(

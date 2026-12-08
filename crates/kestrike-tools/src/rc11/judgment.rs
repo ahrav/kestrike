@@ -153,6 +153,11 @@ pub fn check_command(
     let given = tail.get(4).map_or("", String::as_str);
     let held = held
         && if host {
+            if given.contains('\0') {
+                return Err(Failure::Malformed(
+                    "ValueError('embedded null byte')".to_owned(),
+                ));
+            }
             let committed = top.join(LITMUS).join(format!("{name}.litmus"));
             resolved(Path::new(given))? == resolved(&committed)?
         } else {
