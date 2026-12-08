@@ -1,4 +1,12 @@
-//! The Quint judge's rules, each a function over values its caller reads and passes in.
+//! This module exports the Quint judge's readers only on Linux.
+//!
+//! Its rules on the registry and on a run are functions over values their caller reads and passes in.
+
+#[cfg(target_os = "linux")]
+mod readers;
+
+#[cfg(all(test, target_os = "linux"))]
+mod readers_tests;
 
 mod registry;
 mod run;
@@ -7,6 +15,9 @@ mod run;
 mod registry_tests;
 #[cfg(test)]
 mod run_tests;
+
+#[cfg(target_os = "linux")]
+pub use readers::{Read, finite, joined, read_below, read_json, resolved, write_output};
 
 pub use registry::{
     Pinned, RunnerCases, blocked_cases, check_entries, counted, declared_cases, entry,
