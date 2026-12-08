@@ -36,7 +36,7 @@ const RULES: [(&str, usize); 21] = [
     ("order", 17),
     ("pass", 5),
     ("read", 5),
-    ("root", 4),
+    ("root", 5),
     ("special", 2),
     ("staged", 1),
     ("tool", 8),
@@ -175,6 +175,10 @@ fn made(scratch: &Path, files: &Value) {
         let name = string(get(entry, "path"));
         assert!(plain(name), "{name} is no relative path of plain names");
         assert!(
+            name.split('/').next() != Some("verification"),
+            "{name} stands where the registry is written"
+        );
+        assert!(
             links
                 .iter()
                 .all(|link| !name.starts_with(&format!("{link}/"))),
@@ -187,9 +191,16 @@ fn made(scratch: &Path, files: &Value) {
         );
         let mut path = scratch.join(name);
         if let Some(hex) = entry.get("name_hex") {
-            let bytes: Vec<u8> = (0..string(hex).len())
+            let hex = string(hex);
+            assert!(
+                kind == "file"
+                    && hex.len().is_multiple_of(2)
+                    && hex.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{name}: {hex:?} names no file in hexadecimal pairs"
+            );
+            let bytes: Vec<u8> = (0..hex.len())
                 .step_by(2)
-                .map(|at| u8::from_str_radix(&string(hex)[at..at + 2], 16).expect("hex digits"))
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex digits"))
                 .collect();
             assert!(
                 !bytes.is_empty()
@@ -584,9 +595,20 @@ fn the_rows_hold_exactly_the_listed_rules() {
 #[test]
 fn each_listed_rule_has_its_count_of_rows_and_one_case_that_replays_them() {
     let source = include_str!("installation_tests.rs");
+    assert!(!source.contains(concat!("#[", "ignore")));
     for (rule, count) in RULES {
         assert_eq!(ruled(rule).len(), count, "the rows of {rule}");
         let call = format!("replayed({rule:?});");
+        let at = source
+            .find(&call)
+            .unwrap_or_else(|| panic!("no case calls {call}"));
+        let case = source[..at]
+            .rfind("\n}\n")
+            .expect("an item ahead of the case");
+        assert!(
+            source[case..at].starts_with("\n}\n\n#[test]\nfn "),
+            "{call} stands in no case"
+        );
         assert_eq!(
             source.matches(&call).count(),
             1,

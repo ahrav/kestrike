@@ -118,9 +118,9 @@ fn subscript<'v>(object: &'v Object, key: &str) -> Result<&'v Value, Error> {
 /// source changed since the identity was taken`. Mismatch messages format reported values with
 /// [`repr`] and declared values with [`str_of`]. A member missing from the registry, or a `node` or
 /// `apalache` missing from `record` where a tree check subscripts it, is [`Error::Key`]; a record
-/// without `java` ends at the java version's refusal. A member read from a non-object, and a reported
-/// java version that is a number, a boolean or null, is [`Error::Type`]. A failed listing passed as
-/// `models` propagates its error at the final check.
+/// without `java` ends at the java version's refusal where the registry declares `java.version`. A
+/// member read from a non-object, and a reported java version that is a number, a boolean or null,
+/// is [`Error::Type`]. A failed listing passed as `models` propagates its error at the final check.
 pub fn check_identity(
     registry: &Object,
     record: &Object,
@@ -129,8 +129,8 @@ pub fn check_identity(
     let empty = Value::Object(Object::new());
     let tool = |key: &str| record.get(key).unwrap_or(&empty);
     let declared = |key: &str, field: &str| member(subscript(registry, key)?, field);
-    let java = declared("java", "version")?;
-    let quoted = Value::String(text!("\"", str_of(java), "\""));
+    let java = str_of(declared("java", "version")?);
+    let quoted = Value::String(text!("\"", java, "\""));
     let reported = lookup(tool("java"), "version")?;
     let empty_text = Value::String(Text::new());
     if !contains(
@@ -142,7 +142,7 @@ pub fn check_identity(
         return Err(tool_failure(format!(
             "java reports {}, declared {}",
             repr(reported.unwrap_or(NULL)),
-            str_of(java)
+            java
         )));
     }
     let tree = |key: &str, name: &str| {
