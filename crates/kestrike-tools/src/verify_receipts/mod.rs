@@ -153,10 +153,14 @@ mod checker_tests;
 mod contract_tests;
 #[cfg(test)]
 mod controls_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod credit_tests;
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
 mod entry_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod envelope_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
