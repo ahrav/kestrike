@@ -1,0 +1,1432 @@
+//! The `loss` family generates the cases of the Quint volume-loss model, their input texts and their argv.
+
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::Read as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::path::{Path, PathBuf};
+
+use super::dispatch::{Family, Module};
+use super::{Case, CaseFields, Command, Depth, Expected, InputTexts, Refusal, Settings, forms};
+use crate::fixtures::case::{module, turned};
+use crate::json::Integer;
+use crate::paths;
+use crate::text::newlines;
+
+#[cfg(test)]
+#[path = "loss_tests.rs"]
+mod tests;
+
+const REPLAY_TEST: &str = "failover::reconcile_tests::loss_replay::generated_loss_traces_replay";
+const BOUND: &str = "9";
+const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
+
+pub(super) const LOSS: Family = Family {
+    constants: CONSTANTS,
+    module: &Module {
+        witness_model: None,
+        cases: |_| generate(&roots(), &checkpoints()),
+    },
+    inputs,
+    argv,
+    binds_traces: true,
+};
+
+fn acts(actions: &[&str]) -> Vec<String> {
+    actions.iter().map(|&action| action.into()).collect()
+}
+
+fn op(proc: u32, name: &str, shard: u32, requests: usize) -> Vec<String> {
+    let mut actions = vec![format!(r#"begin({proc}, "{name}", {shard})"#)];
+    actions.extend(std::iter::repeat_n(format!("request({proc})"), requests));
+    actions
+}
+
+fn typed(name: &str, shard: u32, vol: u32, requests: usize) -> Vec<String> {
+    let mut actions = vec![format!(r#"typed("{name}", {shard}, {vol})"#)];
+    actions.extend(std::iter::repeat_n("request(0)".to_owned(), requests));
+    actions
+}
+
+fn made(proc: u32, requests: usize) -> Vec<String> {
+    let mut actions = vec![format!(r#"call({proc}, "make", true)"#)];
+    actions.extend(std::iter::repeat_n(format!("request({proc})"), requests));
+    actions
+}
+
+fn opened() -> Vec<String> {
+    [acts(&["lose(1)"]), op(1, "replacement", 1, 3)].concat()
+}
+
+fn issued() -> Vec<String> {
+    [opened(), op(1, "create", 1, 3)].concat()
+}
+
+fn created() -> Vec<String> {
+    [issued(), made(1, 2)].concat()
+}
+
+fn spared() -> Vec<String> {
+    [created(), op(1, "flip", 1, 4)].concat()
+}
+
+fn held() -> Vec<String> {
+    [acts(&["lose(1)", "impair(2)"]), op(1, "replacement", 1, 3)].concat()
+}
+
+fn released() -> Vec<String> {
+    [held(), op(0, "release", 1, 2)].concat()
+}
+
+fn latched() -> Vec<String> {
+    [issued(), acts(&["impair(2)"]), op(2, "create", 1, 2)].concat()
+}
+
+fn covered() -> Vec<String> {
+    [created(), acts(&["impair(2)"]), op(2, "create", 1, 2)].concat()
+}
+
+fn failed() -> Vec<String> {
+    [created(), acts(&["lose(3)"]), op(1, "abandon", 1, 3)].concat()
+}
+
+fn racing() -> Vec<String> {
+    [failed(), op(2, "flip", 1, 3)].concat()
+}
+
+fn flip() -> Vec<String> {
+    op(1, "flip", 1, 11)
+}
+
+fn fenced() -> Vec<String> {
+    [created(), acts(&["lose(3)"]), op(1, "flip", 1, 9)].concat()
+}
+
+fn flipped() -> Vec<String> {
+    [created(), acts(&["lose(3)"]), flip()].concat()
+}
+
+fn stale() -> Vec<String> {
+    [
+        issued(),
+        op(2, "create", 1, 2),
+        made(1, 2),
+        acts(&["lose(3)"]),
+        op(1, "abandon", 1, 7),
+    ]
+    .concat()
+}
+
+fn dueling() -> Vec<String> {
+    [created(), op(1, "flip", 1, 10), op(2, "flip", 1, 7)].concat()
+}
+
+fn typed_before() -> Vec<String> {
+    [
+        typed("retire", 2, 3, 2),
+        typed("flip", 2, 3, 2),
+        typed("retire", 1, 2, 2),
+    ]
+    .concat()
+}
+
+fn typed_shard() -> Vec<String> {
+    [
+        created(),
+        typed_before(),
+        flip(),
+        typed("retire", 2, 1, 2),
+        typed("retire", 1, 1, 3),
+        typed("retire", 1, 1, 2),
+        typed("retire", 2, 1, 2),
+    ]
+    .concat()
+}
+
+fn unused_first() -> Vec<String> {
+    [
+        typed("flip", 2, 1, 2),
+        created(),
+        flip(),
+        typed("flip", 2, 1, 2),
+    ]
+    .concat()
+}
+
+struct Root {
+    name: &'static str,
+    prefix: Vec<String>,
+    free: i64,
+}
+
+fn roots() -> Vec<Root> {
+    let root = |name, prefix, free| Root { name, prefix, free };
+    vec![
+        root("init", Vec::new(), 13),
+        root("opened", opened(), 9),
+        root("issued", issued(), 9),
+        root("created", created(), 9),
+        root("spared", spared(), 9),
+        root("held", held(), 9),
+        root("released", released(), 9),
+        root("latched", latched(), 9),
+        root("covered", covered(), 9),
+        root("failed", failed(), 9),
+        root("racing", racing(), 9),
+        root("fenced", fenced(), 9),
+        root("flipped", flipped(), 9),
+        root("dueling", dueling(), 9),
+        root("stale", stale(), 9),
+    ]
+}
+
+macro_rules! all_idle {
+    () => {
+        "PROCS.forall(p => st.procs.get(p) == IDLE)"
+    };
+}
+
+const STANDS: &[(&str, &str)] = &[
+    (
+        "opened",
+        concat!(
+            r#"st.rcpts.get(1) == {exists: true, attempt: 1, phase: "open", vol: 0, held: false, released: false, "#,
+            "ver: 1} and ",
+            all_idle!()
+        ),
+    ),
+    (
+        "issued",
+        r#"st.rcpts.get(1).phase == "issued" and st.procs.get(1).pc == "call" and st.procs.get(1).rc.attempt == 1"#,
+    ),
+    (
+        "created",
+        concat!(
+            r#"st.rcpts.get(1).phase == "created" and st.rcpts.get(1).vol == 3 "#,
+            "and st.vrecs.get(3).state == PROVISIONED and ",
+            all_idle!()
+        ),
+    ),
+    (
+        "spared",
+        r#"st.shards.get(1).spare == 3 and st.procs.get(1).op == "flip" and st.procs.get(1).pc == "reread""#,
+    ),
+    (
+        "held",
+        concat!(
+            r#"st.rcpts.get(1).held and st.rcpts.get(1).phase == "open" and "#,
+            all_idle!()
+        ),
+    ),
+    (
+        "released",
+        concat!(
+            "st.rcpts.get(1).released and not(st.rcpts.get(1).held) and st.vols.get(2).health == IMPAIRED ",
+            "and ",
+            all_idle!()
+        ),
+    ),
+    (
+        "latched",
+        concat!(
+            r#"st.rcpts.get(1).held and st.rcpts.get(1).phase == "issued" and st.procs.get(1).pc == "call" "#,
+            "and st.procs.get(2) == IDLE"
+        ),
+    ),
+    (
+        "covered",
+        concat!(
+            r#"st.rcpts.get(1).held and st.rcpts.get(1).phase == "created" and st.rcpts.get(1).vol == 3 "#,
+            "and ",
+            all_idle!()
+        ),
+    ),
+    (
+        "failed",
+        r#"st.procs.get(1).op == "abandon" and st.procs.get(1).pc == "retire" and st.procs.get(1).vol == 3"#,
+    ),
+    (
+        "racing",
+        concat!(
+            r#"st.procs.get(1).pc == "retire" and st.procs.get(1).vol == 3 and st.procs.get(2).op == "flip" "#,
+            r#"and st.procs.get(2).pc == "spare" and st.procs.get(2).vol == 3"#
+        ),
+    ),
+    (
+        "fenced",
+        concat!(
+            r#"st.procs.get(1).op == "flip" and st.procs.get(1).pc == "recheck" and st.shards.get(1).spare == 3 "#,
+            "and st.vrecs.get(3) == {state: PROVISIONED, ver: 2, shard: 1} and volRecs.get(1).shard == 1 ",
+            "and st.vols.get(3).health == LOST"
+        ),
+    ),
+    (
+        "flipped",
+        concat!(
+            "st.shards.get(1).g == 2 and st.shards.get(1).active == 3 and st.vols.get(3).health == LOST ",
+            "and ",
+            all_idle!()
+        ),
+    ),
+    (
+        "dueling",
+        concat!(
+            r#"PROCS.exclude(Set(OPERATOR)).forall(p => st.procs.get(p).op == "flip" and st.procs.get(p).pc == "flip" "#,
+            "and st.procs.get(p).vol == 3) and st.shards.get(1).g == 1 and st.shards.get(1).spare == 3"
+        ),
+    ),
+    (
+        "stale",
+        concat!(
+            r#"st.procs.get(2).pc == "call" and st.procs.get(2).rc.attempt == 1 and st.procs.get(1) == IDLE "#,
+            r#"and st.rcpts.get(1).attempt == 2 and st.rcpts.get(1).phase == "open" "#,
+            "and st.vrecs.get(3).state == RETIRED"
+        ),
+    ),
+];
+
+const WITNESSES: &[(&str, &str)] = &[
+    ("witnessHostLossRetains", "init"),
+    ("witnessImpairedRetains", "init"),
+    ("witnessIsolatedStart", "init"),
+    ("witnessCorrelatedStart", "init"),
+    ("witnessLatchDue", "opened"),
+    ("witnessReplacementLatch", "opened"),
+    ("witnessCreateLatch", "opened"),
+    ("witnessHeldRefused", "held"),
+    ("witnessHoldOutlivesRecovery", "held"),
+    ("witnessRelease", "held"),
+    ("witnessCreateAfterRelease", "latched"),
+    ("witnessOpensOverReleased", "released"),
+    ("witnessCallOverLatchedHold", "latched"),
+    ("witnessIssued", "opened"),
+    ("witnessMade", "issued"),
+    ("witnessProviderFailed", "issued"),
+    ("witnessMadeUnknown", "issued"),
+    ("witnessKeptVolume", "issued"),
+    ("witnessKeptFailed", "issued"),
+    ("witnessStaleToken", "stale"),
+    ("witnessRecorded", "issued"),
+    ("witnessRecordRefused", "latched"),
+    ("witnessFailedRaise", "issued"),
+    ("witnessCrash", "opened"),
+    ("witnessUnknownWrite", "opened"),
+    ("witnessRetired", "failed"),
+    ("witnessAbandoned", "failed"),
+    ("witnessAbandonOpensHeld", "failed"),
+    ("witnessNextTokenMakes", "failed"),
+    ("witnessAbandonReplayed", "failed"),
+    ("witnessAbandonHeld", "failed"),
+    ("witnessProvisionFound", "issued"),
+    ("witnessProvisionRetired", "stale"),
+    ("witnessSpareNamed", "created"),
+    ("witnessFlipOverNamedSpare", "spared"),
+    ("witnessFlipped", "spared"),
+    ("witnessFlipRefused", "dueling"),
+    ("witnessFenceRefusesRetire", "racing"),
+    ("witnessFlipRefusesHeld", "covered"),
+    ("witnessBothHeld", "held"),
+    ("witnessAbandonNamedActive", "flipped"),
+    ("witnessAbandonNamedSpare", "fenced"),
+    ("witnessReleaseAbsent", "init"),
+    ("witnessReleaseUnheld", "opened"),
+    ("witnessRetireForeignUnnamed", "init"),
+    ("witnessRetireForeignNamed", "created"),
+    ("witnessRetireForeignRetired", "stale"),
+    ("witnessRetireNamed", "opened"),
+    ("witnessDisplacedRetired", "flipped"),
+    ("witnessRetireSettled", "flipped"),
+    ("witnessRetireAbsent", "issued"),
+    ("witnessSpareForeign", "created"),
+    ("witnessSpareUnnamed", "init"),
+    ("witnessDisplacedNamed", "spared"),
+    ("witnessDisplacedFoundNamed", "fenced"),
+];
+
+fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
+    vec![
+        (
+            "loss-run-host-loss",
+            [
+                acts(&["hostLoss(1)"]),
+                op(1, "replacement", 1, 1),
+                op(2, "create", 1, 1),
+                op(1, "abandon", 1, 1),
+            ]
+            .concat(),
+            "not(st.rcpts.get(1).exists) and st.calls == Set() and st.shards.get(1).g == 1",
+        ),
+        (
+            "loss-run-isolated-replacement",
+            [
+                issued(),
+                acts(&[r#"call(1, "make", false)"#]),
+                op(2, "create", 1, 2),
+                made(2, 2),
+                flip(),
+            ]
+            .concat(),
+            concat!(
+                "st.shards.get(1) == {g: 2, active: 3, spare: 0, ver: 3} and st.made.size() == 1 ",
+                "and st.rcpts.get(1).attempt == 1"
+            ),
+        ),
+        (
+            "loss-run-correlated-release",
+            [
+                held(),
+                op(1, "create", 1, 1),
+                acts(&["recover(2)"]),
+                op(1, "create", 1, 1),
+                op(0, "release", 1, 2),
+                op(1, "create", 1, 3),
+                made(1, 2),
+                flip(),
+            ]
+            .concat(),
+            "st.shards.get(1).active == 3 and st.rcpts.get(1).released and not(st.rcpts.get(1).held)",
+        ),
+        (
+            "loss-run-latch-after-issue",
+            [
+                latched(),
+                made(1, 2),
+                op(2, "create", 1, 1),
+                op(0, "release", 1, 2),
+                op(2, "create", 1, 2),
+                made(2, 3),
+            ]
+            .concat(),
+            concat!(
+                r#"st.rcpts.get(1).phase == "created" and st.rcpts.get(1).vol == 3 and st.rcpts.get(1).released "#,
+                "and st.made.size() == 1"
+            ),
+        ),
+        (
+            "loss-run-stale-token",
+            [stale(), made(2, 3)].concat(),
+            r#"st.ev.pc == "reread" and st.ev.res == "stale" and st.rcpts.get(1).attempt == 2 and st.made.size() == 1"#,
+        ),
+        (
+            "loss-run-crash-at-call",
+            [
+                issued(),
+                acts(&["crash(1)"]),
+                op(2, "create", 1, 2),
+                made(2, 2),
+            ]
+            .concat(),
+            concat!(
+                r#"st.rcpts.get(1).attempt == 1 and st.rcpts.get(1).phase == "created" and st.rcpts.get(1).vol == 3 "#,
+                "and st.made == Set({shard: 1, attempt: 1, vol: 3})"
+            ),
+        ),
+        (
+            "loss-run-retirement",
+            [
+                created(),
+                acts(&["lose(3)"]),
+                op(1, "abandon", 1, 7),
+                op(1, "create", 1, 3),
+                acts(&[r#"call(1, "fail", true)"#, "request(1)"]),
+                op(1, "create", 1, 3),
+                made(1, 2),
+                flip(),
+            ]
+            .concat(),
+            "st.shards.get(1).active == 4 and st.rcpts.get(1).attempt == 3 and st.vrecs.get(3).state == RETIRED",
+        ),
+        (
+            "loss-run-typed-shard",
+            typed_shard(),
+            concat!(
+                "volRecs.get(1) == {state: RETIRED, ver: 3, shard: 1} and volRecs.get(2) == {state: ACTIVE, ver: 1, shard: 0} ",
+                "and volRecs.get(3) == {state: PROVISIONED, ver: 2, shard: 1} ",
+                "and shardRecs.get(2) == {g: 1, active: 2, spare: 0, ver: 1} and retireWrites == Set({shard: 1, vol: 1}) ",
+                r#"and ev.pc == "settle" and ev.res == "foreign""#
+            ),
+        ),
+        (
+            "loss-run-unused-first-volume",
+            unused_first(),
+            concat!(
+                "volRecs.get(1) == {state: ACTIVE, ver: 2, shard: 1} and shardRecs.get(1) == {g: 2, active: 3, spare: 0, ver: 3} ",
+                "and shardRecs.get(2) == {g: 1, active: 2, spare: 0, ver: 1} and spareWrites.size() == 1 ",
+                r#"and ev.op == "flip" and ev.pc == "volume" and ev.res == "conflict" and ev.vol == 1"#
+            ),
+        ),
+    ]
+}
+
+type Checkpoints = Vec<(&'static str, Vec<(i64, &'static str)>)>;
+
+fn turn(len: usize, plus: i64) -> i64 {
+    i64::try_from(len)
+        .ok()
+        .and_then(|len| len.checked_add(plus))
+        .expect("a recipe's turns fit an i64")
+}
+
+fn checkpoints() -> Checkpoints {
+    let issued = issued().len();
+    let typed_flip = [created(), typed_before(), flip()].concat().len();
+    let created = created().len();
+    vec![
+        (
+            "loss-run-isolated-replacement",
+            vec![
+                (
+                    turn(issued, 1),
+                    concat!(
+                        r#"st.ev.act == "call" and st.ev.res == "unknown" and not(st.ev.kept) "#,
+                        r#"and st.made == Set({shard: 1, attempt: 1, vol: 3}) and st.rcpts.get(1).phase == "issued""#
+                    ),
+                ),
+                (
+                    turn(issued, 5),
+                    concat!(
+                        r#"st.ev.act == "call" and st.ev.proc == 2 and st.ev.kept and st.ev.res == "volume" "#,
+                        "and st.made.size() == 1 and st.procs.get(2).vol == 3"
+                    ),
+                ),
+            ],
+        ),
+        (
+            "loss-run-crash-at-call",
+            vec![(
+                turn(issued, 1),
+                concat!(
+                    r#"st.ev.act == "crash" and st.ev.proc == 1 and st.procs.get(1) == IDLE "#,
+                    r#"and st.rcpts.get(1).phase == "issued" and st.calls == Set() and st.made == Set()"#
+                ),
+            )],
+        ),
+        (
+            "loss-run-typed-shard",
+            vec![
+                (
+                    turn(created, 3),
+                    r#"ev.op == "retire" and ev.pc == "named" and ev.res == "foreign" and ev.vol == 3"#,
+                ),
+                (
+                    turn(created, 6),
+                    concat!(
+                        r#"ev.op == "flip" and ev.pc == "volume" and ev.res == "foreign" "#,
+                        "and shardRecs.get(2).spare == 0"
+                    ),
+                ),
+                (
+                    turn(created, 9),
+                    concat!(
+                        r#"ev.op == "retire" and ev.pc == "named" and ev.res == "foreign" and ev.vol == 2 "#,
+                        "and volRecs.get(2).shard == 0"
+                    ),
+                ),
+                (
+                    turn(typed_flip, 3),
+                    concat!(
+                        r#"ev.op == "retire" and ev.res == "foreign" and ev.vol == 1 "#,
+                        "and volRecs.get(1) == {state: ACTIVE, ver: 2, shard: 1}"
+                    ),
+                ),
+                (
+                    turn(typed_flip, 7),
+                    concat!(
+                        r#"ev.pc == "retire" and ev.res == "retire" "#,
+                        "and volRecs.get(1).state == RETIRED"
+                    ),
+                ),
+                (
+                    turn(typed_flip, 10),
+                    r#"ev.pc == "settle" and ev.res == "settled""#,
+                ),
+            ],
+        ),
+        (
+            "loss-run-unused-first-volume",
+            vec![
+                (
+                    3,
+                    concat!(
+                        r#"ev.op == "flip" and ev.pc == "volume" and ev.res == "foreign" and ev.vol == 1 "#,
+                        "and volRecs.get(1) == {state: PROVISIONED, ver: 1, shard: 0} and shardRecs.get(2).spare == 0 ",
+                        "and spareWrites == Set()"
+                    ),
+                ),
+                (
+                    turn(created, 3 + 10),
+                    concat!(
+                        r#"ev.pc == "displace" and ev.res == "ok" "#,
+                        "and volRecs.get(1) == {state: ACTIVE, ver: 2, shard: 1}"
+                    ),
+                ),
+            ],
+        ),
+    ]
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
+const CLAUSES: &[(&str, &[&str])] = &[
+    (
+        "HostLossCreatesNothing",
+        &["receiptNeedsLoss", "callNeedsLoss", "flipNeedsLoss"],
+    ),
+    (
+        "CorrelatedHold",
+        &[
+            "opensHeld",
+            "latchFollows",
+            "latchKeeps",
+            "callNeedsIsolation",
+            "holdNeedsImpairment",
+        ],
+    ),
+    ("HeldReadCreatesNothing", &[]),
+    ("OnlyOperatorReleases", &["clearIsRelease", "markIsRelease"]),
+    ("ReleaseIsFinal", &["releasedUnheld", "releaseStays"]),
+    (
+        "CreateAfterIssue",
+        &["callCarriesIssued", "callFollowsIssue"],
+    ),
+    ("OneVolumePerToken", &[]),
+    (
+        "AttemptAdvancesOnlyOnTerminal",
+        &["advanceIsTerminal", "retiredIsLost"],
+    ),
+    (
+        "EveryVolumeRecorded",
+        &["madeIsRecorded", "createdIsMade", "recordedHasRecord"],
+    ),
+    (
+        "ActivatesOnlyUnheld",
+        &[
+            "spareReadUnheld",
+            "flipReadUnheld",
+            "activeNotRetired",
+            "activatesOnce",
+        ],
+    ),
+    (
+        "ShardFromRecords",
+        &["madeKeepsShard", "flipNamesShard", "displacedLeftActive"],
+    ),
+    (
+        "RetireUnderNamedShard",
+        &["retireNamesShard", "namedActiveNotRetired"],
+    ),
+    ("NameUnderNamedShard", &[]),
+];
+
+#[cfg_attr(not(test), expect(dead_code))]
+fn invariants() -> impl Iterator<Item = &'static str> {
+    CLAUSES.iter().map(|&(invariant, _)| invariant)
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
+fn statements() -> Vec<&'static str> {
+    CLAUSES
+        .iter()
+        .flat_map(|&(invariant, clauses)| {
+            if clauses.is_empty() {
+                vec![invariant]
+            } else {
+                clauses.to_vec()
+            }
+        })
+        .collect()
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
+const REACHED_BY: &[(&str, &[&str])] = &[
+    (
+        "receiptNeedsLoss",
+        &[
+            "witnessIsolatedStart",
+            "witnessHostLossRetains",
+            "witnessImpairedRetains",
+        ],
+    ),
+    ("callNeedsLoss", &["witnessMade"]),
+    ("flipNeedsLoss", &["witnessFlipped"]),
+    (
+        "opensHeld",
+        &["witnessCorrelatedStart", "witnessAbandonOpensHeld"],
+    ),
+    ("latchFollows", &["witnessLatchDue"]),
+    (
+        "latchKeeps",
+        &["witnessReplacementLatch", "witnessCreateLatch"],
+    ),
+    ("callNeedsIsolation", &["witnessCreateAfterRelease"]),
+    (
+        "holdNeedsImpairment",
+        &[
+            "witnessCorrelatedStart",
+            "witnessReplacementLatch",
+            "witnessCreateLatch",
+            "witnessAbandonOpensHeld",
+        ],
+    ),
+    (
+        "HeldReadCreatesNothing",
+        &["witnessMade", "witnessCallOverLatchedHold"],
+    ),
+    ("clearIsRelease", &["witnessRelease"]),
+    ("markIsRelease", &["witnessRelease"]),
+    (
+        "releasedUnheld",
+        &["witnessRelease", "witnessOpensOverReleased"],
+    ),
+    ("releaseStays", &["witnessOpensOverReleased"]),
+    ("callCarriesIssued", &["witnessMade"]),
+    ("callFollowsIssue", &["witnessMade", "witnessKeptVolume"]),
+    (
+        "OneVolumePerToken",
+        &["witnessKeptVolume", "witnessMadeUnknown"],
+    ),
+    (
+        "advanceIsTerminal",
+        &[
+            "witnessFailedRaise",
+            "witnessAbandoned",
+            "witnessProvisionRetired",
+        ],
+    ),
+    ("retiredIsLost", &["witnessRetired"]),
+    (
+        "madeIsRecorded",
+        &["witnessNextTokenMakes", "witnessStaleToken"],
+    ),
+    ("createdIsMade", &["witnessRecorded"]),
+    ("recordedHasRecord", &["witnessRecorded"]),
+    ("spareReadUnheld", &["witnessSpareNamed"]),
+    ("flipReadUnheld", &["witnessFlipped"]),
+    (
+        "activeNotRetired",
+        &["witnessFlipped", "witnessAbandonNamedActive"],
+    ),
+    ("activatesOnce", &["witnessFlipped", "witnessFlipRefused"]),
+    (
+        "madeKeepsShard",
+        &["witnessRecorded", "witnessSpareForeign"],
+    ),
+    (
+        "flipNamesShard",
+        &[
+            "witnessFlipped",
+            "witnessDisplacedNamed",
+            "witnessDisplacedFoundNamed",
+        ],
+    ),
+    (
+        "displacedLeftActive",
+        &["witnessFlipped", "witnessDisplacedNamed"],
+    ),
+    (
+        "retireNamesShard",
+        &["witnessRetired", "witnessDisplacedRetired"],
+    ),
+    (
+        "namedActiveNotRetired",
+        &[
+            "witnessRetireNamed",
+            "witnessRetireForeignUnnamed",
+            "witnessAbandonNamedActive",
+        ],
+    ),
+    (
+        "NameUnderNamedShard",
+        &[
+            "witnessSpareNamed",
+            "witnessSpareForeign",
+            "witnessSpareUnnamed",
+        ],
+    ),
+];
+
+const EVIDENCE: &str = "= p.lost.contains(rec.active)";
+const LATCH: &str =
+    r#"else if (p.others > 0 and not(r.released) and not(r.held)) go({...p, rc: r}, "latch")"#;
+const HOLD: &str = r#"else if (p.others > 0 and not(r.released)) go({...p, rc: r}, "hold")"#;
+const START_WRITE: &str = "held: p.others > 0, released: false, ver: 1}";
+const LATCH_WRITE: &str = r#"else if (p.pc == "latch") {...p.rc, held: true"#;
+const HOLD_WRITE: &str = r#"else if (p.pc == "hold") {...p.rc, held: true"#;
+const RECORD_WRITE: &str = r#"{...p.rc, phase: "created", vol: p.vol, ver: p.rc.ver + 1}"#;
+const RELEASE_WRITE: &str = "{...p.rc, held: false, released: true, ver: p.rc.ver + 1}";
+const NEXT_HOLD: &str = "held: others > 0 and not(r.released)";
+const KNOWN: &str = "val known = st.prov.keys().contains(t)";
+const NAMED: &str = "if (rec.active == p.vol or rec.spare == p.vol)";
+const LOST_REPLY: &str = "val after = if (not(reply)) IDLE";
+const FENCE_SKIPS_RECHECK: [(&str, &str); 2] = [
+    (
+        r#"if (p.dver > 0) "displace" else "recheck")"#,
+        r#"if (p.dver > 0) "displace" else "flip")"#,
+    ),
+    (
+        r#"go({...p, dver: 0}, "recheck")"#,
+        r#"go({...p, dver: 0}, "flip")"#,
+    ),
+];
+const UNUSED: &str = r#"else go({...p, vver: vrec.ver}, "displaced")"#;
+const BELONGS: &str = "bool = named == shard";
+const RETIRE_BELONGS: &str = "      else if (not(belongs(p.vshard, p.shard))) done(\"foreign\")\n";
+const PROVISION_WRITE: &str = "{state: PROVISIONED, ver: 1, shard: p.shard}";
+const SPARE_BELONGS: (&str, &str) = (
+    "      else if (not(belongs(vrec.shard, p.shard))) done(\"foreign\")\n",
+    "",
+);
+const FLIP_NAMEABLE: (&str, &str) = (
+    "      else if (not(nameable(vrec.shard, p.shard))) done(\"foreign\")\n",
+    "",
+);
+const SPARE_NAMEABLE: (&str, &str) = (
+    SPARE_BELONGS.0,
+    "      else if (not(nameable(vrec.shard, p.shard))) done(\"foreign\")\n",
+);
+const TOKEN_OMITS_SHARD: (&str, &str) =
+    ("(int, int) = (shard, attempt)", "(int, int) = (1, attempt)");
+const HOST_LOSS_EVIDENCE: [(&str, &str); 1] = [(
+    EVIDENCE,
+    "= p.lost.contains(rec.active) or s.hostLost.contains(p.shard)",
+)];
+const NAMEABLE: &str = "bool = named == 0 or named == shard";
+
+fn pairs(replacements: &[(&str, &str)]) -> Vec<(String, String)> {
+    replacements
+        .iter()
+        .map(|&(old, new)| (old.into(), new.into()))
+        .collect()
+}
+
+fn pair(old: impl Into<String>, new: impl Into<String>) -> (String, String) {
+    (old.into(), new.into())
+}
+
+type Mutations = Vec<(String, String)>;
+
+fn mutants() -> Vec<(&'static str, &'static str, &'static str, Mutations)> {
+    vec![
+        ("decide-reads-host-loss", "receiptNeedsLoss", "init", pairs(&HOST_LOSS_EVIDENCE)),
+        ("decide-reads-impairment", "receiptNeedsLoss", "init", vec![pair(
+            EVIDENCE,
+            "= p.lost.contains(rec.active) or s.vols.get(rec.active).health == IMPAIRED",
+        )]),
+        ("create-ignores-absent", "callNeedsLoss", "init", vec![pair(
+            "if (not(r.exists)) done(\"absent\")\n      else if (r.held) done(\"held\")",
+            r#"if (r.held) done("held")"#,
+        )]),
+        ("start-opens-unheld", "opensHeld", "init", vec![pair(
+            START_WRITE,
+            "held: false, released: false, ver: 1}",
+        )]),
+        ("next-attempt-opens-unheld", "opensHeld", "failed", vec![pair(NEXT_HOLD, "held: false")]),
+        ("create-ignores-others", "latchFollows", "issued", vec![pair(HOLD, "")]),
+        ("replacement-skips-latch", "latchFollows", "opened", vec![pair(
+            format!("{LATCH}\n      "),
+            "",
+        )]),
+        ("hold-drops-volume", "latchKeeps", "created", vec![pair(
+            format!("{HOLD_WRITE}, ver: p.rc.ver + 1}}"),
+            format!(r#"{HOLD_WRITE}, phase: "issued", vol: 0, ver: p.rc.ver + 1}}"#),
+        )]),
+        ("latch-drops-volume", "latchKeeps", "created", vec![pair(
+            format!("{LATCH_WRITE}, ver: p.rc.ver + 1}}"),
+            format!(r#"{LATCH_WRITE}, phase: "issued", vol: 0, ver: p.rc.ver + 1}}"#),
+        )]),
+        ("latch-writes-unheld", "latchKeeps", "opened", vec![pair(
+            LATCH_WRITE,
+            r#"else if (p.pc == "latch") {...p.rc, held: p.rc.held"#,
+        )]),
+        ("hold-writes-unheld", "latchKeeps", "opened", vec![pair(
+            HOLD_WRITE,
+            r#"else if (p.pc == "hold") {...p.rc, held: p.rc.held"#,
+        )]),
+        ("hold-continues-to-call", "callNeedsIsolation", "issued", vec![pair(
+            r#"else if (p.pc == "latch" or p.pc == "hold") done("held")"#,
+            "else if (p.pc == \"latch\") done(\"held\")\n    else if (p.pc == \"hold\") go(p, \"shard\")",
+        )]),
+        ("others-forced-to-zero", "callNeedsIsolation", "opened", vec![pair(
+            "others: seen, seen: seen",
+            "others: 0, seen: seen",
+        )]),
+        ("start-holds-isolated", "holdNeedsImpairment", "init", vec![pair(
+            START_WRITE,
+            "held: true, released: false, ver: 1}",
+        )]),
+        ("replacement-latches-isolated", "holdNeedsImpairment", "opened", vec![pair(
+            LATCH,
+            r#"else if (not(r.released) and not(r.held)) go({...p, rc: r}, "latch")"#,
+        )]),
+        ("create-holds-isolated", "holdNeedsImpairment", "opened", vec![pair(
+            HOLD,
+            r#"else if (not(r.released)) go({...p, rc: r}, "hold")"#,
+        )]),
+        ("next-attempt-holds-isolated", "holdNeedsImpairment", "issued", vec![pair(
+            NEXT_HOLD,
+            "held: not(r.released)",
+        )]),
+        ("create-ignores-held", "HeldReadCreatesNothing", "held", vec![pair(
+            "else if (r.held) done(\"held\")\n",
+            "",
+        )]),
+        ("isolated-observation-clears-hold", "clearIsRelease", "held", vec![
+            pair(
+                LATCH,
+                r#"else if (not(r.released) and (p.others > 0) != r.held) go({...p, rc: r}, "latch")"#,
+            ),
+            pair(LATCH_WRITE, r#"else if (p.pc == "latch") {...p.rc, held: p.others > 0"#),
+        ]),
+        ("release-leaves-unmarked", "clearIsRelease", "held", vec![pair(
+            RELEASE_WRITE,
+            "{...p.rc, held: false, released: false, ver: p.rc.ver + 1}",
+        )]),
+        ("release-drops-volume", "clearIsRelease", "covered", vec![pair(
+            RELEASE_WRITE,
+            r#"{...p.rc, held: false, released: true, phase: "issued", vol: 0, ver: p.rc.ver + 1}"#,
+        )]),
+        ("release-unheld", "markIsRelease", "opened", vec![pair(
+            r#"else if (r.held) go({...p, rc: r}, "release") else done("unheld")"#,
+            r#"else go({...p, rc: r}, "release")"#,
+        )]),
+        ("release-keeps-hold", "markIsRelease", "held", vec![pair(
+            RELEASE_WRITE,
+            "{...p.rc, held: true, released: true, ver: p.rc.ver + 1}",
+        )]),
+        ("reconciler-releases", "markIsRelease", "held", vec![pair(
+            r#"(p == OPERATOR) == (op == "release"), "#,
+            "",
+        )]),
+        ("next-attempt-ignores-release", "releasedUnheld", "released", vec![pair(
+            NEXT_HOLD,
+            "held: others > 0",
+        )]),
+        ("latch-ignores-release", "releasedUnheld", "released", vec![pair(
+            LATCH,
+            r#"else if (p.others > 0 and not(r.held)) go({...p, rc: r}, "latch")"#,
+        )]),
+        ("hold-ignores-release", "releasedUnheld", "released", vec![pair(
+            HOLD,
+            r#"else if (p.others > 0) go({...p, rc: r}, "hold")"#,
+        )]),
+        ("next-attempt-drops-release", "releaseStays", "released", vec![pair(
+            format!("{NEXT_HOLD}, ver"),
+            format!("{NEXT_HOLD}, released: false, ver"),
+        )]),
+        ("create-calls-over-created", "callCarriesIssued", "created", vec![pair(
+            "if (p.rc.phase == \"created\") done(if (rec.g == 1) \"created\" else \"stale\")\n      else if (p.rc.phase == \"open\")",
+            r#"if (p.rc.phase == "open")"#,
+        )]),
+        ("create-skips-issue", "callFollowsIssue", "opened", vec![pair(
+            r#"(if (rec.g == 1) go(p, "issue") else done("stale"))"#,
+            r#"(if (rec.g == 1) go(p, "call") else done("stale"))"#,
+        )]),
+        ("provider-forgets-tokens", "OneVolumePerToken", "issued", vec![pair(
+            KNOWN,
+            "val known = false",
+        )]),
+        ("abandon-skips-retire", "advanceIsTerminal", "created", vec![pair(
+            r#"if (vrec.state == RETIRED) go(p, "current") else go({...p, vver: vrec.ver, vshard: vrec.shard}, "named")"#,
+            r#"go(p, "current")"#,
+        )]),
+        ("dropped-create-raises-attempt", "advanceIsTerminal", "issued", vec![pair(
+            LOST_REPLY,
+            r#"val after = if (not(reply)) {...proc, pc: "raise"}"#,
+        )]),
+        ("provision-overwrites-record", "advanceIsTerminal", "stale", vec![pair(
+            "s.vrecs.get(p.vol).state == ABSENT\n",
+            "true\n",
+        )]),
+        ("abandon-ignores-loss", "retiredIsLost", "created", vec![pair(
+            " and p.lost.contains(r.vol)",
+            "",
+        )]),
+        ("unknown-raises-attempt", "madeIsRecorded", "issued", vec![pair(
+            LOST_REPLY,
+            r#"val after = if (not(reply)) {...proc, pc: "raise"}"#,
+        )]),
+        ("provider-forgets-refusals", "madeIsRecorded", "issued", vec![pair(
+            KNOWN,
+            format!(
+                r#"{KNOWN} and not(st.prov.get(t).kind == "failed" and proc.rc.attempt < st.rcpts.get(proc.shard).attempt)"#
+            ),
+        )]),
+        ("record-writes-another-volume", "createdIsMade", "issued", vec![pair(
+            RECORD_WRITE,
+            r#"{...p.rc, phase: "created", vol: p.shard, ver: p.rc.ver + 1}"#,
+        )]),
+        ("record-skips-provision", "recordedHasRecord", "issued", vec![pair(
+            r#"else if (out.kind == "volume") {...proc, pc: "provision", vol: out.vol}"#,
+            r#"else if (out.kind == "volume") {...proc, pc: "record", vol: out.vol}"#,
+        )]),
+        ("spare-skips-receipt-read", "spareReadUnheld", "created", vec![pair(
+            r#"else go(p, "receipt")"#,
+            r#"else go(p, "spare")"#,
+        )]),
+        ("held-check-ignores-hold", "spareReadUnheld", "covered", vec![pair(
+            r#"= r.held and r.phase == "created" and r.vol == vol"#,
+            "= false",
+        )]),
+        ("spare-ignores-hold", "spareReadUnheld", "covered", vec![pair(
+            r#"if (heldAt(r, p.vol)) done("held") else go({...p, rc: r}, "spare")"#,
+            r#"go({...p, rc: r}, "spare")"#,
+        )]),
+        ("flip-ignores-hold", "flipReadUnheld", "fenced", vec![pair(
+            r#"if (heldAt(r, p.vol)) done("held") else go({...p, rc: r}, "flip")"#,
+            r#"go({...p, rc: r}, "flip")"#,
+        )]),
+        ("flip-skips-recheck", "flipReadUnheld", "spared", pairs(&FENCE_SKIPS_RECHECK)),
+        ("flip-rechecks-before-fence", "flipReadUnheld", "spared", [
+            vec![pair(
+                UNUSED,
+                "else if (heldAt(r, p.vol)) done(\"held\")\n      else go({...p, vver: vrec.ver, rc: r}, \"displaced\")",
+            )],
+            pairs(&FENCE_SKIPS_RECHECK),
+        ].concat()),
+        ("flip-skips-fence", "activeNotRetired", "racing", vec![pair(
+            r#"0 else displaced.ver}, "fence")"#,
+            r#"0 else displaced.ver}, "recheck")"#,
+        )]),
+        ("abandon-retires-active", "activeNotRetired", "flipped", vec![pair(
+            NAMED,
+            "if (rec.spare == p.vol)",
+        )]),
+        ("abandon-retires-spare", "activeNotRetired", "fenced", vec![pair(
+            NAMED,
+            "if (rec.active == p.vol)",
+        )]),
+        ("flip-write-ignores-version", "activatesOnce", "dueling", vec![pair(
+            "else s.shards.get(p.shard).ver == p.sver\n",
+            "else p.pc == \"flip\" or s.shards.get(p.shard).ver == p.sver\n",
+        )]),
+        ("provision-names-no-shard", "madeKeepsShard", "issued", vec![pair(
+            PROVISION_WRITE,
+            "{state: PROVISIONED, ver: 1, shard: 0}",
+        )]),
+        ("provision-names-other-shard", "madeKeepsShard", "issued", vec![pair(
+            PROVISION_WRITE,
+            "{state: PROVISIONED, ver: 1, shard: other(p.shard)}",
+        )]),
+        ("flip-renames-foreign-spare", "madeKeepsShard", "created", pairs(&[SPARE_BELONGS, FLIP_NAMEABLE])),
+        ("flip-skips-displaced-name", "flipNamesShard", "spared", vec![pair(
+            "dver: if (displaced.shard == p.shard) 0 else displaced.ver",
+            "dver: 0",
+        )]),
+        ("fence-unnames-spare", "flipNamesShard", "spared", vec![pair(
+            "{...s.vrecs.get(p.vol), shard: p.shard, ver: p.vver + 1}",
+            "{...s.vrecs.get(p.vol), shard: 0, ver: p.vver + 1}",
+        )]),
+        ("displace-keeps-state", "displacedLeftActive", "spared", vec![pair(
+            "state: displacedState(s.vrecs.get(first(p.shard)).state)",
+            "state: s.vrecs.get(first(p.shard)).state",
+        )]),
+        ("belongs-admits-unnamed", "retireNamesShard", "init", vec![pair(
+            BELONGS,
+            "bool = named == shard or named == 0",
+        )]),
+        ("belongs-admits-other-shard", "retireNamesShard", "created", vec![pair(
+            BELONGS,
+            "bool = named != 0",
+        )]),
+        ("retire-ignores-shard", "namedActiveNotRetired", "init", vec![
+            pair(format!(r#"{RETIRE_BELONGS}      else go(p, "retire")"#), r#"      else go(p, "retire")"#),
+            pair(format!(r#"{RETIRE_BELONGS}      else done("settled")"#), r#"      else done("settled")"#),
+        ]),
+        ("spare-ignores-shard", "NameUnderNamedShard", "created", pairs(&[SPARE_BELONGS])),
+        ("spare-admits-unnamed", "NameUnderNamedShard", "init", pairs(&[SPARE_NAMEABLE])),
+    ]
+}
+
+fn colliding_token() -> Vec<String> {
+    [
+        created(),
+        acts(&["lose(2)"]),
+        op(2, "replacement", 2, 3),
+        op(0, "release", 2, 2),
+        op(2, "create", 2, 3),
+        made(2, 3),
+    ]
+    .concat()
+}
+
+fn run_mutants() -> Vec<(&'static str, &'static str, Vec<String>, Mutations)> {
+    vec![
+        (
+            "host-loss-flips",
+            "flipNeedsLoss",
+            [acts(&["hostLoss(1)"]), created()[1..].to_vec(), flip()].concat(),
+            pairs(&HOST_LOSS_EVIDENCE),
+        ),
+        (
+            "token-omits-shard",
+            "createdIsMade",
+            colliding_token(),
+            pairs(&[
+                TOKEN_OMITS_SHARD,
+                (
+                    r#"if (vrec.state == PROVISIONED and vrec.shard == p.shard) go(p, "record")"#,
+                    r#"if (vrec.state == PROVISIONED) go(p, "record")"#,
+                ),
+            ]),
+        ),
+    ]
+}
+
+type Replacements = &'static [(&'static str, &'static str)];
+
+const GUARDS: &[(&str, &str, &str, Replacements, &str)] = &[(
+    "flip-refuses-foreign-spare",
+    "madeKeepsShard",
+    "created",
+    &[SPARE_BELONGS],
+    r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign""#,
+)];
+
+const BLOCKS: &[(&str, &str, &str, Replacements)] = &[
+    (
+        "nameable-refuses-own-shard",
+        "witnessFlipped",
+        "spared",
+        &[(NAMEABLE, "bool = named == 0")],
+    ),
+    (
+        "nameable-refuses-unnamed",
+        "witnessDisplacedNamed",
+        "spared",
+        &[(NAMEABLE, "bool = named == shard")],
+    ),
+];
+
+fn guard_runs() -> Vec<(
+    &'static str,
+    &'static str,
+    Vec<String>,
+    Mutations,
+    &'static str,
+)> {
+    vec![(
+        "record-name-refuses-colliding-token",
+        "createdIsMade",
+        colliding_token(),
+        pairs(&[TOKEN_OMITS_SHARD]),
+        concat!(
+            r#"ev.op == "create" and ev.pc == "reread" and ev.res == "conflict" "#,
+            r#"and receipts.get(2).phase == "issued" and volRecs.get(3).shard == 1 and madeVols.size() == 1"#
+        ),
+    )]
+}
+
+fn declaration(name: String) -> CaseFields {
+    CaseFields {
+        family: "loss".into(),
+        ..CaseFields::new(name)
+    }
+}
+
+fn bounded(bound: impl ToString) -> Settings {
+    let mut settings = Settings::default();
+    settings.insert("BOUND".into(), bound.to_string());
+    settings
+}
+
+fn find<'a>(roots: &'a [Root], name: &str) -> Result<&'a Root, Refusal> {
+    roots
+        .iter()
+        .find(|root| root.name == name)
+        .ok_or_else(|| Refusal(format!("loss: no root is named {name}")))
+}
+
+fn stand_of(root: &str) -> Option<&'static str> {
+    STANDS
+        .iter()
+        .find(|&&(name, _)| name == root)
+        .map(|&(_, stand)| stand)
+}
+
+fn stand(root: &str) -> Result<&'static str, Refusal> {
+    stand_of(root).ok_or_else(|| Refusal(format!("loss: root {root} has no stand")))
+}
+
+fn rooted(prefix: &[String], stand: Option<&str>) -> String {
+    let len = prefix.len();
+    let mut action = String::from("  action rooted = any {\n");
+    for (at, step) in prefix.iter().enumerate() {
+        writeln!(action, "    all {{ turn == {at}, {step} }},")
+            .expect("a String takes every write");
+    }
+    match stand.filter(|stand| !stand.is_empty()) {
+        Some(stand) => writeln!(
+            action,
+            "    all {{ turn == {len}, {stand}, step }},\n    all {{ turn > {len}, step }},"
+        ),
+        None => writeln!(action, "    all {{ turn >= {len}, step }},"),
+    }
+    .expect("a String takes every write");
+    action.push_str("  }\n");
+    action
+}
+
+fn bound(root: &Root) -> Result<Integer, Refusal> {
+    let Ok(free @ 1..) = u64::try_from(root.free) else {
+        return Err(Refusal(format!(
+            "root {}: the search must take at least one free action after its prefix",
+            root.name
+        )));
+    };
+    Ok(
+        Integer::sum([&Integer::from(root.prefix.len()), &Integer::from(free)])
+            .expect("the sum of two 64-bit counts has fewer digits than the limit"),
+    )
+}
+
+/// `runSafety` conjoins the run's checkpoint clauses in table order ahead of its outcome.
+fn checked(
+    name: &str,
+    recipe: &[String],
+    points: &[&(i64, &str)],
+    outcome: &str,
+) -> Result<[Case; 2], Refusal> {
+    let steps: Vec<&str> = recipe.iter().map(String::as_str).collect();
+    let [run, reached] = forms::directed("loss", name, &steps, outcome)?;
+    if points.is_empty() {
+        return Ok([run, reached]);
+    }
+    let checks: String = points
+        .iter()
+        .map(|(at, state)| format!(" and (turn == {at} implies ({state}))"))
+        .collect();
+    let len = recipe.len();
+    let run = Case::try_from(CaseFields {
+        extra: format!(
+            "  val runSafety = safety{checks} and (turn == {len} implies ({outcome}))\n"
+        ),
+        ..run.fields().clone()
+    })?;
+    Ok([run, reached])
+}
+
+fn generate(
+    roots: &[Root],
+    checkpoints: &[(&str, Vec<(i64, &str)>)],
+) -> Result<Vec<Case>, Refusal> {
+    let mut cases = vec![forms::typecheck("loss")?];
+    cases.push(Case::try_from(CaseFields {
+        command: Command::Replay,
+        ..declaration("loss-replay".into())
+    })?);
+    for root in roots {
+        let len = root.prefix.len();
+        let conjunct = if len == 0 {
+            String::new()
+        } else {
+            format!(" and (turn == {len} implies ({}))", stand(root.name)?)
+        };
+        let limit = bound(root)?;
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("rootSafety".into()),
+            settings: bounded(&limit),
+            step: Some("rooted".into()),
+            extra: format!(
+                "{}  val rootSafety = safety{conjunct}\n",
+                rooted(&root.prefix, None)
+            ),
+            depth: Some(Depth::after(&limit)),
+            ..declaration(format!("loss-safety-{}", root.name))
+        })?);
+    }
+    for &(witness, name) in WITNESSES {
+        let root = find(roots, name)?;
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("unreached".into()),
+            expected: Expected::Violation,
+            settings: bounded(bound(root)?),
+            step: Some("rooted".into()),
+            after: Some((root.prefix.len() + 1).into()),
+            extra: format!(
+                "{}  val unreached = not({witness})\n",
+                rooted(&root.prefix, None)
+            ),
+            ..declaration(format!("loss-reach-{witness}"))
+        })?);
+    }
+    let runs = runs();
+    for (name, points) in checkpoints {
+        let Some((_, recipe, _)) = runs.iter().find(|(run, _, _)| run == name) else {
+            return Err(Refusal(format!(
+                "checkpoints name {name}, which is no directed run"
+            )));
+        };
+        for (at, _) in points {
+            if !usize::try_from(*at).is_ok_and(|at| 0 < at && at <= recipe.len()) {
+                return Err(Refusal(format!(
+                    "{name}: checkpoint turn {at} lies outside its recipe"
+                )));
+            }
+        }
+    }
+    for (name, recipe, outcome) in &runs {
+        let points: Vec<_> = checkpoints
+            .iter()
+            .filter(|(run, _)| run == name)
+            .flat_map(|(_, points)| points)
+            .collect();
+        cases.extend(checked(name, recipe, &points, outcome)?);
+    }
+    for (name, statement, root, mutations) in mutants() {
+        let stand = stand_of(root);
+        let root = find(roots, root)?;
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some(statement.into()),
+            expected: Expected::Violation,
+            settings: bounded(bound(root)?),
+            step: Some("rooted".into()),
+            after: Some((root.prefix.len() + 1).into()),
+            extra: rooted(&root.prefix, stand),
+            mutations,
+            ..declaration(format!("loss-mutant-{name}"))
+        })?);
+    }
+    for (name, statement, recipe, mutations) in run_mutants() {
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some(statement.into()),
+            expected: Expected::Violation,
+            settings: bounded(recipe.len()),
+            recipe,
+            mutations,
+            ..declaration(format!("loss-mutant-{name}"))
+        })?);
+    }
+    for &(name, statement, root, mutations, refusal) in GUARDS {
+        let root = find(roots, root)?;
+        let len = root.prefix.len();
+        let limit = bound(root)?;
+        let guarded = CaseFields {
+            settings: bounded(&limit),
+            step: Some("rooted".into()),
+            mutations: pairs(mutations),
+            ..declaration(format!("loss-guard-{name}"))
+        };
+        let stand = stand(root.name)?;
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("guarded".into()),
+            depth: Some(Depth::after(&limit)),
+            extra: format!(
+                "{}  val guarded = {statement} and (turn == {len} implies ({stand}))\n",
+                rooted(&root.prefix, None)
+            ),
+            ..guarded.clone()
+        })?);
+        cases.push(Case::try_from(CaseFields {
+            name: format!("loss-guard-{name}-reached"),
+            invariant: Some("unreached".into()),
+            expected: Expected::Violation,
+            after: Some((len + 1).into()),
+            extra: format!(
+                "{}  val unreached = not({refusal})\n",
+                rooted(&root.prefix, Some(stand))
+            ),
+            ..guarded
+        })?);
+    }
+    for &(name, witness, root, mutations) in BLOCKS {
+        let root = find(roots, root)?;
+        let limit = bound(root)?;
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("blocked".into()),
+            settings: bounded(&limit),
+            step: Some("rooted".into()),
+            mutations: pairs(mutations),
+            depth: Some(Depth::after(&limit)),
+            extra: format!(
+                "{}  val blocked = not({witness}) and (turn == {} implies ({}))\n",
+                rooted(&root.prefix, None),
+                root.prefix.len(),
+                stand(root.name)?
+            ),
+            ..declaration(format!("loss-block-{name}"))
+        })?);
+    }
+    for (name, statement, recipe, mutations, outcome) in guard_runs() {
+        let len = recipe.len();
+        let guarded = CaseFields {
+            recipe,
+            mutations,
+            settings: bounded(len),
+            ..declaration(format!("loss-guard-{name}"))
+        };
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("guarded".into()),
+            extra: format!("  val guarded = {statement} and (turn == {len} implies ({outcome}))\n"),
+            ..guarded.clone()
+        })?);
+        cases.push(Case::try_from(CaseFields {
+            name: format!("loss-guard-{name}-reached"),
+            invariant: Some("unreached".into()),
+            expected: Expected::Violation,
+            extra: format!("  val unreached = not(turn == {len} and ({outcome}))\n"),
+            ..guarded
+        })?);
+    }
+    Ok(cases)
+}
+
+fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&paths::join(
+        source.as_os_str().as_bytes(),
+        b"loss.qnt",
+    ))));
+    let failed = |e: std::io::Error| Refusal(format!("{}: {e}", path.display()));
+    let mut file = File::open(&path).map_err(failed)?;
+    let mut text = String::new();
+    let read = file.read_to_string(&mut text);
+    crate::fixtures::close(file).map_err(failed)?;
+    read.map_err(failed)?;
+    let model = forms::mutate(case, newlines(text))?;
+    let f = case.fields();
+    let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
+    let extra = format!("{}{}", f.extra, turned(Some(&recipe)));
+    let limit = f
+        .settings
+        .entries()
+        .iter()
+        .find(|(key, _)| key == "BOUND")
+        .map_or(BOUND, |(_, value)| value.as_str());
+    let instance = module("lossCase", "loss", &format!("BOUND = {limit}"), &extra);
+    Ok(vec![
+        ("loss.qnt".into(), model),
+        ("case.qnt".into(), instance),
+    ])
+}
+
+fn argv(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    _model: Option<&str>,
+) -> Result<Vec<OsString>, Refusal> {
+    let f = case.fields();
+    match f.command {
+        Command::Replay => return Ok(forms::replay_argv(REPLAY_TEST)),
+        Command::Typecheck => return Ok(forms::typecheck_argv(quint, "loss.qnt")),
+        Command::Tlc | Command::Simulate => {}
+    }
+    let Some(invariant) = f
+        .invariant
+        .as_deref()
+        .filter(|invariant| !invariant.is_empty())
+    else {
+        return Err(Refusal(format!(
+            "{}: the loss command names no invariant",
+            f.name
+        )));
+    };
+    let step = if f.recipe.is_empty() {
+        f.step.as_deref().filter(|step| !step.is_empty())
+    } else {
+        Some("recipe")
+    };
+    Ok(forms::verify_argv(
+        quint, directory, port, "lossCase", invariant, step,
+    ))
+}
