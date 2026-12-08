@@ -99,7 +99,7 @@ impl Registry {
 ///
 /// # Errors
 ///
-/// `load_registry` propagates refusals from [`read`]. It checks the JSON text, the members `rows` and
+/// `load_registry` propagates refusals and faults from [`read`]. It checks the JSON text, the members `rows` and
 /// `baseline`, the baseline's form, the baseline's value, whether `rows` is iterable, and then each row
 /// before its key, and returns the first error:
 ///
@@ -119,8 +119,9 @@ impl Registry {
 /// `load_registry` requires a truthy `cause`, of any JSON type; for `flaky-quarantine`, the cause must also
 /// start with `flaky`. A `rows` member that is an empty string or an empty object loads as no rows.
 ///
-/// An allocation failure outside [`json::try_parse`], including during row vector growth, aborts the
-/// process.
+/// [`read`] returns [`Error::Fault`] for either of its two buffers that the allocator refuses. An
+/// allocation failure in `load_registry`'s own code outside [`json::try_parse`], including during row
+/// vector growth, aborts the process.
 pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
     let text = read(path)?;
     // `read` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.

@@ -21,7 +21,7 @@ use super::{Key, Registry, judge_registry, load_registry, policy_gaps};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
-use crate::selector::{Day, Error, TOOL_FAILURE};
+use crate::selector::{Day, Error, READ_BYTES, TOOL_FAILURE};
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -530,12 +530,12 @@ fn holds(function: &str, rule_of: fn(&Value) -> &'static str, rule: &str) -> usi
 
 #[test]
 fn a_registry_holds_the_file_s_rows_in_order_each_under_its_key() {
-    assert_eq!(holds("load_registry", load_rule, "loaded"), 38);
+    assert_eq!(holds("load_registry", load_rule, "loaded"), 39);
 }
 
 #[test]
 fn a_text_that_is_no_json_or_lacks_rows_or_baseline_is_an_unreadable_registry() {
-    assert_eq!(holds("load_registry", load_rule, "unreadable"), 14);
+    assert_eq!(holds("load_registry", load_rule, "unreadable"), 15);
     for (name, words) in [
         ("no rows", "the document holds no rows"),
         ("neither rows nor baseline", "the document holds no rows"),
@@ -598,6 +598,7 @@ fn a_registry_nested_past_the_reader_s_depth_is_a_fault() {
         "a list nested 257 levels as the document",
         "a row nesting objects 257 levels",
         "a member beside the rows nested 257 levels",
+        "a string ending in an escaped backslash ahead of a member nested 257 levels",
     ] {
         let past = load(row("load_registry", name));
         let sentence = crate::text::text!("the registry ", past.path, " nests past 256 levels");
@@ -610,7 +611,7 @@ fn a_registry_nested_past_the_reader_s_depth_is_a_fault() {
 
 #[test]
 fn a_row_without_cfg_target_id_or_cause_text_is_a_tool_failure() {
-    assert_eq!(holds("load_registry", load_rule, "fields"), 28);
+    assert_eq!(holds("load_registry", load_rule, "fields"), 29);
 }
 
 #[test]
@@ -631,27 +632,38 @@ fn a_key_listed_twice_is_an_inventory_mismatch() {
     assert_eq!(holds("load_registry", load_rule, "twice"), 4);
 }
 
-/// The thread's limit is the larger of `4 * text.len()` and twice the file's block size, so the file buffer
-/// and the block buffer of `read` fit within it. The case writes the registry again with more rows until
-/// the parser's array of `rows` `Value`s needs one request past that limit; `Error::Fault` therefore
-/// identifies the parser's allocation failure. The control calls `load_registry` with no limit.
+/// The thread's per-request limit is the larger of `4 * text.len()` and twice the file's reported block
+/// size capped at `READ_BYTES`, so the file buffer and the block buffer of `read` fit within it. The case
+/// writes the registry again with more rows until the parser's array of `rows` `Value`s needs one request
+/// past that limit; `Error::Fault` therefore identifies the parser's allocation failure. The case fails
+/// with the file system's block size where that registry would hold more than `READ_BYTES` bytes. The
+/// control calls `load_registry` with no limit.
 #[test]
 fn a_parse_that_the_allocator_refuses_is_a_fault() {
     let scratch = Scratch::new("selector-registry");
     let baseline = str_of(at(committed_document(), "baseline"));
+    let head = format!("{{\"baseline\": \"{baseline}\", \"rows\": [");
     let mut rows = 100_000;
     let (path, limit) = loop {
         let path = scratch.0.join(format!("registry-{rows}.json"));
         let zeros = vec!["0"; rows].join(",");
-        let text = format!("{{\"baseline\": \"{baseline}\", \"rows\": [{zeros}]}}");
+        let text = format!("{head}{zeros}]}}");
         write_new(&path, text.as_bytes());
-        let status = fs::metadata(&path).expect("the registry's status");
-        let block = usize::try_from(status.blksize()).expect("a block size within usize");
+        let reported = fs::metadata(&path)
+            .expect("the registry's status")
+            .blksize();
+        let block = usize::try_from(reported.min(READ_BYTES)).expect("a block within usize");
         let limit = (4 * text.len()).max(2 * block);
         if rows * size_of::<Value>() > limit {
             break (path, limit);
         }
         rows = 2 * limit / size_of::<Value>() + 1;
+        let bytes = head.len() + 2 * rows + 1;
+        assert!(
+            u64::try_from(bytes).is_ok_and(|bytes| bytes <= READ_BYTES),
+            "on a file system whose block size is {reported} bytes, the registry of {rows} rows that \
+             passes the limit of {limit} bytes holds {bytes} bytes, more than read takes"
+        );
     };
     let refused = crate::heap::limited(limit, || load_registry(&path, baseline));
     let Err(Error::Fault(sentence)) = refused else {
@@ -670,7 +682,8 @@ fn the_scan_of_the_nesting_asks_no_memory() {
     let wide = format!("[{}]", vec!["[]"; 100_000].join(","));
     let deep = format!("{}{}", "[".repeat(5_000), "]".repeat(5_000));
     let strings = r#"["[[\"", {"a": ["]"]}]"#.to_owned();
-    for (text, levels) in [(&wide, 2), (&deep, 5_000), (&strings, 3)] {
+    let escaped = format!("[\"a\\\\\", {}{}]", "[".repeat(256), "]".repeat(256));
+    for (text, levels) in [(&wide, 2), (&deep, 5_000), (&strings, 3), (&escaped, 257)] {
         let (found, asked) = crate::heap::asked(|| super::depth(text));
         assert_eq!(
             (found, asked),
@@ -720,8 +733,10 @@ fn a_key_orders_by_cfg_then_target_then_id() {
     assert_eq!(keys, sorted);
 }
 
-/// For `rows` that is a string or an object, `load_registry` requests at most 4096 bytes beyond the cost of
-/// reading and parsing the file.
+/// For `rows` that is a string or an object, the memory that `load_registry` requests beyond the cost of
+/// reading and parsing the file stays within 4096 bytes for a string of 1,000,000 characters and for
+/// objects of 100,000 members. The refusal's text quotes the first member whole, as the script's does, so
+/// its size follows that member, here one or two characters.
 #[test]
 fn rows_that_are_a_string_or_an_object_are_judged_by_their_first_member() {
     let scratch = Scratch::new("selector-registry");
@@ -874,7 +889,7 @@ fn each_stated_row_names_one_of_the_stated_differences() {
             }
         }
     }
-    assert_eq!(count, 44);
+    assert_eq!(count, 46);
 }
 
 #[test]
@@ -900,6 +915,7 @@ fn a_day_counts_from_the_first_day_of_year_one_and_writes_its_text() {
         "2026-10:01",
         "2026-+1-01",
         "2026-10-0a",
+        "2026-W40-4",
     ] {
         assert_eq!(Day::parse(text), None, "{text}");
     }
