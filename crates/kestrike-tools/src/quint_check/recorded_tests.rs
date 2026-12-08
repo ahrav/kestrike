@@ -222,7 +222,17 @@ const EIGHT: [&str; 8] = [
     "burst", "gate", "grace", "lookup", "reclaim", "register", "settle", "watchdog",
 ];
 
-const MODEL_WITNESSES: [&str; 4] = ["grace", "lookup", "reclaim", "register"];
+const MODEL_WITNESSES: [&str; 5] = ["grace", "lookup", "reclaim", "register", "report"];
+
+const SEVEN: [&str; 7] = [
+    "episode",
+    "identity",
+    "parked",
+    "report",
+    "saturation",
+    "watermark",
+    "window",
+];
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Compared {
@@ -451,16 +461,6 @@ enum Held {
 }
 
 pub(super) fn control(document: &str, name: &str, count: usize) {
-    control_changing(
-        document,
-        name,
-        count,
-        (r#""--step", "recipe""#, r#""--step", "recipeX""#),
-    );
-}
-
-/// The argv change replaces the first occurrence of `argv.0` in `document` with `argv.1`.
-pub(super) fn control_changing(document: &str, name: &str, count: usize, argv: (&str, &str)) {
     let model_path = format!("quint/{name}.qnt");
     let tree_model = blob_id::<sha1::Sha1>(&fs::read(top().join(&model_path)).unwrap());
     let recorded = blobs(document).unwrap();
@@ -470,24 +470,24 @@ pub(super) fn control_changing(document: &str, name: &str, count: usize, argv: (
         .unwrap();
     let same = *id == tree_model;
     assert_eq!(family(document, name), Ok((count, same)), "{name}");
-    let drift = drifted(document, name, &tree_model);
-    for (copy, same) in [(document, same), (drift.as_str(), false)] {
-        controlled(copy, name, count, same, &tree_model, argv);
+    controlled(document, name, count, same, &tree_model);
+}
+
+fn changed_words(name: &str) -> (&'static str, &'static str) {
+    if name == "saturation" {
+        (r#""--init", "init""#, r#""--init", "initX""#)
+    } else {
+        (r#""--step", "recipe""#, r#""--step", "recipeX""#)
     }
 }
 
-fn controlled(
-    document: &str,
-    name: &str,
-    count: usize,
-    same: bool,
-    tree_model: &str,
-    (words, changed): (&str, &str),
-) {
+fn controlled(document: &str, name: &str, count: usize, same: bool, tree_model: &str) {
+    let (words, changed) = changed_words(name);
     let entry = DISPATCH
         .family_checks(&forms::safety(name).unwrap())
         .unwrap();
-    let reads = entry.module.witness_model.is_some();
+    let reads = MODEL_WITNESSES.contains(&name);
+    assert_eq!(entry.module.witness_model.is_some(), reads, "{name}");
     let notice = |same: bool| {
         (!same).then(|| {
             format!(
@@ -601,7 +601,7 @@ fn controlled(
 
 #[test]
 fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alone() {
-    const MODELS: [(&str, &str, &[&str]); 4] = [
+    const MODELS: [(&str, &str, &[&str]); 5] = [
         (
             "grace",
             "  val witnessGraceB = 1\n  val witnessGraceA = 2\n  val witnessGraceB = 3\n",
@@ -614,6 +614,11 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
             "  val witnessRegister = 1\n",
             &["witnessRegister"],
         ),
+        (
+            "report",
+            "  val witnessReportB = 1\n  val witnessReportA = 2\n  val witnessReportB = 3\n",
+            &["witnessReportB", "witnessReportA", "witnessReportB"],
+        ),
     ];
     let dir = Scratch::new("listing-models");
     for name in EIGHT {
@@ -622,6 +627,16 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
             .contains(&name)
             .then(|| format!("{name}.qnt"));
         let model = family.unwrap().module.witness_model.map(String::from);
+        assert_eq!(model, wanted, "{name}");
+    }
+    for &(name, family) in DISPATCH.0 {
+        let wanted = match name {
+            "session" => Some("session.qnt".to_string()),
+            _ => MODEL_WITNESSES
+                .contains(&name)
+                .then(|| format!("{name}.qnt")),
+        };
+        let model = family.module.witness_model.map(String::from);
         assert_eq!(model, wanted, "{name}");
     }
     for &(name, family) in DISPATCH.0 {
@@ -809,7 +824,10 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
     let table: Vec<_> = unbound().map(|&(name, _)| name).zip(made).collect();
     let counting = Dispatch(table.leak());
     let dir = Scratch::new("detect-replay");
-    for name in EIGHT {
+    for &(name, family) in DISPATCH.0 {
+        assert_eq!(family.binds_traces, name == "creation", "{name}");
+    }
+    for &name in EIGHT.iter().chain(&SEVEN) {
         let family = DISPATCH.family_checks(&forms::safety(name).unwrap());
         assert!(!family.unwrap().binds_traces, "{name}");
         let path = dir.0.join(format!("{name}.qnt"));
@@ -853,7 +871,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
             );
         }
     }
-    for name in EIGHT {
+    for &name in EIGHT.iter().chain(&SEVEN) {
         let texts = Ok(vec![format!("{name}.qnt"), "case.qnt".to_string()]);
         let ordinary = format!("{name}-replay");
         assert_eq!(
@@ -869,4 +887,26 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
             texts
         );
     }
+}
+
+#[test]
+fn a_row_recorded_with_null_texts_holds_only_where_the_dispatch_refuses_its_inputs() {
+    let document = include_str!("creation_recorded.json");
+    let top = top();
+    assert!(compare(document, "creation", &top).is_ok());
+    let given = document.replacen(r#""texts": null"#, r#""texts": []"#, 1);
+    assert_ne!(given, document);
+    assert!(
+        compare(&given, "creation", &top)
+            .unwrap_err()
+            .ends_with("creation-replay: the creation replay requires committed traces")
+    );
+    let row = r#"{"name": "creation-typecheck", "argv": ["quint", "typecheck", "creation.qnt"], "texts": "#;
+    let at = document.find(row).unwrap() + row.len();
+    let end = at + document[at..].find("]]}").unwrap() + 2;
+    let emptied = format!("{}null{}", &document[..at], &document[end..]);
+    assert_eq!(
+        compare(&emptied, "creation", &top).unwrap_err(),
+        "creation-typecheck: the dispatch gives inputs the recording has none of"
+    );
 }

@@ -94,21 +94,19 @@ fn mutation(name: &str) -> Result<forms::Mutation, Refusal> {
 
 /// The mutant of the restart run fails `runSafety` in the state that its recipe's first `restart`
 /// makes, so its trace holds the initial state and one state for each action through that one.
-fn restarted() -> Result<Case, Refusal> {
+fn restarted(runs: &[(&str, &[&str], &str)]) -> Result<Case, Refusal> {
     let run = "watermark-run-restart-keeps-the-mark";
-    let Some(&(_, recipe, _)) = RUNS.iter().find(|(row, ..)| *row == run) else {
+    let Some(&(_, recipe, _)) = runs.iter().find(|(row, ..)| *row == run) else {
         return Err(Refusal(format!("{FAMILY_NAME}: no run is named {run}")));
     };
     let name = format!("{run}-from-empty-mark");
     let Some(at) = recipe.iter().position(|step| *step == "restart") else {
         return Err(Refusal(format!("{name}: the recipe holds no restart")));
     };
-    let [run, _] = forms::directed(FAMILY_NAME, &name, recipe, "true")?;
-    let mut f = run.fields().clone();
-    let (old, new) = mutation("restart-from-empty-mark")?;
-    f.expected = Expected::Violation;
-    f.mutations = vec![(old.into(), new.into())];
-    f.trace = Some(Integer::from(at + 2));
+    let mutation = mutation("restart-from-empty-mark")?;
+    let trace = Some(Integer::from(at + 2));
+    let mutant = forms::mutant(FAMILY_NAME, name, "runSafety", &[recipe], mutation, trace)?;
+    let mut f = mutant.fields().clone();
     let len = recipe.len();
     f.extra = format!("  val runSafety = safety and (turn == {len} implies true)\n");
     Case::try_from(f)
@@ -142,7 +140,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     f.expected = Expected::Ok;
     f.mutations = vec![(UNCOMMITTED.0.into(), UNCOMMITTED.1.into())];
     cases.push(Case::try_from(f)?);
-    cases.push(restarted()?);
+    cases.push(restarted(&RUNS)?);
     Ok(cases)
 }
 

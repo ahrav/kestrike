@@ -1,5 +1,6 @@
-//! Creation cases check safety, replay the committed traces, and check the reach cases, one directed
-//! run beside each listed witness, three directed runs and one mutant for each listed invariant.
+//! Creation cases check safety, replay the committed traces, and check the reach cases, one
+//! `creation-beside-<witness>` case for each row of the beside table, three directed runs and one
+//! mutant for each listed invariant.
 
 use std::iter::repeat_n;
 
@@ -132,20 +133,16 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let witnesses = witnesses();
     #[rustfmt::skip]
     let runs = [
-        ("creation-run-create-then-replay",
+        ("creation-run-create-then-replay", (
             [create.clone(), op(1, "createShard", 1, 1), op(1, "createShard", 2, 1)].concat(),
-            r#"st.ev.res == "conflict" and st.shard.id == 1 and st.returned == Set(1) and st.pages.get(1).exists"#),
-        ("creation-run-racing-creations",
+            r#"st.ev.res == "conflict" and st.shard.id == 1 and st.returned == Set(1) and st.pages.get(1).exists"#)),
+        ("creation-run-racing-creations", (
             [op(0, "createShard", 1, 1), op(1, "createShard", 2, 1), race.clone()].concat(),
-            r#"st.ev.res == "conflict" and st.shard.id == 1 and st.returned == Set(1)"#),
-        ("creation-run-attach-once",
+            r#"st.ev.res == "conflict" and st.shard.id == 1 and st.returned == Set(1)"#)),
+        ("creation-run-attach-once", (
             [attached.clone(), op(1, "attach", 2, 1), op(1, "attach", 1, 1), op(1, "provision", 0, 2)].concat(),
-            r#"st.ev.res == "conflict" and st.vol.host == 1 and st.witnesses == Set(1) and st.hosts == Set(1)"#),
+            r#"st.ev.res == "conflict" and st.vol.host == 1 and st.witnesses == Set(1) and st.hosts == Set(1)"#)),
     ];
-    let recipes: Vec<_> = runs
-        .iter()
-        .map(|(name, recipe, _)| (*name, recipe.clone()))
-        .collect();
     let raced = [op(0, "createShard", 1, 1), op(1, "createShard", 1, 1), race].concat();
     let fence = vec!["fence(0)".to_string()];
     let met_fence = [
@@ -159,7 +156,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     #[rustfmt::skip]
     let beside = [
         ("ShardFoundAtTheFirstRead", raced, row(&witnesses, "RaceLostToTheSameCreation")?.clone()),
-        ("ShardConflictAtTheFirstRead", row(&recipes, "creation-run-racing-creations")?.clone(),
+        ("ShardConflictAtTheFirstRead", row(&runs, "creation-run-racing-creations")?.0.clone(),
             format!("{} and {PROC}.pc == 6", ends("read", "createShard", "shard", "conflict"))),
         ("PageCreateRefusedOnAnEmptyPage", met_fence, row(&witnesses, "FencedPageUnderARetry")?.clone()),
         ("RaceLostToTheSameCreation", [create.clone(), op(1, "createShard", 1, 1)].concat(), found.clone()),
@@ -204,7 +201,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         f.extra = format!("  val beside = not({unmet}) and (turn == {len} implies ({ending}))\n");
         cases.push(Case::try_from(f)?);
     }
-    for (name, recipe, outcome) in &runs {
+    for (name, (recipe, outcome)) in &runs {
         cases.extend(forms::directed(FAMILY_NAME, name, &steps(recipe), outcome)?);
     }
     for (invariant, recipe, mutation) in mutants {

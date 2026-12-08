@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use super::dispatch::Module;
-use super::{Case, Family, InputTexts, Refusal, Settings, forms};
+use super::{Case, Family, InputTexts, Refusal, forms};
 use crate::fixtures::case::{grouped, module};
 
 #[cfg(test)]
@@ -124,13 +124,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let mut texts = forms::instance(case, source, FAMILY_NAME, BOUND, grouped)?;
     let f = case.fields();
-    let mut constants = Settings::default();
-    for &(name, value) in CONSTANTS {
-        constants.insert(name.into(), value.into());
-    }
-    for (name, value) in f.settings.entries() {
-        constants.insert(name.clone(), value.clone());
-    }
+    let constants = super::DISPATCH.constants(case)?;
     let bindings: Vec<String> = constants
         .entries()
         .iter()

@@ -65,6 +65,16 @@ fn stepped(case: Case, init: &str) -> Result<Case, Refusal> {
     Case::try_from(f)
 }
 
+fn inductive<'t>(
+    table: &[(&str, &'t str, &'t str)],
+    name: &str,
+    part: &str,
+) -> Result<(&'t str, &'t str), Refusal> {
+    let row = table.iter().find(|(row, ..)| *row == part);
+    row.map(|&(_, init, invariant)| (init, invariant))
+        .ok_or_else(|| Refusal(format!("{name}: {part} names no inductive part")))
+}
+
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = vec![forms::typecheck(FAMILY_NAME)?, forms::safety(FAMILY_NAME)?];
     for (part, init, invariant) in INDUCTIVE {
@@ -78,9 +88,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     for (name, part, mutation) in MUTANTS {
         let name = format!("{FAMILY_NAME}-mutant-{name}");
-        let Some(&(_, init, invariant)) = INDUCTIVE.iter().find(|(row, ..)| *row == part) else {
-            return Err(Refusal(format!("{name}: {part} names no inductive part")));
-        };
+        let (init, invariant) = inductive(&INDUCTIVE, &name, part)?;
         let trace = Some(Integer::from(2usize));
         let mutant = forms::mutant(FAMILY_NAME, name, invariant, &[], mutation, trace)?;
         cases.push(stepped(mutant, init)?);
@@ -101,8 +109,8 @@ fn argv(
     if f.command == Command::Typecheck {
         return Ok(forms::typecheck_argv(quint, "saturation.qnt"));
     }
-    let init = f
-        .settings
+    let constants = super::DISPATCH.constants(case)?;
+    let init = constants
         .entries()
         .iter()
         .find(|(key, _)| key == "INIT")
@@ -114,8 +122,14 @@ fn argv(
         )));
     }
     let Some(invariant) = f.invariant.as_deref() else {
+        let tlc = f.command == Command::Tlc;
+        let reason = match f.step.as_deref().filter(|step| !step.is_empty()) {
+            Some(step) if tlc => format!("drops the case's step {step}"),
+            _ if tlc && !f.recipe.is_empty() => "drops the case's recipe".into(),
+            _ => "needs an invariant".into(),
+        };
         return Err(Refusal(format!(
-            "{}: the {FAMILY_NAME} command needs an invariant",
+            "{}: the {FAMILY_NAME} command {reason}",
             f.name
         )));
     };

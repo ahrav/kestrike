@@ -26,7 +26,19 @@ fn the_replay_gets_its_argv_and_the_dispatch_refuses_its_inputs() {
         "creation-replay: the creation replay requires committed traces"
     );
     let argv = (FAMILY.argv)(replay, "quint".as_ref(), &source, None, None).unwrap();
-    assert_eq!(argv, forms::replay_argv(REPLAY_TEST));
+    let wanted = [
+        "cargo",
+        "test",
+        "-p",
+        "kestrike",
+        "--lib",
+        "--",
+        "--ignored",
+        "--exact",
+        "failover::reconcile_tests::creation_replay::generated_creation_traces_replay",
+        "--nocapture",
+    ];
+    assert_eq!(argv, wanted);
 }
 
 #[test]
