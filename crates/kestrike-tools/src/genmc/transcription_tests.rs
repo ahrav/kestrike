@@ -1469,3 +1469,41 @@ fn a_declared_file_with_a_lone_carriage_return_is_refused_beside_its_crlf_contro
         assert_eq!(drift("\r\n").expect("the sources read"), fed, "{file}");
     }
 }
+
+#[test]
+fn a_raw_text_with_a_lone_carriage_return_counts_the_commented_load_as_code() {
+    let raw = "fn weakened() {\n    // note\r/*\n    cell.load(Ordering::Relaxed);\n    // */\n    cell.load(Ordering::SeqCst);\n}\n";
+    let entry = parse(
+        r#"{"id": "weakened", "kind": "load", "operands": [], "orderings": ["SeqCst"],
+            "production": {"file": "src/p.rs/", "scope": ["fn weakened"], "call": "cell.load"}}"#,
+    )
+    .expect("JSON");
+    let site = crate::genmc::refusal::member(&entry, "production").expect("a production side");
+    let file = crate::genmc::refusal::member(site, "file").expect("a file");
+    let root = root();
+    let fed = raw.replace('\r', "\n");
+    let rows = [
+        (
+            raw,
+            Some("weakened: the production cell.load appears 2 times in fn weakened"),
+        ),
+        (fed.as_str(), None),
+    ];
+    for (text, drift) in rows {
+        let mut sources = super::Sources {
+            root: &root,
+            read: std::collections::HashMap::from([(
+                "src/p.rs/".to_owned(),
+                crate::genmc::normalized(text),
+            )]),
+        };
+        let located = super::locate(&entry, "production", site, file, &mut sources, None)
+            .expect("the seeded text is read");
+        match (located, drift) {
+            (Err(line), Some(drift)) => assert_eq!(line, drift, "{text:?}"),
+            (Ok(_), None) => {}
+            (Err(line), None) => panic!("{text:?}: one occurrence, not {line}"),
+            (Ok(_), Some(drift)) => panic!("{text:?}: {drift}, not one occurrence"),
+        }
+    }
+}
