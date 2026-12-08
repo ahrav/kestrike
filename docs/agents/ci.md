@@ -821,7 +821,9 @@ when the step's test selection or the nightly pin changes.
   `scripts/judge-quint.py` state the cases and the credit rule. Its self-tests
   run in the fast tier. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
-  worker count. Each job has a 360-minute deadline. The Quint judge credits
+  worker count. In each job the lane step gives the runner a 360-minute
+  deadline inside the step's own 450-minute limit, and the job's limit is 475
+  minutes. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
   The `quint` job runs after every shard result except a skip, so a shard
   that failed a case or passed its deadline yields the lane's refused
