@@ -320,7 +320,7 @@ fn ran<S: AsRef<OsStr>>(environ: &Environ, args: &[S], without: &[&str]) -> io::
         }
         Ok(())
     });
-    started?.wait_with_output()
+    collected(started?)
 }
 
 /// `git` returns the standard output of `git args` in `environ`. Git that does not start is
@@ -452,10 +452,146 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
                 Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error),
                 _ => Ok(()),
             });
-        let output = child.wait_with_output();
+        let output = collected(child);
         let written = writer.and_then(|handle| handle.join().expect("the writer thread returns"));
         written.and(output)
     })
+}
+
+/// `collected` reads the standard output and the standard error of `child` to their ends in one poll
+/// loop, then waits for `child`. A failed read kills `child` ahead of that wait. A wait status that is
+/// neither an exit nor a signal's end calls [`reaped`] before `child` is dropped.
+///
+/// # Errors
+///
+/// Either output pipe is missing, a pipe cannot be made nonblocking, a poll or a read fails, the
+/// kill behind a failed read fails, the wait fails, or [`reaped`] fails.
+#[cfg(target_os = "linux")]
+pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
+    drop(child.stdin.take());
+    let read = match child.stdout.take().zip(child.stderr.take()) {
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the child's standard output and standard error are not both piped",
+        )),
+        Some((out, err)) => drained_pipes([
+            File::from(OwnedFd::from(out)),
+            File::from(OwnedFd::from(err)),
+        ]),
+    };
+    if read.is_err() {
+        child.kill()?;
+    }
+    let status = child.wait()?;
+    if status.code().is_none() && status.signal().is_none() {
+        reaped(&child)?;
+    }
+    let [stdout, stderr] = read?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// `collected` drops the standard input handle of `child`, reads its standard output on a thread of
+/// its own and its standard error on the calling thread, each to its end, then waits for `child`. A
+/// failed read kills `child` ahead of that wait.
+///
+/// # Errors
+///
+/// Either output pipe is missing, the reader thread cannot start, a read fails, the kill behind a
+/// failed read fails, or the wait fails.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
+    use std::io::Read as _;
+    drop(child.stdin.take());
+    let read = match child.stdout.take().zip(child.stderr.take()) {
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the child's standard output and standard error are not both piped",
+        )),
+        Some((mut out, mut err)) => std::thread::scope(|scope| {
+            let reader = std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut bytes = Vec::new();
+                out.read_to_end(&mut bytes).map(|_| bytes)
+            });
+            let mut errors = Vec::new();
+            let errored = err.read_to_end(&mut errors).map(|_| errors);
+            if errored.is_err() {
+                child.kill()?;
+            }
+            let outed = reader.and_then(|handle| handle.join().expect("the reader thread returns"));
+            Ok::<_, io::Error>((outed, errored))
+        })
+        .and_then(|(outed, errored)| Ok((outed?, errored?))),
+    };
+    if read.is_err() {
+        child.kill()?;
+    }
+    let status = child.wait()?;
+    let (stdout, stderr) = read?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// `drained_pipes` reads both `pipes` to their ends in one poll loop and returns each one's bytes. A
+/// read returning `Interrupted` or `WouldBlock` leaves its pipe open for another poll; `Ok(0)`
+/// closes it.
+///
+/// # Errors
+///
+/// A pipe cannot be made nonblocking, a poll or a read fails, or a buffer cannot reserve room for the
+/// bytes read, which reports [`io::ErrorKind::OutOfMemory`].
+#[cfg(target_os = "linux")]
+fn drained_pipes(pipes: [File; 2]) -> io::Result<[Vec<u8>; 2]> {
+    let mut pipes = pipes.map(Some);
+    for pipe in pipes.iter().flatten() {
+        nonblocking(pipe.as_fd())?;
+    }
+    let mut held = [Vec::new(), Vec::new()];
+    let mut chunk = Vec::new();
+    reserved(&mut chunk, 1 << 16)?;
+    chunk.resize(1 << 16, 0);
+    while pipes.iter().any(Option::is_some) {
+        let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
+            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        if polled(&mut fds, -1)?.is_none() {
+            continue;
+        }
+        for ((pipe, fd), bytes) in pipes.iter_mut().zip(&fds).zip(&mut held) {
+            let Some(file) = pipe.as_mut().filter(|_| fd.revents != 0) else {
+                continue;
+            };
+            match file.read(&mut chunk) {
+                Ok(0) => *pipe = None,
+                Ok(count) => {
+                    reserved(bytes, count)?;
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(held)
+}
+
+#[cfg(target_os = "linux")]
+fn reserved(bytes: &mut Vec<u8>, more: usize) -> io::Result<()> {
+    bytes
+        .try_reserve(more)
+        .map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))
 }
 
 /// `drained` reads the standard output and the standard error of `child`, started with both piped,
@@ -618,9 +754,9 @@ fn polled(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> io::Result<Optio
 #[cfg(target_os = "linux")]
 fn reaped(child: &Child) -> io::Result<()> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-    // SAFETY: `kill` reads two integers and no memory. `drained` calls `reaped` only behind a wait of
-    // `child` that reported a status other than an exit or a signal's end, and its caller is the one
-    // waiter of `child`, so no wait has reaped `pid` and the id still names `child`.
+    // SAFETY: `kill` reads two integers and no memory. `drained` and `collected` call `reaped` only
+    // behind a wait of `child` that reported a status other than an exit or a signal's end, and each
+    // caller is the one waiter of `child`, so no wait has reaped `pid` and the id still names `child`.
     if unsafe { libc::kill(pid, libc::SIGKILL) } == -1 {
         let error = io::Error::last_os_error();
         if error.raw_os_error() == Some(libc::ESRCH) {

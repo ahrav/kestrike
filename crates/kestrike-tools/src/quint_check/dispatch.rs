@@ -112,6 +112,8 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("loss", &super::loss::LOSS),
     ("marklog", &super::marklog::FAMILY),
     ("mempool", &super::mempool::FAMILY),
+    ("mint", &super::mint::FAMILY),
+    ("overlap", &super::overlap::FAMILY),
     ("parked", &super::parked::FAMILY),
     ("pool", &super::pool::FAMILY),
     ("prefix", &super::prefix::FAMILY),
@@ -232,11 +234,7 @@ impl Dispatch {
             )));
         }
         if !settings.is_empty() && matches!(f.command, Command::Typecheck | Command::Replay) {
-            let kind = if f.command == Command::Replay {
-                "replay"
-            } else {
-                "typecheck"
-            };
+            let kind = f.command.name();
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
         if let Some(declared) = self.replay_traces(case)? {
