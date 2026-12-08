@@ -441,8 +441,8 @@ fn all_hold(attributes: &[String], arch: &str) -> Result<bool, Fault> {
 }
 
 /// `lane_compiles` tells whether the workspace lane's build on `arch` compiles the fn the test ID `test`
-/// names from `root`, or with `module` the module the path names: every `cfg` on the way holds, the inner
-/// attributes of each scope and the outer attributes of one declaration of each step.
+/// names from `root` as a `#[test]` fn, or with `module` the module the path names: every `cfg` on the way
+/// holds, the inner attributes of each scope and the outer attributes of one declaration of each step.
 fn lane_compiles(
     root: &str,
     directory: &Path,
@@ -478,7 +478,8 @@ fn lane_compiles(
         }
         let mut any = false;
         for attributes in &found {
-            any = attributes_hold(attributes, arch)? || any;
+            let runs = kind == "mod" || TEST_ATTRIBUTE.is_match(attributes);
+            any = (runs && attributes_hold(attributes, arch)?) || any;
         }
         if !any {
             return Ok(false);
@@ -838,6 +839,7 @@ const CFG_ROOT: &str = concat!(
     "    #[cfg(feature = \"wide\")]\n    #[test]\n    fn featured() {}\n",
     "    #[cfg_attr(test, cfg(any()))]\n    #[test]\n    fn wrapped() {}\n",
     "    #[cfg_attr(test, allow(dead_code))]\n    #[test]\n    fn allowed() {}\n",
+    "    #[cfg(test)]\n    fn helper() {}\n",
     "}\n",
 );
 
@@ -865,6 +867,7 @@ fn a_cfg_on_the_way_to_a_control_keeps_it_from_the_architecture_it_excludes() {
         ("tests::deeper::held", (true, false)),
         ("tests::gated_first", (false, true)),
         ("tests::allowed", (true, true)),
+        ("tests::helper", (false, false)),
     ] {
         assert_eq!(
             on_both(CFG_ROOT, directory, test, false),
