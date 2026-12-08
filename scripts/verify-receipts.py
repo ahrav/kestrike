@@ -3986,9 +3986,9 @@ def contained(call, what, seconds=None):
     return result["value"]
 
 
-def ingest(evidence, expected):
-    """Read one lane artifact for aggregation: the artifact under `lane_guards`' checks, then the barrier lane's
-    judgment, which derives its receipt, or the saved receipt, whose refusals `recredit` gives later. Return
+def ingest(evidence, expected, selected):
+    """Read one lane artifact for aggregation: the artifact under `lane_guards`' checks, then the judgment of a `selected`
+    barrier lane, which derives its receipt, or the saved receipt, whose refusals `recredit` gives later. Return
     `{"refused": reason}` for an artifact left unread, `{"unread": True}` for one without a receipt, or the receipt
     and its refusals, None until judged."""
     guards = lane_guards()
@@ -3999,7 +3999,7 @@ def ingest(evidence, expected):
     present = (evidence / "receipt.json").is_file()
     saved = read_json(evidence / "receipt.json") if present else None
     barrier = evidence.name.startswith("evidence-barriers-") or dict_of(saved).get("job") == "barriers"
-    if barrier and (evidence / "report.json").is_file():
+    if barrier and selected and (evidence / "report.json").is_file():
         receipt, refusals = barrier_judgment(evidence, expected["revision"], saved)
         if (gap := receipt_shape_gap(receipt)) is not None:
             return {"refused": f"the receipt derived from the barrier lane's evidence: {gap}"}
@@ -4007,7 +4007,7 @@ def ingest(evidence, expected):
             refusals.append({"code": "unbound-input", "record": None, "reason": "the lane's receipt.json holds null"})
         return {"receipt": receipt, "refusals": refusals}
     if saved is None:
-        return {"unread": True}
+        return {"receipt": {"job": "barriers", "module": None}, "refusals": None} if barrier and not selected else {"unread": True}
     if (gap := receipt_shape_gap(saved)) is not None:
         return {"refused": gap}
     if barrier:
@@ -4051,8 +4051,8 @@ def aggregate(lanes, event, expected, inventory):
             refused[evidence.name] = f"the aggregate's {AGGREGATE_SECONDS} s ran out before the artifact was read"
             continue
         try:
-            read = ({"receipt": {"job": "barriers", "module": None}, "refusals": None} if evidence.name.startswith("evidence-barriers-") and ("barriers", None) not in domains
-                    else contained(lambda evidence=evidence: ingest(evidence, expected), f"reading {evidence.name}", min(REJUDGE_SECONDS, left)))
+            read = contained(lambda evidence=evidence: ingest(evidence, expected, ("barriers", None) in domains), f"reading {evidence.name}",
+                             min(REJUDGE_SECONDS, left))
         except Crash as error:
             refused[evidence.name] = str(error)
             continue
