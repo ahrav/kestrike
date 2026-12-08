@@ -8,6 +8,7 @@ mod command;
 pub mod declaration;
 #[cfg(target_os = "linux")]
 mod identity;
+pub mod modules;
 
 pub use check::check_identity;
 pub use command::run;

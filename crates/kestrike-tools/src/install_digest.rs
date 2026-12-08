@@ -194,7 +194,7 @@ where
             done.push((at, result));
         }
     };
-    let mut done = thread::scope(|scope| {
+    let done = thread::scope(|scope| {
         let helpers: Vec<_> = (1..HASHERS.min(files.len()))
             .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
             .collect();
@@ -208,6 +208,15 @@ where
         }
         done
     });
+    in_order(files, done)
+}
+
+/// `in_order` returns the results of `done` in the order of their indices into `files`, or the error of
+/// the lowest index whose result is an error, under the path of `files` at that index.
+fn in_order(
+    files: &[(&Path, bool)],
+    mut done: Vec<(usize, io::Result<(bool, String)>)>,
+) -> Result<Vec<(bool, String)>, DigestError> {
     done.sort_unstable_by_key(|&(at, _)| at);
     done.into_iter()
         .map(|(at, result)| result.map_err(|error| entry(files[at].0, error)))

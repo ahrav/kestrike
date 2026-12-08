@@ -246,6 +246,14 @@ fn read_text(path: &Text) -> Result<Option<String>, Unread> {
 /// with an OS error, the path is unencodable, or the bytes are no UTF-8 or no JSON. A buffer of the
 /// read or a reservation of the JSON reader that finds no room gives [`WriterFault::Exhausted`].
 pub(super) fn read_json(path: &Text, what: &str) -> Result<Value, Refusal> {
+    read_json_bounded(path, what, None)
+}
+
+pub(super) fn read_json_bounded(
+    path: &Text,
+    what: &str,
+    limit: Option<usize>,
+) -> Result<Value, Refusal> {
     let unreadable = |reason: &str| unreadable(Some(what), path, reason);
     let exhausted = || WriterFault::Exhausted { path: path.clone() }.into();
     let read = match read_text(path) {
@@ -259,10 +267,42 @@ pub(super) fn read_json(path: &Text, what: &str) -> Result<Value, Refusal> {
         }
         Err(Unread::Exhausted) => return Err(exhausted()),
     };
-    match json::try_parse(&read) {
-        Ok(parsed) => parsed.map_err(|error| unreadable(&error.to_string())),
-        Err(_) => Err(exhausted()),
+    let parsed = json::try_parse(&read).map_err(|_| exhausted())?;
+    if let Some(limit) = limit
+        && match &parsed {
+            Ok(_) => exceeds_depth(&read, limit),
+            Err(error) => error.reason() == json::DEPTH_REASON,
+        }
+    {
+        let path = crate::text::escaped(&path.to_string());
+        return Err(Refusal::Sentence(Text::from(format!(
+            "unreadable {what} {path}: JSON nesting exceeds {limit} levels"
+        ))));
     }
+    parsed.map_err(|error| unreadable(&error.to_string()))
+}
+
+/// The validated text includes every value of a repeated key.
+fn exceeds_depth(valid: &str, limit: usize) -> bool {
+    let mut bytes = valid.bytes();
+    let (mut depth, mut quoted) = (0, false);
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' if quoted => {
+                bytes.next();
+            }
+            b'"' => quoted = !quoted,
+            b'[' | b'{' if !quoted => {
+                depth += 1;
+                if depth > limit {
+                    return true;
+                }
+            }
+            b']' | b'}' if !quoted => depth -= 1,
+            _ => (),
+        }
+    }
+    false
 }
 
 /// `read_record` refuses with `unreadable <kind> <path>: <error>` where the read fails. A path the

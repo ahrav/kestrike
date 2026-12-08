@@ -91,40 +91,135 @@ trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 CHILD=
 TIMER=
+# REAPED holds `<leader PID>:<cutoff>` when `drain_group` or `stop_group` finds the leader reaped. The cutoff is a
+# start time in clock ticks. `stop_group` reuses the cutoff when the leader PID matches.
+REAPED=
 # Non-empty while `deadline` starts its command and its timer, and `stopped` once a stop arrived meanwhile.
 STARTING=
+# COPY_PID names only the copier that `judge` starts, so the lane clears any inherited value.
+unset COPY_PID
 
 # Stops the process group that `leader` leads: TERM, up to 30 seconds for the leader to exit, then KILL. A process
 # that `setsid "$@" &` has forked leads no group until the `setsid` program has called setsid(), so a TERM to a
-# group that does not exist yet goes to the leader's own process ID: the leader is a child this shell has not
-# reaped, and the ID names no other process. The wait is for a leader this shell has not reaped by the time the
-# grace runs, which `kill -0` reads: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
+# group that does not exist yet goes to the leader's own process ID. The wait is for a leader this shell has not
+# reaped by the time the grace runs: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
 # a finished background job in its table until it next reads a command string, a trap's among them, or ends its
 # wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
+#
+# Bash reaps an ended child in its SIGCHLD handler, which can run between any two commands, and the kernel can give
+# a reaped leader's number to a new process once no process holds it as its group or session ID. `stop_group`
+# reads the process table ahead of the TERM, the wait and the KILL. A parent ID of `$BASHPID` in
+# `/proc/$leader/stat` shows a child of this shell at the leader's number: the leader, unless a later child of the
+# shell has reused the reaped leader's PID. The kernel can reuse a number between a read and the `kill` behind it.
+# `stop_group` reads each record whole because a process name can contain a newline.
 stop_group() {
-  local leader=$1 grace
-  kill -TERM -- "-$leader" 2>/dev/null || kill -TERM "$leader" 2>/dev/null || true
+  local leader=$1 grace now record='' entry fields held='' IFS=' '
+  # A `/proc` of another PID namespace numbers other processes, so its records say nothing of this leader. Where
+  # `/proc` does not show this shell under its own ID, or cannot be read, `stop_group` prints a line and sends
+  # no signal.
+  read -r -d '' record 2>/dev/null < /proc/self/stat || true
+  if [ "${record%% *}" != "$BASHPID" ]; then
+    echo "stop_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
+    return 0
+  fi
+  record=''
+  read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
+  if [[ ${record##*) } == ?" $BASHPID "* ]]; then
+    # A live child at the number shows that a cutoff REAPED holds for that number is an earlier leader's.
+    [[ ${REAPED-} != "$leader":* ]] || REAPED=''
+    kill -TERM -- "-$leader" 2>/dev/null || kill -TERM "$leader" 2>/dev/null || true
+  fi
   sleep 30 &
   grace=$!
-  ! kill -0 "$leader" 2>/dev/null || wait -n "$leader" "$grace" || true
-  kill -KILL -- "-$leader" 2>/dev/null || true
-  kill -KILL "$grace" 2>/dev/null || true
+  record=''
+  read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
+  [[ ${record##*) } != ?" $BASHPID "* ]] || wait -n "$leader" "$grace" || true
+  # The cutoff is the start time of a process forked here, read from that process's own record, so it shares the
+  # clock and the unit of every start time the scan compares. Taking it before the leader check keeps it ahead of
+  # any process that reuses the leader PID after the check. A matching parent ID qualifies the group for KILL. A
+  # record with another parent shows a later process at the number, and the group gets nothing. With no record at
+  # the number, the leader is reaped, and a process of its group that it left behind keeps the number from reuse.
+  # `stop_group` then uses the cutoff REAPED holds for this leader, or the one taken here, and sends the KILL only
+  # if a process has the leader's number as its group and session IDs and started at or before the cutoff. The scan
+  # misses a live group whose members all started after the cutoff.
+  record=$(record=''; read -r -d '' record 2>/dev/null < /proc/self/stat || true; printf %s "$record")
+  fields=(${record##*) })
+  now=${fields[19]-}
+  [[ $now =~ ^[0-9]+$ ]] || now=''
+  record=''
+  read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
+  if [ -n "$record" ]; then
+    [[ ${record##*) } != ?" $BASHPID "* ]] || held=child
+  else
+    [[ ${REAPED-} == "$leader":* ]] || REAPED=$leader:$now
+    for entry in /proc/[0-9]*/stat; do
+      record=''
+      read -r -d '' record < "$entry" || true
+      fields=(${record##*) })
+      if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "${REAPED#*:}" ]; then
+        held=member
+        break
+      fi
+    done 2>/dev/null
+  fi
+  [ -z "$held" ] || kill -KILL -- "-$leader" 2>/dev/null || true
+  # The timer gets its KILL only where its record shows a child of this shell: the `wait -n` reaps a timer that
+  # ended first, and the kernel can then reuse its number.
+  record=''
+  read -r -d '' record 2>/dev/null < "/proc/$grace/stat" || true
+  [[ ${record##*) } != ?" $BASHPID "* ]] || kill -KILL "$grace" 2>/dev/null || true
   wait "$grace" 2>/dev/null || true
-  wait "$leader" 2>/dev/null || true
+  # The wait is for a leader the child check matched. A leader the scan stood in for is reaped, and Bash can hold
+  # such a job as running, where a wait would block.
+  [ "$held" != child ] || wait "$leader" 2>/dev/null || true
 }
 
-# Stops what remains of the process group a batch's leader led, once the leader has exited: TERM, up to 30
-# seconds for the group to empty, then KILL. The drain returns on the first probe that finds the group empty.
+# After the batch leader exits, `drain_group` sends its group TERM, makes up to 300 sleeps of 0.1 seconds while the
+# group stays, and then sends KILL. `deadline` has reaped the leader, and a process of its group that it left behind
+# keeps the number from reuse. `drain_group` takes its cutoff before its first process-table scan, as `stop_group`
+# takes its own, and publishes it in REAPED for a stop of the same leader. Before each signal, `drain_group`
+# requires an empty read of `/proc/$leader/stat` and a process whose group and session IDs equal `$leader` and
+# whose start time is at or before the cutoff. A scan that finds no match ends the drain before its next signal
+# attempt. The scan misses a live group whose members all started after the cutoff, and the kernel can reuse the
+# number between a scan and the `kill` behind it. Where `/proc` does not show this shell under its own ID, or cannot
+# be read, `drain_group` prints a line and sends no signal.
 drain_group() {
-  local leader=$1 waited=0
-  kill -0 -- "-$leader" 2>/dev/null || return 0
-  kill -TERM -- "-$leader" 2>/dev/null || true
-  while [ "$waited" -lt 300 ]; do
-    kill -0 -- "-$leader" 2>/dev/null || return 0
-    sleep 0.1
+  local leader=$1 waited=0 now record='' entry fields held IFS=' '
+  read -r -d '' record 2>/dev/null < /proc/self/stat || true
+  if [ "${record%% *}" != "$BASHPID" ]; then
+    echo "drain_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
+    return 0
+  fi
+  record=$(record=''; read -r -d '' record 2>/dev/null < /proc/self/stat || true; printf %s "$record")
+  fields=(${record##*) })
+  now=${fields[19]-}
+  [[ $now =~ ^[0-9]+$ ]] || now=''
+  REAPED=$leader:$now
+  while :; do
+    held=''
+    record=''
+    read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
+    [ -z "$record" ] || break
+    for entry in /proc/[0-9]*/stat; do
+      record=''
+      read -r -d '' record < "$entry" || true
+      fields=(${record##*) })
+      if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "$now" ]; then
+        held=1
+        break
+      fi
+    done 2>/dev/null
+    [ -n "$held" ] || break
+    if [ "$waited" -eq 0 ]; then
+      kill -TERM -- "-$leader" 2>/dev/null || true
+    elif [ "$waited" -gt 300 ]; then
+      kill -KILL -- "-$leader" 2>/dev/null || true
+      break
+    else
+      sleep 0.1
+    fi
     waited=$((waited + 1))
   done
-  kill -KILL -- "-$leader" 2>/dev/null || true
 }
 
 # Background children inherit ignored SIGINT, so shutdown sends SIGTERM. The
@@ -158,12 +253,9 @@ on_signal() {
   if [ -n "$TIMER" ]; then
     ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
   fi
-  # `kill -0` fails for a leader this shell has reaped: the members that remain of its group hold its process ID
-  # as their group ID, so the ID names no other process. Such a leader has no exit to wait for, and a stop kills
-  # what remains of its group at once.
-  if [ -n "$CHILD" ] && ! kill -0 "$CHILD" 2>/dev/null; then
-    kill -KILL -- "-$CHILD" 2>/dev/null || true
-  elif [ -n "$CHILD" ]; then
+  # `stop_group` reads from the process table whether this shell has reaped CHILD's leader: it sends TERM and
+  # runs `wait -n` only behind a parent-ID check that matches `$BASHPID`.
+  if [ -n "$CHILD" ]; then
     stop_group "$CHILD"
   fi
   copier=${COPY_PID-}
@@ -2463,10 +2555,18 @@ PLANTS_RUN_MINUTES=210
 # user and a host for every plants lane, so another lane's build there replaces `debug/campaign` while this
 # run's runner is at work: the runner gets a copy of the binary this lane built, in a directory the lane makes for
 # the run under RUNNER_TEMP, TMPDIR or `/tmp` and removes behind the runner, at a stop of the lane or where the copy fails. The runner applies each
-# plant, reruns its proof on the head and on the plant, and sweeps its expected profiles; the lane judges the
-# score the runner wrote against the checkout's HEAD and the store. It is green when the score names HEAD and
-# holds exactly the selected plants, a plant named twice counting once, each proof exits 0 on the head and 1 on its plant, each plant is caught or is
-# missed with the cause its record declares, and the runner exits 0. The heading of a credited summary carries
+# plant, reruns its proof on the head and on the plant, and sweeps its expected profiles; the tool's `judge` then
+# judges the score the runner wrote against the checkout's HEAD, the store and the record each proof rerun wrote
+# under the runner's work directory, which the runner names in the first line of its error output that starts
+# with `work: `. The lane takes the directory's path from that line's text, so a work directory whose path holds
+# a line feed or bytes outside UTF-8 reaches the judge altered: the judge reads no record there and the lane is
+# red. The judge's call of the launcher stands outside the runner's deadline and waits only on a build that
+# another process holds in the same checkout or on Cargo's package cache lock, which a process of any checkout can hold. The lane is
+# green when the score names HEAD and holds exactly the selected plants, a plant named twice counting once, each
+# proof exits 0 on the head and 1 on its plant by the score and by the rerun's record, which the score names with
+# its SHA-256, each plant is caught or is missed with the cause its record declares, and the runner exits 0. The
+# runner writes those records' names and digests itself, so the judgment fails a score that sums a run up wrongly
+# and passes a runner that writes false records. The heading of a credited summary carries
 # the tally: how many of the plants were caught and how many missed with their declared cause. PLANTS_WORKERS
 # sets the sweep's workers, by default one a processor up to the runner's own 28; PLANTS_WORK names the runner's
 # work directory, by default one the runner makes under TMPDIR. The lane runs from the checkout's top and first
@@ -2517,53 +2617,10 @@ plants() {
   [ -f target/plants/score.json ] || fail "the plant runner exited $code and wrote no score; see runner-err.txt"
   # Where EVIDENCE is the score's own directory, the score stands in the evidence already.
   [ target/plants/score.json -ef "$EVIDENCE/score.json" ] || cp target/plants/score.json "$EVIDENCE/score.json"
-  reason=$(python3 - "$EVIDENCE/score.json" "$GITHUB_STEP_SUMMARY" "$code" "$workers" "$@" <<'PY'
-import json, subprocess, sys
-from pathlib import Path
-
-score_path, summary, code, workers = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-# The runner writes one record a plant, however often the run names it, so the selection holds each name once.
-selected = list(dict.fromkeys(sys.argv[5:]))
-store = {path.parent.name: json.loads(path.read_text(encoding="utf-8"))
-         for path in sorted(Path("verification/plants").glob("*/plant.json"))}
-head = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"],
-                      capture_output=True, text=True, check=True).stdout.strip()
-score = json.loads(Path(score_path).read_text(encoding="utf-8"))
-expected = sorted(selected or store)
-records = score["plants"]
-reasons, lines = [], []
-if score["commit"] != head:
-    reasons.append(f"the score names the commit {score['commit']}, and the checkout's HEAD is {head}")
-if sorted(record["id"] for record in records) != expected:
-    reasons.append(f"the score holds the plants {', '.join(record['id'] for record in records) or 'none'}, "
-                   f"and the run selected {', '.join(expected)}")
-for record in records:
-    name, result, exits, cause = record["id"], record["result"], record["proof_exits"], record.get("miss_cause")
-    declared = store.get(name, {}).get("miss_cause")
-    if exits != {"head": 0, "plant": 1}:
-        reasons.append(f"{name}: the proof's exits are {exits}, not 0 on the head and 1 on the plant")
-    if result == "missed":
-        if declared is None or cause != declared:
-            reasons.append(f"{name}: the miss carries the cause {cause}, and the plant's record declares {declared}")
-    elif result != "caught":
-        reasons.append(f"{name}: {result} ({record['reason']})")
-    lines.append(f"- `{name}`: {result} ({record['reason']}); proof exits {exits}"
-                 + (f"; declared cause `{cause.get('cause')}`" if result == "missed" and isinstance(cause, dict) else ""))
-if code != 0:
-    reasons.append(f"the plant runner exited {code}")
-caught = sum(record["result"] == "caught" for record in records)
-with open(summary, "a", encoding="utf-8") as out:
-    out.write("\n".join([
-        f"### Plants: red (runner exit {code})" if reasons else
-        f"### Plants: credited, {caught} of {len(records)} caught, {len(records) - caught} missed with their "
-        f"declared cause (runner exit {code})",
-        f"- {score['sentence']}; selected: {', '.join(selected) or 'the whole store'}; {workers} workers; "
-        f"campaign sha256 {score['settings']['campaign_sha256']}",
-        *lines]) + "\n")
-print("; ".join(reasons))
-sys.exit(1 if reasons else 0)
-PY
-  ) || fail "the plant score is not credited: ${reason:-the judge read no score it could judge; see score.json}"
+  place=$(sed -n '/^work: /{s///p;q;}' "$EVIDENCE/runner-err.txt")
+  reason=$(bash scripts/tool.sh plant-runner judge --score="$EVIDENCE/score.json" --work="$place" \
+    --summary="$GITHUB_STEP_SUMMARY" --runner-exit="$code" --workers="$workers" "${selected[@]}") \
+    || fail "the plant score is not credited: ${reason:-the judge read no score it could judge; see score.json}"
 }
 
 # Says whether the plant lane is due for the change from the merge base of $1 (by default origin/main) and HEAD to
@@ -2577,10 +2634,26 @@ PY
 # the whole store due and the lane's run shows the runner's refusal. A changed file under a plant's directory, one that
 # a plant's record names in `files`, or the file that holds its proof makes that plant due. A record names its
 # proof by test ID, and the runner reruns it in its record's `target`, else in the library: the proof's file is the one that
-# `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from a root of that crate, through
-# each `mod` declaration and each `#[path]`, as the compiler looks a module up. A proof whose module path the
-# crate does not declare, or whose files cannot be read, is selected by `files` alone. Where the change touches
-# that library, the proof's file is also the one the walk reaches in the merge base's tree, so a removed proof
+# `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from that target's root, through
+# each `mod` declaration and each `#[path]`, as the compiler looks a module up. A record without a `target` walks
+# from the library's and the binary's roots. The root of a record's `target` is the `path` of the `[[test]]`
+# table of that name in the crate's manifest, read in Git's spelling of the path, or for a table without `path`
+# the one of `tests/<target>.rs` and `tests/<target>/main.rs` that is a file. The rule reads a table's `name`
+# when the stripped line exactly matches `name = ` followed by `json.dumps(target)`, as
+# `name = "net_unit"`, and its `path` where it is a basic string alone on its line behind a bare or quoted key.
+# A changed root file of a
+# record's `target` makes its plant due, and so does a table of that target whose stripped lines, full-line
+# comments and blank lines apart, differ between the merge base's manifest and the checkout's. Where the rule
+# finds no such table in the merge base or in the checkout, cannot read the table's `path`, or finds no regular file at
+# the root, a link there counting as none, every change under the crate makes that plant due, and the line says that the
+# table cannot be read. If the walk cannot resolve the proof in a tree, `place` returns `None` for that tree's
+# proof file. A record with a `target` whose proof the walk resolves in neither tree is due for every change
+# under the crate. Changes to `files`, the plant directory, the target root, or the target table can still make the
+# plant due. The walk follows the first route to the proof's module regardless of `cfg` conditions. A change to a
+# file on an alternate `cfg_attr` route makes the plant due only if another selection rule matches. For a test
+# supplied through `include!`, the walk identifies the including module's file as the proof file. The lane
+# extracts the merge base's links only within the crate's `src`. Where the change touches
+# that crate, the proof's file is also the one the walk reaches in the merge base's tree, so a removed proof
 # file makes its plant due, and so does a changed declaration that moves the proof's module to another file or
 # cuts it off: the two trees then give the proof another file, and the line says which. A path of four parts
 # or more in a directory of the store that the checkout no longer holds, as a removed plant's, makes nothing due.
@@ -2590,7 +2663,7 @@ plants_due() {
   git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
     || { echo "plants-due: $base names no commit" >&2; exit 2; }
   python3 - "$base" "${PLANTS_STORE_FILES[@]}" <<'PY'
-import importlib.util, io, json, shlex, subprocess, sys, tarfile, tempfile
+import importlib.util, io, json, os, re, shlex, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
 base, store_wide = sys.argv[1], sys.argv[2:]
@@ -2601,7 +2674,7 @@ store = {}
 for path in sorted(root.glob("*/plant.json")):
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         continue
     if isinstance(record, dict) and isinstance(record.get("files"), list) and isinstance(record.get("proof"), str):
         store[path.parent.name] = record
@@ -2611,32 +2684,46 @@ spec.loader.exec_module(receipts)
 top, library = receipts.ROOT.resolve(), "crates/kestrike"
 
 
-def proof_file(proof, tree):
+def place(plant, tree):
+    """The proof's file in `tree`, and for a record with a `target` its root in `tree` and its `[[test]]` table's lines."""
+    target, manifest, root, table, held = plant.get("target"), tree / library / "Cargo.toml", None, None, None
     try:
-        found = next((walked for source in receipts.target_roots(tree / library)
-                      if (walked := receipts.module_walk(source, proof.split("::")[:-1], tree / library))), None)
-    except receipts.Unreadable:
-        return None
-    return found and found[0].relative_to(tree).as_posix()
+        text = manifest.read_text(encoding="utf-8", errors="replace") if isinstance(target, str) and manifest.is_file() else ""
+        tables = ([line.strip() for line in block.split("\n") if line.strip() and not line.lstrip().startswith("#")]
+                  for block in re.split(r"^[ \t]*\[", text, flags=re.M) if block.startswith("[test]]"))
+        table = next((lines for lines in tables if f"name = {json.dumps(target)}" in lines), None)
+        paths = [line.partition("=")[2].strip() for line in table or () if re.match(r"""["']?path["']?\s*=""", line)]
+        named = [found for found in [json.loads(paths[0])] if isinstance(found, str)] if paths else [] if any(line[:1] in "\"'" for line in table or ()) else [f"tests/{target}.rs", f"tests/{target}/main.rs"]
+        roots = [path for found in named if (tree / (path := os.path.normpath(f"{library}/{found}"))).is_file() and not (tree / path).is_symlink()]
+        root = roots[0] if table and len(paths) < 2 and len(roots) == 1 else None
+    except (receipts.Unreadable, OSError, ValueError, RecursionError): pass
+    try:
+        held = next((walked for source in ([tree / root] if root else receipts.target_roots(tree / library))
+                     if (walked := receipts.module_walk(source, plant["proof"].split("::")[:-1], tree / library))), None)
+    except receipts.Unreadable: pass
+    return held and held[0].relative_to(tree).as_posix(), root, table
 
 
-proofs = {name: {proof_file(plant["proof"], top)} for name, plant in store.items()}
-# A removed file is no file of the checkout's walk, and a changed declaration can move a proof's module or cut it
-# off with its file untouched. So where the change touches the library, each proof's file is also the one the
-# merge base's tree gives it, and `moved` holds the plants whose proof the two trees give another file.
+proofs = {name: [place(plant, top)] for name, plant in store.items()}
+# The merge-base walk can locate a proof whose file was deleted or whose module declaration changed. For changes
+# under `library`, compare each proof's place with its place at the merge base. `moved` also flags a `target` that lacks a root.
 moved = {}
-if any(path.startswith(f"{library}/src/") for path in changed):
+if any(path.startswith(f"{library}/") for path in changed):
     held = subprocess.run(["git", "merge-base", base, "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    packed = subprocess.run(["git", "archive", held, "--", f"{library}/src"], capture_output=True, check=False)
+    packed = subprocess.run(["git", "archive", held, "--", library], capture_output=True, check=False)
     with tempfile.TemporaryDirectory() as before:
         if packed.returncode == 0:
             with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as tree:
-                tree.extractall(before, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+                tree.extractall(before, [entry for entry in tree if not entry.issym() or entry.name.startswith(f"{library}/src/")], **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
         for name, plant in store.items():
-            was, now = proof_file(plant["proof"], Path(before).resolve()), next(iter(proofs[name]))
-            if was != now:
-                moved[name] = f"the proof's file was {was or 'none'} and is {now or 'none'}"
-            proofs[name].add(was)
+            was, now = place(plant, Path(before).resolve()), proofs[name][0]
+            if plant.get("target") is not None and not (was[1] and now[1]):
+                moved[name] = f"the manifest's table of the test target {plant['target']} cannot be read"
+            elif was[0] != now[0] or plant.get("target") is not None and not now[0]:
+                moved[name] = f"the proof's file was {was[0] or 'none'} and is {now[0] or 'none'}"
+            elif was != now:
+                moved[name] = f"the manifest's table of the test target {plant['target']} changed"
+            proofs[name].append(was)
 whole, due = [], {}
 for path in changed:
     parts = Path(path).parts
@@ -2648,7 +2735,7 @@ for path in changed:
     elif parts[:2] == root.parts and (Path(path).exists() or (root / parts[2]).is_dir()):
         whole.append(path)
     for name, plant in store.items():
-        if path in plant["files"] or path in proofs[name]:
+        if path in plant["files"] or any(path in found[:2] for found in proofs[name]):
             due.setdefault(name, []).append(path)
 for name, change in moved.items():
     due.setdefault(name, [change])
