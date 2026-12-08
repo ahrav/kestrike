@@ -1,0 +1,244 @@
+//! These tests exercise the catalog's record checks with small inventory, workflow, and crate
+//! fixtures.
+
+use std::fs;
+
+use super::catalog::{Catalog, workflow_jobs};
+use crate::json::{self, Integer, Text, Value};
+use crate::paths::tests::Scratch;
+
+const WORKFLOW: &str = "\
+name: checks
+jobs:
+  rust-gate:
+    needs: [workspace, asan]
+    timeout-minutes: 5
+  workspace:
+    timeout-minutes: 40
+    steps:
+      - name: Suite
+        run: timeout --kill-after=30s 20m cargo test
+      - name: Credit
+        if: always()
+        run: bash scripts/tool.sh verify-receipts credit --job workspace --evidence evidence
+      - name: Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+  asan:
+    timeout-minutes: 15
+    steps:
+      - run: timeout --kill-after=5s 10m true
+  workspace:
+    needs: rust-gate
+";
+
+#[test]
+fn a_job_reads_its_needs_timeout_budget_upload_and_credit_from_its_lines() {
+    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let names: Vec<_> = jobs
+        .iter()
+        .map(|(name, _)| name.to_str().unwrap())
+        .collect();
+    assert_eq!(names, ["rust-gate", "workspace", "asan"]);
+    let (_, gate) = &jobs[0];
+    assert_eq!(gate.needs, [Text::from("workspace"), Text::from("asan")]);
+    let (_, workspace) = &jobs[1];
+    assert_eq!(workspace.needs, [Text::from("rust-gate")]);
+    assert_eq!(workspace.timeout, Some(Integer::from(40u64)));
+    assert_eq!(workspace.budget, Integer::from(20u64));
+    assert!(workspace.upload && workspace.credit);
+    let (_, asan) = &jobs[2];
+    assert_eq!(asan.budget, Integer::from(10u64));
+    assert!(!asan.upload && !asan.credit);
+}
+
+#[test]
+fn a_credit_step_needs_the_tool_s_name_and_if_always() {
+    let unconditional = WORKFLOW.replace(
+        "        if: always()\n        run: bash",
+        "        run: bash",
+    );
+    assert!(!workflow_jobs(&unconditional).unwrap()[1].1.credit);
+    let script = WORKFLOW.replace(
+        "tool.sh verify-receipts credit",
+        "verify-receipts.py credit",
+    );
+    assert!(!workflow_jobs(&script).unwrap()[1].1.credit);
+}
+
+#[test]
+fn a_workflow_without_its_jobs_line_is_a_value_error() {
+    let fault = workflow_jobs("name: checks\n  workspace:\n").unwrap_err();
+    assert_eq!(fault.to_string(), "ValueError: 'jobs:' is not in list");
+}
+
+const INVENTORY: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
+  "ordinary": {"k": {"required": {"lib": {"catalog": true, "tests": ["m::t", "m::u"]}},
+                      "ignored": {"lib": ["m::skip"]}}}}"#;
+
+const SOURCE: &str =
+    "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n\n    fn u() {}\n}\n";
+
+fn judged(catalog: &str) -> Vec<(String, String, String)> {
+    let top = Scratch::new("catalog-refusals");
+    let source = top.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("lib.rs"), SOURCE).unwrap();
+    fs::write(
+        top.0.join("crates/k/Cargo.toml"),
+        "[package]\nname = \"k\"\n",
+    )
+    .unwrap();
+    let inventory = json::parse(INVENTORY).unwrap();
+    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let mut judge = Catalog::new(&top.0, &inventory, &[], &[]);
+    let refusals = judge
+        .refusals(&json::parse(catalog).unwrap(), &jobs)
+        .unwrap();
+    refusals
+        .into_iter()
+        .map(|refusal| {
+            let record = match refusal.record {
+                Value::String(text) => text.to_str().unwrap().to_owned(),
+                other => json::line(&other),
+            };
+            (
+                refusal.code.to_owned(),
+                record,
+                refusal.reason.to_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn record(id: &str, job: &str, tests: &str, controls: &str, reference: &str) -> String {
+    format!(
+        r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}",
+            "tests": {tests}, "controls": {controls}, "reference": "{reference}"}}"#
+    )
+}
+
+#[test]
+fn each_record_check_refuses_under_its_own_code_in_record_order() {
+    let records = [
+        record(
+            "a",
+            "workspace",
+            r#"["m::t"]"#,
+            r#"[{"test": "m::t", "violation": "assert!(true)"}]"#,
+            "r",
+        ),
+        record("a", "workspace", r#"["m::t"]"#, "[]", "r"),
+        record(
+            "b",
+            "nojob",
+            r#"["m::u"]"#,
+            r#"[{"test": "m::t", "violation": "never"}, {"test": "m::t", "violation": " "}]"#,
+            " ",
+        ),
+        "5".to_owned(),
+        record("c", "workspace", r#"["m::skip", "x::y"]"#, "[]", "r"),
+    ];
+    let catalog = format!(
+        r#"{{"baseline": "b0", "records": [{}]}}"#,
+        records.join(", ")
+    );
+    let refused = judged(&catalog);
+    let rows: Vec<(&str, &str, &str)> = refused
+        .iter()
+        .map(|(code, record, reason)| (code.as_str(), record.as_str(), reason.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "baseline-mismatch",
+                "null",
+                "catalog baseline 'b0', inventory b1"
+            ),
+            ("duplicate-record", "a", "id repeats an earlier record"),
+            ("missing-job", "b", "job 'nojob' is not a workflow job"),
+            (
+                "nonexistent-test",
+                "b",
+                "m::u is no #[test] fn under its module path in the k sources"
+            ),
+            (
+                "missing-violation",
+                "b",
+                "'never' is absent from the attributes and body of m::t"
+            ),
+            (
+                "missing-violation",
+                "b",
+                "control m::t names no violation text"
+            ),
+            (
+                "missing-reference",
+                "b",
+                "the record names no independent reference"
+            ),
+            (
+                "malformed-record",
+                "3",
+                "needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']"
+            ),
+            ("ignored-required-test", "c", "m::skip is a declared ignore"),
+            (
+                "nonexistent-test",
+                "c",
+                "x::y is not in the inventory for job workspace"
+            ),
+            (
+                "gate-structure",
+                "asan",
+                "job asan needs timeout-minutes at least 20"
+            ),
+            (
+                "gate-structure",
+                "asan",
+                "job asan lacks an evidence upload with if: always() and if-no-files-found: error"
+            ),
+            (
+                "gate-structure",
+                "asan",
+                "job asan lacks a verify-receipts credit step under if: always()"
+            ),
+            (
+                "missing-job",
+                "qemu",
+                "the enveloped domain qemu has no workflow job"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_credited_job_that_no_record_names_is_an_uncovered_lane() {
+    let catalog = format!(
+        r#"{{"baseline": "b1", "records": [{}]}}"#,
+        record(
+            "a",
+            "other",
+            "[]",
+            r#"[{"test": "m::t", "violation": "x"}]"#,
+            "r"
+        )
+    );
+    let refused = judged(&catalog);
+    let uncovered: Vec<_> = refused
+        .iter()
+        .filter(|(code, ..)| code == "uncovered-lane")
+        .collect();
+    assert_eq!(
+        uncovered,
+        [&(
+            "uncovered-lane".to_owned(),
+            "workspace".to_owned(),
+            "no record names the credited lane workspace; its credit step would credit nothing"
+                .to_owned()
+        )]
+    );
+}

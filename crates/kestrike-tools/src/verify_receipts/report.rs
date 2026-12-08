@@ -24,9 +24,9 @@ pub(super) fn string(text: &str) -> Value {
     Value::String(text.into())
 }
 
-fn header(code: u8, refusals: Vec<Value>) -> Object {
+fn header(command: &str, code: u8, refusals: Vec<Value>) -> Object {
     let mut doc = Object::new();
-    doc.insert("command", string("gate"));
+    doc.insert("command", string(command));
     doc.insert("code", Value::Integer(u64::from(code).into()));
     doc.insert("credited", Value::Bool(code == 0));
     doc.insert("refusals", Value::Array(refusals));
@@ -47,7 +47,11 @@ impl Output {
     }
 
     pub fn crash(reason: String) -> Self {
-        let mut doc = header(CRASH, vec![]);
+        Self::crashed("gate", reason)
+    }
+
+    pub fn crashed(command: &str, reason: String) -> Self {
+        let mut doc = header(command, CRASH, vec![]);
         doc.insert("crash", Value::String(reason.into()));
         Self {
             code: CRASH,
@@ -57,6 +61,10 @@ impl Output {
     }
 
     pub fn report(refusals: Vec<Refusal>, extra: Object) -> Self {
+        Self::emit("gate", refusals, extra)
+    }
+
+    pub fn emit(command: &str, refusals: Vec<Refusal>, extra: Object) -> Self {
         let code = u8::from(!refusals.is_empty());
         let mut stderr = String::new();
         let rows = refusals
@@ -71,7 +79,7 @@ impl Output {
                 Value::Object(row)
             })
             .collect();
-        let mut doc = header(code, rows);
+        let mut doc = header(command, code, rows);
         for (key, value) in extra.into_members() {
             doc.insert(key, value);
         }
