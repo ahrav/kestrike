@@ -1,0 +1,7 @@
+pub struct café {
+    pub x: u8,
+}
+pub struct tea {
+    pub naïve: u8,
+    pub y: u8,
+}
