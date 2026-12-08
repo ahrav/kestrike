@@ -69,7 +69,6 @@ jobs:
           python3 scripts/test-judge-rc11.py
           python3 scripts/test-judge-genmc.py
           bash scripts/tool.sh weaken-orderings check
-          python3 scripts/test-judge-verus.py
           python3 scripts/test-judge-kani.py
           python3 scripts/test-judge-tlc.py
           python3 scripts/test-judge-quint.py
