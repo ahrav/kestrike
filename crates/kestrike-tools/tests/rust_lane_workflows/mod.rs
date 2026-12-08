@@ -331,10 +331,14 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
          needs: quint-shard\n",
         join,
     );
+    assert_in(
+        "      - name: Pinned toolchains\n        run: >-\n          exec timeout --kill-after=60s 10m\n          bash scripts/rust-lane.sh toolchains\n",
+        before(join, "      - name: Judge all Quint shards\n"),
+    );
     assert_eq!(
         lane_calls(join).collect::<Vec<_>>(),
-        ["summary"],
-        "the join runs no case"
+        ["toolchains", "summary"],
+        "the join installs the toolchain and runs no case"
     );
     assert_eq!(find_all(r"timeout-minutes: (\d+)", join).len(), 1, "{join}");
     let refused = "      - name: Raw shards of a refused judgment\n        if: failure() && steps.prepare.outputs.path != ''\n";

@@ -1153,7 +1153,7 @@ def runner_cases(job):
     if PASS_CASES is not None and job in PASS_CASES:
         return PASS_CASES[job]
     cases = ({case.name: case for case in load_tlc_runner().cases()} if job == "tlc" else
-             judge_call(job, lambda judge: {case.name: case for case in judge.runner().cases()}))
+             judge_call(job, lambda judge: judge.runner_cases()))
     if PASS_CASES is not None:
         PASS_CASES[job] = cases
     return cases

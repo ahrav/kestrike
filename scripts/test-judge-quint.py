@@ -600,29 +600,27 @@ class JudgeQuint(unittest.TestCase):
         self.assertEqual((code, stdout), (judge_quint.TOOL_FAILURE, ""))
         self.assertIn("cannot be resolved", stderr)
 
-    def test_a_runner_that_fails_to_load_is_a_tool_failure(self):
+    def test_a_bad_roster_or_failed_runner_reload_is_a_tool_failure(self):
         self.write()
-        broken = Path(self.temp.name) / "broken.py"
-        for error in ("ImportError('no family module')", "NameError('undefined')", "SyntaxError('invalid syntax')"):
-            with self.subTest(error=error):
-                broken.write_text(f"raise {error}\n")
-                with mock.patch.object(judge_quint, "runner", lambda: judge_quint.load("broken_runner", broken)):
-                    report, receipt = judge_quint.derive(self.evidence, "0" * 40)
-                    code, stdout, stderr = self.print_pins()
+        failed = subprocess.CalledProcessError(2, ["quint-check", "cases"], stderr=b"listing refused\n")
+        duplicate = json.dumps([vars(CASES["safety"])] * 2).encode()
+        for output, error, reason in ((None, failed, "quint-check cases exited 2: listing refused"),
+                                      (b"[", None, "quint-check cases: Expecting value"),
+                                      (duplicate, None, "the runner declares ['safety'] more than once")):
+            with self.subTest(reason=reason), mock.patch.object(subprocess, "check_output",
+                                                                return_value=output, side_effect=error):
+                report, receipt = judge_quint.derive(self.evidence, "0" * 40)
+                code, stdout, stderr = self.print_pins()
                 self.assertEqual((report["code"], receipt["executions"]), (judge_quint.TOOL_FAILURE, 0))
-                self.assertIn(f"{broken} fails to load: {error.split('(')[0]}", report["reason"])
+                self.assertIn(reason, report["reason"])
                 self.assertEqual((code, stdout), (judge_quint.TOOL_FAILURE, ""))
-                self.assertIn("fails to load", stderr)
+                self.assertIn(reason, stderr)
+        broken = Path(self.temp.name) / "broken.py"
         broken.write_text("raise ImportError('no family module')\n")
-        calls = []
-
-        def second_load_fails():
-            calls.append(None)
-            return CHECK if len(calls) <= 2 else judge_quint.load("broken_runner", broken)
-
-        with mock.patch.object(judge_quint, "runner", second_load_fails):
+        calls = iter((CHECK, None))
+        with mock.patch.object(judge_quint, "runner",
+                               lambda: next(calls) or judge_quint.load("broken_runner", broken)):
             report, receipt = judge_quint.derive(self.evidence, "0" * 40)
-        self.assertEqual(len(calls), 3)
         self.assertEqual((report["code"], receipt["executions"]), (judge_quint.TOOL_FAILURE, 0))
         self.assertIn("fails to load: ImportError", report["reason"])
 

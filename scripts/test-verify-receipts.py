@@ -599,38 +599,27 @@ class VerifyReceipts(unittest.TestCase):
                 self.assertEqual([r["code"] for r in refusals], ["missing-violation"])
                 self.assertIn("mutant-reuse-epoch", refusals[0]["reason"])
 
-    def test_a_quint_runner_that_fails_to_load_is_a_crash_with_a_report(self):
-        """A Quint control's text comes from the runner's cases, so a runner the judge cannot load leaves admission
-        without a verdict: `control_text` raises `Crash`, and `admit` reports the crash under its own code. The control
-        is a declared case no record cites, so its text is read from the runner and from no earlier read. A pass that
-        loaded the committed runner first keeps none of its cases once it ends, whether it returns or crashes."""
+    def test_a_quint_roster_failure_is_a_crash_with_a_report(self):
+        """An uncached Quint control reads the roster. A failed listing leaves admission without a verdict."""
         quint = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "quint" and r["controls"]]}
         verify.admit(quint, INVENTORY, JOBS)
         self.assertIsNone(verify.PASS_CASES)
-        judge = verify.load_script("judge_quint", verify.CHECKER_JUDGES["quint"])
         cited = {control["test"] for record in CATALOG["records"] for control in record["controls"]}
         uncited = next(name for name in read_json(verify.CHECKER_JOBS["quint"])["tests"] if name not in cited)
         record = next(i for i, r in enumerate(CATALOG["records"]) if r["id"] == "q1-handshake-identity-safety")
         catalog = copy.deepcopy(CATALOG)
         catalog["records"][record]["controls"][0] = {"test": uncited, "violation": "violation"}
-        models = self.dir / "quint"
-        models.mkdir()
-
-        def load_script(name, path, load_script=verify.load_script):
-            return judge if name == "judge_quint" else load_script(name, path)
-
-        with mock.patch.object(judge, "MODELS", models), mock.patch.object(verify, "load_script", load_script), \
-                mock.patch.dict(sys.modules):
-            for error in ("FileNotFoundError('no family module')", "ValueError('no such action')",
-                          "KeyError('no such mutant')"):
-                (models / "check.py").write_text(f"raise {error}\n")
-                with self.subTest(error=error), self.assertRaisesRegex(
-                        verify.Crash, rf"check\.py fails to load: {re.escape(error)}"):
-                    verify.control_text(uncited, "quint")
+        argv = ["bash", "scripts/tool.sh", "quint-check", "cases"]
+        failed = subprocess.CalledProcessError(2, argv, output=b"[]", stderr=b"the roster is unavailable\n")
+        reason = "quint-check cases exited 2: the roster is unavailable"
+        with mock.patch.object(subprocess, "check_output", side_effect=failed) as listing:
+            with self.assertRaisesRegex(verify.Crash, reason):
+                verify.control_text(uncited, "quint")
             code, report = self.main_with_catalog(catalog, "admit")
+        self.assertEqual([call.args[0] for call in listing.call_args_list], [argv, argv])
         self.assertIsNone(verify.PASS_CASES)
         self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
-        self.assertIn("check.py fails to load: KeyError('no such mutant')", report["crash"])
+        self.assertIn(reason, report["crash"])
 
     def test_a_tlc_runner_that_fails_to_load_is_a_crash_with_a_report(self):
         """A TLC control's text comes from the runner's cases, so a runner the judge cannot load leaves admission
