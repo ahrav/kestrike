@@ -1,4 +1,7 @@
 #![cfg(target_os = "linux")]
+//! Cases of the workspace lane's build steps, listings, build record and suite runner. Most cut
+//! their lines out of `scripts/rust-lane.sh` and run them in a [`Lane`] over a stand-in Cargo that
+//! is a shell file; the whitespace case runs the whole lane and then the pinned stable's Cargo.
 
 use std::fs::{self, File, FileTimes};
 use std::os::unix::fs::{MetadataExt, symlink};
@@ -6,15 +9,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::fis_support::absent;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::Lane;
-use crate::rust_lane::suite::{
-    RUSTC, absent, await_untracked, body, first, functions, made, script,
-};
-use crate::rust_lane_deadline::tracked;
+use crate::rust_lane::suite::{RUSTC, body, first, made};
+use crate::rust_lane_deadline::{await_untracked, cut, lane_script, tracked};
 use crate::rust_lane_workflows::workflow::workflow_jobs;
+use kestrike_tools::json::{self, Text, Value};
 
+/// The seconds one minute of a deadline lasts in the listing lane's cut lines, so the listing
+/// cases wait seconds where the lane waits minutes.
 const LISTING_MINUTE: u64 = 10;
 
 type Case<'a> = (&'a str, Vec<(&'a str, String)>, Vec<(String, bool)>);
@@ -37,7 +42,7 @@ fn bash(lane: &Lane, program: &str) -> Command {
 
 #[test]
 fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_another_count() {
-    let script = script();
+    let script = lane_script();
     let bound = body(&script, "compiler_bound");
     let mib: u64 = first(r"(?m)^COMPILER_PEAK_MIB=(\d+)$", &script)[1]
         .parse()
@@ -56,6 +61,8 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
     let no_row =
         "no peak resident memory recorded for a test process named cargo in second-peak.txt"
             .to_owned();
+    // Each case gives a name, the records of the steps that have one, and for each step the line
+    // the check prints and whether it fails; a missing record's line ends with the system's reason.
     let cases: [Case<'_>; 4] = [
         (
             "at the bound",
@@ -138,6 +145,8 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
                 .filter(|line| line.starts_with("summary: "))
                 .map(|line| (*line).to_owned())
                 .collect();
+            // A step the lane passes prints its line in its output and in its summary; a step it
+            // fails prints its line once, through `fail`.
             let shown_lines = if failed {
                 &logged[..logged.len() - 1]
             } else {
@@ -197,17 +206,48 @@ fn record(lane: &Lane) -> PathBuf {
 fn messages(lane: &Lane) -> Vec<String> {
     let deps = lane.path("deps");
     let deps = deps.display();
+    let file = |name: &str| json::line(&Value::String(Text::from(format!("{deps}/{name}"))));
     [("libc", false, "89ab"), ("kestrike", false, "0123abcd"), ("kestrike", true, "4567")]
         .iter()
         .map(|(name, test, digits)| {
+            let (rlib, rmeta) = (
+                file(&format!("lib{name}-{digits}.rlib")),
+                file(&format!("lib{name}-{digits}.rmeta")),
+            );
             format!(
                 "{{\"reason\": \"compiler-artifact\", \"target\": {{\"name\": \"{name}\", \"kind\": [\"lib\"]}}, \
-                 \"profile\": {{\"test\": {test}}}, \"filenames\": [\"{deps}/lib{name}-{digits}.rlib\", \
-                 \"{deps}/lib{name}-{digits}.rmeta\"]}}"
+                 \"profile\": {{\"test\": {test}}}, \"filenames\": [{rlib}, {rmeta}]}}"
             )
         })
         .collect()
 }
+
+/// The first call of a selection, the words ahead of `--no-run` or `--`, sleeps `compile` seconds
+/// and leaves a mark of the selection in `$state`, so a later call of the same selection skips the
+/// sleep.
+const LISTING_CARGO: &str = r#"printf '%s\n' "$*" >> "$state/calls"
+selection=()
+for argument; do
+  case $argument in --no-run | --) break ;; esac
+  selection+=("$argument")
+done
+built=$state/built-$(printf '%s' "${selection[*]}" | sha256sum | cut -c1-16)
+if [ ! -e "$built" ]; then
+  echo "   Compiling member v0.1.0"
+  sleep "$compile"
+  touch "$built"
+fi
+case " $* " in *" --message-format=json-render-diagnostics "*) printf '%s\n' "${messages[@]}" ;; esac
+echo "    Finished the test profile"
+case " $* " in
+  *" --no-run "*) exit 0 ;;
+  *" -- --list --ignored "*) printf '\n0 tests, 0 benchmarks\n'; exit 0 ;;
+  *" -- --list "*)
+    while [ "$hang" = 1 ]; do sleep 0.1; done
+    printf 'member::a_case: test\n\n1 test, 0 benchmarks\n'; exit 0 ;;
+esac
+echo "unexpected cargo $*" >&2; exit 97
+"#;
 
 /// `listing_lane` runs the lane's lines between its clippy step and its `listings`, then the lines
 /// of `listings` ahead of the listing judge, all cut from the lane script and stripped of comment
@@ -217,14 +257,14 @@ fn messages(lane: &Lane) -> Vec<String> {
 /// listing prints one case, a listing of the ignored cases none, and with `hang` a listing prints
 /// nothing until it is stopped. The lines' shell writes its `SECONDS` to `seconds` at its end.
 fn listing_lane(compile: u64, hang: bool) -> Listed {
-    let script = script();
+    let script = lane_script();
     let (lines, _) = listing_limits(&script);
     let listed = first(
         r"(?s)\nlistings\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py listing ",
         &script,
     )[1]
     .to_owned();
-    let cut = functions(
+    let cut = cut(
         &script,
         &[
             "stop_group",
@@ -274,19 +314,10 @@ fn listing_lane(compile: u64, hang: bool) -> Listed {
         .map(|message| shell_word(Path::new(message)))
         .collect();
     let cargo = format!(
-        "#!/usr/bin/env bash\nstate={}\nprintf '%s\\n' \"$*\" >> \"$state/calls\"\nselection=()\n\
-         for argument; do\n  case $argument in --no-run | --) break ;; esac\n  selection+=(\"$argument\")\ndone\n\
-         built=$state/built-$(printf '%s' \"${{selection[*]}}\" | sha256sum | cut -c1-16)\n\
-         if [ ! -e \"$built\" ]; then\n  echo \"   Compiling member v0.1.0\"\n  sleep {compile}\n  touch \"$built\"\nfi\n\
-         case \" $* \" in *\" --message-format=json-render-diagnostics \"*) printf '%s\\n' {} ;; esac\n\
-         echo \"    Finished the test profile\"\ncase \" $* \" in\n  *\" --no-run \"*) exit 0 ;;\n\
-         \x20 *\" -- --list --ignored \"*) printf '\\n0 tests, 0 benchmarks\\n'; exit 0 ;;\n\
-         \x20 *\" -- --list \"*)\n    while [ {} = 1 ]; do sleep 0.1; done\n\
-         \x20   printf 'member::a_case: test\\n\\n1 test, 0 benchmarks\\n'; exit 0 ;;\nesac\n\
-         echo \"unexpected cargo $*\" >&2; exit 97\n",
+        "#!/usr/bin/env bash\nstate={}\ncompile={compile}\nhang={}\nmessages=({})\n{LISTING_CARGO}",
         shell_word(&state),
-        quoted.join(" "),
         u8::from(hang),
+        quoted.join(" "),
     );
     executable(&lane.bin().join("cargo"), &cargo);
     let mut command = bash(&lane, &program);
@@ -314,7 +345,7 @@ fn stable_calls(builds: &[&str], listings: &[&str]) -> Vec<String> {
 
 #[test]
 fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listings() {
-    let (_, minutes) = listing_limits(&script());
+    let (_, minutes) = listing_limits(&lane_script());
     let listed = listing_lane(minutes * LISTING_MINUTE + 2, false);
     let shown = format!("{}{}", listed.ran.stdout, listed.ran.stderr);
     assert_eq!(listed.ran.code, Some(0), "{shown}");
@@ -387,14 +418,14 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         format!("{finished}\n0 tests, 0 benchmarks\n")
     );
     assert!(
-        absent(lane.path("evidence/exit.txt")),
+        absent(&lane.path("evidence/exit.txt")),
         "a step reached its deadline"
     );
 }
 
 #[test]
 fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
-    let (lines, minutes) = listing_limits(&script());
+    let (lines, minutes) = listing_limits(&lane_script());
     let build_minutes: u64 = first(r"(?m)^  step build deadline (\d+)m ", &lines)[1]
         .parse()
         .expect("a count");
@@ -425,6 +456,8 @@ fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
         "{:?}",
         listed.spent
     );
+    // The stand-in build steps sleep no time, so a listing stopped at its own deadline ends the
+    // lane's run at or after `limit` seconds and before `build` seconds.
     assert!(
         listed.spent < Duration::from_secs(build),
         "the listing was stopped at the build's deadline: {:?}",
@@ -440,7 +473,7 @@ fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
 
 #[test]
 fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took() {
-    let (lines, minutes) = listing_limits(&script());
+    let (lines, minutes) = listing_limits(&lane_script());
     let step =
         regex::Regex::new(r"(?m)^  step (\S+) deadline (\d+)m ").expect("the pattern compiles");
     let mut limits: Vec<(String, u64)> = step
@@ -507,7 +540,10 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
         .trim_end()
         .parse()
         .expect("the lines state their seconds");
-    let sum: u64 = took.iter().map(|(_, seconds, _)| seconds).sum();
+    let sum = took
+        .iter()
+        .try_fold(0u64, |sum, (_, seconds, _)| sum.checked_add(*seconds))
+        .expect("the steps' seconds sum inside a u64");
     assert!(
         sum <= whole,
         "a later step states the compile again: {sum} of {whole}"
@@ -516,7 +552,7 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
 
 #[test]
 fn the_lane_fails_where_its_build_names_two_libraries_of_the_kernel_crate_or_none() {
-    let (lines, _) = listing_limits(&script());
+    let (lines, _) = listing_limits(&lane_script());
     let lookup = first(r"(?s)\n(  record=\$\(python3 -c .*?\n)  cp -p ", &lines)[1].to_owned();
     let lane = Lane::new();
     let given = messages(&lane);
@@ -558,7 +594,7 @@ fn the_lane_fails_where_its_build_names_two_libraries_of_the_kernel_crate_or_non
 
 #[test]
 fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its_bound() {
-    let script = script();
+    let script = lane_script();
     let lane_text = body(&script, "workspace");
     let run = "\n  runner_variable\n  RUN=(env \"$RUNNER=scripts/peak-rss.py run\" PEAK_RSS_RECORD=\"$EVIDENCE/peak-rss.txt\" \
                WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\"\n    \"${STABLE_CARGO[@]}\" test --locked --workspace \
@@ -646,7 +682,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
 
 #[test]
 fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_reason() {
-    let script = script();
+    let script = lane_script();
     let lane_text = body(&script, "workspace");
     let call = first(r#"\n  ([^\n]+)\n  RUN=\(env "\$RUNNER="#, lane_text)[1].to_owned();
     assert!(call.contains("runner_variable"), "{call}");
@@ -677,7 +713,7 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
         let rustc = lane.bin().join("rustc");
         fs::remove_file(&rustc).expect("the lane's rustc is removed");
         executable(&rustc, &format!("#!/usr/bin/env bash\n{stand_in}\n"));
-        let _ = fs::remove_file(lane.path("summary.md"));
+        cleared(&lane.path("summary.md"));
         let ran = lane.run(bash(&lane, &program));
         assert_eq!(ran.code, Some(1), "{case}: {}", ran.stderr);
         first(&format!(r"\A::error::{reason}\z"), &ran.stdout);
@@ -700,11 +736,10 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
 #[test]
 fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace() {
     let runner = top().join("scripts/peak-rss.py");
-    let named = std::ffi::CString::new(runner.as_os_str().as_encoded_bytes())
-        .expect("the path holds no NUL");
-    // SAFETY: `named` is a NUL-terminated path that outlives the call, which only reads it.
-    let runnable = unsafe { libc::access(named.as_ptr(), libc::X_OK) } == 0;
-    assert!(runnable, "Cargo starts the file as the program");
+    assert!(
+        executable_by_user(&runner),
+        "Cargo starts the file as the program"
+    );
     let cases = [
         ("a space", "check out"),
         ("a no-break space", "check\u{a0}out"),
@@ -712,7 +747,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
     let lane = Lane::new();
     let evidence = lane.path("evidence");
     for (case, name) in cases {
-        let _ = fs::remove_dir_all(&evidence);
+        cleared(&evidence);
         let checkout = lane.path(name);
         made(&checkout);
         let mut command = lane.command("bash");
@@ -742,12 +777,13 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
             .env("RUSTUP_TOOLCHAIN", &stable)
             .env("RUSTUP_AUTO_INSTALL", "0")
             .env("PEAK_RSS_RECORD", &record)
-            .env("CARGO_TARGET_DIR", lane.path("target"));
+            .env("CARGO_TARGET_DIR", lane.path("target"))
+            .env("CARGO_BUILD_BUILD_DIR", lane.path("build"));
     };
     let path = std::env::var_os("PATH").expect("the test process has a PATH");
     let cargo = std::env::split_paths(&path)
         .map(|directory| directory.join("cargo"))
-        .find(|found| found.is_file());
+        .find(|found| found.is_file() && executable_by_user(found));
     let mut probe = Command::new("rustc");
     probe.arg("-vV");
     environment(&mut probe);
@@ -773,7 +809,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
     let cargo = cargo.expect("cargo stands on PATH");
     let value = first(
         r#"\n  RUN=\(env ("\$RUNNER=[^"\n]+") "#,
-        body(&script(), "workspace"),
+        body(&lane_script(), "workspace"),
     )[1]
     .to_owned();
     let variable = format!(
@@ -793,7 +829,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
             "[package]\nname = \"spaced\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
         fs::write(package.join("Cargo.toml"), package_manifest).expect("the package is written");
         fs::write(package.join("src/lib.rs"), member).expect("the member is written");
-        let _ = fs::remove_file(&record);
+        cleared(&record);
         let mut command = Command::new("bash");
         command
             .arg("-c")
@@ -813,4 +849,33 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
         let text = fs::read_to_string(&record).expect("the record reads");
         first(r"\Aspaced-[0-9a-f]+\texit 0\t[0-9]+\n", &text);
     }
+}
+
+/// `cleared` removes the file or directory tree at `path` if present.
+///
+/// # Panics
+///
+/// Where the lookup or the removal fails with an error other than `NotFound`.
+fn cleared(path: &Path) {
+    let removed = match fs::symlink_metadata(path) {
+        Ok(kind) if kind.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    match removed {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            panic!("{}: {error}", path.display())
+        }
+        _ => {}
+    }
+}
+
+/// `executable_by_user` holds where `access(2)` grants the test's real user the right to execute
+/// `path`.
+fn executable_by_user(path: &Path) -> bool {
+    let Ok(named) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    // SAFETY: `named` is a NUL-terminated path that outlives the call, which only reads it.
+    unsafe { libc::access(named.as_ptr(), libc::X_OK) == 0 }
 }

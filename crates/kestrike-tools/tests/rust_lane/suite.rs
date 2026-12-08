@@ -12,22 +12,24 @@
 //! alone with the words behind `--`. Each binary is a shell file that starts this test executable
 //! in the role [`library`] or [`later`], so a binary's file operations are the role's own calls.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::Lane;
-use crate::pre_push_checks::push::top;
+use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{
-    executable, role_needs_its_token, shell_token, shell_word, started_by_shell, waitable,
+    bounded, executable, role_needs_its_token, shell_token, shell_word, started_by_shell, waitable,
 };
+use crate::rust_lane_deadline::{cut, lane_script};
 
 /// The files the lane's listings leave in the evidence ahead of the suite's lines.
 pub(crate) const LISTINGS: [&str; 3] = ["list.txt", "ignored.txt", "selection.json"];
@@ -46,20 +48,19 @@ const LIBRARY_PROCESS: &str = "'kestrike-[0-9a-f]+'";
 /// The variable that names the directory of the roles' tokens, words and attempts.
 const PLACE: &str = "KESTRIKE_RUST_LANE_SUITE_ROLE";
 
+/// The variables by which a case steers the [`library`] role. [`Suite::command`] takes each out of
+/// the inherited environment ahead of [`Arranged::env`], so a run sets them from its case alone.
+const CONTROLS: [&str; 4] = [
+    "STAND_IN_REPLACES",
+    "STAND_IN_REMOVES",
+    "STAND_IN_LINKS",
+    "STAND_IN_LACKS",
+];
+
 /// The bound of the suite's lines on the monotonic clock from a reading before their start.
 const LINES: Duration = Duration::from_secs(120);
 
 const LOOK: Duration = Duration::from_millis(10);
-
-/// `script` is the text of `scripts/rust-lane.sh` in this checkout.
-///
-/// # Panics
-///
-/// `script` panics where the file cannot be read as UTF-8 text.
-pub(crate) fn script() -> String {
-    let path = top().join("scripts/rust-lane.sh");
-    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
 
 /// `body` is the text between `\nNAME() {` and the next `\n}\n` of `script`.
 ///
@@ -77,14 +78,6 @@ pub(crate) fn body<'s>(script: &'s str, name: &str) -> &'s str {
     body
 }
 
-/// `functions` joins the definition of each of `names`, in that order, as [`body`] cuts it.
-pub(crate) fn functions(script: &str, names: &[&str]) -> String {
-    names
-        .iter()
-        .map(|name| format!("{name}() {{{}\n}}\n", body(script, name)))
-        .collect()
-}
-
 /// `first` returns the first match of `pattern` in `text`. It panics where `pattern` does not
 /// compile or matches nothing, and the panic of no match names `pattern`.
 pub(crate) fn first<'t>(pattern: &str, text: &'t str) -> regex::Captures<'t> {
@@ -94,24 +87,43 @@ pub(crate) fn first<'t>(pattern: &str, text: &'t str) -> regex::Captures<'t> {
         .unwrap_or_else(|| panic!("{pattern:?} matched nothing"))
 }
 
-/// One act of the later test binary, which [`later`] reports by the attempt's name.
-/// `WriteUnder` and `CreateUnder` write [`PLANTED_ROW`].
+/// One act of the later test binary, which [`later`] reports by the attempt's name. A mark's name
+/// is a file of the lane's `tmp`.
 #[derive(Clone, Debug)]
 pub(crate) enum Act {
+    /// The attempt's line is the act's whole output.
     Pass,
+    /// Flushes standard output ahead of the text on standard error, so the two land in order.
     PrintError(String),
+    /// Truncates descriptor 1 or 2, the streams [`Act::encoded`] admits, behind a flush.
     Truncate(i32),
+    /// Writes `planted\n` at offset 0 of descriptor 1 behind a flush.
     WriteOver,
+    /// Seeks descriptor 1 to offset 0 behind a flush.
     WindBack,
+    /// Appends the text through `/proc/self/fd/1` opened a second time, behind a flush.
     AppendAgain(String),
+    /// Opens `/proc/self/fd/1` a second time with `O_TRUNC`, behind a flush.
     TruncateAgain,
+    /// Truncates each descriptor that names a file under `EVIDENCE`; `ENOENT` where none does.
     TruncateHeld,
-    MarkThenSleep(PathBuf),
-    MarkThenAwait(PathBuf, PathBuf),
+    /// Makes the named mark behind a flush and sleeps 600 seconds, so the suite runs on until its
+    /// watchdog or a stop ends it.
+    MarkThenSleep(String),
+    /// Makes the first named mark and waits up to 60 seconds for a regular file at the second
+    /// name; `ENOENT` where none stands by then.
+    MarkThenAwait(String, String),
+    /// Starts `sleep 600` in a session of its own that keeps the role's streams open.
     LeaveBehind,
     PrintVariable(String),
+    /// Creates or truncates the path joined to the named variable's value and writes
+    /// [`PLANTED_ROW`] there.
     WriteUnder(String, String),
+    /// Creates the path joined to the named variable's value exclusively and writes
+    /// [`PLANTED_ROW`] there.
     CreateUnder(String, String),
+    /// Makes the directory at the path joined to the named variable's value with its parents, the
+    /// last at the mode.
     MakeDirs(String, String, u32),
 }
 
@@ -132,18 +144,22 @@ impl Act {
     /// `encoded` is one line of the attempts file: the act's word and its fields, each behind a
     /// tab. [`Act::decoded`] reads the fields back, so no field holds a tab or a line feed.
     fn encoded(&self) -> String {
-        let path = |path: &Path| path.to_str().expect("a path of an act is UTF-8").to_owned();
         let fields: Vec<String> = match self {
             Self::Pass => vec!["pass".into()],
             Self::PrintError(text) => vec!["print-error".into(), text.clone()],
-            Self::Truncate(fd) => vec!["truncate".into(), fd.to_string()],
+            Self::Truncate(fd) => {
+                assert!(matches!(fd, 1 | 2), "descriptor {fd} is no standard stream");
+                vec!["truncate".into(), fd.to_string()]
+            }
             Self::WriteOver => vec!["write-over".into()],
             Self::WindBack => vec!["wind-back".into()],
             Self::AppendAgain(text) => vec!["append-again".into(), text.clone()],
             Self::TruncateAgain => vec!["truncate-again".into()],
             Self::TruncateHeld => vec!["truncate-held".into()],
-            Self::MarkThenSleep(mark) => vec!["mark-then-sleep".into(), path(mark)],
-            Self::MarkThenAwait(mark, go) => vec!["mark-then-await".into(), path(mark), path(go)],
+            Self::MarkThenSleep(mark) => vec!["mark-then-sleep".into(), mark.clone()],
+            Self::MarkThenAwait(mark, go) => {
+                vec!["mark-then-await".into(), mark.clone(), go.clone()]
+            }
             Self::LeaveBehind => vec!["leave-behind".into()],
             Self::PrintVariable(name) => vec!["print-variable".into(), name.clone()],
             Self::WriteUnder(name, below) => {
@@ -177,14 +193,16 @@ impl Act {
         match fields {
             ["pass"] => Self::Pass,
             ["print-error", line] => Self::PrintError(text(line)),
-            ["truncate", fd] => Self::Truncate(fd.parse().expect("a descriptor is a number")),
+            ["truncate", fd @ ("1" | "2")] => {
+                Self::Truncate(fd.parse().expect("a descriptor is a number"))
+            }
             ["write-over"] => Self::WriteOver,
             ["wind-back"] => Self::WindBack,
             ["append-again", line] => Self::AppendAgain(text(line)),
             ["truncate-again"] => Self::TruncateAgain,
             ["truncate-held"] => Self::TruncateHeld,
-            ["mark-then-sleep", mark] => Self::MarkThenSleep(mark.into()),
-            ["mark-then-await", mark, go] => Self::MarkThenAwait(mark.into(), go.into()),
+            ["mark-then-sleep", mark] => Self::MarkThenSleep(text(mark)),
+            ["mark-then-await", mark, go] => Self::MarkThenAwait(text(mark), text(go)),
             ["leave-behind"] => Self::LeaveBehind,
             ["print-variable", name] => Self::PrintVariable(text(name)),
             ["write-under", name, below] => Self::WriteUnder(text(name), text(below)),
@@ -215,8 +233,9 @@ fn variable(name: &str) -> Result<OsString, Failed> {
     std::env::var_os(name).ok_or_else(|| Failed::Unset(name.to_owned()))
 }
 
-/// `done` runs `act` in the role's process and returns the error that ends it.
-fn done(act: &Act) -> Result<(), Failed> {
+/// `done` runs `act` in the role's process, with its marks in `tmp`, and returns the error that
+/// ends it.
+fn done(act: &Act, tmp: &Path) -> Result<(), Failed> {
     let planted = b"planted\n";
     match act {
         Act::Pass => {}
@@ -252,13 +271,14 @@ fn done(act: &Act) -> Result<(), Failed> {
         Act::TruncateHeld => truncate_held()?,
         Act::MarkThenSleep(mark) => {
             flushed();
-            File::create(mark)?;
+            File::create(tmp.join(mark))?;
             std::thread::sleep(Duration::from_secs(600));
         }
         Act::MarkThenAwait(mark, go) => {
-            File::create(mark)?;
+            File::create(tmp.join(mark))?;
+            let go = tmp.join(go);
             let begun = Instant::now();
-            while !go.exists() {
+            while !regular(&go)? {
                 if begun.elapsed() > Duration::from_secs(60) {
                     return Err(io::Error::from_raw_os_error(libc::ENOENT).into());
                 }
@@ -281,6 +301,15 @@ fn done(act: &Act) -> Result<(), Failed> {
         }
     }
     Ok(())
+}
+
+/// `regular` holds where a regular file stands at `path` itself, a link there read as no such file.
+fn regular(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(kind) => Ok(kind.is_file()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// `truncate_held` truncates each descriptor of the role that names a file under `EVIDENCE`, and
@@ -487,15 +516,24 @@ fn later() {
         return;
     };
     let attempts = fs::read_to_string(place.join("attempts")).expect("the attempts are written");
-    for line in attempts.lines() {
-        let fields: Vec<&str> = line.split('\t').collect();
-        let act = Act::decoded(&fields[1..]);
-        let end = match done(&act) {
+    let tmp = place
+        .parent()
+        .expect("the roles' directory lies in the lane's directory")
+        .join("tmp");
+    let acts: Vec<(&str, Act)> = attempts
+        .lines()
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            (fields[0], Act::decoded(&fields[1..]))
+        })
+        .collect();
+    for (name, act) in &acts {
+        let end = match done(act, &tmp) {
             Ok(()) => "wrote".to_owned(),
             Err(Failed::Call(error)) => symbol(&error),
             Err(Failed::Unset(name)) => format!("no '{name}' in the environment"),
         };
-        said(&format!("{}: {end}", fields[0]));
+        said(&format!("{name}: {end}"));
     }
     std::process::exit(0);
 }
@@ -574,13 +612,6 @@ impl Arranged {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct Ended {
-    pub(crate) code: Option<i32>,
-    pub(crate) stdout: String,
-    pub(crate) stderr: String,
-}
-
 pub(crate) const RUSTC: &str =
     "#!/usr/bin/env bash\necho \"rustc 1.99.0\"\necho \"host: aarch64-unknown-linux-gnu\"\n";
 
@@ -620,7 +651,8 @@ fn wrapper(place: &Path, role: &str) -> String {
         "#!/bin/sh\n{PLACE}={}\nexport {PLACE}\n{}: > \"${{{PLACE}}}/words.$$\" || exit 125\n\
          for word do printf '%s\\0' \"$word\" >> \"${{{PLACE}}}/words.$$\" || exit 125; done\n\
          {{ true >&3; }} 2>/dev/null && exit 125\n\
-         exec {} --exact {case} --nocapture 3>&1 >/dev/null\n",
+         exec {} --exact {case} --nocapture --test-threads 1 3>&1 >/dev/null
+",
         shell_word(place),
         shell_token(PLACE),
         shell_word(&current),
@@ -628,13 +660,15 @@ fn wrapper(place: &Path, role: &str) -> String {
 }
 
 pub(crate) fn landlock_refusal() -> Option<String> {
-    // SAFETY: with a null attribute, a size of 0 and the version flag the call reads no memory.
+    let (size, version): (libc::c_long, libc::c_long) = (0, 1);
+    // SAFETY: with a null attribute, a size of 0 and the version flag the call reads no memory;
+    // each argument behind the call number is one `c_long` word or a pointer.
     let abi = unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
             std::ptr::null::<u64>(),
-            0usize,
-            1u32,
+            size,
+            version,
         )
     };
     if abi < 0 {
@@ -649,34 +683,59 @@ pub(crate) fn landlock_refusal() -> Option<String> {
 /// Before `exec`, `command`'s child adds Landlock domains, each of which forbids only block device
 /// creation, and stops after sixteen or where `landlock_restrict_self` returns `E2BIG`.
 fn filling(command: &mut Command) {
+    let (one, zero): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    let (size, none): (libc::c_long, libc::c_long) = (8, 0);
     // SAFETY: between fork and exec the closure makes `prctl`, `syscall` and `close` calls, each
     // async-signal-safe, on integers and on `handled`, a value the closure owns for each call.
+    // Each argument behind the option or the call number is one `c_ulong` or `c_long` word or a
+    // pointer, the width the kernel reads.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             let handled: u64 = 1 << 11;
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, one, zero, zero, zero) != 0 {
                 return Err(io::Error::last_os_error());
             }
             for _ in 0..16 {
                 let ruleset = libc::syscall(
                     libc::SYS_landlock_create_ruleset,
                     &raw const handled,
-                    8usize,
-                    0u32,
+                    size,
+                    none,
                 );
                 if ruleset < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                let ruleset = ruleset as libc::c_int;
-                let restricted = libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32);
+                let restricted = libc::syscall(libc::SYS_landlock_restrict_self, ruleset, none);
                 let refused = io::Error::last_os_error();
-                libc::close(ruleset);
+                libc::close(ruleset as libc::c_int);
                 if restricted != 0 {
                     return match refused.raw_os_error() {
                         Some(libc::E2BIG) => Ok(()),
                         _ => Err(refused),
                     };
                 }
+            }
+            Ok(())
+        });
+    }
+}
+
+/// `closed_above_2` marks every descriptor above 2 of `command`'s child close-on-exec, so the
+/// lines' shell starts with descriptors 0, 1 and 2 alone and a binary's wrapper sees a descriptor
+/// 3 only where the lane's lines opened one. The standard library's pipe that carries an `execve`
+/// error to the parent is close-on-exec already and stays open until the `execve`.
+fn closed_above_2(command: &mut Command) {
+    let (first, last, none): (libc::c_long, libc::c_long, libc::c_long) =
+        (3, libc::c_long::from(libc::c_int::MAX), 0);
+    let flags = libc::c_long::from(libc::CLOSE_RANGE_CLOEXEC as libc::c_int);
+    // SAFETY: the hook runs in the forked child before `exec` and makes the raw system call
+    // `close_range`, which reads `first`, `last` and `flags` as integers, touches no memory and is
+    // async-signal-safe. The error path reads `errno` alone.
+    unsafe {
+        command.pre_exec(move || {
+            let closed = libc::syscall(libc::SYS_close_range, first, last, flags, none, none, none);
+            if closed == -1 {
+                return Err(io::Error::last_os_error());
             }
             Ok(())
         });
@@ -728,39 +787,19 @@ impl Suite {
         self.lane.read(relative)
     }
 
-    /// `clear` removes every entry of the lane's directory but `bin`, so a second run of one case
-    /// starts from the same tree.
-    pub(crate) fn clear(&self) {
-        let entries = fs::read_dir(&self.base).expect("the lane's directory lists");
-        for entry in entries {
-            let entry = entry.expect("the lane's directory lists");
-            if entry.file_name() == "bin" {
-                continue;
-            }
-            let path = entry.path();
-            let kind = entry.file_type().expect("the entry's type reads");
-            let removed = if kind.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
-            removed.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        }
-    }
-
-    pub(crate) fn run(&self, arranged: &Arranged) -> Ended {
+    pub(crate) fn run(&self, arranged: &Arranged) -> Run {
         self.start(arranged).ended()
     }
 
     fn program(&self, bound: u32, watchdog: &str) -> String {
-        let script = script();
+        let script = lane_script();
         let lane = body(&script, "workspace");
         let suite =
             r#"(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)"#;
         let suite = first(suite, lane)[1].to_owned();
         let judged = r"(?s)\njudge\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py run ";
         let judged = first(judged, &script)[1].to_owned();
-        let cut = functions(
+        let cut = cut(
             &script,
             &[
                 "stop_group",
@@ -786,6 +825,26 @@ impl Suite {
              started() {{\n{judged}}}\n{suite}started {watchdog}\ncp \"$EVIDENCE/run.txt\" {read}\n\
              [ -z \"${{WEAKEN_BUILD_RECORD+set}}\" ]\npeak_bound\n"
         )
+    }
+
+    /// `command` configures the lane's `bash` to run [`Suite::program`] in the checkout. It takes
+    /// each of [`CONTROLS`] out ahead of [`Arranged::env`] and `COPY_PID` out behind it.
+    fn command(&self, arranged: &Arranged) -> Command {
+        let mut command = self.lane.command("bash");
+        command
+            .args(["-c", &self.program(arranged.bound, &arranged.watchdog)])
+            .current_dir(self.checkout())
+            .env("EVIDENCE", self.evidence())
+            .env("TMPDIR", self.base.join("tmp"))
+            .env("HOME", &self.base);
+        for control in CONTROLS {
+            command.env_remove(control);
+        }
+        command
+            .envs(arranged.env.iter().map(|(name, value)| (name, value)))
+            .env_remove("COPY_PID");
+        closed_above_2(&mut command);
+        command
     }
 
     pub(crate) fn start(&self, arranged: &Arranged) -> Started<'_> {
@@ -837,20 +896,12 @@ impl Suite {
             File::create_new(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
         });
         let [out, err] = streams;
-        let mut command = self.lane.command("bash");
-        command
-            .args(["-c", &self.program(arranged.bound, &arranged.watchdog)])
-            .current_dir(&checkout)
-            .env("EVIDENCE", &evidence)
-            .env("TMPDIR", base.join("tmp"))
-            .env("HOME", base)
-            .envs(arranged.env.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::null())
-            .stdout(out)
-            .stderr(err);
+        let mut command = self.command(arranged);
+        command.stdin(Stdio::null()).stdout(out).stderr(err);
         if arranged.filled {
             filling(&mut command);
         }
+        self.lane.owned(&command);
         waitable().unwrap_or_else(|reason| panic!("the lines' exit is read: {reason}"));
         let begun = Instant::now();
         let child = command.spawn().expect("the lines start");
@@ -883,7 +934,7 @@ impl Started<'_> {
         );
     }
 
-    pub(crate) fn ended(mut self) -> Ended {
+    pub(crate) fn ended(mut self) -> Run {
         let mut child = self.child.take().expect("the shell is held");
         let status: ExitStatus = loop {
             if let Some(status) = child.try_wait().expect("the shell is waited for") {
@@ -896,7 +947,7 @@ impl Started<'_> {
             }
             std::thread::sleep(LOOK);
         };
-        Ended {
+        Run {
             code: status.code(),
             stdout: self.suite.read("lane.out"),
             stderr: self.suite.read("lane.err"),
@@ -914,14 +965,22 @@ impl Drop for Started<'_> {
 }
 
 pub(crate) fn mount_case() -> String {
-    first(r"(?m)^MOUNT_CASE=(\S+)$", &script())[1].to_owned()
+    first(r"(?m)^MOUNT_CASE=(\S+)$", &lane_script())[1].to_owned()
 }
 
-/// `behind_the_unheld_step` returns `ended.stdout` behind its opening line and panics unless that
-/// line reads `unheld took <digits> s of its <digits>s deadline`.
-pub(crate) fn behind_the_unheld_step(ended: &Ended) -> &str {
-    let took = first(r"\Aunheld took \d+ s of its \d+s deadline\n", &ended.stdout);
-    &ended.stdout[took[0].len()..]
+/// `behind_the_unheld_step` returns `ended.stdout` behind its opening line. It panics with both
+/// streams unless that line reads `unheld took <digits> s of its <digits>s deadline`.
+pub(crate) fn behind_the_unheld_step(ended: &Run) -> &str {
+    let took = regex::Regex::new(r"\Aunheld took \d+ s of its \d+s deadline\n")
+        .expect("the pattern compiles")
+        .find(&ended.stdout)
+        .unwrap_or_else(|| {
+            panic!(
+                "the lane's output opens with no unheld step: {}{}",
+                ended.stdout, ended.stderr
+            )
+        });
+    &ended.stdout[took.end()..]
 }
 
 /// `held_line` is the summary's line of a lane that holds `evidence`.
@@ -946,11 +1005,7 @@ pub(crate) fn assert_the_case_that_mounts_ran_ahead_of_the_suite(
     behind: &str,
 ) {
     let case = mount_case();
-    let evidence = suite.evidence();
-    let text = |name: &str| {
-        let path = evidence.join(name);
-        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-    };
+    let text = |name: &str| suite.evidence_text(name);
     assert_eq!(
         text("unheld.txt"),
         format!("ran its body\ntest {case} ... ok\n")
@@ -972,13 +1027,23 @@ pub(crate) fn assert_the_case_that_mounts_ran_ahead_of_the_suite(
     }
 }
 
+/// `rows` splits the peak record into its rows. It panics where a row holds other than three
+/// tab-separated fields.
 pub(crate) fn rows(suite: &Suite) -> Vec<Vec<String>> {
-    let record =
-        fs::read_to_string(suite.evidence().join("peak-rss.txt")).expect("the record reads");
+    let record = suite.evidence_text("peak-rss.txt");
     record
         .lines()
-        .map(|row| row.split('\t').map(str::to_owned).collect())
+        .map(|row| {
+            let fields: Vec<String> = row.split('\t').map(str::to_owned).collect();
+            assert_eq!(fields.len(), 3, "{row:?} is a row of the peak record");
+            fields
+        })
         .collect()
+}
+
+/// `ends` gives each of `rows` as the binary's name and its exit or signal.
+pub(crate) fn ends(rows: &[Vec<String>]) -> Vec<Vec<String>> {
+    rows.iter().map(|row| row[..2].to_vec()).collect()
 }
 
 /// `assert_the_lane_judged_the_runner_s_rows` runs a held lane whose later binary makes
@@ -1009,7 +1074,7 @@ pub(crate) fn assert_the_lane_judged_the_runner_s_rows(
     );
     let rows = rows(suite);
     assert_eq!(
-        suite.ends(),
+        ends(&rows),
         [
             ["kestrike-0123abcd", "exit 0"],
             ["sim_worker-4567", "exit 0"]
@@ -1039,17 +1104,6 @@ pub(crate) fn assert_the_lane_judged_the_runner_s_rows(
     true
 }
 
-/// `await_untracked` looks every 10 ms, for up to 120 seconds from its first look, until at most
-/// `left` processes carry `lane`'s marker. The caller judges the processes that remain.
-pub(crate) fn await_untracked(lane: &Lane, left: usize) {
-    let begun = Instant::now();
-    while super::scanned(lane.marker()).expect("/proc lists").len() > left
-        && begun.elapsed() < LINES
-    {
-        std::thread::sleep(LOOK);
-    }
-}
-
 pub(crate) fn held_domain() -> bool {
     let Some(refusal) = landlock_refusal() else {
         return true;
@@ -1058,15 +1112,6 @@ pub(crate) fn held_domain() -> bool {
         "skipped: this host's kernel offers no Landlock domain that holds a directory: {refusal}"
     );
     false
-}
-
-pub(crate) fn absent(path: impl AsRef<Path>) -> bool {
-    let path = path.as_ref();
-    match fs::symlink_metadata(path) {
-        Ok(_) => false,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        Err(error) => panic!("{}: {error}", path.display()),
-    }
 }
 
 pub(crate) fn text_of(path: impl AsRef<Path>) -> Option<String> {
@@ -1082,9 +1127,66 @@ impl Suite {
     pub(crate) fn evidence_text(&self, name: &str) -> String {
         self.read(&format!("checkout/evidence/{name}"))
     }
+}
 
-    /// `ends` gives each row of the peak record as the binary's name and its exit or signal.
-    pub(crate) fn ends(&self) -> Vec<Vec<String>> {
-        rows(self).iter().map(|row| row[..2].to_vec()).collect()
+#[test]
+fn the_lines_take_the_library_s_controls_from_the_case_alone() {
+    let suite = Suite::new();
+    let arranged = Arranged::new(&[])
+        .env("STAND_IN_LACKS", "a case")
+        .env("COPY_PID", "1");
+    let command = suite.command(&arranged);
+    let set: Vec<(&OsStr, Option<&OsStr>)> = command.get_envs().collect();
+    for control in CONTROLS {
+        let value = (control == "STAND_IN_LACKS").then(|| OsStr::new("a case"));
+        assert!(
+            set.contains(&(OsStr::new(control), value)),
+            "{control}: {set:?}"
+        );
     }
+    assert!(set.contains(&(OsStr::new("COPY_PID"), None)), "{set:?}");
+}
+
+#[test]
+#[should_panic(expected = "the command carries the marker")]
+fn a_case_s_own_marker_is_refused_before_the_lines_start() {
+    let suite = Suite::new();
+    drop(suite.start(&Arranged::new(&[]).env("RUNNER_TRACKING_ID", "another")));
+}
+
+/// A binary's wrapper exits 125 at an open descriptor 3, so the inner case passes only where the
+/// lines' shell starts with descriptors 0, 1 and 2 alone.
+#[test]
+fn a_test_process_with_descriptor_3_open_runs_a_suite_case_to_its_pass() {
+    let case = "rust_lane_held::the_lane_takes_no_digest_of_the_unheld_run_s_own_output";
+    let spare = File::open("/dev/null").expect("the null device opens");
+    let fd = spare.as_raw_fd();
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
+    command.args(["--exact", case, "--test-threads", "1"]);
+    // SAFETY: between fork and exec the closure makes one `fcntl` or `dup2` call on integers,
+    // which is async-signal-safe; `spare` keeps `fd` open until the spawn has returned, and the
+    // error path reads `errno` alone.
+    unsafe {
+        command.pre_exec(move || {
+            let opened = if fd == 3 {
+                libc::fcntl(3, libc::F_SETFD, 0)
+            } else {
+                libc::dup2(fd, 3)
+            };
+            if opened < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let ran = bounded(command, Duration::from_secs(120));
+    drop(spare);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr),
+    );
+    assert!(
+        ran.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{stdout}{stderr}"
+    );
 }

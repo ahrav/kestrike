@@ -3381,13 +3381,6 @@ class LaneCancellation(unittest.TestCase):
             "                       ('exit.txt', 'planted\\n')):\n"
             "        open(os.path.join(os.environ['EVIDENCE'], name), 'w').write(text)\n"
             "except PermissionError:\n    print('not run: this process is held')\nelse:\n    print('ran its body')\n"
-            "for name in os.environ.get('STAND_IN_REPLACES', '').split():\n"
-            "    open(os.path.join(os.environ['EVIDENCE'], name), 'w').write('planted\\n')\n"
-            "for name in os.environ.get('STAND_IN_REMOVES', '').split():\n"
-            "    os.unlink(os.path.join(os.environ['EVIDENCE'], name))\n"
-            "if os.environ.get('STAND_IN_LINKS'):\n"
-            "    name = os.path.join(os.environ['EVIDENCE'], os.environ['STAND_IN_LINKS'])\n"
-            "    os.rename(name, name + '.aside')\n    os.symlink(name + '.aside', name)\n"
             "if sys.argv[2] != os.environ.get('STAND_IN_LACKS'):\n    print(f'test {sys.argv[2]} ... ok')\n")
         later.write_text(f"#!{sys.executable}\nimport errno, os\nROW = {self.PLANTED_ROW!r}\n" + "".join(
             f"try:\n{textwrap.indent(statements, '    ')}\n    print({name!r} + ': wrote')\n"
@@ -3404,8 +3397,6 @@ class LaneCancellation(unittest.TestCase):
         for earlier in self.EARLIER:
             (evidence / earlier).parent.mkdir(exist_ok=True)
             (evidence / earlier).write_text(f"{earlier} as its step left it\n")
-        if stale is not None:
-            (evidence / "unheld.txt").write_text(stale)
         temporary = base / "tmp"
         temporary.mkdir()
         # The lane's own output goes to two files, so a process the lane left behind with one of them open holds no

@@ -1,14 +1,19 @@
 #![cfg(target_os = "linux")]
+//! Cases of the workspace lane's held test processes: each runs the lane's suite lines in the
+//! stand-in checkout of [`Suite`] and judges the run of the case that mounts outside the hold, the
+//! hold itself and the peak bound from the lane's output, evidence and summary.
 
 use std::fs;
 
+use crate::fis_support::absent;
 use crate::pre_push_checks::push::top;
 use crate::rust_lane::suite::{
-    Act, Arranged, EARLIER, LISTINGS, PLANTED_ROW, Suite, absent,
+    Act, Arranged, EARLIER, LISTINGS, PLANTED_ROW, Suite,
     assert_the_case_that_mounts_ran_ahead_of_the_suite, assert_the_lane_judged_the_runner_s_rows,
-    behind_the_unheld_step, body, first, held_domain, held_line, landlock_refusal, mount_case,
-    rows, script, text_of,
+    behind_the_unheld_step, body, ends, first, held_domain, held_line, landlock_refusal,
+    mount_case, rows, text_of,
 };
+use crate::rust_lane_deadline::lane_script;
 
 /// The hold forbids a mount, so the lane runs the case that mounts outside the hold, ahead of the
 /// suite. That run writes a row of 1 MiB over the peak record and its own text over `run.txt` and
@@ -57,7 +62,7 @@ fn the_workspace_suite_runs_unheld_where_the_kernel_refuses_a_landlock_domain() 
             ended.stderr
         );
     }
-    let record = fs::read_to_string(evidence.join("peak-rss.txt")).expect("the record reads");
+    let record = suite.evidence_text("peak-rss.txt");
     first(
         &format!(
             r"\A{}sim_worker-4567\texit 0\t[0-9]+\n\z",
@@ -71,11 +76,11 @@ fn the_workspace_suite_runs_unheld_where_the_kernel_refuses_a_landlock_domain() 
         "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of 32 MiB\n",
     );
     assert!(
-        absent(suite.base().join(".tmp")),
+        absent(&suite.base().join(".tmp")),
         "an unheld lane makes no .tmp in the home directory"
     );
     assert!(
-        absent(suite.checkout().join("target")),
+        absent(&suite.checkout().join("target")),
         "an unheld lane makes no target in the checkout"
     );
 }
@@ -100,7 +105,7 @@ fn a_held_lane_whose_library_stays_inside_its_bound_ends_green_on_the_runner_s_f
     );
     let rows = rows(&suite);
     assert_eq!(
-        suite.ends(),
+        ends(&rows),
         [
             ["kestrike-0123abcd", "exit 0"],
             ["sim_worker-4567", "exit 0"]
@@ -123,7 +128,6 @@ fn a_held_lane_whose_library_stays_inside_its_bound_ends_green_on_the_runner_s_f
 
 #[test]
 fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood_in_the_evidence() {
-    let suite = Suite::new();
     let case = mount_case();
     let stood: Vec<&str> = LISTINGS.iter().chain(EARLIER.iter()).copied().collect();
     let every = [stood.join(" "), "peak-rss.txt run.txt exit.txt".to_owned()].join(" ");
@@ -138,10 +142,10 @@ fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood
         ("REMOVES", &every, None),
         ("LINKS", "pins.txt", Some("pins.txt as its step left it\n")),
     ];
-    let evidence = suite.evidence();
-    let text = |name: &str| text_of(evidence.join(name));
     for (act, names, left) in rows {
-        suite.clear();
+        let suite = Suite::new();
+        let evidence = suite.evidence();
+        let text = |name: &str| text_of(evidence.join(name));
         let mut named: Vec<&str> = names
             .split(' ')
             .filter(|name| stood.contains(name))
@@ -186,7 +190,7 @@ fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood
             "the suite did not start: {act} {names}"
         );
     }
-    let script = script();
+    let script = lane_script();
     let again = body(&script, "unheld_case");
     assert_eq!(again.matches("standing").count(), 2, "{again}");
     let step = again
@@ -209,13 +213,12 @@ fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood
 /// three listings lacking the lane fails ahead of that run, which leaves `unheld.txt` unwritten.
 #[test]
 fn the_lane_fails_where_a_listing_does_not_stand_ahead_of_the_run_outside_the_hold() {
-    let suite = Suite::new();
     let reason = format!(
         "the listings are not in the evidence ahead of the run of {} outside the hold",
         mount_case()
     );
     for listing in LISTINGS {
-        suite.clear();
+        let suite = Suite::new();
         let ended = suite.run(&Arranged::new(&[]).lacking(listing));
         let shown = (ended.code, ended.stdout.as_str(), ended.stderr.as_str());
         assert_eq!(

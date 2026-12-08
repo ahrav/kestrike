@@ -1,20 +1,25 @@
 #![cfg(target_os = "linux")]
+//! Cases of the workspace lane's suite: each runs the lane's suite lines in the stand-in checkout
+//! of [`Suite`], whose later test binary makes the case's [`Act`]s. The cases that stop a process
+//! send the signal themselves, through a pidfd, to the lane's shell or to a copier pinned by the
+//! lane's marker.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::fis_support::absent;
 use crate::pre_push_checks::push::{top, which};
 use crate::process_support::Pinned;
 use crate::restart::{executable, shell_word};
 use crate::rust_lane::led_by;
 use crate::rust_lane::suite::{
-    Act, Arranged, PLANTED_ROW, Suite, absent, assert_the_lane_judged_the_runner_s_rows,
-    await_untracked, behind_the_unheld_step, first, held_domain, held_line, made, text_of,
+    Act, Arranged, PLANTED_ROW, Suite, assert_the_lane_judged_the_runner_s_rows,
+    behind_the_unheld_step, ends, first, held_domain, held_line, made, rows, text_of,
 };
-use crate::rust_lane_deadline::tracked;
+use crate::rust_lane_deadline::{await_untracked, tracked};
 
 /// The bound of a case's wait for a file a process of its lane writes, on the monotonic clock
 /// from the wait's first look.
@@ -39,12 +44,15 @@ fn arrived(path: &Path) {
     }
 }
 
-fn recorded(path: &Path) -> String {
+/// `recorded` waits for `path` to hold one whole line and returns the process id it names. It
+/// requires the whole file to match `\A([1-9][0-9]*)\n\z` and an id that fits `pid_t`.
+fn recorded(path: &Path) -> libc::pid_t {
     let begun = Instant::now();
     loop {
         let text = text_of(path).unwrap_or_default();
         if text.ends_with('\n') {
-            return text;
+            let id = first(r"\A([1-9][0-9]*)\n\z", &text)[1].to_owned();
+            return id.parse().expect("the copier recorded its id");
         }
         assert!(
             begun.elapsed() < ARRIVAL,
@@ -169,7 +177,7 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
         ("a line printed ahead of the stop", Act::Pass),
         (
             "a test that runs past the watchdog",
-            Act::MarkThenSleep(printed_mark.clone()),
+            Act::MarkThenSleep("printed".into()),
         ),
     ];
     let arranged = Arranged::new(&attempts)
@@ -187,7 +195,7 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
     assert_eq!(suite.evidence_text("run.txt"), printed);
     assert_eq!(suite.evidence_text("exit.txt"), "124\n");
     assert_eq!(
-        suite.ends(),
+        ends(&rows(&suite)),
         [
             ["kestrike-0123abcd", "exit 0"],
             ["sim_worker-4567", "signal 15"]
@@ -223,6 +231,8 @@ fn a_process_that_outlives_the_suite_with_its_output_open_holds_the_lane_thirty_
     let waited = said
         .duration_since(exited)
         .expect("the lane said so behind the exit record");
+    // 29 allows for the rounding of the two files' times; 50 leaves 20 seconds above the wait for
+    // a host that holds the lane's shell back.
     assert!(
         waited > Duration::from_secs(29),
         "the lane said so ahead of its 30 seconds: {waited:?}"
@@ -260,15 +270,14 @@ fn a_copier_that_ended_ahead_of_the_suite_s_output_fails_the_lane() {
     );
     let attempts = [(
         "the copier of the suite's output killed",
-        Act::MarkThenAwait(killing.clone(), killed.clone()),
+        Act::MarkThenAwait("killing".into(), "killed".into()),
     )];
     let arranged = Arranged::new(&attempts)
         .bound(128)
         .env("PATH", ahead(&suite, &named));
     let started = suite.start(&arranged);
     arrived(&killing);
-    let id = recorded(&suite.base().join("copier.pid"));
-    let id: libc::pid_t = id.trim_end().parse().expect("the copier recorded its id");
+    let id = recorded(&copier);
     let marker = std::ffi::OsStr::new(suite.lane().marker());
     let pinned = Pinned::carrying(id, "RUNNER_TRACKING_ID", marker).expect("the copier is pinned");
     assert!(
@@ -283,7 +292,7 @@ fn a_copier_that_ended_ahead_of_the_suite_s_output_fails_the_lane() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    fs::write(&killed, "").expect("the go-ahead is written");
+    File::create_new(&killed).expect("the go-ahead is written");
     let ended = started.ended();
     let reason = "the copy of the suite's output ended 137 ahead of the output's end; run.txt may \
                   lack lines the suite printed";
@@ -317,7 +326,7 @@ fn a_stop_of_the_lane_leaves_no_copier_of_its_suite_s_output() {
         ),
         (
             "the lane stopped while the suite runs",
-            Act::MarkThenSleep(stopping.clone()),
+            Act::MarkThenSleep("stopping".into()),
         ),
     ];
     let started = suite.start(&Arranged::new(&attempts));
@@ -412,8 +421,8 @@ fn a_held_lane_goes_on_where_target_was_made_behind_its_tests_of_the_name() {
     let attempts = [(name, made_below("target/tools"))];
     if assert_the_lane_judged_the_runner_s_rows(&suite, &attempts, &format!("{name}: wrote\n")) {
         assert_eq!(
-            suite.read("mkdir-failed"),
-            "failed\n",
+            text_of(&marked).as_deref(),
+            Some("failed\n"),
             "{}",
             marked.display()
         );
@@ -424,7 +433,7 @@ fn stops_at_a_failed_mkdir_of_target(suite: &Suite, makes: &str) -> Option<PathB
     if !held_domain() {
         return None;
     }
-    mkdir_that_fails_on_target(suite, makes);
+    let marked = mkdir_that_fails_on_target(suite, makes);
     let ended = suite.run(&Arranged::new(&[]));
     let shown = (
         ended.code,
@@ -432,7 +441,7 @@ fn stops_at_a_failed_mkdir_of_target(suite: &Suite, makes: &str) -> Option<PathB
         ended.stderr.as_str(),
     );
     assert_eq!(shown, (Some(1), "", ""));
-    assert_eq!(suite.read("mkdir-failed"), "failed\n");
+    assert_eq!(text_of(&marked).as_deref(), Some("failed\n"));
     assert!(
         !suite
             .read("summary.md")
@@ -450,7 +459,7 @@ fn stops_at_a_failed_mkdir_of_target(suite: &Suite, makes: &str) -> Option<PathB
 fn a_held_lane_stops_where_its_mkdir_of_target_fails_and_no_entry_stands() {
     let suite = Suite::new();
     if let Some(target) = stops_at_a_failed_mkdir_of_target(&suite, ":") {
-        assert!(absent(target));
+        assert!(absent(&target));
     }
 }
 
@@ -521,6 +530,6 @@ fn a_held_lane_leaves_a_target_that_is_a_link_without_an_end_and_runs_the_suite(
             Some(PathBuf::from("no-such-directory"))
         );
         let end = taken.with_file_name("no-such-directory");
-        assert!(absent(end));
+        assert!(absent(&end));
     }
 }
