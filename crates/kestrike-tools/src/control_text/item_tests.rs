@@ -1,55 +1,21 @@
 //! Expected spans are byte ranges into the unmodified source, including indentation.
 
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::ops::Range;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use crate::json::{self, Object, Value};
+use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::rust_text;
 
 use super::declarations::inline_spans;
 use super::items::{direct_items, fn_spans, headers};
+use super::recorded_tests::{array, checkout, field, number, object, plant, recorded, string};
 use super::{control_text, module_scopes};
 
-fn object(v: &Value) -> &Object {
-    let Value::Object(v) = v else {
-        panic!("expected object: {v:?}")
-    };
-    v
-}
-fn array(v: &Value) -> &[Value] {
-    let Value::Array(v) = v else {
-        panic!("expected array: {v:?}")
-    };
-    v
-}
-fn string(v: &Value) -> &str {
-    let Value::String(v) = v else {
-        panic!("expected string: {v:?}")
-    };
-    v.to_str().unwrap()
-}
-fn field<'a>(v: &'a Value, k: &str) -> &'a Value {
-    object(v).get(k).unwrap()
-}
 fn doc() -> Value {
     json::parse_unique(include_str!("item_recorded.json")).unwrap()
-}
-fn checkout() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-}
-fn num(v: &Value) -> usize {
-    let Value::Integer(n) = v else {
-        panic!("expected integer: {v:?}")
-    };
-    n.to_string().parse().unwrap()
 }
 fn spans(v: &Value) -> Vec<Range<usize>> {
     array(v)
@@ -58,7 +24,7 @@ fn spans(v: &Value) -> Vec<Range<usize>> {
             let [a, b] = array(r) else {
                 panic!("bad range: {r:?}")
             };
-            num(a)..num(b)
+            usize::try_from(number(a)).unwrap()..usize::try_from(number(b)).unwrap()
         })
         .collect()
 }
@@ -104,30 +70,6 @@ fn indexed_fn_headers_and_brace_spans_match_the_regex_and_depth_count() {
     }
 }
 
-fn plant(top: &Path, files: &Value) {
-    for (name, data) in object(files).iter() {
-        let p = top.join(name.to_str().unwrap());
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        if let Value::String(s) = data {
-            File::create_new(p)
-                .unwrap()
-                .write_all(s.to_str().unwrap().as_bytes())
-                .unwrap();
-        } else if let Some(link) = object(data).get("link") {
-            symlink(string(link), p).unwrap();
-        } else if let Some(bytes) = object(data).get("bytes") {
-            let bytes: Vec<_> = array(bytes)
-                .iter()
-                .map(|b| u8::try_from(num(b)).unwrap())
-                .collect();
-            File::create_new(p).unwrap().write_all(&bytes).unwrap();
-        } else {
-            assert_eq!(field(data, "directory"), &Value::Bool(true));
-            fs::create_dir(p).unwrap();
-        }
-    }
-}
-
 fn declares(top: &Path, id: &str, package: &str) -> bool {
     let name = id.rsplit("::").next().unwrap();
     module_scopes(top, id, package.as_ref())
@@ -149,14 +91,10 @@ fn declares(top: &Path, id: &str, package: &str) -> bool {
 
 fn check_tree(tree: &Value, shared: &[Value]) {
     let top = Scratch::new("test-item-text");
-    let files = object(tree).get("files").unwrap_or_else(|| {
-        let key = field(tree, "shared");
-        field(
-            shared.iter().find(|t| field(t, "tree") == key).unwrap(),
-            "files",
-        )
+    let fixture = object(tree).get("shared").map_or(tree, |key| {
+        shared.iter().find(|t| field(t, "tree") == key).unwrap()
     });
-    plant(&top.0, files);
+    plant(&top.0, fixture);
     if let Some(cases) = object(tree).get("first_scopes") {
         for row in array(cases) {
             let [id, package, first, left] = array(row) else {
@@ -233,7 +171,7 @@ fn check_tree(tree: &Value, shared: &[Value]) {
 #[test]
 fn a_test_id_selects_the_recorded_item_or_walk_fault() {
     let d = doc();
-    let shared = json::parse_unique(include_str!("recorded.json")).unwrap();
+    let shared = recorded();
     let trees = array(field(&d, "trees"));
     assert_eq!(trees.len(), 7);
     for tree in trees {

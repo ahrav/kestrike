@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::declarations::{enclosing, masked_name_end, outer_spans, spaces};
+use super::declarations::{inline_spans, masked_name_end, spaces};
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::{production_text::closing, rust_text};
 
@@ -75,10 +75,16 @@ pub(super) fn fn_spans(source: &str, code: &str, name: &str) -> Vec<Range<usize>
 
 pub(super) fn direct_items<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
     let code = rust_text::code(source);
-    let modules = outer_spans(&code);
+    let mut modules = inline_spans(&code).into_iter().peekable();
+    let mut module_end = 0;
     fn_spans(source, &code, name)
         .into_iter()
-        .filter(|r| enclosing(&modules, r.start).is_none_or(|m| m.start == r.start))
+        .filter(|r| {
+            while let Some(m) = modules.next_if(|m| m.start < r.start) {
+                module_end = module_end.max(m.end);
+            }
+            r.start >= module_end
+        })
         .map(|r| &source[r])
         .collect()
 }
