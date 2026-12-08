@@ -172,7 +172,7 @@ pub(super) fn config_held(read: Option<Result<String, Error>>) -> Result<(), Err
 /// the resolved path, so a NUL there counts unless a later `..` cancels its component. The walk's steps
 /// and its lookups are those of `Path.resolve()` of Python 3.9.23 and of each later release of Python
 /// 3.9, and the NUL is refused where that method's lookups raise for it.
-pub(super) fn resolved(path: &Path) -> Result<PathBuf, Error> {
+pub(crate) fn resolved(path: &Path) -> Result<PathBuf, Error> {
     let raw = path.as_os_str().as_bytes();
     if let Some(nul) = raw.iter().position(|&byte| byte == 0) {
         let before = raw[..nul]
