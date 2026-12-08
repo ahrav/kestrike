@@ -485,7 +485,7 @@ fn the_checkouts_admission_script_holds_the_quoted_option_the_tool_reads() {
     assert!(
         rules.windows(8).any(|window| window == b"\"--base\""),
         "{ADMISSION} of the checkout holds no \"--base\", so the pre-push tool names no base for its \
-         admission; the row of crates/kestrike-tools/src/hook/reads.rs in the table Rules held twice \
-         of docs/agents/tools.md pairs the two files"
+         admission; `admission_base` of crates/kestrike-tools/src/hook/reads.rs reads that text \
+         at the pushed tip"
     );
 }
