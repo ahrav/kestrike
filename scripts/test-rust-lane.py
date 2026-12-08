@@ -708,10 +708,7 @@ class LaneCancellation(unittest.TestCase):
         (entry / "tla2tools.jar").write_text("")
         sleep = shutil.which("sleep")
         stubs = {
-            "python3": '#!/usr/bin/env bash\ncase "${1:-} ${2:-}" in\n'
-                       f'  tla/check.py\\ *) {run} ;;\n'
-                       f'esac\nexec {shutil.which("python3")} "$@"\n',
-            "bash": f'#!{shutil.which("bash")}\ncase "${{1:-}} ${{2:-}} ${{3:-}}" in\n  "scripts/tool.sh judge-tlc identity") exec {sleep} {identity} ;;\n  "scripts/tool.sh judge-tlc judge") exec {sleep} {judgment} ;;\nesac\nexec {shutil.which("bash")} "$@"\n',
+            "bash": f'#!{shutil.which("bash")}\ncase "${{1:-}} ${{2:-}} ${{3:-}}" in\n  "scripts/tool.sh judge-tlc identity") exec {sleep} {identity} ;;\n  "scripts/tool.sh judge-tlc judge") exec {sleep} {judgment} ;;\n  "scripts/tool.sh tla-check --jar") {run} ;;\nesac\nexec {shutil.which("bash")} "$@"\n',
             "sleep": f'#!/usr/bin/env bash\n{shutil.which("date")} +%s >> "$STUB_TIMER"\n'
                      f'printf "%s\\n" "$1" >> "$STUB_LIMITS"\nexec {sleep} "$@"\n',
         }
