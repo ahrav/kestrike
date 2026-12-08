@@ -213,10 +213,11 @@ fn each_component_below_the_receipts_opens_as_a_directory_through_no_link() {
         (&top.join("chaos/aside"), "deep"),
     ] {
         let refused = super::descended(from, Path::new(below)).expect_err(below);
-        assert_eq!(
-            refused.raw_os_error(),
-            Some(libc::ENOTDIR),
-            "{below}: {refused}"
+        let words = refused.words.to_string();
+        assert_eq!(refused.class, "NotADirectoryError", "{below}: {words}");
+        assert!(
+            words.starts_with("[Errno 20] Not a directory: '"),
+            "{below}: {words}"
         );
     }
 }

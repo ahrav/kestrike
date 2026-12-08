@@ -11,7 +11,7 @@ use super::listing::kinds;
 use super::record::recorded_exit;
 use super::recorded::recorded;
 use super::rows::{distinct, minimum, minimum_under, scenario_profiles};
-use super::values::{count, cut, fault, held, member, named, object, string};
+use super::values::{count, cut, fault, held, member, named, object, quoted, string};
 use super::{INVALID, Verdict, identity};
 
 /// The totals keys that [`trusted`] refuses whenever one is present. A sweep exits 1 for each of them
@@ -94,7 +94,7 @@ pub fn trusted(scenario: &Object, evidence: &mut Evidence) -> Result<Object, Ver
             return Err(invalid(detail));
         }
         if let Some(first) = ended(entry)? {
-            let class = cut(&identity(first).0, 120).repr();
+            let class = quoted(&cut(&identity(first).0, 120));
             let rule = ": a run or replay of it ended other than by its own exit, so it is no replay \
                         of the control";
             let detail = text!(

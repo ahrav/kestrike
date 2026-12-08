@@ -149,19 +149,35 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
         ),
         (
             r#"{"invariants": {"id": "i-one"}, "scenarios": []}"#,
-            "TypeError: a section is no list of rows",
+            "TypeError: string indices must be integers",
         ),
         (
             r#"{"invariants": [], "scenarios": "s"}"#,
-            "TypeError: a section is no list of rows",
+            "TypeError: string indices must be integers",
         ),
         (
             r#"{"fences": null, "invariants": [], "scenarios": []}"#,
-            "TypeError: a section is no list of rows",
+            "TypeError: 'NoneType' object is not iterable",
+        ),
+        (
+            r#"{"fences": 5, "invariants": [], "scenarios": []}"#,
+            "TypeError: 'int' object is not iterable",
+        ),
+        (
+            r#"{"invariants": [[1]], "scenarios": []}"#,
+            "TypeError: list indices must be integers or slices, not str",
+        ),
+        (
+            r#"{"invariants": [1.5], "scenarios": []}"#,
+            "TypeError: 'float' object is not subscriptable",
+        ),
+        (
+            r#"{"invariants": [{"id": "i-one"}], "scenarios": [{"id": {"a": 1}}]}"#,
+            "TypeError: unhashable type: 'dict'",
         ),
         (
             r#"{"invariants": [7, {}], "scenarios": []}"#,
-            "TypeError: a row is no object",
+            "TypeError: 'int' object is not subscriptable",
         ),
         (
             r#"{"invariants": [{}, 7], "scenarios": []}"#,
@@ -170,7 +186,7 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
         (r#"{"fences": [{}], "invariants": [7]}"#, "KeyError: 'id'"),
         (
             r#"{"invariants": [{"id": [7]}], "scenarios": []}"#,
-            "TypeError: a row's id is a list or an object",
+            "TypeError: unhashable type: 'list'",
         ),
         (
             r#"{"invariants": [], "scenarios": [], "scenarios": []}"#,
@@ -241,8 +257,8 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
     fs::create_dir(missing.top.join("chaos/ledger.json")).expect("a directory");
     let refused =
         rows_of(&missing.top, Section::Invariants, &Text::from("b")).expect_err("a directory");
-    let class = format!("{head}OSError: ");
-    assert!(told(&refused).1.starts_with(&class), "{refused:?}");
+    let words = format!("{head}IsADirectoryError: [Errno 21] Is a directory: 3");
+    assert_eq!(told(&refused), (INVALID, words));
 }
 
 #[test]
@@ -250,6 +266,7 @@ fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
     let tree = Tree::sound();
     let mut family = Fixed::new(Section::Invariants, HELD, "d");
     let usage = "start the judge as the-judge <row-id> --evidence DIR [--receipt FILE]\n";
+    let block = "usage: the-judge --evidence EVIDENCE [--receipt RECEIPT] row\n";
     let starts: [(&[&str], &str); 6] = [
         (&[], "the following arguments are required: row, --evidence"),
         (
@@ -275,7 +292,7 @@ fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
     ];
     for (words, error) in starts {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
-        let lines = format!("the-judge: error: {error}\n{usage}");
+        let lines = format!("{block}the-judge: error: {error}\n{usage}");
         assert_eq!(
             tree.started(&mut family, &args),
             (2, String::new(), lines),
@@ -287,7 +304,11 @@ fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
         .into();
     assert_eq!(
         tree.started(&mut family, &help),
-        (2, String::new(), usage.to_owned())
+        (
+            2,
+            String::new(),
+            format!("{block}the-judge: error: unrecognized arguments: --help\n{usage}")
+        )
     );
     let outside = tree.top.join("chaos/runs.json");
     let args: Vec<OsString> = vec![
@@ -526,7 +547,7 @@ fn the_judged_row_applies_to_the_scenario_the_run_names() {
         ),
         (
             "[]",
-            "i-one: invalid: judge fault: the run record's scenario is a list or an object\n",
+            "i-one: invalid: judge fault: TypeError: unhashable type: 'list'\n",
         ),
     ] {
         let other = Tree::sound();
@@ -732,4 +753,277 @@ fn a_verdict_that_cannot_be_reported_exits_2_and_leaves_no_receipt_of_its_own() 
     let mut out = Vec::new();
     assert_eq!(judge(&start, &args, &mut family, &mut out, &mut Closed), 0);
     assert!(tree.receipt("unprinted.json").is_file());
+}
+
+/// Python 3.9.25 (`python3 -I -B`) runs `chaos/judges/core/validity.py` to produce the expected
+/// diagnostics. The string `"5"` misses the numeric `id` 5; the numeric, boolean, and null
+/// `scenario` values each match a ledger `id`.
+#[test]
+fn a_scenario_that_equals_a_row_id_of_another_type_finds_the_row_and_no_receipt_sorts_it() {
+    let ledger = r#"{"invariants": [{"id": "i-one"}],
+                    "scenarios": [{"id": 5}, {"id": true}, {"id": null}]}"#;
+    for named in ["5", "5.0", "1", "true", "null"] {
+        let tree = Tree::new(ledger);
+        let changed = format!(r#"{{"scenario": {named}}}"#);
+        tree.run.write_record(&tree.run.record_with(&changed));
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let (exit, out, err) = tree.judge(&mut family, "i-one", None);
+        let line = "i-one: invalid: run.json lacks its scenario\n";
+        assert_eq!((exit, out.as_str(), err.as_str()), (2, line, ""), "{named}");
+        let (exit, out, err) = tree.judge(&mut family, "i-one", Some("new.json"));
+        let line = "i-one: cannot report the verdict: TypeError\n";
+        assert_eq!((exit, out.as_str(), err.as_str()), (2, "", line), "{named}");
+        assert!(!tree.receipt("new.json").exists(), "{named}");
+        assert_eq!(family.decided, 0);
+    }
+    let tree = Tree::new(ledger);
+    tree.run
+        .write_record(&tree.run.record_with(r#"{"scenario": "5"}"#));
+    let mut family = Fixed::new(Section::Invariants, HELD, "d");
+    let (exit, out, err) = tree.judge(&mut family, "i-one", Some("new.json"));
+    let line = "i-one: invalid: run.json names scenario '5', which the ledger lacks\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, line, ""));
+    assert!(tree.receipt("new.json").is_file());
+}
+
+/// `chaos/judges/core/validity.py` produces the expected usage blocks under each program name, with
+/// `COLUMNS` unset and with `COLUMNS=60`.
+#[test]
+fn the_usage_block_wraps_as_the_script_s_parser_wraps_it() {
+    let recorded = [
+        (
+            "chaos-judge-ordering-validity",
+            78,
+            "usage: chaos-judge-ordering-validity --evidence EVIDENCE [--receipt RECEIPT]\n\
+             \x20                                    row\n",
+        ),
+        (
+            "chaos-judge-ordering-validity",
+            58,
+            "usage: chaos-judge-ordering-validity --evidence EVIDENCE\n\
+             \x20                                    [--receipt RECEIPT]\n\
+             \x20                                    row\n",
+        ),
+        (
+            "chaos-judge-reach-validity",
+            78,
+            "usage: chaos-judge-reach-validity --evidence EVIDENCE [--receipt RECEIPT] row\n",
+        ),
+        (
+            "chaos-judge-reach-validity",
+            58,
+            "usage: chaos-judge-reach-validity --evidence EVIDENCE\n\
+             \x20                                 [--receipt RECEIPT]\n\
+             \x20                                 row\n",
+        ),
+        (
+            "a-judge-whose-name-runs-past-three-quarters-of-the-width",
+            78,
+            "usage: a-judge-whose-name-runs-past-three-quarters-of-the-width\n\
+             \x20      --evidence EVIDENCE [--receipt RECEIPT] row\n",
+        ),
+        (
+            "a-judge-whose-name-runs-past-three-quarters-of-the-width",
+            58,
+            "usage: a-judge-whose-name-runs-past-three-quarters-of-the-width\n\
+             \x20      --evidence EVIDENCE [--receipt RECEIPT] row\n",
+        ),
+    ];
+    for (tool, width, block) in recorded {
+        assert_eq!(super::usage(tool, width), block, "{tool} at {width}");
+    }
+}
+
+/// One harness writes `restored` for every scenario, so the scenario rows of the checkout's ledger
+/// hold one restoration text.
+#[test]
+fn the_contract_s_scenario_rows_state_one_restoration() {
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let first = Text::from("ks-upload-no-fault");
+    let (_, scenarios) = rows_of(&top, Section::Scenarios, &first).expect("the ledger reads");
+    assert!(scenarios.len() >= 2, "{} scenario rows", scenarios.len());
+    let texts: std::collections::BTreeSet<String> = scenarios
+        .iter()
+        .map(|row| crate::json::line(row.get("restoration").expect("a restoration")))
+        .collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+}
+
+/// A plant, the receipt the judge is started with, and the exit, the standard output and the
+/// standard error the script gave.
+type Plant<'a> = (
+    &'a dyn Fn(&Tree) -> bool,
+    Option<&'a str>,
+    u8,
+    String,
+    String,
+);
+
+/// Python 3.9.25 (`python3 -I -B`) runs `chaos/judges/core/validity.py` on the same plants to
+/// produce the expected classes and words. When the process can open mode-0 paths, the test runs
+/// the judge but skips result checks for the plants of that mode.
+#[test]
+fn evidence_and_a_receipt_path_the_system_refuses_give_the_script_s_class_and_words() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let closed = |path: &std::path::Path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o0)).expect("mode 0");
+        fs::File::open(path).is_err()
+    };
+    let judged = |plant: &dyn Fn(&Tree) -> bool, receipt: Option<&str>| {
+        let tree = Tree::sound();
+        let planted = plant(&tree);
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let (exit, out, err) = tree.judge(&mut family, "i-one", receipt);
+        let open = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(tree.run.directory(), open).expect("the directory opens again");
+        planted.then_some((exit, out, err))
+    };
+    let unread = "i-one: incomplete: an evidence file could not be read for the receipt's digest: ";
+    let no_directory =
+        "i-one: invalid: the evidence directory is no directory of its own, or is a link: ";
+    let refused = "i-one: refused the receipt path: ";
+    let plants: [Plant<'_>; 8] = [
+        (
+            &|tree| {
+                tree.run.write("extra.bin", b"x");
+                closed(&tree.run.directory().join("extra.bin"))
+            },
+            None,
+            3,
+            format!("{unread}[Errno 13] Permission denied: 'extra.bin'\n"),
+            String::new(),
+        ),
+        (
+            &|tree| {
+                tree.run.write("extra-\u{e0080}.bin", b"x");
+                closed(&tree.run.directory().join("extra-\u{e0080}.bin"))
+            },
+            None,
+            3,
+            format!("{unread}[Errno 13] Permission denied: 'extra-\\U000e0080.bin'\n"),
+            String::new(),
+        ),
+        (
+            &|tree| closed(&tree.run.directory().join("run.json")),
+            None,
+            2,
+            "i-one: invalid: run.json is unreadable: PermissionError: [Errno 13] Permission denied: \
+             'run.json'\n"
+                .to_owned(),
+            String::new(),
+        ),
+        (
+            &|tree| {
+                fs::create_dir(tree.run.directory().join("sub-\u{e0080}")).expect("a directory");
+                true
+            },
+            None,
+            2,
+            "i-one: invalid: the evidence directory holds 'sub-\\U000e0080', which is no regular \
+             file\n"
+                .to_owned(),
+            String::new(),
+        ),
+        (
+            &|tree| closed(&tree.run.directory()),
+            None,
+            2,
+            format!("{no_directory}PermissionError\n"),
+            String::new(),
+        ),
+        (
+            &|tree| {
+                let moved = tree.run.beside("elsewhere");
+                fs::rename(tree.run.directory(), &moved).expect("the directory moves");
+                symlink(&moved, tree.run.directory()).expect("a link in its place");
+                true
+            },
+            None,
+            2,
+            format!("{no_directory}NotADirectoryError\n"),
+            String::new(),
+        ),
+        (
+            &|tree| fs::write(tree.receipt("taken"), b"").is_ok(),
+            Some("taken/new.json"),
+            2,
+            String::new(),
+            format!("{refused}NotADirectoryError: [Errno 20] Not a directory: 'taken'\n"),
+        ),
+        (
+            &|_| true,
+            Some("absent/deeper/new.json"),
+            2,
+            String::new(),
+            format!("{refused}FileNotFoundError: [Errno 2] No such file or directory: 'absent'\n"),
+        ),
+    ];
+    for (at, (plant, receipt, exit, out, err)) in plants.into_iter().enumerate() {
+        if let Some(gave) = judged(plant, receipt) {
+            assert_eq!(gave, (exit, out, err), "plant {at}");
+        }
+    }
+}
+
+#[test]
+fn the_judges_digest_of_the_judged_tree_is_checked_at_the_start_and_behind_the_decision() {
+    use std::cell::Cell;
+    let compiled = crate::judges::digest("chaos_judges").expect("the build's digest");
+    let judged = |digests: &[Result<&str, &'static str>], receipt: &str| {
+        let tree = Tree::sound();
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let calls = Cell::new(0);
+        let hashed = || {
+            let at = calls.replace(calls.get() + 1);
+            digests[at].map(str::to_owned)
+        };
+        let args: Vec<OsString> = vec![
+            "i-one".into(),
+            "--evidence".into(),
+            tree.run.directory().into(),
+            "--receipt".into(),
+            tree.receipt(receipt).into(),
+        ];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let start = tree.start();
+        let exit = super::judge_hashed(&start, &args, &mut family, &mut out, &mut err, &hashed);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
+        let filed = fs::read_to_string(tree.receipt(receipt)).ok();
+        (exit, text(out), text(err), filed, calls.get())
+    };
+
+    let (exit, out, err, filed, calls) = judged(&[Err("FileNotFoundError")], "a.json");
+    assert_eq!(
+        (exit, out.as_str(), err.as_str()),
+        (0, "i-one: held: d\n", "")
+    );
+    assert!(filed.expect("a receipt").contains(compiled));
+    assert_eq!(calls, 1);
+
+    let (exit, out, err, filed, calls) = judged(&[Ok(compiled), Ok(compiled)], "b.json");
+    assert_eq!(
+        (exit, out.as_str(), err.as_str()),
+        (0, "i-one: held: d\n", "")
+    );
+    assert!(filed.expect("a receipt").contains(compiled));
+    assert_eq!(calls, 2);
+
+    let other = "0".repeat(64);
+    let (exit, out, err, filed, calls) = judged(&[Ok(&other)], "c.json");
+    let line = "i-one: cannot read the judge: ValueError: the judge was not built from the sources \
+                its tree holds\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, "", line));
+    assert_eq!((filed, calls), (None, 1));
+
+    let (exit, out, err, filed, _) = judged(&[Ok(compiled), Ok(&other)], "d.json");
+    let line = "i-one: invalid: a judge file changed while the judge ran\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, line, ""));
+    let filed = filed.expect("a receipt");
+    assert!(filed.contains("a judge file changed while the judge ran"));
+    assert!(filed.contains(compiled));
+
+    let (exit, out, err, filed, _) = judged(&[Ok(compiled), Err("PermissionError")], "e.json");
+    let line = "i-one: cannot report the verdict: PermissionError\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, "", line));
+    assert_eq!(filed, None);
 }

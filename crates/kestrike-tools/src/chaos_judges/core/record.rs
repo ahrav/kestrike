@@ -9,13 +9,42 @@ use crate::text::text;
 
 use super::evidence::Evidence;
 use super::rows::{is_digest, is_name};
-use super::values::{cut, equals, held, is_text, member, named, object, shown, string, whole};
+use super::values::{
+    cut, equals, fault, held, is_text, member, named, object, quoted, shown, string, whole,
+};
 use super::{
     INCOMPLETE, INVALID, Verdict, WALL_CLOCK_KEYS, row_digest, same, stamp, without_wall_clock,
 };
 
 fn invalid(detail: Text) -> Verdict {
     Verdict::new(INVALID, detail)
+}
+
+/// The interpreter's limit of nested calls.
+const CALLS: usize = 1000;
+
+/// `walked` gives the class and words of the `RecursionError` that the script's recursive
+/// `without_wall_clock` raises on `value` at call depth `depth`, or `None` when the interpreter
+/// walks the value. Each call takes one more call for its type test, and each array or object puts
+/// its members two calls deeper. The members of an object stand in the document's order, and
+/// `walked` skips members named in [`WALL_CLOCK_KEYS`].
+fn walked(value: &Value, depth: usize) -> Option<&'static str> {
+    if depth > CALLS {
+        return Some("RecursionError: maximum recursion depth exceeded");
+    }
+    if depth == CALLS {
+        return Some(
+            "RecursionError: maximum recursion depth exceeded while calling a Python object",
+        );
+    }
+    match value {
+        Value::Array(items) => items.iter().find_map(|item| walked(item, depth + 2)),
+        Value::Object(members) => members
+            .iter()
+            .filter(|(name, _)| !WALL_CLOCK_KEYS.iter().any(|clock| *name == *clock))
+            .find_map(|(_, member)| walked(member, depth + 2)),
+        _ => None,
+    }
 }
 
 /// `recorded_exit` returns the sweep's recorded exit where it is the integer 0 or 1.
@@ -88,7 +117,7 @@ impl Evidence {
         let get = |key: &str| held(run, key);
         let named_run = |value: &Value| string(value).is_some_and(|text| text == self.name());
         if !named_run(get("run_id")) {
-            let (id, name) = (shown(get("run_id")), self.name().repr());
+            let (id, name) = (shown(get("run_id")), quoted(self.name()));
             return Err(invalid(text!(
                 "run.json names run ",
                 id,
@@ -140,7 +169,7 @@ impl Evidence {
                 "run.json records mode ",
                 mode,
                 " with the defect ",
-                defect.repr(),
+                quoted(&defect),
                 rule
             );
             return Err(invalid(detail));
@@ -223,6 +252,9 @@ impl Evidence {
         let mut status = Object::new();
         for (key, value) in read.iter() {
             if !WALL_CLOCK_KEYS.iter().any(|clock| *key == *clock) {
+                if let Some(raised) = walked(value, self.status_frame + 2) {
+                    return Err(fault(raised));
+                }
                 status.insert(key.clone(), without_wall_clock(value));
             }
         }
@@ -308,7 +340,7 @@ impl Evidence {
             let text_at = |key| string(held(row, key)).is_some();
             let verified = held(row, "verified");
             let kind = string(member(verified, "kind")).is_some();
-            let quoted = cut(id, 80).repr();
+            let quoted = quoted(&cut(id, 80));
             let form = if object(verified).is_some()
                 && row.get("held").is_none()
                 && kind

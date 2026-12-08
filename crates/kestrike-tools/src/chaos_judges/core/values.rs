@@ -166,14 +166,20 @@ pub fn cut(text: &Text, most: usize) -> Text {
 }
 
 /// `shown` writes `null` as `None`, a boolean as `True` or `False`, a string between quotes, and a list
-/// or an object with its members in document order.
+/// or an object with its members in document order. A code point that Unicode 13.0 leaves unassigned
+/// stands as its `\u` or `\U` escape.
 pub fn shown(value: &Value) -> String {
-    python::repr(value)
+    python::repr_3_9(value)
+}
+
+/// `quoted` writes `text` as [`shown`] writes a string.
+pub fn quoted(text: &Text) -> String {
+    python::repr_3_9(&Value::String(text.clone()))
 }
 
 /// `named` writes a string as it stands and every other value as [`shown`] writes it.
 pub fn named(value: &Value) -> Text {
-    python::str_of(value)
+    python::str_3_9(value)
 }
 
 /// `fault` is the `INVALID` verdict for a failure of the judge's own run, with the detail
@@ -248,11 +254,13 @@ impl Sum {
     /// # Errors
     ///
     /// `printed` returns the `INVALID` verdict of a judge fault for a sum of more than
-    /// [`MAX_INTEGER_DIGITS`] digits, the limit for a decimal count in a detail.
+    /// [`MAX_INTEGER_DIGITS`] digits, with the words of the `ValueError` that Python 3.9 raises when
+    /// it writes such an integer in decimal.
     pub fn printed(&self) -> Result<&Count, Verdict> {
         self.0.as_ref().ok_or_else(|| {
             fault(&format!(
-                "a sum of counts holds more than {MAX_INTEGER_DIGITS} digits"
+                "ValueError: Exceeds the limit ({MAX_INTEGER_DIGITS}) for integer string \
+                 conversion; use sys.set_int_max_str_digits() to increase the limit"
             ))
         })
     }

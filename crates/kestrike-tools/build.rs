@@ -16,7 +16,8 @@
 //! listings and file types and the bytes of the files `judges` hashes, so an untracked file counts as a
 //! tracked one does. It writes only under `OUT_DIR`.
 //!
-//! `OUT_DIR/judges.rs` holds `JUDGES`, each judge's name, digest and hashed paths, and `TEST_ONLY_PATHS`.
+//! `OUT_DIR/judges.rs` holds `JUDGES`, each judge's name, digest and hashed paths, `TEST_ONLY_PATHS` and
+//! `PRODUCTION_PATHS`.
 //! A digest is the SHA-256 of one line per hashed file in ascending byte order of the paths: the file's
 //! SHA-256 in lowercase hexadecimal, two spaces, the path and a line feed. The script watches each hashed
 //! file by its own path, so an edit under a judge's directory reruns it when the edit changes a hashed file.
@@ -219,7 +220,8 @@ fn judges(package: &Path) -> Result<String, String> {
         }
     }
     text.push_str(&format!(
-        "];\nconst TEST_ONLY_PATHS: &[&str] = &{TEST_ONLY:?};\n"
+        "];\nconst TEST_ONLY_PATHS: &[&str] = &{TEST_ONLY:?};\nconst PRODUCTION_PATHS: &[&str] = \
+         &{PRODUCTION:?};\n"
     ));
     Ok(text)
 }
