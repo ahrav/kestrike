@@ -60,8 +60,10 @@ pub fn int(value: &Value) -> Result<Integer, String> {
         }
     };
     let refused = || {
-        let quoted: String = text.repr().chars().take(200).collect();
-        format!("invalid literal for int() with base 10: {quoted}")
+        format!(
+            "invalid literal for int() with base 10: {}",
+            text.repr_prefix(200)
+        )
     };
     let trimmed = text
         .to_str()

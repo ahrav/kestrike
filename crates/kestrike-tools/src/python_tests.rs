@@ -282,6 +282,18 @@ fn int_quotes_at_most_200_code_points_of_the_refused_text_s_repr() {
     assert_eq!(refused(&cut), format!("{prefix}'{cut}"));
     let wide = "\u{e9}".repeat(250);
     assert_eq!(refused(&wide), format!("{prefix}'{}", "\u{e9}".repeat(199)));
+    let nuls = "\0".repeat(60);
+    assert_eq!(
+        refused(&nuls),
+        format!("{prefix}'{}\\x0", "\\x00".repeat(49))
+    );
+    let late = format!("{}'", "a".repeat(300));
+    assert_eq!(refused(&late), format!("{prefix}\"{}", "a".repeat(199)));
+    for text in [whole, cut, wide, nuls, late] {
+        let text = Text::from(text.as_str());
+        let taken: String = text.repr().chars().take(200).collect();
+        assert_eq!(text.repr_prefix(200), taken, "{text:?}");
+    }
 }
 
 #[test]
