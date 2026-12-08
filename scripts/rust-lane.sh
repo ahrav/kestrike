@@ -906,7 +906,7 @@ ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
 ASAN_BUILD_JOBS=2
 # Deadlines in minutes for each of the two sanitized build steps the
 # measurement holds, `build` and `build-net`, for each sanitized listing,
-# which builds nothing, and for the run; scripts/qualified-envelope.py
+# which builds nothing, and for the run; qualified-envelope
 # refuses the build's or the run's below its factor times the basis
 # verification/asan/measurement.json records: four times the 931 s of the
 # longer build step and ten times the run's 713 s, each rounded up to whole
@@ -969,9 +969,9 @@ asan() {
   # that step, `build_failover_seconds`, taken behind the two build steps ahead of it in one target directory. A
   # record without the figure gives the step none, and the lane stops here, ahead of its envelope and of any
   # build: no other step's minutes stand in for a build nobody measured.
-  failover=$(python3 scripts/qualified-envelope.py minutes asan build-failover) \
+  failover=$(bash scripts/tool.sh qualified-envelope minutes asan build-failover) \
     || fail "the sanitized build of failover_unit has no measured deadline; verification/asan/measurement.json needs build_failover_seconds"
-  envelope=$(python3 scripts/qualified-envelope.py asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
+  envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
     --archives "$NATIVE_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
@@ -1170,7 +1170,7 @@ litmus() {
 }
 
 # Deadlines in minutes for the guest's ready handshake and for its run;
-# scripts/qualified-envelope.py refuses either below its factor times the
+# qualified-envelope rounds up after adding the run's unscaled namespace deadlines and drains to the scaled
 # basis verification/qemu/measurement.json records under the runner quota.
 QEMU_HANDSHAKE_MINUTES=5
 QEMU_RUN_MINUTES=15
@@ -1210,7 +1210,7 @@ guest_inputs() {
 }
 
 # The guest lane: the ignored guest binder case run by exact ID inside the
-# disposable QEMU guest scripts/guest-binder.py starts from the provisioned
+# disposable QEMU guest the tool guest-binder (scripts/tool.sh) starts from the provisioned
 # inputs. The lane builds the kestrike library tests at this revision
 # against the portable install the artifact reference names (its install
 # record and archives must be the ones the reference names), with its
@@ -1264,14 +1264,16 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
     (cd "$overlay" && find usr | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0); } > "$initrd" \
     || fail "appending the test executable to the guest initrd failed"
   rm -rf "$overlay"
-  envelope=$(python3 scripts/qualified-envelope.py qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
+  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
     --configure "$NATIVE_CONFIGURE" --lineage "$NATIVE_LINEAGE" --host-kernel "$(uname -r)" --host-machine "$(uname -m)" --runner "${RUNNER_NAME:-local}" \
     --cpus "$GUEST_CPUS" --memory-mib "$GUEST_MEMORY_MIB" --backing-mib "$GUEST_BACKING_MIB" \
     --accel "$GUEST_ACCEL" --inputs "$KESTRIKE_GUEST_INPUTS" --executable "$executable" --initrd "$initrd" \
     --handshake-minutes "$QEMU_HANDSHAKE_MINUTES" --run-minutes "$QEMU_RUN_MINUTES" 2> "$EVIDENCE/envelope.txt") \
     || fail "the qualified envelope was refused: $(cat "$EVIDENCE/envelope.txt")"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
-  RUN=(python3 scripts/guest-binder.py --qemu "$GUEST_QEMU" --kernel "$GUEST_KERNEL" --initrd "$initrd"
+  [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") \
+    || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
+  RUN=(bash scripts/tool.sh guest-binder --qemu "$GUEST_QEMU" --kernel "$GUEST_KERNEL" --initrd "$initrd"
     --artifacts "$EVIDENCE/guest" --accel "$GUEST_ACCEL" --memory-mib "$GUEST_MEMORY_MIB" --cpus "$GUEST_CPUS"
     --backing-mib "$GUEST_BACKING_MIB" --handshake-seconds $((QEMU_HANDSHAKE_MINUTES * 60))
     --deadline-seconds $((QEMU_RUN_MINUTES * 60)))
@@ -1281,6 +1283,7 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
   rm -rf "$EVIDENCE/guest"
   mkdir -p "$EVIDENCE/guest"
   deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}" > "$EVIDENCE/guest.txt" 2>&1 || code=$?
+  [ "$code" -ne 127 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
   # The harness exits 5 for an interruption and 6 for its run deadline; both are the lane's timeout.
   [ "$code" -ne 5 ] && [ "$code" -ne 6 ] || code=124
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -2015,7 +2018,7 @@ quint() {
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
   rm -rf "$EVIDENCE/quint" "$EVIDENCE/results.json"
-  argv=(python3 quint/check.py --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
+  argv=(bash scripts/tool.sh quint-check --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
