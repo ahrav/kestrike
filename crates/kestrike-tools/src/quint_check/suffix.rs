@@ -296,7 +296,8 @@ fn run_cases(
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }
 
-/// A packet-mode pipe discards the unread tail of a packet.
+/// A packet-mode pipe discards the unread tail of a packet. Each packet holds at most `PIPE_BUF` bytes.
+/// On a pipe containing only packet-mode writes, a 64 KiB read request can hold any single packet.
 fn read(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut bytes = Vec::new();
