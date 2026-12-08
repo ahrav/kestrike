@@ -88,6 +88,7 @@ pub fn flat(text: &str) -> String {
 thread_local! {
     pub(super) static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static FAIL_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static STATUS_ERROR: std::cell::Cell<Option<io::Error>> = const { std::cell::Cell::new(None) };
     pub(super) static READ_ERROR: std::cell::Cell<Option<io::Error>> = const { std::cell::Cell::new(None) };
 }
 
@@ -128,17 +129,21 @@ fn read(top: &Path, name: &Text) -> Result<Option<Source>, End> {
 
 pub(super) fn read_opened(mut file: File) -> Result<Option<Source>, End> {
     let mut bytes = Vec::new();
-    let read = file.metadata().and_then(|meta| {
-        if meta.is_dir() {
-            Err(io::ErrorKind::IsADirectory.into())
-        } else {
-            #[cfg(test)]
-            if let Some(err) = READ_ERROR.take() {
-                return Err(err);
-            }
-            file.read_to_end(&mut bytes)
+    let status = file.metadata();
+    #[cfg(test)]
+    let status = STATUS_ERROR.take().map_or(status, Err);
+    let read = (|| {
+        match status {
+            Ok(meta) if meta.is_dir() => return Err(io::ErrorKind::IsADirectory.into()),
+            Err(err) if err.raw_os_error() == Some(libc::EBADF) => return Err(err),
+            _ => (),
         }
-    });
+        #[cfg(test)]
+        if let Some(err) = READ_ERROR.take() {
+            return Err(err);
+        }
+        file.read_to_end(&mut bytes)
+    })();
     if !read_complete(read, close_source(file))? {
         return Ok(None);
     }
@@ -153,12 +158,7 @@ pub(super) fn read_opened(mut file: File) -> Result<Option<Source>, End> {
 impl Store {
     pub fn new(top: &Path) -> Self {
         Self {
-            top: if top.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                top
-            }
-            .into(),
+            top: top.into(),
             files: HashMap::new(),
             other: Vec::new(),
             globs: HashMap::new(),

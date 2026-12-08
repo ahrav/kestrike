@@ -61,6 +61,64 @@ fn an_empty_top_reads_the_current_directory_for_both_globs_and_sources() {
     assert_eq!(Store::new(top).top.as_os_str(), top.as_os_str());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn only_an_explicit_dot_spends_two_bytes_of_the_relative_path_limit() {
+    use std::path::Path;
+
+    std::thread::spawn(|| {
+        let dir = Scratch::new("census-relative-limit");
+        // SAFETY: CLONE_FS takes no pointer and gives this thread a private working directory on success.
+        assert_eq!(unsafe { libc::unshare(libc::CLONE_FS) }, 0);
+        std::env::set_current_dir(&dir.0).unwrap();
+        let component = "d".repeat(254);
+        let parent = [component.as_str(); 16].join("/");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&parent)
+            .unwrap();
+        let leaf = format!("{parent}/atomic-field.rs");
+        assert_eq!(leaf.len() + 1, libc::PATH_MAX as usize);
+        File::create_new(&leaf)
+            .unwrap()
+            .write_all(b"fn atomic() {}")
+            .unwrap();
+        let pattern = [val(&leaf.replacen(&component, "*", 1))];
+        let mut bare = Store::new(Path::new(""));
+        assert_eq!(bare.text(&val(&leaf)).unwrap(), Some("fn atomic() {}"));
+        assert_eq!(
+            bare.globbed(&pattern).unwrap().as_ref(),
+            [Text::from(leaf.as_str())]
+        );
+        let mut dotted = Store::new(Path::new("."));
+        assert_eq!(dotted.text(&val(&leaf)).unwrap(), None);
+        assert!(matches!(
+            dotted.globbed(&pattern),
+            Err(super::End::GlobIo {
+                errno: Some(libc::ENAMETOOLONG),
+                ..
+            })
+        ));
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn an_open_source_survives_a_status_error_except_for_a_bad_descriptor() {
+    let dir = Scratch::new("source-status");
+    File::create_new(dir.0.join("src.rs"))
+        .unwrap()
+        .write_all(b"abc\r\ndef")
+        .unwrap();
+    for (errno, expected) in [(libc::EIO, Some("abc\ndef")), (libc::EBADF, None)] {
+        let mut store = Store::new(&dir.0);
+        super::store::STATUS_ERROR.set(Some(std::io::Error::from_raw_os_error(errno)));
+        assert_eq!(store.text(&val("src.rs")).unwrap(), expected);
+    }
+}
+
 #[test]
 fn a_source_read_failure_reaches_the_word_as_an_end_or_a_refusal() {
     let dir = Scratch::new("word-read");

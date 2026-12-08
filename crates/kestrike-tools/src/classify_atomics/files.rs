@@ -120,22 +120,29 @@ struct Listed {
     kind: Option<io::Result<Option<fs::FileType>>>,
 }
 
+fn directory_operand(dir: &Path) -> &Path {
+    if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    }
+}
+
 /// Pending siblings retain names and type results so descent releases the parent listing's descriptor.
 fn listing(dir: &Path, probe_type: bool) -> io::Result<std::vec::IntoIter<Listed>> {
-    let entries = fs::read_dir(dir)?
+    let entries = fs::read_dir(directory_operand(dir))?
         .map(|entry| {
             let entry = entry?;
-            Ok(Listed {
-                name: entry.file_name(),
-                kind: probe_type.then(|| {
-                    let path = entry.path();
-                    if path.as_os_str().len() >= libc::PATH_MAX as usize {
-                        status(fs::symlink_metadata(path).map(|m| m.file_type()))
-                    } else {
-                        status(entry.file_type())
-                    }
-                }),
-            })
+            let name = entry.file_name();
+            let kind = probe_type.then(|| {
+                let path = dir.join(&name);
+                if path.as_os_str().len() >= libc::PATH_MAX as usize {
+                    status(fs::symlink_metadata(path).map(|m| m.file_type()))
+                } else {
+                    status(entry.file_type())
+                }
+            });
+            Ok(Listed { name, kind })
         })
         .collect::<io::Result<Vec<_>>>()?;
     Ok(entries.into_iter())
@@ -169,7 +176,7 @@ fn next_entry(
 
 fn expand(top: &Path, entry: &Text) -> Result<Vec<Text>, End> {
     let selectors = selectors(entry)?;
-    if !status(fs::metadata(top))
+    if !status(fs::metadata(directory_operand(top)))
         .map_err(|e| io_end(top, e))?
         .is_some_and(|m| m.is_dir())
     {
