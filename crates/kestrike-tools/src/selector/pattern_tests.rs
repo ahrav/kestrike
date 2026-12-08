@@ -7,14 +7,11 @@
 
 use std::sync::LazyLock;
 
-use sha1::Sha1;
-
 use super::{
     Frame, Group, MAX_COUNT, MAX_COUNT_DIGITS, MAX_NESTING, MAX_STEPS, Machine, Pattern,
     StepsExceeded,
 };
 use crate::json::{self, Value};
-use crate::red_green::tree::blob_id;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("pattern_recorded.json"))
@@ -232,11 +229,15 @@ fn python_compiled(result: &Value) -> Option<usize> {
 }
 
 #[test]
+fn a_compile_result_of_a_known_class_is_read() {
+    let result = json::parse_unique(r#"{"re.error": "missing )"}"#).expect("JSON");
+    assert_eq!(python_compiled(&result), None);
+}
+
+#[test]
 #[should_panic(expected = "a compile result")]
 fn a_compile_result_of_an_unknown_class_is_refused() {
-    let mut result = json::parse_unique(r#"{"re.error": "missing )"}"#).expect("JSON");
-    assert_eq!(python_compiled(&result), None);
-    result = json::parse_unique(r#"{"re.errors": "missing )"}"#).expect("JSON");
+    let result = json::parse_unique(r#"{"re.errors": "missing )"}"#).expect("JSON");
     python_compiled(&result);
 }
 
@@ -268,17 +269,44 @@ fn holds_to_its_line(found: &Found, line: &str, groups: usize) {
     }
 }
 
+/// Each refused result breaks one bound of `holds_to_its_line`: a span past the end of `ab`, a span
+/// of `(0, 2)` on `é` that fits the line's two bytes and passes its one code point, group 1 past the
+/// end of `ab` with a match span of `(0, 1)`, and group 1's text unequal to the slice of `ab`. Each
+/// refusal's message names its line. A set group may extend past the match span if its bounds fit
+/// the line and its text matches the line's slice.
 #[test]
-#[should_panic(expected = "on \"ab\"")]
 fn a_python_result_outside_its_line_is_refused() {
-    holds_to_its_line(
-        &Found::Match {
-            span: (0, 3),
-            group: Group::Absent,
+    let set = |end: usize, text: &str| Found::Match {
+        span: (0, 1),
+        group: Group::Set {
+            start: 0,
+            end,
+            text: text.to_owned(),
         },
-        "ab",
-        0,
-    );
+    };
+    let absent = |span| Found::Match {
+        span,
+        group: Group::Absent,
+    };
+    let refused = [
+        (absent((0, 3)), "ab", 0),
+        (absent((0, 2)), "é", 0),
+        (set(3, "abc"), "ab", 1),
+        (set(1, "b"), "ab", 1),
+    ];
+    for (found, line, groups) in refused {
+        let panic = std::panic::catch_unwind(|| holds_to_its_line(&found, line, groups))
+            .expect_err("the result is refused");
+        let message = panic
+            .downcast_ref::<String>()
+            .expect("an assertion's message");
+        assert!(
+            message.contains(&format!("{line:?}")),
+            "{found:?}: {message}"
+        );
+    }
+    holds_to_its_line(&set(2, "ab"), "ab", 1);
+    holds_to_its_line(&set(1, "a"), "ab", 1);
 }
 
 fn matcher_compiled(result: &Value) -> Option<usize> {
@@ -885,23 +913,37 @@ fn the_starts_of_a_search_share_one_stack() {
     assert_eq!(beside_the_copy(8), beside_the_copy(800));
 }
 
-/// In `^(?:a|b)(?=c{8})` on `acccccccc`, the alternation's branch stands on the stack while the
-/// lookahead's run counts eight `c`. That run has no branch of its own, so its counter writes push no
-/// frame and the stack keeps the room it was given for the caller's one branch.
+/// `^(?=(ab){3}c)` on `abababc` saves group 1 and counts inside a lookahead's run that has no branch
+/// of its own. The caller's frames fill the stack to its capacity before the run, so a frame that a
+/// save or a count pushed would raise the capacity, which stays raised behind the run's truncation.
 #[test]
 fn a_lookahead_s_run_with_no_branch_of_its_own_pushes_no_frame() {
-    let pattern = Pattern::compile("^(?:a|b)(?=c{8})").expect("the pattern compiles");
-    let line: Vec<char> = "acccccccc".chars().collect();
+    let pattern = Pattern::compile("^(?=(ab){3}c)").expect("the pattern compiles");
+    let line: Vec<char> = "abababc".chars().collect();
     let mut machine = machine(&pattern, &line);
-    machine.stack = Vec::with_capacity(1);
-    let room = machine.stack.capacity();
-    assert!(
-        room < 9,
-        "room for {room} frames holds the caller's branch and eight counter frames"
+    machine.stack = Vec::with_capacity(4);
+    while machine.stack.len() < machine.stack.capacity() {
+        machine.stack.push(Frame::Resume { pc: 0, at: 0 });
+    }
+    let (held, room) = (machine.stack.len(), machine.stack.capacity());
+    assert_eq!(machine.run(0, 0), Ok(Some(0)));
+    assert_eq!(machine.slots, [Some(4), Some(6)]);
+    assert_eq!(
+        (machine.stack.len(), machine.stack.capacity()),
+        (held, room)
     );
-    assert_eq!(machine.run(0, 0), Ok(Some(1)));
-    assert!(machine.stack.is_empty());
-    assert_eq!(machine.stack.capacity(), room);
+}
+
+/// `^(?:(?=)(?=)(?=)(?=)(?=)a)*$` on `aaa` takes 22 steps through its third `a`, and the split behind
+/// it faults at a bound of 22. A fault returns ahead of the run's truncation, so the stack holds the
+/// branch of each of the three splits, one frame each.
+#[test]
+fn a_search_that_faults_holds_at_most_two_frames_a_step() {
+    let pattern = Pattern::compile("^(?:(?=)(?=)(?=)(?=)(?=)a)*$").expect("the pattern compiles");
+    let mut machine = machine(&pattern, &['a'; 3]);
+    machine.bound = 22;
+    assert_eq!(machine.run(0, 0), Err(StepsExceeded { bound: 22 }));
+    assert_eq!(machine.stack.len(), 3);
 }
 
 #[test]
@@ -966,20 +1008,36 @@ fn the_committed_patterns_take_at_most_the_recorded_steps() {
     assert_eq!(most, Some(MOST_STEPS));
 }
 
-/// The test compares the Git blob ID of `scripts/select-tests.py` with the one `recorded.loaded` names
-/// and fails if the IDs differ. If reading the script returns `NotFound`, the test returns before the
-/// comparison.
+/// The test compares the blob ID that `git hash-object` gives `scripts/select-tests.py` with the one
+/// `recorded.loaded` names. `git hash-object` applies the checkout's conversion of the file, so the ID
+/// is of the bytes Git stores whatever the line-ending setting. Where the script is absent, the test
+/// returns before the comparison.
 #[test]
 fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py");
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let path = top.join("scripts/select-tests.py");
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => panic!("{}: {error}", path.display()),
-    };
+    }
+    let mut command = std::process::Command::new("git");
+    command
+        .args(["hash-object", "--", "scripts/select-tests.py"])
+        .current_dir(&top);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    let hashed = command.output().expect("git starts");
+    assert!(
+        hashed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&hashed.stderr)
+    );
     let recorded = script_blob(array(at(at(&RECORDED, "recorded"), "loaded")));
-    assert_eq!(blob_id::<Sha1>(&bytes), recorded);
+    assert_eq!(String::from_utf8_lossy(&hashed.stdout).trim_end(), recorded);
 }
 
 /// The blob that `loaded`, the recorder's list of `[path, blob]` pairs, names for
@@ -1018,6 +1076,11 @@ fn each_loaded_entry_is_one_path_and_its_blob() {
 #[should_panic(expected = "stands twice")]
 fn a_path_loaded_twice_is_refused() {
     let mut loaded = array(at(at(&RECORDED, "recorded"), "loaded")).to_vec();
-    loaded.push(loaded[0].clone());
+    loaded.push(
+        json::parse_unique(
+            r#"["scripts/select-tests.py", "0123456789abcdef0123456789abcdef01234567"]"#,
+        )
+        .expect("JSON"),
+    );
     script_blob(&loaded);
 }
