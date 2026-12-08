@@ -1,0 +1,1 @@
+macro_closure.py: the kept definitions change these expansions; kept definitions: ['"WANT_FLAG" WANT_FLAG', '"WANT_SUM" (WANT_FLAG + 1)']; all definitions: ['"WANT_FLAG" 1', '"WANT_SUM" (1 + 1)']

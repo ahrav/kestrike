@@ -8,7 +8,7 @@ its header; this file holds the policy that chooses what runs where.
 
 Pull requests and pushes to `main` run, in dependency order:
 
-1. Comment policy, script contract tests, hardware smoke checks, lane
+1. Comment policy, script contract tests, lane
    cancellation tests, and pinned stable rustfmt over every tracked Rust file,
    including the Verus, GenMC, and fuzz sources outside the workspace. The
    review workflow's contract cases run in the workspace suite of step 3.
@@ -32,7 +32,9 @@ Pull requests and pushes to `main` run, in dependency order:
    line there; the workspace receipt binds that file, and credit reads
    the line from it again, so a completed receipt whose `contract.txt`
    lacks the line is refused. Cargo starts each test binary of the suite
-   through `scripts/peak-rss.py`, which records the binary's peak resident
+   through the tool `peak-rss`, by the path of the tools' binary that
+   the step `tool` built, `target/tools/<host>/debug/kestrike-tools`,
+   and its `run` records the binary's peak resident
    memory in `peak-rss.txt` in the evidence. The workspace receipt binds
    that file as well, and credit holds the library's test process to the
    lane's bound again in the bytes it binds, so a completed receipt whose
@@ -45,7 +47,7 @@ Pull requests and pushes to `main` run, in dependency order:
    threads), or when the record holds no row of one of the three, and the
    message names that process's figure; credit refuses the same records.
    Where
-   `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
+   `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
    in which no process opens a file under `EVIDENCE` to change it or
    changes a name there or on its path, and the summary says so. No
@@ -54,7 +56,7 @@ Pull requests and pushes to `main` run, in dependency order:
    so a test process adds to that file by printing and changes no line
    that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
-   the lane runs after it, `scripts/peak-rss.py` and
+   the lane runs after it, the tools' binary and sources and
    `scripts/select-tests.py`. A held process mounts nothing, not in a
    user namespace of its own either, so the one case of the kernel
    crate's suite that
@@ -65,6 +67,10 @@ Pull requests and pushes to `main` run, in dependency order:
    hold and pass without their bodies too; no step runs them outside it.
    The test harness keeps the output of a passing case, so `run.txt`
    shows each of the six as `ok` with no `not run` line.
+   Where the kernel offers no Landlock ABI 3, the ten cases of
+   `crates/kestrike-tools/tests/rust_lane_held.rs` and
+   `crates/kestrike-tools/tests/rust_lane_suite.rs` that start a held
+   suite print `skipped:` and pass without their bodies as well.
    The lane therefore runs `MOUNT_CASE` outside the hold in every
    run, held or not, ahead of the suite and so ahead of the suite's
    evidence, fails where that run changed, removed or replaced a file
@@ -110,7 +116,7 @@ Pull requests and pushes to `main` run, in dependency order:
    time, ahead of the listings, which then compile nothing. `build` holds
    the tools crate's two test targets and the workspace's other units.
    Each build
-   step's Cargo starts through `scripts/peak-rss.py`, which records the
+   step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
    lane's output and its summary state the five figures. On two Cargo
    workers, the workflow's
@@ -192,12 +198,22 @@ Pull requests and pushes to `main` run, in dependency order:
    five build steps
    200, 427, 200, 639 and 618 seconds: each build step's deadline holds
    twice its build and at most three times it, and the deadlines of check
-   and clippy hold above four times theirs. The lane's
+   and clippy hold above four times theirs. The step `tool`, between
+   clippy and the build steps, runs
+   `bash scripts/tool.sh peak-rss run true` with its record at the null
+   device, so the launcher's build of the tools fails in a step of its
+   own and each later start of the tool finds the binary built; its
+   exit 0 says that the tool was built, registered and started and that
+   its child ended with 0. Three cold builds of the tools from an empty
+   build directory at two Cargo jobs on an idle aarch64 host of 32 CPUs,
+   outside a runner service's cgroup, took 51, 52 and 54 seconds, and the
+   step's 2 minutes hold twice that; the lane's `tool took` line on the
+   runner class that runs the job is the figure to judge the deadline by. The lane's
    deadlines, the
    60 seconds of the unheld case's step and the 30 seconds of the probe
-   of the suite's hold among them, sum to 202.5 minutes, and the
-   workflow's step for the lane, 210 minutes, holds them with five
-   minutes of margin.
+   of the suite's hold among them, sum to 204.5 minutes, and the
+   workflow's step for the lane, 212 minutes, holds them with 7.5
+   minutes of margin, above the five minutes the lane's self-test asks.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -246,7 +262,7 @@ Pull requests and pushes to `main` run, in dependency order:
    this lane only `step` writes the line. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
-   job's log holds no line for those 60.5 of the lane's 202.5 minutes
+   job's log holds no line for those 60.5 of the lane's 204.5 minutes
    of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
@@ -272,17 +288,6 @@ Pull requests and pushes to `main` run, in dependency order:
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
 
-Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
-runner's affinity mask. A CPU-time quota leaves that mask and the count as
-they are; `--workers` lowers the count. Each case may start child processes.
-A failed worker or interrupted pool fails the check. Hardware
-harness tests stay serial because their cancellation scenarios create
-independent process sessions. Pull requests and pushes run the hardware
-harness's mappings, host-fact, readiness, and stop-proof smoke checks; the
-full fault matrix runs on schedule and manual events and on changes to its
-scripts, inputs, or workflow. An unavailable or uncertain change comparison
-selects the full suite.
-
 ### A landing gate outside the workflow
 
 A gate that lands branches on `main` from outside this workflow takes its
@@ -299,7 +304,7 @@ not run yet is named as one, with the commands it takes.
 | Job | Judgment | Cover |
 | --- | --- | --- |
 | `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
-| `rust-gate` | the Verus trust inventory | every landing: `python3 scripts/judge-verus.py reconcile` |
+| `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
@@ -377,7 +382,14 @@ names the missing prerequisite. Every gate summary reports them as pending with 
 lanes does not establish AArch64 barrier or ISA qualification.
 Activation restores the job condition, moves `barriers` to `FAST_JOBS` and
 `isa-aarch64` to `HEAVY_JOBS`, and removes their `PENDING_JOBS` entries after
-the native prerequisites and receipts have been validated. Before the
+the native prerequisites and receipts have been validated. Aggregation of a
+barrier receipt starts `bash scripts/tool.sh scan-barriers judge`, so the
+`rust-gate` job, which aggregates, needs the pinned stable toolchain before
+`barriers` moves to `FAST_JOBS`. The first judgment of a job builds the tools
+binary, so the build and the judge's start are first measured on that runner,
+cold and with the binary built by an earlier step, against aggregation's
+allowance for one artifact, its address-space limit for the forked reader and
+the job's `timeout-minutes`. Before the
 condition of `isa-aarch64` is restored, each step the job runs beside its
 lane is measured on the runner from a cold target directory at the job's
 Cargo job and test-thread counts, its peak memory is checked against the
@@ -670,17 +682,18 @@ when the step's test selection or the nightly pin changes.
   time. The judge refuses a declared harness that is in neither list or in
   both. A comparison holds for the harness and the code it reached when it
   was made; a paired run of both arms over the lane covers a later change
-  of either. A change that alters a key or a row that the rule in the
-  docstring of `subject_faults` in `scripts/test-judge-kani.py` gives
-  changes `verification/kani/subjects.json` in the same change. Adding,
+  of either. A change that alters a key or a row that the rule in
+  [The Kani subject list](#the-kani-subject-list) gives changes
+  `verification/kani/subjects.json` in the same change. Adding,
   removing or renaming a harness file, adding a Rust file below a module
   directory whose files a row holds, and changing a path or an include that
   a harness's read text holds can each alter one. A change that moves what a
   `by_hand` row names, such as the definition of a re-exported type, or that
   changes, in a file that the harness's row or its hand row names, what the
   hand row answers while no path moves, brings that row to the maintainers in
-  the same change. The script's cases hold
-  the list's keys, paths and form and recompute no row. A run that loses one proof is refused whole
+  the same change. The cases under
+  `crates/kestrike-tools/tests/kani_subjects/` hold the list's keys, paths
+  and form and recompute no row. A run that loses one proof is refused whole
   and credits no record of the profile. The Kani command ends with `-Z unstable-options
   --cbmc-args` and the `cbmc` list of `verification/kani/expected.json`,
   `--max-field-sensitivity-array-size` with its size: CBMC keeps the elements
@@ -735,7 +748,7 @@ when the step's test selection or the nightly pin changes.
   constant for `build-failover`: it reads that step's deadline from the
   record, four times its field `build_failover_seconds` rounded up to
   whole minutes
-  (`python3 scripts/qualified-envelope.py minutes asan build-failover`),
+  (`bash scripts/tool.sh qualified-envelope minutes asan build-failover`),
   and with a record that lacks the field it fails ahead of its envelope
   and of any build, naming the field. No other step's minutes stand in for
   a build nobody measured. The field holds 312 s, of a second run on
@@ -782,9 +795,26 @@ when the step's test selection or the nightly pin changes.
   with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
   2023, since the script takes the clang of that distribution alone
   (`clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`).
-- The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Runner
+- The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Its
+  program is the tool `guest-binder` (`bash scripts/tool.sh guest-binder`),
+  and a qemu receipt names its harness scripts/guest-binder.py in
+  `tool.name`, the name each stored qemu receipt holds. Runner
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
-  lane's header lists them. `verification/qemu/measurement.json` records a
+  lane's header lists them. The provisioned initrd holds the guest's init as
+  `/init`, and the lane appends the library test executable at
+  `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
+  `KESTRIKE_GUEST_*` inputs and the case's exact ID
+  (`KESTRIKE_GUEST_TEST_ID`) on the kernel command line, prints
+  `guest-binder: ready <facts>` once the guest can run the case, runs the case
+  as root by exact ID among the ignored cases with
+  `--test-threads=1 --nocapture`, prints `guest-binder: exit <code>` and powers
+  the guest off; a well-formed `<code>` is an optional `-` and one to three
+  ASCII digits (`EXIT_CODE` of `crates/kestrike-tools/src/guest_binder/console.rs`).
+  The receipt verifier requires `kernel=`, `modules=` and `iommu=` among the
+  ready facts. The binder's deadlines, grace and outcomes stand in
+  `crates/kestrike-tools/src/guest_binder/supervise.rs` and
+  `crates/kestrike-tools/src/guest_binder/outcome.rs`.
+  `verification/qemu/measurement.json` records a
   KVM measurement under the heavy runner's 4-CPU, 12 GiB quota with a guest
   of two CPUs, 2048 MiB, and a 64 MiB backing file; the envelope and receipt
   reject other guest settings. Before changing guest inputs, accelerator, or
@@ -813,8 +843,12 @@ when the step's test selection or the nightly pin changes.
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins; `quint/check.py` and
-  `scripts/judge-quint.py` state the cases and the credit rule. Its self-tests
-  run in the fast tier. Schedule and dispatch split every declared case
+  `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
+  the runner as `bash scripts/tool.sh quint-check`, which replaces its own
+  process with `quint/check.py` and the same operands, so the lane's
+  deadline signals the script as before, and the judge credits a run
+  recorded under that command alone; the first start of the launcher builds
+  the tool inside that deadline. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. Each job has a 360-minute deadline. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
@@ -1000,7 +1034,7 @@ when the step's test selection or the nightly pin changes.
   and `fuzz-smoke` builds it on a runner whose step ends at 12288 MiB, so the
   build keeps the count it had before the profile named one.
 - The tag comparison inspection lanes, `tag-compare-x86-64` and
-  `tag-compare-aarch64` (`scripts/scan-tag-compare.py`), stay pending
+  `tag-compare-aarch64` (`bash scripts/tool.sh scan-tag-compare`), stay pending
   (`if: false && ...` and `PENDING_JOBS`) until the security and build owner
   confirms the inspected artifact and procedure on the pull request. The
   inspected artifact is the library test executable of a release build at
@@ -1034,6 +1068,123 @@ advisory ASan cancellation rule. While no online runner carries an enabled
 lane's label, the job stays queued, the gate stays unsuccessful, and the run stays open until GitHub ends
 it after a day; `hardware.yml` cannot start and the next scheduled run waits
 behind it. A manual run confirms that a new registration takes jobs.
+
+### The Kani subject list
+
+The check of the cases under `crates/kestrike-tools/tests/kani_subjects/`
+returns how the Kani subject list's text departs from its form and from the
+tree, none at a pass.
+
+Form. One JSON object, written as `json.dumps(value, indent=1)` and one
+newline. Its member `harnesses` maps each harness file to its row, the files
+that the rule below names from that file's text; a member `by_hand` behind it,
+where the list holds a hand row, keeps in the same form the rows a maintainer
+writes for what the rule leaves out: the file that defines a type a module
+re-exports by `pub use`, the file of an item a macro generates, and the file
+of each path and import that a refusal a hand row answers names, as stated
+below, each left out where it is the row's own harness file. Each key and each
+path is one string, the file's whole path from the repository's root, a file
+at the root as `./name`. Keys stand in the order of their paths with a leading
+`./` dropped, and each row is sorted as Python sorts its written strings, each
+path once. A harness file whose text names no file keeps its key with an empty
+row.
+
+Keys. The harness files are the tracked files named `*.rs` with a line that
+fits the harness pattern, the regular expression
+`#\[(cfg_attr\(kani, *)?kani(::)proof`, read as text, so a line of a comment
+or a string literal counts; the check's tracked files are the files Git's
+index tracks.
+
+The rule. The code of a text is that text with its comments, strings and
+character literals blanked. R1, the text read: a harness file named
+`*_kani.rs` is read whole, and any other from its `mod verification { ... }`
+blocks alone (`r#verification` among them), or whole where it has none. A
+block runs from the word `mod` to its closing brace, the braces of its code
+counted and comments allowed between the name and the brace, or to the file's
+end where none closes it. A harness file with no `src/` directory in its path
+names only the files its read text includes. R2, the paths: (a) each `use`
+declaration of the text, from the whole word `use` to its `;`, its tree
+expanded into full paths, `x as y` read as `x`, a glob `*` and a `self` inside
+braces segments like a name; (b) each path of the text that begins with the
+whole word `crate`, `super` or `self` and goes on with one or more `::`
+segments of word characters; (c) for each module `x` the code declares by `mod
+x;`, `self::x` and each path of the text that begins with `x` spelt exactly as
+the declaration spells it, an `r#` ahead of it included, read as
+`self::x::...`; (d) each file the code takes in by `include!`, `include_str!`
+or `include_bytes!` whose first argument is a plain string literal, from `"`
+to `"` with no backslash, the literal read from the harness file's directory,
+whatever the file's type. Any other path names nothing. A path that R2 takes
+reads `r#x` as `x` where R3 and R4 place it. R3, the module path: `<src>` is
+the last `src/` directory of the path, and the file's module M its path below
+`<src>` without `.rs`, a final `/mod` dropped, `/` read as `::`; `lib.rs` and
+`main.rs` are the empty module. `crate::p` is `p`. In a block's text `self::p`
+is `M::verification::p`, one `super` is M and each further one a module up. In
+a file read whole `self::p` is `M::p`, and a run of n `super` is read n
+modules up from M and n-1 up, both taken. A `self` directly ahead of `super`
+adds nothing. A reading climbs at most as many modules as M has segments, or
+one where M is empty; a reading that would climb further names nothing. R4,
+the files: the longest leading part of the module path, from all its segments
+down to none, that has a tracked file, `<src>/a/b.rs`, else
+`<src>/a/b/mod.rs`, and with no segment each of `<src>/lib.rs` and
+`<src>/main.rs` that exists, ends the search. A file found other than the
+harness file is named and, where exactly one segment is left over and the part
+holds two or more, so is every tracked `.rs` file below the directory
+`<src>/a/b/`, at every depth. R5, left out: the harness file, and each file of
+R4 whose module path ends in `_tests`, holds a segment ending in `_tests`
+ahead of a further one, or is `tests` or ends in `::tests`. A file of R2 (d)
+stays whatever its module path, unless it is the harness file itself. R6, a
+nested root: where a directory at or above the harness file and below `<src>`
+holds a `lib.rs` or `main.rs`, each path is also read from the nearest such
+directory, M being the path below it, and the row holds what either reading
+names. A row is the rule's reading of the text, which can differ from what
+Rust resolves: the two readings of a `super` run can name a file the harness
+does not reach, `lib.rs` among them, and a file the harness reaches can stand
+in no row, as the module tree that `crates/kestrike/src/lib.rs` includes does
+at this list's writing. Such rows stand, and a change to a file that stands in
+no row can still affect a harness. The rule reads no `#[path]` attribute: a
+module it declares is read at its default place. The list's program, which the
+maintainers hold outside this repository, applies the rule and writes no list
+where it cannot place a construct. Where the program is out of reach, an
+editor applies the rule by hand and brings each construct of the refusals
+below, and each `#[path]` on a harness file's module or on a module its read
+text declares in code, to the maintainers. One `#[path]` is settled:
+`crates/kestrike-tools/src/rust_text.rs` declares its test module at
+`rust_text_tests.rs`, that harness file is read as text at its own path, and
+its row stands. The refusals, each read from the code: a path that a read with
+blanks around `::` finds and the text's read lacks; a `mod` item whose name it
+does not take or with no file at its place; an include it does not place, one
+whose first argument is a raw string or holds a backslash among them, that
+argument read from the text itself, since the code holds a literal blanked; in
+a harness file with no `src/` directory, a path that begins with `crate`,
+`super`, `self` or a declared module, or a `mod x;`; a path that begins with
+the name of a package or a target, which a line of a tracked `Cargo.toml` that
+begins `name =` gives (`-` read as `_`), a module the harness file declares
+excepted; and, inside a `.rs` file that the read text includes, `crate`,
+`super`, `self` or such a name with `::` behind it, blanks allowed before the
+`::`, a `mod x;` item or an include. One more is read from the raw text, a
+line at a time: a tracked `.rs` file with a line that holds `kani::proof`,
+blanks allowed around `::` on that line, and with no line that the harness
+pattern fits. The census applies this one refusal too and refuses such a file
+by its name; a file that names `kani::proof` in a comment or a string alone
+and holds no harness is refused with it, and that text is reworded. A proof
+attribute with a comment or a line break between `kani` and `::proof` fits
+neither read, so its file is a key only where another of its lines fits the
+harness pattern; a proof file spells its attribute on one line as the harness
+pattern reads it. The refusals of a package's name and of an import inside an
+included file pass where `by_hand` holds a row for the harness, whatever paths
+that row holds, and the maintainer who writes the row names in it the file of
+each such path and import; a row of either table leaves out its own harness
+file, the hand row included; every other refusal stands whatever `by_hand`
+holds, and the check checks none of them.
+
+Faults, each a sentence: the text is no JSON, a UTF-8 byte order mark
+included, or no object of `harnesses` and an optional `by_hand` each mapping
+strings to lists of strings; a harness file is no key; a key is no harness
+file; a row's path is no tracked file; a row holds its own key; the text
+differs from its value written in the form. A string that holds more than a
+path, or a path spelt other than the form spells it, is no harness file or no
+tracked file. The faults hold the list's structure and form, not each row's
+reading.
 
 ### The ThreadSanitizer step
 
@@ -1122,9 +1273,11 @@ added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 
 `.github/workflows/hardware.yml` starts when a scheduled or manual
 `agent-checks` run completes and runs at that revision only when its
-comment-policy, preflight and workspace succeeded. The comment-policy job runs
-the hardware harness self-tests, so live devices run only a revision whose
-fault matrix passed. All three jobs are outside the gate. The hardware job runs
+comment-policy, preflight and workspace succeeded. The workspace job's suite runs
+the tools crate's cases of the lane's library, under
+`crates/kestrike-tools/src/hardware_host/`,
+`crates/kestrike-tools/src/hardware_lane/` and
+`crates/kestrike-tools/src/hardware_run/`. The jobs of `hardware.yml` are outside the gate. The hardware job runs
 `scripts/hardware-lane.py sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
 names from `scripts/hardware-profiles.json`; the FIS job runs
 `bash scripts/tool.sh fis-controller campaign` over the profiles
@@ -1139,6 +1292,29 @@ so with the checked-in manifest the matrix is covered once the campaigns on
 hosts of each mode together leave every profile with a HELD receipt. The
 header of `scripts/hardware-lane.py`
 states its envelope, custody markers, exit codes, and operator procedure.
+
+Until the change that makes the tool `hardware-lane` startable lands,
+`scripts/hardware-lane.py` stands with no self-test, and no job runs its
+`run`, `sweep` or `judge` over stand-ins. In that span no landing changes the
+script or the `source.blob` member of
+`crates/kestrike-tools/src/hardware_run/inputs_recorded.json`.
+`hardware_run::entry::tests::the_recorded_document_names_the_blob_of_the_script`
+compares the tree's script with that member alone, so a change of both passes
+it with no run of the script, and the rule is one for review. Every other
+recorded document of the lane's library names the commit it was recorded at.
+One rule has no case in the span: the tool `recovery-packages` judging a
+receipt the lane wrote. Two rules of the gate that read product source stand
+as cases of the tools crate:
+`hardware_host::launch::tests::the_mappings_facts_read_the_keys_the_binder_writes`
+holds the mapping keys `nvme.bdf`, `eni.bdf`, `nvme.volume` and `eni.ipv4` of
+`crates/kestrike-tools/src/hardware_host/launch.rs` to the key lists of the
+binder's `crates/kestrike/src/bind/mappings.rs`, and
+`hardware_lane::manifest::tests::every_declared_case_keeps_stdout_for_the_libtest_witness`
+scans the module of each case the manifest declares for `print!` and
+`println!`, which keeps standard output for the libtest pass line; the script's
+own copy of the keys has no case. The FIS cases of
+`scripts/test-rust-lane.py` still call the script's `read_manifest` and
+`platform_refusal` through `bash scripts/rust-lane.sh fis`.
 
 The FIS controller's `episode` exits 0 for HELD, 1 for DISPROVEN or
 INCONCLUSIVE, 2 for INVALID or rejected input, 4 when the case left custody
@@ -1209,8 +1385,10 @@ coverage copy, and the process-kill case kills a device-holding child outside
 the lane's kill custody. They move to `runs` once their tenures recover
 authority and coverage through the restart path on the SPDK driver and that
 kill runs under the lane's kill custody;
-`Lane.test_each_r8gb_size_has_its_own_unsupported_aarch64_row_and_every_profile_a_disposition_there`
-pins the hold. A profile credits only on a row where
+`recovery_packages::packages::tests::new_each_row_of_check_and_gaps_gives_the_recorded_outcome`
+of the tools crate pins the two profiles' dispositions on every row, by its row `the committed manifest` of
+`crates/kestrike-tools/src/recovery_packages/packages_recorded.json`; it checks the manifest and runs no lane.
+A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. A hardware
@@ -2396,8 +2574,8 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
-commit pushed under a new name included; the receipt replay and the links check
-run the hook's own image on the tip's tree. A failed check blocks the push. The
+commit pushed under a new name included; the receipt replay, the links check and
+the Verus reconciliation run the hook's own image on the tip's tree. A failed check blocks the push. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
@@ -2840,12 +3018,16 @@ require:
   or registry, the selection and receipt scripts, the TLC runner library and the judges
   (`scripts/judge-*.py`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
-  `verification/intake/`, the atomic census and its classifier, the Quint
-  runner, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  `verification/intake/`, the atomic census and its classifier, the Quint runner, a file at or under the Quint runner's library
+  `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks;
-- `python3 scripts/judge-verus.py reconcile` for a change under
-  `verification/verus/` or to a source its inventory names;
+- the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
+  change under `verification/verus/` or to a source its inventory names. The
+  row is the pushing checkout's tool on the tip's tree: it starts the image the
+  hook runs with the tip's worktree as the checkout, so a tip cut before the
+  tool is judged by the pushing checkout's tool as well. On a host that is not
+  Linux the hook prints the row's line and runs no reconcile;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, or a path at or under `crates/kestrike-tools/src/`, the tools crate's
@@ -3461,11 +3643,13 @@ job runs them until then.
 
 The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. The receipt replay and the
-links check start as the hook's own image,
-`/proc/self/exe <worktree> chaos-receipt-replay` and
-`/proc/self/exe <worktree> model-links check`. The replay's judges start as
-`python3 -I -B`. The links check reads its inputs in the checking process. Each check starts with the
+the `PYTHON*` variables have no effect on them. The receipt replay, the
+links check and the Verus reconciliation start as the hook's own image,
+`/proc/self/exe <worktree> chaos-receipt-replay`,
+`/proc/self/exe <worktree> model-links check` and
+`/proc/self/exe <worktree> judge-verus reconcile`. The replay's judges start
+as `python3 -I -B`. The links check reads its inputs in the checking process.
+Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 
@@ -4091,8 +4275,10 @@ pull request that cites a mutation report, follow
   checkout. It hands on every later component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The judges and scans write through
-  `scripts/hit-gate.py`'s `write_receipt`, which refuses a path that holds a
+  of an absolute value. The judges and the tag comparison write
+  through `scripts/hit-gate.py`'s `write_receipt` and the tool
+  `scan-barriers` through the `write_receipt` of
+  `crates/kestrike-tools/src/hit_gate/write.rs`; each refuses a path that holds a
   `..` step and a directory that is a link; a lane whose `EVIDENCE` it
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
@@ -4112,8 +4298,8 @@ pull request that cites a mutation report, follow
   list. `admit` checks each entry against its record and compares no base
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
-- A test that failed once in CI is run with `scripts/reproduce-test.py` before
-  the next merge that touches the same Cargo package. Cite the run's
+- A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
+  before the next merge that touches the same Cargo package. Cite the run's
   `artifact.json` path and result line in the PR. `not reproduced` covers
   single-test isolation only. Rebuild with the failing lane's compiler and
   environment: `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
@@ -4129,8 +4315,8 @@ pull request that cites a mutation report, follow
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
   `scripts/rust-lane.sh` runs it; for a loom lane, `--release`
-  with `RUSTFLAGS="--cfg loom"`, where `--release` makes
-  `scripts/reproduce-test.py` build at the lane's 16 codegen units
+  with `RUSTFLAGS="--cfg loom"`, where `--release` makes the tool
+  `reproduce-test` build at the lane's 16 codegen units
   (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) and record the count in
   `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
@@ -4150,7 +4336,7 @@ pull request that cites a mutation report, follow
   [Prove a bug](simulation.md#prove-a-bug) cites the receipt of its regression
   test from `bash scripts/tool.sh red-green`: the path of its `receipt.json`
   and its result line, `red-green: ID failed on BASE with "TEXT" and passed on HEAD`.
-  The command runs the test through `scripts/reproduce-test.py` on the base
+  The command runs the test through the tool `reproduce-test` on the base
   with the test files carried from the head, then on the head; run it with the
   toolchain and environment that the reproduction bullet above lists for the
   lane that runs the regression test. For a scripted history, the regression
@@ -4171,9 +4357,17 @@ pull request that cites a mutation report, follow
   `scripts/test-select-tests.py` checks the match and the registry's
   `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
-  first-failure reference; renewal is a reviewed registry edit citing the
+  first-failure reference. The recipe opens with
+  `bash scripts/tool.sh reproduce-test`, optionally behind exactly the
+  quarantine lane's three words
+  `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+  with `<STABLE>` the pin of `.github/workflows/agent-checks.yml`; renewal is
+  a reviewed registry edit citing the
   still-open ticket. The validator reports a row lacking these, or expired, as
-  a `policy gap`; report it without blocking the pull request. The nightly
+  a `policy gap`, and checks of the recipe only that its text is nonempty;
+  report a gap without blocking the pull request. The quarantine lane checks
+  the recipe's opening words, its target and its id, and a recipe it cannot
+  use turns the lane red. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
 - The selection judge asks a host of either architecture for the same rows:

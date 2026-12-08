@@ -1,0 +1,6 @@
+pub struct loop_a {
+    pub __bindgen_anon_1: loop_b,
+}
+pub struct loop_b {
+    pub __bindgen_anon_1: loop_a,
+}

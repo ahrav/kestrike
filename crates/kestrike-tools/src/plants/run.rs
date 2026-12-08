@@ -518,7 +518,9 @@ impl Run<'_> {
     /// `ID: the record of the proof's rerun on the SIDE cannot be named: CAUSE` follows the proof
     /// line for each side whose record the run cannot name; in the second
     /// every plant writes `ID: RESULT`. The run reads the signal record after each step, and while a
-    /// line waits for room in `err`.
+    /// line waits for room in `err`. A plant whose patch applies reruns its proof by starting
+    /// `/proc/self/exe` as `TREE reproduce-test` with the option words, so a caller runs the store in a
+    /// process whose image is the `kestrike-tools` binary.
     ///
     /// # Errors
     ///

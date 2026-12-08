@@ -1,0 +1,2040 @@
+{
+ "recorded": {
+  "commit": "53330bfb84ff594f1984250016f5820057672d2f",
+  "blob": "8747df080ea10438b2836b802fe1524cc37038d0",
+  "python": "3.9.25",
+  "locale": "en_US.UTF-8",
+  "blobs": {
+   "quint/allowance_check.py": "dd9a3540d0bef8e49551de2fcd8eaf997df8cbd0",
+   "quint/binder_check.py": "d696f8cbec08219ce7174e199701851d3959440e",
+   "quint/board_check.py": "ccff54aecb396e423ba15cb54db620395ae6a9ad",
+   "quint/burst_check.py": "cd0bd1f4694084c8bfef2bcd650e3da37fdb1cd3",
+   "quint/capture_check.py": "0d0722ba4fba35dbe2148fe94f7424e4bdfb6e74",
+   "quint/claims_check.py": "e832b8d12ba23f4f0e8d19fce0637731e5679b81",
+   "quint/coverage_check.py": "a4760b1f26944abfe4e5bc703864ff2301669a50",
+   "quint/creation_check.py": "80b1ce6fd22361cacf76cb06313262620ff9d3c9",
+   "quint/creation_fixtures.py": "6065753fef520ebdcdb62800fa447c7e67889092",
+   "quint/custody_check.py": "ef26dbf54343b1038f769933d89d88b35936eb8b",
+   "quint/detect_route_check.py": "8d0d38c2a54a18305209921b30ca67308790f417",
+   "quint/detect_witness_fixtures.py": "001ea763e15441107e6c1e4b1f620d97e8dcaee2",
+   "quint/episode_check.py": "86452727a1b3b3050a7693f8a48bd89a6dbde364",
+   "quint/escrow_check.py": "eeff5a6eef8d4d02218e66cb03224d4695a1bbff",
+   "quint/extent.qnt": "49daad43f87c30650a3e9759b28f35811eeec7f5",
+   "quint/extent_check.py": "66adf248fb448a6d7485cb658f4e5140b0adb340",
+   "quint/fill_check.py": "e705e6baaf41f2e6004aa75fce3b9218d76b4e93",
+   "quint/gate_check.py": "c2908b0dcd85ae5126c7c2bb7b6becf99cd8a827",
+   "quint/grace.qnt": "b18527190ebd60e1b79694a2b7ca51aeabf3eb04",
+   "quint/grace_check.py": "5c78f27fe29e5a99162246d34716f14dd97e1e3c",
+   "quint/identity_check.py": "b60b5a6f652f91fdf0ce13b56424cae30e00560f",
+   "quint/join_check.py": "88f1df6c29bf1ad017d9c3200af495b98b33b59f",
+   "quint/keyops_check.py": "af881482c7dc6110d238c06469f39a79ceaf4c50",
+   "quint/lookup.qnt": "c2bfac0aeef7cef9e9d7c0befbde3f0191c0584b",
+   "quint/lookup_check.py": "e7d15c36c3131c84e9e0fdc5b52437eb8a14b14c",
+   "quint/loss_check.py": "47e32e7f68c9d1109f5c1d6a5da2e90470361a27",
+   "quint/loss_fixtures.py": "6090775aae059e5aebc25f1fd39c11fddb252a50",
+   "quint/marklog_check.py": "a33e0092b4898a5ae430cfce219b39bfd9202075",
+   "quint/mempool_check.py": "5c7f565e0171bf4ac13dc55a23e33980c2b523dd",
+   "quint/mint.qnt": "272b14f2dda1f67fdb0e3c6a473132143c644cbe",
+   "quint/mint_check.py": "74859fd8269fa1d9534b85597bb2597823dbe247",
+   "quint/overlap.qnt": "420f920d3da2ec2be91f23e9045126830aea90ee",
+   "quint/overlap_check.py": "3f77bbdb0cedd5e56f2c53c3235f81802650a501",
+   "quint/parked_check.py": "2e99ab978e186ff357621563a5a03cf0e8d15b7a",
+   "quint/pool.qnt": "6ca1fdeaccc8bd211bf3fb8f8910e4a51bd450a8",
+   "quint/pool_check.py": "55a6486bfebdf0112eb7645adbaeb58d62a18017",
+   "quint/prefix_check.py": "2805cdd52273fc9523e1d5e1c6d5003665a7b559",
+   "quint/preserve_check.py": "43fac07b18bc8fbf38bbf884190a5cc794330181",
+   "quint/put_check.py": "264aa4b9bf274499f13fa032c37e3c29c5600710",
+   "quint/read_check.py": "5d8a4a25528fc645e8467265ff6374f77348872e",
+   "quint/reclaim.qnt": "9b1c890023595a6b9444ae699ade337084e82454",
+   "quint/reclaim_check.py": "ba0c2a160358ec4ab53581a001433decc0d1b845",
+   "quint/register.qnt": "79750e6a7cf81fe92d7338de59b2da759e779aec",
+   "quint/register_check.py": "44932870de8a3c32aa4ccc94b0ba27f7485dcf21",
+   "quint/report.qnt": "f4d56f974d3fad4bfcc93575f4cd7e70bd3cec08",
+   "quint/report_check.py": "3a02d84b5afc92809444e4e069be7bdbc6a828f0",
+   "quint/saturation_check.py": "f6c173a796d29deff4d3e1008380219940abc32e",
+   "quint/session.qnt": "b961b316b5251da9e71b399cfee064d302024397",
+   "quint/settle_check.py": "c99ef8d2007587e0300f7b6d5053dc7f45109e1f",
+   "quint/standbys_check.py": "d2058c622258a25b280daa90a234e10b947a906a",
+   "quint/standbys_fixtures.py": "afe2dd30bec6d7e35e05b71e070a6e8145b364c5",
+   "quint/suffix_check.py": "affdea84804d1b9c08f43dbb7fddf5cd15fc9aa9",
+   "quint/tenure_check.py": "58142041de519358e8daf0b15e22077888bfc561",
+   "quint/tenure_fixtures.py": "62a9385853acef3664fb03952a1a6846fe038208",
+   "quint/visit_check.py": "48ac2562c41ecb35c53558ae76fc121ec83e02fe",
+   "quint/watchdog_check.py": "b759a56f35bc1a810793f0a06845b41ab3742197",
+   "quint/watermark_check.py": "28f7b2e46f1ae3bb8be1e7d6bc89430a4876f075",
+   "quint/window_check.py": "33773d5af23c384a0954c8fc4727bd5607cfe60a"
+  },
+  "command": "import json, os, re, shutil, subprocess, sys, tempfile\n\n# Run at the top of a clean checkout under `python3 -I -B`; the one argument names the document's path.\n# Each row runs `main` of `quint/check.py` in a child interpreter under `-I -B` with `sys.pycache_prefix`\n# set to the new directory `CACHE`, from a scratch directory of mode 0700 that holds the row's stand-ins.\n# The child loads the script by path, replaces its `cases` and `run_case` with the row's made ones and\n# turns `Incomplete` into exit 124 as the script's own guard does.\nos.umask(0o022)\nROOT = os.path.realpath(\".\")\nSOURCE = os.path.join(ROOT, \"quint\")\nLOCALE = \"en_US.UTF-8\"\nCACHE = tempfile.mkdtemp()\nsys.pycache_prefix = CACHE\nOUT = sys.argv[1]\n\n\ndef git(*args):\n    env = {key: value for key, value in os.environ.items() if not key.startswith(\"GIT_\")}\n    return subprocess.run([\"git\", \"--no-replace-objects\", \"-C\", ROOT, *args], env=env, capture_output=True,\n                          check=True).stdout.decode()\n\n\nCOMMIT = git(\"rev-parse\", \"HEAD\").strip()\nassert git(\"status\", \"--porcelain\", \"--untracked-files=all\") == \"\", \"the checkout is clean\"\n\nDRIVER = r'''\nimport importlib.util, json, os, sys, types\nrow, cache, source, opened_path = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]\nsys.pycache_prefix = cache\nopened = set()\n\n\ndef audit(event, args):\n    if event == \"open\" and isinstance(args[0], (str, bytes)):\n        opened.add(os.path.abspath(os.fsdecode(args[0])))\n\n\nsys.addaudithook(audit)\nspec = importlib.util.spec_from_file_location(\"check\", os.path.join(source, \"check.py\"))\ncheck = importlib.util.module_from_spec(spec)\nsys.modules[\"check\"] = check\nspec.loader.exec_module(check)\n\n\ndef cases():\n    if row[\"cases\"] is None:\n        open(os.path.join(source, \"made.qnt\")).close()\n    return [types.SimpleNamespace(name=name) for name in row[\"cases\"]]\n\n\ndef run_case(case, source, output, quint, workers):\n    end = row[\"ends\"][case.name]\n    if end[0] == \"blocked\":\n        (output / \"results.json\").mkdir()\n    if end[0] in (\"passed\", \"blocked\"):\n        return {\"case\": case.name, \"source\": str(source), \"output\": str(output), \"quint\": quint, \"workers\": workers}\n    if end[0] == \"incomplete\":\n        raise check.Incomplete(end[1])\n    if end[0] == \"stopped\":\n        raise SystemExit(end[1])\n    raise RuntimeError(end[1])\n\n\ncheck.cases, check.run_case = cases, run_case\nsys.argv = [\"check.py\", *row[\"args\"]]\ntry:\n    try:\n        check.main()\n    except check.Incomplete:\n        raise SystemExit(124) from None\nfinally:\n    with open(opened_path, \"w\") as listing:\n        json.dump(sorted(opened), listing)\n'''\n\nQUINT = \"#!/bin/sh\\necho 0.33.0\\n\"\nJAVA = \"#!/bin/sh\\necho 'openjdk version \\\"21.0.12\\\" 2026-07-21 LTS' >&2\\n\"\nGIT = (\"#!/bin/sh\\ncase \\\"$3\\\" in\\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\\n\"\n       \"status) printf ' M quint/a.qnt\\\\n M quint/b.qnt\\\\n' ;;\\nesac\\n\")\nSTANDINS = {\"quint\": QUINT, \"bin/java\": JAVA, \"bin/git\": GIT}\nQ = \"{scratch}/quint\"\nO = \"{scratch}/out\"\nPASSED = [\"passed\"]\n\n\ndef row(name, args, cases=(\"a\",), ends=None, standins=None, environment=None, entries=None, differs=()):\n    made = dict(STANDINS)\n    made.update(standins or {})\n    return {\"name\": name, \"args\": list(args), \"cases\": None if cases is None else list(cases),\n            \"ends\": ends or {case: PASSED for case in cases or ()},\n            \"standins\": {path: text for path, text in made.items() if text is not None},\n            \"environment\": environment or {}, \"entries\": entries or {}, \"differs\": list(differs)}\n\n\nROWS = [\n    row(\"the-quint-option-is-required\", [], differs=[\"usage\"]),\n    row(\"the-quint-option-takes-a-value\", [\"--quint\"], differs=[\"usage\"]),\n    row(\"the-workers-option-takes-a-value\", [\"--quint\", Q, \"--workers\"], differs=[\"usage\"]),\n    row(\"workers-that-int-refuses\", [\"--quint\", Q, \"--workers\", \"x\"], differs=[\"usage\"]),\n    row(\"workers-written-as-a-fraction\", [\"--quint\", Q, \"--workers\", \"2.5\"], differs=[\"usage\"]),\n    row(\"unrecognized-arguments\", [\"--quint\", Q, \"extra\", \"--other\"], differs=[\"usage\"]),\n    row(\"help\", [\"-h\"], differs=[\"help\"]),\n    row(\"help-ahead-of-a-fault\", [\"-h\", \"--workers\", \"x\"], differs=[\"help\"]),\n    row(\"a-fault-ahead-of-help\", [\"--workers\", \"x\", \"-h\"], differs=[\"usage\"]),\n    row(\"prefixes-and-attached-values\",\n        [\"--qu\", Q, \"--wor=2\", \"--ca\", \"b\", \"--case=a\", \"--out\", \"{scratch}/made/deeper/out\"], cases=(\"a\", \"b\")),\n    row(\"the-last-of-a-repeated-option\",\n        [\"--quint\", \"{scratch}/absent\", \"--quint\", Q, \"--workers\", \"1\", \"--workers\", \"4\",\n         \"--output\", \"{scratch}/first\", \"--output\", \"{scratch}/second\"]),\n    row(\"workers-in-other-digits-and-spaces\", [\"--quint\", Q, \"--workers\", \" \\u0663 \", \"--output\", O]),\n    row(\"negative-workers\", [\"--quint\", Q, \"--workers\", \"-1\", \"--output\", O], differs=[\"usage\"]),\n    row(\"zero-workers\", [\"--quint\", Q, \"--workers\", \"0\", \"--output\", O], differs=[\"usage\"]),\n    row(\"zero-workers-ahead-of-an-unknown-case\",\n        [\"--quint\", Q, \"--workers\", \"0\", \"--case\", \"zz\", \"--output\", O], differs=[\"usage\"]),\n    row(\"unknown-cases\", [\"--quint\", Q, \"--case\", \"zz\", \"--case\", \"a\", \"--case\", \"aa\", \"--case\", \"zz\",\n                          \"--output\", O], cases=(\"a\", \"b\"), differs=[\"usage\"]),\n    row(\"an-unreadable-model\", [\"--quint\", Q, \"--output\", O], cases=None, differs=[\"traceback\"]),\n    row(\"an-unreadable-model-ahead-of-an-unknown-case\", [\"--quint\", Q, \"--case\", \"zz\", \"--output\", O],\n        cases=None, differs=[\"traceback\"]),\n    row(\"the-selection-keeps-the-cases-order\",\n        [\"--quint\", Q, \"--case\", \"c\", \"--case\", \"a\", \"--case\", \"c\", \"--output\", O], cases=(\"a\", \"b\", \"c\")),\n    row(\"no-case-option-selects-every-case\", [\"--quint\", Q, \"--output\", O], cases=(\"a\", \"b\", \"c\")),\n    row(\"no-cases\", [\"--quint\", Q, \"--output\", O], cases=()),\n    row(\"an-output-directory-that-exists\", [\"--quint\", Q, \"--output\", O],\n        entries={\"out/\": None, \"out/kept\": \"kept\\n\"}, differs=[\"traceback\"]),\n    row(\"an-output-that-is-a-file\", [\"--quint\", Q, \"--output\", O], entries={\"out\": \"kept\\n\"},\n        differs=[\"traceback\"]),\n    row(\"an-empty-output\", [\"--quint\", Q, \"--output\", \"\"], differs=[\"traceback\"]),\n    row(\"the-output-under-tmpdir\", [\"--quint\", Q], environment={\"TMPDIR\": \"{scratch}/tmp\"},\n        entries={\"tmp/\": None}),\n    row(\"the-first-usable-root\",\n        [\"--quint\", Q], environment={\"TMPDIR\": \"{scratch}/absent\", \"TEMP\": \"\", \"TMP\": \"{scratch}/tmp2\"},\n        entries={\"tmp2/\": None}),\n]\n\nGITHUB = {\"GITHUB_RUN_ID\": \"42\", \"GITHUB_RUN_ATTEMPT\": \"3\"}\nHOST = {\"QUINT_HOST_RUN\": \"host-20261204T112307Z-9f2c61ab\"}\nROWS += [\n    row(\"quint-version-exits-3\", [\"--quint\", Q, \"--output\", O], standins={\"quint\": \"#!/bin/sh\\nexit 3\\n\"},\n        differs=[\"traceback\"]),\n    row(\"quint-version-ends-by-a-signal\", [\"--quint\", Q, \"--output\", O],\n        standins={\"quint\": \"#!/bin/sh\\nkill -s TERM $$\\n\"}, differs=[\"traceback\"]),\n    row(\"quint-version-writes-standard-error\", [\"--quint\", Q, \"--output\", O],\n        standins={\"quint\": \"#!/bin/sh\\necho 'a note' >&2\\necho 0.33.0\\n\"}),\n    row(\"a-quint-path-that-names-nothing\", [\"--quint\", \"{scratch}/absent\", \"--output\", O],\n        differs=[\"traceback\"]),\n    row(\"no-java-on-the-path\", [\"--quint\", Q, \"--output\", O], standins={\"bin/java\": None}, differs=[\"traceback\"]),\n    row(\"java-exits-1\", [\"--quint\", Q, \"--output\", O], standins={\"bin/java\": \"#!/bin/sh\\necho no >&2\\nexit 1\\n\"},\n        differs=[\"traceback\"]),\n    row(\"java-writes-standard-output-then-standard-error\", [\"--quint\", Q, \"--output\", O],\n        standins={\"bin/java\": \"#!/bin/sh\\necho out\\necho err >&2\\n\"}),\n    row(\"java-writes-standard-error-then-standard-output\", [\"--quint\", Q, \"--output\", O],\n        standins={\"bin/java\": \"#!/bin/sh\\necho err >&2\\necho out\\n\"}, differs=[\"java-streams\"]),\n    row(\"no-git-on-the-path\", [\"--quint\", Q, \"--output\", O], standins={\"bin/git\": None}, differs=[\"traceback\"]),\n    row(\"a-failing-git\", [\"--quint\", Q, \"--output\", O],\n        standins={\"bin/git\": \"#!/bin/sh\\necho 'fatal: not a git repository' >&2\\nexit 128\\n\"}),\n    row(\"git-reads-the-source\", [\"--quint\", Q, \"--output\", O],\n        standins={\"bin/git\": \"#!/bin/sh\\necho \\\"$@\\\"\\n\"}),\n    row(\"carriage-returns-read-as-line-feeds\", [\"--quint\", Q, \"--output\", O],\n        standins={\"quint\": \"#!/bin/sh\\nprintf '  0.33.0 \\\\r\\\\n'\\n\",\n                  \"bin/java\": \"#!/bin/sh\\nprintf 'a\\\\r\\\\nb\\\\rc\\\\n' >&2\\n\",\n                  \"bin/git\": \"#!/bin/sh\\ncase \\\"$3\\\" in\\nrev-parse) printf 'abc\\\\r\\\\n' ;;\\n\"\n                             \"status) printf ' M a\\\\r\\\\n M b\\\\r\\\\n\\\\r\\\\n' ;;\\nesac\\n\"}),\n    row(\"quint-version-that-is-no-utf-8\", [\"--quint\", Q, \"--output\", O],\n        standins={\"quint\": \"#!/bin/sh\\nprintf '\\\\377\\\\n'\\n\"}, differs=[\"traceback\"]),\n    row(\"letters-outside-ascii-in-the-record\", [\"--quint\", Q, \"--output\", O], cases=(\"a\", \"b\"),\n        ends={\"a\": PASSED, \"b\": [\"failed\", \"b: the log names no outcome \\u00fcber\"]},\n        standins={\"bin/java\": \"#!/bin/sh\\necho 'openjdk version \\u00e9' >&2\\n\"}, differs=[\"traceback\"]),\n    row(\"the-record-names-a-host-run\", [\"--quint\", Q, \"--output\", O], environment=HOST),\n    row(\"the-record-names-a-github-run\", [\"--quint\", Q, \"--output\", O], environment=GITHUB),\n    row(\"the-record-names-no-run\", [\"--quint\", Q, \"--output\", O]),\n    row(\"an-incomplete-case-behind-a-passed-one\", [\"--quint\", Q, \"--output\", O], cases=(\"a\", \"b\", \"c\"),\n        ends={\"a\": PASSED, \"b\": [\"incomplete\", \"b: incomplete command exit 124\"], \"c\": PASSED}),\n    row(\"a-stopped-run-records-the-case-it-was-running\",\n        [\"--quint\", Q, \"--workers\", \"1\", \"--case\", \"typecheck\", \"--output\", O], cases=(\"typecheck\",),\n        ends={\"typecheck\": [\"stopped\", 143]}),\n    row(\"an-interrupted-case\", [\"--quint\", Q, \"--output\", O], cases=(\"a\", \"b\"),\n        ends={\"a\": PASSED, \"b\": [\"stopped\", 130]}),\n    row(\"a-failed-case-behind-a-passed-one\", [\"--quint\", Q, \"--output\", O], cases=(\"a\", \"b\", \"c\"),\n        ends={\"a\": PASSED, \"b\": [\"failed\", \"b: the log names no outcome\"], \"c\": PASSED}, differs=[\"traceback\"]),\n    row(\"a-results-file-that-cannot-be-written\", [\"--quint\", Q, \"--output\", O], cases=(\"a\",),\n        ends={\"a\": [\"blocked\"]}, differs=[\"traceback\"]),\n]\n\nRANDOM = re.compile(r\"kestrike-quint-[a-z0-9_]{8}\")\nDATE = re.compile(r'\"date\": \"\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d{6})?\\+00:00\"')\nSCRATCH = tempfile.mkdtemp()\nrecorded, opened = [], set()\ntry:\n    for number, spec in enumerate(ROWS):\n        scratch = tempfile.mkdtemp(dir=SCRATCH)\n        at = lambda text: text.replace(\"{scratch}\", scratch)\n\n        def masked(text):\n            text = text.replace(scratch, \"{scratch}\").replace(SOURCE, \"{source}\").replace(ROOT, \"{top}\")\n            return RANDOM.sub(\"kestrike-quint-{random}\", text)\n\n        os.mkdir(os.path.join(scratch, \"bin\"))\n        for path, text in spec[\"standins\"].items():\n            with open(os.path.join(scratch, path), \"x\") as standin:\n                standin.write(text)\n            os.chmod(os.path.join(scratch, path), 0o755)\n        for path, text in spec[\"entries\"].items():\n            if text is None:\n                os.mkdir(os.path.join(scratch, path))\n            else:\n                with open(os.path.join(scratch, path), \"x\") as entry:\n                    entry.write(text)\n        child = dict(spec, args=[at(arg) for arg in spec[\"args\"]])\n        env = {\"PATH\": os.path.join(scratch, \"bin\"), \"LC_ALL\": LOCALE,\n               **{key: at(value) for key, value in spec[\"environment\"].items()}}\n        listing = os.path.join(SCRATCH, f\"opened-{number}.json\")\n        done = subprocess.run([sys.executable, \"-I\", \"-B\", \"-c\", DRIVER, json.dumps(child), CACHE, SOURCE, listing],\n                              cwd=scratch, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)\n        with open(listing) as named:\n            opened.update(path for path in json.load(named) if path.startswith(ROOT + \"/\"))\n        stdout, stderr = done.stdout.decode(), done.stderr.decode()\n        evidence = [line[len(\"Evidence: \"):] for line in stdout.splitlines() if line.startswith(\"Evidence: \")]\n        output, results, mode = None, None, None\n        if evidence:\n            output = evidence[0]\n            path = os.path.join(output, \"results.json\")\n            if os.path.isfile(path):\n                with open(path, encoding=\"utf-8\") as document:\n                    results = document.read()\n                assert len(DATE.findall(results)) == 1, results\n                results = masked(DATE.sub('\"date\": \"{date}\"', results))\n            if RANDOM.search(output):\n                mode = oct(os.stat(output).st_mode & 0o7777)\n        tree = []\n        for directory, names, files in os.walk(scratch):\n            relative = os.path.relpath(directory, scratch)\n            for name in names:\n                tree.append(os.path.normpath(os.path.join(relative, name)) + \"/\")\n            for name in files:\n                tree.append(os.path.normpath(os.path.join(relative, name)))\n        recorded.append({**spec, \"exit\": done.returncode, \"stdout\": masked(stdout), \"stderr\": masked(stderr),\n                         \"output\": None if output is None else masked(output), \"mode\": mode,\n                         \"tree\": sorted(masked(entry) for entry in tree), \"results\": results})\nfinally:\n    shutil.rmtree(SCRATCH)\n    shutil.rmtree(CACHE)\n\npaths = sorted(os.path.relpath(path, ROOT) for path in opened if os.path.isfile(path))\nassert \"quint/check.py\" in paths, paths\nblobs = {path: git(\"rev-parse\", f\"{COMMIT}:{path}\").strip() for path in paths}\nwith open(__file__) as recorder:\n    command = recorder.read()\ndocument = {\"recorded\": {\"commit\": COMMIT, \"blob\": blobs.pop(\"quint/check.py\"), \"python\": sys.version.split()[0],\n                         \"locale\": LOCALE, \"blobs\": blobs, \"command\": command}, \"rows\": recorded}\nwith open(OUT, \"x\") as written:\n    written.write(json.dumps(document, indent=1) + \"\\n\")\n"
+ },
+ "rows": [
+  {
+   "name": "the-quint-option-is-required",
+   "args": [],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: the following arguments are required: --quint\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "the-quint-option-takes-a-value",
+   "args": [
+    "--quint"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: argument --quint: expected one argument\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "the-workers-option-takes-a-value",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--workers"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: argument --workers: expected one argument\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "workers-that-int-refuses",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--workers",
+    "x"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: argument --workers: invalid int value: 'x'\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "workers-written-as-a-fraction",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--workers",
+    "2.5"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: argument --workers: invalid int value: '2.5'\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "unrecognized-arguments",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "extra",
+    "--other"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: unrecognized arguments: extra --other\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "help",
+   "args": [
+    "-h"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "help"
+   ],
+   "exit": 0,
+   "stdout": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\n\nCheck session, detector, route, tenure, prefix, coverage, capture, preserve,\nsuffix, saturation, key-operation, fill, watchdog, burst, join, binder,\ncreation, standbys and loss types, reachability, safety, controls and Rust\nreplay, and run the overlap model's cases. Session cases import `session.qnt`;\ndetector, route, tenure, prefix, coverage, capture, preserve, suffix,\nsaturation, key-operation, fill, watchdog, burst, binder, standbys and overlap\ncases import their model, apply their mutations and may restrict the scheduler\nto a legal recipe. Join cases check composed projections of two of those\nmodels, each a module of `joins.qnt` that imports both as instances, stepped\nby its joint scheduler after a prefix of its actions; `projection_cases`\nstates their cases and the cases of the standbys prefix roots. Every command\nruns in its own session under an 1100-second deadline, or under the deadline\nits case declares, which the session `safety` case alone does; the deadline, a\nSIGTERM to the runner or a terminal interrupt stops the whole session, SIGKILL\nfollowing a ten-second grace, and `results.json` names the case that was\nrunning. Detect and route replay regenerate their committed traces, require\nthem to equal the fixtures and replay them against the Rust cores; the key-\noperation replay does the same against `Storage` and the history oracle, the\nbinder replay against two binder processes, the creation, standbys and loss\nreplays against `Reconciler`, the tenure replay against the fencer's sequences\nand `ServingAuthority`, and the detect witness replay against the detector and\narbiter cores; Connect replay uses Sessions. Detector cases add temporal\nchecking of nomination progress. Session cases write an instance module that\nimports `session.qnt` with the case's constants, copies the model beside it,\napplies the case's one mutation to that copy, and runs Quint on it. A `tlc`\ncase runs `quint verify --backend tlc` with the case's invariant or temporal\nproperty; a `simulate` case runs `quint run` on the TypeScript simulator under\na pinned seed and reports every witness's trace count and the trace lengths; a\n`replay` case checks that `replay.qnt` imports the model at the runner's\nconstants, runs the ignored `cargo test` in which Quint Connect generates\ntraces of `replay.qnt` and replays them against `Sessions`, with a `quint`\nshim on `PATH` that selects the TypeScript simulator, and reports the traces,\nactions, longest trace and executions of each action it replayed, with `init`\nand every choice of the model's `step` reached; `typecheck` runs `quint\ntypecheck` on the case's copy of the model. A case passes only with the\noutcome it declares: a completed check without violation, or a violation of\nits property after at least one step, and for the broken variant a lasso in\nwhich one peer's pending handshake was displaced and whose loop repeats that\npeer's CONFIRM and the owner's mismatch of it under a pending handshake naming\nanother client nonce. A mutation case that runs under a recipe and declares a\nviolation must violate at the recipe's last action, so a violation during the\nrecipe's setup fails the case, unless the case declares as `trace` the length\nof the earlier trace at which its mutated rule fails. A `tlc` case's log names\nthat outcome as the one terminal line TLC reports, so a failure TLC prints\nbeside it fails the case. Every other outcome stops the run with a nonzero\nexit, and `results.json` records the failing case.\n\noptional arguments:\n  -h, --help         show this help message and exit\n  --quint QUINT      the pinned quint executable\n  --workers WORKERS\n  --case SELECTED\n  --output OUTPUT    A new directory for inputs, logs, and results\n",
+   "stderr": "",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "help-ahead-of-a-fault",
+   "args": [
+    "-h",
+    "--workers",
+    "x"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "help"
+   ],
+   "exit": 0,
+   "stdout": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\n\nCheck session, detector, route, tenure, prefix, coverage, capture, preserve,\nsuffix, saturation, key-operation, fill, watchdog, burst, join, binder,\ncreation, standbys and loss types, reachability, safety, controls and Rust\nreplay, and run the overlap model's cases. Session cases import `session.qnt`;\ndetector, route, tenure, prefix, coverage, capture, preserve, suffix,\nsaturation, key-operation, fill, watchdog, burst, binder, standbys and overlap\ncases import their model, apply their mutations and may restrict the scheduler\nto a legal recipe. Join cases check composed projections of two of those\nmodels, each a module of `joins.qnt` that imports both as instances, stepped\nby its joint scheduler after a prefix of its actions; `projection_cases`\nstates their cases and the cases of the standbys prefix roots. Every command\nruns in its own session under an 1100-second deadline, or under the deadline\nits case declares, which the session `safety` case alone does; the deadline, a\nSIGTERM to the runner or a terminal interrupt stops the whole session, SIGKILL\nfollowing a ten-second grace, and `results.json` names the case that was\nrunning. Detect and route replay regenerate their committed traces, require\nthem to equal the fixtures and replay them against the Rust cores; the key-\noperation replay does the same against `Storage` and the history oracle, the\nbinder replay against two binder processes, the creation, standbys and loss\nreplays against `Reconciler`, the tenure replay against the fencer's sequences\nand `ServingAuthority`, and the detect witness replay against the detector and\narbiter cores; Connect replay uses Sessions. Detector cases add temporal\nchecking of nomination progress. Session cases write an instance module that\nimports `session.qnt` with the case's constants, copies the model beside it,\napplies the case's one mutation to that copy, and runs Quint on it. A `tlc`\ncase runs `quint verify --backend tlc` with the case's invariant or temporal\nproperty; a `simulate` case runs `quint run` on the TypeScript simulator under\na pinned seed and reports every witness's trace count and the trace lengths; a\n`replay` case checks that `replay.qnt` imports the model at the runner's\nconstants, runs the ignored `cargo test` in which Quint Connect generates\ntraces of `replay.qnt` and replays them against `Sessions`, with a `quint`\nshim on `PATH` that selects the TypeScript simulator, and reports the traces,\nactions, longest trace and executions of each action it replayed, with `init`\nand every choice of the model's `step` reached; `typecheck` runs `quint\ntypecheck` on the case's copy of the model. A case passes only with the\noutcome it declares: a completed check without violation, or a violation of\nits property after at least one step, and for the broken variant a lasso in\nwhich one peer's pending handshake was displaced and whose loop repeats that\npeer's CONFIRM and the owner's mismatch of it under a pending handshake naming\nanother client nonce. A mutation case that runs under a recipe and declares a\nviolation must violate at the recipe's last action, so a violation during the\nrecipe's setup fails the case, unless the case declares as `trace` the length\nof the earlier trace at which its mutated rule fails. A `tlc` case's log names\nthat outcome as the one terminal line TLC reports, so a failure TLC prints\nbeside it fails the case. Every other outcome stops the run with a nonzero\nexit, and `results.json` records the failing case.\n\noptional arguments:\n  -h, --help         show this help message and exit\n  --quint QUINT      the pinned quint executable\n  --workers WORKERS\n  --case SELECTED\n  --output OUTPUT    A new directory for inputs, logs, and results\n",
+   "stderr": "",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "a-fault-ahead-of-help",
+   "args": [
+    "--workers",
+    "x",
+    "-h"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: argument --workers: invalid int value: 'x'\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "prefixes-and-attached-values",
+   "args": [
+    "--qu",
+    "{scratch}/quint",
+    "--wor=2",
+    "--ca",
+    "b",
+    "--case=a",
+    "--out",
+    "{scratch}/made/deeper/out"
+   ],
+   "cases": [
+    "a",
+    "b"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ],
+    "b": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/made/deeper/out\nAll 2 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/made/deeper/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "made/",
+    "made/deeper/",
+    "made/deeper/out/",
+    "made/deeper/out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/made/deeper/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 2\n    },\n    {\n      \"case\": \"b\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/made/deeper/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 2\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "the-last-of-a-repeated-option",
+   "args": [
+    "--quint",
+    "{scratch}/absent",
+    "--quint",
+    "{scratch}/quint",
+    "--workers",
+    "1",
+    "--workers",
+    "4",
+    "--output",
+    "{scratch}/first",
+    "--output",
+    "{scratch}/second"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/second\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/second",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint",
+    "second/",
+    "second/results.json"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/second\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 4\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "workers-in-other-digits-and-spaces",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--workers",
+    " \u0663 ",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 3\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "negative-workers",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--workers",
+    "-1",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: --workers must be positive\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "zero-workers",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--workers",
+    "0",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: --workers must be positive\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "zero-workers-ahead-of-an-unknown-case",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--workers",
+    "0",
+    "--case",
+    "zz",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: --workers must be positive\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "unknown-cases",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--case",
+    "zz",
+    "--case",
+    "a",
+    "--case",
+    "aa",
+    "--case",
+    "zz",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a",
+    "b"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ],
+    "b": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "usage"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: unknown cases: ['aa', 'zz']\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "an-unreadable-model",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": null,
+   "ends": {},
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1122, in main\n    selected = list(cases())\n  File \"<string>\", line 22, in cases\nFileNotFoundError: [Errno 2] No such file or directory: '{source}/made.qnt'\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "an-unreadable-model-ahead-of-an-unknown-case",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--case",
+    "zz",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": null,
+   "ends": {},
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1122, in main\n    selected = list(cases())\n  File \"<string>\", line 22, in cases\nFileNotFoundError: [Errno 2] No such file or directory: '{source}/made.qnt'\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "the-selection-keeps-the-cases-order",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--case",
+    "c",
+    "--case",
+    "a",
+    "--case",
+    "c",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a",
+    "b",
+    "c"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ],
+    "b": [
+     "passed"
+    ],
+    "c": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 2 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    },\n    {\n      \"case\": \"c\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "no-case-option-selects-every-case",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a",
+    "b",
+    "c"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ],
+    "b": [
+     "passed"
+    ],
+    "c": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 3 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    },\n    {\n      \"case\": \"b\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    },\n    {\n      \"case\": \"c\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "no-cases",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [],
+   "ends": {},
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 0 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "an-output-directory-that-exists",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {
+    "out/": null,
+    "out/kept": "kept\n"
+   },
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1130, in main\n    output.mkdir(parents=True, exist_ok=False)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1251, in mkdir\n    self._accessor.mkdir(self, mode)\nFileExistsError: [Errno 17] File exists: '{scratch}/out'\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/kept",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "an-output-that-is-a-file",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {
+    "out": "kept\n"
+   },
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1130, in main\n    output.mkdir(parents=True, exist_ok=False)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1251, in mkdir\n    self._accessor.mkdir(self, mode)\nFileExistsError: [Errno 17] File exists: '{scratch}/out'\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "an-empty-output",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    ""
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1130, in main\n    output.mkdir(parents=True, exist_ok=False)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1251, in mkdir\n    self._accessor.mkdir(self, mode)\nFileExistsError: [Errno 17] File exists: '.'\n",
+   "output": null,
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "the-output-under-tmpdir",
+   "args": [
+    "--quint",
+    "{scratch}/quint"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {
+    "TMPDIR": "{scratch}/tmp"
+   },
+   "entries": {
+    "tmp/": null
+   },
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/tmp/kestrike-quint-{random}\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/tmp/kestrike-quint-{random}",
+   "mode": "0o700",
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint",
+    "tmp/",
+    "tmp/kestrike-quint-{random}/",
+    "tmp/kestrike-quint-{random}/results.json"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/tmp/kestrike-quint-{random}\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "the-first-usable-root",
+   "args": [
+    "--quint",
+    "{scratch}/quint"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {
+    "TMPDIR": "{scratch}/absent",
+    "TEMP": "",
+    "TMP": "{scratch}/tmp2"
+   },
+   "entries": {
+    "tmp2/": null
+   },
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/tmp2/kestrike-quint-{random}\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/tmp2/kestrike-quint-{random}",
+   "mode": "0o700",
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "quint",
+    "tmp2/",
+    "tmp2/kestrike-quint-{random}/",
+    "tmp2/kestrike-quint-{random}/results.json"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/tmp2/kestrike-quint-{random}\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "quint-version-exits-3",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\nexit 3\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1135, in main\n    version = subprocess.run([quint, \"--version\"], text=True, stdout=subprocess.PIPE, check=True).stdout.strip()\n  File \"/usr/lib64/python3.9/subprocess.py\", line 528, in run\n    raise CalledProcessError(retcode, process.args,\nsubprocess.CalledProcessError: Command '['{scratch}/quint', '--version']' returned non-zero exit status 3.\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "quint-version-ends-by-a-signal",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\nkill -s TERM $$\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1135, in main\n    version = subprocess.run([quint, \"--version\"], text=True, stdout=subprocess.PIPE, check=True).stdout.strip()\n  File \"/usr/lib64/python3.9/subprocess.py\", line 528, in run\n    raise CalledProcessError(retcode, process.args,\nsubprocess.CalledProcessError: Command '['{scratch}/quint', '--version']' died with <Signals.SIGTERM: 15>.\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "quint-version-writes-standard-error",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 'a note' >&2\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
+   "stderr": "a note\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "a-quint-path-that-names-nothing",
+   "args": [
+    "--quint",
+    "{scratch}/absent",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1135, in main\n    version = subprocess.run([quint, \"--version\"], text=True, stdout=subprocess.PIPE, check=True).stdout.strip()\n  File \"/usr/lib64/python3.9/subprocess.py\", line 505, in run\n    with Popen(*popenargs, **kwargs) as process:\n  File \"/usr/lib64/python3.9/subprocess.py\", line 951, in __init__\n    self._execute_child(args, executable, preexec_fn, close_fds,\n  File \"/usr/lib64/python3.9/subprocess.py\", line 1837, in _execute_child\n    raise child_exception_type(errno_num, err_msg, err_filename)\nFileNotFoundError: [Errno 2] No such file or directory: '{scratch}/absent'\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "no-java-on-the-path",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1136, in main\n    runtime = subprocess.run([\"java\", \"-version\"], text=True, stdout=subprocess.PIPE,\n  File \"/usr/lib64/python3.9/subprocess.py\", line 505, in run\n    with Popen(*popenargs, **kwargs) as process:\n  File \"/usr/lib64/python3.9/subprocess.py\", line 951, in __init__\n    self._execute_child(args, executable, preexec_fn, close_fds,\n  File \"/usr/lib64/python3.9/subprocess.py\", line 1837, in _execute_child\n    raise child_exception_type(errno_num, err_msg, err_filename)\nFileNotFoundError: [Errno 2] No such file or directory: 'java'\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "out/",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "java-exits-1",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho no >&2\nexit 1\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1136, in main\n    runtime = subprocess.run([\"java\", \"-version\"], text=True, stdout=subprocess.PIPE,\n  File \"/usr/lib64/python3.9/subprocess.py\", line 528, in run\n    raise CalledProcessError(retcode, process.args,\nsubprocess.CalledProcessError: Command '['java', '-version']' returned non-zero exit status 1.\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "java-writes-standard-output-then-standard-error",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho out\necho err >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"out\\nerr\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "java-writes-standard-error-then-standard-output",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho err >&2\necho out\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "java-streams"
+   ],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"err\\nout\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "no-git-on-the-path",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1138, in main\n    revision = subprocess.run([\"git\", \"-C\", str(source), \"rev-parse\", \"HEAD\"], text=True,\n  File \"/usr/lib64/python3.9/subprocess.py\", line 505, in run\n    with Popen(*popenargs, **kwargs) as process:\n  File \"/usr/lib64/python3.9/subprocess.py\", line 951, in __init__\n    self._execute_child(args, executable, preexec_fn, close_fds,\n  File \"/usr/lib64/python3.9/subprocess.py\", line 1837, in _execute_child\n    raise child_exception_type(errno_num, err_msg, err_filename)\nFileNotFoundError: [Errno 2] No such file or directory: 'git'\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/java",
+    "out/",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "a-failing-git",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\necho 'fatal: not a git repository' >&2\nexit 128\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
+   "stderr": "fatal: not a git repository\nfatal: not a git repository\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"\",\n  \"dirty\": [],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "git-reads-the-source",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\necho \"$@\"\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"-C {source} rev-parse HEAD\",\n  \"dirty\": [\n    \"-C {source} status --porcelain --untracked-files=no\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "carriage-returns-read-as-line-feeds",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\nprintf '  0.33.0 \\r\\n'\n",
+    "bin/java": "#!/bin/sh\nprintf 'a\\r\\nb\\rc\\n' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) printf 'abc\\r\\n' ;;\nstatus) printf ' M a\\r\\n M b\\r\\n\\r\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"abc\",\n  \"dirty\": [\n    \" M a\",\n    \" M b\",\n    \"\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"a\\nb\\nc\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "quint-version-that-is-no-utf-8",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\nprintf '\\377\\n'\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1135, in main\n    version = subprocess.run([quint, \"--version\"], text=True, stdout=subprocess.PIPE, check=True).stdout.strip()\n  File \"/usr/lib64/python3.9/subprocess.py\", line 507, in run\n    stdout, stderr = process.communicate(input, timeout=timeout)\n  File \"/usr/lib64/python3.9/subprocess.py\", line 1121, in communicate\n    stdout = self.stdout.read()\n  File \"/usr/lib64/python3.9/codecs.py\", line 322, in decode\n    (result, consumed) = self._buffer_decode(data, self.errors, final)\nUnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "quint"
+   ],
+   "results": null
+  },
+  {
+   "name": "letters-outside-ascii-in-the-record",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a",
+    "b"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ],
+    "b": [
+     "failed",
+     "b: the log names no outcome \u00fcber"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \u00e9' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1149, in main\n    record[\"results\"].append(run_case(case, source, output, quint, args.workers))\n  File \"<string>\", line 36, in run_case\nRuntimeError: b: the log names no outcome \u00fcber\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\u00e9\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": false,\n  \"failure\": {\n    \"case\": \"b\",\n    \"reason\": \"b: the log names no outcome \\u00fcber\"\n  },\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "the-record-names-a-host-run",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {
+    "QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"
+   },
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": \"host-20261204T112307Z-9f2c61ab\"\n  }\n}\n"
+  },
+  {
+   "name": "the-record-names-a-github-run",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "3"
+   },
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": \"42\",\n    \"GITHUB_RUN_ATTEMPT\": \"3\"\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "the-record-names-no-run",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 0,
+   "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "an-incomplete-case-behind-a-passed-one",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a",
+    "b",
+    "c"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ],
+    "b": [
+     "incomplete",
+     "b: incomplete command exit 124"
+    ],
+    "c": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 124,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": false,\n  \"failure\": {\n    \"case\": \"b\",\n    \"reason\": \"b: incomplete command exit 124\"\n  },\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "a-stopped-run-records-the-case-it-was-running",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--workers",
+    "1",
+    "--case",
+    "typecheck",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "typecheck"
+   ],
+   "ends": {
+    "typecheck": [
+     "stopped",
+     143
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 143,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [],\n  \"complete\": false,\n  \"failure\": {\n    \"case\": \"typecheck\",\n    \"reason\": \"typecheck: the runner stopped on a signal (exit 143)\"\n  },\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "an-interrupted-case",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a",
+    "b"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ],
+    "b": [
+     "stopped",
+     130
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [],
+   "exit": 130,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": false,\n  \"failure\": {\n    \"case\": \"b\",\n    \"reason\": \"b: the runner stopped on a signal (exit 130)\"\n  },\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "a-failed-case-behind-a-passed-one",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a",
+    "b",
+    "c"
+   ],
+   "ends": {
+    "a": [
+     "passed"
+    ],
+    "b": [
+     "failed",
+     "b: the log names no outcome"
+    ],
+    "c": [
+     "passed"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1149, in main\n    record[\"results\"].append(run_case(case, source, output, quint, args.workers))\n  File \"<string>\", line 36, in run_case\nRuntimeError: b: the log names no outcome\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json",
+    "quint"
+   ],
+   "results": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"a\",\n      \"source\": \"{source}\",\n      \"output\": \"{scratch}/out\",\n      \"quint\": \"{scratch}/quint\",\n      \"workers\": 8\n    }\n  ],\n  \"complete\": false,\n  \"failure\": {\n    \"case\": \"b\",\n    \"reason\": \"b: the log names no outcome\"\n  },\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+  },
+  {
+   "name": "a-results-file-that-cannot-be-written",
+   "args": [
+    "--quint",
+    "{scratch}/quint",
+    "--output",
+    "{scratch}/out"
+   ],
+   "cases": [
+    "a"
+   ],
+   "ends": {
+    "a": [
+     "blocked"
+    ]
+   },
+   "standins": {
+    "quint": "#!/bin/sh\necho 0.33.0\n",
+    "bin/java": "#!/bin/sh\necho 'openjdk version \"21.0.12\" 2026-07-21 LTS' >&2\n",
+    "bin/git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;\nstatus) printf ' M quint/a.qnt\\n M quint/b.qnt\\n' ;;\nesac\n"
+   },
+   "environment": {},
+   "entries": {},
+   "differs": [
+    "traceback"
+   ],
+   "exit": 1,
+   "stdout": "Evidence: {scratch}/out\n",
+   "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 43, in <module>\n  File \"{source}/check.py\", line 1158, in main\n    (output / \"results.json\").write_text(json.dumps(record, indent=2) + \"\\n\")\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1213, in write_text\n    with self.open(mode='w', encoding=encoding, errors=errors) as f:\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1180, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1038, in _opener\n    return self._accessor.open(self, flags, mode)\nIsADirectoryError: [Errno 21] Is a directory: '{scratch}/out/results.json'\n",
+   "output": "{scratch}/out",
+   "mode": null,
+   "tree": [
+    "bin/",
+    "bin/git",
+    "bin/java",
+    "out/",
+    "out/results.json/",
+    "quint"
+   ],
+   "results": null
+  }
+ ]
+}

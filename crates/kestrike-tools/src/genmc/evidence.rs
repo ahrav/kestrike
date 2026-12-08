@@ -12,10 +12,25 @@ use super::refusal::{
 };
 use crate::genmc::is_file;
 use crate::json::{Object, Text, Value};
-use crate::paths::{joined, parent, parts, resolve, walks_whole};
+use crate::paths::{joined, name, parent, parts, parts_os, resolve, walks_whole};
 use crate::python::{equal, repr, str_of};
 
 const OPTION: &str = "--dump-error-graph=";
+
+/// The rule [`check_command`] applies to the graph and manifest arguments of a recorded command:
+/// [`Site::Lane`] where the judgment runs on the host that ran the lane, [`Site::Away`] on another host,
+/// where [`check_command`] compares the recorded graph file name and manifest suffix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Site {
+    /// The graph argument, resolved, equals the resolved graph path, and the manifest argument,
+    /// resolved, equals the manifest: the declared text for an absolute package, and the declared
+    /// path joined to the resolved checkout root for a relative one.
+    Lane,
+    /// The graph argument's file name equals that of the resolved graph path, and the manifest
+    /// argument's last parts equal the manifest's parts under the checkout root. The comparison is of
+    /// names; the caller compares the recorded graph and checkout roots across cases.
+    Away,
+}
 
 /// The graph directory and the checkout that a case's recorded command names, as the command wrote
 /// them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
@@ -205,15 +220,17 @@ pub(super) fn lookup_error(error: io::Error) -> Error {
     }
 }
 
-/// The roots of the command `argv` where it is the declared one, and `None` where it is another. `depth`
-/// is the count of the manifest's parts under the checkout root; a depth of 0 gives an empty checkout.
+/// `ran_declared` returns the roots when `argv` matches the declared command under `site`'s rule and
+/// `None` on mismatch. `under` holds the manifest's parts under the checkout root, and an empty `under`
+/// gives an empty checkout.
 fn ran_declared(
     argv: &[String],
     record: &Value,
     options: &Value,
     graph: &Path,
     manifest: &Path,
-    depth: usize,
+    under: &[&str],
+    site: Site,
 ) -> Result<Option<Roots>, Error> {
     let [head @ .., graph_option, manifest_argument] = argv else {
         return Ok(None);
@@ -226,22 +243,30 @@ fn ran_declared(
     let Some(path) = graph_option.strip_prefix(OPTION) else {
         return Ok(None);
     };
-    if resolved(Path::new(path))?.as_os_str() != graph.as_os_str()
-        || resolved(Path::new(manifest_argument))?.as_os_str() != manifest.as_os_str()
-    {
-        return Ok(None);
-    }
     let (root, names) = parts(manifest_argument);
     let written: Vec<&str> = [root]
         .into_iter()
         .filter(|root| !root.is_empty())
         .chain(names)
         .collect();
-    let kept = if depth == 0 {
+    let kept = if under.is_empty() {
         0
     } else {
-        written.len().saturating_sub(depth)
+        written.len().saturating_sub(under.len())
     };
+    let declared = match site {
+        Site::Lane => {
+            resolved(Path::new(path))?.as_os_str() == graph.as_os_str()
+                && resolved(Path::new(manifest_argument))?.as_os_str() == manifest.as_os_str()
+        }
+        Site::Away => {
+            let graph_name = parts_os(graph.as_os_str().as_bytes()).1.last().copied();
+            name(path).as_bytes() == graph_name.unwrap_or_default() && written[kept..] == *under
+        }
+    };
+    if !declared {
+        return Ok(None);
+    }
     Ok(Some(Roots {
         graph: parent(path),
         checkout: written[..kept]
@@ -256,10 +281,13 @@ fn ran_declared(
 /// `evidence`, and the manifest `<root>/<package's parent>/run-<name>/Cargo.toml`; the environment
 /// holds exactly the case's five pinned entries.
 ///
-/// The checkout root is resolved before the manifest's path is built from it, and the graph and manifest
-/// arguments are resolved before they are compared. Each comparison is of the resolved spellings, byte
-/// for byte, so a path with the root `//` differs from the same components under `/`. A declared command
-/// returns its [`Roots`], which the caller compares across the cases of one lane run.
+/// The checkout root is resolved before the manifest's path is built from it. Under [`Site::Lane`] the
+/// graph and manifest arguments are resolved before they are compared, each comparison of the resolved
+/// spellings byte for byte, so a path with the root `//` differs from the same components under `/`.
+/// Under [`Site::Away`] the two arguments are read as text: the graph argument's last component, as
+/// [`parts`] reads it, equals the resolved graph path's file name, and the manifest argument's last
+/// components equal the manifest's components under the checkout root. A declared command returns
+/// its [`Roots`], which the caller compares across the cases of one lane run.
 ///
 /// # Errors
 ///
@@ -280,6 +308,7 @@ fn ran_declared(
 /// joined to the resolved root and lies under it. The value error's text is `'<manifest>' is not in the
 /// subpath of '<root>' OR one path is relative and the other is absolute.`, with each path as
 /// [`Text::repr`] writes it.
+#[allow(clippy::too_many_arguments)]
 pub fn check_command(
     root: &Path,
     name: &str,
@@ -288,6 +317,7 @@ pub fn check_command(
     argv: &[String],
     env: &Object,
     evidence: &Path,
+    site: Site,
 ) -> Result<Roots, Error> {
     let graph = resolved(&evidence.join(format!("genmc-{name}.dot")))?;
     let package = string(member(expected, "package")?, "the declared package")?;
@@ -296,12 +326,11 @@ pub fn check_command(
         "Cargo.toml",
     );
     let checkout = resolved(root)?;
-    let (manifest, depth) = if tail.starts_with('/') {
+    let (manifest, under) = if tail.starts_with('/') {
         // The manifest is UTF-8 text, so it lies under no checkout root whose path is no UTF-8 text.
-        let Some(depth) = checkout
+        let Some(under) = checkout
             .to_str()
             .and_then(|checkout| relative_to(&tail, checkout))
-            .map(|under| under.len())
         else {
             return Err(Error::Value(format!(
                 "{} is not in the subpath of {} OR one path is relative and the other is absolute.",
@@ -309,15 +338,14 @@ pub fn check_command(
                 Text::from_os(checkout.as_os_str()).repr()
             )));
         };
-        (PathBuf::from(tail), depth)
+        (PathBuf::from(&tail), under)
     } else {
-        let depth = parts(&tail).1.len();
         let mut manifest = checkout;
-        manifest.push(tail);
-        (manifest, depth)
+        manifest.push(&tail);
+        (manifest, parts(&tail).1)
     };
     let options = member(expected, "options")?;
-    let Some(roots) = ran_declared(argv, record, options, &graph, &manifest, depth)? else {
+    let Some(roots) = ran_declared(argv, record, options, &graph, &manifest, &under, site)? else {
         let mut joined = Vec::new();
         let declared = listed(options, "the declared options")?;
         for item in declared.iter() {

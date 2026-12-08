@@ -3,11 +3,11 @@
 //!
 //! The proof's worktree, `<work>/proof/tree`, holds the run's `Cargo.lock`, written by the run or
 //! tracked by the head with the same bytes; the proof reruns use the target directory
-//! `<work>/proof/target`, resolve from that lockfile, and start the head's helper from
-//! its copy under `<work>/proof/scripts/`, beside the copy of the selector, outside the tree a patch
-//! changes. The run judges a rerun's exit of 0 or 1 with [`reported`] and
-//! [`RESULTS`](crate::red_green::runner::RESULTS). A rerun starts
-//! the staged helper by its name and reads the file as it stands. A setup that fails, an apply or a
+//! `<work>/proof/target` and resolve from that lockfile. Each rerun starts the running image,
+//! `/proc/self/exe`, as the tool `reproduce-test` with the proof's worktree as its top and its working
+//! directory, so the reruns on the head and on every plant start one executable. The run judges a
+//! rerun's exit of 0 or 1 with [`reported`] and [`RESULTS`](crate::red_green::runner::RESULTS). A
+//! setup that fails, an apply or a
 //! reset of the proof's
 //! worktree that fails, and a rerun that leaves the tree without the run's lockfile are kept, so every
 //! later plant reports that cause. The lockfile is checked after a rerun whose output is UTF-8 text; a
@@ -18,12 +18,9 @@
 //! earlier rerun that changed an untracked lockfile and printed no UTF-8 text.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{DirBuilder, OpenOptions};
-use std::io::{self, Read};
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::child::{Logged, PYTHON, logged};
+use super::child::{Logged, logged};
 use super::ending::{Halt, Step, Stopped};
 use super::entry::Entry;
 use super::git::{CallError, Done};
@@ -33,98 +30,37 @@ use super::rerun::{Rerun, judge_rerun};
 use super::run::{Run, write_new};
 use super::verdict::{Kind, NoVerdict};
 use crate::red_green::runner::reported;
+use crate::test_run::TOOL;
 use crate::text::{Text, text};
 
 /// The package of every proof rerun; the rerun's `--target` follows it.
 pub(super) const PACKAGE: [&str; 2] = ["--package", "kestrike"];
-/// The arguments of every proof rerun between its target and `--test`.
-const ATTEMPTS: [&str; 2] = ["--attempts", "1"];
-/// The head's helper and the selector it loads, copied out of the proof's worktree.
-const HELPER: [&str; 2] = ["reproduce-test.py", "select-tests.py"];
+/// The word of every proof rerun between its target and `--test`.
+const ATTEMPTS: &str = "--attempts=1";
+/// The program of every proof rerun, the running image.
+const IMAGE: &str = "/proc/self/exe";
 
 fn os(text: &Text) -> OsString {
     text.to_os()
         .expect("a checked record's text names no lone surrogate")
 }
 
-/// The most bytes a copied helper may hold; the head's two helpers hold under 64 KiB each.
-const HELPER_BOUND: u64 = 16 << 20;
+/// `joined` is the one word `NAME=VALUE`, which the tool reads as the option `NAME` with all of
+/// `value`, a leading `-` included.
+fn joined(name: &str, value: &OsStr) -> OsString {
+    let mut word = OsString::from(name);
+    word.push("=");
+    word.push(value);
+    word
+}
 
-/// A counted rerun: its exit, 0 or 1, and the helper's record of it, or the cause the run gives for
-/// a record it cannot name.
+/// A counted rerun: its exit, 0 or 1, and the record `reproduce-test` wrote of it, or the cause the run
+/// gives for a record it cannot name.
 pub(super) type Counted = (u8, Result<ProofLog, String>);
-
-/// `copy` is [`copy_within`] under the bound the soft file size limit gives when `copy` starts.
-fn copy(from: &Path, to: &Path) -> io::Result<()> {
-    copy_within(from, to, size_bound()?)
-}
-
-/// `copy_within` opens `from` once, following links and waiting for no writer, refuses an opened file
-/// that is no regular file (a named pipe, a device, a socket or a directory), judged on the opened
-/// file, and reads through that descriptor at most one byte past [`HELPER_BOUND`] and at most `bound`
-/// bytes, one byte past the soft file size limit. A read past [`HELPER_BOUND`] is refused first; a
-/// read that filled `bound` is refused with `EFBIG` by that same bound, whatever the limit reads
-/// later, so the bytes staged at `to` are the whole source. A source refused by its kind
-/// or by either bound leaves no file at `to`; a write that fails leaves what [`write_new`] leaves.
-fn copy_within(from: &Path, to: &Path, bound: u64) -> io::Result<()> {
-    let source = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(from)?;
-    let kind = source.metadata()?.file_type();
-    if kind.is_fifo() {
-        return Err(io::Error::other(format!(
-            "`{}` is a named pipe",
-            from.display()
-        )));
-    }
-    if !kind.is_file() {
-        return Err(io::Error::other(format!(
-            "`{}` is no regular file",
-            from.display()
-        )));
-    }
-    let mut bytes = Vec::new();
-    source
-        .take(bound.min(HELPER_BOUND + 1))
-        .read_to_end(&mut bytes)?;
-    let read = bytes.len() as u64;
-    if read > HELPER_BOUND {
-        return Err(io::Error::other(format!(
-            "`{}` holds more than {HELPER_BOUND} bytes",
-            from.display()
-        )));
-    }
-    if read >= bound {
-        return Err(io::Error::from_raw_os_error(libc::EFBIG));
-    }
-    write_new(to, &bytes)
-}
-
-/// `size_bound` is one byte past the soft file size limit, or `u64::MAX`, which no read fills, when the
-/// limit is infinite.
-fn size_bound() -> io::Result<u64> {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
-    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if limit.rlim_cur == libc::RLIM_INFINITY {
-        return Ok(u64::MAX);
-    }
-    Ok(limit.rlim_cur.saturating_add(1))
-}
 
 impl Run<'_> {
     fn proof_place(&self) -> PathBuf {
         self.work().join("proof")
-    }
-
-    fn helper(&self) -> PathBuf {
-        self.proof_place().join("scripts").join(HELPER[0])
     }
 
     /// `applies` adds the plant's worktree, stages the patch bytes read at the start in the plant's
@@ -161,31 +97,14 @@ impl Run<'_> {
         Ok(Some(tree))
     }
 
-    /// `setup` makes the proof's worktree, has [`Run::write_lock`] leave the run's `Cargo.lock` in it,
-    /// and copies the head's helpers out of it. A signal recorded by the end of the copies ends the run.
+    /// `setup` makes the proof's worktree and has [`Run::write_lock`] leave the run's `Cargo.lock` in it.
+    /// A signal recorded by the end of the lock's write ends the run.
     fn setup(&mut self) -> Result<PathBuf, Step> {
         let place = self.proof_place();
         let tree = self.tree(&place, |why| {
             NoVerdict::plain(text!("the proof's worktree cannot be prepared: ", why))
         })?;
         self.write_lock(&tree, "the proof's worktree")?;
-        let scripts = place.join("scripts");
-        DirBuilder::new().create(&scripts).map_err(|error| {
-            NoVerdict::plain(text!(
-                "the proof's worktree cannot be prepared: ",
-                super::files::strerror(&error)
-            ))
-        })?;
-        for name in HELPER {
-            copy(&tree.join("scripts").join(name), &scripts.join(name)).map_err(|error| {
-                NoVerdict::plain(text!(
-                    "the head's scripts/",
-                    name,
-                    " cannot be copied: ",
-                    super::files::strerror(&error)
-                ))
-            })?;
-        }
         self.interrupt.check()?;
         Ok(tree)
     }
@@ -257,9 +176,10 @@ impl Run<'_> {
     /// `proof` reruns the proof of `rerun` in its test target, in the proof's worktree `tree` as it
     /// stands, logged as `label`, and returns
     /// its exit, 0 or 1, once the tree holds the run's `Cargo.lock` and [`reported`] holds for that
-    /// exit and the rerun's last line, with the record the helper left under the rerun's directory,
-    /// which [`named`] reads once. The run reads the signal record after the rerun and after its
-    /// judgment.
+    /// exit and the rerun's last line, with the record that [`named`] reads once from the rerun's
+    /// directory or the cause it gives. The run reads the signal record after the rerun and after its
+    /// judgment. `--test` and the proof stay two words, where every other option is one joined word,
+    /// so the tool parses an option-like proof as an option and ends the rerun at its usage.
     ///
     /// # Errors
     ///
@@ -270,21 +190,22 @@ impl Run<'_> {
         let (target, proof) = rerun;
         let place = self.proof_place();
         let (log, kept) = (place.join(label), place.join("artifacts").join(label));
-        let mut argv = vec![OsString::from(PYTHON), self.helper().into_os_string()];
-        argv.extend(PACKAGE.map(OsString::from));
-        argv.extend([OsString::from("--target"), os(target)]);
-        argv.extend(ATTEMPTS.map(OsString::from));
-        argv.extend([
+        let argv = [
+            OsString::from(IMAGE),
+            tree.as_os_str().to_os_string(),
+            OsString::from(TOOL),
+            joined(PACKAGE[0], OsStr::new(PACKAGE[1])),
+            joined("--target", &os(target)),
+            OsString::from(ATTEMPTS),
             OsString::from("--test"),
             os(proof),
-            OsString::from("--artifacts"),
-        ]);
-        argv.push(kept.clone().into_os_string());
+            joined("--artifacts", kept.as_os_str()),
+        ];
         let env = self.cargo_env(&place.join("target"), Some(&tree.join("Cargo.lock")), &[]);
         let started = Logged {
             log: &log,
             argv: &argv,
-            what: HELPER[0],
+            what: TOOL,
             cwd: Some(tree),
             env: &env,
             session: true,
@@ -387,7 +308,3 @@ impl Run<'_> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "proof_tests.rs"]
-mod tests;

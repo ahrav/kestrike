@@ -99,6 +99,7 @@ pub struct Run<'a> {
     record: Object,
     dir: Option<PathBuf>,
     package_root: Option<Text>,
+    locked: bool,
 }
 
 impl<'a> Run<'a> {
@@ -165,7 +166,21 @@ impl<'a> Run<'a> {
             record,
             dir: None,
             package_root: None,
+            locked: false,
         }
+    }
+
+    /// `locked` makes [`metadata`] and [`build`](super::build()) give Cargo `--locked`, so a tree whose
+    /// `Cargo.lock` is absent or does not satisfy its manifests ends the run at `metadata` as a
+    /// rejected input.
+    #[must_use]
+    pub fn locked(mut self) -> Self {
+        self.locked = true;
+        self
+    }
+
+    pub(super) fn is_locked(&self) -> bool {
+        self.locked
     }
 
     pub fn record(&self) -> &Object {

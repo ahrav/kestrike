@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::run::{Run, decoded, read, within};
-use super::select::package_root;
+use super::select::{encoded, package_root, spelling};
 use super::{CRASH, REJECTED, REPRODUCED, Stop, WATCHDOG};
 use crate::json::{Integer, Object, Value};
 use crate::python;
@@ -33,24 +33,20 @@ pub fn attempt(
     }
     let root = package_root(run, &step)?;
     let test = run.request().test.clone();
-    let id = test
-        .to_os()
+    test.to_os()
         .ok_or_else(|| Stop::Fault(text!(step, ": the test ID holds a surrogate")))?;
-    let mut argv: Vec<OsString> = vec![
-        executable.as_os_str().to_owned(),
-        "--exact".into(),
-        id,
-        "--test-threads=1".into(),
+    let mut spelled = vec![
+        spelling(run, executable),
+        Text::from("--exact"),
+        test.clone(),
+        Text::from("--test-threads=1"),
     ];
     if ignored {
-        argv.push("--ignored".into());
+        spelled.push(Text::from("--ignored"));
     }
+    let argv: Vec<OsString> = spelled.iter().map(encoded).collect();
     let started = now();
-    let mut words: Vec<Value> = argv
-        .iter()
-        .map(|word| Value::String(Text::from_os(word)))
-        .collect();
-    words[2] = Value::String(test.clone());
+    let words: Vec<Value> = spelled.into_iter().map(Value::String).collect();
     let mut entry = Object::new();
     entry.insert("attempt", Value::Integer(Integer::from(number)));
     entry.insert("command", Value::Array(words));

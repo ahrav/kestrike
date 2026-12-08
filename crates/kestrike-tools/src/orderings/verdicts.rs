@@ -15,7 +15,7 @@ use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
 use crate::genmc::case::judge_case;
-use crate::genmc::evidence::{Roots, check_command, check_config};
+use crate::genmc::evidence::{Roots, Site, check_command, check_config};
 use crate::genmc::is_file;
 use crate::genmc::read_text;
 use crate::genmc::refusal::{
@@ -235,7 +235,16 @@ fn checked_command(
     }
     let record = identity_record(evidence)?;
     let argv = lines(&read_strict(&evidence.join(format!("genmc-{case}.argv")))?);
-    check_command(root, case, declared, &record, &argv, &env, evidence)
+    check_command(
+        root,
+        case,
+        declared,
+        &record,
+        &argv,
+        &env,
+        evidence,
+        Site::Lane,
+    )
 }
 
 /// The verdict of one GenMC case, `case` of the declaration `declared`, from the files its lane left in

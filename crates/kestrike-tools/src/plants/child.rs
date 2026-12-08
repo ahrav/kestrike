@@ -2,7 +2,8 @@
 //!
 //! The run resolves each child's name through the supplied `PATH` and passes the supplied environment
 //! unchanged. In each child it resets SIGINT, SIGTERM and SIGHUP from a handler to their default action,
-//! keeping one that is ignored, unblocks the three, and sets SIGXFSZ to its default action. A logged
+//! keeping one that is ignored, but for SIGINT and SIGTERM in a child that leads a session of its own,
+//! unblocks the three, and sets SIGXFSZ to its default action. A logged
 //! command inherits standard input. The run reads the signal record before it starts a logged command
 //! and while it waits for one. If the signal record changes during startup, the run acts on the signal
 //! once it holds the child's handle.
@@ -27,22 +28,30 @@ use crate::process::{
 };
 use crate::text::{newlines, text};
 
-/// The program the run starts for the head's helper.
-pub(crate) const PYTHON: &str = "python3";
-
 /// `defaults` makes the child reset each handled signal that has a handler to its default action,
-/// unblock the three and set SIGXFSZ to its default action, whatever `session` is; when `session` is
-/// true, the child also starts the program as a new session leader.
+/// unblock the three and set SIGXFSZ to its default action, whatever `session` is. When `session` is
+/// true, the child also starts the program as a new session leader with SIGINT and SIGTERM at their
+/// default actions, even where the run inherited them as ignored: no signal to the run's group reaches
+/// such a child, so the SIGTERM of [`terminate`] is its one stop, and a program that installs its
+/// handlers of the two only where they are not ignored then installs both and starts its own children
+/// with the two at their defaults.
 fn defaults(command: &mut Command, session: bool) {
     let handled = handled_set();
-    // SAFETY: the hook runs in the forked child before `exec` and calls only `setsid`, then
-    // `child_defaults` and `file_size_signal_default`, whose contracts state that they call only
+    // SAFETY: the hook runs in the forked child before `exec` and calls only `setsid` and `signal`,
+    // then `child_defaults` and `file_size_signal_default`, whose contracts state that they call only
     // async-signal-safe functions (`sigaction`, `sigprocmask` and `signal`); the error path reads
     // `errno` alone. The closure owns its initialized `handled` set.
     unsafe {
         command.pre_exec(move || {
             if session && libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
+            }
+            if session {
+                for signal in [libc::SIGINT, libc::SIGTERM] {
+                    if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
             }
             child_defaults(&handled)?;
             file_size_signal_default()
@@ -76,7 +85,9 @@ pub struct Logged<'a> {
     pub cwd: Option<&'a Path>,
     pub env: &'a Environ,
     /// Whether the child leads a session of its own, so a signal to the run's process group reaches it
-    /// through the run alone.
+    /// through the run alone. Such a child starts with SIGINT and SIGTERM at their default actions
+    /// where the run inherited them as ignored; a child without a session of its own keeps an inherited
+    /// ignore of SIGINT, SIGTERM and SIGHUP.
     pub session: bool,
     /// The work directory, from which a reason names the logs.
     pub work: &'a Path,

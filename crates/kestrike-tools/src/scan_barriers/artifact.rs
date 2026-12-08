@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use super::judge::repr;
 use super::{Class, End, Fault, Refusal};
 use crate::json::{self, Object, Value};
+use crate::python::repr_3_9 as repr;
 use crate::{genmc, paths, python, text::Text};
 
 fn shape(line: usize, class: Class, field: &str, wanted: &str, value: &Value) -> Fault {

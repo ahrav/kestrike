@@ -12,11 +12,8 @@ use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("head_recorded.json");
 
-static SCRIPT_BLOB: LazyLock<String> =
-    LazyLock::new(|| blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py")));
-
 static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
-    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "tables")
+    recorded_tests::rows(DOCUMENT, "tables")
         .unwrap()
         .iter()
         .map(|row| {
@@ -29,7 +26,7 @@ static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
 });
 
 static CALLS: LazyLock<Vec<(String, Vec<Value>, Value)>> = LazyLock::new(|| {
-    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "calls")
+    recorded_tests::rows(DOCUMENT, "calls")
         .unwrap()
         .iter()
         .map(|row| {
@@ -84,20 +81,34 @@ fn our_schedule(schedule: Schedule) -> (String, Vec<(String, String)>) {
 
 #[test]
 fn the_recording_names_the_tree_s_blobs() {
-    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "tables").unwrap();
-    assert_eq!(
-        recorded_tests::blobs(DOCUMENT).unwrap(),
-        [
-            (
-                "quint/tenure_check.py".to_owned(),
-                blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/tenure_check.py")),
-            ),
-            (
-                "quint/standbys_check.py".to_owned(),
-                blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py")),
-            ),
-        ]
-    );
+    let runs = include_str!("runs_recorded.json");
+    let reclaim = include_str!("reclaim_recorded.json");
+    let tables = include_str!("reclaim_tables_recorded.json");
+    let cases = include_str!("reclaim_cases_recorded.json");
+    recorded_tests::rows(DOCUMENT, "tables").unwrap();
+    recorded_tests::rows(runs, "values").unwrap();
+    recorded_tests::rows(reclaim, "values").unwrap();
+    recorded_tests::rows(tables, "runs").unwrap();
+    recorded_tests::rows(cases, "reclaim").unwrap();
+    let tree = [
+        (
+            "quint/tenure_check.py".to_owned(),
+            blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/tenure_check.py")),
+        ),
+        (
+            "quint/standbys_check.py".to_owned(),
+            blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py")),
+        ),
+    ];
+    for (file, document) in [
+        ("head_recorded.json", DOCUMENT),
+        ("runs_recorded.json", runs),
+        ("reclaim_recorded.json", reclaim),
+        ("reclaim_tables_recorded.json", tables),
+        ("reclaim_cases_recorded.json", cases),
+    ] {
+        assert_eq!(recorded_tests::blobs(document).unwrap(), tree, "{file}");
+    }
 }
 
 #[test]

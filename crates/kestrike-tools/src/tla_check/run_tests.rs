@@ -445,6 +445,84 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
 }
 
 #[test]
+fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
+    for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
+        let scratch = Scratch::new("tlc-interrupt");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(&source.join("M.tla"), b"---- MODULE M ----\n====\n").unwrap();
+        new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
+        let program = format!(
+            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 30; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
+            stalled.unwrap_or("control"),
+            super::super::COMPLETED
+        );
+        let case_dir = output.join("bounded");
+        let marker = case_dir.join("java.pid");
+        let interrupt = process::Interrupt::new();
+        let signal = if stalled.is_some() {
+            libc::SIGTERM
+        } else {
+            interrupt.record(libc::SIGINT);
+            libc::SIGINT
+        };
+        let mut out = Vec::new();
+        let began = Instant::now();
+        let result = thread::scope(|scope| {
+            if stalled.is_some() {
+                scope.spawn(|| {
+                    while java_pid(&marker).is_none() && began.elapsed() < Duration::from_secs(10) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    interrupt.record(signal);
+                });
+            }
+            run_with(
+                &case,
+                Paths {
+                    source: &source,
+                    output: &output,
+                    jar: Path::new("made.jar"),
+                },
+                &Integer::from(1_u64),
+                &java(&scratch.0, &program),
+                &mut out,
+                LIMITS,
+                Some(&interrupt),
+            )
+        });
+        assert!(began.elapsed() < Duration::from_secs(20));
+        assert!(
+            matches!(result, Err(RunFailure::Interrupted(found)) if found == signal),
+            "{result:?}"
+        );
+        let reached_tlc = stalled == Some("tlc2.TLC");
+        assert_eq!(case_dir.join("model.cfg").is_file(), stalled.is_some());
+        assert_eq!(case_dir.join("sany.log").is_file(), reached_tlc);
+        assert_eq!(case_dir.join("tlc.log").is_file(), reached_tlc);
+        assert_eq!(
+            out,
+            if reached_tlc {
+                b"RUN  bounded\n".as_slice()
+            } else {
+                b""
+            }
+        );
+        if stalled.is_some() {
+            let pid = java_pid(&marker).expect("the Java stand-in records its PID");
+            assert!(
+                matches!(fs::metadata(format!("/proc/{pid}")), Err(error) if error.kind() == io::ErrorKind::NotFound)
+            );
+        } else {
+            assert!(!case_dir.exists());
+        }
+    }
+}
+
+#[test]
 fn copying_refuses_a_link_and_an_over_bound_model_before_configuration() {
     for changed in [None, Some("link"), Some("length")] {
         let scratch = Scratch::new("tlc-model");

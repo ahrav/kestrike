@@ -49,16 +49,14 @@
 //! directly ahead of the start.
 //!
 //! A start without a hook that hands in the child's environment and names its program by a bare
-//! name goes through [`spawned`]: the starts of `git::spawned` and the measurement frame's runner.
+//! name goes through [`spawned`]: the starts of `git::spawned`, the measurement frame's runner, the
+//! programs of the GenMC identity check and the `cargo` of `plants::roots`.
 //! It tries the same candidate paths in the same order by one start of the standard library each,
 //! so a program is found by one spelling of its path behind a hook and through `spawned`, on
 //! every C library, and where the library starts a command named by a path through `posix_spawn`
 //! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
-//! run. Seven starts with the
-//! inherited environment keep the standard library's search of this process's `PATH`:
-//! `suite-with-selection`'s four, the Quint program of `fixtures::quint`, the first word of the
-//! FIS controller's AWS command and the program `--qemu` names for the guest binder.
+//! run.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -1664,6 +1662,7 @@ pub(crate) struct GroupStop<'a> {
     grace: Duration,
     ends_grace: Option<&'a dyn Fn() -> bool>,
     second_grace: bool,
+    kills_leader: bool,
     reap: Option<Duration>,
     poll: Duration,
 }
@@ -1694,6 +1693,7 @@ impl<'a> GroupStop<'a> {
             grace,
             ends_grace: ends,
             second_grace: false,
+            kills_leader: false,
             reap,
             poll,
         }
@@ -1707,8 +1707,28 @@ impl<'a> GroupStop<'a> {
         self
     }
 
+    /// `with_leader_kill` configures a stop with a bounded reap to signal a still-running leader with
+    /// SIGKILL through its identity before the reap. The identity addresses the leader after it
+    /// leaves the group.
+    #[must_use]
+    pub(crate) const fn with_leader_kill(mut self) -> Self {
+        self.kills_leader = true;
+        self
+    }
+
     fn ends(&self) -> bool {
         self.ends_grace.is_some_and(|ends| ends())
+    }
+
+    /// The bound of the reap behind the closing SIGKILL, `None` for a reap with no bound.
+    #[cfg(test)]
+    pub(crate) const fn reap(&self) -> Option<Duration> {
+        self.reap
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn kills_leader(&self) -> bool {
+        self.kills_leader
     }
 }
 
@@ -2225,11 +2245,12 @@ fn signals(
     Ok(sent(group, libc::SIGKILL, send, ask)?.unwrap_or(Signalled::Reap))
 }
 
-/// `reap_signalled` is [`reap`] for a stop whose reap is bounded. With no bound it asks the identity
+/// `reap_signalled` is [`reap`] for a stop whose reap is bounded and whose leader kill is unset.
+/// With no bound, or with [`GroupStop::with_leader_kill`], it asks the identity
 /// through [`collected`] first: [`Held::Ended`] triggers a reap attempt with `child.try_wait()`, and
 /// [`Held::Gone`] is [`GroupStopped::ReapedElsewhere`]. For a leader that still runs it calls
-/// `kill()`, for which [`stop_group`] passes [`Identity::kill`], and enters the wait with no bound
-/// only if `kill` returns success. After `ESRCH` it asks the identity again. The kernel gives
+/// `kill()`, for which [`stop_group`] passes [`Identity::kill`], and enters [`reap`] under the
+/// stop's bound only if `kill` returns success. After `ESRCH` it asks the identity again. The kernel gives
 /// `ESRCH` to a signal through a process descriptor only once the process is reaped, so
 /// [`Held::Gone`] is [`GroupStopped::ReapedElsewhere`], and [`Held::Running`] and [`Held::Ended`],
 /// which contradict the signal's answer, are [`Fault::Unvouched`].
@@ -2249,7 +2270,7 @@ fn reap_signalled(
     ask: Ask<'_>,
     kill: &mut dyn FnMut() -> io::Result<()>,
 ) -> Result<GroupStopped, Fault> {
-    if stop.reap.is_some() {
+    if stop.reap.is_some() && !stop.kills_leader {
         return reap(child, stop, ask);
     }
     match collected(child, Asked::Now, ask)? {

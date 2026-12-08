@@ -72,9 +72,9 @@ an opening parenthesis, or the line's end, or TLC's `Back to state` marker;
 the coverage report's own header and span lines are no candidates. Inside the
 block every line that holds the word `state` is a candidate, so a step whose
 action, field or value names the word reads as no step; in the traces of the
-registered cases the word stands in state headers alone, and the cases of
-`crates/kestrike-tools/src/tla_check/definitions_tests.rs` pin that no
-registered case names it in an identifier or a string. The
+registered cases the word stands in state headers alone, since no registered
+case names it in an identifier or a string. The definition tests check this
+for every registered case. The
 checker numbers a
 trace's states from 1 with no gap: a block whose first header is another
 line than `State 1: <Initial predicate>`, whose steps do not carry 2, 3
@@ -213,8 +213,9 @@ invariant bodies, and the conjuncts under `uncontrolled` rest on their
 baselines alone. A change that edits a model and the registry together passes
 the static contract, and the registry diff shows it to the reviewer.
 
-A pull request's checks apply the static contract, which checks that each
-completing entry holds a positive integer count and compares it with no run;
+The static contract checks that each completing entry holds a positive
+integer count and compares it with no run, and no job applies the contract on
+a pull request;
 the TLC lane runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
