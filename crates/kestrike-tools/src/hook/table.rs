@@ -56,6 +56,8 @@ const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
 /// The module of the suite tool's cases, whose presence at a tip says the tip holds them.
 const SUITE: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.rs";
+/// The committed test inventory, whose presence at a tip runs the test selection's check there.
+const INVENTORY: &str = "scripts/test-inventory.json";
 /// The root of the TLC runner's library module, whose presence at a tip says the tip holds the module's
 /// unit cases.
 const TLA_CHECK: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
@@ -69,10 +71,10 @@ const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 pub const ORDER: [Row; 12] = [
     Row {
         check: Check::SelectTests,
-        argv: &["python3", "scripts/test-select-tests.py"],
-        held: None,
+        argv: &["bash", "scripts/tool.sh", "select-tests", "check"],
+        held: Some(INVENTORY),
         tools_target: false,
-        image: false,
+        image: true,
     },
     Row {
         check: Check::Admit,
@@ -246,11 +248,10 @@ pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`] and [`INTAKE_PREFIX`].
-const SELECTION_INPUTS: [&str; 16] = [
+const SELECTION_INPUTS: [&str; 15] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
-    "scripts/test-select-tests.py",
     "verification/obligations.json",
     "verification/control-less.json",
     ".github/workflows/agent-checks.yml",
@@ -266,6 +267,8 @@ const SELECTION_INPUTS: [&str; 16] = [
 ];
 
 const INTAKE_PREFIX: &str = "verification/intake/";
+
+const SELECTOR_PREFIX: &str = "crates/kestrike-tools/src/selector/";
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
 /// the match may end before one final line feed.
@@ -381,10 +384,8 @@ const SUITE_OWN: [&str; 2] = [
     "crates/kestrike-tools/tests/suite_with_selection/",
 ];
 
-/// The files of the tree the suite tool's cases read: the committed selection judge, which the tool
-/// starts, and the inventory, the registry and the catalog that judge loads.
-const SUITE_READS: [&str; 4] = [
-    "scripts/select-tests.py",
+/// The files of the tree the suite tool's cases read: the inventory, the registry and the catalog.
+const SUITE_READS: [&str; 3] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "verification/obligations.json",
@@ -430,6 +431,14 @@ pub(super) fn tla_check_own(path: &str) -> bool {
 /// tip that holds them.
 pub(super) fn tla_check_input(path: &str) -> bool {
     TLA_CHECK_READS.contains(&path)
+}
+
+/// `selection_input` holds for a path whose change selects the test selection and the receipt admission.
+pub(super) fn selection_input(path: &str) -> bool {
+    SELECTION_INPUTS.contains(&path)
+        || SELECTION_PATTERN.is_match(path)
+        || path.starts_with(INTAKE_PREFIX)
+        || path.starts_with(SELECTOR_PREFIX)
 }
 
 /// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`], a change to which runs the
@@ -493,6 +502,7 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
 /// `false` wherever none of its check's inputs changed, since the selection then asks nothing of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
+    pub select_tests: bool,
     pub judges: bool,
     pub replay: bool,
     pub gameday: bool,
@@ -504,6 +514,7 @@ pub struct Held {
 impl Default for Held {
     fn default() -> Self {
         Self {
+            select_tests: true,
             judges: true,
             replay: false,
             gameday: true,
@@ -538,14 +549,11 @@ pub fn checks_for<S: AsRef<str>>(
 ) -> Vec<Check> {
     let any = |test: &dyn Fn(&str) -> bool| paths.iter().any(|path| test(path.as_ref()));
     let mut checks = Vec::new();
-    if ignore_changed
-        || any(&|path| {
-            SELECTION_INPUTS.contains(&path)
-                || SELECTION_PATTERN.is_match(path)
-                || path.starts_with(INTAKE_PREFIX)
-        })
-    {
-        checks.extend([Check::SelectTests, Check::Admit]);
+    if ignore_changed || any(&selection_input) {
+        if held.select_tests {
+            checks.push(Check::SelectTests);
+        }
+        checks.push(Check::Admit);
     }
     let named = |members: Option<&Members>, path: &str| members.is_some_and(|set| set.holds(path));
     if (!paths.is_empty() && sources.is_none())

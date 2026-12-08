@@ -282,6 +282,28 @@ fn unreadable(path: &Path, error: impl Display) -> Error {
     refused(path, &error.to_string())
 }
 
+/// `read_stream` gives the text of `stream`, naming the stream `source` in its refusals: at most
+/// [`READ_BYTES`] bytes, refused as `over 268435456 bytes` at one byte more, decoded as UTF-8;
+/// `text::newlines` normalizes line endings before `without_ansi` strips ANSI sequences, as in [`read`].
+///
+/// # Errors
+///
+/// [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable input <source>: ` and the read's or the
+/// decoding's error, or `over 268435456 bytes`.
+pub fn read_stream(source: &str, stream: impl Read) -> Result<Text, Error> {
+    let path = Path::new(source);
+    let mut bytes = Vec::new();
+    stream
+        .take(READ_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unreadable(path, error))?;
+    if bytes.len() as u64 > READ_BYTES {
+        return Err(refused(path, &format!("over {READ_BYTES} bytes")));
+    }
+    let decoded = String::from_utf8(bytes).map_err(|error| unreadable(path, error.utf8_error()))?;
+    Ok(Text::from(without_ansi(text::newlines(decoded))))
+}
+
 fn unfit(path: &Path, bytes: usize) -> Error {
     Error::Fault(text!(
         "unreadable input ",

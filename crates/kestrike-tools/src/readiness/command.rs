@@ -60,7 +60,7 @@ pub struct OwningKeys {
     /// key stands for, in that order.
     pub judges: [(&'static str, &'static str); 7],
     /// Each key names the file `scripts/<key>`.
-    pub scripts: [&'static str; 3],
+    pub scripts: [&'static str; 2],
     /// The game-day judge's key.
     pub tool: &'static str,
 }
@@ -76,7 +76,7 @@ pub const OWNING: OwningKeys = OwningKeys {
         ("select-tests", "selector"),
         ("sizing-worksheet", "sizing_worksheet"),
     ],
-    scripts: ["verify-receipts.py", "reproduce-test.py", "select-tests.py"],
+    scripts: ["verify-receipts.py", "reproduce-test.py"],
     tool: gameday_judge::NAME,
 };
 

@@ -9,12 +9,8 @@ use super::repository::{child, id};
 use super::sent::tracks_an_unrelated_root;
 
 pub(super) const SCRIPT: &str = "scripts/verify-receipts.py";
-const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
-const EVERY: [&str; 3] = [
-    "test-select-tests.py",
-    "verify-receipts.py admit",
-    "judge-verus.py reconcile",
-];
+const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
+const EVERY: [&str; 2] = ["verify-receipts.py admit", "judge-verus.py reconcile"];
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const REFUSED: &str = "echo 'fatal: refused by the stand-in' >&2; exit 128";
 
@@ -35,10 +31,7 @@ pub(super) fn words(base: &str) -> String {
 }
 
 pub(super) fn admitted(base: &str) -> Vec<String> {
-    vec![
-        "test-select-tests.py".to_owned(),
-        format!("verify-receipts.py admit --base {base}"),
-    ]
+    vec![format!("verify-receipts.py admit --base {base}")]
 }
 
 fn first_and_head(fx: &Fixture) -> (String, String) {
@@ -183,7 +176,7 @@ fn admit_with_a_base_keeps_its_place_between_selection_and_reconciliation() {
     let fx = Fixture::new();
     let head = fx.commit(&[(SCRIPT, &taught()), ("crates/v.rs", "edited\n")]);
     let mut every = admitted(&fx.base);
-    every.push(EVERY[2].to_owned());
+    every.push(EVERY[1].to_owned());
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), every);

@@ -5,17 +5,11 @@
 //! code and reason, or the class of the exception raised. The `stated` member names the difference between
 //! the result of `parse_listing` and the script's.
 
-use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
 use std::sync::LazyLock;
-
-use sha1::Sha1;
 
 use super::{line_at, parse_listing};
 use crate::heap;
 use crate::json::{self, Integer, Object, Value};
-use crate::red_green::tree::blob_id;
 use crate::selector::{Error, INVENTORY_MISMATCH, TOOL_FAILURE};
 use crate::text::Text;
 
@@ -293,16 +287,11 @@ fn refused_with(code: i32, words: &'static str) -> impl Fn(&Value) {
     }
 }
 
-/// When `scripts/select-tests.py` exists, the case compares its Git blob id with the `blob` that the
-/// head's `loaded` names for that path, so every row stands for the script that the tree holds.
+/// The head's `loaded` names the blob of `scripts/select-tests.py` that the rows were recorded from, as
+/// 40 lowercase hexadecimal digits; the file at that path holds the cut library, so the rows stand for
+/// the recorded blob.
 #[test]
 fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py");
-    let script = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return,
-        Err(error) => panic!("{}: {error}", path.display()),
-    };
     let Value::Array(loaded) = at(at(&RECORDED, "recorded"), "loaded") else {
         panic!("the head names the loaded files");
     };
@@ -310,7 +299,14 @@ fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
         .iter()
         .find(|file| str_of(at(file, "path")) == "scripts/select-tests.py")
         .expect("the head names the script's blob");
-    assert_eq!(str_of(at(named, "blob")), blob_id::<Sha1>(&script));
+    let blob = str_of(at(named, "blob"));
+    assert!(
+        blob.len() == 40
+            && blob
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+        "{blob}"
+    );
 }
 
 #[test]

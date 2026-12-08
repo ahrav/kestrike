@@ -1,6 +1,5 @@
 #![cfg(target_os = "linux")]
-//! The tool `suite-with-selection` with a stand-in Cargo, a stand-in `uname` and the committed selection
-//! judge.
+//! These cases exercise `suite-with-selection` with stand-ins for Cargo and `uname` and the selection judge.
 //!
 //! Each case runs the tool as a caller does, in a directory of its own, with two stand-in programs ahead
 //! of the real ones on `PATH` and a `TMPDIR` of its own. The stand-in `uname` prints `aarch64`, so the
@@ -11,13 +10,10 @@
 //!
 //! The plan of a passing run is derived from the inventory as the judge loads it: every declared target
 //! with its required controls less those of the modules the inventory declares unbuilt for aarch64, a case
-//! of each required module and the target's registered ignores. The judge is the committed
-//! `scripts/select-tests.py`, so a case that ends 0 holds a run the judge credits, and a refusal carries
-//! the judge's own line.
+//! of each required module and the target's registered ignores, so a case that ends 0 holds a run the
+//! judge credits, and a refusal carries the judge's own line.
 //!
-//! [`loaded`] starts `/usr/bin/python3 -I -B` on [`LOADER`], which loads the committed judge by its path and
-//! prints what its `load_inventory` returns; the tool under test starts `python3` on the judge itself. Both
-//! leave with the judge's own port.
+//! [`loaded`] runs `select-tests inventory` for `top` and parses the declared inventory it prints.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read};
@@ -46,16 +42,6 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// The seconds a stand-in suite that waits for a stop signal would run on, longer than a case waits for
 /// anything. It ends itself sooner once the tool that started it is gone.
 const LONG: u32 = 600;
-
-/// The lines `/usr/bin/python3 -I -B` runs for [`loaded`]: the committed judge's `load_inventory` of the inventory at
-/// the second argument, or of the judge's own where there is none, as one line of JSON.
-const LOADER: &str = "\
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location('select_tests', sys.argv[1])
-judge = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(judge)
-print(json.dumps(judge.load_inventory(sys.argv[2] if len(sys.argv) > 2 else judge.INVENTORY)))
-";
 
 /// The stand-in Cargo. Its plan is a directory `STAND_IN_PLAN` with one directory for each step: the
 /// chunks it prints, in the order of their names, `NNNN.out` on standard output and `NNNN.err` on standard
@@ -253,13 +239,10 @@ pub(crate) fn texts(value: Option<&Value>) -> Vec<String> {
     }
 }
 
-/// The inventory as the committed judge loads it: the file at `inventory`, or the judge's own.
-fn loaded(judge: &Path, inventory: Option<&Path>) -> Value {
-    let mut command = Command::new("/usr/bin/python3");
-    command.args(["-I", "-B", "-c", LOADER]).arg(judge);
-    if let Some(inventory) = inventory {
-        command.arg(inventory);
-    }
+/// `loaded` returns the inventory that `select-tests inventory` prints for `top`.
+fn loaded(top: &Path) -> Value {
+    let mut command = Command::new(BINARY);
+    command.arg(top).args(["select-tests", "inventory"]);
     // A helper that has not ended at a deadline below fails the case, and `Tool` then kills and reaps it.
     let mut child = Tool(
         command
@@ -267,7 +250,7 @@ fn loaded(judge: &Path, inventory: Option<&Path>) -> Value {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("python3 starts"),
+            .expect("the tools binary starts"),
     );
     let (printed, errors) = drained(
         child.stdout.take().expect("standard output is a pipe"),
@@ -277,22 +260,17 @@ fn loaded(judge: &Path, inventory: Option<&Path>) -> Value {
         &mut child,
         "the helper that loads the inventory did not end",
     );
-    assert!(status.success(), "the judge loads its inventory: {errors}");
-    parse(printed.trim_end()).expect("the judge's inventory is JSON")
+    assert!(status.success(), "the tool loads its inventory: {errors}");
+    parse(printed.trim_end()).expect("the declared inventory is JSON")
 }
 
-/// The committed inventory as the committed judge loads it, read once.
-///
-/// The first call starts `/usr/bin/python3 -I -B` through `loaded`, and `LOADED` keeps the
-/// document of a successful load for every later call of the process.
-///
 /// # Panics
 ///
 /// `committed` panics where the child fails to start, exits nonzero, prints no JSON, or leaves a
 /// wait of `loaded` unanswered past `LIMIT`.
 pub(crate) fn committed() -> &'static Value {
     static LOADED: OnceLock<Value> = OnceLock::new();
-    LOADED.get_or_init(|| loaded(&tree().join("scripts/select-tests.py"), None))
+    LOADED.get_or_init(|| loaded(&tree()))
 }
 
 /// Each target that `inventory` declares with its runnable and ignored test names, as an aarch64 build
@@ -1053,7 +1031,6 @@ fn the_judge_is_asked_for_the_architecture_that_uname_prints() {
     let case = Case::new();
     let top = case.dir.join("tree");
     for name in [
-        "scripts/select-tests.py",
         "scripts/test-registry.json",
         "verification/obligations.json",
     ] {
@@ -1104,7 +1081,7 @@ fn the_judge_is_asked_for_the_architecture_that_uname_prints() {
     let inventory = top.join("scripts/test-inventory.json");
     fs::write(&inventory, line(&declared)).expect("the inventory is written");
 
-    let loaded = loaded(&top.join("scripts/select-tests.py"), Some(&inventory));
+    let loaded = loaded(&top);
     let prefix = format!("{module}::");
     let mut gated: Vec<String> = texts(Some(field(
         &loaded,

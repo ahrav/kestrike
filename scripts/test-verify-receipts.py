@@ -24,7 +24,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/verify-receipts.py"
-SELECT = ROOT / "scripts/select-tests.py"
+SELECTOR = ["bash", str(ROOT / "scripts/tool.sh"), "select-tests"]
 
 
 def load(name, path):
@@ -38,7 +38,7 @@ def load(name, path):
 os.environ.pop("GITHUB_STEP_SUMMARY", None)
 verify = load("verify_receipts", SCRIPT)
 read_json = verify.read_json
-select = load("select_tests", SELECT)
+select = load("select_tests", ROOT / "scripts/select-tests.py")
 rc11_fixture = load("test_judge_rc11", ROOT / "scripts/test-judge-rc11.py")
 RC11 = rc11_fixture.EXPECTED
 genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
@@ -392,10 +392,10 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
         common = [*cfg_args, "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "selection.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run([*SELECTOR, "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
         with (evidence / "report.json").open("w") as out:
             subprocess.run(
-                [sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
+                [*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
                 stdout=out, stderr=subprocess.DEVNULL, check=False,
             )
         return evidence
@@ -503,14 +503,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual({(r["code"], r["record"]) for r in census}, {("census", "storage/gate word")})
         self.assertIn("dangling-check", census[0]["reason"])
 
-    def test_module_spans_follow_source_content_and_keep_nested_functions_out(self):
-        source = "fn witness() {}\nmod nested {\nfn witness() {}\n}\n"
-        for _ in range(2):
-            self.assertEqual(list(verify.direct_items(source, "witness")), ["fn witness() {}"])
-        moved = "mod outer {\n" + source + "}\n"
-        self.assertEqual(list(verify.direct_items(moved, "witness")), [])
-        self.assertIsInstance(verify.module_spans(source), tuple)
-
     def test_indexed_fn_headers_and_brace_spans_match_the_regex_and_depth_count(self):
         """`fn_matches` yields what `re.finditer` yields for each fn header, and `fn_spans` ends each item where a
         depth count from its opening brace returns to zero, on stacked attributes, a name that prefixes another,
@@ -542,191 +534,6 @@ class VerifyReceipts(unittest.TestCase):
                                  [item for item in verify.direct_items(source, name)
                                   if re.search(r"^[ \t]*#\[test\]$", re.match(header, item, re.M).group(1), re.M)])
         self.assertEqual(len(list(verify.fn_spans(source, "foo"))), 2)
-
-    def test_a_mod_rs_module_and_plain_mod_declarations_lead_to_their_files(self):
-        for test in [
-            "failover::zone_loop::tests::actuate::two_loops_racing_at_the_census_designate_one_host",
-            "failover::report::status::tests::status_fields_and_fixtures",
-            "failover::zone_loop::tests::tick::each_tick_builds_its_part_from_its_own_survey_rows",
-        ]:
-            source, inline = verify.module_file(test, "kestrike")
-            self.assertIn(f"fn {test.rsplit('::', 1)[-1]}()", source, test)
-            self.assertEqual(inline, (), test)
-            self.assertTrue(verify.declares_test(test, "kestrike"), test)
-        self.assertFalse(verify.declares_test("failover::zone_loop::tests::actuate::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("failover::report::status::tests::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("failover::zone_loop::tests::tick::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("tree::failover::report::status::tests::status_fields_and_fixtures", "kestrike"),
-                         "the crate root's `#[cfg(any())] mod tree;`, which no build compiles")
-
-    def test_a_witness_resolves_only_through_declarations_from_the_crate_root(self):
-        def test_fn(name="witness", body=""):
-            return "#[test]\nfn " + name + "() {" + body + "}\n"
-        layout = {
-            "lib.rs": (
-                "mod declared;\nmod sibling {\n    mod hidden;\n}\n"
-                "const TEXT: &str = r\"\nmod quoted;\n\";\n"
-                "/*\nmod commented;\n*/\n"
-                "mod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n"
-                "#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n"
-                "#[path = \"real.rs\"]\nmod mapped;\n"
-                "#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n"
-                "#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n" + test_fn() + "}\n"
-                "#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n" + test_fn() + "}\n"
-                "#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n"
-                "#[cfg(any())]\nmod skipped;\n"
-                "#[cfg( any ( ) )]\nmod unbuilt {\n" + test_fn() + "}\n"
-                "#[cfg(not(any()))]\nmod enabled {\n" + test_fn() + "}\n"
-                "#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n" + test_fn() + "}\n"
-                "mod control {\n    mod nested {\n" + test_fn("probe", " \"planted\"; ") + "    }\n"
-                + test_fn("probe") + "}\n"
-                "#[cfg(a)]\nmod twin {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg(not(a))]\nmod twin {\n" + test_fn("probe") + "}\n"
-                "#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\n"
-                "mod deep;\n"
-                "#[cfg(a)]\nmod rerouted {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n"
-                "#[cfg(a)]\nmod wrapped {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n"
-                "#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n"
-                "#[cfg(\n    any()\n)]\nmod never {\n" + test_fn() + "}\n"
-                "#[path =\n    \"real.rs\"]\nmod folded;\n"
-                "#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\n"
-                "pub(crate) mod linted;\n"
-                "#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n"
-                "/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n"
-                + test_fn("at_root")
-            ),
-            "declared.rs": "mod inner {\n" + test_fn() + "}\n",
-            "orphan/mod.rs": test_fn(),
-            "orphan.rs": test_fn(),
-            "hidden.rs": test_fn(),
-            "sibling/hidden.rs": test_fn("hidden_witness"),
-            "quoted.rs": test_fn(),
-            "commented.rs": test_fn(),
-            "moved.rs": test_fn("decoy"),
-            "outer/moved.rs": test_fn("moved_witness"),
-            "mapped.rs": test_fn("conventional"),
-            "conditional.rs": test_fn("conventional_twin"),
-            "skipped.rs": test_fn(),
-            "real.rs": test_fn("mapped_witness"),
-            "reached.rs": test_fn("probe", " \"kept\"; "),
-            "unseen.rs": test_fn("probe"),
-            # A module file, where no `include!` is expanded: one twin holds the fn and the other includes it.
-            "deep.rs": (
-                "#[cfg(a)]\nmod spliced {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg(not(a))]\nmod spliced {\n    include!(\"unseen.rs\");\n}\n"
-            ),
-            "lone.rs": test_fn("conventional_lone"),
-            "linted.rs": test_fn("probe", " \"linted\"; "),
-            "noted.rs": test_fn("live"),
-            "remarked.rs": test_fn("at_remarked_root"),
-        }
-        # A second crate whose root is `main.rs`; it declares `control::probe` as the first crate does.
-        binary = test_fn("at_main") + "mod control {\n" + test_fn("probe", " \"second\"; ") + "}\n"
-        # A package with a library and a binary: each root is a crate, and both declare `shared`.
-        both = {
-            "lib.rs": "mod shared;\n",
-            "main.rs": "mod shared;\nmod launcher {\n    mod tests {\n" + test_fn("in_binary") + "    }\n}\n",
-            "shared.rs": test_fn("probe", " \"shared\"; "),
-        }
-        with tempfile.TemporaryDirectory(prefix="kestrike-tree-") as root:
-            source = Path(root) / "crates" / "tree" / "src"
-            for name, text in layout.items():
-                (source / name).parent.mkdir(parents=True, exist_ok=True)
-                (source / name).write_text(text, encoding="utf-8")
-            (Path(root) / "crates" / "binary" / "src").mkdir(parents=True)
-            (Path(root) / "crates" / "binary" / "src" / "main.rs").write_text(binary, encoding="utf-8")
-            (Path(root) / "crates" / "both" / "src").mkdir(parents=True)
-            for name, text in both.items():
-                (Path(root) / "crates" / "both" / "src" / name).write_text(text, encoding="utf-8")
-            patched = mock.patch.object(verify, "ROOT", Path(root))
-            patched.start()
-            caches = (verify.module_scopes, verify.declares_test, verify.control_text)
-            for cached in caches:
-                cached.cache_clear()
-            try:
-                for declared in ("declared::inner::witness", "sibling::hidden::hidden_witness",
-                                 "outer::inner::moved_witness", "mapped::mapped_witness", "braced::witness",
-                                 "alternative::witness", "enabled::witness", "remarked::witness", "at_root",
-                                 "folded::mapped_witness", "linted::probe", "noted::live"):
-                    self.assertTrue(verify.declares_test(declared, "tree"), declared)
-                for orphan in ("orphan::witness", "hidden::witness", "quoted::witness", "commented::witness",
-                               "sibling::hidden::witness", "outer::inner::decoy", "mapped::conventional",
-                               "gone::witness", "absent::witness", "at_root_missing",
-                               "conditional::conventional_twin", "conditional::mapped_witness",
-                               "disabled::mapped_witness", "skipped::witness", "unbuilt::witness",
-                               "at_remarked_root", "lone::conventional_lone", "lone::mapped_witness",
-                               "never::witness", "noted::mapped_witness"):
-                    self.assertFalse(verify.declares_test(orphan, "tree"), orphan)
-                self.assertNotIn("planted", verify.control_text("control::probe", None, "tree"))
-                self.assertIn("fn probe()", verify.control_text("control::probe", None, "tree"))
-                self.assertEqual(verify.control_text("orphan::witness", None, "tree"), "")
-                self.assertTrue(verify.declares_test("at_main", "binary"), "a crate rooted at main.rs")
-                self.assertFalse(verify.declares_test("at_main", "tree"))
-                self.assertIn("second", verify.control_text("control::probe", None, "binary"))
-                self.assertEqual(verify.control_text("control::probe"), "", "a control two crates declare, no crate named")
-                self.assertEqual(verify.control_text("twin::probe", None, "tree"), "",
-                                 "two definitions that differ, under exclusive cfg predicates")
-                self.assertIn("kept", verify.control_text("reached::probe", None, "tree"),
-                              "one file that two declarations reach")
-                self.assertEqual(verify.control_text("deep::spliced::probe", None, "tree"), "",
-                                 "a reached scope with no direct fn, which includes its definition")
-                self.assertEqual(verify.control_text("rerouted::probe", None, "tree"), "",
-                                 "a declaration whose path override the reader cannot follow")
-                self.assertEqual(verify.control_text("wrapped::probe", None, "tree"), "",
-                                 "the same override wrapped across lines")
-                self.assertIn("linted", verify.control_text("linted::probe", None, "tree"),
-                              "a wrapped attribute that names no path override")
-                self.assertTrue(verify.declares_test("launcher::tests::in_binary", "both"),
-                                "the binary root of a package with a library")
-                self.assertTrue(verify.declares_test("shared::probe", "both"))
-                self.assertIn("shared", verify.control_text("shared::probe", None, "both"),
-                              "one file that both roots declare")
-            finally:
-                patched.stop()
-                for cached in caches:
-                    cached.cache_clear()
-
-    def test_a_crate_root_keeps_the_line_of_an_include_whose_file_cannot_be_read(self):
-        test = "#[test]\nfn witness() {}\n"
-        with tempfile.TemporaryDirectory(prefix="kestrike-tree-") as root:
-            source = Path(root) / "crates" / "tree" / "src"
-            source.mkdir(parents=True)
-            (source / "lib.rs").write_text(
-                '#[cfg(feature = "made")]\ninclude!("made.rs");\ninclude!("bytes.rs");\ninclude!("held.rs");\n'
-                'include!("open.rs");\nmod kept {\n' + test + '}\ninclude!("parts.rs");\n', encoding="utf-8")
-            (source / "bytes.rs").write_bytes(b"mod cut {\n#[test]\nfn witness() {}\n}\n// \xff\n")
-            (source / "held.rs").mkdir()
-            (source / "open.rs").write_text("/* never closed\nmod lost {\n" + test + "}\n", encoding="utf-8")
-            (source / "parts.rs").write_text("mod part {\n" + test + "}\n", encoding="utf-8")
-            patched = mock.patch.object(verify, "ROOT", Path(root))
-            patched.start()
-            caches = (verify.module_scopes, verify.declares_test, verify.control_text, verify.crate_source,
-                      verify.bounded_text)
-            for cached in caches:
-                cached.cache_clear()
-            try:
-                # rustc refuses a build that compiles an `include!` of a file it cannot read, so a tree that
-                # builds holds such a call behind a condition. The root keeps the line of a file that the tree
-                # lacks, of one that is no UTF-8, of a name that is a directory and of a file whose block comment
-                # never closes, as the shared walk passes over such a call, and takes the text of the file behind
-                # them. The comment that never closes takes no item behind its call from the root.
-                (text, directory), = verify.crate_roots(source)
-                self.assertEqual(directory, source)
-                for kept in ("made.rs", "bytes.rs", "held.rs", "open.rs"):
-                    self.assertIn(f'include!("{kept}");\n', text)
-                self.assertNotIn("parts.rs", text)
-                self.assertTrue(verify.declares_test("kept::witness", "tree"))
-                self.assertTrue(verify.declares_test("part::witness", "tree"))
-                self.assertIn("fn witness()", verify.control_text("part::witness", None, "tree"))
-                # A test that only such a file could declare has no witness.
-                self.assertFalse(verify.declares_test("cut::witness", "tree"))
-                self.assertFalse(verify.declares_test("lost::witness", "tree"))
-            finally:
-                patched.stop()
-                for cached in caches:
-                    cached.cache_clear()
 
     def test_every_declared_litmus_test_is_named_by_an_rc11_record(self):
         named = {test for record in CATALOG["records"] if record["job"] == "rc11" for test in record["tests"]}
@@ -1395,9 +1202,9 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n- guest inputs /etc/kestrike/guest-inputs.env\n")
         common = ["--cfg", "qemu", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "selection.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run([*SELECTOR, "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
                            stdout=out, stderr=subprocess.DEVNULL, check=False)
         if envelope is not None:
             (evidence / "qualified.json").write_text(json.dumps(envelope))
@@ -1646,7 +1453,7 @@ class VerifyReceipts(unittest.TestCase):
             (evidence / f"control-{index}.txt").write_text(miri_control_log(control))
         common = ["--cfg", "miri", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"),
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"),
                             "--exit", (evidence / "exit.txt").read_text().strip()], stdout=out, stderr=subprocess.DEVNULL, check=False)
         return evidence
 
@@ -1686,7 +1493,7 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- miri 0.1.0 (dc3f85158a 2026-07-26); MIRIFLAGS=-Zmiri-many-seeds=0..64\n")
         common = ["--cfg", "miri-sweep", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", "0"],
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", "0"],
                            stdout=out, stderr=subprocess.DEVNULL, check=False)
         return evidence
 
@@ -3015,11 +2822,12 @@ def expected(attempt="1"):
     return {"revision": REVISION, "run": RUN, "attempt": attempt}
 
 
-select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
+SAMPLES = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples"], cwd=ROOT, capture_output=True,
+                                    text=True, check=True).stdout)
 REJUDGED_LANE = "search-nightly"
 REJUDGED_ROW = "fleet-scheduled-roots"
 MEMBER_LINE = "fleet: scheduled zone loss root 2: pass"
-WITNESS_LINE = next(line for line in select_fixture.ROW_LINES[REJUDGED_ROW]
+WITNESS_LINE = next(line for line in SAMPLES[REJUDGED_ROW]
                     if line.startswith("fleet: scheduled zone: "))
 # The witness pattern `REJUDGED_ROW` declares for `WITNESS_LINE`. The judge matches a row's patterns among the lines of
 # the row's own tests, so it names this pattern when the line is gone, whatever another row's pattern matches.
@@ -3041,15 +2849,14 @@ def qualified_evidence(evidence, lane, ran=None, drop=None):
     `select-tests.py run` writes for them. `drop` then removes that line from `run.txt`, so the report is stale
     against the run beside it. Return the report."""
     evidence.mkdir()
-    header = select_fixture.QUALIFIED_HEADERS[lane]
-    selection = select.selection_of(INVENTORY["qualified"][lane])
-    ran = selection if ran is None else list(ran)
-    lines = [line for row in INVENTORY["qualified"][lane]["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
-    filtered = len(select_fixture.QUALIFIED_LISTED[lane]) - len(ran)
-    run = (f"{header}\n\nrunning {len(ran)} tests\n" + select_fixture.placed_outcomes(lane, ran, lines)
-           + f"\n{summary(len(ran), 0, 0, filtered)}\n")
-    (evidence / "list.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_LISTED[lane], header))
-    (evidence / "ignored.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_IGNORED[lane], header))
+    ran = select.selection_of(INVENTORY["qualified"][lane]) if ran is None else list(ran)
+    sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane,
+                                        *(f"--ran={name}" for name in ran)], cwd=ROOT, capture_output=True, text=True,
+                                       check=True).stdout)
+    header, filtered = sample["header"], len(sample["listed"]) - len(ran)
+    run = f"{header}\n\nrunning {len(ran)} tests\n" + sample["outcomes"] + f"\n{summary(len(ran), 0, 0, filtered)}\n"
+    (evidence / "list.txt").write_text(listing(sample["listed"], header))
+    (evidence / "ignored.txt").write_text(listing(sample["ignored"], header))
     (evidence / "run.txt").write_text(run)
     (evidence / "exit.txt").write_text("0\n")
     (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
@@ -4502,7 +4309,7 @@ class Aggregate(unittest.TestCase):
                 ("missing artifact", None, "no receipt"),
                 ("skipped selection", dict(executed=selection[1:]), "'selection-refused'"),
                 ("repeated run", dict(executed=selection, executions=len(selection) + 1), "credit refused: ['unbound-input']"),
-                ("blocked row", dict(executed=selection, drop=select_fixture.ROW_LINES["fleet-replay"][-1]),
+                ("blocked row", dict(executed=selection, drop=SAMPLES["fleet-replay"][-1]),
                  "credit refused: ['raw-selection-mismatch']"),
             ):
                 with self.subTest(event=event, case=name):
@@ -4525,7 +4332,7 @@ class Aggregate(unittest.TestCase):
             "a repeated run": (dict(executed=gate, executions=len(gate) + 1), "credit refused: ['unbound-input']"),
             "another case": (dict(executed=["long_run::another"]), "'selection-refused'"),
             "interrupted": (dict(executed=gate, completion="timeout"), "completion timeout"),
-            "refused selection": (dict(executed=gate, drop=select_fixture.ROW_LINES["long-run-gate"][0]),
+            "refused selection": (dict(executed=gate, drop=SAMPLES["long-run-gate"][0]),
                                   "credit refused: ['raw-selection-mismatch']"),
         }
         for event in ("schedule", "workflow_dispatch"):

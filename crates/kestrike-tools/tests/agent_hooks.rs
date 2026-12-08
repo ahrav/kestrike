@@ -848,10 +848,13 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         ("obligations.json", &records()),
         ("test_cases.py", &cases()),
         ("flagged.txt", "flagged\n"),
-        ("scripts/test-select-tests.py", &format!("{STUB}# env\n")),
+        ("scripts/verify-receipts.py", &format!("{STUB}# env\n")),
     ]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &base]);
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let head = fx.commit(&[
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("crates/v.rs", "edited\n"),
+    ]);
     for text in ["flagged\nfirst stash\n", "flagged\nsecond stash\n"] {
         fs::write(fx.repo.join("flagged.txt"), text).expect("the file is written");
         fx.git(&["stash", "-q"]);
@@ -946,8 +949,8 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         (
             "a check fails",
             None,
-            &[("STUB_TEST_SELECT_TESTS", "3")],
-            "pre-push: failed: python3 scripts/test-select-tests.py",
+            &[("STUB_VERIFY_RECEIPTS", "3")],
+            "pre-push: failed: python3 scripts/verify-receipts.py admit",
         ),
     ];
     let refuse = |arm: &str, user_wide: Option<&Path>, env: &[(&str, &str)], text: &str| {
@@ -967,10 +970,10 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         assert_eq!(fx.left(), Vec::<PathBuf>::new(), "{arm}");
         assert_eq!(
             fx.ran(),
-            ["test-select-tests.py", "verify-receipts.py admit"],
+            ["verify-receipts.py admit", "judge-verus.py reconcile"],
             "{arm}: {done}"
         );
-        let place = fs::read_to_string(fx.logged(".where")).expect("the selection's place reads");
+        let place = fs::read_to_string(fx.logged(".where")).expect("the admission's place reads");
         let place = Path::new(place.lines().next().unwrap_or_default());
         let physical = fs::canonicalize(&fx.tmp).expect("the tool's TMPDIR resolves");
         assert!(

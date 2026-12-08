@@ -1,0 +1,784 @@
+//! These tests check the row judges against the rows of `rows_recorded.json`. Its head names the commit,
+//! the interpreter, the machine, the recorder's command with its program, and each file the recorder
+//! loaded with its blob. `fixtures` holds the crates' manifests, the qualified test lanes, a passing run
+//! of each lane and the passing lines of the drawn cycles' rows, all at that commit. Each row of a
+//! table holds an input and, under `script`, the recorded result: a value, a refusal's code and reason,
+//! or the class of the exception raised. A row's `stated` names the difference between the recorded
+//! result and the result of the function under test.
+
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use super::{
+    FLEET_JUDGES, custom_harnesses, fleet_reasons, judge_fleet_cycle_set, judge_fleet_cycles,
+    judge_rows, libtest_lane, test_outputs,
+};
+use crate::json::{self, Integer, Object, Value};
+use crate::paths::tests::Scratch;
+use crate::selector::{Error, TOOL_FAILURE, parse_summaries};
+use crate::text::Text;
+
+static RECORDED: LazyLock<Value> = LazyLock::new(|| {
+    json::parse_unique(include_str!("rows_recorded.json")).expect("the recorded document is JSON")
+});
+
+const WORDS: &str = "the words behind unreadable input <path>: are the library s own";
+const FAULT: &str = "the library returns a fault in its own words where the script raises";
+const SURROGATE: &str = "the library returns a fault in its own words for a line that holds a lone surrogate, where the script reads the line";
+const UNASSIGNED: &str = "the library writes a code point that Unicode 13.0 leaves unassigned as it is, where the script escapes it";
+const DEPTH: &str = "the library reads a gap list nested to 1000 levels, where the script reads to the interpreter s recursion limit, which its call met below that";
+const NUL: &str = "custom_harnesses passes on the refusal of read for a path with a NUL byte, where the script raises";
+const GRAMMAR: &str = "the library returns a fault for a pattern outside the matcher s grammar, where the script searches with it";
+const PATTERN_SURROGATE: &str = "the library returns a fault for a pattern that holds a lone surrogate, where the script searches with it";
+const STEPS: &str = "the library returns a fault for a search past the matcher s bound of steps, where the script searches without a bound";
+const MEMBERS: &str = "the library returns a fault for members that are no list of strings, where the script reads the string s characters";
+
+/// Each tuple gives the table name, total row count, and count of rows with `stated`.
+const TABLES: [(&str, usize, usize); 6] = [
+    ("custom_harnesses", 52, 7),
+    ("libtest_lane", 29, 14),
+    ("test_outputs", 114, 6),
+    ("judge_fleet_cycles", 97, 4),
+    ("judge_fleet_cycle_set", 120, 15),
+    ("judge_rows", 127, 40),
+];
+
+fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
+    member(value, key).unwrap_or_else(|| panic!("{key} in {value:?}"))
+}
+
+fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    object(value).get(key)
+}
+
+fn object(value: &Value) -> &Object {
+    let Value::Object(object) = value else {
+        panic!("an object, not {value:?}");
+    };
+    object
+}
+
+fn array(value: &Value) -> &[Value] {
+    let Value::Array(items) = value else {
+        panic!("an array, not {value:?}");
+    };
+    items
+}
+
+fn text_of(value: &Value) -> &Text {
+    let Value::String(text) = value else {
+        panic!("a text, not {value:?}");
+    };
+    text
+}
+
+fn str_of(value: &Value) -> &str {
+    text_of(value).to_str().expect("a text of scalar values")
+}
+
+fn index(value: &Value) -> usize {
+    let Value::Integer(count) = value else {
+        panic!("a count, not {value:?}");
+    };
+    count.to_string().parse().expect("a count fits in usize")
+}
+
+fn string(text: impl Into<Text>) -> Value {
+    Value::String(text.into())
+}
+
+fn rows(table: &str) -> &'static [Value] {
+    array(at(&RECORDED, table))
+}
+
+fn name(entry: &Value) -> &str {
+    str_of(at(entry, "name"))
+}
+
+fn stated(entry: &Value) -> Option<&str> {
+    member(entry, "stated").map(str_of)
+}
+
+fn fixture(kind: &str, key: &str) -> &'static Value {
+    at(at(at(&RECORDED, "fixtures"), kind), key)
+}
+
+/// `Top` stores each fixture manifest at `crates/<crate>/Cargo.toml` in a scratch checkout.
+struct Top(Scratch);
+
+impl Top {
+    fn new() -> Self {
+        let top = Self(Scratch::new("selector-rows"));
+        DirBuilder::new()
+            .mode(0o700)
+            .create(top.path().join("crates"))
+            .expect("the scratch directory takes `crates`");
+        for (krate, manifest) in object(at(at(&RECORDED, "fixtures"), "manifests")).iter() {
+            let krate = krate.to_str().expect("a crate name of scalar values");
+            top.write(krate, text_of(manifest).as_bytes());
+        }
+        top
+    }
+
+    fn path(&self) -> &Path {
+        &self.0.0
+    }
+
+    /// `write` creates `crates/<krate>/Cargo.toml` with `bytes`; the directory and the file are new.
+    fn write(&self, krate: &str, bytes: &[u8]) {
+        let place = self.path().join("crates").join(krate);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&place)
+            .expect("the crate's directory is new");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(place.join("Cargo.toml"))
+            .and_then(|mut manifest| manifest.write_all(bytes))
+            .expect("the manifest is written");
+    }
+
+    fn named(&self, text: &Text) -> Text {
+        text.replace(
+            &Text::from_os(self.path().as_os_str()),
+            &Text::from("<top>"),
+        )
+    }
+}
+
+/// `MAX_PIECE_BYTES` bounds the encoded length of one piece; it holds a gap list of 100,000 levels.
+const MAX_PIECE_BYTES: usize = 512 * 1024;
+
+/// `piece` reads a string, or a list of strings and `[unit, times]` pairs joined in order.
+fn piece(value: &Value) -> Text {
+    let parts = match value {
+        Value::String(_) => std::slice::from_ref(value),
+        parts => array(parts),
+    };
+    let mut joined = Text::new();
+    for part in parts {
+        let (unit, times) = match part {
+            Value::String(text) => (text, 1),
+            repeat => {
+                let [unit, times] = array(repeat) else {
+                    panic!("a unit and a count, not {repeat:?}");
+                };
+                (text_of(unit), index(times))
+            }
+        };
+        let size = unit.as_bytes().len() * times + joined.as_bytes().len();
+        assert!(size <= MAX_PIECE_BYTES, "a piece of {size} bytes");
+        for _ in 0..times {
+            joined.push_text(unit);
+        }
+    }
+    joined
+}
+
+/// `replaced_once` writes `new` in place of the first `old` of `line`, or returns `line` without one.
+fn replaced_once(line: &Text, old: &Text, new: &Text) -> Text {
+    let (bytes, old) = (line.as_bytes(), old.as_bytes());
+    let Some(start) = bytes.windows(old.len()).position(|window| window == old) else {
+        return line.clone();
+    };
+    let cut = |range: std::ops::Range<usize>| {
+        let codes = std::str::from_utf8(&bytes[range]).map(Text::from);
+        codes.unwrap_or_else(|_| panic!("an edit beside a lone surrogate of {line:?}"))
+    };
+    let mut out = cut(0..start);
+    out.push_text(new);
+    out.push_text(&cut(start + old.len()..bytes.len()));
+    out
+}
+
+/// `applied` returns `lines` with the edits of `ops` made in order: `replace` writes `with` in place of
+/// the first such text of every line, or of the line `at`; `drop` removes the line at its place;
+/// `append` and `prepend` put lines behind and ahead. Every edit changes the lines.
+fn applied(ops: &[Value], lines: &[Text]) -> Vec<Text> {
+    let mut lines = lines.to_vec();
+    for op in ops {
+        let before = lines.clone();
+        if let Some(old) = member(op, "replace") {
+            let (old, new) = (piece(old), piece(at(op, "with")));
+            assert!(!old.is_empty(), "the edit {op:?} replaces a text");
+            let only = member(op, "at").map(index);
+            for (place, line) in lines.iter_mut().enumerate() {
+                if only.is_none_or(|only| only == place) {
+                    *line = replaced_once(line, &old, &new);
+                }
+            }
+        } else if let Some(place) = member(op, "drop") {
+            lines.remove(index(place));
+        } else if let Some(added) = member(op, "append") {
+            lines.extend(array(added).iter().map(piece));
+        } else if let Some(added) = member(op, "prepend") {
+            let mut front: Vec<Text> = array(added).iter().map(piece).collect();
+            front.extend(lines);
+            lines = front;
+        } else {
+            panic!("no such edit {op:?}");
+        }
+        assert_ne!(lines, before, "the edit {op:?} changes the lines");
+    }
+    lines
+}
+
+/// `written` writes a result in the form a row records: the value under `key`, a refusal's code and
+/// reason with `top`'s path written as `<top>`, or a fault's sentence under `fault`.
+fn written(result: Result<Value, Error>, key: &str, top: Option<&Top>) -> Value {
+    let mut out = Object::new();
+    match result {
+        Ok(value) => out.insert(key, value),
+        Err(Error::Refused(refusal)) => {
+            let mut refused = Object::new();
+            let code =
+                u64::try_from(refusal.code()).expect("a refusal's code is no negative number");
+            refused.insert("code", Value::Integer(Integer::from(code)));
+            let reason = top.map_or_else(
+                || refusal.reason().clone(),
+                |top| top.named(refusal.reason()),
+            );
+            refused.insert("reason", Value::String(reason));
+            out.insert("refused", Value::Object(refused));
+        }
+        Err(Error::Fault(sentence)) => out.insert("fault", Value::String(sentence)),
+    }
+    Value::Object(out)
+}
+
+fn texts(lines: impl IntoIterator<Item = Text>) -> Value {
+    Value::Array(lines.into_iter().map(Value::String).collect())
+}
+
+fn harnesses(entry: &Value) -> Value {
+    let top = Top::new();
+    if let Some(manifest) = member(entry, "manifest") {
+        let bytes = match member(manifest, "hex") {
+            Some(hex) => {
+                let hex = str_of(hex);
+                (0..hex.len())
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("two hex digits"))
+                    .collect()
+            }
+            None => text_of(at(manifest, "text")).as_bytes().to_vec(),
+        };
+        top.write("composed", &bytes);
+    }
+    let krate = text_of(at(entry, "crate"));
+    let krate = if member(entry, "absolute").is_some() {
+        Text::from_os(top.path().join(str_of(at(entry, "crate"))).as_os_str())
+    } else {
+        krate.clone()
+    };
+    let found = custom_harnesses(top.path(), &krate);
+    written(found.map(texts), "returns", Some(&top))
+}
+
+fn libtest(entry: &Value) -> Value {
+    let top = Top::new();
+    let declared = match member(entry, "lane") {
+        Some(lane) => fixture("lanes", str_of(lane)),
+        None => at(entry, "declared"),
+    };
+    written(
+        libtest_lane(top.path(), declared).map(Value::Bool),
+        "returns",
+        Some(&top),
+    )
+}
+
+fn outputs(entry: &Value) -> Value {
+    let text = match member(entry, "of") {
+        Some(lane) => text_of(fixture("outputs", str_of(lane))),
+        None => text_of(at(entry, "text")),
+    };
+    let preceding = matches!(at(entry, "preceding"), Value::Bool(true));
+    let counted = member(at(entry, "script"), "counts").is_some();
+    let found = test_outputs(text, preceding).map(|cases| {
+        let cases = cases.into_iter().map(|(case, lines)| {
+            let lines = if counted {
+                Value::Integer(Integer::from(lines.len()))
+            } else {
+                texts(lines)
+            };
+            Value::Array(vec![Value::String(case), lines])
+        });
+        Value::Array(cases.collect())
+    });
+    written(found, if counted { "counts" } else { "returns" }, None)
+}
+
+fn lines_of(entry: &Value, base: &[Value]) -> Vec<Text> {
+    match member(entry, "given") {
+        Some(given) => array(given).iter().map(piece).collect(),
+        None => {
+            let base: Vec<Text> = base.iter().map(|line| text_of(line).clone()).collect();
+            applied(array(at(entry, "edits")), &base)
+        }
+    }
+}
+
+fn cycles(entry: &Value) -> Value {
+    let lines = lines_of(entry, array(fixture("lines", "fleet-cycles")));
+    written(judge_fleet_cycles(&lines).map(texts), "reasons", None)
+}
+
+fn cycle_set(entry: &Value) -> Value {
+    let row = at(entry, "row");
+    let base = match row {
+        Value::Object(row) => match row.get("id") {
+            Some(Value::String(id)) => id
+                .to_str()
+                .and_then(|id| member(at(at(&RECORDED, "fixtures"), "lines"), id)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let lines = lines_of(entry, base.map_or(&[][..], array));
+    written(
+        judge_fleet_cycle_set(row, &lines).map(texts),
+        "reasons",
+        None,
+    )
+}
+
+fn changed(members: &Object, edit: &Value) -> Object {
+    let dropped = member(edit, "without").map_or(&[][..], array);
+    let mut kept = Object::new();
+    for (key, value) in members.iter() {
+        if !dropped.iter().any(|name| text_of(name) == key) {
+            kept.insert(key.clone(), value.clone());
+        }
+    }
+    if let Some(set) = member(edit, "set") {
+        for (key, value) in object(set).iter() {
+            kept.insert(key.clone(), value.clone());
+        }
+    }
+    assert_ne!(kept, *members, "the edit {edit:?} changes its members");
+    kept
+}
+
+/// `declared_of` returns a row's lane: its `whole` value, or the fixture lane `lane`, whose members
+/// `edit` can change. When `edit.row` is present, `edit` changes only the row whose `id` matches
+/// `edit.row`.
+fn declared_of(declared: &Value) -> Value {
+    if let Some(whole) = member(declared, "whole") {
+        return whole.clone();
+    }
+    let lane = fixture("lanes", str_of(at(declared, "lane")));
+    let Some(edit) = member(declared, "edit") else {
+        return lane.clone();
+    };
+    let Some(id) = member(edit, "row") else {
+        return Value::Object(changed(object(lane), edit));
+    };
+    let mut found = 0;
+    let rows = array(at(lane, "rows")).iter().map(|row| {
+        if at(row, "id") == id {
+            found += 1;
+            Value::Object(changed(object(row), edit))
+        } else {
+            row.clone()
+        }
+    });
+    let rows = Value::Array(rows.collect());
+    assert_eq!(found, 1, "the lane holds the row {id:?} once");
+    let mut lane = object(lane).clone();
+    lane.insert("rows", rows);
+    Value::Object(lane)
+}
+
+/// `run_of` returns a row's run: its text, or the passing run `of` a fixture lane rebuilt from
+/// `segments`, each a `[low, high]` range of that run's lines or a line of its own.
+fn run_of(text: &Value) -> Text {
+    if let Value::String(text) = text {
+        return text.clone();
+    }
+    let base = str_of(fixture("outputs", str_of(at(text, "of"))));
+    let base: Vec<&str> = base.split('\n').collect();
+    let mut lines: Vec<&str> = Vec::new();
+    for segment in array(at(text, "segments")) {
+        match segment {
+            Value::String(_) => lines.push(str_of(segment)),
+            range => {
+                let [low, high] = array(range) else {
+                    panic!("a range of lines, not {range:?}");
+                };
+                lines.extend(&base[index(low)..index(high)]);
+            }
+        }
+    }
+    Text::from(lines.join("\n"))
+}
+
+fn judged(entry: &Value) -> Value {
+    let top = Top::new();
+    let text = run_of(at(entry, "text"));
+    let summaries = match member(entry, "summaries") {
+        Some(run) => parse_summaries(text_of(run)),
+        None => parse_summaries(&text),
+    };
+    let summaries = summaries.unwrap_or_else(|error| panic!("{}: {error}", name(entry)));
+    let found = judge_rows(
+        top.path(),
+        &declared_of(at(entry, "declared")),
+        &text,
+        &summaries,
+    );
+    written(found.map(Value::Array), "verdicts", Some(&top))
+}
+
+fn found(table: &str, entry: &Value) -> Value {
+    match table {
+        "custom_harnesses" => harnesses(entry),
+        "libtest_lane" => libtest(entry),
+        "test_outputs" => outputs(entry),
+        "judge_fleet_cycles" => cycles(entry),
+        "judge_fleet_cycle_set" => cycle_set(entry),
+        "judge_rows" => judged(entry),
+        other => panic!("no table {other}"),
+    }
+}
+
+/// `compared` asserts, for each row of `table` without `stated`, that the function under test gives
+/// the recorded result, and returns the count of rows compared.
+fn compared(table: &str) -> usize {
+    let mut compared = 0;
+    for entry in rows(table).iter().filter(|entry| stated(entry).is_none()) {
+        assert_eq!(
+            found(table, entry),
+            *at(entry, "script"),
+            "the row {} of {table}",
+            name(entry)
+        );
+        compared += 1;
+    }
+    compared
+}
+
+fn row(table: &str, wanted: &str) -> &'static Value {
+    rows(table)
+        .iter()
+        .find(|entry| name(entry) == wanted)
+        .unwrap_or_else(|| panic!("the recorded document holds the row {wanted} of {table}"))
+}
+
+fn fault_of(table: &str, entry: &Value) -> Text {
+    let found = found(table, entry);
+    match member(&found, "fault") {
+        Some(sentence) => text_of(sentence).clone(),
+        None => panic!("the row {} of {table} gives {found:?}", name(entry)),
+    }
+}
+
+#[test]
+fn each_table_holds_its_rows_under_names_of_their_own_with_one_recorded_result() {
+    for (table, count, differing) in TABLES {
+        let mut names: Vec<&str> = rows(table).iter().map(name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count, "{table}");
+        assert_eq!(rows(table).len(), count, "{table}");
+        let with_stated = rows(table).iter().filter(|entry| stated(entry).is_some());
+        assert_eq!(with_stated.count(), differing, "{table}");
+        for entry in rows(table) {
+            let script = object(at(entry, "script"));
+            assert_eq!(script.len(), 1, "the row {} of {table}", name(entry));
+            let raised = script.get("raised").is_some();
+            assert!(
+                !raised || stated(entry).is_some(),
+                "the row {}",
+                name(entry)
+            );
+        }
+    }
+}
+
+#[test]
+fn custom_harnesses_names_the_test_tables_that_declare_harness_false() {
+    assert_eq!(compared("custom_harnesses"), 52 - 7);
+    let committed = at(
+        row("custom_harnesses", "the committed manifest of kestrike"),
+        "script",
+    );
+    assert_eq!(*at(committed, "returns"), texts([Text::from("sim_worker")]));
+}
+
+/// The lanes of the worker's target take a case's lines from ahead of its outcome line, so the
+/// manifest of the checkout keeps that target among the custom harnesses.
+#[test]
+fn the_checkout_s_manifest_declares_the_worker_s_target_a_custom_harness() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let found = custom_harnesses(&top, &Text::from("kestrike")).expect("the manifest reads");
+    assert!(found.contains(&Text::from("sim_worker")), "{found:?}");
+    assert!(!found.contains(&Text::from("kestrike")), "{found:?}");
+}
+
+#[test]
+fn libtest_lane_is_false_for_a_target_among_its_crate_s_custom_harnesses() {
+    assert_eq!(compared("libtest_lane"), 29 - 14);
+    let returns = |wanted: &str| at(at(row("libtest_lane", wanted), "script"), "returns");
+    assert_eq!(*returns("the worker s target"), Value::Bool(false));
+    assert_eq!(*returns("the library s target"), Value::Bool(true));
+    assert_eq!(*returns("the committed lane long-run"), Value::Bool(false));
+    assert_eq!(
+        *returns("the committed lane search-nightly"),
+        Value::Bool(true)
+    );
+}
+
+#[test]
+fn test_outputs_gives_each_case_the_lines_its_start_and_outcome_frame() {
+    assert_eq!(compared("test_outputs"), 114 - 6);
+    let framed = row(
+        "test_outputs",
+        "a case that ends at its last lone outcome, without them",
+    );
+    let lines = texts([Text::from("a")]);
+    let cases = Value::Array(vec![Value::Array(vec![string("t"), lines])]);
+    assert_eq!(*at(at(framed, "script"), "returns"), cases);
+}
+
+#[test]
+fn an_outcome_line_takes_the_lines_ahead_of_it_only_when_preceding() {
+    let case = |lines: &[&str]| {
+        let lines = texts(lines.iter().map(|line| Text::from(*line)));
+        Value::Array(vec![Value::Array(vec![string("t"), lines])])
+    };
+    let with = row(
+        "test_outputs",
+        "an outcome behind two lines, with the lines ahead of an outcome",
+    );
+    let without = row("test_outputs", "an outcome behind two lines, without them");
+    assert_eq!(at(with, "text"), at(without, "text"));
+    assert_eq!(*at(with, "preceding"), Value::Bool(true));
+    assert_eq!(*at(without, "preceding"), Value::Bool(false));
+    for (entry, lines) in [(with, case(&["a", "b"])), (without, case(&[]))] {
+        assert_eq!(*at(at(entry, "script"), "returns"), lines);
+        assert_eq!(found("test_outputs", entry), *at(entry, "script"));
+    }
+}
+
+#[test]
+fn judge_fleet_cycles_gives_the_recorded_reasons_in_their_order() {
+    assert_eq!(compared("judge_fleet_cycles"), 97 - 4);
+    let reasons = |wanted: &str| {
+        array(at(
+            at(row("judge_fleet_cycles", wanted), "script"),
+            "reasons",
+        ))
+    };
+    assert!(reasons("the passing lines").is_empty());
+    assert_eq!(
+        reasons("a run count that disagrees with its lines").len(),
+        3
+    );
+}
+
+#[test]
+fn judge_fleet_cycle_set_gives_the_recorded_reasons_of_each_set() {
+    assert_eq!(compared("judge_fleet_cycle_set"), 120 - 15);
+    for set in &FLEET_JUDGES[2..] {
+        let passing = row(
+            "judge_fleet_cycle_set",
+            &format!("{set}: the passing lines"),
+        );
+        assert!(
+            array(at(at(passing, "script"), "reasons")).is_empty(),
+            "{set}"
+        );
+    }
+}
+
+#[test]
+fn judge_rows_gives_each_row_its_recorded_verdict() {
+    assert_eq!(compared("judge_rows"), 127 - 40);
+    for lane in object(at(at(&RECORDED, "fixtures"), "lanes"))
+        .iter()
+        .map(|(lane, _)| lane)
+    {
+        let passing = row("judge_rows", &format!("the passing run of {lane}"));
+        let verdicts = array(at(at(passing, "script"), "verdicts"));
+        let rows = array(at(
+            fixture("lanes", lane.to_str().expect("a lane's name")),
+            "rows",
+        ));
+        assert_eq!(verdicts.len(), rows.len(), "{lane}");
+        for verdict in verdicts {
+            assert_eq!(*at(verdict, "credited"), Value::Bool(true), "{verdict:?}");
+        }
+    }
+}
+
+/// `unescaped` replaces each literal `\u0378` in string values with U+0378 and preserves object keys.
+fn unescaped(value: &Value) -> Value {
+    match value {
+        Value::String(text) => {
+            Value::String(text.replace(&Text::from(r"\u0378"), &Text::from("\u{378}")))
+        }
+        Value::Array(items) => Value::Array(items.iter().map(unescaped).collect()),
+        Value::Object(members) => {
+            let mut out = Object::new();
+            for (key, member) in members.iter() {
+                out.insert(key.clone(), unescaped(member));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+/// The case identifies each difference by its `stated` value. `WORDS` checks the refusal code and
+/// reason prefix; `NUL` checks for a `TOOL_FAILURE` refusal when the recorder raised `ValueError`.
+/// `UNASSIGNED` compares against `unescaped(script)`. `DEPTH` checks that the last reason ends with
+/// `lists gaps ` followed by 1,000 opening and 1,000 closing brackets where the recorder printed
+/// `None`. `FAULT` checks that the recorder raised an exception and accepts any fault text.
+#[test]
+fn each_stated_row_differs_from_its_recorded_result_as_it_states() {
+    let mut seen = 0;
+    for (table, _, differing) in TABLES {
+        for entry in rows(table).iter().filter(|entry| stated(entry).is_some()) {
+            let (script, found) = (at(entry, "script"), found(table, entry));
+            let place = format!("the row {} of {table}", name(entry));
+            let fault = |words: &str| {
+                let sentence = fault_of(table, entry);
+                assert!(sentence.contains(&Text::from(words)), "{place}: {sentence}");
+            };
+            match stated(entry).expect("a row with `stated`") {
+                WORDS => {
+                    let reason = text_of(at(at(script, "refused"), "reason"));
+                    let cut = reason.partition(b':').0;
+                    let mut start = cut.clone();
+                    start.push_str(": ");
+                    assert!(
+                        cut.starts_with(&Text::from("unreadable input <top>/")),
+                        "{place}"
+                    );
+                    let ours = at(&found, "refused");
+                    assert_eq!(
+                        at(ours, "code"),
+                        at(at(script, "refused"), "code"),
+                        "{place}"
+                    );
+                    assert_eq!(index(at(ours, "code")), TOOL_FAILURE as usize, "{place}");
+                    assert!(
+                        text_of(at(ours, "reason")).starts_with(&start),
+                        "{place}: {ours:?}"
+                    );
+                }
+                FAULT => {
+                    assert!(member(script, "raised").is_some(), "{place}");
+                    fault("");
+                }
+                NUL => {
+                    assert_eq!(str_of(at(script, "raised")), "ValueError", "{place}");
+                    let code = index(at(at(&found, "refused"), "code"));
+                    assert_eq!(code, TOOL_FAILURE as usize, "{place}");
+                }
+                SURROGATE | PATTERN_SURROGATE => {
+                    assert!(member(script, "raised").is_none(), "{place}");
+                    fault("it holds a lone surrogate");
+                }
+                UNASSIGNED => assert_eq!(found, unescaped(script), "{place}"),
+                DEPTH => {
+                    let last = |value: &'_ Value| -> Text {
+                        text_of(array(at(value, "reasons")).last().expect("a reason")).clone()
+                    };
+                    assert!(
+                        last(script).ends_with(&Text::from("lists gaps None")),
+                        "{place}"
+                    );
+                    let list = format!("lists gaps {}{}", "[".repeat(1000), "]".repeat(1000));
+                    assert!(last(&found).ends_with(&Text::from(list)), "{place}");
+                }
+                GRAMMAR => fault("the pattern holds "),
+                STEPS => fault("the search took more than "),
+                MEMBERS => fault("members are no list"),
+                other => panic!("{place} states {other}"),
+            }
+            seen += 1;
+        }
+        assert!(differing > 0, "{table}");
+    }
+    assert_eq!(
+        seen,
+        TABLES
+            .iter()
+            .map(|(_, _, differing)| differing)
+            .sum::<usize>()
+    );
+}
+
+/// A row with no line reads no pattern, so a text outside the matcher's grammar is reported
+/// unmatched there and is a fault once the row has a line.
+#[test]
+fn a_pattern_is_compiled_only_for_a_row_that_has_a_line() {
+    let without = row(
+        "judge_rows",
+        "a row with no line and a pattern outside the matcher s grammar",
+    );
+    let with = row(
+        "judge_rows",
+        "a row with a line and a pattern outside the matcher s grammar",
+    );
+    assert_eq!(at(without, "declared"), at(with, "declared"));
+    assert_ne!(at(without, "text"), at(with, "text"));
+    let verdicts = array(at(at(without, "script"), "verdicts"));
+    let reasons = texts([Text::from("missing witness 'a{1,2}'")]);
+    assert_eq!(*at(&verdicts[0], "reasons"), reasons);
+    assert_eq!(found("judge_rows", without), *at(without, "script"));
+    let sentence = fault_of("judge_rows", with);
+    assert!(sentence.contains(&Text::from("'a{1,2}'")), "{sentence}");
+}
+
+#[test]
+fn each_id_of_fleet_judges_has_a_judge_and_another_id_has_none() {
+    let row = Value::Object(Object::new());
+    for id in FLEET_JUDGES {
+        assert!(fleet_reasons(id, &row, &[]).is_some(), "{id}");
+    }
+    for id in ["warm-cycles", "fleet-roots", "fleet-cycles-", ""] {
+        assert!(fleet_reasons(id, &row, &[]).is_none(), "{id}");
+    }
+    let delay = fixture("lines", "fleet-cycles-delay");
+    let lines: Vec<&Text> = array(delay).iter().map(text_of).collect();
+    let mut row = Object::new();
+    row.insert("id", string("fleet-cycles-delay"));
+    let judged = fleet_reasons("fleet-cycles-delay", &Value::Object(row), &lines[1..]);
+    let reason = "the closing line names 4 runs and totals [4, 160, 480], the root lines 3 and [3, 120, 360]";
+    assert_eq!(judged, Some(Ok(vec![Text::from(reason)])));
+}
+
+/// The fleet's case `the_cycle_set_judge_reads_the_fleets_delay_and_round_counts` asserts its own four
+/// constants against the fleet's values; this case holds each of those constants to its namesake of the
+/// cycle-set judge, so the two crates' counts agree.
+#[test]
+fn the_fleet_case_s_four_constants_are_the_cycle_set_judge_s() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/net/takeover_history_tests/fleet/tests.rs");
+    let text = std::fs::read_to_string(&path).expect("the fleet's cases read");
+    for (name, judge) in [
+        ("FLEET_LINK_ROUNDS", super::FLEET_LINK_ROUNDS),
+        ("FLEET_CYCLE_ROUNDS", super::FLEET_CYCLE_ROUNDS),
+        ("FLEET_CYCLE_ZONES", super::FLEET_CYCLE_ZONES),
+        ("FLEET_CYCLE_RECONCILERS", super::FLEET_CYCLE_RECONCILERS),
+    ] {
+        let prefix = format!("const {name}: u64 = ");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .collect();
+        assert_eq!(lines.len(), 1, "{name} stands once");
+        let value: u64 = lines[0]
+            .strip_suffix(';')
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("{name} holds a count"));
+        assert_eq!(value, judge, "{name}");
+    }
+}

@@ -1,6 +1,13 @@
 //! Test ids select module scopes by the declarations reachable from each crate root.
 
+mod cfg;
+#[cfg(test)]
+mod cfg_tests;
 mod declarations;
+#[cfg(test)]
+mod item_tests;
+mod items;
+mod reader;
 #[cfg(test)]
 mod recorded_tests;
 mod roots;
@@ -10,4 +17,6 @@ mod walk;
 #[cfg(test)]
 mod walk_tests;
 
+pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth};
+pub use reader::control_text;
 pub use walk::{Scope, module_scopes};
