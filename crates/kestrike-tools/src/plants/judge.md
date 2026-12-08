@@ -13,7 +13,7 @@ options:
 The judge runs from the checkout the run judged. It reads the checkout's `HEAD`,
 the store's records as the run reads them, the score as JSON with no repeated
 member, and, for each plant whose record in the score holds the proof's two
-exits, the record `artifact.json` that the head's `scripts/reproduce-test.py`
+exits, the record `artifact.json` that the tool `reproduce-test`
 wrote for each of the two reruns under `<work>/proof/artifacts/`.
 
 A score is credited when:

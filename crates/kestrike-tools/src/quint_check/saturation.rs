@@ -1,0 +1,160 @@
+//! Saturation cases check each part of `INDUCTIVE` in one step from that part's initial action, the
+//! reach cases, and one mutant for each row of `MUTANTS`. The verify argv ends with `--init` and the
+//! case's initial action.
+
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use super::dispatch::Module;
+use super::{Case, Command, Family, Refusal, Traces, forms};
+use crate::json::Integer;
+
+#[cfg(test)]
+#[path = "saturation_tests.rs"]
+mod tests;
+
+const FAMILY_NAME: &str = "saturation";
+const BOUND: &str = "8";
+const INIT: &str = "init";
+
+/// Each part holds its name, its initial action and its inductive invariant.
+const INDUCTIVE: [(&str, &str, &str); 2] = [
+    ("log", "initLog", "LogInductive"),
+    ("slots", "initSlots", "SlotInductive"),
+];
+
+#[rustfmt::skip]
+const WITNESSES: [&str; 12] = [
+    "witnessRefusedChain", "witnessRefusedQueue", "witnessRefusedReserved", "witnessRefusedSlot",
+    "witnessChainCleared", "witnessWrapped", "witnessQuarantined", "witnessSettled",
+    "witnessTakeoverNamed", "witnessWriteBesideNamed", "witnessAbandonedPending",
+    "witnessSettledByWrite",
+];
+
+/// Each mutant holds its name, the part of [`INDUCTIVE`] whose invariant rejects it and its one
+/// mutation.
+#[rustfmt::skip]
+const MUTANTS: [(&str, &str, forms::Mutation); 10] = [
+    ("grace-release", "slots", ("    settle,\n", "    settle,\n    nondet k = SLOTS.oneOf() graceRelease(k),\n")),
+    ("abandon-frees-pending", "slots",
+        (r#"slotStep("abandonPending", { ...slots, status: slots.status.set(k, left(slots, k)) })"#,
+         r#"slotStep("abandonPending", { ...slots, status: slots.status.set(k, "free") })"#)),
+    ("abandon-unknown", "slots",
+        ("    slots.status.get(k) == \"submitted\",\n    slotStep(\"abandonPending\"",
+         "    slots.status.get(k) == \"pending\",\n    slotStep(\"abandonPending\"")),
+    ("left-frees-exposed", "slots", (r#"if (s.exposed.contains(k)) "quarantined" else "free""#, r#""free""#)),
+    ("reserve-pending", "slots",
+        (r#"count(slots, "reserved") == 0, slots.status.get(k) == "free","#,
+         r#"count(slots, "reserved") == 0, slots.status.get(k) != "reserved","#)),
+    ("wrap-before-floor", "log", ("capacity: minOf(log.floor, log.reserved) + J }", "capacity: log.reserved + J }")),
+    ("chain-uncapped", "log", ("all { not(log.own), log.chain < CHAIN,", "all { not(log.own),")),
+    ("queue-uncapped", "log",
+        ("all { log.own, log.head < log.reserved, log.head - log.durable < QUEUE,",
+         "all { log.own, log.head < log.reserved,")),
+    ("append-past-reserved", "log",
+        ("all { log.own, log.head < log.reserved, log.head - log.durable < QUEUE,",
+         "all { log.own, log.head < log.capacity, log.head - log.durable < QUEUE,")),
+    ("extend-past-capacity", "log", ("log.own, log.reserved < end, end <= log.capacity,", "log.own, log.reserved < end,")),
+];
+
+/// Inductive cases and their mutants take `BOUND` 1, one step from the part's initial action `init`.
+fn stepped(case: Case, init: &str) -> Result<Case, Refusal> {
+    let mut f = case.fields().clone();
+    f.settings.insert("BOUND".into(), "1".into());
+    f.settings.insert("INIT".into(), init.into());
+    Case::try_from(f)
+}
+
+fn inductive<'t>(
+    table: &[(&str, &'t str, &'t str)],
+    name: &str,
+    part: &str,
+) -> Result<(&'t str, &'t str), Refusal> {
+    let row = table.iter().find(|(row, ..)| *row == part);
+    row.map(|&(_, init, invariant)| (init, invariant))
+        .ok_or_else(|| Refusal(format!("{name}: {part} names no inductive part")))
+}
+
+fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let mut cases = vec![forms::typecheck(FAMILY_NAME)?, forms::safety(FAMILY_NAME)?];
+    for (part, init, invariant) in INDUCTIVE {
+        let mut f = forms::safety(FAMILY_NAME)?.fields().clone();
+        f.name = format!("{FAMILY_NAME}-inductive-{part}");
+        f.invariant = Some(invariant.into());
+        cases.push(stepped(Case::try_from(f)?, init)?);
+    }
+    for witness in WITNESSES {
+        cases.push(forms::reach(FAMILY_NAME, witness)?);
+    }
+    for (name, part, mutation) in MUTANTS {
+        let name = format!("{FAMILY_NAME}-mutant-{name}");
+        let (init, invariant) = inductive(&INDUCTIVE, &name, part)?;
+        let trace = Some(Integer::from(2usize));
+        let mutant = forms::mutant(FAMILY_NAME, name, invariant, &[], mutation, trace)?;
+        cases.push(stepped(mutant, init)?);
+    }
+    Ok(cases)
+}
+
+/// A typecheck checks `saturation.qnt`. Every other case first needs an `INIT` setting, or the
+/// default `init`, that names `init`, `initLog` or `initSlots`, then an invariant.
+fn argv(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    _: Option<&str>,
+) -> Result<Vec<OsString>, Refusal> {
+    let f = case.fields();
+    if f.command == Command::Typecheck {
+        return Ok(forms::typecheck_argv(quint, "saturation.qnt"));
+    }
+    let init = f
+        .settings
+        .entries()
+        .iter()
+        .find(|(key, _)| key == "INIT")
+        .map_or(INIT, |(_, value)| value.as_str());
+    if !["init", "initLog", "initSlots"].contains(&init) {
+        return Err(Refusal(format!(
+            "{}: unknown initial action {init}",
+            f.name
+        )));
+    }
+    let main = format!("{FAMILY_NAME}Case");
+    let invariant = f.invariant.as_deref().unwrap_or_default();
+    let mut argv = forms::verify_argv(quint, directory, port, &main, invariant, None);
+    argv.extend(["--init".into(), init.into()]);
+    if f.invariant.is_none() {
+        let tlc = f.command == Command::Tlc;
+        let given = argv
+            .windows(2)
+            .find(|pair| pair[0] == "--step")
+            .map(|pair| pair[1].as_os_str());
+        let reason = match f.step.as_deref().filter(|step| !step.is_empty()) {
+            Some(step) if tlc && given != Some(OsStr::new(step)) => {
+                format!("drops the case's step {step}")
+            }
+            _ if tlc && !f.recipe.is_empty() && given != Some(OsStr::new("recipe")) => {
+                "drops the case's recipe".into()
+            }
+            _ => "needs an invariant".into(),
+        };
+        return Err(Refusal(format!(
+            "{}: the {FAMILY_NAME} command {reason}",
+            f.name
+        )));
+    }
+    Ok(argv)
+}
+
+pub(super) const FAMILY: Family = Family {
+    constants: &[("BOUND", BOUND), ("INIT", INIT)],
+    module: &Module {
+        witness_model: None,
+        cases,
+    },
+    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, |_| String::new()),
+    argv,
+    binds_traces: Traces::None,
+};
