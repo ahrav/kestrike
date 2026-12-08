@@ -56,6 +56,8 @@ def answer(request):
         return runner.command(case, request["quint"], pathlib.Path(request["directory"]), request["port"])
     if word == "case":
         return {"constants": runner.constants(case), "replays": runner.replay_traces(case) is not None}
+    if word == "inputs":
+        return list(runner.inputs(case, pathlib.Path(sys.argv[1]).parent).items())
     if word == "judge":
         return runner.judge(case, request["log"], request["returncode"])
     raise LookupError(word)
@@ -272,6 +274,12 @@ impl Served {
     /// whether the case replays committed traces.
     pub fn case(&mut self, name: &str) -> Result<Value, Error> {
         self.asked(Self::request("case", Some(name)))
+    }
+
+    /// The texts the case `name` checks, each a pair of its file name and its text, in the
+    /// runner's order.
+    pub fn inputs(&mut self, name: &str) -> Result<Value, Error> {
+        self.asked(Self::request("inputs", Some(name)))
     }
 
     /// The facts the runner reads from `log` for the case `name` and the exit status `returncode`.

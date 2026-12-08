@@ -142,3 +142,24 @@ fn a_top_without_the_script_answers_each_request_with_the_loaders_error() {
         assert!(matches!(served.constants(), Err(Error::Os(_))));
     }
 }
+
+#[test]
+fn a_case_gives_its_checked_texts_by_file_name_in_the_runners_order() {
+    let inputs = served().inputs("safety").expect("the inputs of safety");
+    let Value::Array(pairs) = inputs else {
+        panic!("{inputs:?} is no array");
+    };
+    let names: Vec<String> = pairs
+        .iter()
+        .map(|pair| match pair {
+            Value::Array(pair) if pair.len() == 2 => line(&pair[0]),
+            other => panic!("{other:?} is no pair"),
+        })
+        .collect();
+    assert_eq!(names, ["\"session.qnt\"", "\"case.qnt\""]);
+    let model = std::fs::read_to_string(top().join("quint/session.qnt")).expect("the model reads");
+    match &pairs[0] {
+        Value::Array(pair) => assert_eq!(pair[1], Value::String(Text::from(model))),
+        other => panic!("{other:?}"),
+    }
+}
