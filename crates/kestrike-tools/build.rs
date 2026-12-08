@@ -16,11 +16,15 @@
 //! listings and file types and the bytes of the files `judges` hashes, so an untracked file counts as a
 //! tracked one does. It writes only under `OUT_DIR`.
 //!
-//! `OUT_DIR/judges.rs` holds `JUDGES`, each judge's name, digest and hashed paths, `TEST_ONLY_PATHS` and
-//! `PRODUCTION_PATHS`.
+//! `OUT_DIR/judges.rs` holds `JUDGES`, each judge's name, digest and hashed paths, `TEST_ONLY_PATHS`,
+//! `PRODUCTION_PATHS`, and the chaos judges' names, shared directories and shared files.
 //! A digest is the SHA-256 of one line per hashed file in ascending byte order of the paths: the file's
 //! SHA-256 in lowercase hexadecimal, two spaces, the path and a line feed. The script watches each hashed
 //! file by its own path, so an edit under a judge's directory reruns it when the edit changes a hashed file.
+//! Within `src/<judge>/`, `judges` hashes the `.rs` and `.json` files for which `test_named` returns
+//! `false`; `TEST_ONLY` excludes paths and `PRODUCTION` includes them. A judge of `CHAOS_JUDGES` hashes
+//! the directories of `CHAOS_DIRECTORIES` the same way and the files of `CHAOS_FILES`, this script among
+//! them.
 
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -117,6 +121,111 @@ const TEST_ONLY: &[&str] = &[
 /// name ends in neither `.rs` nor `.json`.
 const PRODUCTION: &[&str] = &["src/readiness/folds_recorded.json"];
 
+/// The judges of the chaos tools. Each one's digest covers its own directory, the directories of
+/// `CHAOS_DIRECTORIES` with the same `.rs` and `.json` filter and the same `test_named`, `TEST_ONLY`
+/// and `PRODUCTION` rules, and the files of `CHAOS_FILES`: every file of this package that a chaos
+/// tool's verdict runs through.
+const CHAOS_JUDGES: &[&str] = &["chaos_harness", "chaos_judges"];
+
+const CHAOS_DIRECTORIES: &[&str] = &[
+    "src/chaos_contract",
+    "src/chaos_harness",
+    "src/chaos_judges",
+    "src/chaos_replay",
+];
+
+/// Each entry names a regular file outside `CHAOS_DIRECTORIES` and satisfies the path checks of
+/// `shared_file`.
+const CHAOS_FILES: &[&str] = &[
+    "build.rs",
+    "src/args.rs",
+    "src/classes.rs",
+    "src/decimal.rs",
+    "src/environ.rs",
+    "src/fixtures/args.rs",
+    "src/fixtures/case.rs",
+    "src/fixtures/mod.rs",
+    "src/fixtures/quint.rs",
+    "src/fixtures/write.rs",
+    "src/gameday/catalog.rs",
+    "src/gameday/constants.rs",
+    "src/gameday/evidence.rs",
+    "src/gameday/exact.rs",
+    "src/gameday/facts.rs",
+    "src/gameday/judge.rs",
+    "src/gameday/layout.rs",
+    "src/gameday/listing.rs",
+    "src/gameday/mod.rs",
+    "src/gameday/order.rs",
+    "src/gameday/package.rs",
+    "src/gameday/parse.rs",
+    "src/gameday/reach.rs",
+    "src/gameday/read.rs",
+    "src/gameday/record.rs",
+    "src/gameday/refusal.rs",
+    "src/gameday/schema.rs",
+    "src/gameday/seal.rs",
+    "src/gameday/version_rules.rs",
+    "src/gameday/window.rs",
+    "src/git.rs",
+    "src/hook/failure.rs",
+    "src/hook/guard.rs",
+    "src/hook/members.rs",
+    "src/hook/mod.rs",
+    "src/hook/plan.rs",
+    "src/hook/reads.rs",
+    "src/hook/table.rs",
+    "src/host_stop/calendar.rs",
+    "src/host_stop/call.rs",
+    "src/host_stop/checked.rs",
+    "src/host_stop/constants.rs",
+    "src/host_stop/encoded.rs",
+    "src/host_stop/evidence.rs",
+    "src/host_stop/files.rs",
+    "src/host_stop/forms.rs",
+    "src/host_stop/inputs.rs",
+    "src/host_stop/launch.rs",
+    "src/host_stop/mark.rs",
+    "src/host_stop/mod.rs",
+    "src/host_stop/number.rs",
+    "src/host_stop/operator.rs",
+    "src/host_stop/preflight.rs",
+    "src/host_stop/record.rs",
+    "src/host_stop/replies.rs",
+    "src/host_stop/review.rs",
+    "src/host_stop/seam.rs",
+    "src/host_stop/snapshot.rs",
+    "src/host_stop/words.rs",
+    "src/host_stop_controller/fault.rs",
+    "src/host_stop_controller/mod.rs",
+    "src/json.rs",
+    "src/judges.rs",
+    "src/main.rs",
+    "src/ownership.rs",
+    "src/paths.rs",
+    "src/plants/files.rs",
+    "src/plants/mod.rs",
+    "src/process.rs",
+    "src/python.rs",
+    "src/red_green/mod.rs",
+    "src/red_green/tree.rs",
+    "src/rust_text.rs",
+    "src/stream.rs",
+    "src/temp_dir.rs",
+    "src/text.rs",
+    "src/tools/chaos_judge_figure.rs",
+    "src/tools/chaos_judge_invariant.rs",
+    "src/tools/chaos_judge_ordering_validity.rs",
+    "src/tools/chaos_judge_reach.rs",
+    "src/tools/chaos_judge_reach_validity.rs",
+    "src/tools/chaos_judge_validity.rs",
+    "src/tools/chaos_reach_probe.rs",
+    "src/tools/chaos_receipt_replay.rs",
+    "src/tools/chaos_run_scenario.rs",
+    "src/tools/chaos_validate_contract.rs",
+    "src/tools/mod.rs",
+];
+
 fn test_named(name: &[u8]) -> bool {
     [b"_tests.rs".as_slice(), b"_support.rs", b"_recorded.json"]
         .iter()
@@ -131,8 +240,15 @@ fn judges(package: &Path) -> Result<String, String> {
         JUDGES.len()
     );
     for judge in JUDGES {
-        for directory in [Path::new("src").to_owned(), Path::new("src").join(judge)] {
-            let at = package.join(&directory);
+        let own = format!("src/{judge}");
+        let chaos = CHAOS_JUDGES.contains(&judge);
+        let mut directories = vec![own.as_str()];
+        if chaos {
+            directories.extend(CHAOS_DIRECTORIES.iter().filter(|shared| **shared != own));
+        }
+        let mut found = Vec::new();
+        for directory in ["src"].into_iter().chain(directories.iter().copied()) {
+            let at = package.join(directory);
             match fs::symlink_metadata(&at) {
                 Ok(metadata) if metadata.is_dir() => {}
                 Ok(_) => {
@@ -144,9 +260,10 @@ fn judges(package: &Path) -> Result<String, String> {
                 }
                 Err(error) => return Err(format!("{}: {error}", at.display())),
             }
+            if directory != "src" {
+                walk(package, Path::new(directory), &mut found)?;
+            }
         }
-        let mut found = Vec::new();
-        walk(package, &Path::new("src").join(judge), &mut found)?;
         let mut hashed = Vec::new();
         for path in found {
             let shown = path.display();
@@ -182,10 +299,19 @@ fn judges(package: &Path) -> Result<String, String> {
                 }
             }
         }
-        if hashed.is_empty() {
+        if !hashed
+            .iter()
+            .any(|path| path.starts_with(&format!("{own}/")))
+        {
             return Err(format!(
                 "src/{judge}: the judge's directory holds no hashed file"
             ));
+        }
+        if chaos {
+            for file in CHAOS_FILES {
+                shared_file(package, file)?;
+                hashed.push((*file).to_owned());
+            }
         }
         hashed.sort_unstable();
         let mut lines = String::new();
@@ -221,9 +347,49 @@ fn judges(package: &Path) -> Result<String, String> {
     }
     text.push_str(&format!(
         "];\nconst TEST_ONLY_PATHS: &[&str] = &{TEST_ONLY:?};\nconst PRODUCTION_PATHS: &[&str] = \
-         &{PRODUCTION:?};\n"
+         &{PRODUCTION:?};\nconst SHARING_JUDGES: &[&str] = &{CHAOS_JUDGES:?};\nconst SHARED_DIRECTORIES: \
+         &[&str] = &{CHAOS_DIRECTORIES:?};\nconst SHARED_FILES: &[&str] = &{CHAOS_FILES:?};\n"
     ));
     Ok(text)
+}
+
+/// `shared_file` passes a path of `CHAOS_FILES` that stands as a regular file under directories of the
+/// package, outside `CHAOS_DIRECTORIES`. It rejects a path with a component other than a name, a
+/// backslash, a line feed, a carriage return or trailing whitespace.
+fn shared_file(package: &Path, file: &str) -> Result<(), String> {
+    if file.contains(['\\', '\n', '\r'])
+        || file.trim_end() != file
+        || Path::new(file)
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        || CHAOS_DIRECTORIES
+            .iter()
+            .any(|directory| Path::new(file).starts_with(directory))
+    {
+        return Err(format!(
+            "{file}: CHAOS_FILES names a path of ordinary components outside CHAOS_DIRECTORIES, with no \
+             backslash, line feed, carriage return or trailing whitespace"
+        ));
+    }
+    let mut at = package.to_owned();
+    let mut parts = Path::new(file).components().peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        let last = parts.peek().is_none();
+        match fs::symlink_metadata(&at) {
+            Ok(metadata) if last && metadata.is_file() => {}
+            Ok(metadata) if !last && metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{}: a file of CHAOS_FILES is a regular file under directories, and this is a link \
+                     or another entry",
+                    at.display()
+                ));
+            }
+            Err(error) => return Err(format!("{}: {error}", at.display())),
+        }
+    }
+    Ok(())
 }
 
 /// `walk` pushes onto `files` the path under `package` of each regular file of `directory` at every

@@ -111,10 +111,21 @@ fn production(
     judge: &str,
     read: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<BTreeSet<String>, Refusal> {
-    let root = format!("src/{judge}/mod.rs");
+    production_from(format!("src/{judge}/mod.rs"), false, read)
+}
+
+/// `production_from` walks the module tree whose root file is `root` through `read` and returns each
+/// walked file and each `include_str!` or `include_bytes!` target. When `generated` is true, the walk
+/// skips an `include!` whose parenthesized argument starts with `concat`, whatever path it names.
+fn production_from(
+    root: String,
+    generated: bool,
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<BTreeSet<String>, Refusal> {
     let mut found = BTreeSet::from([root.clone()]);
-    let mut walked = BTreeSet::from([(root.clone(), true)]);
-    let mut queue = vec![(root, true)];
+    let beside = root.ends_with("/mod.rs");
+    let mut walked = BTreeSet::from([(root.clone(), beside)]);
+    let mut queue = vec![(root, beside)];
     while let Some((file, beside)) = queue.pop() {
         let refusal = |line, form| Refusal {
             file: file.clone(),
@@ -126,7 +137,7 @@ fn production(
         let tokens =
             rust_tokens::read(&text).map_err(|refused| refusal(refused.line(), Form::Unread))?;
         let targets = Walk::new(&file, beside, &text, &tokens)
-            .targets()
+            .targets(generated)
             .map_err(|(line, form)| refusal(line, form))?;
         for target in targets {
             let Some(path) = target.paths.into_iter().find(|path| read(path).is_some()) else {
@@ -445,7 +456,7 @@ impl<'a> Walk<'a> {
         (tests, open, guards)
     }
 
-    fn targets(&self) -> Result<Vec<Target>, (usize, Form)> {
+    fn targets(&self, generated: bool) -> Result<Vec<Target>, (usize, Form)> {
         let (tests, open, guards) = self.skipped();
         let (mut test, mut test_end) = (0, 0);
         let (mut guard, mut guard_end) = (0, None::<(usize, Form)>);
@@ -492,7 +503,10 @@ impl<'a> Walk<'a> {
                 // A module under an enclosing element's other `cfg` counts as production;
                 // `the_hashed_set_is_the_production_set` reports its file where the name rule or
                 // `TEST_ONLY` leaves that file unhashed.
-                targets.push(self.module(index)?);
+                match self.module(index, generated) {
+                    Err((_, Form::Body | Form::Cfg)) if generated => {}
+                    target => targets.push(target?),
+                }
             } else if self.named(index, "include_str") || self.named(index, "include_bytes") {
                 if !self.bang(index) {
                     return Err((self.line(index), Form::Include));
@@ -502,15 +516,104 @@ impl<'a> Walk<'a> {
                 }
                 targets.push(self.include(index)?);
             } else if self.named(index, "include") {
-                return Err((self.line(index), Form::Include));
+                let built = generated
+                    && self.bang(index)
+                    && group.get(at + 2).is_some_and(|&argument| {
+                        self.bracket(argument) == Some(Bracket::Parenthesis)
+                            && self
+                                .inside(argument)
+                                .first()
+                                .is_some_and(|&first| self.named(first, "concat"))
+                    });
+                if !built {
+                    return Err((self.line(index), Form::Include));
+                }
             }
         }
         Ok(targets)
     }
 
+    /// Outside test elements, `paths` returns `(used, inline, segments)` for each path that a `use`
+    /// introduces or that a word of `LEADS` leads. `used` is true when a `use` introduces the path.
+    /// `inline` names the `mod` items with a body that enclose the path, outermost first. A use group
+    /// gives one path for each of its leaves.
+    fn paths(&self) -> Vec<(bool, Vec<&'a str>, Vec<&'a str>)> {
+        let (tests, _, _) = self.skipped();
+        let (mut test, mut test_end) = (0, 0);
+        let mut found = Vec::new();
+        for index in 0..self.tokens.entries().len() {
+            let start = self.range(index).start;
+            while let Some(range) = tests.get(test).filter(|range| range.start <= start) {
+                test_end = test_end.max(range.end);
+                test += 1;
+            }
+            if start < test_end || !matches!(self.kind(index), Kind::Ident { .. }) {
+                continue;
+            }
+            let (group, at) = self.around(index);
+            let used = at >= 1 && self.is(group[at - 1], "use");
+            let later = at >= 1 && self.is(group[at - 1], "::");
+            if !later && (used || LEADS.contains(&self.spelled(index))) {
+                let mut inline = Vec::new();
+                let mut holder = self.tokens.entries()[index].group();
+                while let Some(body) = holder {
+                    let (around, place) = self.around(body);
+                    if self.bracket(body) == Some(Bracket::Brace)
+                        && place >= 2
+                        && self.is(around[place - 2], "mod")
+                        && matches!(self.kind(around[place - 1]), Kind::Ident { .. })
+                    {
+                        inline.push(self.spelled(around[place - 1]).trim_start_matches("r#"));
+                    }
+                    holder = self.tokens.entries()[body].group();
+                }
+                inline.reverse();
+                let mut leaves = Vec::new();
+                self.leaves(group, at, Vec::new(), &mut leaves);
+                found.extend(leaves.into_iter().map(|path| (used, inline.clone(), path)));
+            }
+        }
+        found
+    }
+
+    /// `leaves` reads the path whose first segment stands at `group[at]` behind the segments of `path`,
+    /// and pushes it at its end: a segment no `::` follows, a `::` that a `*` or a `<` follows, or each
+    /// leaf of a brace group.
+    fn leaves(
+        &self,
+        group: &[usize],
+        mut at: usize,
+        mut path: Vec<&'a str>,
+        found: &mut Vec<Vec<&'a str>>,
+    ) {
+        loop {
+            path.push(self.spelled(group[at]).trim_start_matches("r#"));
+            if !group.get(at + 1).is_some_and(|&sign| self.is(sign, "::")) {
+                break;
+            }
+            match group.get(at + 2) {
+                Some(&next) if matches!(self.kind(next), Kind::Ident { .. }) => at += 2,
+                Some(&next) if self.bracket(next) == Some(Bracket::Brace) => {
+                    let inner = self.inside(next);
+                    for (place, &leaf) in inner.iter().enumerate() {
+                        let first = place == 0 || self.is(inner[place - 1], ",");
+                        if first && matches!(self.kind(leaf), Kind::Ident { .. }) {
+                            self.leaves(inner, place, path.clone(), found);
+                        } else if first {
+                            found.push(path.clone());
+                        }
+                    }
+                    return;
+                }
+                _ => break,
+            }
+        }
+        found.push(path);
+    }
+
     /// `module` reads the declaration whose `mod` is the entry at `index`, with the attributes and the
     /// visibility ahead of it.
-    fn module(&self, index: usize) -> Result<Target, (usize, Form)> {
+    fn module(&self, index: usize, generated: bool) -> Result<Target, (usize, Form)> {
         let line = self.line(index);
         let (group, at) = self.around(index);
         let Some(&name) = group
@@ -554,6 +657,7 @@ impl<'a> Walk<'a> {
             }
             match self.attribute(brackets) {
                 Some("path") => path = Some(self.path(brackets).ok_or((line, Form::Argument))?),
+                Some("cfg") if generated && !self.gates_tests(brackets) => {}
                 Some("cfg") => return Err((line, Form::Cfg)),
                 Some("cfg_attr") => return Err((line, Form::CfgAttr)),
                 _ => {}
@@ -590,6 +694,15 @@ impl<'a> Walk<'a> {
         })
     }
 
+    fn gates_tests(&self, brackets: usize) -> bool {
+        let within = self.range(brackets);
+        let names = |word: &str| {
+            (0..self.tokens.entries().len())
+                .any(|index| within.contains(&self.range(index).start) && self.named(index, word))
+        };
+        names("test") && !names("not")
+    }
+
     fn path(&self, brackets: usize) -> Option<&'a str> {
         match self.inside(brackets) {
             [name, sign, literal] if self.named(*name, "path") && self.is(*sign, "=") => {
@@ -617,6 +730,214 @@ impl<'a> Walk<'a> {
             beside: false,
         })
     }
+}
+
+/// The words that lead a path `reach` follows: the crate's root under its two names, the file's own
+/// module and the one above it, and the tools' table.
+const LEADS: [&str; 5] = ["crate", "kestrike_tools", "self", "super", "tools"];
+
+/// The module file whose children the build script's listing declares; `reach` takes it alone.
+const TABLE: &str = "src/tools/mod.rs";
+
+/// `module_of` gives the module path of a file under `src/`: `src/a/b.rs` and `src/a/b/mod.rs` are
+/// `a::b`, and the library's and the binary's roots are the empty path.
+fn module_of(file: &str) -> Option<Vec<&str>> {
+    let inner = file.strip_prefix("src/")?.strip_suffix(".rs")?;
+    let mut parts: Vec<&str> = inner.split('/').collect();
+    if parts.last() == Some(&"mod") || inner == "lib" || inner == "main" {
+        parts.pop();
+    }
+    Some(parts)
+}
+
+/// For a nonempty `path`, `module_file` returns the first file `read` finds: `src/<path>.rs`, then
+/// `src/<path>/mod.rs`. For the empty `path` it returns `src/lib.rs` unconditionally.
+fn module_file<S: AsRef<str>>(
+    path: &[S],
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Option<String> {
+    if path.is_empty() {
+        return Some("src/lib.rs".to_owned());
+    }
+    let parts: Vec<&str> = path.iter().map(AsRef::as_ref).collect();
+    let base = format!("src/{}", parts.join("/"));
+    [format!("{base}.rs"), format!("{base}/mod.rs")]
+        .into_iter()
+        .find(|file| read(file).is_some())
+}
+
+/// A path of [`Walk::paths`] with owned words: whether a `use` introduces it, the `mod` items with a
+/// body around it, and its segments.
+type Spelled = (bool, Vec<String>, Vec<String>);
+
+/// `spelled_paths` reads `file` through `read` and returns what [`Walk::paths`] gives for it.
+fn spelled_paths(
+    file: &str,
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Vec<Spelled>, String> {
+    let bytes = read(file).ok_or_else(|| format!("{file}: no file"))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{file}: no UTF-8"))?;
+    let tokens = rust_tokens::read(&text)
+        .map_err(|refused| format!("{file}:{}: the file does not lex", refused.line()))?;
+    let owned = |words: Vec<&str>| words.into_iter().map(str::to_owned).collect();
+    Ok(Walk::new(file, false, &text, &tokens)
+        .paths()
+        .into_iter()
+        .map(|(used, inline, path)| (used, owned(inline), owned(path)))
+        .collect())
+}
+
+/// `placed` resolves `path`, spelled in a file of the module `from`, to the modules it reaches, each
+/// with whether the path reaches the module's whole tree. The path's leading segments name modules
+/// while `read` finds a file for them. The first segment that names no module is an item of the last
+/// module: when `depth < 8` and the module's file differs from `TABLE`, `placed` follows the `use`
+/// paths of that file with two segments or more that end in the item. If any resolves to modules, the
+/// path reaches those modules and the module's file alone; otherwise it reaches the module's whole
+/// tree. A path that starts with an unresolved unqualified name, or that resolves to `from`, reaches
+/// nothing. When `from` is nonempty, `placed` returns an error for a path that resolves to an item of
+/// the crate's root.
+fn placed(
+    from: &[&str],
+    path: &[String],
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+    depth: usize,
+) -> Result<Vec<(Vec<String>, bool)>, String> {
+    let own: Vec<String> = from.iter().map(|part| (*part).to_owned()).collect();
+    let child =
+        |word: &String| module_file(&[own.as_slice(), std::slice::from_ref(word)].concat(), read);
+    let first = path[0].as_str();
+    let rooted = matches!(first, "crate" | "kestrike_tools")
+        || (first == "tools" && child(&path[0]).is_none());
+    let led = rooted || matches!(first, "self" | "super");
+    let mut module = if rooted { Vec::new() } else { own.clone() };
+    let mut at = usize::from(matches!(first, "crate" | "kestrike_tools"));
+    while led
+        && path
+            .get(at)
+            .is_some_and(|word| word == "self" || word == "super")
+    {
+        if path[at] == "super" && module.pop().is_none() {
+            return Err(format!(
+                "{}: the path climbs above the crate's root",
+                path.join("::")
+            ));
+        }
+        at += 1;
+    }
+    let start = module.len();
+    let mut item = None;
+    for word in path[at..].iter().filter(|word| *word != "self") {
+        let next = [module.as_slice(), std::slice::from_ref(word)].concat();
+        if module_file(&next, read).is_none() {
+            item = Some(word);
+            break;
+        }
+        module = next;
+    }
+    let named = led || module.len() > start;
+    // `placed` attributes the path of a `mod` item with a body to the module of the enclosing file.
+    let mut home = own.clone();
+    for inline in [&mut module, &mut home] {
+        while !inline.is_empty() && module_file(inline, read).is_none() {
+            inline.pop();
+        }
+    }
+    if !named || module == home {
+        return Ok(Vec::new());
+    }
+    if module.is_empty() {
+        return match item {
+            Some(_) => Err(format!(
+                "{}: the path names an item of the crate's root",
+                path.join("::")
+            )),
+            None => Ok(Vec::new()),
+        };
+    }
+    let file = module_file(&module, read).expect("each placed module has a file");
+    if let Some(item) = item.filter(|_| depth < 8 && file != TABLE) {
+        let inner: Vec<&str> = module.iter().map(String::as_str).collect();
+        let mut through = Vec::new();
+        for (used, inline, named) in spelled_paths(&file, read)? {
+            if used && inline.is_empty() && named.len() > 1 && named.last() == Some(item) {
+                through.extend(placed(&inner, &named, read, depth + 1)?);
+            }
+        }
+        if !through.is_empty() {
+            through.push((module, false));
+            return Ok(through);
+        }
+    }
+    Ok(vec![(module, true)])
+}
+
+/// `reach` returns the files of `alone`, the module trees whose root files are `roots`, and each module
+/// tree a path of a walked file reaches, with the file of each nonroot ancestor of a reached module.
+/// It walks a tree as `production_from` does and takes [`TABLE`] alone.
+fn reach(
+    roots: &[String],
+    alone: &[&str],
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<BTreeSet<String>, String> {
+    let mut files: BTreeSet<String> = alone.iter().map(|file| (*file).to_owned()).collect();
+    let mut trees = roots.to_vec();
+    let (mut walked, mut read_for_paths) = (BTreeSet::new(), BTreeSet::new());
+    while let Some(root) = trees.pop() {
+        if !walked.insert(root.clone()) {
+            continue;
+        }
+        let tree = if root == TABLE {
+            BTreeSet::from([root])
+        } else {
+            production_from(root, true, read).map_err(|refusal| refusal.to_string())?
+        };
+        for file in tree {
+            files.insert(file.clone());
+            if file == TABLE || !file.ends_with(".rs") || !read_for_paths.insert(file.clone()) {
+                continue;
+            }
+            let Some(module) = module_of(&file) else {
+                continue;
+            };
+            for (_, inline, path) in spelled_paths(&file, read)? {
+                let from: Vec<&str> = module
+                    .iter()
+                    .copied()
+                    .chain(inline.iter().map(String::as_str))
+                    .collect();
+                let targets =
+                    placed(&from, &path, read, 0).map_err(|fault| format!("{file}: {fault}"))?;
+                for (target, whole) in targets {
+                    for depth in 1..=target.len() {
+                        let above = module_file(&target[..depth], read)
+                            .expect("a placed module has a file");
+                        if whole && depth == target.len() {
+                            trees.push(above);
+                        } else {
+                            files.insert(above);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The files the two chaos judges hash: what the three chaos libraries, the tool roots `tools` and the
+/// roots `src/main.rs` and `src/judges.rs` reach, plus `build.rs` and `TABLE`.
+fn chaos_reach(
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+    tools: &[String],
+) -> Result<BTreeSet<String>, String> {
+    let mut roots: Vec<String> = ["chaos_contract", "chaos_harness", "chaos_judges"]
+        .iter()
+        .map(|library| format!("src/{library}/mod.rs"))
+        .collect();
+    roots.push("src/main.rs".to_owned());
+    roots.push("src/judges.rs".to_owned());
+    roots.extend(tools.iter().cloned());
+    reach(&roots, &["build.rs", TABLE], read)
 }
 
 fn parent(file: &str) -> &str {
@@ -830,6 +1151,7 @@ fn the_hashed_set_is_the_production_set() {
         let hashed: BTreeSet<String> = judges::files(judge)
             .expect("each name of NAMES has files")
             .iter()
+            .filter(|path| path.starts_with(&format!("{directory}/")))
             .map(|path| (*path).to_owned())
             .collect();
         let mut files = Vec::new();
@@ -984,8 +1306,23 @@ fn the_table_names_the_ten_judges_with_ordered_paths_under_each() {
         );
         let files = judges::files(judge).expect("each name of NAMES has files");
         let prefix = format!("src/{judge}/");
+        let (directories, shared) =
+            judges::shared(judge).expect("each name of NAMES shares or not");
+        assert_eq!(
+            directories.is_empty() && shared.is_empty(),
+            !judges::SHARING.contains(&judge),
+            "{judge}"
+        );
         assert!(
-            files.iter().all(|path| path.starts_with(&prefix)),
+            files.iter().all(|path| path.starts_with(&prefix)
+                || shared.contains(path)
+                || directories
+                    .iter()
+                    .any(|directory| path.starts_with(&format!("{directory}/")))),
+            "{judge}: {files:?}"
+        );
+        assert!(
+            shared.iter().all(|path| files.contains(path)),
             "{judge}: {files:?}"
         );
         assert!(
@@ -2064,6 +2401,104 @@ fn a_module_inside_a_gated_function_fails_the_case_by_its_name() {
     );
 }
 
+/// `chaos_tools` returns the sorted root files of the entries of `src/tools/` whose names start with
+/// `chaos_`.
+fn chaos_tools() -> Vec<String> {
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tools");
+    let mut roots = Vec::new();
+    for entry in fs::read_dir(&tools).unwrap_or_else(|error| panic!("src/tools: {error}")) {
+        let name = entry
+            .unwrap_or_else(|error| panic!("src/tools: {error}"))
+            .file_name();
+        let Some(name) = name.to_str().filter(|name| name.starts_with("chaos_")) else {
+            continue;
+        };
+        roots.push(if name.ends_with(".rs") {
+            format!("src/tools/{name}")
+        } else {
+            format!("src/tools/{name}/mod.rs")
+        });
+    }
+    roots.sort_unstable();
+    roots
+}
+
+#[test]
+fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
+    let tools = chaos_tools();
+    assert!(tools.len() >= 10, "{tools:?}");
+    let reached = chaos_reach(&checkout, &tools).unwrap_or_else(|fault| panic!("{fault}"));
+    for judge in judges::SHARING {
+        let hashed: BTreeSet<String> = judges::files(judge)
+            .expect("a chaos judge has files")
+            .iter()
+            .map(|path| (*path).to_owned())
+            .collect();
+        let mut found = Vec::new();
+        for path in reached.difference(&hashed) {
+            found.push(format!(
+                "{path}: a chaos tool reaches it and the build script leaves it out of {judge}; put it \
+                 on CHAOS_FILES, or on PRODUCTION under a directory of CHAOS_DIRECTORIES, and add it to \
+                 frozen_paths of chaos/project.yaml"
+            ));
+        }
+        for path in hashed.difference(&reached) {
+            found.push(format!(
+                "{path}: the build script hashes it for {judge} and no chaos tool reaches it; take it \
+                 off CHAOS_FILES, or put it on TEST_ONLY under a directory of CHAOS_DIRECTORIES"
+            ));
+        }
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+}
+
+#[test]
+fn the_frozen_paths_cover_each_hashed_file_of_the_chaos_judges() {
+    let project = top().join("chaos/project.yaml");
+    let text =
+        fs::read_to_string(&project).unwrap_or_else(|error| panic!("chaos/project.yaml: {error}"));
+    let frozen: Vec<&str> = text
+        .lines()
+        .skip_while(|line| *line != "frozen_paths:")
+        .skip(1)
+        .map_while(|line| line.strip_prefix("  - "))
+        .collect();
+    assert!(frozen.len() >= 5, "{frozen:?}");
+    let mut found = Vec::new();
+    for judge in judges::SHARING {
+        for path in judges::files(judge).expect("a chaos judge has files") {
+            let below = format!("{}/{path}", judges::PACKAGE);
+            let covered = frozen
+                .iter()
+                .any(|entry| *entry == below || (entry.ends_with('/') && below.starts_with(entry)));
+            if !covered {
+                found.push(format!(
+                    "{below}: {judge} hashes it and frozen_paths of chaos/project.yaml leaves it out"
+                ));
+            }
+        }
+    }
+    for entry in &frozen {
+        let Some(path) = entry.strip_prefix(&format!("{}/", judges::PACKAGE)) else {
+            continue;
+        };
+        let hashed = judges::SHARING.iter().any(|judge| {
+            judges::files(judge)
+                .expect("a chaos judge has files")
+                .iter()
+                .any(|file| *file == path || (path.ends_with('/') && file.starts_with(path)))
+        });
+        if !hashed {
+            found.push(format!(
+                "{entry}: frozen_paths of chaos/project.yaml names it and no chaos judge hashes a file there"
+            ));
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
 fn top() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -2215,12 +2650,19 @@ fn a_tree_digest_stops_where_the_build_script_stops() {
     let package = judges::PACKAGE;
     let home = format!("{package}/src/{judge}");
 
+    let plain = format!("{package}/src/selector");
     let empty = Scratch::new();
-    io_at(empty.digest(judge), &empty, "crates", libc::ENOENT);
-    fs::create_dir_all(empty.0.join(&home)).expect("directories");
-    entry_at(empty.digest(judge), &empty, &home);
-    empty.put(&format!("src/{judge}/only_tests.rs"), b"");
-    entry_at(empty.digest(judge), &empty, &home);
+    io_at(empty.digest("selector"), &empty, "crates", libc::ENOENT);
+    fs::create_dir_all(empty.0.join(&plain)).expect("directories");
+    entry_at(empty.digest("selector"), &empty, &plain);
+    empty.put("src/selector/only_tests.rs", b"");
+    entry_at(empty.digest("selector"), &empty, &plain);
+
+    let (hollow, _) = planted(judge);
+    fs::remove_dir_all(hollow.0.join(&home)).expect("the judge's directory is removed");
+    io_at(hollow.digest(judge), &hollow, &home, libc::ENOENT);
+    fs::create_dir(hollow.0.join(&home)).expect("a directory");
+    entry_at(hollow.digest(judge), &hollow, &home);
 
     let (linked, _) = planted(judge);
     symlink("mod.rs", linked.0.join(&home).join("link.rs")).expect("a link");
@@ -2245,12 +2687,16 @@ fn a_tree_digest_stops_where_the_build_script_stops() {
         entry_at(moved.digest(judge), &moved, above);
     }
 
-    let outside: Vec<&str> = judges::files(judge)
-        .expect("a judge has files")
-        .iter()
-        .copied()
-        .filter(|path| !path.starts_with(&format!("src/{judge}/")))
-        .collect();
+    let (directories, outside) = judges::shared(judge).expect("a judge shares or not");
+    assert!(!directories.is_empty() && !outside.is_empty());
+    for directory in directories {
+        let (moved, _) = planted(judge);
+        let below = format!("{package}/{directory}");
+        let real = moved.0.join("real");
+        fs::rename(moved.0.join(&below), &real).expect("the directory moves");
+        symlink(&real, moved.0.join(&below)).expect("a link");
+        entry_at(moved.digest(judge), &moved, &below);
+    }
     for path in outside {
         let below = format!("{package}/{path}");
         let (absent, _) = planted(judge);
