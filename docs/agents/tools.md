@@ -420,7 +420,6 @@ the tree, and a port's own script is listed until the change that deletes it.
 
 | Rust module | File that stays: Python, lane script, launcher or a Rust module of another crate | Rules held in both |
 | --- | --- | --- |
-| `crates/kestrike-tools/src/acceptance/lane.rs` | `scripts/verify-receipts.py` | The command the lane adapter starts and what it reads of that command's output: the words `credit --job <job> --evidence <evidence> --revision <revision> --receipt <receipt> --read-only`, followed by `--module <module>` for a module that is not empty, behind the verifier's path, started by the adapter's interpreter in the checkout's top with the caller's variables less `GITHUB_STEP_SUMMARY`; the report on the first line of standard output, decoded with replacement, read as the verifier's report where it is an object that holds `obligations`, whatever else it holds, and otherwise refused as `verify-receipts credited nothing (exit <status>): <crash>; <last line of standard error>`, where `<crash>` is an object's `crash` member (`None` where it holds none), the line itself where it is no object, or `no report` for an empty line; ahead of both, a first line nested deeper than `json::MAX_DEPTH` levels is the fault `the report of verify-receipts credit nests deeper than <limit> levels`, which names the depth alone. With `crates/kestrike-tools/src/acceptance/verdict.rs`, whose `lane_verdict` reads the report's shape: `blocked` as an object from a record id to that record's withheld values; `obligations` as the records the credit judged; and `refusals`, each an object with `code`, `reason` and `record`: a refusal applies to a record where its `record` is absent, is `null` or equals the record's id, and the verifier also writes other values there, such as the label of a lane that no record names or the name of a census surface. `missing` is the acceptance judge's own entry for a lane it refused, which `lane_verdict` reads ahead of the report's members; the verifier writes none. |
 | `crates/kestrike-tools/src/chaos_replay/` | `chaos/harness/run_scenario.py` | The judge's wait and argument vector and what its exit and receipt mean: `JUDGE_WAIT` in the Rust module and `JUDGE_WAIT_S` in the Python file, 600 seconds; the outcome of each exit, `expected` in the Rust module and `OUTCOMES` in the Python file (0 `held`, 1 `broken`, 2 `invalid`, 3 `incomplete`); a judge's argument vector, `python3 -I -B <judge file> <row> --evidence <evidence> --receipt <receipt>`, which the Python file starts with its own interpreter; and the rule text a broken receipt's detail holds, the row's `control.expect` as a substring of `key.detail` where that detail is a string; the Python file refuses a detail of another kind, and the Rust module also finds the rule as an exact member of a list detail or a key of an object detail. |
 | `crates/kestrike-tools/src/classify_atomics/files.rs` | `scripts/classify-atomics.py` | Only entries containing `*` expand; others keep their spelling. Each glob lists matches in component order, excluding `_tests.rs`, `_bench.rs` and `_model.rs`, also before a final line feed. Recursive descent checks linked directories but does not enter them. A failed directory status of `ENOENT`, `ENOTDIR`, `ELOOP` or `EBADF` reads as absent. Permission denial on the initial status check of the top ends expansion with an error. A denied status on a literal component skips that branch. A denial while opening a listing or probing a wildcard sibling ends that listing; matches from other listings survive. Names use UTF-8 with surrogate escapes; Python uses its filesystem encoding. Where a selector needs the type of an entry whose joined path reaches `PATH_MAX` bytes, the library probes the full path and returns its error. Python can use a type supplied by the listing and skip that probe. Other I/O errors carry the path and cause. Non-text entries and invalid or absolute glob patterns end the reading. The library stops at 128 selector components or 128 directories below the top; the script's recursion limit depends on its call frames. Private and `pub(super)` declarations reach the module and parent trees respectively; other public forms, including `pub(in crate::inner)`, reach the crate. The word boundary after `pub` follows the regex library's Unicode release. |
 | `crates/kestrike-tools/src/classify_atomics/pattern.rs` | `scripts/classify-atomics.py` | In a wildcard component a star matches any run of code points, a question mark one, and a bracket class one of its members or, after `!`, one outside the class. A descending range ends expansion before lookup. |
@@ -715,8 +714,8 @@ production source files, the files of `src/<judge>/`, and compiled into the bina
 host for one commit's files and changes only when one of those files, or the set the build script
 hashes, does; it covers neither another
 judge's module, the shared modules at the crate's root, a tool's root, the dependencies Cargo resolved,
-the toolchain nor the built image. The judges are `acceptance`, `hardware_lane`, `hit_gate`,
-`measurement_frame`, `readiness`, `recovery_packages`, `selector` and `sizing_worksheet`;
+the toolchain nor the built image. The judges are `acceptance`, `control_text`, `hardware_lane`, `hit_gate`,
+`measurement_frame`, `readiness`, `recovery_packages`, `selector`, `sizing_worksheet` and `verify_receipts`;
 `judges::digest` of `crates/kestrike-tools/src/judges.rs` gives a judge's digest by its name, and
 `LC_ALL=C sha256sum <the paths judges::files gives, in its order> | sha256sum` in `crates/kestrike-tools`
 prints it again, followed by two spaces and `-`. A file of a judge's directory that test code alone reads carries one of four left-out
@@ -736,6 +735,18 @@ trims from a watched path, so the watch line would name another file: the messag
 asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
+
+A lane's `judge_sha256` in a receipt of the acceptance judge is one digest over two judges, the
+verifier's module and the module of its walk: the SHA-256 of the line `<digest>  control_text` and the
+line `<digest>  verify_receipts`, each ended by a line feed, which `lane_judge` of
+`crates/kestrike-tools/src/acceptance/lane.rs` gives. The lane's child is the tool `verify-receipts`
+of the judge's own image, started as `/proc/self/exe <top> verify-receipts credit --job <job>
+--evidence <evidence> --revision <revision> --receipt <receipt> --read-only`, followed by
+`--module <module>` for a module that is not empty, so the digests the judge's build holds are those
+of the sources the child runs. The case `the_words_of_a_start_are_words_the_verifiers_credit_takes`
+of `crates/kestrike-tools/src/acceptance/lane_tests.rs` gives those words to the verifier's own entry.
+A module of a judge's directory may stand under `#[cfg(target_os = "linux")]`, which the walk of
+`judge_digests` reads as production, and a test module under `#[cfg(all(test, target_os = "linux"))]`.
 
 ## The bounded start
 

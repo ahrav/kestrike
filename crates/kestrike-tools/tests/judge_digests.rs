@@ -66,7 +66,8 @@ impl fmt::Display for Refusal {
             Form::Unread => "the file is no UTF-8 or does not lex",
             Form::Body => "a `mod` item with a body stands under no `#[cfg(test)]`",
             Form::Cfg => {
-                "a `cfg` other than `cfg(test)` stands on a `mod` item, or other than `cfg(test)` and \
+                "a `cfg` other than `cfg(test)`, `cfg(all(test, target_os = \"linux\"))` and \
+                 `cfg(target_os = \"linux\")` stands on a `mod` item, or other than those and \
                  `cfg(not(test))` on an item or statement that holds an include"
             }
             Form::CfgAttr => {
@@ -226,13 +227,45 @@ impl<'a> Walk<'a> {
             .then(|| self.spelled(first).trim_start_matches("r#"))
     }
 
+    fn linux(&self, predicate: &[usize]) -> bool {
+        matches!(predicate, [name, equals, value]
+            if self.named(*name, "target_os")
+                && self.is(*equals, "=")
+                && self.string(*value) == Some("linux"))
+    }
+
+    /// `cfg_test` holds for `test`, `cfg(test)` and `cfg(all(test, target_os = "linux"))`.
     fn cfg_test(&self, brackets: usize) -> bool {
         match self.inside(brackets) {
             [test] => self.named(*test, "test"),
             [cfg, predicate] => {
                 self.named(*cfg, "cfg")
                     && self.bracket(*predicate) == Some(Bracket::Parenthesis)
-                    && matches!(self.inside(*predicate), [test] if self.named(*test, "test"))
+                    && match self.inside(*predicate) {
+                        [test] => self.named(*test, "test"),
+                        [all, both] => {
+                            self.named(*all, "all")
+                                && self.bracket(*both) == Some(Bracket::Parenthesis)
+                                && matches!(self.inside(*both), [test, comma, rest @ ..]
+                                    if self.named(*test, "test")
+                                        && self.is(*comma, ",")
+                                        && self.linux(rest))
+                        }
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    /// `cfg_linux` holds for `cfg(target_os = "linux")`, under which an item is production on the
+    /// host of the judges.
+    fn cfg_linux(&self, brackets: usize) -> bool {
+        match self.inside(brackets) {
+            [cfg, predicate] => {
+                self.named(*cfg, "cfg")
+                    && self.bracket(*predicate) == Some(Bracket::Parenthesis)
+                    && self.linux(self.inside(*predicate))
             }
             _ => false,
         }
@@ -427,7 +460,7 @@ impl<'a> Walk<'a> {
                         open.push(range.start..holder_end);
                     }
                     tests.push(range);
-                } else if self.cfg_not_test(brackets) {
+                } else if self.cfg_not_test(brackets) || self.cfg_linux(brackets) {
                 } else if self.attribute(brackets) == Some("cfg") {
                     guards.push((range, Form::Cfg));
                 } else if self.attribute(brackets) == Some("cfg_attr") {
@@ -554,6 +587,7 @@ impl<'a> Walk<'a> {
             }
             match self.attribute(brackets) {
                 Some("path") => path = Some(self.path(brackets).ok_or((line, Form::Argument))?),
+                Some("cfg") if self.cfg_linux(brackets) => {}
                 Some("cfg") => return Err((line, Form::Cfg)),
                 Some("cfg_attr") => return Err((line, Form::CfgAttr)),
                 _ => {}
@@ -957,11 +991,12 @@ fn each_digest_is_derived_again_from_the_checkout() {
 }
 
 #[test]
-fn the_table_names_the_eight_judges_with_ordered_paths_under_each() {
+fn the_table_names_the_ten_judges_with_ordered_paths_under_each() {
     assert_eq!(
         NAMES,
         [
             "acceptance",
+            "control_text",
             "hardware_lane",
             "hit_gate",
             "measurement_frame",
@@ -969,6 +1004,7 @@ fn the_table_names_the_eight_judges_with_ordered_paths_under_each() {
             "recovery_packages",
             "selector",
             "sizing_worksheet",
+            "verify_receipts",
         ]
     );
     for judge in NAMES {
@@ -1298,6 +1334,39 @@ const ROWS: &[Row] = &[
         files: &[("mod.rs", b"#[cfg(not(test))]\nmod a;\n"), ("a.rs", b"")],
         outcome: Err(("mod.rs", 2, Form::Cfg)),
         control: Some("a module under cfg(test)"),
+    },
+    Row {
+        name: "a module under the Linux cfg is walked",
+        files: &[("mod.rs", b"#[cfg(target_os = \"linux\")]\nmod a;\n"), ("a.rs", b"")],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a module under another target_os",
+        files: &[("mod.rs", b"#[cfg(target_os = \"macos\")]\nmod a;\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 2, Form::Cfg)),
+        control: Some("a module under the Linux cfg is walked"),
+    },
+    Row {
+        name: "a module under cfg(test) and the Linux cfg is passed over",
+        files: &[("mod.rs", b"#[cfg(all(test, target_os = \"linux\"))]\nmod a;\n"), ("a.rs", b"")],
+        outcome: Ok(&["mod.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a module under all of the Linux cfg alone",
+        files: &[("mod.rs", b"#[cfg(all(target_os = \"linux\"))]\nmod a;\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 2, Form::Cfg)),
+        control: Some("a module under cfg(test) and the Linux cfg is passed over"),
+    },
+    Row {
+        name: "an item under the Linux cfg that holds an include is walked",
+        files: &[
+            ("mod.rs", b"#[cfg(target_os = \"linux\")]\nfn t() { include_str!(\"t.json\"); }\n"),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "t.json"]),
+        control: None,
     },
     Row {
         name: "a path attribute on a module",
