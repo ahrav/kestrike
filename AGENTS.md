@@ -27,7 +27,7 @@ block device.
   assertions and overflow checks stay on. The library and simulation tests
   then run several times faster, and a change of the values rebuilds the
   affected artifacts. Put the values on those commands only and do not export
-  them for the shell: the hardware lane, `scripts/reproduce-test.py`,
+  them for the shell: the hardware lane, the tool `reproduce-test`,
   `scripts/scan-barriers.py` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
   own recipe (`docs/agents/ci.md`), and use the plain dev profile when
