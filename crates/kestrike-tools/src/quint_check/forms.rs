@@ -219,7 +219,7 @@ pub(super) fn instance(
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
     let bindings = format!("BOUND = {}", setting(case, "BOUND", bound));
-    module_texts(case, source, family, main, &bindings, frame)
+    framed(case, source, family, &bindings, frame)
 }
 
 /// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `<family>Case`.
