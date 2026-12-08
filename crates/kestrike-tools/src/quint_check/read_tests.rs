@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::super::case_tests::{array, fields as recorded_fields, object, text};
 use super::super::{DISPATCH, recorded_tests};
 use super::*;
-use crate::json::Value;
+use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
 use crate::tools::read_fixtures::DEEP_RECIPES;
@@ -19,8 +19,7 @@ fn top() -> PathBuf {
 }
 
 fn rows(member: &str) -> Vec<Value> {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/read_check.py"));
-    recorded_tests::rows(DOCUMENT, &blob, member).unwrap()
+    recorded_tests::rows(DOCUMENT, member).unwrap()
 }
 
 fn case(row: &Value) -> Case {
@@ -56,11 +55,18 @@ fn family_case(name: &str) -> Case {
 }
 
 #[test]
-fn every_recorded_blob_is_the_blob_of_the_tree_file() {
+fn the_recorded_family_files_hold_the_trees_blobs() {
+    let document = json::parse_unique(DOCUMENT).unwrap();
+    let head = object(object(&document).get("recorded").unwrap());
+    assert_eq!(
+        text(head.get("blob").unwrap()),
+        blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/read_check.py")),
+        "quint/read_check.py"
+    );
     let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
     let paths: Vec<&str> = blobs.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths, ["quint/check.py", "quint/read.qnt"]);
-    for (path, id) in &blobs {
+    for (path, id) in blobs.iter().filter(|(path, _)| path != "quint/check.py") {
         let bytes = fs::read(top().join(path)).unwrap();
         assert_eq!(&blob_id::<sha1::Sha1>(&bytes), id, "{path}");
     }

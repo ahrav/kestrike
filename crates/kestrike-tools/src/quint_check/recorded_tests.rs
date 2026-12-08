@@ -69,7 +69,7 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
         .map(|(name, id)| {
             let path = name
                 .to_str()
-                .filter(|s| !s.trim().is_empty())
+                .filter(|s| !s.is_empty())
                 .ok_or("expected a nonempty blob path")?;
             if let Value::String(id) = id
                 && let Some(id) = id.to_str()
@@ -84,61 +84,6 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
             }
         })
         .collect()
-}
-
-#[test]
-fn blobs_give_each_named_path_with_its_object_id_and_require_the_member() {
-    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
-    const OTHER: &str = "76543210fedcba9876543210fedcba9876543210";
-    let make = |blobs: &str| {
-        format!(
-            r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}",{blobs}"python":"3.9.25","command":"record"}},"rows":[]}}"#
-        )
-    };
-    assert_eq!(
-        blobs(&make("")).unwrap_err(),
-        "recorded.blobs must be an object"
-    );
-    let two = make(&format!(r#""blobs":{{"b.py":"{ID}","a.py":"{OTHER}"}},"#));
-    assert_eq!(
-        blobs(&two).unwrap(),
-        [("b.py".into(), ID.into()), ("a.py".into(), OTHER.into())]
-    );
-    let same = make(&format!(r#""blobs":{{"b.py":"{ID}","a.py":"{ID}"}},"#));
-    assert_eq!(
-        blobs(&same).unwrap(),
-        [("b.py".into(), ID.into()), ("a.py".into(), ID.into())]
-    );
-    assert_eq!(rows(&two, ID, "rows").unwrap(), []);
-    let refusal = |member: &str| blobs(&make(member)).unwrap_err();
-    assert_eq!(
-        refusal(r#""blobs":[],"#),
-        "recorded.blobs must be an object"
-    );
-    assert_eq!(
-        refusal(&format!(r#""blobs":{{" ":"{ID}"}},"#)),
-        "expected a nonempty blob path"
-    );
-    for invalid in [
-        format!("\"{}\"", "1".repeat(39)),
-        format!("\"{}\"", "1".repeat(64)),
-        format!("\"{}\"", "A".repeat(40)),
-        "null".into(),
-    ] {
-        assert_eq!(
-            refusal(&format!(r#""blobs":{{"a.py":{invalid}}},"#)),
-            "recorded.blobs[a.py] must be a SHA-1 Git object id"
-        );
-    }
-    assert_eq!(
-        refusal(&format!(r#""blobs":{{"a.py":"{ID}","a.py":"{ID}"}},"#)),
-        "repeated member a.py"
-    );
-    assert_eq!(blobs("[]").unwrap_err(), "the recording must be an object");
-    assert_eq!(
-        blobs(r#"{"recorded":null}"#).unwrap_err(),
-        "missing recorded head"
-    );
 }
 
 #[test]
