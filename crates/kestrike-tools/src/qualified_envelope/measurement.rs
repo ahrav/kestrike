@@ -240,6 +240,22 @@ impl<'a> Basis<'a> {
         }
     }
 
+    /// A refused basis reports its first gap with the measurement path.
+    pub(super) fn at(
+        measured: &'a Value,
+        domain: Domain,
+        path: &Text,
+    ) -> Result<Self, super::Refusal> {
+        Self::new(measured, domain).map_err(|gaps| {
+            let first = gaps.first().expect("a refused basis holds a gap");
+            super::Refusal::Sentence(text!(path, ": ", first))
+        })
+    }
+
+    pub(super) fn get(&self, key: &str) -> Option<&Value> {
+        self.measured.get(key)
+    }
+
     pub fn domain(&self) -> Domain {
         self.domain
     }

@@ -992,3 +992,163 @@ fn the_child_starts_with_sigxfsz_at_its_default_under_a_caller_that_ignores_it()
         "the supervised child holds SIGXFSZ at its default"
     );
 }
+
+fn timed_in(
+    scratch: &Scratch,
+    interrupt: &Interrupt,
+    argv: &[OsString],
+    limit: Option<Duration>,
+    held: &mut dyn FnMut(&Child),
+) -> Result<super::Timed, Stop> {
+    super::timed(
+        interrupt,
+        argv,
+        &scratch.0.join("out"),
+        &scratch.0.join("err"),
+        Some(&scratch.0),
+        &environ(scratch),
+        limit,
+        held,
+    )
+}
+
+#[test]
+fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
+    let scratch = Scratch::new("test-run-expiry");
+    let mut pinned = None;
+    let begun = Instant::now();
+    let outcome = timed_in(
+        &scratch,
+        &Interrupt::new(),
+        &words(&[
+            "/usr/bin/env",
+            "--default-signal=TERM",
+            "/usr/bin/sleep",
+            "60",
+        ]),
+        Some(Duration::from_millis(200)),
+        &mut |child| pinned = Some(Pinned::child(child)),
+    );
+    assert!(matches!(outcome, Ok(super::Timed::Expired)), "{outcome:?}");
+    assert!(begun.elapsed() >= Duration::from_millis(200));
+    assert!(
+        begun.elapsed() < super::GRACE,
+        "SIGTERM ends the sleep at once"
+    );
+    assert!(
+        pinned.expect("the hook ran").reaped(),
+        "timed reaped the leader"
+    );
+}
+
+/// `Duration::MAX` overflows the deadline calculation; `timed` still returns the leader's exit status.
+#[test]
+fn a_leader_that_exits_within_the_limit_gives_its_status() {
+    let scratch = Scratch::new("test-run-within");
+    for limit in [Duration::from_secs(60), Duration::MAX] {
+        let outcome = timed_in(
+            &scratch,
+            &Interrupt::new(),
+            &words(&["/bin/sh", "-c", "/usr/bin/sleep 0.2; exit 7"]),
+            Some(limit),
+            &mut |_| (),
+        );
+        assert!(
+            matches!(outcome, Ok(super::Timed::Within(Supervised::Exited(7)))),
+            "{limit:?}: {outcome:?}"
+        );
+    }
+}
+
+/// The hook waits for the leader to exit before `timed` reads its state, so the read observes the exit
+/// despite the zero limit.
+#[test]
+fn a_leader_the_last_read_finds_ended_is_an_exit_past_the_limit() {
+    let scratch = Scratch::new("test-run-ended");
+    let outcome = timed_in(
+        &scratch,
+        &Interrupt::new(),
+        &words(&["/bin/sh", "-c", "exit 5"]),
+        Some(Duration::ZERO),
+        &mut |child| assert!(ends(&Pinned::child(child)), "the leader exits"),
+    );
+    assert!(
+        matches!(outcome, Ok(super::Timed::Within(Supervised::Exited(5)))),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_signal_recorded_by_the_limit_refuses_ahead_of_expiry() {
+    let scratch = Scratch::new("test-run-signal-limit");
+    for recorded in [true, false] {
+        let interrupt = Interrupt::new();
+        if recorded {
+            interrupt.record(libc::SIGTERM);
+        }
+        let outcome = timed_in(
+            &scratch,
+            &interrupt,
+            &words(&["/usr/bin/sleep", "60"]),
+            Some(Duration::ZERO),
+            &mut |_| (),
+        );
+        if recorded {
+            assert_eq!(outcome.err(), Some(Stop::interrupted(libc::SIGTERM)));
+        } else {
+            assert!(matches!(outcome, Ok(super::Timed::Expired)), "{outcome:?}");
+        }
+    }
+}
+
+fn reread_in(scratch: &Scratch, reads_again: bool) -> Result<super::Timed, Stop> {
+    let pinned = std::cell::OnceCell::new();
+    let go = scratch.0.join("go");
+    super::timed_with(
+        &Interrupt::new(),
+        &words(&[
+            "/bin/sh",
+            "-c",
+            "end=$(($(/usr/bin/date +%s) + 60)); until [ -e go ]; do \
+             [ \"$(/usr/bin/date +%s)\" -lt \"$end\" ] || exit 9; /usr/bin/sleep 0.01; done; exit 7",
+        ]),
+        &scratch.0.join("out"),
+        &scratch.0.join("err"),
+        Some(&scratch.0),
+        &environ(scratch),
+        Some(Duration::ZERO),
+        &mut |child| {
+            pinned
+                .set(Pinned::child(child))
+                .expect("the hook runs once");
+        },
+        &mut |pid| {
+            File::create_new(&go)?;
+            assert!(
+                ends(pinned.get().expect("the hook ran")),
+                "the leader exits"
+            );
+            if reads_again {
+                crate::process::leader(pid)
+            } else {
+                Ok(Leader::Running)
+            }
+        },
+    )
+}
+
+/// The zero limit ends the wait at its first read, while the leader still waits for the file `go`.
+/// The further read creates `go` and waits for the leader's exit before it reads the state, so the
+/// exit falls behind the cutoff and between the two reads. The control arm waits for the same exit
+/// and returns `Leader::Running` in place of the further read. A leader that finds no `go` within
+/// 60 s exits 9, so a wait that loses its limit ends the case with that status.
+#[test]
+fn a_leader_that_exits_behind_the_last_sample_gives_its_exit() {
+    let read = reread_in(&Scratch::new("test-run-reread"), true);
+    assert!(
+        matches!(read, Ok(super::Timed::Within(Supervised::Exited(7)))),
+        "{read:?}"
+    );
+    let sampled = reread_in(&Scratch::new("test-run-sampled"), false);
+    assert!(matches!(sampled, Ok(super::Timed::Expired)), "{sampled:?}");
+}
