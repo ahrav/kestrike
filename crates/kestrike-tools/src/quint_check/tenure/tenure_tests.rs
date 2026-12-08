@@ -700,10 +700,17 @@ fn equal_model_blobs_hold_a_row_to_its_model_digest_and_other_blobs_pass_it_over
         row_holds(&case, &wrong_model, &source.0, same),
         Err("stray: tenure.qnt differs from its recorded digest".into())
     );
-    let same = other_blob(&file, &another).is_none();
-    assert_eq!(row_holds(&case, &wrong_model, &source.0, same), Ok(()));
+    let changed = MADE.replace("used(): int = 1", "used(): int = 3");
+    let changed = made_source("tenure-blobs-changed", &changed);
     assert_eq!(
-        row_holds(&case, &wrong(&row, "case.qnt"), &source.0, same),
+        DISPATCH.inputs(&case, &changed.0).unwrap_err().to_string(),
+        "stray: mutation target is not unique"
+    );
+    let same = other_blob(&changed.0.join("tenure.qnt"), &recorded).is_none();
+    assert!(!same);
+    assert_eq!(row_holds(&case, &wrong_model, &changed.0, same), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong(&row, "case.qnt"), &changed.0, same),
         Err("stray: case.qnt differs from its recorded digest".into())
     );
     let skipped = |same| passes_over(same, "control", "the digest", &Value::Null);
