@@ -1732,23 +1732,66 @@ fn the_provisioned_record_shares_the_read_of_the_evidence_entry_it_leads_to() {
 
 #[test]
 fn two_names_of_one_fifo_are_each_read_on_their_own() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::{Duration, Instant};
+
     let scratch = Scratch::new("genmc-judgment-fifo-names");
     let evidence = private_directory(&scratch, "evidence");
-    fifo_at(&evidence.join("genmc-a.exit"));
-    fs::hard_link(evidence.join("genmc-a.exit"), evidence.join("genmc-b.exit"))
-        .expect("the hard link is made");
-    let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
-    let mut read = Vec::new();
+    let first = evidence.join("genmc-a.exit");
+    fifo_at(&first);
+    fs::hard_link(&first, evidence.join("genmc-b.exit")).expect("the hard link is made");
+
+    // This read end gives both writers a partner before the judgment starts its read.
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&first)
+        .expect("the FIFO opens for reading");
+    let queued_bytes = || {
+        let mut count: libc::c_int = 0;
+        // SAFETY: FIONREAD writes one c_int through the pointer to count, which lives for the call.
+        let result = unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &raw mut count) };
+        assert_eq!(result, 0, "FIONREAD: {}", std::io::Error::last_os_error());
+        count
+    };
+    let mut found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
     for (name, bytes) in [("genmc-a.exit", "0\n"), ("genmc-b.exit", "42\n")] {
-        let writer = Fed::new(&evidence.join(name), bytes.as_bytes().to_vec());
-        read.push(found.strict(name));
-        writer.ended();
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(evidence.join(name))
+            .expect("the FIFO opens for writing");
+        writer
+            .write_all(bytes.as_bytes())
+            .expect("the FIFO is written");
+        let (send, receive) = mpsc::channel();
+        let judgment = std::thread::spawn(move || {
+            let read = found.strict(name);
+            let _ = send.send((found, read));
+        });
+        // The judgment's blocking open needs a writer. Once it drains the payload, close the
+        // writer so its read reaches EOF.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (next, read) = loop {
+            if queued_bytes() == 0 {
+                drop(writer);
+                break receive
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("the judgment finishes reading the FIFO");
+            }
+            match receive.recv_timeout(Duration::from_millis(1)) {
+                Ok(result) => break result,
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                Err(error) => panic!("{name}: judgment did not drain the FIFO: {error}"),
+            }
+        };
+        judgment.join().expect("the judgment thread ends");
+        assert_eq!(read.expect("the FIFO reads"), bytes, "{name}");
+        assert_eq!(queued_bytes(), 0, "{name}: the judgment drained the FIFO");
+        found = next;
     }
-    let read: Vec<String> = read
-        .into_iter()
-        .map(|read| read.expect("the FIFO reads"))
-        .collect();
-    assert_eq!(read, ["0\n", "42\n"]);
     for name in ["genmc-a.exit", "genmc-b.exit"] {
         assert!(
             !found.is_file(name).expect("the entry is looked up"),
