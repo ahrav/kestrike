@@ -20,6 +20,115 @@ const SCRIPT: &str = "scripts/rust-lane.sh";
 const BUILD: &str = "    Finished `test` profile\n";
 const BUILD_CALL: &str = "encoded unset +1.99.0 test --locked -p kestrike --lib --no-run";
 
+fn step_text(job: &str, lane: &str) -> Result<String, String> {
+    let lines = workflow::lines(job);
+    let indentation = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let indent = indentation(line);
+        let Some(value) = line[indent..].strip_prefix("run: ") else {
+            continue;
+        };
+        let step = if value.starts_with(['|', '>']) {
+            let mut body: Vec<&str> = lines[index + 1..]
+                .iter()
+                .map(String::as_str)
+                .take_while(|below| below.trim().is_empty() || indentation(below) > indent)
+                .collect();
+            while body.last().is_some_and(|last| last.trim().is_empty()) {
+                body.pop();
+            }
+            let words: Vec<&str> = body.iter().map(|part| part.trim()).collect();
+            let first = body.first().map_or(0, |first| indentation(first));
+            let sound = if value != ">-" {
+                Err("the run block is no `>-` block")
+            } else if words.iter().any(|part| part.is_empty()) {
+                Err("a blank line stands inside the run block")
+            } else if body.iter().any(|part| indentation(part) != first) {
+                Err("a continuation line is indented other than the block's first line")
+            } else {
+                Ok(())
+            };
+            let words: Vec<&str> = words.into_iter().filter(|part| !part.is_empty()).collect();
+            (words.join(" "), sound)
+        } else {
+            (value.to_owned(), Ok(()))
+        };
+        if workflow::lane_calls(&step.0).any(|called| called == lane) {
+            found.push(step);
+        }
+    }
+    let [(text, sound)] = <[_; 1]>::try_from(found)
+        .map_err(|found| format!("{} run blocks start the lane", found.len()))?;
+    sound.map(|()| text).map_err(str::to_owned)
+}
+
+#[test]
+fn a_fis_run_block_with_a_blank_line_or_an_uneven_continuation_is_refused() {
+    let job = |run: &[&str]| {
+        let head = "    steps:\n      - name: FIS qualification episodes\n";
+        format!("{head}{}\n      - name: Evidence\n", run.join("\n"))
+    };
+    let (open, first, second) = (
+        "        run: >-",
+        "          exec timeout --kill-after=900s 225m",
+        "          bash scripts/rust-lane.sh fis",
+    );
+    let folded = "exec timeout --kill-after=900s 225m bash scripts/rust-lane.sh fis";
+    for sound in [
+        &[open, first, second][..],
+        &[open, first, second, "", "   "],
+        &[&format!("        run: {folded}")],
+    ] {
+        assert_eq!(step_text(&job(sound), "fis"), Ok(folded.to_owned()));
+    }
+    let deeper = format!("  {second}");
+    for (refused, refusal) in [
+        (
+            &[open, first, "", second][..],
+            "a blank line stands inside the run block",
+        ),
+        (
+            &[open, first, "   ", second],
+            "a blank line stands inside the run block",
+        ),
+        (
+            &[open, first, &deeper],
+            "a continuation line is indented other than the block's first line",
+        ),
+        (
+            &[open, first, &second[1..]],
+            "a continuation line is indented other than the block's first line",
+        ),
+        (
+            &["        run: |", first, second],
+            "the run block is no `>-` block",
+        ),
+        (
+            &["        run: >", first, second],
+            "the run block is no `>-` block",
+        ),
+        (
+            &[
+                open,
+                first,
+                "          bash scripts/rust-lane.sh toolchains",
+            ],
+            "0 run blocks start the lane",
+        ),
+        (
+            &[open, first, second, open, first, second],
+            "2 run blocks start the lane",
+        ),
+    ] {
+        assert_eq!(
+            step_text(&job(refused), "fis"),
+            Err(refusal.to_owned()),
+            "{refused:?}"
+        );
+    }
+}
+
 #[test]
 fn cancelled_fis_step_leaves_no_process() {
     let fis = Fis::new(concat!(
@@ -28,11 +137,8 @@ fn cancelled_fis_step_leaves_no_process() {
         "echo 'fixture campaign started'\necho \"$$\" >> \"$STUB_PIDS\"\nwhile :; do sleep 0.1; done\n",
     ));
     let jobs = workflow::workflow_jobs(&workflow::read(HARDWARE_WORKFLOW));
-    let mut steps = workflow::run_values(jobs.get("fis"))
-        .into_iter()
-        .filter(|run| workflow::lane_calls(run).any(|lane| lane == "fis"));
-    let run = steps.next().expect("the FIS step has a run command");
-    assert!(steps.next().is_none(), "the FIS step has one run command");
+    let run = step_text(jobs.get("fis"), "fis")
+        .unwrap_or_else(|refusal| panic!("the FIS step: {refusal}"));
     let form =
         Regex::new(r"\Aexec timeout --kill-after=[0-9]+s [0-9]+m bash scripts/rust-lane\.sh fis\z")
             .unwrap();
