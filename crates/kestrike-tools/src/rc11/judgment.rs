@@ -86,6 +86,7 @@ impl From<Error> for Failure {
             Error::Value(text) => Self::Malformed(class("ValueError", &text)),
             Error::Runtime(text) => Self::Malformed(class("RecursionError", &text)),
             Error::Index(text) => Self::Malformed(class("IndexError", &text)),
+            Error::Loop(text) => Self::Crash(text),
         }
     }
 }

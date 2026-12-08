@@ -6,13 +6,11 @@
 //! The `campaign` stand-in reads the mode of the tree it archives, or of the archive it sweeps, to act out
 //! one outcome; it logs each call's arguments as a JSON array in `STANDIN_LOG`. A sweep adds 200 to each
 //! profile's `next`, and 100 to that of `slow`, and 50 fewer to its counted `runs` and passes; a seed check passes only on the archive of mode `base` and only for a
-//! seed other than 665, 666, 777 and 555. The `python3` stand-in either runs the head's staged helper,
-//! reading the tree's mode, or answers the question to it from the two sources the question passes on
-//! descriptors: the verdict texts of the helper's `RESULTS` line, and `reported` where the helper
-//! defines it. With a null text, `STANDIN_REWRITE` removes its path.
+//! seed other than 665, 666, 777 and 555. The `python3` stand-in runs the head's staged helper, reading
+//! the tree's mode.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -71,7 +69,7 @@ fn role() {
     let mut out = unsafe { File::from_raw_fd(3) };
     let code = match role.to_str() {
         Some("campaign") => campaign(&args, &mut out),
-        Some("python3") => python(&args, &mut out),
+        Some("python3") => helper(&args, &mut out),
         other => panic!("no stand-in plays {other:?}"),
     };
     let _ = out.flush();
@@ -886,24 +884,8 @@ fn seed(args: &[String], log: &Path, out: &mut File) -> i32 {
     if failing { 4 } else { 0 }
 }
 
-/// Helper lines that steer the question stand-in: count every rerun, fail each rerun's question, or
-/// hold the answer.
-pub const COUNTS_EVERY: &str = "# reported counts every rerun\n";
-pub const RAISES: &str = "# reported raises on a rerun\n";
-pub const HOLDS: &str = "# the question holds\n";
-/// A helper line that makes the question of a rerun that exited 1, a planted rerun's, raise.
-pub const RAISES_PLANTED: &str = "# reported raises on a rerun that exited 1\n";
-/// A helper line that makes the question of a rerun that exited 1 wait for its release.
-pub const HOLDS_PLANTED: &str = "# the question of a rerun that exited 1 holds\n";
-/// A helper line that makes every question set the length of its error output to 4 TiB, or to 32 MiB
-/// where the file system refuses that, and fail.
-pub const EXTENDS: &str = "# the question extends its error output\n";
-/// The first lines of a question whose imports take no module from the invoking directory.
-const UNSHADOWED: &str =
-    "import sys\nif not getattr(sys.flags, 'safe_path', False):\n    del sys.path[0]\nimport ";
-/// A helper line that reads the module's loader at its load.
-pub const READS_LOADER: &str = "HERE = __loader__.get_filename(__name__)\n";
-/// A selector line that fails every question that loads it, as a selector that raises at its load does.
+/// A selector line that ends the staged helper's start with exit 1, as a selector that raises at its
+/// load does.
 pub const BROKEN_SELECTOR: &str = "raise RuntimeError('a selector that does not load')\n";
 
 /// `results` reads the verdict texts of the staged helper's `RESULTS` line: `CODE: "TEXT"` items.
@@ -931,144 +913,6 @@ fn verdict_text(results: &[(i32, String)], code: i32) -> &str {
         .find(|(listed, _)| *listed == code)
         .map(|(_, text)| text.as_str())
         .expect("the helper words every exit it prints")
-}
-
-/// `python` answers the question to the staged helper, or runs the helper.
-fn python(args: &[String], out: &mut File) -> i32 {
-    if args.first().is_some_and(|arg| arg == "-B") {
-        match args.get(1).map(String::as_str) {
-            Some("-") => {
-                let mut asked = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut asked)
-                    .expect("the question's text is read from standard input");
-                return question(&asked, &args[2..], out);
-            }
-            Some("-c") if Path::new("linecache.py").exists() => {
-                eprintln!("Traceback (most recent call last):");
-                eprintln!("RuntimeError: a linecache of the invoking directory was imported");
-                return 1;
-            }
-            _ => {}
-        }
-    }
-    helper(args, out)
-}
-
-/// The statement of a question that serves a staged path's loads from the bytes it was sent.
-const SERVES: &str = "loader.get_data, loader.get_code = get_data, get_code\n";
-
-/// `question` answers the question `asked`, whose arguments are the helper's path, the descriptor of
-/// its source, the selector's path, the descriptor of its source, the descriptor of the rerun's last
-/// line and, for a rerun, the exit. Where `asked` holds [`SERVES`], each source is the bytes on its
-/// descriptor; otherwise it is the staged file as it stands, and a staged file that is gone fails the
-/// question as a load by name does. A steering line acts from either source. A helper that holds
-/// [`READS_LOADER`] loads only where the text of `asked` builds the module from its file's location,
-/// and a `json.py` in the stand-in's directory shadows the question's `json` unless `asked` starts
-/// with [`UNSHADOWED`]. An interpreter started with its program as an argument imports `linecache`
-/// before that program runs, so [`python`] fails such a start where the directory holds a
-/// `linecache.py`.
-fn question(asked: &str, args: &[String], out: &mut File) -> i32 {
-    let sent = |at: usize| {
-        let descriptor: i32 = args[at].parse().expect("a sent descriptor is a number");
-        assert_ne!(
-            descriptor, 3,
-            "the wrapper took descriptor 3 for the stand-in's output"
-        );
-        // SAFETY: the question passes this descriptor open to its child, and nothing else in this
-        // process owns it.
-        let mut source = unsafe { File::from_raw_fd(descriptor) };
-        let mut text = String::new();
-        source
-            .read_to_string(&mut text)
-            .expect("a sent file is read as text");
-        text
-    };
-    let (helper, selector, given_line) = (sent(1), sent(3), sent(4));
-    let (helper, selector) = if asked.contains(SERVES) {
-        (helper, selector)
-    } else {
-        match (fs::read_to_string(&args[0]), fs::read_to_string(&args[2])) {
-            (Ok(helper), Ok(selector)) => (helper, selector),
-            _ => {
-                eprintln!("Traceback (most recent call last):");
-                eprintln!("FileNotFoundError: [Errno 2] No such file or directory");
-                return 1;
-            }
-        }
-    };
-    let steered = |line: &str| helper.contains(line) || selector.contains(line);
-    let place = PathBuf::from(var("STANDIN_LOG").expect("the call log is named"))
-        .parent()
-        .expect("the log lies in the scratch directory")
-        .to_path_buf();
-    seen_replacement(&place, "question");
-    append(&place.join("helpers"), &format!("question {}\n", args[0]));
-    let planted = args.get(5).is_some_and(|code| code == "1");
-    if steered(HOLDS) || (planted && steered(HOLDS_PLANTED)) {
-        write(&place.join("question-ready"), "");
-        let release = place.join("question-release");
-        for _ in 0..600 {
-            if release.exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        write(&place.join("question-answered"), "");
-    }
-    if steered(EXTENDS) {
-        // SAFETY: `ftruncate` takes a descriptor and a length and touches no memory of the caller.
-        let extended = [1 << 42, 1 << 25]
-            .iter()
-            .any(|length| unsafe { libc::ftruncate(2, *length) } == 0);
-        assert!(extended, "the error output takes a longer length");
-        eprintln!("Traceback (most recent call last):");
-        eprintln!("MemoryError: the helper ran out");
-        return 1;
-    }
-    if Path::new("json.py").exists() && !asked.starts_with(UNSHADOWED) {
-        eprintln!("Traceback (most recent call last):");
-        eprintln!("AttributeError: module 'json' has no attribute 'dumps'");
-        return 1;
-    }
-    if steered(READS_LOADER) && !asked.contains("spec_from_file_location(") {
-        eprintln!("Traceback (most recent call last):");
-        eprintln!("AttributeError: 'NoneType' object has no attribute 'get_filename'");
-        return 1;
-    }
-    if steered(BROKEN_SELECTOR) {
-        eprintln!("Traceback (most recent call last):");
-        eprintln!("RuntimeError: a selector that does not load");
-        return 1;
-    }
-    if !helper.contains("\ndef reported(") {
-        eprintln!("Traceback (most recent call last):");
-        eprintln!("AttributeError: module 'staged_reproduce_test' has no attribute 'reported'");
-        return 1;
-    }
-    let results = results(&helper);
-    match args.get(5) {
-        None => {
-            let texts = Value::Array(vec![
-                string(verdict_text(&results, 0)),
-                string(verdict_text(&results, 1)),
-            ]);
-            say(out, &json::text(&texts));
-        }
-        Some(code) => {
-            let code: i32 = code.parse().expect("the question names an exit");
-            let line = given_line;
-            if steered(RAISES) || (planted && steered(RAISES_PLANTED)) {
-                eprintln!("Traceback (most recent call last):");
-                eprintln!("ValueError: no count");
-                return 1;
-            }
-            let counted = steered(COUNTS_EVERY)
-                || (matches!(code, 0 | 1 | 6) && line.starts_with(verdict_text(&results, code)));
-            say(out, &json::text(&Value::Bool(counted)));
-        }
-    }
-    0
 }
 
 const DETAILS: [(i32, &str); 6] = [
@@ -1135,6 +979,14 @@ fn leave_record(args: &[String], mode: &str, code: i32, line: &str) {
 /// beside that helper by its name first, as the helper does when it starts: a selector that is gone
 /// or that holds [`BROKEN_SELECTOR`] ends the rerun with exit 1 and its error, and no line.
 fn helper(args: &[String], out: &mut File) -> i32 {
+    let log =
+        PathBuf::from(var("STANDIN_PROOF_LOG").expect("STANDIN_PROOF_LOG names the proof log"));
+    let place = log
+        .parent()
+        .expect("the proof log lies in the scratch directory")
+        .to_path_buf();
+    seen_replacement(&place, "python3");
+    append(&place.join("helpers"), &format!("{}\n", args[0]));
     match fs::read_to_string(Path::new(&args[0]).with_file_name("select-tests.py")) {
         Ok(selector) if selector.contains(BROKEN_SELECTOR) => {
             eprintln!("Traceback (most recent call last):");
@@ -1156,14 +1008,6 @@ fn helper(args: &[String], out: &mut File) -> i32 {
             .map_or("", |(_, detail)| detail);
         format!("{}{detail}", verdict_text(&results, code))
     };
-    let log =
-        PathBuf::from(var("STANDIN_PROOF_LOG").expect("STANDIN_PROOF_LOG names the proof log"));
-    let place = log
-        .parent()
-        .expect("the proof log lies in the scratch directory")
-        .to_path_buf();
-    seen_replacement(&place, "python3");
-    append(&place.join("helpers"), &format!("rerun {}\n", args[0]));
     let mode = read(Path::new("mode")).trim().to_owned();
     let target = std::env::var("CARGO_TARGET_DIR").ok();
     let build = std::env::var("CARGO_BUILD_BUILD_DIR").ok();
@@ -1242,15 +1086,10 @@ fn helper(args: &[String], out: &mut File) -> i32 {
             let Ok(Value::Array(pair)) = json::parse(&rewrite) else {
                 panic!("STANDIN_REWRITE holds a pair");
             };
-            match &pair[..] {
-                [Value::String(path), Value::String(text)] => {
-                    write(Path::new(&path.to_string()), &text.to_string());
-                }
-                [Value::String(path), Value::Null] => {
-                    fs::remove_file(path.to_string()).expect("the named path is removed");
-                }
-                _ => panic!("STANDIN_REWRITE holds a path and a text or null"),
-            }
+            let [Value::String(path), Value::String(text)] = &pair[..] else {
+                panic!("STANDIN_REWRITE holds a path and a text");
+            };
+            write(Path::new(&path.to_string()), &text.to_string());
         }
     }
     let test = option(args, "--test").to_owned();
