@@ -37,7 +37,8 @@ pub(crate) use crate::host_stop_controller::listing_top as names_in;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
-/// The fixture's helper: the lines the `python3` stand-in reads, its `RESULTS` and its `reported`.
+/// The `python3` stand-in reads the `RESULTS` line for each rerun's verdict text. A case renames
+/// `reported` to make a head that lacks it.
 pub const HELPER: &str = "#!/usr/bin/env python3
 import json, os, signal, sys, time
 RESULTS = {0: \"not reproduced\", 1: \"reproduced\", 2: \"rejected input\", 3: \"build failure\", 4: \"crash\", 6: \"watchdog expiry\"}
@@ -521,7 +522,7 @@ impl Fixture {
         write(&scratch.join("gitconfig"), "");
         let mut path = standins.clone().into_os_string();
         path.push(":");
-        path.push(std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin")));
+        path.push(super::repository::host_path());
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(name, _)| {
                 let name = name.to_string_lossy();
