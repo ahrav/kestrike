@@ -111,14 +111,8 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     for (invariant, recipe, mutation) in MUTANTS {
         let name = format!("{FAMILY_NAME}-mutant-{invariant}");
-        cases.push(forms::mutant(
-            FAMILY_NAME,
-            name,
-            invariant,
-            &[recipe],
-            mutation,
-            None,
-        )?);
+        let mutant = forms::mutant(FAMILY_NAME, name, invariant, &[recipe], mutation, None)?;
+        cases.push(mutant);
     }
     let (recipe, mutation) = RESERVE_MUTANT;
     let invariant = "PromiseNeedsAllocatable";

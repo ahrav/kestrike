@@ -46,14 +46,8 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = forms::checked(FAMILY_NAME, WITNESSES, &RUNS)?;
     for (name, recipe, mutation) in MUTANTS {
         let name = format!("{FAMILY_NAME}-mutant-{name}");
-        cases.push(forms::mutant(
-            FAMILY_NAME,
-            name,
-            INVARIANT,
-            &[recipe],
-            mutation,
-            None,
-        )?);
+        let mutant = forms::mutant(FAMILY_NAME, name, INVARIANT, &[recipe], mutation, None)?;
+        cases.push(mutant);
     }
     Ok(cases)
 }

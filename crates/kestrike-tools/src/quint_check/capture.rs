@@ -136,14 +136,8 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             .map(|(_, trace)| trace.clone());
         let invariant = name.split_once('-').map_or(name, |(head, _)| head);
         let full = format!("{FAMILY_NAME}-mutant-{name}");
-        cases.push(forms::mutant(
-            FAMILY_NAME,
-            full,
-            invariant,
-            &[recipe],
-            mutation,
-            trace,
-        )?);
+        let mutant = forms::mutant(FAMILY_NAME, full, invariant, &[recipe], mutation, trace)?;
+        cases.push(mutant);
     }
     Ok(cases)
 }
