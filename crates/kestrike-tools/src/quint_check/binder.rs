@@ -89,7 +89,9 @@ const OUTCOMES: [&str; 14] = [
 
 type Edit = (&'static str, &'static str);
 
-const BROKEN: [(&str, &str, &[(&str, &str)], &[Edit]); 4] = [
+type Broken = (&'static str, &'static str, &'static [Edit], &'static [Edit]);
+
+const BROKEN: [Broken; 4] = [
     (
         "lock-gap",
         "OneLiveRecordPerVfioDevice",
@@ -164,7 +166,15 @@ const UNLINK: &str = concat!(
 const CONTROLLER: u32 = 0;
 const ENI: u32 = 1;
 
-const STATED: [(&str, &str, Expected, &str, &[Edit]); 14] = [
+type Stated = (
+    &'static str,
+    &'static str,
+    Expected,
+    &'static str,
+    &'static [Edit],
+);
+
+const STATED: [Stated; 14] = [
     (
         "rollback-only-moved",
         "RollbackOnlyMoved",
