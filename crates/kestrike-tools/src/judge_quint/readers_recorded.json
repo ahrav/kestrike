@@ -1,12 +1,12 @@
 {
  "recorded": {
-  "commit": "06098fa0b101bb7c48b7fbeefd283ee86e7b5ae3",
+  "commit": "205ff7de860a97a4f8c3d27afe4521c307ba78e8",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/readers_recorded.json",
   "blobs": {
-   "scripts/judge-quint.py": "62af46b02333106869638671dde2a6cf30d6e888",
+   "scripts/judge-quint.py": "22ccb1de66212bcf05ad67fb964527fe4f2dca46",
    "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65",
-   "scripts/test-judge-quint.py": "5c11526d3c3eac0abd77cf1506f7888b072a049a"
+   "scripts/test-judge-quint.py": "de20a7161f67358bf618cf7bd685f3a1ab6b2264"
   }
  },
  "rows": [
