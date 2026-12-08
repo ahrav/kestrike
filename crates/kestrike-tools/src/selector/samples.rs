@@ -528,6 +528,13 @@ pub(super) struct LaneRun {
     pub outcomes: String,
 }
 
+fn lane_name_of<'a>(declared: &'a Value, lane: &Value) -> Option<&'a str> {
+    test_lanes(declared)
+        .into_iter()
+        .find(|(_, held)| std::ptr::eq(*held, lane))
+        .and_then(|(name, _)| name.to_str())
+}
+
 /// `lane_run` builds `lane`'s sample run of the tests `ran`, or of its whole selection where `ran` is
 /// `None`, with each row's lines taken from `all`: the listing holds the selection, unless the lane runs
 /// among its target's ignores, beside the target's declared ignores.
@@ -540,10 +547,12 @@ pub(super) fn lane_run(
 ) -> Result<LaneRun, Error> {
     let krate = at(lane, &["crate"]).and_then(string).unwrap_or_default();
     let target = at(lane, &["target"]).and_then(string).unwrap_or_default();
-    let header = if target == krate.replace('-', "_") {
-        format!("     Running unittests src/lib.rs (target/debug/deps/{target}-0123abcd)")
-    } else {
-        format!("     Running src/{target}.rs (target/debug/deps/{target}-0123abcd)")
+    let header = match at(&SAMPLES, &["targets", &target]).and_then(string) {
+        Some(header) => header,
+        None if target == krate.replace('-', "_") => {
+            format!("     Running unittests src/lib.rs (target/debug/deps/{target}-0123abcd)")
+        }
+        None => format!("     Running src/{target}.rs (target/debug/deps/{target}-0123abcd)"),
     };
     let ignored: Vec<Text> = names(declared, &["ordinary", &krate, "ignored", &target])
         .into_iter()
@@ -551,7 +560,25 @@ pub(super) fn lane_run(
         .collect();
     let selection = selection_of(lane)?;
     let among = matches!(at(lane, &["ignored"]), Some(Value::Bool(true)));
-    let mut listed = if among { Vec::new() } else { selection.clone() };
+    let unselected =
+        lane_name_of(declared, lane).and_then(|name| at(&SAMPLES, &["unselected", name]));
+    let mut listed: Vec<Text> = Vec::new();
+    if let Some(unselected) = unselected {
+        if matches!(at(unselected, &["required"]), Some(Value::Bool(true))) {
+            listed.extend(
+                names(
+                    declared,
+                    &["ordinary", &krate, "required", &target, "tests"],
+                )
+                .into_iter()
+                .map(Text::from),
+            );
+        }
+        listed.extend(names(unselected, &["names"]).into_iter().map(Text::from));
+    }
+    if !among {
+        listed.extend(selection.iter().cloned());
+    }
     listed.extend(ignored.iter().cloned());
     let rows: Vec<(Value, Vec<Text>)> = lane_rows(lane)
         .iter()

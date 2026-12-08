@@ -82,9 +82,60 @@ fn shown(found: &[Text]) -> Vec<String> {
     found.iter().map(ToString::to_string).collect()
 }
 
+fn checked(top: &Path, err: &mut dyn std::io::Write) -> (u8, Vec<u8>) {
+    let mut out = Vec::new();
+    let code = crate::selector::serve(top, &["check".into()], &mut out, err);
+    (code, out)
+}
+
 #[test]
 fn the_checkout_holds_every_rule() {
-    assert_eq!(shown(&problems(&top())), Vec::<String>::new());
+    let mut err = Vec::new();
+    let (code, out) = checked(&top(), &mut err);
+    assert_eq!(
+        (code, out.as_slice(), String::from_utf8_lossy(&err).as_ref()),
+        (0, &b""[..], "")
+    );
+}
+
+/// A writer whose every write fails.
+struct Failing;
+
+impl std::io::Write for Failing {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from_raw_os_error(libc::EBADF))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn check_writes_each_problem_on_standard_error_and_exits_2() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let row = first_row(registry, "ordinary", "kestrike");
+        let cause = format!("{} edited", field(row, "cause"));
+        set(row, "cause", &cause);
+    });
+    let mut err = Vec::new();
+    let (code, out) = checked(&scratch.scratch.0, &mut err);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    let err = String::from_utf8(err).expect("UTF-8");
+    let expected: Vec<String> = shown(&problems(&scratch.scratch.0))
+        .into_iter()
+        .map(|problem| format!("select-tests: {problem}"))
+        .collect();
+    assert!(expected.len() >= 2, "{expected:?}");
+    assert_eq!(err.lines().collect::<Vec<_>>(), expected);
+    assert!(
+        err.lines()
+            .any(|line| line.starts_with("select-tests: ordinary: the registry's cause ")),
+        "{err}"
+    );
+    assert_eq!(checked(&scratch.scratch.0, &mut Failing).0, 120);
 }
 
 #[test]

@@ -123,6 +123,18 @@ fn the_harness_document_names_a_lane_s_harness_and_refuses_another_lane() {
         kinds.push(json::line(member(&harness, "harness")));
     }
     assert!(kinds.iter().any(|kind| kind == "\"libtest\""), "{kinds:?}");
+    for (lane, kind) in [
+        ("campaigns", "custom"),
+        ("search", "libtest"),
+        ("isa-x86-64", "libtest"),
+    ] {
+        let harness = document(&["harness", "--module", lane]);
+        assert_eq!(
+            member(&harness, "harness"),
+            &Value::String(kind.into()),
+            "{lane}"
+        );
+    }
     assert!(
         kinds
             .iter()
