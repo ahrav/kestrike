@@ -1260,8 +1260,8 @@ The stated differences from the script the tool replaced, beside those of
 - An exception the script left to the interpreter is one line with exit 1, its statement the
   interpreter's message where the tool composes the same one. A JSON document that does not parse is
   refused with the library's statement in the place of the interpreter's.
-- The receipt names the two judges under `tool.judges` in the place of the digests of the script and
-  of `scripts/scan-barriers.py` under `inputs`.
+- The receipt names the two judges under `tool.judges` in the place of the script's digest under
+  `inputs`, and binds `scripts/scan-barriers.py` under `inputs` while the checkout holds that file.
 - Files and streams read as UTF-8 where the script read by the locale's encoding; `\r\n` and a lone
   `\r` read as `\n`, as the script read them. `select` prints the executable's path as its bytes.
 - A refused write names the path as a text, `--output '…'`, where the script named a `PosixPath`.

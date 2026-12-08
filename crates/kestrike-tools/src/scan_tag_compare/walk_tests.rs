@@ -99,3 +99,34 @@ fn every_recorded_listing_gets_its_recorded_judgment() {
         }
     }
 }
+
+#[test]
+fn a_listing_with_a_lone_surrogate_is_refused_by_the_walk() {
+    let mut codes: Vec<u32> = " 0:      \tret".chars().map(u32::from).collect();
+    codes.push(0xD800);
+    let listing = Text::from_code_points(codes).unwrap();
+    let judged = judge_extent("aarch64", &listing, &Rc::from(Vec::new()));
+    assert_eq!(
+        judged.as_ref().map_err(reason).err().as_deref(),
+        Some("a disassembly that holds a lone surrogate")
+    );
+}
+
+#[test]
+fn an_aarch64_dup_past_the_list_bound_is_refused_with_the_range_sentence() {
+    let range = Some("an integer outside the range the tool computes on");
+    for (lanes, refused) in [
+        ("18446744073709551616", true),
+        ("65537", true),
+        ("65536", false),
+    ] {
+        let listing = Text::from(format!(" 0:      \tdup\tv0.{lanes}b, w8\n 4:      \tret\n"));
+        let judged = judge_extent("aarch64", &listing, &Rc::from(Vec::new()));
+        let sentence = judged.as_ref().map_err(reason).err();
+        assert_eq!(
+            sentence.as_deref() == range,
+            refused,
+            "{lanes}: {sentence:?}"
+        );
+    }
+}
