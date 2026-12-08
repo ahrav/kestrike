@@ -379,11 +379,15 @@ impl Made<'_> {
         let read = bounded_read(&log_path, WORKING_LOG_BOUND)
             .map_err(|error| self.failed(&log_path, &error))?;
         let log = String::from_utf8(read).map_err(|e| self.failed(&log_path, &e))?;
-        let session = match self.loaded.model("session") {
-            Some(model) => {
+        let fields = self.case.fields();
+        let reads_session = fields.family == "session"
+            && matches!(fields.command, Command::Replay | Command::Simulate);
+        let session = match (reads_session, self.loaded.model("session")) {
+            (false, _) => SessionModel::default(),
+            (true, Some(model)) => {
                 SessionModel::new(model).map_err(|refusal| format!("{name}: {refusal}"))?
             }
-            None => SessionModel::default(),
+            (true, None) => return Err(format!("{name}: the load holds no session model")),
         };
         let returncode = Value::Integer(Integer::from(u64::from(status.unsigned_abs())));
         let facts = match judge(dispatch, self.case, &newlines(log), &returncode, &session) {
