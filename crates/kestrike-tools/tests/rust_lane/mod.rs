@@ -22,9 +22,11 @@
 
 #![cfg(target_os = "linux")]
 
+pub(crate) mod fixture;
 mod group_number;
 mod lock;
 mod records;
+pub(crate) mod scan;
 mod support;
 
 use std::ffi::{OsStr, OsString};
