@@ -2,6 +2,8 @@
 //! Cases of the workspace lane's build steps, listings, build record and suite runner. Most cut
 //! their lines out of `scripts/rust-lane.sh` and run them in a [`Lane`] over a stand-in Cargo that
 //! is a shell file; the whitespace case runs the whole lane and then the pinned stable's Cargo.
+//! The cases whose lines start the tool `peak-rss` through the launcher take its build from
+//! [`tool::host`] and skip with its line where the pinned toolchain is missing.
 
 use std::fs::{self, File, FileTimes};
 use std::os::unix::fs::{MetadataExt, symlink};
@@ -14,6 +16,7 @@ use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::Lane;
 use crate::rust_lane::suite::{RUSTC, body, first, made};
+use crate::rust_lane::tool;
 use crate::rust_lane_deadline::{await_untracked, cut, lane_script, tracked};
 use crate::rust_lane_workflows::workflow::workflow_jobs;
 use kestrike_tools::json::{self, Text, Value};
@@ -42,6 +45,9 @@ fn bash(lane: &Lane, program: &str) -> Command {
 
 #[test]
 fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_another_count() {
+    if tool::host().is_none() {
+        return;
+    }
     let script = lane_script();
     let bound = body(&script, "compiler_bound");
     let mib: u64 = first(r"(?m)^COMPILER_PEAK_MIB=(\d+)$", &script)[1]
@@ -256,7 +262,10 @@ echo "unexpected cargo $*" >&2; exit 97
 /// words ahead of `--no-run` or `--`, takes `compile` seconds and leaves the selection built; a
 /// listing prints one case, a listing of the ignored cases none, and with `hang` a listing prints
 /// nothing until it is stopped. The lines' shell writes its `SECONDS` to `seconds` at its end.
-fn listing_lane(compile: u64, hang: bool) -> Listed {
+/// The lines start the tool `peak-rss` through the launcher in the step `tool` and the build
+/// steps; `listing_lane` is `None` where [`tool::host`] skips.
+fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
+    tool::host()?;
     let script = lane_script();
     let (lines, _) = listing_limits(&script);
     let listed = first(
@@ -327,12 +336,12 @@ fn listing_lane(compile: u64, hang: bool) -> Listed {
     let spent = began.elapsed();
     let calls = fs::read_to_string(state.join("calls")).unwrap_or_default();
     let calls = calls.lines().map(str::to_owned).collect();
-    Listed {
+    Some(Listed {
         lane,
         ran,
         calls,
         spent,
-    }
+    })
 }
 
 fn stable_calls(builds: &[&str], listings: &[&str]) -> Vec<String> {
@@ -346,7 +355,9 @@ fn stable_calls(builds: &[&str], listings: &[&str]) -> Vec<String> {
 #[test]
 fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listings() {
     let (_, minutes) = listing_limits(&lane_script());
-    let listed = listing_lane(minutes * LISTING_MINUTE + 2, false);
+    let Some(listed) = listing_lane(minutes * LISTING_MINUTE + 2, false) else {
+        return;
+    };
     let shown = format!("{}{}", listed.ran.stdout, listed.ran.stderr);
     assert_eq!(listed.ran.code, Some(0), "{shown}");
     let listings = [
@@ -434,7 +445,9 @@ fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
         "the listing's deadline is shorter than the build's"
     );
     let (limit, build) = (minutes * LISTING_MINUTE, build_minutes * LISTING_MINUTE);
-    let listed = listing_lane(0, true);
+    let Some(listed) = listing_lane(0, true) else {
+        return;
+    };
     let reason = "list failed; see list.txt in the evidence";
     let shown = format!("{}{}", listed.ran.stdout, listed.ran.stderr);
     assert_eq!(listed.ran.code, Some(1), "{shown}");
@@ -493,7 +506,9 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
             .find(|(step, _)| step == name)
             .map(|(_, limit)| *limit)
     };
-    let listed = listing_lane(5, false);
+    let Some(listed) = listing_lane(5, false) else {
+        return;
+    };
     let shown = format!("{}{}", listed.ran.stdout, listed.ran.stderr);
     assert_eq!(listed.ran.code, Some(0), "{shown}");
     let took: Vec<(String, u64, u64)> = listed
@@ -508,6 +523,7 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
         })
         .collect();
     let order = [
+        "tool",
         "build-worker",
         "build-net",
         "build-failover",
@@ -531,7 +547,7 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
         .collect();
     assert_eq!(named, expected, "{shown}");
     assert!(
-        took[0].1 >= 5,
+        took[1].1 >= 5,
         "the first build step's figure holds the compile"
     );
     let whole: u64 = listed
@@ -596,7 +612,7 @@ fn the_lane_fails_where_its_build_names_two_libraries_of_the_kernel_crate_or_non
 fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its_bound() {
     let script = lane_script();
     let lane_text = body(&script, "workspace");
-    let run = "\n  runner_variable\n  RUN=(env \"$RUNNER=scripts/peak-rss.py run\" PEAK_RSS_RECORD=\"$EVIDENCE/peak-rss.txt\" \
+    let run = "\n  runner_variable\n  RUN=(env \"$RUNNER=$BUILT . peak-rss run\" PEAK_RSS_RECORD=\"$EVIDENCE/peak-rss.txt\" \
                WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\"\n    \"${STABLE_CARGO[@]}\" test --locked --workspace \
                --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  judge 60m --cfg ordinary\n";
     assert!(lane_text.contains(run), "{lane_text}");
@@ -629,15 +645,19 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     );
     let hold = body(&script, "suite_hold");
     let limit: u64 = first(
-        r#"\n  if deadline (\d+)s python3 scripts/peak-rss\.py holds "\$EVIDENCE"; then\n"#,
+        r#"\n  if deadline (\d+)s bash scripts/tool\.sh peak-rss holds "\$EVIDENCE"; then\n"#,
         hold,
     )[1]
     .parse()
     .expect("a count");
-    let runner = fs::read_to_string(top().join("scripts/peak-rss.py")).expect("the runner reads");
-    let probe: u64 = first(r"(?m)^PROBE_SECONDS = (\d+)$", &runner)[1]
-        .parse()
-        .expect("a count");
+    let runner = fs::read_to_string(top().join("crates/kestrike-tools/src/peak_rss/hold.rs"))
+        .expect("the hold reads");
+    let probe: u64 = first(
+        r"(?m)^(?:pub(?:\([a-z]+\))? )?const PROBE_SECONDS: u64 = (\d+);$",
+        &runner,
+    )[1]
+    .parse()
+    .expect("a count");
     assert!(
         limit > probe,
         "the probe's own bound answers ahead of the lane's"
@@ -665,7 +685,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
         &script,
     );
     let bound = body(&script, "peak_bound");
-    let checked = "for process in \"${UNIT_TEST_PROCESSES[@]}\"; do\n    verdict=$(python3 scripts/peak-rss.py check \
+    let checked = "for process in \"${UNIT_TEST_PROCESSES[@]}\"; do\n    verdict=$(bash scripts/tool.sh peak-rss check \
                    \"$EVIDENCE/peak-rss.txt\" \"$process\" \"$LIBRARY_PEAK_MIB\")";
     assert!(bound.contains(checked), "{bound}");
     assert!(bound.contains("|| fail \"$verdict\""), "{bound}");
@@ -673,10 +693,13 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     let lane = Lane::new();
     executable(&lane.bin().join("rustc"), RUSTC);
     let named = format!(
-        "fail() {{ echo \"$1\" >&2; exit 1; }}\nSTABLE=1.99.0\n{{{program}\n}}\necho \"$RUNNER\""
+        "fail() {{ echo \"$1\" >&2; exit 1; }}\nSTABLE=1.99.0\n{{{program}\n}}\necho \"$RUNNER\"\necho \"$BUILT\""
     );
     let ran = lane.run(bash(&lane, &named));
-    let expected = (Some(0), "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n");
+    let expected = (
+        Some(0),
+        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\ntarget/tools/aarch64-unknown-linux-gnu/debug/kestrike-tools\n",
+    );
     assert_eq!((ran.code, ran.stdout.as_str()), expected, "{}", ran.stderr);
 }
 
@@ -735,9 +758,12 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
 
 #[test]
 fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace() {
-    let runner = top().join("scripts/peak-rss.py");
+    let Some(built_host) = tool::host() else {
+        return;
+    };
+    let built = format!("target/tools/{built_host}/debug/kestrike-tools");
     assert!(
-        executable_by_user(&runner),
+        executable_by_user(&top().join(&built)),
         "Cargo starts the file as the program"
     );
     let cases = [
@@ -778,7 +804,8 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
             .env("RUSTUP_AUTO_INSTALL", "0")
             .env("PEAK_RSS_RECORD", &record)
             .env("CARGO_TARGET_DIR", lane.path("target"))
-            .env("CARGO_BUILD_BUILD_DIR", lane.path("build"));
+            .env("CARGO_BUILD_BUILD_DIR", lane.path("build"))
+            .env("BUILT", &built);
     };
     let path = std::env::var_os("PATH").expect("the test process has a PATH");
     let cargo = std::env::split_paths(&path)
@@ -816,19 +843,21 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
         "CARGO_TARGET_{}_RUNNER",
         host.to_uppercase().replace('-', "_")
     );
-    let member = "#[test]\nfn runs_where_the_runner_s_path_names_no_file() {\n    \
-                  assert!(!std::path::Path::new(\"scripts/peak-rss.py\").exists());\n}\n";
+    let member = format!(
+        "#[test]\nfn runs_where_the_runner_s_path_names_no_file() {{\n    \
+         assert!(!std::path::Path::new({built:?}).exists());\n}}\n"
+    );
     for (case, name) in cases {
         let checkout = lane.path(name);
         let package = checkout.join("crates/spaced");
         made(&package.join("src"));
-        symlink(top().join("scripts"), checkout.join("scripts")).expect("scripts is linked");
+        symlink(top().join("target"), checkout.join("target")).expect("target is linked");
         let manifest = "[workspace]\nmembers = [\"crates/spaced\"]\nresolver = \"2\"\n";
         fs::write(checkout.join("Cargo.toml"), manifest).expect("the workspace is written");
         let package_manifest =
             "[package]\nname = \"spaced\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
         fs::write(package.join("Cargo.toml"), package_manifest).expect("the package is written");
-        fs::write(package.join("src/lib.rs"), member).expect("the member is written");
+        fs::write(package.join("src/lib.rs"), &member).expect("the member is written");
         cleared(&record, false);
         let mut command = Command::new("bash");
         command
