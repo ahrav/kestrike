@@ -191,10 +191,12 @@ fn each_component_below_the_receipts_opens_as_a_directory_through_no_link() {
         base.join("r-one/deep").canonicalize().expect("resolves")
     );
     symlink("deep", base.join("r-one/linked")).expect("a link to a directory");
+    fs::create_dir(base.join("r-one/deep/inner")).expect("a directory behind the link");
     fs::write(base.join("r-one/file"), b"").expect("a regular file");
     symlink(base.join("r-one"), top.join("chaos/aside")).expect("a link to a directory");
     for (from, below) in [
         (&base, "r-one/linked"),
+        (&base, "r-one/linked/inner"),
         (&base, "r-one/file"),
         (&top.join("chaos/aside"), "deep"),
     ] {
