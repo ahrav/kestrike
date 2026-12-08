@@ -147,8 +147,8 @@ enum Step {
 
 /// `ModuleWalk` caches each successful read for its lifetime and retries failed reads on later
 /// calls.
-pub struct ModuleWalk<'a> {
-    under: &'a Path,
+pub struct ModuleWalk {
+    under: PathBuf,
     reads: RefCell<HashMap<PathBuf, Rc<Read>>>,
 }
 
@@ -156,10 +156,10 @@ fn parent(file: &Path) -> PathBuf {
     file.parent().unwrap_or(file).to_owned()
 }
 
-impl<'a> ModuleWalk<'a> {
-    pub fn new(under: &'a Path) -> Self {
+impl ModuleWalk {
+    pub fn new(under: &Path) -> Self {
         Self {
-            under,
+            under: under.to_owned(),
             reads: RefCell::new(HashMap::new()),
         }
     }
@@ -175,7 +175,7 @@ impl<'a> ModuleWalk<'a> {
         if let Some(read) = self.reads.borrow().get(&path) {
             return Ok(Rc::clone(read));
         }
-        let source = crate_source(&path, self.under)?;
+        let source = crate_source(&path, &self.under)?;
         let items = Items::new(source.views.masked());
         let read = Rc::new(Read { source, items });
         self.reads.borrow_mut().insert(path, Rc::clone(&read));
