@@ -21,6 +21,7 @@ mod session_argv;
 mod session_cases;
 mod settings;
 mod settle;
+pub mod standbys;
 pub mod tenure;
 mod watchdog;
 
