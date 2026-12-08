@@ -9,7 +9,7 @@
    "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65"
   },
   "inputs": {
-   "commit": "fb1849eee6299c668f6c89a39a70c1b782026542",
+   "commit": "c8e8a2969f1c66e163e1a812e53401510e1322bb",
    "documents": {
     "crates/kestrike-tools/src/genmc/command_recorded.json": "c4df153277bff98bb3dc2fae1d15d9644d0296eb",
     "crates/kestrike-tools/src/genmc/derive_recorded.json": "96f6d5d51773fed6e17aa3a34f3004b227c5aa67",
@@ -18,7 +18,7 @@
    }
   },
   "recorder": {
-   "sha256": "8dd620cadee7bbf41ea6d053da7e9c2715f6a415a65541cd1830cd21f3f709d9"
+   "sha256": "73b31cb4593ae25b5127cc4847206802c6426e42ef64bfe079ff3880dedd29d6"
   },
   "starts": {
    "lane": {
