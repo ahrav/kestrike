@@ -152,6 +152,15 @@ fn a_register_write_past_the_longest_list_is_refused() {
 }
 
 #[test]
+fn an_unmodeled_destination_escapes_a_code_point_unicode_13_leaves_unassigned() {
+    let mut machine = super::machine::Machine::new("aarch64", Rc::from(Vec::new()));
+    assert_eq!(
+        machine.write(&Text::from("\u{378}"), &[]),
+        Err(End::Refused("an unmodeled destination '\\u0378'".into()))
+    );
+}
+
+#[test]
 fn an_address_operand_that_holds_a_lone_surrogate_is_refused() {
     use std::os::unix::ffi::OsStrExt;
     let machine = super::machine::Machine::new("aarch64", Rc::from(Vec::new()));
