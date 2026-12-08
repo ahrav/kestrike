@@ -253,14 +253,20 @@ pub fn over(limit: u64) -> std::string::String {
 }
 
 /// Returns an error if `bytes` holds invalid UTF-8, and converts each `\r\n` and each remaining
-/// `\r` to `\n`. `decoded` first asks the allocator to reduce `bytes.capacity()` to
-/// `bytes.len()`, and `String::from_utf8` validates the bytes in the allocation `bytes` owns.
+/// `\r` to `\n`. Doubling the read buffer can leave spare capacity, and `String::from_utf8`
+/// keeps that capacity, so `decoded` first asks the allocator to reduce `bytes.capacity()` to
+/// `bytes.len()`; `String::from_utf8` then validates the bytes in the allocation `bytes`
+/// owns. If the text contains no `\r`, `decoded` returns it in that allocation. Each of the two
+/// conversions of a text with a `\r` allocates a text of its own.
 pub fn decoded(mut bytes: std::vec::Vec<u8>) -> Result<std::string::String, std::string::String> {
     bytes.shrink_to_fit();
     let text = std::string::String::from_utf8(bytes).map_err(|error| {
         let valid = error.utf8_error().valid_up_to();
         std::format!("its bytes from offset {valid} on are not UTF-8")
     })?;
+    if !text.contains('\r') {
+        return Ok(text);
+    }
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 

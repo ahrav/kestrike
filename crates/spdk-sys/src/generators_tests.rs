@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 use std::{format, fs, io, vec};
 
-use crate::macro_closure::{LIMIT, Pattern, is_space, read_text, shown};
+use crate::macro_closure::{LIMIT, Pattern, decoded, is_space, read_text, shown};
 use crate::{layout_generator, macro_closure};
 
 fn crate_dir() -> &'static Path {
@@ -1108,11 +1108,19 @@ fn the_row_comparison_reports_a_changed_byte_a_changed_listing_and_a_changed_exi
     assert_eq!(kept, Vec::<String>::new());
 }
 
-struct Failing(io::PipeWriter, io::ErrorKind);
+/// Answers each write with the next of `answers`, last first, and writes to `pipe` once they are
+/// used up.
+struct Scripted {
+    pipe: io::PipeWriter,
+    answers: Vec<io::Result<usize>>,
+}
 
-impl io::Write for Failing {
-    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        Err(self.1.into())
+impl io::Write for Scripted {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.answers.pop() {
+            Some(answer) => answer,
+            None => self.pipe.write(bytes),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -1120,28 +1128,70 @@ impl io::Write for Failing {
     }
 }
 
-impl AsRawFd for Failing {
+impl AsRawFd for Scripted {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        self.0.as_raw_fd()
+        self.pipe.as_raw_fd()
     }
+}
+
+/// Runs `exchanged` on `input` with `answers` for its first writes and both streams at their
+/// ends, and returns the result of the write with the bytes the input's pipe received.
+fn fed(answers: Vec<io::Result<usize>>, input: &[u8]) -> (Result<(), String>, Vec<u8>) {
+    let (mut unread, pipe) = io::pipe().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        io::Read::read_to_end(&mut unread, &mut received).unwrap();
+        received
+    });
+    let ended = [io::pipe().unwrap().0, io::pipe().unwrap().0];
+    let stdin = Scripted { pipe, answers };
+    let exchange = macro_closure::exchanged(stdin, input, ended, 100);
+    let whole = [Ok(String::new()), Ok(String::new())];
+    assert_eq!((exchange.read, exchange.cut), (whole, false));
+    (exchange.fed, reader.join().unwrap())
 }
 
 #[test]
 fn a_write_to_the_preprocessor_fails_on_every_error_but_a_broken_pipe() {
-    let fed = |kind| {
-        let (_unread, stdin) = io::pipe().unwrap();
-        let ended = [io::pipe().unwrap().0, io::pipe().unwrap().0];
-        let stdin = Failing(stdin, kind);
-        let exchange = macro_closure::exchanged(stdin, b"#define WANT 1\n", ended, 100);
-        let whole = [Ok(String::new()), Ok(String::new())];
-        assert_eq!((exchange.read, exchange.cut), (whole, false));
-        exchange.fed
-    };
-    assert_eq!(fed(io::ErrorKind::BrokenPipe), Ok(()));
-    let failed = fed(io::ErrorKind::InvalidInput).unwrap_err();
+    let input = b"#define WANT 1\n";
+    let kind = |kind: io::ErrorKind| vec![Err(kind.into())];
+    assert_eq!(
+        fed(kind(io::ErrorKind::BrokenPipe), input),
+        (Ok(()), Vec::new())
+    );
+    let (failed, received) = fed(kind(io::ErrorKind::InvalidInput), input);
+    let failed = failed.unwrap_err();
     assert!(
         failed.starts_with("cannot write to the preprocessor: "),
         "{failed}"
+    );
+    assert_eq!(received, b"");
+    let zero = "cannot write to the preprocessor: failed to write whole buffer".to_string();
+    assert_eq!(fed(vec![Ok(0)], input), (Err(zero), Vec::new()));
+    assert_eq!(
+        fed(kind(io::ErrorKind::Interrupted), input),
+        (Ok(()), input.to_vec())
+    );
+}
+
+/// The input spans 25 writes of 4,096 bytes and a last one of 1,000, and its bytes repeat with
+/// a period of 251, which divides no write's length.
+#[test]
+fn an_input_of_many_writes_reaches_the_preprocessor_whole_and_in_order() {
+    let input: Vec<u8> = (0..103_400u32).map(|at| (at % 251) as u8).collect();
+    assert_eq!(fed(Vec::new(), &input), (Ok(()), input));
+}
+
+#[test]
+fn a_text_with_no_carriage_return_keeps_the_buffer_it_was_decoded_from() {
+    let bytes = b"#define WANT 1\n".to_vec();
+    let at = bytes.as_ptr();
+    let text = decoded(bytes).unwrap();
+    assert_eq!((text.as_str(), text.as_ptr()), ("#define WANT 1\n", at));
+    assert_eq!(decoded(b"a\r\nb\rc".to_vec()).as_deref(), Ok("a\nb\nc"));
+    assert_eq!(
+        decoded(b"a\xff".to_vec()),
+        Err("its bytes from offset 1 on are not UTF-8".to_string())
     );
 }
 
@@ -1300,8 +1350,15 @@ fn both_pipes_are_read_to_their_ends_and_close_together_past_the_drain_bound() {
     let whole = vec![None, None];
     let read = piped([Box::new(payload), Box::new(rows)], false, sender.clone());
     assert_eq!(read, ([past(), Ok(row.to_string())], false, whole.clone()));
-    let read = piped([Box::new(rows), Box::new(payload)], false, sender);
-    assert_eq!(read, ([Ok(row.to_string()), past()], false, whole));
+    let read = piped([Box::new(rows), Box::new(payload)], false, sender.clone());
+    assert_eq!(read, ([Ok(row.to_string()), past()], false, whole.clone()));
+    let sized = |size: usize| -> Writer {
+        Box::new(move |mut pipe: io::PipeWriter| io::Write::write_all(&mut pipe, &vec![b'w'; size]))
+    };
+    let read = piped([sized(100), sized(101)], false, sender.clone());
+    assert_eq!(read, ([Ok("w".repeat(100)), past()], false, whole.clone()));
+    let read = piped([sized(101), sized(100)], false, sender);
+    assert_eq!(read, ([past(), Ok("w".repeat(100))], false, whole));
     for (first, fails, want) in [
         (Box::new(endless) as Writer, false, past()),
         (
@@ -1603,7 +1660,7 @@ fn the_program_holds_a_descriptor_that_names_the_preprocessor_while_it_runs() {
     let dir = scratch("descriptor");
     let closure = compiled(&dir, "macro_closure");
     fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
-    let child = "grep -lx \"Pid:[[:space:]]*$$\" /proc/$PPID/fdinfo/* >named; cat >/dev/null; \
+    let child = "cat >/dev/null && grep -lx \"Pid:[[:space:]]*$$\" /proc/$PPID/fdinfo/* >named && \
                  printf '\"WANT\" 1\\n'";
     let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", child];
     assert_eq!(
@@ -1637,112 +1694,260 @@ fn the_preprocessor_inherits_the_signal_mask_of_the_program_s_starter() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A library for `LD_PRELOAD` whose `signal` and `sigaction` append the process's number as a
-/// line to the file `SIGNAL_LOG` names where the call sets a disposition of SIGXFSZ, and then
-/// call the C library's function.
-const NOTING_SIGNALS: &str = r#"
+/// A library for `LD_PRELOAD` that appends a line to the file `CALL_LOG` names for each call of
+/// `signal` or `sigaction` that sets a disposition of SIGPIPE or SIGXFSZ, with the signal and
+/// the new handler (0 is `SIG_DFL`, 1 is `SIG_IGN`), and for each call of `waitid` (with its
+/// kind; 3 is `P_PIDFD`), `waitpid` and `wait4`. Each line opens with the caller's process
+/// number, and each call goes on to the C library's function.
+const NOTING_CALLS: &str = r#"
 use std::ffi::{c_char, c_int, c_void};
 use std::io::Write;
 unsafe extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
-fn noted(signal: c_int) {
-    if signal == 25 && let Some(log) = std::env::var_os("SIGNAL_LOG") {
+fn noted(call: &str) {
+    if let Some(log) = std::env::var_os("CALL_LOG") {
         let mut log = std::fs::OpenOptions::new().append(true).create(true).open(log).unwrap();
-        writeln!(log, "{}", std::process::id()).unwrap();
+        writeln!(log, "{} {call}", std::process::id()).unwrap();
     }
+}
+fn next(name: &std::ffi::CStr) -> *mut c_void {
+    unsafe { dlsym(-1isize as *mut c_void, name.as_ptr()) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn signal(signal: c_int, handler: usize) -> usize {
-    noted(signal);
-    let next = unsafe { dlsym(-1isize as *mut c_void, c"signal".as_ptr()) };
-    let next: unsafe extern "C" fn(c_int, usize) -> usize = unsafe { std::mem::transmute(next) };
+    if signal == 13 || signal == 25 {
+        noted(&format!("signal {signal} {handler}"));
+    }
+    let next: unsafe extern "C" fn(c_int, usize) -> usize =
+        unsafe { std::mem::transmute(next(c"signal")) };
     unsafe { next(signal, handler) }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sigaction(signal: c_int, new: *const c_void, old: *mut c_void) -> c_int {
-    if !new.is_null() {
-        noted(signal);
+pub unsafe extern "C" fn sigaction(signal: c_int, new: *const usize, old: *mut c_void) -> c_int {
+    if (signal == 13 || signal == 25) && !new.is_null() {
+        noted(&format!("sigaction {signal} {}", unsafe { *new }));
     }
-    let next = unsafe { dlsym(-1isize as *mut c_void, c"sigaction".as_ptr()) };
-    let next: unsafe extern "C" fn(c_int, *const c_void, *mut c_void) -> c_int =
-        unsafe { std::mem::transmute(next) };
+    let next: unsafe extern "C" fn(c_int, *const usize, *mut c_void) -> c_int =
+        unsafe { std::mem::transmute(next(c"sigaction")) };
     unsafe { next(signal, new, old) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn waitid(kind: c_int, id: u32, info: *mut c_void, options: c_int) -> c_int {
+    noted(&format!("waitid {kind}"));
+    let next: unsafe extern "C" fn(c_int, u32, *mut c_void, c_int) -> c_int =
+        unsafe { std::mem::transmute(next(c"waitid")) };
+    unsafe { next(kind, id, info, options) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int {
+    noted("waitpid");
+    let next: unsafe extern "C" fn(c_int, *mut c_int, c_int) -> c_int =
+        unsafe { std::mem::transmute(next(c"waitpid")) };
+    unsafe { next(pid, status, options) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wait4(
+    pid: c_int,
+    status: *mut c_int,
+    options: c_int,
+    usage: *mut c_void,
+) -> c_int {
+    noted("wait4");
+    let next: unsafe extern "C" fn(c_int, *mut c_int, c_int, *mut c_void) -> c_int =
+        unsafe { std::mem::transmute(next(c"wait4")) };
+    unsafe { next(pid, status, options, usage) }
 }
 "#;
 
-/// `SETTING_SIGXFSZ` is the positive control for `NOTING_SIGNALS`.
-const SETTING_SIGXFSZ: &str = r#"
+/// `MAKING_CALLS` is the positive control for `NOTING_CALLS`: it sets both signals to their
+/// defaults and calls `waitpid(-1, ...)`.
+const MAKING_CALLS: &str = r#"
+use std::ffi::c_int;
 unsafe extern "C" {
-    fn signal(signal: std::ffi::c_int, handler: usize) -> usize;
+    fn signal(signal: c_int, handler: usize) -> usize;
+    fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
 }
 fn main() {
     unsafe { signal(25, 0) };
+    unsafe { signal(13, 0) };
+    unsafe { waitpid(-1, std::ptr::null_mut(), 0) };
 }
 "#;
 
-/// The positive control distinguishes a count of zero from a library that misses a change of
-/// SIGXFSZ's disposition. The preprocessor and its children load the library too, so the count
-/// is of the lines that hold the started program's own process number.
+/// The preprocessor and its children load the library too, so the case reads the lines of the
+/// started program's own process number. The standard library's start ignores SIGPIPE, which
+/// the case filters as either `signal 13 1` or `sigaction 13 1`; each of the two preprocessor
+/// runs accounts for one `waitid 3`. The positive control distinguishes the absence of any
+/// other line from a library that fails to log one of the control's two `signal` calls or its
+/// `waitpid` call.
 #[test]
-fn the_program_sets_no_disposition_of_sigxfsz_in_its_own_process() {
-    let dir = scratch("own-signals");
+fn the_program_sets_neither_signal_of_its_own_and_waits_by_descriptor_alone() {
+    let dir = scratch("own-calls");
     let closure = compiled(&dir, "macro_closure");
-    let preload = built(&dir, "cdylib", "noting_signals", NOTING_SIGNALS);
-    let setting = built(&dir, "bin", "setting_sigxfsz", SETTING_SIGXFSZ);
+    built(&dir, "cdylib", "noting_calls", NOTING_CALLS);
+    let making = built(&dir, "bin", "making_calls", MAKING_CALLS);
     fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
     let noted = |program: &Path, args: &[&str]| {
         let _ = fs::remove_file(dir.join("log"));
         let child = Command::new(program)
             .current_dir(&dir)
             .args(args)
-            .env("LD_PRELOAD", &preload)
-            .env("SIGNAL_LOG", dir.join("log"))
+            .env("LD_PRELOAD", "./libnoting_calls.so")
+            .env("CALL_LOG", "log")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let id = child.id().to_string();
+        let own = format!("{} ", child.id());
         let ran = child.wait_with_output().unwrap();
-        let log = bytes_at(&dir.join("log")).unwrap_or_default();
-        let own = log
-            .split(|&byte| byte == b'\n')
-            .filter(|line| *line == id.as_bytes());
-        let stderr = String::from_utf8(ran.stderr).unwrap();
-        (ran.status.code(), stderr, own.count())
+        let log = String::from_utf8(bytes_at(&dir.join("log")).unwrap_or_default()).unwrap();
+        let calls: Vec<String> = log
+            .lines()
+            .filter_map(|line| line.strip_prefix(&own))
+            .filter(|call| *call != "signal 13 1" && *call != "sigaction 13 1")
+            .map(String::from)
+            .collect();
+        (
+            ran.status.code(),
+            String::from_utf8(ran.stderr).unwrap(),
+            calls,
+        )
     };
     let stand_in = "cat >/dev/null; printf '\"WANT\" 1\\n'";
     let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", stand_in];
-    assert_eq!(noted(&closure, &args), (Some(0), String::new(), 0));
+    let waits = vec!["waitid 3".to_string(), "waitid 3".to_string()];
+    assert_eq!(noted(&closure, &args), (Some(0), String::new(), waits));
     assert!(dir.join("kept.h").exists());
-    assert_eq!(noted(&setting, &[]), (Some(0), String::new(), 1));
+    let made = ["signal 25 0", "signal 13 0", "waitpid"].map(String::from);
+    assert_eq!(noted(&making, &[]), (Some(0), String::new(), made.to_vec()));
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The preprocessor's first run writes `LIMIT` bytes of standard error and one row at exit 0.
-/// An address space of 1,000 MiB holds the program with those bytes three times: the text and
-/// the results of its two line-ending conversions. A fourth buffer of `LIMIT` bytes exceeds it.
+/// `FAULT` selects the behavior of the `LD_PRELOAD` library: `enosys`, `esrch` and `zero` answer
+/// the system call 434, `pidfd_open`, with that error or with 0, and `poll` answers a `poll` of
+/// three descriptors with no timeout with `EIO`. Every other call goes on to the C library's
+/// function.
+const FAULTING: &str = r#"
+use std::ffi::{c_char, c_int, c_long, c_void, CStr};
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn getenv(name: *const c_char) -> *const c_char;
+    fn __errno_location() -> *mut c_int;
+}
+fn fault(name: &CStr) -> bool {
+    let set = unsafe { getenv(c"FAULT".as_ptr()) };
+    !set.is_null() && unsafe { CStr::from_ptr(set) } == name
+}
+fn failed(errno: c_int) -> c_long {
+    unsafe { *__errno_location() = errno };
+    -1
+}
+type Syscall = unsafe extern "C" fn(c_long, c_long, c_long, c_long, c_long, c_long, c_long) -> c_long;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn syscall(
+    number: c_long,
+    a: c_long,
+    b: c_long,
+    c: c_long,
+    d: c_long,
+    e: c_long,
+    f: c_long,
+) -> c_long {
+    if number == 434 && fault(c"enosys") {
+        return failed(38);
+    }
+    if number == 434 && fault(c"esrch") {
+        return failed(3);
+    }
+    if number == 434 && fault(c"zero") {
+        return 0;
+    }
+    let next = unsafe { dlsym(-1isize as *mut c_void, c"syscall".as_ptr()) };
+    let next: Syscall = unsafe { std::mem::transmute(next) };
+    unsafe { next(number, a, b, c, d, e, f) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn poll(fds: *mut c_void, count: u64, timeout: c_int) -> c_int {
+    if count == 3 && timeout == -1 && fault(c"poll") {
+        return failed(5) as c_int;
+    }
+    let next = unsafe { dlsym(-1isize as *mut c_void, c"poll".as_ptr()) };
+    let next: unsafe extern "C" fn(*mut c_void, u64, c_int) -> c_int =
+        unsafe { std::mem::transmute(next) };
+    unsafe { next(fds, count, timeout) }
+}
+"#;
+
+/// The preprocessor starts through `env -u LD_PRELOAD`, so the library faults calls of the
+/// program alone. The first run holds no fault and writes the header, which shows that the
+/// library loads and passes each call on.
 #[test]
-fn a_stream_of_the_bound_s_length_is_decoded_within_an_address_space_of_1000_mib() {
-    let dir = scratch("at-bound");
+fn a_failed_open_of_the_process_descriptor_or_a_failed_poll_is_one_line_and_exit_1() {
+    let dir = scratch("faults");
+    let closure = compiled(&dir, "macro_closure");
+    built(&dir, "cdylib", "faulting", FAULTING);
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    let ran = |fault: &str, child: &str| {
+        let launcher = ["timeout", "30", "env", "LD_PRELOAD=./libfaulting.so", fault];
+        let unloaded = ["env", "-u", "LD_PRELOAD", "sh", "-c", child];
+        let args = [&["all.h", "kept.h", "^(WANT)$"][..], &unloaded].concat();
+        let (code, stderr) = launched(&dir, &launcher, &closure, &args);
+        let kept = bytes_at(&dir.join("kept.h")).is_some();
+        let _ = fs::remove_file(dir.join("kept.h"));
+        (code, stderr, kept)
+    };
+    let row = "cat >/dev/null; printf '\"WANT\" 1\\n'";
+    let refused = |line: &str| (Some(1), format!("macro_closure: {line}\n"), false);
+    let wait = |error: &str| refused(&format!("cannot wait for the preprocessor: {error}"));
+    assert_eq!(ran("FAULT=", row), (Some(0), String::new(), true));
+    assert_eq!(
+        ran("FAULT=enosys", row),
+        wait("Function not implemented (os error 38)")
+    );
+    assert_eq!(
+        ran("FAULT=esrch", row),
+        wait("No child processes (os error 10)")
+    );
+    assert_eq!(
+        ran("FAULT=zero", row),
+        wait("pidfd_open returned descriptor 0")
+    );
+    let undecoded = "cat >/dev/null; printf '\\377'";
+    let stream = "cannot read the preprocessor's standard output: ";
+    assert_eq!(
+        ran("FAULT=enosys", undecoded),
+        refused(&format!("{stream}its bytes from offset 0 on are not UTF-8"))
+    );
+    let running = format!("{UNTIL_STOP}; : >ending; mv ending ended");
+    assert_eq!(
+        ran("FAULT=poll", &running),
+        refused(&format!("{stream}Input/output error (os error 5)"))
+    );
+    assert!(
+        !dir.join("ended").exists(),
+        "the preprocessor outlives the refusal"
+    );
+    fs::write(dir.join("stop"), "").unwrap();
+    assert!(appears(&dir.join("ended")));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The launcher sets the limit of open descriptors one past the sixth free descriptor number
+/// above 2, so the six ends of the three pipes fit and a seventh descriptor has no number until
+/// one of them closes.
+#[test]
+fn a_descriptor_limit_that_fits_the_six_pipe_ends_holds_a_whole_run() {
+    let dir = scratch("descriptors");
     let closure = compiled(&dir, "macro_closure");
     fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
-    const { assert!(3 * LIMIT < 1000 << 20 && 1000 << 20 < 4 * LIMIT) };
-    let child = format!(
-        "cat >/dev/null; [ -e filled ] || head -c {LIMIT} /dev/zero >&2; : >filled; \
-         printf '\"WANT\" 1\\n'"
-    );
-    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", &child];
-    let limit = [
-        "timeout",
-        "120",
-        "prlimit",
-        "--as=1048576000",
-        "--core=0",
-        "--",
-    ];
+    let limited = "n=2; free=0; while [ $free -lt 6 ]; do n=$((n+1)); \
+                   [ -e /proc/$$/fd/$n ] || free=$((free+1)); done; ulimit -n $((n+1)); \
+                   exec \"$@\"";
+    let stand_in = "cat >/dev/null; printf '\"WANT\" 1\\n'";
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", stand_in];
     assert_eq!(
-        launched(&dir, &limit, &closure, &args),
+        launched(&dir, &["sh", "-c", limited, "sh"], &closure, &args),
         (Some(0), String::new())
     );
     let kept = bytes_at(&dir.join("kept.h"));
@@ -1750,31 +1955,110 @@ fn a_stream_of_the_bound_s_length_is_decoded_within_an_address_space_of_1000_mib
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A launcher that replaces itself with its arguments' program under an environment of four
+/// entries, one of them with no `=`.
+const STARTING_WITH_ENTRIES: &str = r#"
+use std::ffi::{c_char, c_int, CString};
+use std::os::unix::ffi::OsStrExt;
+unsafe extern "C" {
+    fn execve(path: *const c_char, argv: *const *const c_char, envp: *const *const c_char) -> c_int;
+}
+fn main() {
+    let args: Vec<CString> = std::env::args_os()
+        .skip(1)
+        .map(|arg| CString::new(arg.as_bytes()).unwrap())
+        .collect();
+    let mut argv: Vec<*const c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
+    argv.push(std::ptr::null());
+    let entries = [c"PATH=/usr/bin:/bin", c"RAW_MARK", c"MARK=a b=c", c"EMPTY="];
+    let mut envp: Vec<*const c_char> = entries.iter().map(|entry| entry.as_ptr()).collect();
+    envp.push(std::ptr::null());
+    unsafe { execve(argv[0], argv.as_ptr(), envp.as_ptr()) };
+    std::process::exit(127);
+}
+"#;
+
+/// `/proc/<pid>/environ` holds the process's initial environment. Each entry ends with a NUL
+/// byte.
 #[test]
-fn a_preprocessor_that_is_a_text_file_with_no_interpreter_line_cannot_start() {
-    let dir = scratch("no-interpreter");
+fn the_preprocessor_starts_with_the_program_s_environment_entry_for_entry() {
+    let dir = scratch("environment");
     let closure = compiled(&dir, "macro_closure");
+    let starting = built(&dir, "bin", "starting_with_entries", STARTING_WITH_ENTRIES);
     fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
-    fs::write(dir.join("cpp"), "cat >/dev/null; printf '\"WANT\" 1\\n'\n").unwrap();
-    fs::set_permissions(
-        dir.join("cpp"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
-    let args = ["all.h", "kept.h", "^(WANT)$", "./cpp"];
-    let refused =
-        "macro_closure: cannot start the preprocessor ./cpp: Exec format error (os error 8)\n";
+    let child = "cat /proc/$$/environ >entries && cat >/dev/null && printf '\"WANT\" 1\\n'";
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", child];
+    let starting = starting.to_str().unwrap();
     assert_eq!(
-        launched(&dir, &["env"], &closure, &args),
-        (Some(1), refused.to_string())
-    );
-    assert!(!dir.join("kept.h").exists());
-    let shown = "#!/bin/sh\ncat >/dev/null; printf '\"WANT\" 1\\n'\n";
-    fs::write(dir.join("cpp"), shown).unwrap();
-    assert_eq!(
-        launched(&dir, &["env"], &closure, &args),
+        launched(&dir, &[starting], &closure, &args),
         (Some(0), String::new())
     );
-    assert!(dir.join("kept.h").exists());
+    let entries = bytes_at(&dir.join("entries"));
+    let started: &[u8] = b"PATH=/usr/bin:/bin\0RAW_MARK\0MARK=a b=c\0EMPTY=\0";
+    assert_eq!(entries.as_deref(), Some(started));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn bounded(megabytes: u64) -> [String; 6] {
+    let space = format!("--as={}", megabytes << 20);
+    ["timeout", "120", "prlimit", &space, "--core=0", "--"].map(String::from)
+}
+
+/// The preprocessor's first run writes `LIMIT` bytes of standard error that end in a carriage
+/// return, and one row at exit 0. An address space of 1,000 MiB holds the program with those
+/// bytes three times: the text and the results of its two line-ending conversions. A fourth
+/// buffer of `LIMIT` bytes exceeds it. The stand-in leaves the file `filled` once the whole
+/// stream is written, and exits 1 where a write fails.
+#[test]
+fn a_stream_of_the_bound_s_length_is_decoded_within_an_address_space_of_1000_mib() {
+    let dir = scratch("at-bound");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    const { assert!(3 * LIMIT < 1000 << 20 && 1000 << 20 < 4 * LIMIT) };
+    let child = format!(
+        "cat >/dev/null; [ -e filled ] || {{ head -c {} /dev/zero >&2 && printf '\\r' >&2 && \
+         : >filled; }} || exit 1; printf '\"WANT\" 1\\n'",
+        LIMIT - 1
+    );
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", &child];
+    let limit = bounded(1000);
+    let limit: Vec<&str> = limit.iter().map(String::as_str).collect();
+    assert_eq!(
+        launched(&dir, &limit, &closure, &args),
+        (Some(0), String::new())
+    );
+    assert!(dir.join("filled").exists());
+    let kept = bytes_at(&dir.join("kept.h"));
+    assert_eq!(kept.as_deref(), Some(&b"#define WANT 1\n"[..]));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The preprocessor writes `LIMIT + 1` bytes of standard output and then `LIMIT` bytes of
+/// standard error that end in a carriage return. After the program releases the standard
+/// output buffer, 900 MiB fits the standard error text and both line-ending conversions; with
+/// that buffer kept to the exchange's end, the fourth buffer exceeds it. Both streams share
+/// the buffer-release branch. Only standard output exceeds `LIMIT` in this test.
+#[test]
+fn a_stream_s_buffer_is_released_at_its_first_byte_past_the_bound() {
+    let dir = scratch("released");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    const { assert!(3 * LIMIT < 900 << 20 && 900 << 20 < 4 * LIMIT) };
+    let child = format!(
+        "cat >/dev/null; head -c {} /dev/zero && head -c {} /dev/zero >&2 && \
+         printf '\\r' >&2 && : >filled",
+        LIMIT + 1,
+        LIMIT - 1
+    );
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", &child];
+    let limit = bounded(900);
+    let limit: Vec<&str> = limit.iter().map(String::as_str).collect();
+    let past = format!(
+        "macro_closure: cannot read the preprocessor's standard output: it holds more than {LIMIT} \
+         bytes\n"
+    );
+    assert_eq!(launched(&dir, &limit, &closure, &args), (Some(1), past));
+    assert!(dir.join("filled").exists());
+    assert!(!dir.join("kept.h").exists());
     fs::remove_dir_all(&dir).unwrap();
 }
