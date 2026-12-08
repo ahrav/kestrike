@@ -1,0 +1,250 @@
+//! Each case judges a planted lane again with judges that record what they are given.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::Path;
+
+use super::{Expectation, Judges, recredit};
+use crate::json::{self, Object, Text, Value};
+use crate::paths::tests::Scratch;
+use crate::verify_receipts::checker::{Checker, Run};
+use crate::verify_receipts::fault::Fault;
+use crate::verify_receipts::receipt::COMMITTED;
+use crate::verify_receipts::shared::Crash;
+
+const INVENTORY: &str =
+    r#"{"qualified": {"isa-x86-64": {"target": "isa", "rows": []}, "fuzz": {"rows": []}}}"#;
+
+/// Judges that answer `derive` with `derived` and `credit` with `credited`, and record each
+/// call.
+struct Recorded {
+    derived: Result<(&'static str, bool), &'static str>,
+    credited: Result<&'static str, &'static str>,
+    calls: RefCell<Vec<String>>,
+}
+
+impl Judges for Recorded {
+    fn derive(
+        &self,
+        checker: &Checker,
+        module: Option<&Text>,
+        _: &Path,
+        revision: &Text,
+        run: &Run,
+    ) -> Result<(Value, bool), Crash> {
+        let module = module.map_or("-", |module| module.to_str().unwrap());
+        let call = format!("derive {} {module} {revision} {run:?}", checker.job());
+        self.calls.borrow_mut().push(call);
+        match self.derived {
+            Ok((receipt, reported)) => Ok((json::parse(receipt).unwrap(), reported)),
+            Err(reason) => Err(Crash::new(Text::from(reason))),
+        }
+    }
+
+    fn credit(
+        &self,
+        receipt: &Value,
+        job: &Text,
+        module: Option<&Text>,
+        revision: &Text,
+        _: &Path,
+    ) -> Result<Vec<Value>, Fault> {
+        let module = module.map_or("-", |module| module.to_str().unwrap());
+        let call = format!("credit {job} {module} {revision} {}", json::line(receipt));
+        self.calls.borrow_mut().push(call);
+        match self.credited {
+            Ok(refusals) => match json::parse(refusals).unwrap() {
+                Value::Array(refusals) => Ok(refusals),
+                _ => panic!("no list"),
+            },
+            Err(reason) => Err(Fault::new("KeyError", reason)),
+        }
+    }
+}
+
+fn judged(judges: &Recorded, saved: &str, files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    let scratch = Scratch::new("rejudge");
+    for name in COMMITTED {
+        let path = scratch.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "committed\n").unwrap();
+    }
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).unwrap();
+    for (name, text) in files {
+        if name.ends_with('/') {
+            fs::create_dir(evidence.join(name)).unwrap();
+        } else {
+            fs::write(evidence.join(name), text).unwrap();
+        }
+    }
+    let inventory = json::parse(INVENTORY).unwrap();
+    let [revision, run, attempt] = ["r1", "77", "2"].map(Text::from);
+    let expected = Expectation {
+        top: &scratch.0,
+        inventory: &inventory,
+        revision: &revision,
+        run: &run,
+        attempt: &attempt,
+    };
+    let Value::Object(saved) = json::parse(saved).unwrap() else {
+        panic!("no receipt");
+    };
+    let refusals = recredit(judges, &expected, &saved, &evidence).unwrap();
+    let rows = refusals
+        .iter()
+        .map(|row| {
+            let Value::Object(row) = row else {
+                panic!("no refusal")
+            };
+            let text = |name: &str| match row.get(name) {
+                Some(Value::String(text)) => text.to_str().unwrap().to_owned(),
+                other => panic!("{name} is {other:?}"),
+            };
+            format!("{}: {}", text("code"), text("reason"))
+        })
+        .collect();
+    (rows, judges.calls.take())
+}
+
+fn judges(
+    derived: Result<(&'static str, bool), &'static str>,
+    credited: Result<&'static str, &'static str>,
+) -> Recorded {
+    Recorded {
+        derived,
+        credited,
+        calls: RefCell::new(Vec::new()),
+    }
+}
+
+const SAVED: &str =
+    r#"{"job": "rc11", "module": null, "executions": 3, "ci": {"GITHUB_RUN_ID": "77"}}"#;
+const DERIVED: &str =
+    r#"{"job": "rc11", "module": null, "executions": 3, "ci": {"GITHUB_RUN_ID": null}}"#;
+
+#[test]
+fn a_checker_lane_is_credited_over_the_receipt_its_judge_derives() {
+    // The derived receipt takes the saved receipt's run, and credit judges the derived one.
+    let (refusals, calls) = judged(&judges(Ok((DERIVED, true)), Ok("[]")), SAVED, &[]);
+    assert_eq!(refusals, [] as [&str; 0]);
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].starts_with("derive rc11 - r1 Run"), "{}", calls[0]);
+    assert!(
+        calls[0].contains(r#""77""#) && calls[0].contains(r#""2""#),
+        "{}",
+        calls[0]
+    );
+    assert_eq!(calls[1], format!("credit rc11 - r1 {SAVED}"));
+    // A saved receipt that claims more than the evidence derives is refused, a report that is
+    // not the derived one is refused ahead of it, and credit's refusals follow both.
+    let inflated = SAVED.replace(r#""executions": 3"#, r#""executions": 4"#);
+    let credited =
+        r#"[{"code": "missing-result", "record": "R1", "reason": "a test has no ok outcome"}]"#;
+    let (refusals, _) = judged(&judges(Ok((DERIVED, false)), Ok(credited)), &inflated, &[]);
+    assert_eq!(
+        refusals,
+        [
+            "unbound-input: report.json differs from the report derived from the evidence",
+            "unbound-input: the receipt differs from the receipt derived from the evidence",
+            "missing-result: a test has no ok outcome",
+        ]
+    );
+    let typed = SAVED.replace(r#""executions": 3"#, r#""executions": 3.0"#);
+    let (refusals, _) = judged(&judges(Ok((DERIVED, true)), Ok("[]")), &typed, &[]);
+    assert_eq!(
+        refusals,
+        ["unbound-input: the receipt differs from the receipt derived from the evidence"]
+    );
+}
+
+#[test]
+fn evidence_that_cannot_be_judged_again_is_the_lanes_one_refusal() {
+    let cannot = "unbound-input: the lane's evidence cannot be judged again: ";
+    let (refusals, calls) = judged(
+        &judges(Err("judge-rc11 derive was stopped"), Ok("[]")),
+        SAVED,
+        &[],
+    );
+    assert_eq!(refusals, [format!("{cannot}judge-rc11 derive was stopped")]);
+    assert_eq!(calls.len(), 1);
+    let (refusals, _) = judged(&judges(Ok(("[]", true)), Ok("[]")), SAVED, &[]);
+    assert_eq!(
+        refusals,
+        [format!("{cannot}the derived receipt is no object")]
+    );
+    let (refusals, _) = judged(&judges(Ok((DERIVED, true)), Err("'tests'")), SAVED, &[]);
+    assert_eq!(refusals, [format!("{cannot}'tests'")]);
+    // A lane whose receipt the library builds fails the same way on evidence it cannot read.
+    let saved = r#"{"job": "isa-x86-64", "module": null}"#;
+    let (refusals, calls) = judged(
+        &judges(Ok((DERIVED, true)), Ok("[]")),
+        saved,
+        &[("report.json", "[]")],
+    );
+    assert_eq!(refusals.len(), 1);
+    assert!(
+        refusals[0].starts_with(cannot)
+            && refusals[0].ends_with("report.json holds no JSON object")
+    );
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn a_lane_with_no_judge_and_a_quint_join_without_its_shards_are_refused_unjudged() {
+    let recorded = judges(Ok((DERIVED, true)), Ok("[]"));
+    let quint = r#"{"job": "quint", "module": null}"#;
+    let (refusals, calls) = judged(
+        &recorded,
+        quint,
+        &[("shards", "a file is no shard directory")],
+    );
+    assert_eq!(
+        refusals,
+        [
+            "saved-join-only: the quint artifact holds the join's saved report and manifest and no shards directory to judge"
+        ]
+    );
+    assert!(calls.is_empty());
+    let (_, calls) = judged(&recorded, quint, &[("shards/", "")]);
+    assert_eq!(calls.len(), 2);
+    for job in ["long-run-other", "barriers", ""] {
+        let saved = format!(r#"{{"job": "{job}", "module": "m"}}"#);
+        let (refusals, calls) = judged(&recorded, &saved, &[]);
+        let wanted =
+            format!("unbound-lane: no judge in this checkout derives the credit of job '{job}'");
+        assert_eq!(refusals, [wanted]);
+        assert!(calls.is_empty());
+    }
+}
+
+#[test]
+fn a_selection_lane_is_credited_over_the_receipt_built_from_its_evidence() {
+    let files = [
+        ("failure.txt", "the build failed\n"),
+        ("pins.txt", "rustc 1.99.0\n"),
+    ];
+    let recorded = judges(Ok((DERIVED, true)), Ok("[]"));
+    let saved =
+        r#"{"job": "fuzz", "module": null, "ci": {"GITHUB_RUN_ID": "77", "GITHUB_JOB": "fuzz"}}"#;
+    let (refusals, calls) = judged(&recorded, saved, &files);
+    assert_eq!(
+        refusals,
+        ["unbound-input: the receipt differs from the receipt derived from the evidence"]
+    );
+    // Credit is given the built receipt under the saved receipt's run; saved as the receipt, it
+    // is the derived one.
+    let built = calls[0].strip_prefix("credit fuzz - r1 ").unwrap();
+    let Value::Object(receipt) = json::parse(built).unwrap() else {
+        panic!("no receipt");
+    };
+    let held = |members: &Object, name: &str| json::line(members.get(name).unwrap());
+    assert_eq!(
+        held(&receipt, "ci"),
+        r#"{"GITHUB_RUN_ID": "77", "GITHUB_JOB": "fuzz"}"#
+    );
+    assert_eq!(held(&receipt, "completion"), r#""tool failure""#);
+    assert_eq!(held(&receipt, "revision"), r#""r1""#);
+    let (refusals, _) = judged(&recorded, built, &files);
+    assert_eq!(refusals, [] as [&str; 0]);
+}

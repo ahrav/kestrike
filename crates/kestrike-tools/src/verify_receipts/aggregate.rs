@@ -1,0 +1,567 @@
+//! The aggregate verdict over the lane artifacts of one workflow run: for each lane the event
+//! selects, the lane is complete where exactly one artifact holds a receipt of the expected
+//! revision, run and attempt that completed, earns no refusal when credit judges its evidence
+//! again, and covers the lane's committed domain.
+//!
+//! Each artifact is read, and each lane judged, by a bounded child through [`Children`]. The
+//! reads and the judgments share [`AGGREGATE`] of wall time: each child runs for the smaller of
+//! [`REJUDGE`]'s seconds and the time left, and an artifact or a lane reached after the time ran
+//! out is refused by itself, so every lane still gets its entry.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::completion::Completion;
+use super::domains::{Domain, LaneKey};
+use super::fault::Fault;
+use super::ingest::{Artifact, codes_of};
+use super::policy::{ADVISORY_JOBS, PENDING_JOBS};
+use super::report::Refusal;
+use super::shapes::{Expected, identity_gap};
+use super::shared::{Crash, spelled};
+use super::starts::{Limit, REJUDGE};
+use super::values::{listed, said};
+use crate::json::{Integer, Object, Text, Value};
+use crate::text::text;
+use crate::{ownership, python};
+
+/// The wall time one aggregate spends reading artifacts and judging lanes.
+pub const AGGREGATE: Duration = Duration::from_secs(600);
+
+/// The bounded work of one aggregate: its clock, and the children that read one artifact and
+/// judge one lane.
+pub trait Children {
+    /// The time on a monotonic clock since a fixed instant.
+    fn elapsed(&mut self) -> Duration;
+
+    /// `read` returns the document `ingest` gives for the artifact at `evidence`, computed
+    /// under `limit`.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns a crash with the reason the child returned no document.
+    fn read(&mut self, evidence: &Path, limit: Limit) -> Result<Value, Crash>;
+
+    /// `judge` returns the refusals `recredit` gives the lane of `receipt` from `evidence`, a
+    /// list of refusal objects, computed under `limit`.
+    ///
+    /// # Errors
+    ///
+    /// `judge` returns a crash with the reason the child returned no list.
+    fn judge(&mut self, receipt: &Object, evidence: &Path, limit: Limit) -> Result<Value, Crash>;
+}
+
+/// One lane's line of the aggregate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// The job, with the module behind a blank where the lane has one.
+    pub lane: Text,
+    /// Why the lane is incomplete or pending, or `None` for a complete lane.
+    pub reason: Option<Text>,
+    /// The Quint records withheld at an external gate, for the Quint lane.
+    pub blocked: Option<Object>,
+    /// The lane's one receipt, where exactly one artifact holds a receipt for the lane.
+    pub held: Option<Held>,
+    /// The lane's incompleteness leaves the aggregate complete.
+    pub advisory: bool,
+    /// The lane's runner is not provisioned, and the lane earns no coverage credit.
+    pub pending: bool,
+}
+
+/// The counts of a lane's one receipt and the artifact that holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    /// The receipt's `executions`, or null where it has none.
+    pub executions: Value,
+    /// The count of the receipt's executed names.
+    pub executed: usize,
+    pub artifact: Text,
+}
+
+impl Entry {
+    /// `document` is the entry as the aggregate's report lists it.
+    pub fn document(&self) -> Value {
+        let mut entry = Object::new();
+        entry.insert("lane", Value::String(self.lane.clone()));
+        if self.pending {
+            entry.insert("complete", Value::Bool(false));
+            entry.insert("pending", Value::Bool(true));
+            let reason = self.reason.clone().map_or(Value::Null, Value::String);
+            entry.insert("reason", reason);
+            return Value::Object(entry);
+        }
+        entry.insert("complete", Value::Bool(self.reason.is_none()));
+        let reason = self.reason.clone().map_or(Value::Null, Value::String);
+        entry.insert("reason", reason);
+        if let Some(blocked) = &self.blocked {
+            entry.insert("blocked", Value::Object(blocked.clone()));
+        }
+        if let Some(held) = &self.held {
+            entry.insert("executions", held.executions.clone());
+            entry.insert("executed", Value::Integer(Integer::from(held.executed)));
+            entry.insert("artifact", Value::String(held.artifact.clone()));
+        }
+        if self.advisory {
+            entry.insert("advisory", Value::Bool(true));
+        }
+        Value::Object(entry)
+    }
+}
+
+/// The aggregate's verdict.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verdict {
+    /// Every lane that is neither advisory nor pending is complete.
+    pub complete: bool,
+    /// One entry for each selected or found lane in the order of its job and module, then one
+    /// for each pending job with no receipt.
+    pub lanes: Vec<Entry>,
+    /// Each artifact whose receipt is of another attempt, with that attempt.
+    pub other: Vec<(Text, Text)>,
+}
+
+fn name_of(path: &Path) -> Text {
+    Text::from_os(path.file_name().unwrap_or_default())
+}
+
+/// `artifacts` lists the directories directly below `lanes` in the order of their names by
+/// code point, or nothing where `lanes` is no directory.
+fn artifacts(lanes: &Path) -> Result<Vec<PathBuf>, Fault> {
+    let lanes = spelled(lanes);
+    if ownership::is_link(&lanes)? {
+        let shown = Text::from_os(lanes.as_os_str()).repr();
+        return Err(Fault::new(
+            "Crash",
+            text!("the lane collection ", shown, " is a symbolic link"),
+        ));
+    }
+    if !ownership::is_dir(&lanes)? {
+        return Ok(Vec::new());
+    }
+    let listing = std::fs::read_dir(&lanes).map_err(|error| Fault::system(&lanes, &error))?;
+    let mut found = Vec::new();
+    for entry in listing {
+        let path = entry.map_err(|error| Fault::system(&lanes, &error))?.path();
+        if std::fs::metadata(&path).is_ok_and(|status| status.is_dir()) {
+            found.push(path);
+        }
+    }
+    found.sort_by_key(|path| name_of(path));
+    Ok(found)
+}
+
+/// `limit_of` is the bound of a child with `left` of the aggregate's time: the smaller of
+/// [`REJUDGE`]'s seconds and `left` in whole seconds, rounded up, or `None` where no time is
+/// left.
+fn limit_of(left: Duration) -> Option<Limit> {
+    let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    let seconds = seconds.min(u64::from(REJUDGE.seconds()));
+    let seconds = NonZeroU32::new(u32::try_from(seconds).ok()?)?;
+    Some(Limit::new(seconds, REJUDGE.bytes()))
+}
+
+/// `ran_out` is the refusal's reason for work the aggregate reached with no time left.
+fn ran_out(work: &str) -> Text {
+    text!(
+        "the aggregate's ",
+        usize::try_from(AGGREGATE.as_secs()).unwrap_or(usize::MAX),
+        " s ran out before ",
+        work
+    )
+}
+
+/// `ci_member` returns the member `name` of the receipt's `ci`, or null where the receipt has
+/// no `ci` object or the object lacks the member.
+fn ci_member<'a>(receipt: &'a Object, name: &str) -> &'a Value {
+    match receipt.get("ci") {
+        Some(Value::Object(ci)) => ci.get(name).unwrap_or(&Value::Null),
+        _ => &Value::Null,
+    }
+}
+
+/// One artifact's receipt for a lane: its directory, the receipt, and the codes of its
+/// refusals, or `None` for a receipt that credit has yet to judge.
+type Found = (PathBuf, Object, Option<Vec<Text>>);
+
+/// `uncovered` returns why `receipt` leaves its lane's `domain` uncovered: no execution, other
+/// executed names than the domain's, or another execution count than the declared one.
+fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
+    let executions = receipt.get("executions").unwrap_or(&Value::Null);
+    if !python::truthy(executions) {
+        return Some(Text::from("zero executions"));
+    }
+    let executed: BTreeSet<Text> = match receipt.get("executed") {
+        Some(Value::Array(names)) => names
+            .iter()
+            .filter_map(|name| match name {
+                Value::String(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+    if let Some(names) = &domain.names
+        && executed != *names
+    {
+        return Some(text!(
+            "executed ",
+            executed.len(),
+            " names, missing ",
+            listed(names.difference(&executed).take(5)),
+            ", outside the domain ",
+            listed(executed.difference(names).take(5))
+        ));
+    }
+    let count = domain.count.as_ref()?;
+    (!python::equal(executions, &Value::Integer(count.clone())))
+        .then(|| text!(said(executions), " executions, declared ", count))
+}
+
+/// `aggregate` judges the lane artifacts below `lanes` against `domains`, the lanes `event`
+/// selects, and `expected`, the revision, run and attempt of the workflow run.
+///
+/// An artifact is a directory directly below `lanes`; they are read in the order of their
+/// names. An artifact the read refuses, and one with no receipt, is kept by name for its lane's
+/// reason. A receipt of another attempt than the expected one is listed in `other` and left
+/// out. A receipt whose artifact's name does not end in `-<run>-<attempt>` of its own `ci`
+/// carries the refusal `identity`, and credit does not judge it again.
+///
+/// A lane is incomplete for the first of: a receipt no domain selects; no receipt, with the
+/// first refused artifact or the first receiptless artifact whose name opens with the lane's
+/// prefix; more than one receipt; a receipt that fails [`identity_gap`]; a completion other
+/// than `completed`; a refusal, of the artifact's own or of the lane's second judgment; and a
+/// receipt that leaves the domain uncovered. `blocks` returns the Quint records withheld at an
+/// external gate, which the Quint lane's entry lists. A pending job with no receipt gets one
+/// more entry.
+///
+/// # Errors
+///
+/// `aggregate` returns a `ValueError` fault for an expected revision, run or attempt that is
+/// false by Python's truth, a `Crash` fault for a `lanes` that is a symbolic link, a system
+/// fault where `lanes` cannot be listed, the crash of [`identity_gap`] and the fault of
+/// `blocks`.
+pub fn aggregate(
+    lanes: &Path,
+    event: &str,
+    expected: Expected<'_>,
+    domains: &BTreeMap<LaneKey, Domain>,
+    blocks: &dyn Fn() -> Result<Object, Fault>,
+    children: &mut dyn Children,
+) -> Result<Verdict, Fault> {
+    let wanted = [
+        ("revision", expected.revision),
+        ("run", expected.run),
+        ("attempt", expected.attempt),
+    ];
+    if !wanted.iter().all(|(_, value)| python::truthy(value)) {
+        let mut shown = Object::new();
+        for (name, value) in wanted {
+            shown.insert(name, value.clone());
+        }
+        return Err(Fault::new(
+            "ValueError",
+            text!(
+                "the aggregate needs a nonempty expected revision, run and attempt: ",
+                python::repr_3_9(&Value::Object(shown))
+            ),
+        ));
+    }
+    let ends = children.elapsed().saturating_add(AGGREGATE);
+    let mut found: BTreeMap<LaneKey, Vec<Found>> = BTreeMap::new();
+    let (mut other, mut unread) = (Vec::new(), Vec::new());
+    let mut refused: Vec<(Text, Text)> = Vec::new();
+    for evidence in artifacts(lanes)? {
+        let name = name_of(&evidence);
+        let Some(limit) = limit_of(ends.saturating_sub(children.elapsed())) else {
+            refused.push((name, ran_out("the artifact was read")));
+            continue;
+        };
+        let read = match children.read(&evidence, limit) {
+            Ok(document) => Artifact::of(&text!("reading ", name), document),
+            Err(crash) => Artifact::Refused(crash.sentence().clone()),
+        };
+        let (receipt, mut codes) = match read {
+            Artifact::Refused(reason) => {
+                refused.push((name, reason));
+                continue;
+            }
+            Artifact::Unread => {
+                unread.push(name);
+                continue;
+            }
+            Artifact::Receipt { receipt, codes } => (receipt, codes),
+        };
+        let ran = ci_member(&receipt, "GITHUB_RUN_ATTEMPT").clone();
+        if !matches!(ran, Value::Null) && said(&ran) != said(expected.attempt) {
+            other.push((name, said(&ran)));
+            continue;
+        }
+        let suffix = text!(
+            "-",
+            said(ci_member(&receipt, "GITHUB_RUN_ID")),
+            "-",
+            said(&ran)
+        );
+        if !name.ends_with(&suffix) {
+            codes.get_or_insert_with(Vec::new).push("identity".into());
+        }
+        let Some(Value::String(job)) = receipt.get("job") else {
+            unreachable!("`Artifact::of` returns a receipt whose job is a text");
+        };
+        let module = match receipt.get("module") {
+            Some(Value::String(module)) => Some(module.clone()),
+            _ => None,
+        };
+        let key = (job.clone(), module);
+        found
+            .entry(key)
+            .or_default()
+            .push((evidence, receipt, codes));
+    }
+    let keys: BTreeSet<&LaneKey> = domains.keys().chain(found.keys()).collect();
+    let mut verdict = Verdict {
+        complete: true,
+        lanes: Vec::new(),
+        other,
+    };
+    for key in keys {
+        let (job, module) = key;
+        let lane = match module.as_ref().filter(|module| !module.is_empty()) {
+            Some(module) => text!(job, " ", module),
+            None => job.clone(),
+        };
+        let entries = found.get(key).map_or(&[][..], Vec::as_slice);
+        let domain = domains.get(key);
+        let reason = match (domain, entries) {
+            (None, _) => Some(text!(
+                "a receipt for ",
+                lane,
+                ", which the ",
+                event,
+                " event does not select"
+            )),
+            (Some(_), []) => {
+                let prefix = if *job == "loom" {
+                    let module = module.clone().unwrap_or_else(|| Text::from("None"));
+                    text!("evidence-loom-", module, "-")
+                } else {
+                    text!("evidence-", job, "-")
+                };
+                let unsafe_tree = refused.iter().find(|(name, _)| name.starts_with(&prefix));
+                let held = unread.iter().find(|name| name.starts_with(&prefix));
+                Some(match (unsafe_tree, held) {
+                    (Some((name, reason)), _) => {
+                        text!("the lane's artifact ", name, " is left unread: ", reason)
+                    }
+                    (None, Some(name)) => {
+                        text!("the lane ran, and its artifact ", name, " holds no receipt")
+                    }
+                    (None, None) => Text::from(
+                        "no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)",
+                    ),
+                })
+            }
+            (Some(domain), [(evidence, receipt, codes)]) => {
+                let completion = receipt.get("completion").unwrap_or(&Value::Null);
+                let completed = Value::String(Completion::Completed.word().into());
+                if let Some(gap) = identity_gap(receipt, expected)? {
+                    Some(Text::from(gap))
+                } else if !python::equal(completion, &completed) {
+                    Some(text!("completion ", said(completion)))
+                } else {
+                    let codes = match codes {
+                        Some(codes) => codes.clone(),
+                        None => rejudged(children, ends, receipt, evidence),
+                    };
+                    if codes.is_empty() {
+                        uncovered(receipt, domain)
+                    } else {
+                        let codes: BTreeSet<&Text> = codes.iter().collect();
+                        Some(text!("credit refused: ", listed(codes)))
+                    }
+                }
+            }
+            (Some(_), entries) => {
+                let names: Vec<Text> = entries.iter().map(|entry| name_of(&entry.0)).collect();
+                Some(text!(entries.len(), " receipts: ", listed(&names)))
+            }
+        };
+        let held = match entries {
+            [(evidence, receipt, _)] => Some(Held {
+                executions: receipt.get("executions").cloned().unwrap_or(Value::Null),
+                executed: receipt
+                    .get("executed")
+                    .and_then(python::len)
+                    .unwrap_or_default(),
+                artifact: name_of(evidence),
+            }),
+            _ => None,
+        };
+        let advisory =
+            domain.is_some() && job.to_str().is_some_and(|job| ADVISORY_JOBS.contains(&job));
+        verdict.complete &= reason.is_none() || advisory;
+        verdict.lanes.push(Entry {
+            lane,
+            reason,
+            blocked: if *job == "quint" {
+                Some(blocks()?)
+            } else {
+                None
+            },
+            held,
+            advisory,
+            pending: false,
+        });
+    }
+    for (job, reason) in PENDING_JOBS {
+        if !found.keys().any(|(found, _)| found == job) {
+            verdict.lanes.push(Entry {
+                lane: Text::from(*job),
+                reason: Some(Text::from(*reason)),
+                blocked: None,
+                held: None,
+                advisory: false,
+                pending: true,
+            });
+        }
+    }
+    Ok(verdict)
+}
+
+/// `rejudged` returns the codes of the refusals the lane's second judgment gives, from a child
+/// bounded by the aggregate's time left. A judgment that returns no list of refusals, and one
+/// reached with no time left, gives the lane's own `unbound-input`.
+fn rejudged(
+    children: &mut dyn Children,
+    ends: Duration,
+    receipt: &Object,
+    evidence: &Path,
+) -> Vec<Text> {
+    let unbound = || vec![Text::from("unbound-input")];
+    let Some(limit) = limit_of(ends.saturating_sub(children.elapsed())) else {
+        return unbound();
+    };
+    children
+        .judge(receipt, evidence, limit)
+        .ok()
+        .and_then(|refusals| codes_of(&refusals))
+        .unwrap_or_else(unbound)
+}
+
+/// `blocked_lines` lists each Quint case withheld at an external gate, by record and by case in
+/// the order of their names.
+pub fn blocked_lines(blocked: &Object) -> Vec<Text> {
+    let mut records: Vec<&(Text, Value)> = blocked.iter().collect();
+    records.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut lines = Vec::new();
+    for (record, cases) in records {
+        let Value::Object(cases) = cases else {
+            continue;
+        };
+        let mut cases: Vec<&(Text, Value)> = cases.iter().collect();
+        cases.sort_by(|left, right| left.0.cmp(&right.0));
+        for (case, gate) in cases {
+            lines.push(text!(
+                "- ",
+                record,
+                ": ",
+                case,
+                " withheld at ",
+                said(gate),
+                "; no credit"
+            ));
+        }
+    }
+    lines
+}
+
+/// What the `aggregate` command reports for a [`Verdict`].
+pub struct Report {
+    /// The lines of the run's summary: the heading, one line for each lane with the lines of
+    /// its withheld Quint cases, and one line for each receipt of another attempt.
+    pub lines: Vec<Text>,
+    /// One `incomplete` refusal for each incomplete lane that is neither advisory nor pending.
+    pub refusals: Vec<Refusal>,
+    /// The report's members beside its verdict: `lanes`, `other_attempts` and `event`.
+    pub extra: Object,
+}
+
+impl Verdict {
+    /// `report` writes a complete lane as its execution count, its count of executed names and
+    /// its artifact, and every other lane with its reason.
+    pub fn report(&self, event: &str) -> Report {
+        let state = if self.complete {
+            "complete"
+        } else {
+            "incomplete"
+        };
+        let mut lines = vec![text!("### Rust gate evidence: ", state, " (", event, ")")];
+        let mut refusals = Vec::new();
+        for entry in &self.lanes {
+            let reason = entry.reason.clone().unwrap_or_default();
+            let line = match (&entry.reason, &entry.held) {
+                (None, Some(held)) => text!(
+                    "- ",
+                    entry.lane,
+                    ": ",
+                    said(&held.executions),
+                    " executions over ",
+                    held.executed,
+                    " names, `",
+                    held.artifact,
+                    "`"
+                ),
+                _ if entry.pending => {
+                    text!("- ", entry.lane, ": pending, no coverage credit, ", reason)
+                }
+                _ if entry.advisory => {
+                    text!("- ", entry.lane, ": advisory, incomplete, ", reason)
+                }
+                _ => text!("- ", entry.lane, ": incomplete, ", reason),
+            };
+            lines.push(line);
+            if let Some(blocked) = &entry.blocked {
+                lines.extend(blocked_lines(blocked));
+            }
+            if entry.reason.is_some() && !entry.advisory && !entry.pending {
+                refusals.push(Refusal {
+                    code: "incomplete",
+                    record: Value::String(entry.lane.clone()),
+                    reason,
+                });
+            }
+        }
+        let mut others = Vec::new();
+        for (lane, attempt) in &self.other {
+            lines.push(text!(
+                "- `",
+                lane,
+                "`: attempt ",
+                attempt,
+                ", kept and not read"
+            ));
+            let mut other = Object::new();
+            other.insert("lane", Value::String(lane.clone()));
+            other.insert("attempt", Value::String(attempt.clone()));
+            others.push(Value::Object(other));
+        }
+        let mut extra = Object::new();
+        extra.insert(
+            "lanes",
+            Value::Array(self.lanes.iter().map(Entry::document).collect()),
+        );
+        extra.insert("other_attempts", Value::Array(others));
+        extra.insert("event", Value::String(event.into()));
+        Report {
+            lines,
+            refusals,
+            extra,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "aggregate_tests.rs"]
+mod tests;

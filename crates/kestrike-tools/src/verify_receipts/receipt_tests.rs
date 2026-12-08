@@ -101,6 +101,9 @@ fn line(value: &Value, path: &[&str]) -> String {
     json::line(at(value, path))
 }
 
+/// The files of one planted lane, each a name and its text.
+type Files<'a> = &'a [(&'a str, &'a str)];
+
 const CREDITED: &str = r#"{"credited": true, "code": 0, "reason": null, "cfg": "ordinary", "targets": {"lib": {"executed": 2}}}"#;
 
 #[test]
@@ -189,7 +192,7 @@ fn the_first_completion_rule_that_holds_decides() {
     let refused = r#"{"credited": false, "code": 2, "reason": "the judge stopped"}"#;
     let cancelled =
         r#"{"credited": false, "code": 4, "reason": "a cancel or timeout marker at line 3"}"#;
-    let cases: [(&[(&str, &str)], &str, &str); 9] = [
+    let cases: [(Files<'_>, &str, &str); 9] = [
         (&[], "skipped", r#""the lane wrote no report.json""#),
         (
             &[("run.txt", RUN)],

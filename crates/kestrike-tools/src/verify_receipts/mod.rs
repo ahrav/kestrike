@@ -3,21 +3,33 @@
 //! for an unset variable), and the two output streams. The caller handles startup failures
 //! before submitting those inputs.
 
+#[cfg(target_os = "linux")]
+mod aggregate;
 mod arguments;
+#[cfg(target_os = "linux")]
+mod barrier;
 #[cfg(target_os = "linux")]
 mod checker;
 mod completion;
+#[cfg(target_os = "linux")]
+mod contained;
 mod contract;
 mod controls;
+#[cfg(target_os = "linux")]
+mod domains;
 mod entry;
 mod evidence;
 mod fault;
 mod fuzz;
 mod gate;
 mod histories;
+#[cfg(target_os = "linux")]
+mod ingest;
 mod intake;
 mod items;
 mod lane;
+#[cfg(target_os = "linux")]
+mod lane_evidence;
 mod lane_listings;
 mod models;
 mod module_walk;
@@ -25,10 +37,13 @@ mod module_walk;
 mod peak;
 mod policy;
 mod ratchet;
+#[cfg(target_os = "linux")]
 mod receipt;
 mod records;
 mod register;
 mod regression;
+#[cfg(target_os = "linux")]
+mod rejudge;
 mod report;
 mod results;
 mod rows;
@@ -44,31 +59,46 @@ mod workspace;
 mod world_tests;
 
 #[cfg(target_os = "linux")]
+pub use aggregate::{AGGREGATE, Children, Entry, Held, Report, Verdict, aggregate, blocked_lines};
+#[cfg(target_os = "linux")]
+pub use barrier::{Callers, Gap, barrier_judgment, barrier_receipt, callers_gaps};
+#[cfg(target_os = "linux")]
 pub use checker::{CHECKERS, Checker, Derived, PROFILED, Run, TAG_COMPARE, derive_checker_receipt};
 pub use completion::Completion;
+#[cfg(target_os = "linux")]
+pub use contained::{child_document, child_value, ran_past, returned_more};
 pub use contract::{
     Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
     names_record,
 };
 pub use controls::{control_gaps, control_runs};
+#[cfg(target_os = "linux")]
+pub use domains::{Domain, LaneKey, lane_domains};
 pub use entry::run;
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
 pub use histories::history_names;
+#[cfg(target_os = "linux")]
+pub use ingest::{Artifact, ingest};
 pub use intake::{Lookups, intake_judgment};
 pub use items::{Item, Items, Kind};
 pub use lane::{
     Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
 };
+#[cfg(target_os = "linux")]
+pub use lane_evidence::lane_evidence;
 pub use lane_listings::{LaneJudge, libtest_roots};
 pub use models::model_gap;
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 #[cfg(target_os = "linux")]
 pub use peak::peak_gap;
 pub use ratchet::ratchet_judgment;
+#[cfg(target_os = "linux")]
 pub use receipt::{Lane, build_receipt, ci_of, declared_lanes, selection_args};
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub use regression::Regressions;
+#[cfg(target_os = "linux")]
+pub use rejudge::{Expectation, Judges, recredit};
 pub use report::Refusal;
 pub use rows::{
     Target, cause_gaps, cited_sources, covered_ids, disagreement_gaps, exclusion_gaps,

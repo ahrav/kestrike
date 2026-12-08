@@ -13,6 +13,7 @@ use super::controls::control_runs;
 use super::evidence::{named, opened, read_open};
 use super::fault::Fault;
 use super::fuzz::{count, fuzz_completion};
+use super::lane_evidence::{SELECTED, lane_evidence};
 use super::shared::{READ_LIMIT, dict_of, positive, read_json, same_json};
 use super::values::{listed, member};
 use crate::json::{self, Integer, Object, Text, Value};
@@ -37,21 +38,6 @@ const INPUTS: [&str; 16] = [
     "unheld.txt",
     "contract.txt",
     "peak-rss.txt",
-];
-
-/// The selection judge reads these raw files.
-const SELECTED: [&str; 4] = ["list.txt", "ignored.txt", "run.txt", "exit.txt"];
-
-/// The logs a fuzz lane's receipt binds beside [`INPUTS`]: each worker target's timed run and
-/// seed pass, and the planted control's run.
-const FUZZ_LOGS: [&str; 7] = [
-    "campaign.txt",
-    "record.txt",
-    "wire.txt",
-    "campaign-seeded.txt",
-    "record-seeded.txt",
-    "wire-seeded.txt",
-    "campaign-control.txt",
 ];
 
 /// The members of a selection report in which a saved report can differ from the judged one.
@@ -446,9 +432,12 @@ fn judged_selection(
     })
 }
 
+/// The names a run passed and the names it failed.
+type Names = (Vec<Text>, Vec<Text>);
+
 /// `ran` returns the names a run passed and the names it failed, each in the order of
 /// `summaries`, a document of the run's parsed summaries by target.
-fn ran(summaries: &Object) -> Result<(Vec<Text>, Vec<Text>), Fault> {
+fn ran(summaries: &Object) -> Result<Names, Fault> {
     let (mut executed, mut failed) = (Vec::new(), Vec::new());
     for (_, summary) in summaries.iter() {
         for (names, kind) in [(&mut executed, "ok"), (&mut failed, "FAILED")] {
@@ -474,7 +463,7 @@ fn ran(summaries: &Object) -> Result<(Vec<Text>, Vec<Text>), Fault> {
 
 /// `parsed_run` parses `run.txt` of `evidence` into the names it passed and failed, or returns
 /// the sentence with which the selector refuses the file or its text.
-fn parsed_run(evidence: &Path) -> Result<Result<(Vec<Text>, Vec<Text>), Text>, Fault> {
+fn parsed_run(evidence: &Path) -> Result<Result<Names, Text>, Fault> {
     let parsed = selector::read(&named(evidence, "run.txt"))
         .and_then(|text| selector::parse_summaries(&text));
     match parsed {
@@ -497,9 +486,9 @@ fn parsed_run(evidence: &Path) -> Result<Result<(Vec<Text>, Vec<Text>), Text>, F
 }
 
 /// `digests` returns the SHA-256 of each evidence file and committed file the receipt binds, by
-/// name: each of [`INPUTS`] that stands in `evidence`; for the Miri lane each regular file
-/// `control-<N>.txt` of a declared control, and for a fuzz lane each regular file of
-/// [`FUZZ_LOGS`]; and each of [`COMMITTED`] below the checkout, by its path there.
+/// name: each of [`INPUTS`] that stands in `evidence`; for the Miri lane and a fuzz lane each
+/// further regular file of [`lane_evidence`]; and each of [`COMMITTED`] below the checkout, by
+/// its path there.
 fn digests(lane: &Lane<'_>, evidence: &Path, fuzz: bool) -> Result<Object, Fault> {
     let mut inputs = Object::new();
     for name in INPUTS {
@@ -507,31 +496,17 @@ fn digests(lane: &Lane<'_>, evidence: &Path, fuzz: bool) -> Result<Object, Fault
             inputs.insert(name, Value::String(python::hexdigest(&bytes).into()));
         }
     }
-    let mut beside: Vec<String> = Vec::new();
-    if *lane.job == "miri" {
-        let controls = member(member(lane.inventory, "miri")?, "controls")?;
-        let count = python::len(controls).ok_or_else(|| {
-            Fault::new(
-                "TypeError",
-                format!(
-                    "object of type '{}' has no len()",
-                    python::type_name(controls)
-                ),
-            )
-        })?;
-        beside.extend((1..=count).map(|index| format!("control-{index}.txt")));
-    } else if fuzz {
-        beside.extend(FUZZ_LOGS.iter().map(|name| (*name).to_owned()));
-    }
-    for name in beside {
-        if inputs.get(&name).is_none()
-            && ownership::is_file(&named(evidence, &name))?
-            && let Some(bytes) = bytes_of(evidence, &name)?
-        {
-            inputs.insert(
-                name.as_str(),
-                Value::String(python::hexdigest(&bytes).into()),
-            );
+    if *lane.job == "miri" || fuzz {
+        for name in lane_evidence(lane.inventory, lane.job, &[])? {
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if inputs.get(name).is_none()
+                && ownership::is_file(&named(evidence, name))?
+                && let Some(bytes) = bytes_of(evidence, name)?
+            {
+                inputs.insert(name, Value::String(python::hexdigest(&bytes).into()));
+            }
         }
     }
     for name in COMMITTED {
