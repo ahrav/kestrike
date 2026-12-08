@@ -15,8 +15,7 @@ enum Verdict {
 }
 
 fn tree(verdict: Verdict) -> Tree {
-    let mut tree = Tree::declared("tool-signal");
-    tree.extra_citation();
+    let tree = Tree::declared("tool-signal");
     if verdict == Verdict::Refuses {
         refusing(&tree);
     }
@@ -49,10 +48,9 @@ fn held(tree: &Tree, blocked: &str) -> Tool {
     tool
 }
 
-/// The tool's handlers record a signal that is pending at their installation, and the probe reads
-/// the record ahead of the first model: the tool prints neither a pass nor a refusal and exits 128
-/// plus the signal's number. Each signalled arm has a control on a fresh tree of the same verdict
-/// that sends no signal and prints the pass or the refusals.
+/// The tool's handlers record a signal that is pending at their installation: the tool prints
+/// neither a pass nor a refusal and exits 128 plus the signal's number. Each signalled arm has a
+/// matching control that prints the expected verdict on a fresh tree.
 #[test]
 fn a_signal_pending_at_the_start_prints_no_line_and_exits_128_plus_its_number() {
     let arms = [
@@ -229,5 +227,84 @@ fn a_start_with_sigchld_ignored_checks_as_one_with_the_default_action() {
             (Some(0), PASS, ""),
             "{disposition}"
         );
+    }
+}
+
+/// The value of `F_SETSIG` in Linux's `fcntl.h`.
+const F_SETSIG: libc::c_int = 10;
+
+/// The case holds a write lease on the cited Rust file, so the tool's open of it fails with
+/// `EWOULDBLOCK` and the check waits, asking its probe at each retry. A SIGTERM in that wait ends
+/// the tool with exit 143 and both streams empty while the lease still stands. In the control the
+/// case gives the lease up, and the tool prints the pass. The kernel sends the lease's break signal
+/// as SIGURG, which the test process ignores by default.
+#[test]
+fn a_sigterm_while_a_cited_rust_file_is_under_a_write_lease_exits_143_with_no_line() {
+    use std::os::unix::fs::OpenOptionsExt;
+    for signalled in [true, false] {
+        let tree = Tree::declared("tool-lease");
+        let cited = tree.path("crates/planted/item.rs");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&cited)
+            .expect("the cited file opens");
+        // SAFETY: `file` keeps the descriptor open, and each command takes an integer argument.
+        let leased = unsafe {
+            assert_eq!(libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG), 0);
+            libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK)
+        };
+        if leased != 0 {
+            eprintln!(
+                "the filesystem refuses a write lease, so the property is not exercised: {}",
+                io::Error::last_os_error()
+            );
+            return;
+        }
+        // SAFETY: `file` keeps the descriptor open, and `F_GETLEASE` takes no argument.
+        let breaking =
+            || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) } != libc::F_WRLCK;
+        let child = Command::new("/usr/bin/env")
+            .arg("--default-signal=INT,HUP,TERM")
+            .arg(BINARY)
+            .arg(&tree.scratch.0)
+            .args(["model-links", "check", "--root"])
+            .arg(&tree.root)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("env starts");
+        let tool = Tool::from(child);
+        let pin = tool.pinned();
+        assert!(
+            waited(breaking),
+            "{signalled}: the tool's open breaks the lease"
+        );
+        assert!(!pin.ended(), "{signalled}: the tool waits under the lease");
+        let expected = if signalled {
+            assert_eq!(pin.signal(libc::SIGTERM).ok(), Some(true));
+            assert!(waited(|| pin.ended()), "the signal ends the tool's wait");
+            let second = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&cited);
+            assert_eq!(
+                second.map(drop).map_err(|error| error.raw_os_error()),
+                Err(Some(libc::EWOULDBLOCK)),
+                "the lease still stands at the tool's end"
+            );
+            (Some(128 + libc::SIGTERM), String::new(), String::new())
+        } else {
+            // SAFETY: `file` keeps the descriptor open, and the command takes an integer argument.
+            let given_up =
+                unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+            assert_eq!(given_up, 0, "{}", io::Error::last_os_error());
+            (Some(0), PASS.to_owned(), String::new())
+        };
+        let run = finished(tool);
+        pin.released();
+        assert_eq!((run.code, run.stdout, run.stderr), expected, "{signalled}");
     }
 }

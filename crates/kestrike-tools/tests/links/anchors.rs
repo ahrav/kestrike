@@ -8,7 +8,7 @@ use kestrike_tools::links::Outcome;
 use kestrike_tools::text::Text;
 
 use super::deadline::{DEADLINE, within};
-use super::support::{ALL, MODEL, Tree, ended, lines, object, string};
+use super::support::{MODEL, MODEL_PROBES, Tree, ended, lines, object, string};
 
 pub(super) const PLANTED: &str = "crates/planted/item.rs";
 const BRACES: &str = "fn braces(x: u8) -> &'static str { let close = '}'; let open = \"{\"; if x > 0 { open } else { \"end\" } }";
@@ -66,9 +66,6 @@ fn planted(label: &str, name: &str, quote: &str, digest: Option<&str>) -> (Tree,
 fn holds(tree: &Tree, expected: &[&str]) {
     assert_eq!(tree.check(), lines(expected));
 }
-
-/// `MODEL_PROBES` counts probe calls for all three models with zero cited Rust paths.
-const MODEL_PROBES: usize = 1 + 3 * ALL.len();
 
 /// `reads` checks the refusal lines and the total probe count: `MODEL_PROBES` plus one call per
 /// cited Rust path.
@@ -453,28 +450,56 @@ fn two_anchors_on_one_path_read_the_file_once() {
     reads(&control, &[], 2);
 }
 
-fn stopped_at(tree: &Tree, calls: usize) -> Outcome {
-    let mut asked = 0_usize;
-    tree.check_with(&mut || {
-        asked += 1;
-        asked > calls
-    })
-}
-
-/// Reading the cited file produces an unclosed-block-comment diagnostic. A probe that says stop at
-/// the call ahead of the read gives `Stopped` in the diagnostic's place, and the control, which says
-/// stop one call later, gives the diagnostic.
+/// The probe replaces the cited entry just before the read. The read checks both the cited path and
+/// the opened file. The check rejects both replacements: the FIFO and the symlink to the outside
+/// copy. The FIFO check returns without waiting for a writer. After the FIFO's rejection, the second
+/// anchor retries the read; after the symlink's, the second anchor's path resolves outside the tree
+/// and takes one probe fewer. In the control, both anchors pass with one read of the original file.
 #[test]
-fn a_probe_that_says_stop_ahead_of_a_rust_file_s_read_stops_the_check_before_it() {
-    let (tree, _) = planted("stop", "file-unclosed", "fn x(", None);
-    assert_eq!(stopped_at(&tree, MODEL_PROBES), Outcome::Stopped);
-    let (control, at) = planted("stop-control", "file-unclosed", "fn x(", None);
-    assert_eq!(
-        stopped_at(&control, MODEL_PROBES + 1),
-        ended(&format!(
-            "{at}: {PLANTED} cannot be read: {PLANTED}:2 opens a block comment that never closes"
-        ))
-    );
+fn an_entry_that_takes_a_rust_file_s_name_ahead_of_its_read_is_no_file_of_the_tree() {
+    for swap in ["fifo", "link", "none"] {
+        let (tree, first) = planted("rust-swap", "file-item", "fn braces(", None);
+        let second = add_anchor(&tree, PLANTED, "fn other(", None);
+        let cited = tree.path(PLANTED);
+        let other = tree.scratch.0.join("other");
+        let outside = tree.scratch.0.join("outside.rs");
+        match swap {
+            "fifo" => {
+                let made = Command::new("/usr/bin/mkfifo")
+                    .arg(&other)
+                    .stdin(Stdio::null())
+                    .output()
+                    .expect("/usr/bin/mkfifo starts");
+                assert!(made.status.success(), "{made:?}");
+            }
+            "link" => {
+                fs::copy(&cited, &outside).expect("the outside copy is written");
+                symlink(&outside, &other).expect("the link is made");
+            }
+            _ => {}
+        }
+        let mut asked = 0_usize;
+        let (outcome, released) = within(&cited, || {
+            tree.check_with(&mut || {
+                asked += 1;
+                if asked == MODEL_PROBES + 1 && swap != "none" {
+                    fs::rename(&other, &cited).expect("the other entry takes the name");
+                }
+                false
+            })
+        });
+        assert!(!released, "{swap}: the read opens no FIFO");
+        let refusals = [
+            format!("{first}: {PLANTED} is no file of the tree"),
+            format!("{second}: {PLANTED} is no file of the tree"),
+        ];
+        let expected = match swap {
+            "none" => (lines(&[]), MODEL_PROBES + 1),
+            "link" => (lines(&[&refusals[0], &refusals[1]]), MODEL_PROBES + 1),
+            _ => (lines(&[&refusals[0], &refusals[1]]), MODEL_PROBES + 2),
+        };
+        assert_eq!((outcome, asked), expected, "{swap}");
+    }
 }
 
 /// For a path that does not end in `.rs`, the check normalizes `\r\n` and `\r` to `\n` and asks the

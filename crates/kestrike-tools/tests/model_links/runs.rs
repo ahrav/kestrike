@@ -482,8 +482,8 @@ fn a_line_that_cannot_be_written_exits_120() {
     }
 }
 
-/// The soft file size limit of [`a_line_appended_to_a_file_at_the_file_size_limit_exits_120`], which
-/// the tool's child inherits.
+/// The soft file size limit that [`a_line_appended_to_a_file_at_the_file_size_limit_exits_120`] sets
+/// on the tool.
 const FILE_LIMIT: usize = 1 << 20;
 
 #[test]

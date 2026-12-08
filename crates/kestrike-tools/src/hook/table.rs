@@ -310,7 +310,8 @@ const RESTART_CASES: &str = "crates/kestrike-tools/tests/restart/";
 
 /// The directories of the helper through which the library's unit cases start their test executable
 /// again: its module, and the helper of the `tools` test executable, six files of which the module
-/// takes by path. A row that runs unit cases which start through the helper names both.
+/// takes by path. A row that runs the library's unit cases names both, since the library's test
+/// executable compiles them.
 const RESTART: [&str; 2] = ["crates/kestrike-tools/src/restart/", RESTART_CASES];
 
 /// The directory of the tools crate's library sources, which holds the links module, its tool root and

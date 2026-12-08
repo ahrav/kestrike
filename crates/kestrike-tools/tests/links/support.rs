@@ -127,6 +127,9 @@ pub(crate) fn string(text: &str) -> Value {
 
 pub(crate) const ALL: [&str; 3] = ["Lifecycle", "Identity", "Recovery"];
 
+/// `MODEL_PROBES` counts probe calls for all three models with zero cited Rust paths.
+pub(super) const MODEL_PROBES: usize = 1 + 3 * ALL.len();
+
 pub(crate) fn object(value: &mut Value) -> &mut Object {
     match value {
         Value::Object(object) => object,
@@ -302,11 +305,6 @@ impl Tree {
         tree
     }
 
-    pub(crate) fn extra_citation(&mut self) {
-        self.file("file-pipe");
-        super::anchors::add_anchor(self, "docs/pipe.rs", "one", None);
-    }
-
     pub(crate) fn path(&self, relative: &str) -> PathBuf {
         self.root.join(relative)
     }
@@ -349,21 +347,25 @@ impl Tree {
         self.runner_cases.extend(made_cases(runner, name));
     }
 
-    /// `file` looks up `name` in [`FILES`] and uses the row's `planted` bytes at its `resolved` path
-    /// under the root. For each invalid UTF-8 byte, the row stores a surrogate that
-    /// `Text::to_os` decodes into that byte. An existing file at that path must hold the planted
-    /// bytes.
     pub(super) fn file(&mut self, name: &str) {
         let row = list(&FILES, "rows")
             .iter()
             .find(|row| *member(row, "name") == string(name))
             .unwrap_or_else(|| panic!("no row {name}"));
+        self.plant(row);
+    }
+
+    /// `plant` writes the row's `planted` bytes at its `resolved` path under the root. For each
+    /// invalid UTF-8 byte, the row stores a surrogate that `Text::to_os` decodes into that byte. An
+    /// existing file at that path must hold the planted bytes.
+    pub(super) fn plant(&mut self, row: &Value) {
+        let name = member(row, "name");
         let resolved = os(member(row, "resolved"));
         assert!(
             Path::new(&resolved)
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_))),
-            "{name} plants its file under the tree's root"
+            "{name:?} plants its file under the tree's root"
         );
         let path = self.root.join(resolved);
         let parent = path.parent().expect("a planted file has a directory");
@@ -379,7 +381,7 @@ impl Tree {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => assert_eq!(
                 fs::read(&path).expect("the planted file reads"),
                 planted.as_encoded_bytes(),
-                "{name} plants other bytes over {}",
+                "{name:?} plants other bytes over {}",
                 path.display()
             ),
             Err(error) => panic!("{}: {error}", path.display()),

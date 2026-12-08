@@ -27,7 +27,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::check::End;
+use super::check::{End, live};
 use super::registry::decoded;
 use crate::json::{Object, Value};
 use crate::rust_text;
@@ -79,9 +79,6 @@ pub(super) fn anchor(
     let rust = cited.ends_with(&Text::from(".rs"));
     let read: Vec<u32>;
     let (code, masked) = if rust {
-        if !resolved.is_file() {
-            return no_file();
-        }
         let Some(points) = source(stop, across, label, cited, &resolved)? else {
             return no_file();
         };
@@ -91,7 +88,7 @@ pub(super) fn anchor(
             return no_file();
         };
         let text = decoded(bytes).map_err(|reason| unread(label, cited, &reason))?;
-        read = text.chars().map(u32::from).collect();
+        read = code_points(&text);
         (&read[..], &read[..])
     };
     let wanted: Vec<u32> = quote.code_points().collect();
@@ -203,29 +200,36 @@ fn source<'a>(
     resolved: &Path,
 ) -> Result<Option<&'a Points>, End> {
     if !across.sources.contains_key(cited) {
-        if stop() {
-            return Err(End::Stopped);
-        }
+        live(stop)?;
         let Some(bytes) = bytes_of(stop, label, cited, resolved)? else {
             return Ok(None);
         };
-        let named = cited.to_os().expect("a resolved path encodes to bytes");
-        let code = rust_text::source_decoded(resolved, bytes)
-            .map_err(|refusal| refusal.to_string())
-            .and_then(|text| {
-                rust_text::code_text(&text, Path::new(&named)).map_err(|open| open.to_string())
-            })
-            .map_err(|reason| unread(label, cited, &reason))?;
+        let text = rust_text::source_decoded(resolved, bytes)
+            .map_err(|refusal| unread(label, cited, &refusal.to_string()))?;
+        let code = rust_text::code_text(&text, resolved).map_err(|open| {
+            let line = open.line();
+            End::Line(text!(
+                label,
+                ": ",
+                cited,
+                " cannot be read: ",
+                cited,
+                ":",
+                line,
+                " opens a block comment that never closes"
+            ))
+        })?;
         let points = Points {
-            masked: rust_text::masked_literals(&code)
-                .chars()
-                .map(u32::from)
-                .collect(),
-            code: code.chars().map(u32::from).collect(),
+            masked: code_points(&rust_text::masked_literals(&code)),
+            code: code_points(&code),
         };
         across.sources.insert(cited.clone(), points);
     }
     Ok(Some(&across.sources[cited]))
+}
+
+fn code_points(text: &str) -> Vec<u32> {
+    text.chars().map(u32::from).collect()
 }
 
 fn bytes_of(
