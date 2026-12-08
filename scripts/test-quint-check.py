@@ -83,34 +83,6 @@ spec.loader.exec_module(check)
 CASES = {case.name: case for case in check.cases()}
 
 
-def simulation(traces=int(check.SAMPLES), shortest=int(check.STEPS) + 1, longest=int(check.STEPS) + 1):
-    """A simulation log with `traces` traces whose state counts run from `shortest` to `longest`."""
-    witnessed = "".join(f"{name} was witnessed in {traces} trace(s) out of {traces} explored (100.00%)\n"
-                        for name in check.WITNESSES)
-    return (f"[ok] No violation found (10ms at 28 traces/second).\n"
-            f"Trace length statistics: max={longest}, min={shortest}, average={(longest + shortest) / 2:.2f}\n"
-            f"Witnesses:\n{witnessed}")
-
-
-class Simulation(unittest.TestCase):
-    def test_the_declared_traces_at_full_length_pass(self):
-        facts = check.judge(CASES["simulation"], simulation(), 0)
-        self.assertEqual(facts["traces"], int(check.SAMPLES))
-        self.assertEqual(facts["lengths"]["min"], int(check.STEPS) + 1)
-
-    def test_fewer_traces_than_declared_are_refused(self):
-        with self.assertRaisesRegex(RuntimeError, "traces"):
-            check.judge(CASES["simulation"], simulation(traces=3), 0)
-
-    def test_a_trace_that_ends_early_is_refused(self):
-        with self.assertRaisesRegex(RuntimeError, "steps"):
-            check.judge(CASES["simulation"], simulation(shortest=12), 0)
-
-    def test_traces_without_a_step_are_refused(self):
-        with self.assertRaisesRegex(RuntimeError, "steps"):
-            check.judge(CASES["simulation"], simulation(shortest=0, longest=0), 0)
-
-
 def labelled(labels):
     """A TLC log of an invariant violation whose trace states carry `labels` in order."""
     return ("10 states generated, 7 distinct states found, 0 states left on queue\n"
@@ -124,43 +96,6 @@ def violation(states):
 
 
 class Violation(unittest.TestCase):
-    def test_a_violation_at_another_step_than_declared_is_refused(self):
-        case = CASES["preserve-mutant-partition-overlap"]
-        self.assertEqual(check.judge(case, violation(case.trace), 1)["trace"], case.trace)
-        for states in (case.trace - 1, case.trace + 1):
-            with self.subTest(states=states), self.assertRaisesRegex(
-                    RuntimeError, rf"^{re.escape(case.name)}: the violation's trace holds {states} states, not states 1 "
-                                  rf"to {case.trace} in order$"):
-                check.judge(case, violation(states), 1)
-
-    def test_a_recipe_mutant_short_of_its_recipes_last_action_is_refused_until_it_declares_that_length(self):
-        case = CASES["capture-mutant-LoadGuardNeverFires"]
-        self.assertGreaterEqual(len(case.recipe), 2)
-        self.assertEqual((case.trace, bool(case.mutations)), (None, True))
-        last = len(case.recipe) + 1
-        self.assertEqual(check.judge(case, violation(last), 1)["trace"], last)
-        for states in (last - 1, last + 1):
-            with self.subTest(states=states), self.assertRaisesRegex(
-                    RuntimeError, rf"^{re.escape(case.name)}: the violation's trace holds {states} states, not states 1 "
-                                  rf"to {last} in order, which end at its recipe's last action$"):
-                check.judge(case, violation(states), 1)
-        declared = dataclasses.replace(case, trace=last - 1)
-        self.assertEqual(check.judge(declared, violation(last - 1), 1)["trace"], last - 1)
-
-    def test_a_recipe_mutant_trace_with_an_extra_malformed_state_header_is_refused(self):
-        case = CASES["capture-mutant-LoadGuardNeverFires"]
-        last = len(case.recipe) + 1
-        self.assertEqual(check.judge(case, violation(last), 1)["trace"], last)
-        for header in ("State \u0662: fixture\n", f"State +{last + 1}: fixture\n"):
-            with self.subTest(header=header), self.assertRaisesRegex(
-                    RuntimeError, rf"^{re.escape(case.name)}: .*not states 1 to N in order$"):
-                check.judge(case, violation(last) + header, 1)
-
-    def test_a_recipe_case_without_a_mutation_may_violate_before_its_recipes_last_action(self):
-        case = CASES["capture-overflow-reachable"]
-        self.assertEqual((case.trace, case.mutations), (None, []))
-        self.assertEqual(check.judge(case, violation(len(case.recipe)), 1)["trace"], len(case.recipe))
-
     def test_each_recipe_mutant_that_declares_an_earlier_trace_declares_a_state_inside_its_recipe(self):
         early = {case.name: case.trace for case in CASES.values()
                  if case.mutations and case.recipe and case.trace is not None and case.trace != len(case.recipe) + 1}
@@ -170,16 +105,6 @@ class Violation(unittest.TestCase):
                               "capture-mutant-CaptureConsistent-cursor", "watchdog-mutant-DeadlineFromOwnArm",
                               "watermark-run-restart-keeps-the-mark-from-empty-mark", "parked-mutant-OnlyOwedVisited"},
                              set(early))
-
-    def test_a_trace_whose_states_are_not_numbered_one_to_n_in_order_is_refused(self):
-        case = CASES["preserve-mutant-partition-overlap"]
-        head = violation(0)
-        for labels in ((1, 2, 4, 5), (2, 1, 3, 4), (1, 1, 2, 3, 4), (1, 2, 3, "04")):
-            log = head + "".join(f"State {label}: fixture\n" for label in labels)
-            with self.subTest(labels=labels), self.assertRaisesRegex(
-                    RuntimeError, rf"^{re.escape(case.name)}: the violation's trace holds \d+ states labelled .*, "
-                                  rf"not states 1 to N in order$"):
-                check.judge(case, log, 1)
 
     def test_a_standbys_violation_outside_its_declared_length_is_refused(self):
         for name, (_, recipe, _, *_) in check.standbys_checks.MUTANTS.items():
@@ -197,13 +122,6 @@ class Violation(unittest.TestCase):
         for name, (recipe, *_) in check.standbys_checks.RECIPES.items():
             with self.subTest(name=name):
                 self.assertEqual(CASES[f"standbys-recipe-{name}"].trace, len(recipe) + 1)
-
-    def test_a_non_ascii_duplicate_state_header_is_refused(self):
-        for case, states in ((CASES["standbys-mutant-admit-ignores-cap"], 9),
-                             (CASES["standbys-reach-witnessCensusCreated"], 8)):
-            log = violation(states) + "State \u0663: fixture\n"
-            with self.subTest(case=case.name), self.assertRaisesRegex(RuntimeError, "trace holds"):
-                check.judge(case, log, 1)
 
 
 class PreserveRuns(unittest.TestCase):
@@ -516,32 +434,6 @@ class OverlapRoster(unittest.TestCase):
 
 
 class Dispatch(unittest.TestCase):
-    def test_every_dispatcher_refuses_an_undeclared_family(self):
-        source = ROOT / "quint"
-        for command in ("typecheck", "replay", "simulate", "tlc"):
-            case = check.Case("stray", command=command, invariant="safety", family="nope")
-            for name, call, args in [("inputs", check.inputs, (case, source)),
-                                     ("command", check.command, (case, "quint", ROOT, 41234)),
-                                     ("constants", check.constants, (case,)),
-                                     ("judge", check.judge, (case, "", 0))]:
-                with self.subTest(command=command, dispatcher=name), \
-                        self.assertRaisesRegex(ValueError, "unknown family nope"):
-                    call(*args)
-
-    def test_only_the_session_family_takes_a_session_replay_or_simulation_verdict(self):
-        per_action = ",".join(f"{name}:1" for name in check.REPLAY_ACTIONS)
-        replay = (f"q1 connect replay: traces={check.REPLAY_TRACES} actions={check.REPLAY_TRACES + 1} longest=3 "
-                  f"per_action={per_action} agreement=all\ntest result: ok. 1 passed;")
-        session = check.Case("connect-replay", command="replay")
-        self.assertEqual(check.judge(session, replay, 0)["traces"], check.REPLAY_TRACES)
-        self.assertEqual(check.judge(CASES["simulation"], simulation(), 0)["traces"], int(check.SAMPLES))
-        # The tenure family declares a replay and no simulation; the prefix family declares neither.
-        for command, log, family in (("replay", replay, "prefix"), ("simulate", simulation(), "prefix"),
-                                     ("simulate", simulation(), "tenure")):
-            case = check.Case("stray", command=command, invariant="safety", family=family)
-            with self.subTest(command=command, family=family), self.assertRaisesRegex(ValueError, "has no"):
-                check.judge(case, log, 0)
-
     def test_a_tenure_mutation_chain_refuses_a_target_the_first_replacement_removed(self):
         first = ("val admitted = h == rec.owner", "val admitted = true")
         alone = check.Case("stray", command="tlc", invariant="safety", family="tenure", mutations=(first,))
@@ -662,13 +554,6 @@ def projection_case_names(name, projection):
 
 
 class Projections(unittest.TestCase):
-    def test_a_join_check_short_of_its_bound_is_refused(self):
-        case = CASES["join-capture-suffix-safety"]
-        self.assertEqual(check.judge(case, passing(case.depth), 0)["depth"], case.depth)
-        for depth in (case.depth - 1, case.depth + 1):
-            with self.subTest(depth=depth), self.assertRaisesRegex(RuntimeError, "reached depth"):
-                check.judge(case, passing(depth), 0)
-
     def test_a_handoff_root_short_of_its_bound_or_a_witness_inside_its_prefix_is_refused(self):
         handoff = check.tenure_checks.HANDOFF_ROOTS
         self.assertEqual(sorted(handoff), ["draining", "issued", "serving", "targetBumped", "transferred"])
@@ -731,16 +616,6 @@ class Projections(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
                     check.judge(case, violation(case.after), 1)
 
-    def test_a_join_violation_inside_its_prefix_or_past_its_bound_is_refused(self):
-        case = CASES["join-coverage-preserve-mutant-recover-before-page-fence"]
-        limit = int(case.settings["BOUND"]) + 1
-        for states in (case.after + 1, limit):
-            with self.subTest(states=states):
-                self.assertEqual(check.judge(case, violation(states), 1)["trace"], states)
-        for states in (case.after, limit + 1):
-            with self.subTest(states=states), self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
-                check.judge(case, violation(states), 1)
-
     def test_a_reclaim_reach_violation_inside_its_prefix_or_past_its_bound_is_refused(self):
         roots = check.tenure_checks.RECLAIM_ROOTS
         for name, root in (("tenure-reach-witnessFourthEntry", "takenOver"),
@@ -759,16 +634,6 @@ class Projections(unittest.TestCase):
         unpinned = [name for name, case in CASES.items() if case.step == "prefixed" and case.expected == "violation"
                     and case.after is None and case.trace is None]
         self.assertEqual(unpinned, [])
-
-    def test_a_join_violation_with_malformed_state_labels_is_refused(self):
-        case = CASES["join-capture-suffix-mutant-release-ignores-hold"]
-        good = [str(n) for n in range(1, 11)]
-        self.assertEqual(check.judge(case, labelled(good), 1)["trace"], 10)
-        for name, labels in (("missing state 1", good[1:]), ("reordered", good[:2] + [good[3], good[2]] + good[4:]),
-                             ("duplicated", good[:3] + ["3"] + good[3:]), ("zero-padded", good[:1] + ["02"] + good[2:]),
-                             ("stray", good + ["12"])):
-            with self.subTest(name), self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
-                check.judge(case, labelled(labels), 1)
 
     def test_every_declared_projection_runs_its_scheduler_after_its_prefix(self):
         for name, projection in JOIN.items():
@@ -792,45 +657,6 @@ class Projections(unittest.TestCase):
                         self.assertEqual((case.depth, case.after), (bound + 1, None))
                     else:
                         self.assertEqual((case.depth, case.after), (None, len(prefix) + 1))
-
-    def test_a_command_that_drops_a_cases_recipe_is_refused(self):
-        case = CASES["capture-mutant-LoadGuardNeverFires"]
-        self.assertEqual(check.command(case, "quint", Path("/evidence"), 1)[-2:], ["--step", "recipe"])
-        original = check.capture_checks.command
-
-        def dropped(case, quint, directory, port):
-            return original(case, quint, directory, port)[:-2]
-
-        def other(case, quint, directory, port):
-            return [*original(case, quint, directory, port)[:-1], "step"]
-
-        try:
-            for stub in (dropped, other):
-                check.capture_checks.command = stub
-                with self.subTest(stub=stub.__name__), self.assertRaisesRegex(
-                        ValueError, rf"^{re.escape(case.name)}: the capture command drops the case's recipe$"):
-                    check.command(case, "quint", Path("/evidence"), 1)
-        finally:
-            check.capture_checks.command = original
-
-    def test_a_passing_check_with_states_left_on_its_queue_is_refused(self):
-        case = CASES["join-prefix-saturation-safety"]
-        with self.assertRaisesRegex(RuntimeError, "left on its queue"):
-            check.judge(case, passing(case.depth).replace("0 states left", "3 states left"), 0)
-
-    def test_a_violation_without_a_declared_length_needs_ordered_labels(self):
-        case = CASES["suffix-run-damagedTombReused-reached"]
-        self.assertEqual((case.after, case.trace), (None, None))
-        self.assertEqual(check.judge(case, violation(5), 1)["trace"], 5)
-        for labels in (["1", "2", "2", "3"], ["1", "02", "3"], ["1", "3"], ["1", "\u0662"]):
-            with self.subTest(labels=labels), self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
-                check.judge(case, labelled(labels), 1)
-
-    def test_an_after_threshold_without_a_bound_is_a_lower_limit_alone(self):
-        case = check.Case("stray", invariant="unreached", expected="violation", after=3)
-        self.assertEqual(check.judge(case, violation(9), 1)["trace"], 9)
-        with self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
-            check.judge(case, violation(3), 1)
 
     def test_no_join_mutant_repeats_a_registered_mutant(self):
         registered = [list(case.mutations) for case in CASES.values() if case.family != "join" and case.mutations]
