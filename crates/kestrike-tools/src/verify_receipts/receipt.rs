@@ -257,6 +257,15 @@ fn is_exit_code(text: &str) -> bool {
     (1..=9).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// `integer` reads `text` as Python's `int` reads a string: an optional sign and decimal digits
+/// of Unicode 13.0, with single underscores between digits and white space at both ends.
+fn integer(text: &str) -> Result<Integer, Fault> {
+    let read = |text: &str| python::int(&Value::String(Text::from(text)));
+    read(text)
+        .or_else(|reason| read(&python::ascii_digits(text)).map_err(|_| reason))
+        .map_err(|reason| Fault::new("ValueError", reason))
+}
+
 /// `names_cancel` holds where `reason`, a report's reason that is true by Python's truth, holds
 /// [`CANCELLED`]: as part of a text, as an item of a list or as a name of an object.
 fn names_cancel(reason: &Value) -> Result<bool, Fault> {
@@ -572,10 +581,7 @@ pub fn build_receipt(lane: &Lane<'_>, evidence: &Path) -> Result<Value, Fault> {
     let exit_text = text_of(evidence, "exit.txt")?;
     let cfg_args = selection_args(lane.inventory, job, module)?;
     let exit_code = match &exit_text {
-        Some(text) if cfg_args.is_none() || is_exit_code(text) => Some(
-            python::int(&Value::String(Text::from(text.as_str())))
-                .map_err(|reason| Fault::new("ValueError", reason))?,
-        ),
+        Some(text) if cfg_args.is_none() || is_exit_code(text) => Some(integer(text)?),
         _ => None,
     };
     let failure = text_of(evidence, "failure.txt")?.map(Text::from);

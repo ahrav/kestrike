@@ -173,6 +173,10 @@ fn the_exit_of_a_lane_without_a_selection_judge_is_an_integer_or_a_fault() {
     assert!(at(&receipt, &["selection"]).clone() != Value::Null);
     assert_eq!(line(&receipt, &["selection", "credited"]), "true");
     assert_eq!(line(&receipt, &["executions"]), "2");
+    // The exit is read as Python 3.9's `int` reads it: U+0663, a decimal digit of Unicode 13.0, is 3.
+    let planted = Planted::new(&[("report.json", CREDITED), ("exit.txt", "\u{663}\n")]);
+    let receipt = planted.receipt("campaigns").unwrap();
+    assert_eq!(line(&receipt, &["bounds", "exit"]), "3");
     let planted = Planted::new(&[("report.json", CREDITED), ("exit.txt", "one\n")]);
     assert_eq!(
         planted.receipt("campaigns").unwrap_err(),
