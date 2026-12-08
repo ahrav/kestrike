@@ -516,7 +516,12 @@ fn leased(path: &Path) -> io::Result<Opened> {
     match std::fs::metadata(path) {
         Ok(status) if status.is_file() => {}
         Ok(_) => return Ok(Opened::Other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Opened::Absent),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) =>
+        {
+            return Ok(Opened::Absent);
+        }
         Err(error) => return Err(error),
     }
     let file = File::open(path)?;
