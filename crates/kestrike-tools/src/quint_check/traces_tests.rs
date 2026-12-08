@@ -1044,7 +1044,7 @@ fn the_reader_refuses_a_pipe_a_nul_byte_a_grown_file_and_a_failed_close() {
         Ok(vec![7; 4])
     );
     #[cfg(target_os = "linux")]
-    {
+    if fs::metadata("/proc/self/status").is_ok_and(|status| status.len() == 0) {
         let status = Path::new("/proc/self/status");
         let found = read(status).unwrap_err();
         assert_eq!(
@@ -1097,6 +1097,57 @@ const BESIDE: Family = Family {
     ..BOUND
 };
 const BESIDE_ROWS: Dispatch = Dispatch(&[("loss", &BESIDE)]);
+
+const EMPTY_DIRECTORY_ROLE: &str = "KESTRIKE_TRACES_EMPTY_DIRECTORY_ROLE";
+
+const EMPTY: Family = Family {
+    binds_traces: Traces::Bound(|_| Declaration::new("", "k", Vec::new())),
+    ..BOUND
+};
+const EMPTY_ROWS: Dispatch = Dispatch(&[("loss", &EMPTY)]);
+
+#[test]
+fn an_empty_trace_directory_beside_a_one_component_source_lists_the_working_directory() {
+    let parent = std::os::unix::process::parent_id().to_string();
+    if std::env::var_os(EMPTY_DIRECTORY_ROLE).is_some_and(|started| started == *parent) {
+        let names = ": fixture names differ from the declaration";
+        let found = EMPTY_ROWS.inputs(&replay("loss-replay"), Path::new("quint"));
+        let code = match found {
+            Err(refusal) if refusal.to_string() == names => 0,
+            Ok(_) => 4,
+            Err(_) => 3,
+        };
+        std::process::exit(code);
+    }
+    let name = module_path!()
+        .split_once("::")
+        .map_or("", |(_, rest)| rest)
+        .to_owned()
+        + "::an_empty_trace_directory_beside_a_one_component_source_lists_the_working_directory";
+    let role = |stray: bool| {
+        let scratch = Scratch::new("traces-empty-directory");
+        DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.0.join("quint"))
+            .unwrap();
+        if stray {
+            fs::write(scratch.0.join("v.itf.json"), "{}").unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--test-threads=1"])
+            .env(EMPTY_DIRECTORY_ROLE, std::process::id().to_string())
+            .current_dir(&scratch.0)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code(), stderr)
+    };
+    let (code, stderr) = role(true);
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stderr) = role(false);
+    assert_eq!(code, Some(4), "{stderr}");
+}
 
 #[test]
 fn a_bound_replay_binds_the_traces_beside_its_source_and_then_reads_its_texts() {
