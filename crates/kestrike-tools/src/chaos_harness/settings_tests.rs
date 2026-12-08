@@ -1,0 +1,320 @@
+use std::fs;
+
+use super::*;
+use crate::json;
+use crate::paths::tests::Scratch;
+
+const JUDGES: [Judge<'static>; 2] = [
+    Judge {
+        tool: "chaos-judge-validity",
+        digest: "v",
+    },
+    Judge {
+        tool: "chaos-judge-invariant",
+        digest: "i",
+    },
+];
+
+const LEDGER: &str = r#"{
+  "fences": [{"id": "ks-fence"}],
+  "invariants": [
+    {"id": "ks-one", "judge": "chaos-judge-invariant ks-one"},
+    {"id": "ks-two", "judge": "chaos-judge-invariant ks-two"}
+  ],
+  "scenarios": [
+    {"id": "ks-upload", "judge": "chaos-judge-validity ks-upload",
+     "load": {"reference": " upload , cluster-broad,upload; no figure, applies", "multiple": 1,
+              "workers": 28, "batch_s": 30, "for_s": 120, "count_restarts": 3, "count_a_b": 0},
+     "deadline_s": 3600, "invariants": ["ks-two", "ks-one"]}
+  ]
+}"#;
+
+/// Returns [`LEDGER`] with `from` replaced by `to`. Panics unless `from` occurs exactly once in
+/// [`LEDGER`].
+fn changed(from: &str, to: &str) -> String {
+    assert_eq!(
+        LEDGER.matches(from).count(),
+        1,
+        "{from} stands once in the ledger"
+    );
+    LEDGER.replace(from, to)
+}
+
+fn read(ledger: &str, scenario: &str) -> Result<Settings, String> {
+    let scratch = Scratch::new("chaos-harness-settings");
+    fs::create_dir(scratch.0.join("chaos")).expect("the chaos directory");
+    fs::write(scratch.0.join("chaos/ledger.json"), ledger).expect("the ledger");
+    Settings::read(&scratch.0, &Text::from(scenario), &JUDGES)
+        .map_err(|refusal| refusal.to_string())
+}
+
+fn refused(ledger: &str) -> String {
+    read(ledger, "ks-upload").expect_err("the ledger is refused")
+}
+
+#[test]
+fn a_run_takes_its_profiles_counts_numbers_and_judged_rows_from_the_scenario_row() {
+    let settings = read(LEDGER, "ks-upload").expect("the settings");
+    assert_eq!(settings.scenario, "ks-upload");
+    assert_eq!(settings.profiles, ["upload", "cluster-broad", "upload"]);
+    assert_eq!(
+        json::text(&Value::Object(settings.counts.clone())),
+        r#"{"restarts":3,"a_b":0}"#
+    );
+    let numbers = (
+        settings.workers,
+        settings.batch_s,
+        settings.for_s,
+        settings.deadline_s,
+    );
+    assert_eq!(numbers, (28, 30, 120, 3600));
+    let judged: Vec<(&str, &str)> = settings
+        .rows
+        .iter()
+        .map(|row| (row.id.as_str(), row.tool.as_str()))
+        .collect();
+    let expected = [
+        ("ks-upload", "chaos-judge-validity"),
+        ("ks-two", "chaos-judge-invariant"),
+        ("ks-one", "chaos-judge-invariant"),
+    ];
+    assert_eq!(judged, expected);
+    assert_eq!(
+        settings.rows[1].row.get("id"),
+        Some(&Value::String(Text::from("ks-two")))
+    );
+}
+
+#[test]
+fn a_ledger_that_cannot_be_read_is_refused_with_its_class() {
+    let scratch = Scratch::new("chaos-harness-settings");
+    let absent = Settings::read(&scratch.0, &Text::from("ks-upload"), &JUDGES);
+    let path = scratch.0.join("chaos/ledger.json");
+    assert_eq!(
+        absent.expect_err("no ledger").to_string(),
+        format!(
+            "cannot read chaos/ledger.json: RunError: cannot read {}: it does not exist",
+            path.display()
+        )
+    );
+    let head = "cannot read chaos/ledger.json: ";
+    assert!(refused("{").starts_with(&format!("{head}JSONDecodeError: ")));
+    assert_eq!(
+        refused("[]"),
+        format!("{head}TypeError: the ledger is no JSON object")
+    );
+    assert_eq!(
+        refused(r#"{"a": 1, "a": 2}"#),
+        format!("{head}ValueError: the member 'a' stands twice in one object")
+    );
+    assert_eq!(
+        refused(&changed(r#"[{"id": "ks-fence"}]"#, r#"{"id": "ks-fence"}"#)),
+        format!("{head}TypeError: a section is no list of rows")
+    );
+    assert_eq!(
+        refused(&changed(r#"{"id": "ks-fence"}"#, r#""ks-fence""#)),
+        format!("{head}TypeError: a row is no object")
+    );
+    assert_eq!(
+        refused(&changed(r#"{"id": "ks-fence"}"#, r#"{"name": "ks-fence"}"#)),
+        format!("{head}KeyError: 'id'")
+    );
+}
+
+#[test]
+fn an_id_two_rows_share_is_refused_across_the_three_sections() {
+    let rule = "chaos/ledger.json gives the id 'ks-one' to more than one row";
+    assert_eq!(refused(&changed("ks-fence", "ks-one")), rule);
+    assert_eq!(
+        refused(&changed(r#"{"id": "ks-two","#, r#"{"id": "ks-one","#)),
+        rule
+    );
+    let numbers = changed(r#"[{"id": "ks-fence"}]"#, r#"[{"id": 1}, {"id": true}]"#);
+    assert_eq!(
+        refused(&numbers),
+        "chaos/ledger.json gives the id '1' to more than one row"
+    );
+}
+
+#[test]
+fn a_ledger_without_its_scenarios_or_invariants_and_an_id_that_is_a_list_fail_the_harness() {
+    let head = "the harness failed: ";
+    assert_eq!(
+        refused(r#"{"invariants": []}"#),
+        format!("{head}KeyError: 'scenarios'")
+    );
+    assert_eq!(
+        refused(r#"{"scenarios": []}"#),
+        format!("{head}KeyError: 'invariants'")
+    );
+    let list = changed(r#"{"id": "ks-two","#, r#"{"id": ["ks-two"],"#);
+    assert_eq!(
+        refused(&list),
+        format!("{head}TypeError: a row's id is a list or an object")
+    );
+}
+
+#[test]
+fn a_scenario_the_ledger_lacks_is_refused_by_its_name() {
+    for scenario in [
+        "ks-other",
+        "ks-one",
+        "ks-fence",
+        "KS-UPLOAD",
+        "",
+        "ks upload",
+    ] {
+        let refusal = read(LEDGER, scenario).expect_err("no such scenario");
+        assert_eq!(
+            refusal,
+            format!("no scenario '{scenario}' in chaos/ledger.json")
+        );
+    }
+}
+
+#[test]
+fn a_row_that_lacks_what_a_run_needs_is_refused_with_the_class_and_the_rule() {
+    let head = "chaos/ledger.json lacks what a run of ks-upload needs: ";
+    let lacks = |from: &str, to: &str, rest: &str| {
+        assert_eq!(
+            refused(&changed(from, to)),
+            format!("{head}{rest}"),
+            "{from} as {to}"
+        );
+    };
+    lacks(r#""load": {"#, r#""lead": {"#, "KeyError: 'load'");
+    lacks(
+        r#""reference": "#,
+        r#""preference": "#,
+        "KeyError: 'reference'",
+    );
+    lacks(
+        r#" upload , cluster-broad,upload;"#,
+        " upload ,, cluster-broad;",
+        "ValueError: load.reference names no profile set before its first `;`: ' upload ,, \
+         cluster-broad; no figure, applies'",
+    );
+    lacks(
+        r#" upload , cluster-broad,upload; no figure, applies"#,
+        "Upload",
+        "ValueError: load.reference names no profile set before its first `;`: 'Upload'",
+    );
+    let counts = " or count_<key> with a whole number of at least 0, under a key of lowercase \
+                  letters, digits and underscores";
+    let keys = ": a load parameter is one of batch_s, for_s, multiple, reference, workers";
+    for (from, to, shown) in [
+        (
+            r#""count_restarts": 3"#,
+            r#""counts_restarts": 3"#,
+            "load.counts_restarts is 3",
+        ),
+        (
+            r#""count_restarts": 3"#,
+            r#""count_restarts": -1"#,
+            "load.count_restarts is -1",
+        ),
+        (
+            r#""count_restarts": 3"#,
+            r#""count_restarts": 3.0"#,
+            "load.count_restarts is 3.0",
+        ),
+        (
+            r#""count_restarts": 3"#,
+            r#""count_restarts": true"#,
+            "load.count_restarts is True",
+        ),
+        (
+            r#""count_restarts": 3"#,
+            r#""count_Restarts": 3"#,
+            "load.count_Restarts is 3",
+        ),
+        (
+            r#""count_restarts": 3"#,
+            r#""count_": 3"#,
+            "load.count_ is 3",
+        ),
+        (
+            r#""multiple": 1"#,
+            r#""multiples": 1"#,
+            "load.multiples is 1",
+        ),
+    ] {
+        lacks(from, to, &format!("ValueError: {shown}{keys}{counts}"));
+    }
+    lacks(r#""workers": 28,"#, "", "KeyError: 'workers'");
+    lacks(r#""deadline_s": 3600,"#, "", "KeyError: 'deadline_s'");
+    lacks(
+        r#""invariants": ["ks-two", "ks-one"]"#,
+        r#""invariant": []"#,
+        "KeyError: 'invariants'",
+    );
+    let listed = "ValueError: invariants lists row ids, each once, other than the scenario's own";
+    for list in [
+        r#"{"ks-two": 1}"#,
+        r#"["ks-two", "ks-two"]"#,
+        r#"["ks-upload"]"#,
+        "[1]",
+        r#"["Ks"]"#,
+    ] {
+        lacks(r#"["ks-two", "ks-one"]"#, list, listed);
+    }
+    lacks(
+        r#"["ks-two", "ks-one"]"#,
+        r#"["ks-two", ["ks-one"]]"#,
+        "TypeError: invariants holds a list or an object",
+    );
+    lacks(
+        r#"["ks-two", "ks-one"]"#,
+        r#"["ks-two", "ks-none"]"#,
+        "KeyError: 'ks-none'",
+    );
+    let tools = "; a judge is one of chaos-judge-validity, chaos-judge-invariant and its row id";
+    for (from, to, shown) in [
+        (
+            "chaos-judge-invariant ks-one",
+            "chaos/judges/core/invariant.py ks-one",
+            "the judge of ks-one is 'chaos/judges/core/invariant.py ks-one'",
+        ),
+        (
+            "chaos-judge-invariant ks-one",
+            "chaos-judge-invariant ks-two",
+            "the judge of ks-one is 'chaos-judge-invariant ks-two'",
+        ),
+        (
+            "chaos-judge-validity ks-upload",
+            "chaos-judge-validity ks-upload more",
+            "the judge of ks-upload is 'chaos-judge-validity ks-upload more'",
+        ),
+        (
+            "chaos-judge-validity ks-upload",
+            "chaos-judge-validity",
+            "the judge of ks-upload is 'chaos-judge-validity'",
+        ),
+    ] {
+        lacks(from, to, &format!("ValueError: {shown}{tools}"));
+    }
+    lacks(
+        r#""judge": "chaos-judge-invariant ks-one""#,
+        r#""judge": 7"#,
+        &format!("ValueError: the judge of ks-one is 7{tools}"),
+    );
+    lacks(
+        r#", "judge": "chaos-judge-invariant ks-two""#,
+        "",
+        "KeyError: 'judge'",
+    );
+}
+
+#[test]
+fn the_four_numbers_of_a_run_are_positive_integers() {
+    let rule = "the workers, batch_s, for_s and deadline_s of ks-upload are positive integers";
+    for (from, to) in [
+        (r#""workers": 28"#, r#""workers": 0"#),
+        (r#""batch_s": 30"#, r#""batch_s": 30.0"#),
+        (r#""for_s": 120"#, r#""for_s": "120""#),
+        (r#""deadline_s": 3600"#, r#""deadline_s": true"#),
+        (r#""deadline_s": 3600"#, r#""deadline_s": -1"#),
+    ] {
+        assert_eq!(refused(&changed(from, to)), rule, "{to}");
+    }
+}
