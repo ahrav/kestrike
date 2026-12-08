@@ -184,9 +184,9 @@ pub fn create_new(path: &Path, mode: u32) -> io::Result<File> {
 /// The errors of [`create_new`], of the write and of the close. A write past the soft file size
 /// limit can return `EFBIG` if the writing thread blocks `SIGXFSZ` or the process ignores the signal
 /// or handles it and resumes.
-pub fn write_new(path: &Path, text: &str) -> io::Result<()> {
+pub fn write_new(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     let mut file = create_new(path, 0o644)?;
-    file.write_all(text.as_bytes())?;
+    file.write_all(text.as_ref())?;
     close(file)
 }
 

@@ -51,16 +51,23 @@ pub enum Fault {
 }
 
 impl Fault {
+    /// `words` returns the message that `shown` places after the class prefix.
+    pub fn words(&self) -> Text {
+        match self {
+            Self::Run(error) => error.words().clone(),
+            Self::Os(error) => Text::from(error.to_string()),
+            Self::Shape(_, words) => words.clone(),
+        }
+    }
+
     /// The class and the words the run record's `error` holds.
     pub fn shown(&self) -> Text {
-        match self {
-            Self::Run(error) => text!("RunError: ", error.words()),
-            Self::Os(error) => {
-                let class = error.raw_os_error().map_or("OSError", os_error_class);
-                text!(class, ": ", error.to_string())
-            }
-            Self::Shape(class, words) => text!(*class, ": ", words),
-        }
+        let class = match self {
+            Self::Run(_) => "RunError",
+            Self::Os(error) => error.raw_os_error().map_or("OSError", os_error_class),
+            Self::Shape(class, _) => class,
+        };
+        text!(class, ": ", self.words())
     }
 }
 
@@ -424,7 +431,7 @@ impl Sweep<'_, '_> {
         let elapsed = member(&printed, "elapsed_s").clone();
         swept.sweep_elapsed_s = Some(elapsed.clone());
         let status = without_wall_clock(&printed);
-        write_new(&plan.out.join("sweep-status.json"), &indented(&status))?;
+        write_new(&plan.out.join("sweep-status.json"), indented(&status))?;
         let suspects = plan.root.join("suspects.jsonl");
         copy_suspects(&suspects, &plan.out.join("suspects.jsonl"))?;
         let empty = Object::new();

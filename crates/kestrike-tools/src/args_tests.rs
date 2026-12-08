@@ -1091,15 +1091,50 @@ fn a_positional_row_of_two_names_is_refused() {
     ]);
 }
 
+/// Python 3.9's `argparse` with `-h`, `--dry-run` and the positionals `runbook` and `path` supplies
+/// each row's values or the text behind `error: `; the usage line is this reader's own.
 #[test]
-#[should_panic(expected = "the table holds at most one positional row")]
-fn a_second_positional_row_is_refused() {
-    table(&[
-        HELP,
-        POSITIONAL,
-        Opt {
-            names: &["path"],
-            kind: Kind::Positional,
-        },
-    ]);
+fn two_positional_rows_take_the_values_argparse_gives_them_in_the_tables_order() {
+    const PATH: Opt = Opt {
+        names: &["path"],
+        kind: Kind::Positional,
+    };
+    const DRY: Opt = Opt {
+        names: &["--dry-run"],
+        kind: Kind::Flag,
+    };
+    let table = [HELP, POSITIONAL, PATH, DRY];
+    for (args, path) in [
+        (&["a", "b"][..], "b"),
+        (&["a", "--dry-run", "--", "b"], "b"),
+        (&["--", "a", "b"], "b"),
+        (&["a", "--", "b"], "b"),
+        (&["a", "b", "--"], "b"),
+        (&["a", "--", "--x"], "--x"),
+    ] {
+        let parsed = positional(&table, args);
+        let values = (taken(&parsed, "runbook"), taken(&parsed, "path"));
+        let expected = (Some(OsString::from("a")), Some(OsString::from(path)));
+        assert_eq!(values, expected, "{args:?}");
+    }
+    for (args, message) in [
+        (
+            &[][..],
+            "the following arguments are required: runbook, path",
+        ),
+        (&["a"], "the following arguments are required: path"),
+        (&["-x", "a"], "the following arguments are required: path"),
+        (&["a", "--x", "b"], "unrecognized arguments: --x"),
+        (&["--x", "a", "b"], "unrecognized arguments: --x"),
+        (&["a", "b", "c"], "unrecognized arguments: c"),
+        (&["a", "--", "b", "c"], "unrecognized arguments: c"),
+        (&["--", "a", "--", "b"], "unrecognized arguments: b"),
+        (&["a", "--", "b", "--"], "unrecognized arguments: --"),
+        (
+            &["a", "--dry-run", "b", "--", "c"],
+            "unrecognized arguments: c",
+        ),
+    ] {
+        assert_eq!(positional(&table, args), refused(message), "{args:?}");
+    }
 }

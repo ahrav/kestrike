@@ -40,9 +40,13 @@ fn changed(from: &str, to: &str) -> String {
     RECEIPT.replace(from, to)
 }
 
+fn coded(exit: u8) -> Code {
+    [HELD, BROKEN, INVALID, INCOMPLETE][usize::from(exit)]
+}
+
 fn accepted(receipt: &str, rule: Option<&str>, code: u8) -> bool {
     let rule = rule.map(Text::from);
-    receipt_accepted(receipt.as_bytes(), &expected(), rule.as_ref(), code)
+    receipt_accepted(receipt.as_bytes(), &expected(), rule.as_ref(), coded(code))
 }
 
 #[test]
@@ -70,7 +74,6 @@ fn a_receipt_is_accepted_when_it_names_the_judgement_the_outcome_and_a_time_from
         !accepted(RECEIPT, None, 2),
         "the outcome is the one of the judge's exit"
     );
-    assert!(!accepted(RECEIPT, None, 4));
 }
 
 #[test]
@@ -165,7 +168,7 @@ fn a_runs_result_is_incomplete_then_broken_by_an_invariant_then_the_largest_code
         names
             .iter()
             .zip(codes)
-            .map(|(name, code)| ((*name).to_owned(), *code))
+            .map(|(name, code)| ((*name).to_owned(), code.map(coded)))
             .collect()
     };
     for (given, expected) in [
@@ -279,7 +282,7 @@ impl Bench {
         let notes = notes
             .into_iter()
             .map(|(stream, text)| (stream, text.to_string()));
-        (code, notes.collect())
+        (code.map(Code::exit), notes.collect())
     }
 }
 
@@ -500,6 +503,7 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
         codes
     };
     let codes = |upload: Option<u8>, one: Option<u8>| {
+        let (upload, one) = (upload.map(coded), one.map(coded));
         vec![("ks-upload".to_owned(), upload), ("ks-one".to_owned(), one)]
     };
     let good = |outcome: &str| {

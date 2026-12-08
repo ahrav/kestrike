@@ -75,9 +75,9 @@ pub enum Kind {
         check: Check,
     },
     /// A required argument that the command line gives by its position. Its row lists one name, which
-    /// opens with a byte other than a dash and which [`Values::get`] looks the value up by. The row
-    /// takes the first leftover argument that reads as a value, and one `--` directly before or behind
-    /// that argument leaves the leftovers.
+    /// opens with a byte other than a dash and which [`Values::get`] looks the value up by. Each such
+    /// row, in the table's order, takes the first leftover argument that reads as a value, and one
+    /// `--` directly before or behind that argument leaves the leftovers.
     Positional,
 }
 
@@ -207,7 +207,7 @@ impl<'t> Reader<'t> {
     /// `new` panics on any violation of these requirements: each row lists at least one name; each option
     /// name starts with `-`, spans at least two bytes, differs from `--`, and occurs exactly once in the
     /// table; a `Kind::Positional` row lists one name, which is not empty, opens with no dash and occurs
-    /// once in the table, and the table holds at most one such row; the table holds exactly one
+    /// once in the table; the table holds exactly one
     /// `Kind::Help` row; `-h`, permitted on the help row alone, is the only short name.
     pub fn new(
         tool: &'t str,
@@ -224,7 +224,6 @@ impl<'t> Reader<'t> {
             options.iter().all(|option| !option.names.is_empty()),
             "each option has a name"
         );
-        let mut positionals = 0;
         for option in options {
             if let Kind::Positional = option.kind {
                 let [name] = option.names else {
@@ -234,7 +233,6 @@ impl<'t> Reader<'t> {
                     !name.is_empty() && !name.starts_with('-'),
                     "the positional name {name:?} is not empty and opens with no dash"
                 );
-                positionals += 1;
                 continue;
             }
             for name in option.names {
@@ -244,10 +242,6 @@ impl<'t> Reader<'t> {
                 );
             }
         }
-        assert!(
-            positionals <= 1,
-            "the table holds at most one positional row"
-        );
         for (at, name) in names.iter().enumerate() {
             assert!(
                 !names[..at].contains(name),
@@ -305,10 +299,10 @@ impl<'t> Reader<'t> {
     }
 
     /// `parse_known` reads `args` as [`Reader::parse`] does and returns the leftover arguments, in
-    /// command-line order, beside the values. The `Kind::Positional` row takes the first leftover that
-    /// reads as a value, and the `--` that ends the options leaves the leftovers where it stands
-    /// directly before or behind that value; an empty positional row joins the refusal of the required
-    /// options at its place in the table.
+    /// command-line order, beside the values. Each `Kind::Positional` row, in the table's order, takes
+    /// the first leftover that reads as a value, and the `--` that ends the options leaves the
+    /// leftovers where it stands directly before or behind that value; an empty positional row joins
+    /// the refusal of the required options at its place in the table.
     pub fn parse_known(&self, args: &[OsString]) -> Parsed<(Values, Vec<OsString>)> {
         let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
         let mut kinds = Vec::with_capacity(args.len());
@@ -414,15 +408,15 @@ impl<'t> Reader<'t> {
             }
             kept.push(value.to_owned());
         }
-        let row = self
-            .options
-            .iter()
-            .position(|option| matches!(option.kind, Kind::Positional));
-        let taken = extras
-            .iter()
-            .copied()
-            .find(|&at| matches!(kinds[at], Arg::Value));
-        if let (Some(row), Some(taken)) = (row, taken) {
+        let positional = |option: &Opt| matches!(option.kind, Kind::Positional);
+        for row in (0..self.options.len()).filter(|&row| positional(&self.options[row])) {
+            let taken = extras
+                .iter()
+                .copied()
+                .find(|&at| matches!(kinds[at], Arg::Value));
+            let Some(taken) = taken else {
+                break;
+            };
             values[row].push(OsStr::from_bytes(args[taken]).to_owned());
             let beside = |at: usize| at + 1 == taken || taken + 1 == at;
             extras.retain(|&at| at != taken && !(Some(at) == ended && beside(at)));

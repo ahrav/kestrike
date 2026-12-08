@@ -15,10 +15,11 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
 use std::time::Instant;
 
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, unrecognized};
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::chaos_judges::core::receipt::stamp_now;
 use crate::chaos_judges::core::rows::is_name;
-use crate::chaos_judges::core::{LEDGER_BYTES, OUTCOMES};
+use crate::chaos_judges::core::values::cut;
+use crate::chaos_judges::core::{Code, LEDGER_BYTES};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::paths::resolve;
@@ -54,7 +55,8 @@ pub struct Start<'a> {
     pub tool: &'a str,
     pub digest: &'a str,
     pub judges: &'a [Judge<'a>],
-    /// The program and the leading words that start a tool of this crate.
+    /// The program and the leading words that start a tool of this crate. The list is nonempty and
+    /// its first word is a path that holds a slash.
     pub program: &'a [OsString],
 }
 
@@ -63,9 +65,13 @@ const VALUE: Kind = Kind::Value {
     check: any,
 };
 
-const OPTIONS: [Opt; 8] = [
+const OPTIONS: [Opt; 9] = [
     Opt {
-        names: &["scenario, run-id"],
+        names: &["scenario"],
+        kind: Kind::Positional,
+    },
+    Opt {
+        names: &["run-id"],
         kind: Kind::Positional,
     },
     Opt {
@@ -101,8 +107,8 @@ const OPTIONS: [Opt; 8] = [
 /// `run_scenario` writes the refusal text to `err` with the prefix `run_scenario: ` and returns 2.
 struct Refused(Text);
 
-fn failed(error: io::Error) -> Refused {
-    Refused(text!("the harness failed: ", Fault::Os(error).shown()))
+fn failed(fault: impl Into<Fault>) -> Refused {
+    Refused(text!("the harness failed: ", fault.into().shown()))
 }
 
 fn say(stream: &mut dyn Write, line: &Text) {
@@ -122,16 +128,18 @@ fn number(number: u64) -> Value {
 }
 
 fn exit(code: Option<i32>) -> Value {
-    code.map_or(Value::Null, |code| match u64::try_from(code) {
-        Ok(code) => number(code),
-        Err(_) => json::parse(&code.to_string()).unwrap_or(Value::Null),
-    })
+    let signed = |code: i32| Integer::from_digits(code < 0, &code.unsigned_abs().to_string());
+    code.and_then(signed).map_or(Value::Null, Value::Integer)
 }
 
+/// Whether an entry stands at `path`. A path through a file or through a loop of links holds none.
 fn taken(path: &Path) -> Result<bool, Refused> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
+            Ok(false)
+        }
         Err(error) => Err(failed(error)),
     }
 }
@@ -152,8 +160,20 @@ struct Recorded<'a> {
     environment: Vec<String>,
 }
 
+/// The members of the run record that the run's end sets. The first record holds the default.
+#[derive(Default)]
+struct End {
+    sha256_after: Option<String>,
+    source_sha256_after: Option<String>,
+    deadline_fired: bool,
+    signal: Option<i32>,
+    error: Option<Text>,
+    seconds: Option<Value>,
+    complete: bool,
+}
+
 impl Recorded<'_> {
-    fn record(&self, plan: &Plan, swept: &Swept, end: &Object) -> Object {
+    fn record(&self, plan: &Plan, swept: &Swept, end: &End) -> Object {
         let settings = &plan.settings;
         let mode = if plan.defect.is_empty() {
             "live"
@@ -163,15 +183,15 @@ impl Recorded<'_> {
         let texts =
             |texts: &[String]| Value::Array(texts.iter().map(|text| string(text)).collect());
         let optional = |value: &Option<Value>| value.clone().unwrap_or(Value::Null);
-        let ended = |name: &str| end.get(name).cloned().unwrap_or(Value::Null);
+        let digest = |digest: &Option<String>| digest.as_deref().map_or(Value::Null, string);
         let mut harness = Object::new();
         harness.insert(self.start.tool, string(self.start.digest));
         let mut binary = Object::new();
         binary.insert("path", shown(&plan.campaign));
         binary.insert("sha256", string(&plan.binary));
         binary.insert("staged", shown(&plan.staged()));
-        binary.insert("sha256_after", ended("sha256_after"));
-        binary.insert("source_sha256_after", ended("source_sha256_after"));
+        binary.insert("sha256_after", digest(&end.sha256_after));
+        binary.insert("source_sha256_after", digest(&end.source_sha256_after));
         let mut constants = Object::new();
         constants.insert("stop_wait_s", number(STOP_WAIT.as_secs()));
         constants.insert("poll_s", Value::Float(POLL.as_secs_f64()));
@@ -245,23 +265,19 @@ impl Recorded<'_> {
         if let Some(elapsed) = &swept.sweep_elapsed_s {
             record.insert("sweep_elapsed_s", elapsed.clone());
         }
-        for name in ["deadline_fired", "signal", "error", "seconds", "complete"] {
-            record.insert(name, ended(name));
-        }
+        record.insert("deadline_fired", Value::Bool(end.deadline_fired));
+        record.insert("signal", exit(end.signal));
+        let error = end.error.clone();
+        record.insert("error", error.map_or(Value::Null, Value::String));
+        record.insert("seconds", optional(&end.seconds));
+        record.insert("complete", Value::Bool(end.complete));
         record
-    }
-
-    fn text(&self, plan: &Plan, swept: &Swept, end: &Object) -> String {
-        let record = Value::Object(self.record(plan, swept, end));
-        format!("{}\n", json::indented_by_nonfinite(&record, 2))
     }
 }
 
-fn unfinished() -> Object {
-    let mut end = Object::new();
-    end.insert("deadline_fired", Value::Bool(false));
-    end.insert("complete", Value::Bool(false));
-    end
+fn written(record: &Object) -> String {
+    let record = Value::Object(record.clone());
+    format!("{}\n", json::indented_by_nonfinite(&record, 2))
 }
 
 /// `run_scenario` runs the harness as `start.tool` with `args` and the variables of `environ`, and
@@ -272,7 +288,8 @@ fn unfinished() -> Object {
 ///
 /// A process calls `run_scenario` once, from its only thread, with SIGXFSZ ignored
 /// (`process::ignore_file_size_signal`) and SIGCHLD at its default action. `run_scenario` records
-/// stop signals in `process::INTERRUPT`.
+/// stop signals in `process::INTERRUPT` and leaves SIGINT, SIGTERM and SIGHUP at their default
+/// action once the last record is on file.
 pub fn run_scenario(
     start: &Start<'_>,
     args: &[OsString],
@@ -316,17 +333,8 @@ fn harness(
          --roots DIR [--cgroup-root DIR] | --dry-run)"
     );
     let reader = Reader::new(tool, &usage, &usage, Prefixes::Refuse, &OPTIONS);
-    let parsed = match reader.parse_known(args) {
-        Parsed::Run((values, extras)) => match extras.split_first() {
-            None => reader.refuse("the following arguments are required: run-id".to_owned()),
-            Some((run_id, [])) => Parsed::Run((values, run_id.clone())),
-            Some((_, more)) => reader.refuse(unrecognized(more)),
-        },
-        Parsed::Help(text) => Parsed::Help(text),
-        Parsed::Refused { code, text } => Parsed::Refused { code, text },
-    };
-    let (values, run_id) = match parsed {
-        Parsed::Run(parsed) => parsed,
+    let values = match reader.parse(args) {
+        Parsed::Run(values) => values,
         Parsed::Help(text) => {
             let _ = out.write(format!("{text}\n").as_bytes());
             return Ok(2);
@@ -337,7 +345,8 @@ fn harness(
         }
     };
     let given = |name: &str| values.get(name).filter(|value| !value.is_empty());
-    let scenario = Text::from_os(values.get("scenario, run-id").unwrap_or_default());
+    let scenario = Text::from_os(values.get("scenario").unwrap_or_default());
+    let run_id = values.get("run-id").unwrap_or_default().to_owned();
     let settings = Settings::read(start.top, &scenario, start.judges).map_err(Refused)?;
     let id = |text: &OsStr| {
         text.to_str()
@@ -370,16 +379,23 @@ fn harness(
         }
     }
     let staging = receipts.join(format!(".{run_id}.staging"));
+    let (receipts, evidence) = (receipts.join(&run_id), runs.join(&run_id));
     let places = [
-        (receipts.join(&run_id), format!("chaos/receipts/{run_id}")),
-        (runs.join(&run_id), format!("chaos/runs/{run_id}")),
-        (staging.clone(), format!("chaos/receipts/.{run_id}.staging")),
+        (&receipts, format!("chaos/receipts/{run_id}")),
+        (&evidence, format!("chaos/runs/{run_id}")),
+        (&staging, format!("chaos/receipts/.{run_id}.staging")),
     ];
     for (path, below) in &places {
         if taken(path)? {
             let head = text!("run id ", run_id, " names an earlier run: ");
             return Err(Refused(text!(head, below, " exists")));
         }
+    }
+    let pathed = |word: &OsString| word.as_bytes().contains(&b'/');
+    if !start.program.first().is_some_and(pathed) {
+        let rule =
+            "the judges' program is no path: its caller gives a first word that holds a slash";
+        return Err(Refused(Text::from(rule)));
     }
     if values.flag("--dry-run") {
         let profiles = settings.profiles.join(",");
@@ -433,7 +449,7 @@ fn harness(
         campaign,
         root,
         scratch,
-        out: places[1].0.clone(),
+        out: evidence,
         system_build,
         binary,
     };
@@ -443,7 +459,7 @@ fn harness(
         environ,
         plan: &plan,
         cgroup: &cgroup,
-        receipts: &places[0].0,
+        receipts: &receipts,
         staging: &staging,
     };
     run.run(out, err)
@@ -507,14 +523,14 @@ impl Run<'_> {
         let clock = Instant::now();
         let mut stopper = Stopper::new(&INTERRUPT, &plan.settings.deadline_s);
         let record = plan.out.join("run.json");
-        let first = recorded.text(plan, &swept, &unfinished());
+        let first = written(&recorded.record(plan, &swept, &End::default()));
         replace_file(&record, &first).map_err(|error| {
             let head = text!("cannot write chaos/runs/", plan.run_id, "/run.json: ");
             unblocked(Refused(text!(head, error.to_string())))
         })?;
         process::install_handlers().map_err(failed)?;
         let mut counted = BTreeSet::new();
-        let mut end = unfinished();
+        let mut end = End::default();
         let mut sweep = Sweep {
             plan,
             stopper: &mut stopper,
@@ -523,15 +539,14 @@ impl Run<'_> {
             counted: &mut counted,
         };
         let complete = sweep.run(&mut swept).and_then(|complete| {
-            let staged = sha256(&plan.staged())?;
-            end.insert("sha256_after", string(&staged));
-            let source = sha256(&plan.campaign)?;
-            end.insert("source_sha256_after", string(&source));
+            let (staged, source) = (sha256(&plan.staged())?, sha256(&plan.campaign)?);
+            let unchanged = staged == plan.binary && source == plan.binary;
+            (end.sha256_after, end.source_sha256_after) = (Some(staged), Some(source));
             if let Some(made) = swept.left_a_process.take() {
                 let others = self.cgroup.elsewhere(&counted)?;
                 swept.left_a_process = Some(made.saturating_add(others));
             }
-            Ok(complete && staged == plan.binary && source == plan.binary)
+            Ok(complete && unchanged)
         });
         let mut notes = Vec::new();
         if swept
@@ -542,21 +557,22 @@ impl Run<'_> {
             notes.push((2, text!("run_scenario: ", LOCK_HELD)));
         }
         let complete = complete.unwrap_or_else(|fault| {
-            let error: String = fault.shown().to_string().chars().take(2000).collect();
+            let error = cut(&fault.shown(), 2000);
             notes.push((2, text!("run_scenario: the run stopped early: ", error)));
-            end.insert("error", string(&error));
+            end.error = Some(error);
             false
         });
         process::mask(libc::SIG_BLOCK, &handled).map_err(failed)?;
         let seconds = Value::Float(clock.elapsed().as_secs_f64());
-        end.insert("deadline_fired", Value::Bool(stopper.deadline_fired()));
-        end.insert("signal", exit(stopper.signal()));
-        end.insert("seconds", python::round(&seconds, 3).unwrap_or(seconds));
-        end.insert("complete", Value::Bool(complete && !stopper.stopped()));
-        let written = replace_file(&record, &recorded.text(plan, &swept, &end));
-        process::child_defaults(&handled).map_err(failed)?;
-        written.map_err(failed)?;
+        end.deadline_fired = stopper.deadline_fired();
+        end.signal = stopper.signal();
+        end.seconds = Some(python::round(&seconds, 3).unwrap_or(seconds));
+        end.complete = complete && !stopper.stopped();
+        let reason = stopper.reason().map(|reason| (2, Text::from(reason)));
         let last = recorded.record(plan, &swept, &end);
+        let replaced = replace_file(&record, &written(&last));
+        process::child_defaults(&handled).map_err(failed)?;
+        replaced.map_err(failed)?;
         let mut binding = Object::new();
         for name in [
             "scenario",
@@ -567,7 +583,8 @@ impl Run<'_> {
             "run_id",
             "started",
         ] {
-            binding.insert(name, last.get(name).cloned().unwrap_or(Value::Null));
+            let absent = || failed(Fault::Shape("KeyError", Text::from(name)));
+            binding.insert(name, last.get(name).cloned().ok_or_else(absent)?);
         }
         let judges = Judges {
             top: self.top,
@@ -583,15 +600,13 @@ impl Run<'_> {
             scratch: &plan.scratch,
         };
         let judged = judges.judge_all(&plan.settings.rows, &binding, &places);
-        let unjudged = |fault: Fault| Refused(text!("the harness failed: ", fault.shown()));
-        let (codes, said) = judged.map_err(unjudged)?;
-        let reason = stopper.reason().map(|reason| (2, Text::from(reason)));
+        let (codes, said) = judged.map_err(failed)?;
         for (stream, line) in reason.into_iter().chain(notes).chain(said) {
             say(if stream == 1 { &mut *out } else { &mut *err }, &line);
         }
         for (name, code) in &codes {
             let undecided = "no receipt: the judge decided nothing";
-            let outcome = code.map_or(undecided, |code| OUTCOMES[usize::from(code)]);
+            let outcome = code.map_or(undecided, Code::word);
             say(out, &text!(name, ": ", outcome));
         }
         Ok(result(&plan.settings.scenario, &codes))
