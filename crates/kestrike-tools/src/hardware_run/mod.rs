@@ -24,6 +24,10 @@
 //! The caller runs [`Lane::end`] for every started case. `end` leaves the group's marker
 //! `<pgid>.json` in the lane's resolved custody directory.
 //!
+//! A case that names the two channel inputs gets two FIFOs in its run directory, and a relay thread
+//! hands the channel's first request to the controller. [`sweep`] starts each provisioned role
+//! as a child that holds the host's reservation.
+//!
 //! The module writes the custody markers, the observer log and the case's output files in the
 //! directories and paths its caller names, with the caller's authority, whoever owns them.
 
