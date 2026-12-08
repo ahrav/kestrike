@@ -25,6 +25,9 @@ use sha1::Sha1;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 
+#[path = "../src/verus/commits_support.rs"]
+mod commits_support;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const HOST: &str = "stand-in-host";
 
@@ -477,20 +480,9 @@ fn an_altered_or_incomplete_row_fails_its_replay() {
     assert!(replayed(&missing).is_err_and(|found| found.contains("no recorded")));
 }
 
-/// `committed_blob` is the blob id of the bytes `git cat-file` prints for `path` at `commit` in the
-/// checkout, read with replace objects off and an empty environment.
 fn committed_blob(commit: &str, path: &str) -> String {
-    let shown = Command::new("/usr/bin/git")
-        .arg("--no-replace-objects")
-        .arg("-C")
-        .arg(checkout())
-        .args(["cat-file", "blob", &format!("{commit}:{path}")])
-        .env_clear()
-        .stdin(Stdio::null())
-        .output()
-        .expect("git starts");
-    assert!(shown.status.success(), "{commit}:{path}: {shown:?}");
-    blob_id::<Sha1>(&shown.stdout)
+    commits_support::blob_at(commits_support::OBJECTS, commit, path)
+        .unwrap_or_else(|fault| panic!("{commit}:{path}: {fault}"))
 }
 
 /// Each recorded blob is the blob of its path at the head's commit, and the checkout's file at each

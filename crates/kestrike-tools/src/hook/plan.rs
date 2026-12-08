@@ -19,7 +19,7 @@ use super::reads::{
 };
 use super::table::{
     JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
-    suite_input, suite_own, tla_check_input, tla_check_own,
+    selection_input, suite_input, suite_own, tla_check_input, tla_check_own,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -351,14 +351,18 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
         .collect())
 }
 
-/// For a tip with no comparison base, `unbased_checks` always includes `SelectTests`, `Admit` and
-/// `Reconcile`. It includes `Links` when `registry` is true, which says the tip holds `LINKS_REGISTRY`,
-/// or the tip holds the links tool. It includes each of `LinksSelfTest`, `Judges`, `Gameday`,
-/// `HostStop`, `Suite` and `TlaCheck` when `holds_check` returns true for that check. When
-/// `holds_check` returns true for `Contract`, `unbased_checks` includes `Contract` followed immediately
-/// by `Replay`.
+/// For a tip with no comparison base, `unbased_checks` always includes `Admit` and `Reconcile`, behind
+/// `SelectTests` where `holds_check` returns true for it. It includes `Links` when `registry` is true,
+/// which says the tip holds `LINKS_REGISTRY`, or the tip holds the links tool. It includes each of
+/// `LinksSelfTest`, `Judges`, `Gameday`, `HostStop`, `Suite` and `TlaCheck` when `holds_check` returns
+/// true for that check. When `holds_check` returns true for `Contract`, `unbased_checks` includes
+/// `Contract` followed immediately by `Replay`.
 fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<Check>, Failure> {
-    let mut checks = vec![Check::SelectTests, Check::Admit, Check::Reconcile];
+    let mut checks = Vec::new();
+    if holds_check(reads, local, Check::SelectTests)? {
+        checks.push(Check::SelectTests);
+    }
+    checks.extend([Check::Admit, Check::Reconcile]);
     if registry || holds_check(reads, local, Check::Links)? {
         checks.push(Check::Links);
     }
@@ -395,7 +399,9 @@ fn based_checks(
     let any = |test: fn(&str) -> bool| paths.iter().any(|path| test(path));
     let sources = sources(reads, local)?;
     let ignore_changed = changes_ignore(reads, base, local, paths)?;
+    let selected = ignore_changed || any(selection_input);
     let held = Held {
+        select_tests: selected && holds_check(reads, local, Check::SelectTests)?,
         judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
         replay: chaos_change(paths) && holds_check(reads, local, Check::Replay)?,
         gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,
