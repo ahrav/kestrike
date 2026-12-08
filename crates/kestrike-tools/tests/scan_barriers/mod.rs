@@ -23,6 +23,9 @@ use crate::hit_gate::{LIMIT, headroom, ran as ran_help, sized};
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
+mod recorder;
+mod replay;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 /// `WITHIN` bounds one run of the binary.
 const WITHIN: Duration = Duration::from_secs(120);
