@@ -14,15 +14,18 @@ mod evidence;
 mod fault;
 mod fuzz;
 mod gate;
+mod histories;
 mod intake;
 mod items;
 mod lane;
+mod lane_listings;
 mod models;
 mod module_walk;
 mod policy;
 mod ratchet;
 mod records;
 mod register;
+mod regression;
 mod report;
 mod results;
 mod rows;
@@ -48,15 +51,18 @@ pub use controls::{control_gaps, control_runs};
 pub use entry::run;
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
+pub use histories::history_names;
 pub use intake::{Lookups, intake_judgment};
 pub use items::{Item, Items, Kind};
 pub use lane::{
     Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
 };
+pub use lane_listings::{LaneJudge, libtest_roots};
 pub use models::model_gap;
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
+pub use regression::Regressions;
 pub use report::Refusal;
 pub use rows::{
     Target, cause_gaps, cited_sources, covered_ids, disagreement_gaps, exclusion_gaps,
@@ -91,9 +97,13 @@ mod fault_tests;
 #[cfg(test)]
 mod fuzz_tests;
 #[cfg(test)]
+mod histories_tests;
+#[cfg(test)]
 mod intake_tests;
 #[cfg(test)]
 mod items_tests;
+#[cfg(test)]
+mod lane_listings_tests;
 #[cfg(test)]
 mod lane_tests;
 #[cfg(test)]
@@ -108,6 +118,8 @@ mod ratchet_tests;
 mod recorded_tests;
 #[cfg(test)]
 mod register_tests;
+#[cfg(test)]
+mod regression_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]

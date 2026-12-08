@@ -55,7 +55,7 @@ Pull requests and pushes to `main` run, in dependency order:
    that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it, `scripts/peak-rss.py` and
-   `scripts/select-tests.py`. A held process mounts nothing, not in a
+   the tool `select-tests`. A held process mounts nothing, not in a
    user namespace of its own either, so the one case of the kernel
    crate's suite that
    mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
@@ -129,7 +129,7 @@ Pull requests and pushes to `main` run, in dependency order:
    listing judge requires a job's cited tests of the one target that names
    the job, less those another target of the crate lists. A change that
    has a record of that job cite a test of one of the two adds the test's
-   name to the entry, and `scripts/test-select-tests.py` fails for a name
+   name to the entry, and `bash scripts/tool.sh select-tests check` fails for a name
    that is missing.
 
    Check and clippy link no test binary, so the lane's five build steps,
@@ -303,7 +303,7 @@ not run yet is named as one, with the commands it takes.
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
-| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool runs the suite, its two listings and then `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the listings, the suite's output and its exit status |
+| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool runs the suite, its two listings and then judges, in its own process, the selector's `run --cfg ordinary --arch ARCH` over the listings, the suite's output and its exit status |
 | `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
 | `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
 | `fuzz-smoke` | the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
@@ -387,7 +387,7 @@ when the step's test selection or the nightly pin changes.
 
 - Qualified lanes (`campaigns`, `search`, `search-nightly`, `long-run`, the
   fuzz lanes, `isa-*`) run the rows of their `qualified` entry in
-  `scripts/test-inventory.json` by exact ID. `scripts/select-tests.py`
+  `scripts/test-inventory.json` by exact ID. The tool `select-tests`
   states what credits a row; the lane summary names each blocked row.
 - GenMC, Kani, and TLC run their `scheduled` profiles on the schedule and
   their `pr` profiles on manual runs. GenMC's and Kani's `scheduled` profiles
@@ -1727,7 +1727,7 @@ function that confirms its run record by the judge's rerun. A run record reads
 VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
 holds the build-time digest of each of the seven judge modules of `OWNING`, the SHA-256
-of each of the four files of `OWNING.scripts` and, under `gameday-judge`, the
+of each of the three files of `OWNING.scripts` and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
 rerun started it, or null where no tool printed one, as at exit 126 and 127.
 The digest identifies the image that ran and is no proof of the revision. A run
@@ -1758,7 +1758,7 @@ the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
 open gate and no lift the evidence contradicts. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files, the committed
-evidence and the four files of `OWNING.scripts` from the tree it runs in, so it runs in
+evidence and the three files of `OWNING.scripts` from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
 commit or with a tracked file that differs from that commit. Untracked files,
 such as the inputs, the evidence and the receipt, are admitted. It runs by
@@ -2954,9 +2954,9 @@ remote commit, or against the tip's merge base with `origin/main` for a new
 branch or a remote commit this clone lacks, and runs the checks those files
 require:
 
-- `python3 scripts/test-select-tests.py` and
+- `bash scripts/tool.sh select-tests check` and
   `python3 scripts/verify-receipts.py admit` for a change to the test inventory
-  or registry, the selection and receipt scripts and their judges
+  or registry, the test selector (`crates/kestrike-tools/src/selector/`), the receipt scripts and their judges
   (`scripts/judge-*.py`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
   `verification/intake/`, the atomic census and its classifier, the TLC and
@@ -3505,7 +3505,7 @@ require:
   directory `crates/kestrike-tools/tests/suite_with_selection/` runs them at
   any tip; at a tip that lacks the cases the filter matches no case, and the
   weakened-test scan reports the removal. The cases run the tool over the
-  committed selection judge, so a change to `scripts/select-tests.py` or to a
+  selector library's judge, so a change to a
   file that judge loads (`scripts/test-inventory.json`,
   `scripts/test-registry.json`, `verification/obligations.json`) runs them at
   a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`.
@@ -3609,8 +3609,8 @@ row, which runs the `tools` test executable alone, names the second. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/` and the
-four files those cases read from the tree: the selection judge and the
-inventory, the registry and the catalog that judge loads. Its cases start the
+three files those cases read from the tree: the inventory, the registry and
+the catalog that the selector library loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The row of the TLC runner's and the TLC judge's library modules runs with
@@ -4319,7 +4319,7 @@ pull request that cites a mutation report, follow
   [Prove a bug](simulation.md#prove-a-bug) cites the receipt of its regression
   test from `bash scripts/tool.sh red-green`: the path of its `receipt.json`
   and its result line, `red-green: ID failed on BASE with "TEXT" and passed on HEAD`.
-  The command runs the test through `scripts/reproduce-test.py` on the base
+  The command runs the test through the tool `reproduce-test` on the base
   with the test files carried from the head, then on the head; run it with the
   toolchain and environment that the reproduction bullet above lists for the
   lane that runs the regression test. For a scripted history, the regression
@@ -4337,7 +4337,7 @@ pull request that cites a mutation report, follow
   file is the only changed path, and states the red and green runs in prose.
 - Every ignored test has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;
-  `scripts/test-select-tests.py` checks the match and the registry's
+  `bash scripts/tool.sh select-tests check` checks the match and the registry's
   `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
   first-failure reference; renewal is a reviewed registry edit citing the
@@ -4356,7 +4356,7 @@ pull request that cites a mutation report, follow
   `libc::getrandom` and the aarch64 `svc`. A control of code that one
   architecture alone compiles is the exception, and the inventory names
   it: the target's witnesses declare its module under `unbuilt` for the
-  other architecture. `scripts/select-tests.py` with `--arch ARCH` then
+  other architecture. The tool `select-tests` with `--arch ARCH` then
   asks an ARCH listing for no control of that module, no runnable test
   of a required module at or below it and no ignored test of the registry
   under it, and refuses one that holds a test of it. It refuses a
@@ -4370,8 +4370,10 @@ pull request that cites a mutation report, follow
   so the workspace lane refuses on an architecture a module is declared
   unbuilt for, and only a command that names `--arch` judges a listing
   there. The inventory declares no module unbuilt.
-  `scripts/test-select-tests.py` holds the declarations to the sources:
-  for each libtest target whose witnesses the inventory declares, it
+  The cases of `crates/kestrike-tools/src/selector/lane_build_tests.rs`,
+  `each_lane_architecture_lists_every_required_control` with the cases of
+  its reader, hold the declarations to the sources: for each libtest target
+  whose witnesses the inventory declares, the first
   reads the `cfg` attributes on the way to each required control and each
   test the registry ignores for that target, on each `mod` declaration
   above it, in each module scope's inner attributes and on the test,
@@ -4382,7 +4384,7 @@ pull request that cites a mutation report, follow
   unbuilt is borne out by a `cfg` on the way to the module, which keeps
   every test under it from the build. Where the build compiles the module,
   the listing names such a fn under it and the judge refuses the listing
-  for it, and where the self-test finds none it fails, since it cannot
+  for it, and where the reader finds none the case fails, since it cannot
   tell that from tests a macro declares. A `cfg` that excludes an architecture
   with no declaration, and a declaration the sources do not bear out, each
   fail that case. Those targets are a crate's library and its
@@ -4391,11 +4393,11 @@ pull request that cites a mutation report, follow
   custom-harness target such as `sim_worker`, an ignored test of a target
   that declares no witnesses, such as `campaign_supervisor`, a `cfg` a
   macro applies, or a test a macro declares, as `include!` does; for those
-  the lane's listing judgment on each host is the check. A case of the tools
-  crate, `the_lane_values_are_the_ones_rustc_prints_for_each_architecture`,
-  compares the values the lane's readers hold for `target_os`,
-  `target_pointer_width` and `target_has_atomic` on each architecture with
-  those `rustc --print cfg` prints for that architecture's Linux target.
+  the lane's listing judgment on each host is the check. The values it
+  holds for `target_os`, `target_pointer_width` and `target_has_atomic` on
+  each architecture are compared with those `rustc --print cfg` prints for
+  that architecture's Linux target by
+  `the_lane_values_are_the_ones_rustc_prints_for_each_architecture`.
 
 ### Intake
 

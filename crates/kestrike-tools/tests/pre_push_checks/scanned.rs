@@ -7,7 +7,7 @@ use std::fs;
 use super::push::{BINARY, Fixture, finished, spawn_with_input, top};
 use super::sent::tracks_an_unrelated_root;
 
-const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
+const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
 
 fn ignore_an_existing_test(fx: &Fixture, message: &str) -> (String, String) {
     let existing = fx.commit(&[("crates/plain.rs", "#[test]\nfn churn() {}\n")]);
@@ -51,10 +51,10 @@ fn an_existing_test_that_gains_an_ignore_fails_the_push_and_the_checks_still_run
     let checked = run
         .stderr
         .find(&format!(
-            "pre-push: {}: python3 scripts/test-select-tests.py",
+            "pre-push: {}: python3 scripts/verify-receipts.py admit",
             &head[..12]
         ))
-        .expect("the selection check is announced");
+        .expect("the admission is announced");
     assert!(scanned < checked, "{}", run.stderr);
 }
 
@@ -204,11 +204,7 @@ fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check(
     );
     assert_eq!(
         fx.ran(),
-        [
-            "test-select-tests.py",
-            "verify-receipts.py admit",
-            "judge-verus.py reconcile"
-        ]
+        ["verify-receipts.py admit", "judge-verus.py reconcile"]
     );
 }
 

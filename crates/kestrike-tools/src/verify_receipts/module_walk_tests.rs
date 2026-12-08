@@ -49,6 +49,7 @@ include!(\"gated.rs\");
 mod twice {}
 #[path = \"missing.rs\"]
 mod twice;
+mod both;
 ";
 
 fn planted(name: &str) -> Scratch {
@@ -66,6 +67,8 @@ fn planted(name: &str) -> Scratch {
             ("crate/src/parted.rs", ""),
             ("crate/src/gated.rs", "mod behind_gate;\n"),
             ("crate/src/behind_gate.rs", ""),
+            ("crate/src/both.rs", ""),
+            ("crate/src/both/mod.rs", ""),
             ("outside.rs", "fn outside() {}\n"),
         ],
     );
@@ -128,6 +131,7 @@ fn each_way_to_a_scope_carries_the_conditions_it_passes() {
         )]
     );
     assert!(ways(&["behind_gate"]).is_empty());
+    assert!(ways(&["both"]).is_empty());
     assert!(ways(&["absent"]).is_empty());
     assert!(ways(&["inline", "absent"]).is_empty());
     let scope = &ways(&["inline"])[0];

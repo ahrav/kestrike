@@ -53,17 +53,18 @@ static RUNNING: LazyLock<Regex> = LazyLock::new(|| {
 static DOC_TESTS: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A{SPACE}*Doc-tests ({NONSPACE}+){SPACE}*\z")));
 
-static OUTCOME: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static OUTCOME: LazyLock<Regex> = LazyLock::new(|| {
     compiled(
         r"\Atest (.+?)( - (?:should panic|compile fail|compile))? \.\.\. (ok|FAILED|ignored)(?:, .*)?\z",
     )
 });
 
-static STARTED: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static STARTED: LazyLock<Regex> = LazyLock::new(|| {
     compiled(r"\Atest (.+?)( - (?:should panic|compile fail|compile))? \.\.\.(?: (.*))?\z")
 });
 
-static FINISHED: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A(ok|FAILED|ignored)(?:, .*)?\z"));
+pub(super) static FINISHED: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"\A(ok|FAILED|ignored)(?:, .*)?\z"));
 
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(

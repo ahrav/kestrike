@@ -55,7 +55,6 @@ def load(name, path):
 
 
 genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
-select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
 LANES = ("preflight", "workspace", "campaigns", "search", "fuzz-smoke", "long-run", "search-nightly", "isa-x86-64", "isa-aarch64", "loom", "miri", "asan", "qemu", "sweep", "rc11", "verus", "genmc", "kani", "tlc", "quint", "fuzz", "quarantine",
          "hardware", "fis", "barriers", "tag-compare-x86-64", "tag-compare-aarch64")
 # The jobs that need a native AArch64 host, and their runner selectors.
@@ -2077,16 +2076,16 @@ class LaneCancellation(unittest.TestCase):
         """
         declared = json.loads((ROOT / "scripts/test-inventory.json").read_text())["qualified"][lane]
         selection = [test for row in declared["rows"] for test in row["tests"]]
-        header = select_fixture.QUALIFIED_HEADERS[lane]
-        ignores = select_fixture.QUALIFIED_IGNORED[lane]
+        sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane], cwd=ROOT,
+                                           capture_output=True, text=True, check=True).stdout)
+        header, ignores = sample["header"], sample["ignored"]
         names = [*(selection if not declared["ignored"] else []), "filler::an_unselected_case", *ignores]
 
         def listing(listed):
             return "\n".join([header, *(f"{name}: test" for name in listed), "", f"{len(listed)} tests, 0 benchmarks", ""])
 
         self.native_install("x86-64-v2")
-        printed = [line for row in declared["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
-        lines, outcomes = "", select_fixture.placed_outcomes(lane, selection, printed)
+        lines, outcomes = "", sample["outcomes"]
         stubs = {"list": listing(names), "ignored": listing(ignores),
                  "run": run.format(header=header, filtered=len(names) - len(selection), outcomes=outcomes, lines=lines,
                                    bare="".join(f"test {name} ... ok\n" for name in selection), passed=len(selection))}
@@ -2420,7 +2419,7 @@ class LaneCancellation(unittest.TestCase):
             ("unmeasured third build", dict(third_minutes=None), "the sanitized build of failover_unit has no measured deadline",
              {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("missing control", dict(controls=["shim_tests::the_golden_header_checksums_to_its_published_value"]),
-             "select-tests.py listing", {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
+             "select-tests listing", {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("cut run", dict(exit_code=143), "run", {"timeout"}),
             ("failed control", dict(exit_code=101, failed=["shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame"]),
              "run", {"selection-refused", "raw-failed", "unqualified", "missing-result"}),
@@ -3336,7 +3335,7 @@ class LaneCancellation(unittest.TestCase):
         to the file `seconds` beside the evidence directory."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lines, _ = self.listing_limits()
-        listed = matched(r"(?s)\nlistings\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py listing ", script).group(1)
+        listed = matched(r"(?s)\nlistings\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests listing ", script).group(1)
         functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
                             for name in ("stop_group", "on_signal", "deadline", "fail", "summary", "step", "compiler_bound"))
         cut = "".join(line for line in (lines + listed).splitlines(keepends=True) if not line.lstrip().startswith("#"))
@@ -3597,7 +3596,7 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         suite = matched(r'(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)', lane).group(1)
-        judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py run ", script).group(1)
+        judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests run ", script).group(1)
         functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
                             for name in ("stop_group", "on_signal", "deadline", "fail", "summary", "step",
                                          "runner_variable", "suite_hold", "standing", "unheld_case", "peak_bound"))
