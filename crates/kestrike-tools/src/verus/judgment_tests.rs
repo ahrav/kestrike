@@ -230,6 +230,46 @@ pub(in crate::verus) fn placed(row: &Object) -> Placed {
     placed
 }
 
+/// `leased` replaces `path` with a file it creates holding `bytes` and takes a write lease through the
+/// open file description that created the file. A child that another test thread forks shares that
+/// description, which `F_SETLEASE` counts as the holder's own open. `leased` is `None` where
+/// `F_SETLEASE` answers `EINVAL`, or still answers `EAGAIN` after 2 s.
+///
+/// # Panics
+///
+/// `leased` panics if the removal, the create, the write or `F_SETOWN` fails, or `F_SETLEASE` fails
+/// with another error.
+pub(in crate::verus) fn leased(path: &Path, bytes: &[u8]) -> Option<fs::File> {
+    use std::os::fd::AsRawFd;
+    if fs::symlink_metadata(path).is_ok() {
+        fs::remove_file(path).expect("the file is removed");
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(path)
+        .expect("the leased file is created");
+    file.write_all(bytes).expect("the leased file is written");
+    let begun = std::time::Instant::now();
+    // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
+    while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) } != 0 {
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EAGAIN) if begun.elapsed() < std::time::Duration::from_secs(2) => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Some(libc::EINVAL | libc::EAGAIN) => return None,
+            _ => panic!("{}: F_SETLEASE: {error}", path.display()),
+        }
+    }
+    // SAFETY: `file` keeps the descriptor open, and `F_SETOWN` takes an integer argument.
+    let owned = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETOWN, 0) };
+    assert_eq!(owned, 0, "F_SETOWN: {}", std::io::Error::last_os_error());
+    Some(file)
+}
+
 /// `judged` places `row` and runs [`judge`] over it, with the declaration the row's tree holds and the
 /// row's record, or the head's where the row gives none.
 fn judged(row: &Object) -> (Placed, Result<Judged, Error>) {

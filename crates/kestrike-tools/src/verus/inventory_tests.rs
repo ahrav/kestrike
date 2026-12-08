@@ -821,24 +821,11 @@ fn the_scan_lists_the_package_again_behind_a_digest_s_wait() {
     let top = placed.scratch.0.join("top");
     let declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
     let inventory = read_document(&top.join(INVENTORY)).expect("the inventory reads");
-    let held =
-        fs::File::open(top.join("crates/kestrike/src/arithmetic.rs")).expect("the source opens");
+    let source = top.join("crates/kestrike/src/arithmetic.rs");
+    let bytes = fs::read(&source).expect("the source reads");
+    let held = crate::verus::judgment::tests::leased(&source, &bytes)
+        .expect("the file system grants a write lease");
     let fd = held.as_raw_fd();
-    // SAFETY: `fd` is the open descriptor of `held`, which outlives each `fcntl` call on it.
-    unsafe {
-        assert_eq!(
-            libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK),
-            0,
-            "{}",
-            std::io::Error::last_os_error()
-        );
-        assert_eq!(
-            libc::fcntl(fd, libc::F_SETOWN, 0),
-            0,
-            "{}",
-            std::io::Error::last_os_error()
-        );
-    }
     let result = std::thread::scope(|scope| {
         let checking = scope
             .spawn(|| checked(&top, &declaration, &inventory).map_err(|error| error.to_string()));
@@ -904,18 +891,10 @@ fn a_source_the_scan_lists_late_is_read_against_its_checked_digest() {
     let declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
     let inventory = read_document(&top.join(INVENTORY)).expect("the inventory reads");
     let leased = |name: &str| {
-        let held = fs::File::open(top.join(name)).expect("the source opens");
-        // SAFETY: the descriptor is that of `held`, which outlives each `fcntl` call on it.
-        unsafe {
-            assert_eq!(
-                libc::fcntl(held.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK),
-                0,
-                "{}",
-                std::io::Error::last_os_error()
-            );
-            assert_eq!(libc::fcntl(held.as_raw_fd(), libc::F_SETOWN, 0), 0);
-        }
-        held
+        let path = top.join(name);
+        let bytes = fs::read(&path).expect("the source reads");
+        crate::verus::judgment::tests::leased(&path, &bytes)
+            .expect("the file system grants a write lease")
     };
     let broken = |held: &fs::File| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
