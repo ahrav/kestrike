@@ -1,10 +1,9 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{REJECTED, Stop};
 use crate::environ::{self, Environ};
@@ -77,18 +76,92 @@ pub(crate) fn supervised(
     environ: &Environ,
     held: &mut dyn FnMut(&Child),
 ) -> Result<Supervised, Stop> {
+    match timed(interrupt, argv, stdout, stderr, cwd, environ, None, held)? {
+        Timed::Within(supervised) => Ok(supervised),
+        Timed::Expired => unreachable!("timed reports expiry only under a limit"),
+    }
+}
+
+/// The outcome of [`timed`]. `Within` holds what [`supervised`] would return; a wait whose read of the
+/// leader's state behind the limit finds it ended gives `Within` whatever the clock reads by then.
+#[derive(Debug)]
+pub(crate) enum Timed {
+    Within(Supervised),
+    /// The wait reached its limit and a read of the leader's state behind the limit found it running;
+    /// `timed` then stopped the group and reaped the leader.
+    Expired,
+}
+
+/// `timed` behaves like [`supervised`] with the wait for the leader's exit bounded by `limit`, counted
+/// on the monotonic clock from the reading taken once the spawn returns the child. `None`, or a limit
+/// the clock cannot add to that reading, leaves the wait unbounded.
+///
+/// # Errors
+///
+/// As [`supervise()`]: the stop's fault, a failed read of the leader's state and a recorded signal each
+/// come ahead of [`Timed::Expired`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn timed(
+    interrupt: &Interrupt,
+    argv: &[OsString],
+    stdout: &Path,
+    stderr: &Path,
+    cwd: Option<&Path>,
+    environ: &Environ,
+    limit: Option<Duration>,
+    held: &mut dyn FnMut(&Child),
+) -> Result<Timed, Stop> {
+    timed_with(
+        interrupt,
+        argv,
+        stdout,
+        stderr,
+        cwd,
+        environ,
+        limit,
+        held,
+        &mut process::leader,
+    )
+}
+
+/// `timed_with` is [`timed`] with `reread` as the read of the leader's state that follows a bounded
+/// wait whose last read found the leader running.
+#[allow(clippy::too_many_arguments)]
+fn timed_with(
+    interrupt: &Interrupt,
+    argv: &[OsString],
+    stdout: &Path,
+    stderr: &Path,
+    cwd: Option<&Path>,
+    environ: &Environ,
+    limit: Option<Duration>,
+    held: &mut dyn FnMut(&Child),
+    reread: &mut dyn FnMut(u32) -> io::Result<Leader>,
+) -> Result<Timed, Stop> {
     let mut child = match start_leader(argv, stdout, stderr, cwd, environ)? {
         Ok(child) => child,
-        Err(error) => return Ok(Supervised::Unstarted(error)),
+        Err(error) => return Ok(Timed::Within(Supervised::Unstarted(error))),
     };
+    let cutoff = limit.and_then(|limit| Instant::now().checked_add(limit));
     // A successful `start_leader` call guarantees that `argv.first()` holds the program name.
     let program = argv.first().map(OsString::as_os_str).unwrap_or_default();
     held(&child);
     let ended = || interrupt.recorded().is_some();
-    let waited = process::leader_left_by(child.id(), None, POLL, &ended);
+    let mut waited = process::leader_left_by(child.id(), cutoff, POLL, &ended);
+    // The wait's last read can come ahead of the cutoff; a leader that exits between that read and
+    // the cutoff is an exit, so expiry rests on a read taken once the wait has returned.
+    if cutoff.is_some() && matches!(waited, Ok(Leader::Running)) && !ended() {
+        waited = reread(child.id());
+    }
+    let expired = cutoff.is_some() && matches!(waited, Ok(Leader::Running));
     let stop = GroupStop::new(GRACE, None, None, POLL).with_second_grace();
     let stopped = process::stop_group(&mut child, &stop);
-    concluded(interrupt, program, waited, stopped)
+    let supervised = concluded(interrupt, program, waited, stopped)?;
+    Ok(if expired {
+        Timed::Expired
+    } else {
+        Timed::Within(supervised)
+    })
 }
 
 /// `concluded` returns the first applicable outcome of a supervised run: a group-stop fault from
@@ -189,7 +262,7 @@ pub(crate) fn start_leader(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    session(&mut command);
+    process::session(&mut command);
     if let Err(error) = process::exec_last(&mut command, Environment::Cleared) {
         return Ok(Err(error));
     }
@@ -208,25 +281,6 @@ fn truncated(path: &Path) -> Result<File, Stop> {
             ),
         )
     })
-}
-
-/// `session` makes the child lead its own session, sets each of SIGINT, SIGTERM and SIGHUP that has a
-/// handler to its default action, keeps an ignored one ignored, unblocks the three, and sets SIGXFSZ to
-/// its default action.
-fn session(command: &mut Command) {
-    let handled = process::handled_set();
-    // SAFETY: the hook runs in the forked child before `exec` and calls `setsid`, `child_defaults` and
-    // `file_size_signal_default`, which their contracts state are async-signal-safe; the error path
-    // reads `errno` alone. The closure owns its initialized `handled` set.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            process::child_defaults(&handled)?;
-            process::file_size_signal_default()
-        });
-    }
 }
 
 #[cfg(test)]
