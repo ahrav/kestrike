@@ -272,6 +272,8 @@ The lane script's Rust cases in `crates/kestrike-tools/tests/rust_lane_summary.r
 `crates/kestrike-tools/tests/rust_lane_tsan.rs` that take the declared
 inventory read it through the `-I -B` helper of the `suite_with_selection` cases, and the port of
 `scripts/select-tests.py` deletes this use too.
+The cases of `crates/kestrike-tools/tests/verify_genmc/` start the host's `python3` on
+`scripts/verify-receipts.py` over evidence they build, and leave or turn with that script's port.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
 `lock.rs`, `proven.rs`, `reds.rs`, `rejected.rs`, `signals.rs` and `trees.rs` under
 `crates/kestrike-tools/tests/red_green/`) run the tool through the runner `scripts/reproduce-test.py`

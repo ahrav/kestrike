@@ -41,8 +41,6 @@ read_json = verify.read_json
 select = load("select_tests", SELECT)
 rc11_fixture = load("test_judge_rc11", ROOT / "scripts/test-judge-rc11.py")
 RC11 = rc11_fixture.EXPECTED
-genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
-GENMC = genmc_fixture.EXPECTED
 try:
     CATALOG = json.loads(verify.CATALOG.read_text())
 except (OSError, ValueError) as error:
@@ -1965,130 +1963,9 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(code, 1, report)
         self.assertFalse(any("'cfg'" in r["reason"] for r in report["refusals"] if r["code"] == "raw-selection-mismatch"), report)
 
-    def genmc_evidence(self, outputs=None, profile="pr"):
-        """Write synthetic GenMC evidence for every case of `profile` and judge it as the lane does."""
-        evidence = self.dir / "genmc"
-        evidence.mkdir(exist_ok=True)
-        binary, library, std = self.dir / "genmc-bin/genmc", self.dir / "genmc-lib/libLLVM.so.22.1", self.dir / "genmc-std"
-        for path, text in ((binary, "genmc\n"), (library, "libLLVM\n"), (std / "src/lib.rs", "pub use std::*;\n")):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        sysroot = self.dir / "rust/toolchains/nightly-2026-07-27-x86_64-unknown-linux-gnu"
-        rustc = genmc_fixture.write_rustc(sysroot)
-        identity = {
-            "upstream": GENMC["upstream"], "llvm": GENMC["llvm"], "clang": "clang version 22.1.8",
-            "rustc": dict(GENMC["rustc"], name="nightly-2026-07-27", toolchain=str(sysroot), sha256=verify.sha256(rustc)),
-            "cxx": "g++ (GCC) 14.2.1 20250110 (Red Hat 14.2.1-7)",
-            "patches": {path.name: verify.sha256(path) for path in sorted((ROOT / "verification/genmc/patches").glob("*.patch"))},
-            "recipe": verify.sha256(ROOT / "verification/genmc/provision.sh"),
-            "binary": {"path": str(binary), "sha256": verify.sha256(binary)},
-            "libllvm": {"path": str(library), "sha256": verify.sha256(library)},
-            "genmc_std": {"path": str(std), "tree": genmc_fixture.tree(std)},
-        }
-        (evidence / "identity.json").write_text(json.dumps(identity))
-        (self.dir / "identity.json").write_text(json.dumps(identity))
-        (evidence / "pins.txt").write_text("\n".join(genmc_fixture.JUDGE.pin_lines(identity)) + "\n")
-        (evidence / "cargo-config.json").write_text("{}\n")
-        for name in genmc_fixture.profile(profile):
-            declared = GENMC["cases"][name]
-            positive = declared["expect"] == "positive"
-            default = genmc_fixture.positive() if positive else genmc_fixture.violation(case=name)
-            (evidence / f"genmc-{name}.txt").write_text((outputs or {}).get(name, default))
-            (evidence / f"genmc-{name}.exit").write_text("0\n" if positive else "42\n")
-            argv = [str(binary), *GENMC["options"], f"--dump-error-graph={evidence / f'genmc-{name}.dot'}",
-                    str(ROOT / Path(GENMC["package"]).parent / f"run-{name}" / "Cargo.toml")]
-            (evidence / f"genmc-{name}.argv").write_text("\n".join(argv) + "\n")
-            (evidence / f"genmc-{name}.env").write_text(
-                f"CASE={name}\nRUSTUP_TOOLCHAIN=nightly-2026-07-27\nRUSTC={identity['rustc']['toolchain']}/bin/rustc\n"
-                "RUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n"
-            )
-            if "intrinsics" in declared:
-                (evidence / f"genmc-{name}.intrinsics").write_text("\n".join(declared["intrinsics"]) + "\n")
-            if not positive:
-                (evidence / f"genmc-{name}.dot").write_text(genmc_fixture.graph_of((evidence / f"genmc-{name}.txt").read_text()))
-        stub = self.dir / "genmc-bin/ldd"
-        stub.write_text("#!/usr/bin/env bash\nprintf '\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n")
-        stub.chmod(0o755)
-        self.genmc_env = dict(os.environ, PATH=f"{stub.parent}:{os.environ['PATH']}", STUB_LDD_LIBLLVM=str(library))
-        subprocess.run(
-            ["bash", str(ROOT / "scripts/tool.sh"), "judge-genmc", "judge", "--profile", profile, "--toolchain", str(self.dir),
-             "--evidence", str(evidence), "--revision", REVISION],
-            capture_output=True, text=True, check=False, env=self.genmc_env,
-        )
-        return evidence
-
-    def genmc_credit(self, evidence, profile="pr", receipt="receipt.json"):
-        return self.run_script("credit", "--job", "genmc", "--module", profile, "--receipt", str(evidence / receipt), "--evidence", str(evidence),
-                               "--revision", REVISION, env=self.genmc_env)
-
     def test_an_imported_genmc_receipt_credits_only_when_its_evidence_derives_it(self):
-        evidence = self.genmc_evidence()
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        self.assertEqual(report["obligations"], [r["id"] for r in CATALOG["records"] if r["job"] == "genmc" and r["module"] == "pr"])
-        self.assertEqual(report["executions"], sum(3 if GENMC["cases"][name]["expect"] == "positive" else 1 for name in GENMC["profiles"]["pr"]))
-        receipt = json.loads((evidence / "receipt.json").read_text())
-        relabelled = dict(receipt, module="scheduled", lane="genmc scheduled", replay="bash scripts/rust-lane.sh genmc scheduled")
-        (evidence / "relabelled.json").write_text(json.dumps(relabelled))
-        code, report = self.genmc_credit(evidence, "scheduled", "relabelled.json")
-        self.assertEqual(code, 1, report)
-        self.assertIn("the imported receipt differs from the receipt derived from the evidence", json.dumps(report))
-        swapped = json.loads((evidence / "report.json").read_text())
-        (evidence / "report.json").write_text(json.dumps(dict(swapped, profile="scheduled")))
-        (evidence / "swapped.json").write_text(json.dumps(dict(receipt, inputs=dict(receipt["inputs"], **{"report.json": verify.sha256(evidence / "report.json")}))))
-        code, report = self.genmc_credit(evidence, receipt="swapped.json")
-        self.assertEqual(code, 1, report)
-        self.assertIn("report.json differs from the report derived from the evidence", json.dumps(report))
-        (evidence / "report.json").write_text(json.dumps(swapped, indent=2, sort_keys=True) + "\n")
         refusals = self.admit(lambda c: next(r for r in c["records"] if r["job"] == "genmc" and r["module"] == "pr")["tests"].append("grace2-seq"))
         self.assertEqual([r["code"] for r in refusals], ["nonexistent-test"])
-        receipt = json.loads((evidence / "receipt.json").read_text())
-        package = ROOT / GENMC["package"]
-        declared = list(dict.fromkeys([
-            "verification/genmc/expected.json", "verification/genmc/provision.sh",
-            *sorted(str(p.relative_to(ROOT)) for p in (ROOT / "verification/genmc/patches").glob("*.patch")),
-            *sorted(str(p.relative_to(ROOT)) for p in package.rglob("*") if p.is_file() and "target" not in p.relative_to(package).parts),
-            "crates/kestrike/src/index/sequence.rs",
-            *(f"crates/kestrike/src/storage/{module}.rs" for module in ("credit", "fill", "grace", "row", "word")),
-            *GENMC["transcribed"],
-        ]))
-        self.assertIn("verification/genmc/packages/kernels/src/qualification.rs", declared)
-        self.assertIn("crates/kestrike/src/index/sequence.rs", declared)
-        self.assertLessEqual(set(declared), set(receipt["inputs"]))
-        unbound = {name: digest for name, digest in receipt["inputs"].items() if name not in declared}
-        (evidence / "receipt.json").write_text(json.dumps(dict(receipt, inputs=unbound)))
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual(code, 1, report)
-        reasons = [r["reason"] for r in report["refusals"] if r["code"] == "unbound-input"]
-        self.assertEqual(reasons[-len(declared):], [f"the receipt binds no digest for {name}" for name in declared])
-        stale = dict(receipt, inputs=dict(receipt["inputs"], **{"crates/kestrike/src/storage/grace.rs": "0" * 64}))
-        (evidence / "receipt.json").write_text(json.dumps(stale))
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual(code, 1, report)
-        self.assertIn("crates/kestrike/src/storage/grace.rs changed since the receipt or is missing",
-                      [r["reason"] for r in report["refusals"]])
-        stale = dict(receipt, inputs=dict(receipt["inputs"], **{"crates/kestrike/src/index/sequence.rs": "0" * 64}))
-        (evidence / "receipt.json").write_text(json.dumps(stale))
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual(code, 1, report)
-        self.assertIn("crates/kestrike/src/index/sequence.rs changed since the receipt or is missing",
-                      [r["reason"] for r in report["refusals"]])
-        (evidence / "receipt.json").write_text(json.dumps(receipt))
-        (evidence / "identity.json").write_text('{"binary": {}}\n')
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual(code, 1, report)
-        self.assertIn("unbound-input", self.codes(report))
-        evidence = self.genmc_evidence({"sb_relaxed": genmc_fixture.positive()})
-        self.assertFalse(json.loads((evidence / "report.json").read_text())["credited"])
-        forged = json.loads((evidence / "receipt.json").read_text())
-        forged.update(detail=None, selection={"credited": True, "reason": None}, executions=1, executed=GENMC["profiles"]["pr"])
-        (evidence / "receipt.json").write_text(json.dumps(forged))
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual(code, 1, report)
-        self.assertIn(
-            {"code": "unbound-input", "record": None, "reason": "the imported receipt differs from the receipt derived from the evidence"},
-            report["refusals"],
-        )
 
     def remove(self, path):
         """Delete a fixture file or tree; a deletion that fails is this test's failure, named by its path."""
@@ -2101,18 +1978,6 @@ class VerifyReceipts(unittest.TestCase):
         """Import judges a GenMC or Kani receipt away from the lane's host: the judgment runs no program and reads no
         file that the receipt's identity.json names, so it credits once those files are gone and never runs the
         recorded `ldd` or `rustc`."""
-        evidence = self.genmc_evidence()
-        marker = self.dir / "ran"
-        stub = self.dir / "genmc-bin/ldd"
-        stub.write_text(f"#!/usr/bin/env bash\ntouch {marker}\n")
-        rustc = Path(read_json(evidence / "identity.json")["rustc"]["toolchain"]) / "bin/rustc"
-        rustc.write_text(f"#!/usr/bin/env bash\ntouch {marker}\n")
-        for directory in ("genmc-lib", "genmc-std"):
-            self.remove(self.dir / directory)
-        code, report = credit_in_process("credit", "--job", "genmc", "--module", "pr", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION, "--read-only", env=self.genmc_env)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        self.assertFalse(marker.exists(), "the import ran a program its receipt's identity names")
         fixture = load("kani_judge_fixture", ROOT / "scripts/test-judge-kani.py")
         case = fixture.JudgeKani("test_complete_runs_credit_the_profile")
         case.setUp()
@@ -2268,16 +2133,11 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(report["obligations"], [r["id"] for r in tlc])
 
     def test_a_scheduled_genmc_receipt_credits_every_record_its_run_judges(self):
-        evidence = self.genmc_evidence(profile="scheduled")
-        code, report = self.genmc_credit(evidence, "scheduled")
-        self.assertEqual((code, report["refusals"]), (0, []), report)
         genmc = [r for r in CATALOG["records"] if r["job"] == "genmc"]
-        self.assertEqual({r["module"] for r in genmc}, {"pr", "scheduled"})
-        self.assertEqual(report["obligations"], [r["id"] for r in genmc])
-        receipt = json.loads((evidence / "receipt.json").read_text())
+        receipt = {"executed": sorted({name for profile in ("pr", "scheduled") for name in verify.checker_declaration("genmc")["profiles"][profile]})}
         record = next(r for r in genmc if r["module"] == "pr" and r["tests"])
         missing = dict(receipt, executed=[name for name in receipt["executed"] if name != record["tests"][0]])
-        records, refusals = verify.credit(CATALOG, missing, "genmc", "scheduled", REVISION, evidence, INVENTORY)
+        records, refusals = verify.credit(CATALOG, missing, "genmc", "scheduled", REVISION, self.dir, INVENTORY)
         self.assertEqual([r["id"] for r in records], [r["id"] for r in genmc])
         self.assertIn({"code": "missing-result", "record": record["id"], "reason": f"{record['tests'][0]} has no ok outcome"}, refusals)
 
@@ -3514,21 +3374,11 @@ class CheckerRejudge(unittest.TestCase):
         (path / f"herd-{name}.exit").write_text("1\n")
         self.assertIn("unbound-input", self.entry("rc11", "pull_request")["reason"])
 
-    def test_a_genmc_lane_is_judged_again_without_its_toolchain_or_its_evidence_path(self):
-        path = self.download(self.builder.genmc_evidence(), "genmc")
-        for directory in ("genmc-bin", "genmc-lib", "genmc-std", "rust", "genmc"):
-            shutil.rmtree(self.builder.dir / directory)
-        self.assertIsNone(self.entry("genmc pr", "workflow_dispatch")["reason"])
-        name = genmc_fixture.profile("pr")[0]
-        (path / f"genmc-{name}.exit").write_text("7\n")
-        self.assertIn("unbound-input", self.entry("genmc pr", "workflow_dispatch")["reason"])
-
     def test_a_crediting_receipt_whose_digests_match_refusing_raw_evidence_is_refused_by_the_judgment(self):
         """The receipt's digests match the files on disk, so only the re-judgment can refuse: raw RC11 or GenMC
         evidence that refuses beside a saved receipt and report that credit, and a report.json whose digest the
         receipt refreshes, are each refused by the comparison with the derived report and receipt."""
-        cases = (("rc11", None, "pull_request", lambda builder: builder.rc11_evidence(), lambda path: next(path.glob("herd-*.exit"))),
-                 ("genmc", "pr", "workflow_dispatch", lambda builder: builder.genmc_evidence(), lambda path: next(path.glob("genmc-*.exit"))))
+        cases = (("rc11", None, "pull_request", lambda builder: builder.rc11_evidence(), lambda path: next(path.glob("herd-*.exit"))),)
         for job, module, event, build, raw in cases:
             with self.subTest(job):
                 path = self.download(build(self.builder), job)

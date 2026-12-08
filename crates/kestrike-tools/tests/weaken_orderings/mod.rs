@@ -13,7 +13,7 @@ mod loom;
 mod record;
 mod refusals;
 mod signals;
-mod standins;
+pub(crate) mod standins;
 
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
