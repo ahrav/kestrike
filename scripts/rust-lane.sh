@@ -1786,11 +1786,12 @@ print(v["archive"]["url"], v["archive"]["sha256"], v["toolchain"], v["version"])
   bin=$prefix/verus-x86-linux
   [ -d "$prefix" ] || verus_install "$prefix" "$url" "$digest"
   step toolchain rustup toolchain install "$toolchain" --profile minimal
-  export PATH="$bin:$PATH" VERUS_Z3_PATH="$bin/z3"
+  export VERUS_Z3_PATH="$bin/z3"
   if ! bash scripts/tool.sh judge-verus identity --verus "$bin/verus" --evidence "$EVIDENCE" > "$EVIDENCE/identity.txt" 2>&1; then
     verus_install "$prefix" "$url" "$digest"
     step identity bash scripts/tool.sh judge-verus identity --verus "$bin/verus" --evidence "$EVIDENCE"
   fi
+  export PATH="$bin:$PATH"
   rm -rf verification/verus/target
   mkdir -p verification/verus/target/verus
   deadline 20m env -C verification/verus "${argv[@]}" > "$EVIDENCE/verus.txt" 2>&1 || code=$?
