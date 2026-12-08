@@ -1422,15 +1422,11 @@ pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
     Path::new("/proc/self/fd").join(held.as_raw_fd().to_string())
 }
 
-/// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
-/// `Standing::Unrestored` or [`Standing::Misbound`]. For a misbound refusal it passes `release` the record the bind
-/// wrote. `Err` holds `start`'s exit code, 1, after a failed custody mark or any bind refusal. `prelaunch` prints the
-/// reason after `release(None)` returns for a failed custody mark and after `handed_back` returns for a bind refusal.
 pub(crate) fn prelaunch<T>(
     bound: Result<T, (String, Standing)>,
     custody: impl FnOnce() -> Result<(), String>,
     release: impl FnOnce(Option<&Recorded>) -> bool,
-) -> Result<T, i32> {
+) -> Result<T, String> {
     let why = match bound {
         Ok(bound) => {
             let Err(why) = custody() else {
@@ -1444,8 +1440,7 @@ pub(crate) fn prelaunch<T>(
             why
         }
     };
-    told(format_args!("{why}"));
-    Err(1)
+    Err(why)
 }
 
 pub(crate) fn opened_by(
@@ -1633,7 +1628,10 @@ pub(crate) fn launched(
     };
     let admitted = match prelaunch(bound, custody, release) {
         Ok(admitted) => admitted,
-        Err(exit) => return exit,
+        Err(reason) => {
+            drop(cycle);
+            return failed(&reason);
+        }
     };
     let unopened = submitted(
         var,

@@ -3036,11 +3036,12 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
     let manifest = Record::sample().manifest();
     let bound = super::measure::bind(&device, &manifest, &binder, lock, limit, &base);
-    assert!(bound.is_err(), "the fake host shows no volume");
+    let (why, _) = bound.as_ref().expect_err("the fake host shows no volume");
+    let why = why.clone();
     let unasked = |_: Option<&super::binding::Recorded>| -> bool {
         panic!("a bind that moved nothing asks no release")
     };
-    assert_eq!(prelaunch(bound, || Ok(()), unasked), Err(1));
+    assert_eq!(prelaunch(bound, || Ok(()), unasked), Err(why));
     for name in ["cell-record", "cell-samples"] {
         let kept = std::fs::read(dir.join(name)).unwrap();
         assert_eq!(kept, b"an earlier measure's file\n", "{name}");
@@ -3059,7 +3060,8 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
 
 #[test]
 fn a_start_that_cannot_launch_hands_a_moved_volume_back() {
-    let refused = |standing| Err::<&str, _>(("bind: refused".to_owned(), standing));
+    let why = "bind: refused".to_owned();
+    let refused = |standing| Err::<&str, _>((why.clone(), standing));
     let (wrote, _) = (Record::sample().standing(super::binding::Check::Current)).unwrap();
     let misbound = Standing::Misbound(Box::new(wrote.clone()));
     for (bound, custody, exit, released) in [
@@ -3067,13 +3069,23 @@ fn a_start_that_cannot_launch_hands_a_moved_volume_back() {
         (
             Ok("the bind's value"),
             Err("cell-unstopped: Other"),
-            Err(1),
+            Err("cell-unstopped: Other".to_owned()),
             Some(None),
         ),
-        (refused(Standing::Unrestored), Ok(()), Err(1), Some(None)),
-        (refused(misbound), Ok(()), Err(1), Some(Some(wrote.clone()))),
-        (refused(Standing::Published), Ok(()), Err(1), None),
-        (refused(Standing::None), Ok(()), Err(1), None),
+        (
+            refused(Standing::Unrestored),
+            Ok(()),
+            Err(why.clone()),
+            Some(None),
+        ),
+        (
+            refused(misbound),
+            Ok(()),
+            Err(why.clone()),
+            Some(Some(wrote.clone())),
+        ),
+        (refused(Standing::Published), Ok(()), Err(why.clone()), None),
+        (refused(Standing::None), Ok(()), Err(why.clone()), None),
     ] {
         let mut asked = None;
         let custody = || custody.map_err(str::to_owned);
@@ -4083,7 +4095,13 @@ fn stalled_with<L>(
     };
     let filler = fill(&mut filling);
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", case, "--nocapture", "--test-threads=1"]);
+    command.args([
+        "--exact",
+        case,
+        "--nocapture",
+        "--test-threads=1",
+        "--include-ignored",
+    ]);
     command.env(name, root).stdin(Stdio::null()).stderr(out);
     let quiet = super::binding::spawn_quiet();
     let spawned = command.stdout(printed).spawn();
@@ -4167,11 +4185,13 @@ fn launch_vars(root: &Path) -> HashMap<String, String> {
     vars
 }
 
-struct Marking(std::path::PathBuf);
+struct Marking<'a>(&'a Path);
 
-impl Units for Marking {
+impl Units for Marking<'_> {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
-        super::owner_tests::put(&self.0, b"").unwrap();
+        let lock = lifecycle(&self.0.join("state")).unwrap_err();
+        assert_eq!(lock.kind(), std::io::ErrorKind::WouldBlock);
+        super::owner_tests::put(&self.0.join("held"), b"").unwrap();
         Ok(Vec::new())
     }
 
@@ -4180,7 +4200,7 @@ impl Units for Marking {
     }
 }
 
-impl super::units::Runner for Marking {
+impl super::units::Runner for Marking<'_> {
     fn run(&mut self, _: &[String]) -> Result<(), Unlaunched> {
         panic!("a refused start launched a unit")
     }
@@ -4207,7 +4227,7 @@ fn a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_d
         let manifest = Manifest::read(&exercise.base.wc_manifest, euid()).unwrap();
         let host = Host::rooted(&root.join("host"), INSTANCE, BOOT);
         let binder = Binder::new(host.clone(), exercise.base.state.clone());
-        let mut units = Marking(root.join("held"));
+        let mut units = Marking(root);
         let clocks = ((Some(1), None, None), true);
         let digest = loaded_digest();
         let inputs = (&exercise, &manifest, digest.as_str());
@@ -7308,7 +7328,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|released(binder,serial,whole,(&mutclock_us,limit)))};",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
-        "letadmitted=matchprelaunch(bound,custody,release){Ok(admitted)=>admitted,Err(exit)=>returnexit,};",
+        "letadmitted=matchprelaunch(bound,custody,release){Ok(admitted)=>admitted,Err(reason)=>{drop(cycle);returnfailed(&reason);}};",
         "letunopened=submitted(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,);drop(cycle);exit_told(unopened)",
     ];
     assert!(launched.ends_with(order[6]), "{launched}");
@@ -7633,10 +7653,10 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let handing = concat!(
         "release(None);why}",
         "Err((why,standing))=>{let_=handed_back(standing,|wrote|Ok(release(wrote)));why}};",
-        "told(format_args!(\"\"));Err(1)",
+        "Err(why)",
     );
     assert!(prelaunch.ends_with(handing), "{prelaunch}");
-    assert_eq!(prelaunch.matches("told(").count(), 1, "{prelaunch}");
+    assert_eq!(prelaunch.matches("told(").count(), 0, "{prelaunch}");
 
     let scratch = Scratch::new();
     let base = base(scratch.path());
@@ -8103,26 +8123,17 @@ fn released_ahead_of_a_stalled_diagnostic(case: &str, env: (&str, &Path)) -> (St
     (read().unwrap(), err)
 }
 
+const STALLED_MISMATCH: &str = "KESTRIKE_CELL_CASE_STALLED_MISMATCH";
+
 #[test]
 fn a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diagnostic() {
-    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_MISMATCH";
-    if let Some(root) = std::env::var_os(ROOT) {
-        let root = Path::new(&root);
-        super::owner_tests::put(&root.join("held"), b"").unwrap();
-        let printed = |tag: &str, text: &str| {
-            super::measure::tagged(&mut std::io::stdout().lock(), tag, text).unwrap();
-        };
-        let ended = digest_child_ended(&changed_digest(), &|| printed(RELEASED, "whole"));
-        printed(ENDED, &ended);
-        super::owner_tests::put(&root.join("ended"), b"").unwrap();
-        return;
-    }
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
-        "a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diagnostic",
+        "stalled_mismatch_child",
     );
     let scratch = Scratch::new();
-    let (out, err) = released_ahead_of_a_stalled_diagnostic(case, (ROOT, scratch.path()));
+    let (out, err) =
+        released_ahead_of_a_stalled_diagnostic(case, (STALLED_MISMATCH, scratch.path()));
     let late = "the volume's block node did not return inside the limit";
     let said = [
         format!("{late}; {late}"),
@@ -8138,44 +8149,59 @@ fn a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diag
 }
 
 #[test]
-fn a_start_that_cannot_launch_hands_its_volume_back_ahead_of_a_stalled_diagnostic() {
-    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_PRELAUNCH";
-    let rows = [
-        ("custody", "cell-unstopped: Other"),
-        ("refused", "bind: refused"),
-    ];
-    if let Some(root) = std::env::var_os(ROOT) {
-        let root = Path::new(&root);
-        let unmarked = root.file_name() == Some(rows[0].0.as_ref());
-        let why = rows[usize::from(!unmarked)].1.to_owned();
-        let (bound, custody) = match unmarked {
-            true => (Ok(()), Err(why)),
-            false => (Err((why, Standing::Unrestored)), Ok(())),
-        };
-        let release = |wrote: Option<&Recorded>| {
-            let whole = wrote.is_some().to_string();
-            super::measure::tagged(&mut std::io::stdout().lock(), RELEASED, &whole).unwrap();
-            true
-        };
-        super::owner_tests::put(&root.join("held"), b"").unwrap();
-        let ended = format!("{:?}", prelaunch(bound, || custody, release));
-        super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &ended).unwrap();
-        super::owner_tests::put(&root.join("ended"), b"").unwrap();
-        return;
-    }
+#[ignore = "child of the stalled workload mismatch case"]
+fn stalled_mismatch_child() {
+    let root = std::env::var_os(STALLED_MISMATCH).unwrap();
+    let root = Path::new(&root);
+    super::owner_tests::put(&root.join("held"), b"").unwrap();
+    let printed = |tag: &str, text: &str| {
+        super::measure::tagged(&mut std::io::stdout().lock(), tag, text).unwrap();
+    };
+    let ended = digest_child_ended(&changed_digest(), &|| printed(RELEASED, "whole"));
+    printed(ENDED, &ended);
+    super::owner_tests::put(&root.join("ended"), b"").unwrap();
+}
+
+const STALLED_PRELAUNCH: &str = "KESTRIKE_CELL_CASE_STALLED_PRELAUNCH";
+
+#[test]
+fn a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic() {
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
-        "a_start_that_cannot_launch_hands_its_volume_back_ahead_of_a_stalled_diagnostic",
+        "prelaunch_bind_refusal_child",
     );
-    let scratch = Scratch::new();
-    for (row, why) in rows {
-        let root = scratch.path().join(row);
-        super::owner_tests::private(&root);
-        let (out, err) = released_ahead_of_a_stalled_diagnostic(case, (ROOT, &root));
-        assert_eq!(err, format!("cell: {why}\n"), "{row}");
-        assert_eq!(lines_of(&out, RELEASED), ["false"], "{row}: {out}");
-        assert_eq!(lines_of(&out, ENDED), ["Err(1)"], "{row}: {out}");
-    }
+    let (scratch, _) = launchable();
+    let root = scratch.path();
+    let state = root.join("state");
+    let (err, ended) = stalled(case, (STALLED_PRELAUNCH, root), || lifecycle(&state));
+    assert!(ended.success(), "{ended}");
+    assert_eq!(err, "cell: wc-manifest: Wc(Kernel)\n");
+    assert_eq!(std::fs::read_to_string(root.join("ended")).unwrap(), "1");
+    assert!(state.join(record_name("start", 1)).is_file());
+    assert!(!super::binding::mappings_path(&state).exists());
+}
+
+#[test]
+#[ignore = "child of the stalled prelaunch case"]
+fn prelaunch_bind_refusal_child() {
+    use super::binding::{Binder, INSTANCE, Manifest};
+    let root = std::env::var_os(STALLED_PRELAUNCH).unwrap();
+    let root = Path::new(&root);
+    let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
+    let bdf = Record::sample().standing(Check::Current).unwrap().0;
+    planted(&host, "nvme1", bdf.bdf(), SERIAL, EBS);
+    on_driver(&host, bdf.bdf(), "nvme");
+    let vars = launch_vars(root);
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let exercise = Exercise::read(&var).unwrap();
+    let manifest = Manifest::read(&exercise.base.wc_manifest, euid()).unwrap();
+    let binder = Binder::new(host.clone(), exercise.base.state.clone());
+    let clocks = ((Some(1), None, None), true);
+    let digest = loaded_digest();
+    let inputs = (&exercise, &manifest, digest.as_str());
+    let caller = (euid(), &host);
+    let exit = super::commands::launched(&var, &binder, inputs, &mut Marking(root), clocks, caller);
+    super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
 }
 
 #[test]
@@ -8299,9 +8325,9 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
         "\npub(crate) fn exit_told(",
     ];
     for span in spans.map(body) {
-        let silent = ["opened_by", "submitted"]
+        let silent = ["prelaunch<", "opened_by(", "submitted("]
             .iter()
-            .any(|name| span.starts_with(&format!("\npub(crate) fn {name}(")));
+            .any(|name| span.starts_with(&format!("\npub(crate) fn {name}")));
         assert_eq!(span.contains("told(format_args!("), !silent, "{span}");
         assert_eq!(span.matches("told(").count() == 0, silent, "{span}");
         assert_eq!(
