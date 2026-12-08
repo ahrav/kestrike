@@ -1,12 +1,12 @@
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::result::{Checked, RunnerView, common_checks};
+use crate::genmc::case::tests::socket_at;
 use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
@@ -17,6 +17,8 @@ use crate::text::Text;
 const RECORDED: &str = include_str!("result_recorded.json");
 
 const QUINT: &str = "/opt/quint/npm/node_modules/.bin/quint";
+
+const ROOT: &str = "/recorded-scratch";
 
 const STEPS: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "pass"];
 
@@ -62,6 +64,13 @@ fn integer(value: &Value) -> &Integer {
     }
 }
 
+fn flag(object: &Object, key: &str) -> bool {
+    match get(object, key) {
+        Value::Bool(flag) => *flag,
+        other => panic!("{key} {other:?} is no boolean"),
+    }
+}
+
 fn rows() -> impl Iterator<Item = &'static Object> {
     array(get(&DOCUMENT, "rows")).iter().map(object)
 }
@@ -104,7 +113,9 @@ fn filled_value(value: &Value, scratch: &Path) -> Value {
 }
 
 fn text_of(digest: &str) -> &'static str {
-    string(get(object(get(&DOCUMENT, "texts")), digest))
+    let text = string(get(object(get(&DOCUMENT, "texts")), digest));
+    assert_eq!(hexdigest(text.as_bytes()), digest, "a recorded text");
+    text
 }
 
 fn created(path: &Path) -> File {
@@ -116,13 +127,29 @@ fn created(path: &Path) -> File {
 }
 
 fn made(scratch: &Path, files: &Value) {
-    for entry in array(files).iter().map(object) {
+    let entries: Vec<&Object> = array(files).iter().map(object).collect();
+    let mut links: Vec<&str> = Vec::new();
+    for entry in &entries {
         let name = string(get(entry, "path"));
         assert!(
             name.split('/').all(|part| !matches!(part, "" | "." | "..")),
             "{name} is no relative path of plain names"
         );
-        let path = scratch.join(name);
+        assert!(
+            links.iter().all(|link| !Path::new(name).starts_with(link)),
+            "{name} stands below a link"
+        );
+        if string(get(entry, "kind")) == "link" {
+            let target = filled(string(get(entry, "target")), scratch);
+            assert!(
+                Path::new(&target).starts_with(scratch),
+                "{target} lies outside the scratch directory"
+            );
+            links.push(name);
+        }
+    }
+    for entry in entries {
+        let path = scratch.join(string(get(entry, "path")));
         match string(get(entry, "kind")) {
             "directory" => fs::create_dir(&path).expect("the directory is made"),
             "file" => {
@@ -131,17 +158,14 @@ fn made(scratch: &Path, files: &Value) {
                     (None, Some(digest)) => text_of(string(digest)).as_bytes().to_vec(),
                     (None, None) => string(get(entry, "text")).as_bytes().to_vec(),
                 };
+                crate::fixtures::fits(bytes.len()).expect("the soft RLIMIT_FSIZE admits the file");
                 created(&path)
                     .write_all(&bytes)
                     .expect("the file is written");
             }
             "link" => symlink(filled(string(get(entry, "target")), scratch), &path)
                 .expect("the link is made"),
-            "socket" => {
-                let short = scratch.join("s");
-                drop(UnixListener::bind(&short).expect("the socket is bound"));
-                fs::rename(&short, &path).expect("the socket is moved into place");
-            }
+            "socket" => socket_at(&path),
             "sparse" => {
                 let size = integer(get(entry, "size")).to_string();
                 let size = size.parse().expect("a size");
@@ -150,31 +174,6 @@ fn made(scratch: &Path, files: &Value) {
             other => panic!("no entry kind {other}"),
         }
     }
-    for (path, mode) in modes(scratch, files) {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
-    }
-}
-
-struct Restored(Vec<(PathBuf, u32)>);
-
-impl Drop for Restored {
-    fn drop(&mut self) {
-        for (path, _) in &self.0 {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-        }
-    }
-}
-
-fn modes(scratch: &Path, files: &Value) -> Vec<(PathBuf, u32)> {
-    array(files)
-        .iter()
-        .map(object)
-        .filter_map(|entry| {
-            let mode = entry.get("mode")?;
-            let mode = integer(mode).to_string().parse().expect("a mode");
-            Some((scratch.join(string(get(entry, "path"))), mode))
-        })
-        .collect()
 }
 
 fn unhex(text: &str) -> Vec<u8> {
@@ -206,7 +205,7 @@ fn case_of(name: &str) -> Case {
     fields.family = string(get(recorded, "family")).to_owned();
     fields.invariant = optional("invariant");
     fields.temporal = optional("temporal");
-    fields.lasso = *get(recorded, "lasso") == Value::Bool(true);
+    fields.lasso = flag(recorded, "lasso");
     Case::try_from(fields).expect("a recorded case validates")
 }
 
@@ -224,13 +223,18 @@ fn raised_error(raised: &Object) -> Error {
 struct Recorded<'a> {
     calls: &'a [Value],
     made: Cell<usize>,
-    case: &'a Object,
+    case: &'a Case,
     scratch: &'a Path,
     label: &'a str,
 }
 
 impl Recorded<'_> {
-    fn next(&self, method: &str) -> &Object {
+    fn next(&self, method: &str, case: &Case) -> &Object {
+        assert_eq!(
+            case, self.case,
+            "{}: the case {method} receives",
+            self.label
+        );
         let at = self.made.get();
         let call = self
             .calls
@@ -254,21 +258,17 @@ impl Recorded<'_> {
             _ => panic!("{}: a call holds returned or raised", self.label),
         }
     }
-
-    fn runner(&self, key: &str) -> &'static Value {
-        get(object(get(&DOCUMENT, "runner")), key)
-    }
 }
 
 impl RunnerView for Recorded<'_> {
     fn command(
         &self,
-        _: &Case,
+        case: &Case,
         quint: &Path,
         directory: &Path,
         port: Option<u16>,
     ) -> Result<Vec<Text>, Error> {
-        let call = self.next("command");
+        let call = self.next("command", case);
         let arguments = object(get(call, "arguments"));
         assert_eq!(
             quint,
@@ -276,7 +276,7 @@ impl RunnerView for Recorded<'_> {
             "{}",
             self.label
         );
-        let named = filled(string(get(arguments, "directory")), self.scratch);
+        let named = filled(string(get(arguments, "directory")), Path::new(ROOT));
         assert_eq!(directory, Path::new(&named), "{}", self.label);
         let recorded = match get(arguments, "port") {
             Value::Null => None,
@@ -291,13 +291,13 @@ impl RunnerView for Recorded<'_> {
         self.answer(call, |argv| {
             array(argv)
                 .iter()
-                .map(|item| Text::from(filled(string(item), self.scratch).as_str()))
+                .map(|item| Text::from(filled(string(item), Path::new(ROOT)).as_str()))
                 .collect()
         })
     }
 
-    fn inputs(&self, _: &Case) -> Result<Vec<(String, String)>, Error> {
-        let call = self.next("inputs");
+    fn inputs(&self, case: &Case) -> Result<Vec<(String, String)>, Error> {
+        let call = self.next("inputs", case);
         self.answer(call, |texts| {
             array(texts)
                 .iter()
@@ -310,8 +310,8 @@ impl RunnerView for Recorded<'_> {
         })
     }
 
-    fn judge(&self, _: &Case, log: &str, returncode: &Integer) -> Result<Object, Error> {
-        let call = self.next("judge");
+    fn judge(&self, case: &Case, log: &str, returncode: &Integer) -> Result<Object, Error> {
+        let call = self.next("judge", case);
         let arguments = object(get(call, "arguments"));
         match arguments.get("log") {
             Some(recorded) => assert_eq!(log, string(recorded), "{}", self.label),
@@ -324,40 +324,37 @@ impl RunnerView for Recorded<'_> {
         }
         let recorded = integer(get(arguments, "returncode"));
         assert_eq!(returncode, recorded, "{}", self.label);
+        let log = self
+            .scratch
+            .join("quint")
+            .join(case.fields().name.as_str())
+            .join("quint.log");
+        fs::write(&log, "rewritten after the judgment\n").expect("the log is written again");
         self.answer(call, |facts| object(facts).clone())
     }
 
     fn constants(&self, _: &Case) -> Result<Object, Error> {
-        Ok(object(get(self.case, "constants")).clone())
+        panic!("{}: constants is called", self.label)
     }
 
     fn replays(&self, _: &Case) -> Result<bool, Error> {
-        Ok(*get(self.case, "replays") == Value::Bool(true))
+        panic!("{}: replays is called", self.label)
     }
 
     fn replay_traces(&self) -> u64 {
-        let traces = integer(self.runner("REPLAY_TRACES")).to_string();
-        traces.parse().expect("a count of traces")
+        panic!("{}: replay_traces is called", self.label)
     }
 
     fn replay_actions(&self) -> Vec<String> {
-        let actions = array(self.runner("REPLAY_ACTIONS"));
-        actions
-            .iter()
-            .map(|action| string(action).to_owned())
-            .collect()
+        panic!("{}: replay_actions is called", self.label)
     }
 
     fn samples(&self) -> String {
-        string(self.runner("SAMPLES")).to_owned()
+        panic!("{}: samples is called", self.label)
     }
 
     fn witnesses(&self) -> Vec<String> {
-        let witnesses = array(self.runner("WITNESSES"));
-        witnesses
-            .iter()
-            .map(|name| string(name).to_owned())
-            .collect()
+        panic!("{}: witnesses is called", self.label)
     }
 }
 
@@ -423,7 +420,7 @@ fn library(row: &Object) -> Option<&Value> {
 }
 
 fn common(row: &Object) -> bool {
-    *get(row, "common") == Value::Bool(true)
+    flag(row, "common")
 }
 
 fn labelled(row: &Object) -> Result<(), String> {
@@ -476,27 +473,28 @@ fn replay(row: &Object) {
     );
     labelled(row).unwrap_or_else(|said| panic!("{label}: {said}"));
     let scratch = Scratch::new("judge-quint-result");
-    let _restored = Restored(modes(&scratch.0, get(row, "files")));
     made(&scratch.0, get(row, "files"));
-    let result = filled_value(get(row, "result"), &scratch.0);
+    let root = Path::new(ROOT);
+    let result = filled_value(get(row, "result"), root);
     let calls = array(get(row, "calls"));
+    let case = case_of(name);
     let view = Recorded {
         calls,
         made: Cell::new(0),
-        case: object(get(object(get(&DOCUMENT, "cases")), name)),
+        case: &case,
         scratch: &scratch.0,
         label: &label,
     };
-    let producer = PathBuf::from(filled(string(get(row, "producer")), &scratch.0));
+    let producer = PathBuf::from(filled(string(get(row, "producer")), root));
     let found = common_checks(
         &view,
-        &case_of(name),
+        &case,
         object(&result),
         &scratch.0.join("quint"),
         Path::new(name),
         Path::new(QUINT),
         &producer,
-        *get(row, "shard") == Value::Bool(true),
+        flag(row, "shard"),
     );
     let made = view.made.get();
     if let Some(library) = library(row) {
@@ -515,12 +513,12 @@ fn replay(row: &Object) {
     assert_eq!(made, calls.len(), "{label}: the calls the script made");
     match (found, common(row)) {
         (Ok(found), false) => {
-            let wanted = filled_value(get(row, "checked"), &scratch.0);
+            let wanted = filled_value(get(row, "checked"), root);
             assert_eq!(checked(&found), wanted, "{label}");
         }
         (Err(error), true) => {
             let found = raised(&error);
-            let script = script_raised(row, &scratch.0);
+            let script = script_raised(row, root);
             match difference(row) {
                 Some("words") => {
                     for (key, wanted) in object(&script).iter() {
@@ -629,11 +627,174 @@ fn the_rows_hold_exactly_the_listed_steps_and_one_case_of_each_kind() {
     let mut listed: Vec<&str> = cases.iter().map(String::as_str).collect();
     listed.sort_unstable();
     assert_eq!(named, listed);
-    let mut commands: Vec<&str> = object(get(&DOCUMENT, "cases"))
+    let mut kinds: Vec<(&str, &str, bool, bool)> = object(get(&DOCUMENT, "cases"))
         .iter()
-        .map(|(_, case)| string(get(object(case), "command")))
+        .map(|(_, case)| {
+            let case = object(case);
+            (
+                string(get(case, "command")),
+                string(get(case, "expected")),
+                flag(case, "lasso"),
+                flag(case, "replays"),
+            )
+        })
         .collect();
-    commands.sort_unstable();
-    commands.dedup();
-    assert_eq!(commands, ["replay", "simulate", "tlc", "typecheck"]);
+    kinds.sort_unstable();
+    assert_eq!(
+        kinds,
+        [
+            ("replay", "ok", false, false),
+            ("replay", "ok", false, true),
+            ("simulate", "ok", false, false),
+            ("tlc", "ok", false, false),
+            ("tlc", "violation", false, false),
+            ("tlc", "violation", true, false),
+            ("typecheck", "ok", false, false),
+        ]
+    );
+}
+
+struct Bare {
+    inputs: Vec<(String, String)>,
+}
+
+impl RunnerView for Bare {
+    fn command(
+        &self,
+        _: &Case,
+        quint: &Path,
+        _: &Path,
+        _: Option<u16>,
+    ) -> Result<Vec<Text>, Error> {
+        let quint = quint.to_str().expect("the Quint path is UTF-8");
+        Ok(vec![Text::from(quint), Text::from("typecheck")])
+    }
+
+    fn inputs(&self, _: &Case) -> Result<Vec<(String, String)>, Error> {
+        Ok(self.inputs.clone())
+    }
+
+    fn judge(&self, _: &Case, _: &str, _: &Integer) -> Result<Object, Error> {
+        Ok(Object::new())
+    }
+
+    fn constants(&self, _: &Case) -> Result<Object, Error> {
+        panic!("constants is called")
+    }
+
+    fn replays(&self, _: &Case) -> Result<bool, Error> {
+        panic!("replays is called")
+    }
+
+    fn replay_traces(&self) -> u64 {
+        panic!("replay_traces is called")
+    }
+
+    fn replay_actions(&self) -> Vec<String> {
+        panic!("replay_actions is called")
+    }
+
+    fn samples(&self) -> String {
+        panic!("samples is called")
+    }
+
+    fn witnesses(&self) -> Vec<String> {
+        panic!("witnesses is called")
+    }
+}
+
+/// `bare` runs `common_checks` on the typecheck case under the thread's allocation limit `limit`,
+/// with a result that passes every check ahead of the reads and whose `inputs` are the digests of the
+/// texts `view` gives.
+fn bare(view: &Bare, evidence: &Path, below: &Path, limit: usize) -> Result<Checked, Error> {
+    let mut digests = Object::new();
+    for (file, text) in &view.inputs {
+        digests.insert(file.as_str(), text_value(hexdigest(text.as_bytes())));
+    }
+    let result = members(vec![
+        ("expected", text_value("ok")),
+        ("command", Value::Array(vec![text_value("typecheck")])),
+        ("returncode", Value::Integer(Integer::from(0u64))),
+        ("inputs", Value::Object(digests)),
+        ("seconds", Value::Integer(Integer::from(1u64))),
+    ]);
+    let case = case_of("typecheck");
+    let (quint, root) = (Path::new(QUINT), Path::new(ROOT));
+    crate::heap::limited(limit, || {
+        common_checks(
+            view,
+            &case,
+            object(&result),
+            evidence,
+            below,
+            quint,
+            root,
+            false,
+        )
+    })
+}
+
+fn written(path: &Path, size: usize) {
+    crate::fixtures::fits(size).expect("the soft RLIMIT_FSIZE admits the file");
+    created(path)
+        .write_all(&vec![b'x'; size])
+        .expect("the file is written");
+}
+
+fn unreserved(found: &Result<Checked, Error>) -> bool {
+    matches!(found, Err(Error::Os(error))
+        if error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none())
+}
+
+/// Under a thread limit of 16,384 bytes the reservation for a retained input of 65,536 bytes fails,
+/// and `common_checks` returns that `Error::Os` of kind `OutOfMemory` with no system error code; with
+/// no limit the same input is read and differs from the view's text.
+#[test]
+fn a_failed_reservation_for_a_retained_input_is_returned_unwrapped() {
+    let scratch = Scratch::new("judge-quint-result");
+    let directory = scratch.0.join("typecheck");
+    fs::create_dir(&directory).expect("the case directory is made");
+    written(&directory.join("a.qnt"), 65_536);
+    let view = Bare {
+        inputs: vec![("a.qnt".to_owned(), "x".to_owned())],
+    };
+    let below = Path::new("typecheck");
+    let limited = bare(&view, &scratch.0, below, 16_384);
+    assert!(unreserved(&limited), "{limited:?}");
+    match bare(&view, &scratch.0, below, usize::MAX) {
+        Err(Error::Refusal(refusal)) => assert_eq!(
+            refusal.reason(),
+            "typecheck: executed input differs from the declared instance"
+        ),
+        other => panic!("{other:?} with no limit"),
+    }
+}
+
+/// Under a thread limit of 16,384 bytes the reservation for a `quint.log` of 65,536 bytes fails, and
+/// `common_checks` returns that `Error::Os` of kind `OutOfMemory` with no system error code; with no
+/// limit the same log is read and passes.
+#[test]
+fn a_failed_reservation_for_the_log_is_returned_unwrapped() {
+    let scratch = Scratch::new("judge-quint-result");
+    let directory = scratch.0.join("typecheck");
+    fs::create_dir(&directory).expect("the case directory is made");
+    written(&directory.join("quint.log"), 65_536);
+    let view = Bare { inputs: Vec::new() };
+    let below = Path::new("typecheck");
+    let limited = bare(&view, &scratch.0, below, 16_384);
+    assert!(unreserved(&limited), "{limited:?}");
+    let found = bare(&view, &scratch.0, below, usize::MAX);
+    assert!(found.is_ok(), "{found:?} with no limit");
+}
+
+/// A case directory whose name holds a NUL makes the read of `quint.log` fail with `read_below`'s
+/// `Error::Value`, which `common_checks` returns as it stands.
+#[test]
+fn a_nul_in_the_case_directory_is_a_value_error_at_the_logs_read() {
+    let scratch = Scratch::new("judge-quint-result");
+    let view = Bare { inputs: Vec::new() };
+    match bare(&view, &scratch.0, Path::new("type\0check"), usize::MAX) {
+        Err(Error::Value(text)) => assert_eq!(text, "embedded null byte"),
+        other => panic!("{other:?} for a NUL in the case directory"),
+    }
 }

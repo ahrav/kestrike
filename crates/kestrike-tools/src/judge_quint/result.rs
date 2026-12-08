@@ -3,7 +3,6 @@
 //! seconds and the log's digest. A refusal of [`Code::Mismatch`] exits 1 and one of
 //! [`Code::ToolFailure`] exits 2.
 
-use std::fs;
 use std::io;
 use std::path::Path;
 
@@ -14,11 +13,15 @@ use crate::python::{equal, hexdigest, repr, str_of};
 use crate::quint_check::{Case, Command, Expected};
 use crate::text::{Text, newlines};
 
-/// Fallible methods return the runner's value or the error class the runner raises: [`Error::Value`],
-/// [`Error::Runtime`], [`Error::Os`] or [`Error::Key`].
+/// `RunnerView` is the caller's interface to the Quint runner for one case. [`common_checks`] calls
+/// `command`, `inputs` and `judge`; the remaining methods supply the model constants, whether the case
+/// replays committed traces, the replay's trace count and actions, the simulation's sample count and
+/// its witnesses. Fallible methods return the runner's value or the error class the runner raises:
+/// [`Error::Value`], [`Error::Runtime`], [`Error::Os`] or [`Error::Key`].
 pub trait RunnerView {
     /// Returns the case's argv for the Quint executable `quint`, the case directory `directory` and
-    /// the TLC server's `port`.
+    /// the Apalache server's `port`, which [`common_checks`] passes as `Some` for a TLC case and as
+    /// `None` for every other case.
     fn command(
         &self,
         case: &Case,
@@ -27,10 +30,13 @@ pub trait RunnerView {
         port: Option<u16>,
     ) -> Result<Vec<Text>, Error>;
 
-    /// Returns each checked text with its file name, in the runner's order, each name once.
+    /// Returns each checked text as a `(file name, text)` pair, in the runner's order, each name once.
     fn inputs(&self, case: &Case) -> Result<Vec<(String, String)>, Error>;
 
-    /// Returns the facts of the raw log `log` of a run that exited with `returncode`.
+    /// Returns the facts of the raw log `log` of a run that exited with `returncode`; `log` is the
+    /// UTF-8 text of `quint.log` with each CR LF and CR read as LF. It returns [`Error::Runtime`] for a
+    /// log and status that show no completed run reaching the case's declared outcome, since
+    /// [`common_checks`] checks of the status only that it is an integer, zero exactly for `ok`.
     fn judge(&self, case: &Case, log: &str, returncode: &Integer) -> Result<Object, Error>;
 
     /// Returns the model constants the case runs under.
@@ -52,8 +58,8 @@ pub trait RunnerView {
     fn witnesses(&self) -> Vec<String>;
 }
 
-/// On success, [`common_checks`] returns the log's facts, the recorded `seconds` and the SHA-256 of
-/// the log's text.
+/// On success, [`common_checks`] returns the log's facts, the recorded `seconds` and the lowercase
+/// hexadecimal SHA-256 of the text [`RunnerView::judge`] receives.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checked {
     facts: Object,
@@ -91,7 +97,8 @@ fn mismatch(reason: String) -> Error {
 /// `common_checks` checks `result`, the results record's object for `case`, whose files stand in
 /// `evidence/below`, where `evidence` is the evidence's resolved `quint` directory and `below` the
 /// case's name; `quint` and `producer` are the Quint path and the case directory its command
-/// names, and `shard` marks a shard's evidence. It reads each retained input and `quint.log` once
+/// names, and `shard` marks a shard's evidence. The caller selects `result` by `case`'s name and names
+/// the case's directories by that name. `common_checks` reads each retained input and `quint.log` once
 /// through [`read_below`], which rejects a link at any component of `below/<file>`, a non-regular
 /// file and a file above its size limit.
 ///
@@ -109,8 +116,12 @@ fn mismatch(reason: String) -> Error {
 /// <words>` for a failed read of `quint.log`, and for the view's [`Error::Runtime`] or [`Error::Os`]
 /// at `judge`; a mismatch for a fact unequal, by [`equal`], to the result's member of its name; and
 /// the tool failure `malformed evidence: <name> records <seconds> seconds, ...` for seconds
-/// [`finite`] refuses. Invalid UTF-8 in `quint.log` yields [`Error::Value`], and so does a path
-/// containing a NUL. A lookup of a shard's entry that fails with an error other than `ENOENT`,
+/// [`finite`] refuses. Invalid UTF-8 in `quint.log` yields [`Error::Value`], and so do a path
+/// containing a NUL and a name of `inputs` that is no relative path of plain names. A failed
+/// reservation of a read's buffer is [`Error::Os`] of kind [`io::ErrorKind::OutOfMemory`] with no
+/// system error code; every other error of a read, a leased file's `EWOULDBLOCK` among them, takes
+/// the prefix `<name> retains no <file>: ` for an input or `<name>: raw evidence refused: ` for
+/// `quint.log`. A lookup of a shard's entry that fails with an error other than `ENOENT`,
 /// `ENOTDIR`, `EBADF`, `ELOOP` or a NUL's refusal yields [`Error::Os`]. `common_checks` propagates
 /// all other view errors unchanged.
 #[allow(clippy::too_many_arguments)]
@@ -195,7 +206,7 @@ pub fn common_checks(
         for path in std::iter::once(directory.clone())
             .chain(files.chain(["quint.log"]).map(|file| directory.join(file)))
         {
-            if linked(&path)? {
+            if crate::ownership::is_link(&path).map_err(|error| Error::Os(error.into_error()))? {
                 return Err(tool_failure(format!(
                     "{name}: a case artifact contains a symbolic link"
                 )));
@@ -203,9 +214,12 @@ pub fn common_checks(
         }
     }
     for (file, text) in &texts {
-        let read = read_below(evidence, &below.join(file)).map_err(|error| match error {
-            error @ Error::Value(_) => error,
-            other => tool_failure(format!("{name} retains no {file}: {other}")),
+        let read = read_below(evidence, &below.join(file)).map_err(|error| {
+            if returned(&error) {
+                error
+            } else {
+                tool_failure(format!("{name} retains no {file}: {error}"))
+            }
         })?;
         if read.bytes() != text.as_bytes() {
             return Err(tool_failure(format!(
@@ -216,7 +230,7 @@ pub fn common_checks(
     let refused = |error: &Error| mismatch(format!("{name}: raw evidence refused: {error}"));
     let read = match read_below(evidence, &below.join("quint.log")) {
         Ok(read) => read,
-        Err(error @ Error::Value(_)) => return Err(error),
+        Err(error) if returned(&error) => return Err(error),
         Err(error) => return Err(refused(&error)),
     };
     let log =
@@ -250,22 +264,14 @@ pub fn common_checks(
     })
 }
 
-/// `linked` returns `Ok(true)` when `path` names a symbolic link. It returns `Ok(false)` for the
-/// lookup errors `ENOENT`, `ENOTDIR`, `EBADF` and `ELOOP` and for an `InvalidInput` error with no
-/// raw OS error code, which a path holding a NUL gives; all remaining lookup errors yield
-/// [`Error::Os`].
-fn linked(path: &Path) -> Result<bool, Error> {
-    match fs::symlink_metadata(path) {
-        Ok(status) => Ok(status.file_type().is_symlink()),
-        Err(error)
-            if matches!(
-                error.raw_os_error(),
-                Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-            ) || (error.kind() == io::ErrorKind::InvalidInput
-                && error.raw_os_error().is_none()) =>
-        {
-            Ok(false)
+/// `returned` holds for the errors of [`read_below`] that [`common_checks`] returns unwrapped:
+/// [`Error::Value`], and a failed reservation, which carries no system error code.
+fn returned(error: &Error) -> bool {
+    match error {
+        Error::Value(_) => true,
+        Error::Os(error) => {
+            error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
         }
-        Err(error) => Err(Error::Os(error)),
+        _ => false,
     }
 }

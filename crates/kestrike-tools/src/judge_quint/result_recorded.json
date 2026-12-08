@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "d4877ab1cbed707165b3173ea8fd8c20f41cbd99",
+  "commit": "b82a9f3dbe2a3cb3cea7ffcb7601e0ce8a9ead8f",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/result_recorded.json",
   "blobs": {
@@ -259,6 +259,7 @@
   "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b": "module q1case {\n  import session(CLIENTS = Set(\"c1\", \"c2\"), BOOTS = 2, REKEYS = 1, FAULTS = 3, CAP_TO_OWNER = 2, CAP_TO_CLIENT = 1, COPIES = 2, REPEATS = 2).* from \"./session\"\n}\n",
   "dadb016a16b099c18556706c5128ee764e201e8ad5079ff9bdfaa1c7a08fc040": "// -*- mode: Bluespec; -*-\n// The Q1 instance the Connect replay drives, at the constants quint/check.py\n// states, with two history flags that the fixture recipes read and one\n// recipe step that reaches a reopen.\n//\n// `restarted` holds once client c1 has restarted its handshake while the\n// owner's pending handshake for it named another client nonce, that is,\n// after a stale HELLO displaced it. `repeated` holds when client c1's\n// CONFIRM repeat count was positive in the state before the last action.\n// Each fixture is the counterexample of one inverted invariant below,\n// recorded by `quint run --mbt` under a pinned seed (see\n// crates/kestrike/src/net/q1_replay_tests.rs).\nmodule replay {\n  import session(CLIENTS = Set(\"c1\", \"c2\"), BOOTS = 2, REKEYS = 1, FAULTS = 2, CAP_TO_OWNER = 2, CAP_TO_CLIENT = 1,\n                 COPIES = 2, REPEATS = 2) as Q from \"./session\"\n\n  var restarted: bool\n  var repeated: bool\n\n  action history = all {\n    restarted' = (restarted or (Q::last.restart and Q::last.pendingForeign and Q::last.peer == \"c1\")),\n    repeated' = Q::s.clients.get(\"c1\").repeats > 0,\n  }\n\n  action init = all { Q::init, restarted' = false, repeated' = false }\n\n  action step = all { Q::step, history }\n\n  // The step the repeat-then-rekey recipe runs: client c1's retries and\n  // bootstrap deliveries and the re-key, each a choice of `step`, so its\n  // traces are traces of `step`.\n  action bootstrapThenRekey = all {\n    any {\n      nondet peer = Set(\"c1\").oneOf()\n      nondet data = Set(false).oneOf()\n      any { Q::retry(peer), Q::deliverToOwner(peer, data), Q::deliverToClient(peer, data) },\n      Q::rekey,\n    },\n    history,\n  }\n\n  // The step the reopen recipe runs: client c1's retries once its exchange is\n  // idle, its deliveries and data frames and its reopen beside the active\n  // session, each a choice of `step`, so its traces are traces of `step`.\n  // Early retries and stability stay out: each early retry spends a fault\n  // the reopen needs, and a reopen happens only before stability. `step`'s\n  // random traces spend every fault or stabilize before a client activates,\n  // so they reach no reopen.\n  action openThenReopen = all {\n    nondet peer = Set(\"c1\").oneOf()\n    nondet data = Set(false, true).oneOf()\n    any {\n      all { not(Q::awaiting(Q::s, peer)), Q::retry(peer) },\n      Q::deliverToOwner(peer, data), Q::deliverToClient(peer, data), Q::reopen(peer),\n      Q::ownerData(peer), Q::clientData(peer),\n    },\n    history,\n  }\n\n  // The pending-displacement fixture: client c1 activates after a client\n  // restarted while a stale HELLO held the owner's pending handshake for it;\n  // the recorded trace shows c1 restarting.\n  val noDisplacedActivation = not(restarted and Q::isActive(Q::s, \"c1\"))\n\n  // The clean-activation fixture: client c1 activates with no fault.\n  val noCleanActivation = not(Q::s.faults == 0 and Q::isActive(Q::s, \"c1\"))\n\n  // The repeat-then-rekey fixture: a re-key while client c1's CONFIRM repeat\n  // count is positive, which the re-key resets with the pending handshake.\n  val noRekeyAfterRepeat = not(repeated and Q::last.act == \"rekey\")\n\n  // The reopen-window fixture: the owner activated a reopened client's new\n  // handshake before its READY reached the client, which still holds the\n  // replaced session.\n  val noReopenWindow = not(Q::witnessReopenWindow)\n}\n",
   "dec409514d60bdaedc9536479747cf20c53b3683d60bc06bd15405a1a68251b9": "module q1case {\n  import session(CLIENTS = Set(\"c1\", \"c2\"), BOOTS = 2, REKEYS = 1, FAULTS = 2, CAP_TO_OWNER = 2, CAP_TO_CLIENT = 1, COPIES = 2, REPEATS = -1).* from \"./session\"\n}\n",
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855": "",
   "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327": "/// Per-shard tenure high-water ordered by generation, then activated epoch. Authenticated frames retain conflicts\n/// until a higher tenure. A retirement of the held or a later generation darkens that generation at any epoch\n/// until a later one, and epoch 0 sorts below every activated epoch of its generation.\n///\n/// Withdrawals carry send order. The owner stamps the frames it sends with one increasing number, `ready(s, k)` is the\n/// READY that opens session `s` with stamp `k`, and `withdraw(s, k)` is a not-serving frame of session `s` naming the\n/// held tenure. Frames arrive in any order. `binder` is the session of the READY that arrived last at the held tenure,\n/// whether or not it moved the route, and `high` holds each session's highest admitted stamp. A withdrawal leaves the\n/// binding for a Candidate of that tenure only when its session is the binder and admits it above `high`.\n/// `WithdrawalOrdered`: while the READYs arrived in the order the owner sent them, the owner sent every withdrawal\n/// that takes effect after every READY the route admitted. A frame of `receive` names no modelled session, so a\n/// binding it makes has no binder.\nmodule route {\n  const BOUND: int\n  type Frame = { g: int, a: int, x: int, bound: bool, dark: bool }\n  type HW = { g: int, a: int, x: int, kind: str }\n  var hw: HW\n  var prior: HW\n  var ev: { act: str, frame: Frame, res: str, sent: bool, accepted: bool, s: int, k: int, floor: int, inOrder: bool }\n  var turn: int\n  var binder: int\n  var high: int -> int\n  /// The highest stamp of an admitted READY, and whether every READY arrived above the ones before it.\n  var maxReady: int\n  var readiesInOrder: bool\n  pure val SESSIONS = Set(1, 2)\n  pure val initial = { g: 0, a: 0, x: 0, kind: \"None\" }\n  pure val emptyFrame = { g: 0, a: 0, x: 0, bound: false, dark: false }\n  pure def below(f: { g: int, a: int }, h: { g: int, a: int }): bool = f.g < h.g or (f.g == h.g and f.a < h.a)\n  pure def same(f: { g: int, a: int }, h: { g: int, a: int }): bool = f.g == h.g and f.a == h.a\n  pure def merge(old: HW, f: Frame): HW = {\n    val tie = same({ g: f.g, a: f.a }, { g: old.g, a: old.a })\n    if (old.kind == \"Dark\" and f.g <= old.g) old\n    else if (f.dark and f.g == old.g) { g: f.g, a: if (f.a > old.a) f.a else old.a, x: 0, kind: \"Dark\" }\n    else if (below({ g: f.g, a: f.a }, { g: old.g, a: old.a })) old\n    else if (tie and (old.kind == \"Conflict\" or old.x != f.x)) { ...old, x: 0, kind: \"Conflict\" }\n    else {\n      val kind = if (f.dark) \"Dark\" else if (f.bound) \"Bound\"\n                 else if (tie and old.kind == \"Bound\") \"Bound\" else \"Candidate\"\n      { g: f.g, a: f.a, x: if (f.dark) 0 else f.x, kind: kind }\n    }\n  }\n  pure def accepts(h: HW, f: Frame): bool = h.kind == \"Bound\" and f.g == h.g and f.a == h.a and f.x == h.x\n  action init = all {\n    hw' = initial, prior' = initial, turn' = 0, binder' = 0, high' = SESSIONS.mapBy(_ => 0), maxReady' = 0, readiesInOrder' = true,\n    ev' = { act: \"init\", frame: emptyFrame, res: \"None\", sent: false, accepted: false, s: 0, k: 0, floor: 0, inOrder: true },\n  }\n  pure def binds(old: HW, new: HW): bool = new.kind == \"Bound\" and new != old\n  action receive(f: Frame): bool = {\n    val merged = merge(hw, f)\n    all { turn < BOUND,\n    hw' = merged, prior' = hw, turn' = turn + 1, binder' = if (binds(hw, merged)) 0 else binder,\n    high' = high, maxReady' = maxReady, readiesInOrder' = readiesInOrder,\n    ev' = { act: \"receive\", frame: f, res: merged.kind, sent: false, accepted: false, s: 0, k: 0, floor: maxReady, inOrder: readiesInOrder },\n  }}\n  action ready(s: int, k: int): bool = {\n    val merged = merge(hw, { g: hw.g, a: hw.a, x: hw.x, bound: true, dark: false })\n    all { turn < BOUND, Set(\"Candidate\", \"Bound\").contains(hw.kind), high.get(s) == 0,\n    hw' = merged, prior' = hw, turn' = turn + 1, binder' = s,\n    high' = high.set(s, k), maxReady' = if (k > maxReady) k else maxReady, readiesInOrder' = (readiesInOrder and k > maxReady),\n    ev' = { act: \"ready\", frame: emptyFrame, res: merged.kind, sent: false, accepted: false, s: s, k: k, floor: maxReady, inOrder: readiesInOrder },\n  }}\n  action withdraw(s: int, k: int): bool = {\n    val newest = k > high.get(s)\n    val ordered = newest and s == binder\n    val merged = if (hw.kind == \"Bound\" and ordered) { ...hw, kind: \"Candidate\" } else hw\n    all { turn < BOUND, Set(\"Candidate\", \"Bound\").contains(hw.kind), high.get(s) > 0,\n    hw' = merged, prior' = hw, turn' = turn + 1, binder' = binder,\n    high' = if (newest) high.set(s, k) else high, maxReady' = maxReady, readiesInOrder' = readiesInOrder,\n    ev' = { act: \"withdraw\", frame: emptyFrame, res: merged.kind, sent: false, accepted: false, s: s, k: k, floor: maxReady, inOrder: readiesInOrder },\n  }}\n  action request = all {\n    turn < BOUND, hw' = hw, prior' = hw, turn' = turn + 1, binder' = binder, high' = high, maxReady' = maxReady, readiesInOrder' = readiesInOrder,\n    ev' = { ...ev, act: \"request\", sent: Set(\"Candidate\", \"Bound\").contains(hw.kind), accepted: false },\n  }\n  action response(f: Frame): bool = all {\n    turn < BOUND, hw' = hw, prior' = hw, turn' = turn + 1, binder' = binder, high' = high, maxReady' = maxReady, readiesInOrder' = readiesInOrder,\n    ev' = { ...ev, act: \"response\", frame: f, sent: false, accepted: accepts(hw, f) },\n  }\n  action step = any {\n    nondet g = 1.to(2).oneOf()\n    nondet a = 1.to(3).oneOf()\n    nondet x = Set(1, 2).oneOf()\n    nondet bound = Set(false, true).oneOf()\n    nondet dark = Set(false, true).oneOf()\n    receive({ g: g, a: a, x: x, bound: bound, dark: dark }),\n    request,\n    nondet g = 1.to(2).oneOf()\n    nondet a = 1.to(3).oneOf()\n    nondet x = Set(1, 2).oneOf()\n    response({ g: g, a: a, x: x, bound: true, dark: false }),\n    nondet s = SESSIONS.oneOf()\n    nondet k = 1.to(4).oneOf()\n    ready(s, k),\n    nondet s = SESSIONS.oneOf()\n    nondet k = 1.to(4).oneOf()\n    withdraw(s, k),\n  }\n  val RouteMonotonic = (hw.g > prior.g or (hw.g == prior.g and hw.a >= prior.a))\n    and (prior.kind == \"Conflict\" and same({ g: hw.g, a: hw.a }, { g: prior.g, a: prior.a }) implies Set(\"Conflict\", \"Dark\").contains(hw.kind))\n    and (prior.kind == \"Dark\" and hw.g == prior.g implies hw == prior)\n    and (ev.act == \"receive\" and ev.frame.dark and ev.frame.g >= prior.g implies hw.kind == \"Dark\" and hw.g == ev.frame.g)\n    and (ev.act == \"receive\" and not(ev.frame.dark and ev.frame.g == prior.g) and (ev.frame.g < prior.g or (ev.frame.g == prior.g and ev.frame.a < prior.a)) implies hw == prior)\n    and (ev.act == \"receive\" and prior.kind != \"Dark\" and not(ev.frame.dark) and same({ g: ev.frame.g, a: ev.frame.a }, { g: prior.g, a: prior.a }) and ev.frame.x != prior.x implies hw.kind == \"Conflict\")\n    and (ev.act == \"receive\" and not(ev.frame.bound) and hw.kind == \"Bound\" implies hw == prior)\n    and (ev.accepted implies ev.frame.g == hw.g and ev.frame.a == hw.a and ev.frame.x == hw.x and hw.kind == \"Bound\")\n    and (Set(\"Conflict\", \"Dark\").contains(hw.kind) implies not(ev.sent) and not(ev.accepted))\n  /// A Bound route leaves its binding for a Candidate of the same tenure and host only by a withdrawal, and while the\n  /// READYs arrived in send order the owner sent that withdrawal after every READY the route admitted.\n  val WithdrawalOrdered = (prior.kind == \"Bound\" and hw.kind == \"Candidate\" and same({ g: hw.g, a: hw.a }, { g: prior.g, a: prior.a }))\n    implies (ev.act == \"withdraw\" and hw.x == prior.x and (ev.inOrder implies ev.k > ev.floor))\n  val safety = RouteMonotonic and WithdrawalOrdered\n  val witnessCandidate = ev.act == \"receive\" and hw.kind == \"Candidate\"\n  val witnessBound = ev.act == \"receive\" and hw.kind == \"Bound\"\n  val witnessConflictAB = hw.kind == \"Conflict\" and prior.x == 1\n  val witnessConflictBA = hw.kind == \"Conflict\" and prior.x == 2\n  val witnessDark = ev.act == \"receive\" and hw.kind == \"Dark\"\n  val witnessDarkBelow = ev.act == \"receive\" and ev.frame.dark and ev.frame.a < prior.a and hw.kind == \"Dark\"\n  val witnessDarkKept = ev.act == \"receive\" and prior.kind == \"Dark\" and hw == prior and ev.frame.bound and not(ev.frame.dark)\n  val witnessStale = ev.act == \"receive\" and below({ g: ev.frame.g, a: ev.frame.a }, { g: hw.g, a: hw.a })\n  val witnessFlip = ev.act == \"receive\" and hw.g > prior.g and hw.a < prior.a and hw.kind == \"Bound\"\n  val witnessDuplicate = ev.act == \"receive\" and hw == prior and hw.kind == \"Bound\"\n  val witnessRequest = ev.act == \"request\" and ev.sent\n  val witnessRequestWithheld = ev.act == \"request\" and not(ev.sent)\n  val witnessAccepted = ev.act == \"response\" and ev.accepted\n  val witnessRejected = ev.act == \"response\" and not(ev.accepted)\n  val witnessConflictExit = prior.kind == \"Conflict\" and hw.kind == \"Bound\"\n  val witnessWithdrawn = ev.act == \"withdraw\" and prior.kind == \"Bound\" and hw.kind == \"Candidate\"\n  val witnessWithdrawalOvertaken = ev.act == \"withdraw\" and ev.s == binder and ev.k < high.get(ev.s) and hw.kind == \"Bound\"\n  val witnessWithdrawalAfterOtherReady = ev.act == \"withdraw\" and ev.s != binder and ev.k > ev.floor and hw.kind == \"Bound\"\n  val witnessReadyOnBound = ev.act == \"ready\" and prior.kind == \"Bound\" and hw == prior and binder == 2\n  val witnessReopenedWithdraws = ev.act == \"withdraw\" and ev.s == 2 and prior.kind == \"Bound\" and hw.kind == \"Candidate\"\n  val witnessRebound = ev.act == \"ready\" and prior.kind == \"Candidate\" and hw.kind == \"Bound\" and binder == 2\n}\n"
  },
  "rows": [
@@ -6250,7 +6251,7 @@
    "step": 5,
    "case": "composed",
    "name": "safety",
-   "change": "a shard's evidence with the case's directory at mode 0",
+   "change": "a shard's evidence where the view names an input of 300 bytes",
    "shard": true,
    "producer": "<scratch>/1/quint/safety",
    "result": {
@@ -6275,7 +6276,8 @@
     "port": 40000,
     "inputs": {
      "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
-     "case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+     "case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b",
+     "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "states": [
      24353806,
@@ -6291,8 +6293,7 @@
     },
     {
      "path": "quint/safety",
-     "kind": "directory",
-     "mode": 0
+     "kind": "directory"
     },
     {
      "path": "quint/safety/case.qnt",
@@ -6313,8 +6314,8 @@
    "line": 565,
    "raised": {
     "class": "OSError",
-    "type": "PermissionError",
-    "sentence": "[Errno 13] Permission denied: '<scratch>/quint/safety/session.qnt'"
+    "type": "OSError",
+    "sentence": "[Errno 36] File name too long: '<scratch>/quint/safety/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn'"
    },
    "common": true,
    "calls": [
@@ -6352,6 +6353,10 @@
       [
        "case.qnt",
        "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+      ],
+      [
+       "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       ]
      ]
     }
@@ -13641,6 +13646,949 @@
     "digest": "dd06ae604815968b9254e06d572372e3640bc4ae7f6e48a60ea9a83c7b5d8df7"
    },
    "difference": null,
+   "library": null
+  },
+  {
+   "step": 6,
+   "case": "composed",
+   "name": "safety",
+   "change": "session.qnt holds 'different executed session'",
+   "shard": false,
+   "producer": "<scratch>/quint/safety",
+   "result": {
+    "case": "safety",
+    "command": [
+     "verify",
+     "case.qnt",
+     "--main",
+     "q1case",
+     "--backend",
+     "tlc",
+     "--server-endpoint",
+     "127.0.0.1:40000",
+     "--tlc-config",
+     "<scratch>/quint/safety/tlc.json",
+     "--invariant",
+     "safety"
+    ],
+    "expected": "ok",
+    "returncode": 0,
+    "seconds": 1.0,
+    "port": 40000,
+    "inputs": {
+     "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+     "case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+    },
+    "states": [
+     24353806,
+     24353796,
+     0
+    ],
+    "depth": 5
+   },
+   "files": [
+    {
+     "path": "quint",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/safety",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/safety/case.qnt",
+     "kind": "file",
+     "text_sha256": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+    },
+    {
+     "path": "quint/safety/quint.log",
+     "kind": "file",
+     "text": "24353806 states generated, 24353796 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nModel checking completed. No error has been found.\n[ok] No violation found\n"
+    },
+    {
+     "path": "quint/safety/session.qnt",
+     "kind": "file",
+     "text": "different executed session"
+    }
+   ],
+   "line": 573,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "safety: executed input differs from the declared instance"
+   },
+   "common": true,
+   "calls": [
+    {
+     "method": "command",
+     "arguments": {
+      "quint": "/opt/quint/npm/node_modules/.bin/quint",
+      "directory": "<scratch>/quint/safety",
+      "port": 40000
+     },
+     "returned": [
+      "/opt/quint/npm/node_modules/.bin/quint",
+      "verify",
+      "case.qnt",
+      "--main",
+      "q1case",
+      "--backend",
+      "tlc",
+      "--server-endpoint",
+      "127.0.0.1:40000",
+      "--tlc-config",
+      "<scratch>/quint/safety/tlc.json",
+      "--invariant",
+      "safety"
+     ]
+    },
+    {
+     "method": "inputs",
+     "arguments": {},
+     "returned": [
+      [
+       "session.qnt",
+       "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+      ],
+      [
+       "case.qnt",
+       "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+      ]
+     ]
+    }
+   ],
+   "difference": null,
+   "library": null
+  },
+  {
+   "step": "pass",
+   "case": "composed",
+   "name": "mutant-reuse-epoch",
+   "change": "quint.log without its line of depth and depth null",
+   "shard": false,
+   "producer": "<scratch>/quint/mutant-reuse-epoch",
+   "result": {
+    "case": "mutant-reuse-epoch",
+    "command": [
+     "verify",
+     "case.qnt",
+     "--main",
+     "q1case",
+     "--backend",
+     "tlc",
+     "--server-endpoint",
+     "127.0.0.1:40000",
+     "--tlc-config",
+     "<scratch>/quint/mutant-reuse-epoch/tlc.json",
+     "--invariant",
+     "distinctEpochs"
+    ],
+    "expected": "violation",
+    "returncode": 1,
+    "seconds": 1.0,
+    "port": 40000,
+    "inputs": {
+     "session.qnt": "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e",
+     "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+    },
+    "states": [
+     17,
+     7,
+     0
+    ],
+    "depth": null,
+    "trace": 4
+   },
+   "files": [
+    {
+     "path": "quint",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/case.qnt",
+     "kind": "file",
+     "text_sha256": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/quint.log",
+     "kind": "file",
+     "text": "17 states generated, 7 distinct states found, 0 states left on queue\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: fixture\nState 2: fixture\nState 3: fixture\nState 4: fixture\n"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/session.qnt",
+     "kind": "file",
+     "text_sha256": "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e"
+    }
+   ],
+   "line": null,
+   "common": false,
+   "calls": [
+    {
+     "method": "command",
+     "arguments": {
+      "quint": "/opt/quint/npm/node_modules/.bin/quint",
+      "directory": "<scratch>/quint/mutant-reuse-epoch",
+      "port": 40000
+     },
+     "returned": [
+      "/opt/quint/npm/node_modules/.bin/quint",
+      "verify",
+      "case.qnt",
+      "--main",
+      "q1case",
+      "--backend",
+      "tlc",
+      "--server-endpoint",
+      "127.0.0.1:40000",
+      "--tlc-config",
+      "<scratch>/quint/mutant-reuse-epoch/tlc.json",
+      "--invariant",
+      "distinctEpochs"
+     ]
+    },
+    {
+     "method": "inputs",
+     "arguments": {},
+     "returned": [
+      [
+       "session.qnt",
+       "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e"
+      ],
+      [
+       "case.qnt",
+       "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+      ]
+     ]
+    },
+    {
+     "method": "judge",
+     "arguments": {
+      "log": "17 states generated, 7 distinct states found, 0 states left on queue\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: fixture\nState 2: fixture\nState 3: fixture\nState 4: fixture\n",
+      "returncode": 1
+     },
+     "returned": {
+      "states": [
+       17,
+       7,
+       0
+      ],
+      "depth": null,
+      "trace": 4
+     }
+    }
+   ],
+   "checked": {
+    "facts": {
+     "states": [
+      17,
+      7,
+      0
+     ],
+     "depth": null,
+     "trace": 4
+    },
+    "seconds": 1.0,
+    "digest": "7dac025e5fa5777833afecd338908954f917d5e19162983f3e516f2c16835c14"
+   },
+   "difference": null,
+   "library": null
+  },
+  {
+   "step": "pass",
+   "case": "composed",
+   "name": "mutant-reuse-epoch",
+   "change": "quint.log without its line of depth and no member depth",
+   "shard": false,
+   "producer": "<scratch>/quint/mutant-reuse-epoch",
+   "result": {
+    "case": "mutant-reuse-epoch",
+    "command": [
+     "verify",
+     "case.qnt",
+     "--main",
+     "q1case",
+     "--backend",
+     "tlc",
+     "--server-endpoint",
+     "127.0.0.1:40000",
+     "--tlc-config",
+     "<scratch>/quint/mutant-reuse-epoch/tlc.json",
+     "--invariant",
+     "distinctEpochs"
+    ],
+    "expected": "violation",
+    "returncode": 1,
+    "seconds": 1.0,
+    "port": 40000,
+    "inputs": {
+     "session.qnt": "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e",
+     "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+    },
+    "states": [
+     17,
+     7,
+     0
+    ],
+    "trace": 4
+   },
+   "files": [
+    {
+     "path": "quint",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/case.qnt",
+     "kind": "file",
+     "text_sha256": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/quint.log",
+     "kind": "file",
+     "text": "17 states generated, 7 distinct states found, 0 states left on queue\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: fixture\nState 2: fixture\nState 3: fixture\nState 4: fixture\n"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/session.qnt",
+     "kind": "file",
+     "text_sha256": "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e"
+    }
+   ],
+   "line": null,
+   "common": false,
+   "calls": [
+    {
+     "method": "command",
+     "arguments": {
+      "quint": "/opt/quint/npm/node_modules/.bin/quint",
+      "directory": "<scratch>/quint/mutant-reuse-epoch",
+      "port": 40000
+     },
+     "returned": [
+      "/opt/quint/npm/node_modules/.bin/quint",
+      "verify",
+      "case.qnt",
+      "--main",
+      "q1case",
+      "--backend",
+      "tlc",
+      "--server-endpoint",
+      "127.0.0.1:40000",
+      "--tlc-config",
+      "<scratch>/quint/mutant-reuse-epoch/tlc.json",
+      "--invariant",
+      "distinctEpochs"
+     ]
+    },
+    {
+     "method": "inputs",
+     "arguments": {},
+     "returned": [
+      [
+       "session.qnt",
+       "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e"
+      ],
+      [
+       "case.qnt",
+       "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+      ]
+     ]
+    },
+    {
+     "method": "judge",
+     "arguments": {
+      "log": "17 states generated, 7 distinct states found, 0 states left on queue\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: fixture\nState 2: fixture\nState 3: fixture\nState 4: fixture\n",
+      "returncode": 1
+     },
+     "returned": {
+      "states": [
+       17,
+       7,
+       0
+      ],
+      "depth": null,
+      "trace": 4
+     }
+    }
+   ],
+   "checked": {
+    "facts": {
+     "states": [
+      17,
+      7,
+      0
+     ],
+     "depth": null,
+     "trace": 4
+    },
+    "seconds": 1.0,
+    "digest": "7dac025e5fa5777833afecd338908954f917d5e19162983f3e516f2c16835c14"
+   },
+   "difference": null,
+   "library": null
+  },
+  {
+   "step": 8,
+   "case": "composed",
+   "name": "mutant-reuse-epoch",
+   "change": "quint.log without its line of depth and depth 5",
+   "shard": false,
+   "producer": "<scratch>/quint/mutant-reuse-epoch",
+   "result": {
+    "case": "mutant-reuse-epoch",
+    "command": [
+     "verify",
+     "case.qnt",
+     "--main",
+     "q1case",
+     "--backend",
+     "tlc",
+     "--server-endpoint",
+     "127.0.0.1:40000",
+     "--tlc-config",
+     "<scratch>/quint/mutant-reuse-epoch/tlc.json",
+     "--invariant",
+     "distinctEpochs"
+    ],
+    "expected": "violation",
+    "returncode": 1,
+    "seconds": 1.0,
+    "port": 40000,
+    "inputs": {
+     "session.qnt": "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e",
+     "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+    },
+    "states": [
+     17,
+     7,
+     0
+    ],
+    "depth": 5,
+    "trace": 4
+   },
+   "files": [
+    {
+     "path": "quint",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/case.qnt",
+     "kind": "file",
+     "text_sha256": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/quint.log",
+     "kind": "file",
+     "text": "17 states generated, 7 distinct states found, 0 states left on queue\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: fixture\nState 2: fixture\nState 3: fixture\nState 4: fixture\n"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/session.qnt",
+     "kind": "file",
+     "text_sha256": "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e"
+    }
+   ],
+   "line": 582,
+   "raised": {
+    "class": "Refusal",
+    "code": 1,
+    "completion": "completed",
+    "sentence": "mutant-reuse-epoch: summary differs from raw evidence"
+   },
+   "common": true,
+   "calls": [
+    {
+     "method": "command",
+     "arguments": {
+      "quint": "/opt/quint/npm/node_modules/.bin/quint",
+      "directory": "<scratch>/quint/mutant-reuse-epoch",
+      "port": 40000
+     },
+     "returned": [
+      "/opt/quint/npm/node_modules/.bin/quint",
+      "verify",
+      "case.qnt",
+      "--main",
+      "q1case",
+      "--backend",
+      "tlc",
+      "--server-endpoint",
+      "127.0.0.1:40000",
+      "--tlc-config",
+      "<scratch>/quint/mutant-reuse-epoch/tlc.json",
+      "--invariant",
+      "distinctEpochs"
+     ]
+    },
+    {
+     "method": "inputs",
+     "arguments": {},
+     "returned": [
+      [
+       "session.qnt",
+       "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e"
+      ],
+      [
+       "case.qnt",
+       "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+      ]
+     ]
+    },
+    {
+     "method": "judge",
+     "arguments": {
+      "log": "17 states generated, 7 distinct states found, 0 states left on queue\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: fixture\nState 2: fixture\nState 3: fixture\nState 4: fixture\n",
+      "returncode": 1
+     },
+     "returned": {
+      "states": [
+       17,
+       7,
+       0
+      ],
+      "depth": null,
+      "trace": 4
+     }
+    }
+   ],
+   "difference": null,
+   "library": null
+  },
+  {
+   "step": 2,
+   "case": "composed",
+   "name": "safety",
+   "change": "command the text 'verify'",
+   "shard": false,
+   "producer": "<scratch>/quint/safety",
+   "result": {
+    "case": "safety",
+    "command": "verify",
+    "expected": "ok",
+    "returncode": 0,
+    "seconds": 1.0,
+    "port": 40000,
+    "inputs": {
+     "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+     "case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+    },
+    "states": [
+     24353806,
+     24353796,
+     0
+    ],
+    "depth": 5
+   },
+   "files": [
+    {
+     "path": "quint",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/safety",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/safety/case.qnt",
+     "kind": "file",
+     "text_sha256": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+    },
+    {
+     "path": "quint/safety/quint.log",
+     "kind": "file",
+     "text": "24353806 states generated, 24353796 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nModel checking completed. No error has been found.\n[ok] No violation found\n"
+    },
+    {
+     "path": "quint/safety/session.qnt",
+     "kind": "file",
+     "text_sha256": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+    }
+   ],
+   "line": 552,
+   "raised": {
+    "class": "Refusal",
+    "code": 1,
+    "completion": "completed",
+    "sentence": "safety ran verify for 'ok', declared 'ok'"
+   },
+   "common": true,
+   "calls": [
+    {
+     "method": "command",
+     "arguments": {
+      "quint": "/opt/quint/npm/node_modules/.bin/quint",
+      "directory": "<scratch>/quint/safety",
+      "port": 40000
+     },
+     "returned": [
+      "/opt/quint/npm/node_modules/.bin/quint",
+      "verify",
+      "case.qnt",
+      "--main",
+      "q1case",
+      "--backend",
+      "tlc",
+      "--server-endpoint",
+      "127.0.0.1:40000",
+      "--tlc-config",
+      "<scratch>/quint/safety/tlc.json",
+      "--invariant",
+      "safety"
+     ]
+    }
+   ],
+   "difference": null,
+   "library": null
+  },
+  {
+   "step": 3,
+   "case": "composed",
+   "name": "safety",
+   "change": "returncode 'x'",
+   "shard": false,
+   "producer": "<scratch>/quint/safety",
+   "result": {
+    "case": "safety",
+    "command": [
+     "verify",
+     "case.qnt",
+     "--main",
+     "q1case",
+     "--backend",
+     "tlc",
+     "--server-endpoint",
+     "127.0.0.1:40000",
+     "--tlc-config",
+     "<scratch>/quint/safety/tlc.json",
+     "--invariant",
+     "safety"
+    ],
+    "expected": "ok",
+    "returncode": "x",
+    "seconds": 1.0,
+    "port": 40000,
+    "inputs": {
+     "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+     "case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+    },
+    "states": [
+     24353806,
+     24353796,
+     0
+    ],
+    "depth": 5
+   },
+   "files": [
+    {
+     "path": "quint",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/safety",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/safety/case.qnt",
+     "kind": "file",
+     "text_sha256": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+    },
+    {
+     "path": "quint/safety/quint.log",
+     "kind": "file",
+     "text": "24353806 states generated, 24353796 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nModel checking completed. No error has been found.\n[ok] No violation found\n"
+    },
+    {
+     "path": "quint/safety/session.qnt",
+     "kind": "file",
+     "text_sha256": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+    }
+   ],
+   "line": 555,
+   "raised": {
+    "class": "Refusal",
+    "code": 1,
+    "completion": "completed",
+    "sentence": "safety records exit status 'x', not an integer"
+   },
+   "common": true,
+   "calls": [
+    {
+     "method": "command",
+     "arguments": {
+      "quint": "/opt/quint/npm/node_modules/.bin/quint",
+      "directory": "<scratch>/quint/safety",
+      "port": 40000
+     },
+     "returned": [
+      "/opt/quint/npm/node_modules/.bin/quint",
+      "verify",
+      "case.qnt",
+      "--main",
+      "q1case",
+      "--backend",
+      "tlc",
+      "--server-endpoint",
+      "127.0.0.1:40000",
+      "--tlc-config",
+      "<scratch>/quint/safety/tlc.json",
+      "--invariant",
+      "safety"
+     ]
+    }
+   ],
+   "difference": null,
+   "library": null
+  },
+  {
+   "step": "pass",
+   "case": "the_broken_variant_needs_its_loop_and_only_it_has_one",
+   "name": "mutant-reuse-epoch",
+   "change": "lasso [1, 2]",
+   "shard": false,
+   "producer": "<scratch>/quint/mutant-reuse-epoch",
+   "result": {
+    "case": "mutant-reuse-epoch",
+    "command": [
+     "verify",
+     "case.qnt",
+     "--main",
+     "q1case",
+     "--backend",
+     "tlc",
+     "--server-endpoint",
+     "127.0.0.1:40000",
+     "--tlc-config",
+     "<scratch>/quint/mutant-reuse-epoch/tlc.json",
+     "--invariant",
+     "distinctEpochs"
+    ],
+    "expected": "violation",
+    "returncode": 1,
+    "seconds": 1.0,
+    "port": 40000,
+    "inputs": {
+     "session.qnt": "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e",
+     "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+    },
+    "states": [
+     17,
+     7,
+     0
+    ],
+    "depth": 5,
+    "trace": 4,
+    "lasso": [
+     1,
+     2
+    ]
+   },
+   "files": [
+    {
+     "path": "quint",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch",
+     "kind": "directory"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/case.qnt",
+     "kind": "file",
+     "text_sha256": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/quint.log",
+     "kind": "file",
+     "text": "17 states generated, 7 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: fixture\nState 2: fixture\nState 3: fixture\nState 4: fixture\n"
+    },
+    {
+     "path": "quint/mutant-reuse-epoch/session.qnt",
+     "kind": "file",
+     "text_sha256": "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e"
+    }
+   ],
+   "line": 617,
+   "raised": {
+    "class": "Refusal",
+    "code": 1,
+    "completion": "completed",
+    "sentence": "mutant-reuse-epoch adds the broken variant's loop"
+   },
+   "common": false,
+   "calls": [
+    {
+     "method": "command",
+     "arguments": {
+      "quint": "/opt/quint/npm/node_modules/.bin/quint",
+      "directory": "<scratch>/quint/mutant-reuse-epoch",
+      "port": 40000
+     },
+     "returned": [
+      "/opt/quint/npm/node_modules/.bin/quint",
+      "verify",
+      "case.qnt",
+      "--main",
+      "q1case",
+      "--backend",
+      "tlc",
+      "--server-endpoint",
+      "127.0.0.1:40000",
+      "--tlc-config",
+      "<scratch>/quint/mutant-reuse-epoch/tlc.json",
+      "--invariant",
+      "distinctEpochs"
+     ]
+    },
+    {
+     "method": "inputs",
+     "arguments": {},
+     "returned": [
+      [
+       "session.qnt",
+       "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e"
+      ],
+      [
+       "case.qnt",
+       "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+      ]
+     ]
+    },
+    {
+     "method": "judge",
+     "arguments": {
+      "log": "17 states generated, 7 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: fixture\nState 2: fixture\nState 3: fixture\nState 4: fixture\n",
+      "returncode": 1
+     },
+     "returned": {
+      "states": [
+       17,
+       7,
+       0
+      ],
+      "depth": 5,
+      "trace": 4
+     }
+    }
+   ],
+   "checked": {
+    "facts": {
+     "states": [
+      17,
+      7,
+      0
+     ],
+     "depth": 5,
+     "trace": 4
+    },
+    "seconds": 1.0,
+    "digest": "ece3e56dd9cf761ef43524bbf6de4779f6f0d99667d147bcd605c679970648e0"
+   },
+   "difference": null,
+   "library": null
+  },
+  {
+   "step": 6,
+   "case": "composed",
+   "name": "safety",
+   "change": "a shard's evidence whose quint directory is a link to itself",
+   "shard": true,
+   "producer": "<scratch>/1/quint/safety",
+   "result": {
+    "case": "safety",
+    "command": [
+     "verify",
+     "case.qnt",
+     "--main",
+     "q1case",
+     "--backend",
+     "tlc",
+     "--server-endpoint",
+     "127.0.0.1:40000",
+     "--tlc-config",
+     "<scratch>/1/quint/safety/tlc.json",
+     "--invariant",
+     "safety"
+    ],
+    "expected": "ok",
+    "returncode": 0,
+    "seconds": 1.0,
+    "port": 40000,
+    "inputs": {
+     "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+     "case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+    },
+    "states": [
+     24353806,
+     24353796,
+     0
+    ],
+    "depth": 5
+   },
+   "files": [
+    {
+     "path": "quint",
+     "kind": "link",
+     "target": "<scratch>/quint"
+    }
+   ],
+   "line": 571,
+   "raised": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "safety retains no session.qnt: [Errno 40] Too many levels of symbolic links: '<scratch>/quint/safety/session.qnt'"
+   },
+   "common": true,
+   "calls": [
+    {
+     "method": "command",
+     "arguments": {
+      "quint": "/opt/quint/npm/node_modules/.bin/quint",
+      "directory": "<scratch>/1/quint/safety",
+      "port": 40000
+     },
+     "returned": [
+      "/opt/quint/npm/node_modules/.bin/quint",
+      "verify",
+      "case.qnt",
+      "--main",
+      "q1case",
+      "--backend",
+      "tlc",
+      "--server-endpoint",
+      "127.0.0.1:40000",
+      "--tlc-config",
+      "<scratch>/1/quint/safety/tlc.json",
+      "--invariant",
+      "safety"
+     ]
+    },
+    {
+     "method": "inputs",
+     "arguments": {},
+     "returned": [
+      [
+       "session.qnt",
+       "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+      ],
+      [
+       "case.qnt",
+       "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+      ]
+     ]
+    }
+   ],
+   "difference": "words",
    "library": null
   }
  ]
