@@ -55,7 +55,7 @@ fn declaration(kani: &str) -> Declaration {
     Declaration {
         declared: Value::Null,
         kani: kani.to_owned(),
-        package: Some(Text::from("kestrike")),
+        package: Some(Value::String(Text::from("kestrike"))),
         cbmc: Vec::new(),
         sources: Vec::new(),
         harnesses: NAMES

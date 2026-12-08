@@ -98,7 +98,7 @@ fn declared(sources: &[&str], harnesses: &[&str]) -> Declaration {
     Declaration {
         declared: Value::Null,
         kani: "0.68.0".to_owned(),
-        package: Some(Text::from("kestrike")),
+        package: Some(Value::String(Text::from("kestrike"))),
         cbmc: Vec::new(),
         sources: sources.iter().map(|&name| Text::from(name)).collect(),
         harnesses: harnesses

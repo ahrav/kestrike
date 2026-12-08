@@ -372,10 +372,14 @@ fn compared_run(
         .package
         .as_ref()
         .ok_or_else(|| Error::Key("'package'".to_owned()))?;
+    let word = match package {
+        Value::String(text) => Some(text.to_string()),
+        _ => None,
+    };
     let mut head: Vec<String> = ["cargo", "kani", "-p"]
         .iter()
         .map(|word| (*word).to_owned())
-        .chain([package.to_string(), "--exact".to_owned()])
+        .chain([word.clone().unwrap_or_default(), "--exact".to_owned()])
         .collect();
     let mut names = Vec::new();
     while argv.get(head.len()).is_some_and(|word| word == "--harness")
@@ -400,7 +404,8 @@ fn compared_run(
     }
     let digits =
         !jobs.is_empty() && jobs.len() <= 6 && jobs.bytes().all(|byte| byte.is_ascii_digit());
-    let fits = !names.is_empty()
+    let fits = word.is_some()
+        && !names.is_empty()
         && slice(0, shape.len()) == shape
         && ahead == ["-Z", "unstable-options", "--export-json"]
         && matches!(path.as_slice(), [given] if pure_bytes(given.as_bytes()) == export.as_os_str().as_bytes())
@@ -426,7 +431,7 @@ fn compared_run(
              --output-format terse, --target-dir DIR, -Z unstable-options, --export-json {}{closing}",
             shown(slice(0, 6)),
             shown(slice(last, argv.len())),
-            package,
+            str_of(package),
             export.display()
         )));
     }

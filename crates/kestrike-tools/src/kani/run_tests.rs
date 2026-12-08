@@ -518,6 +518,20 @@ fn the_command_is_the_batchs_one_terse_parallel_run() {
             "the lane ran ['cargo', 'kani', '-p', 'kestrike', '--exact', '--harness', 'm::a', '-j']"
         )
     );
+    let mut unnamed = expected.clone();
+    unnamed.package = Some(json("5"));
+    let numbered: Vec<String> = valid
+        .iter()
+        .map(|word| if word == "kestrike" { "5" } else { word })
+        .map(str::to_owned)
+        .collect();
+    let found = expected_command(&unnamed, &harnesses, &numbered).expect_err("5 is no string");
+    assert!(
+        found
+            .reason()
+            .contains("..., not cargo kani -p 5 --exact with the batch's 2 harnesses"),
+        "{found:?}"
+    );
 }
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 

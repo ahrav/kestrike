@@ -46,7 +46,11 @@ pub fn expected_command(
         ));
     };
     let mut head: Vec<Text> = ["cargo", "kani", "-p"].map(Text::from).into();
-    head.push(package.clone());
+    let word = match package {
+        Value::String(text) => Some(text.clone()),
+        _ => None,
+    };
+    head.push(word.clone().unwrap_or_default());
     head.push(Text::from("--exact"));
     for name in names {
         head.push(Text::from("--harness"));
@@ -73,9 +77,10 @@ pub fn expected_command(
     };
     let digits = (1..=6).contains(&jobs.len()) && jobs.bytes().all(|byte| byte.is_ascii_digit());
     let workers = digits.then(|| jobs.parse::<u64>().ok()).flatten();
-    if argv
-        .get(..shape.len())
-        .is_some_and(|given| alike(given, &shape))
+    if word.is_some()
+        && argv
+            .get(..shape.len())
+            .is_some_and(|given| alike(given, &shape))
         && argv
             .get(shape.len() + 1..)
             .is_some_and(|rest| alike(rest, &tail))
@@ -93,7 +98,7 @@ pub fn expected_command(
                     .take(8)
                     .map(|argument| Text::from(argument.as_str()))
             ),
-            package,
+            str_of(package),
             names.len(),
             expected.cbmc.join(" ")
         ),

@@ -792,3 +792,40 @@ fn a_declared_harness_the_comparison_list_leaves_out_is_compared() {
         "{report}"
     );
 }
+
+#[test]
+fn a_package_that_is_no_string_matches_no_recorded_word() {
+    let comparison = Comparison::new();
+    let all = base();
+    let runs: &[Harness] = &[("m::a", "Success", &all)];
+    let exported = export("0.68.0", CBMC, runs);
+    let mut expected = declaration_with_unlisted(&comparison.top).expect("the declaration loads");
+    for (package, word) in [
+        ("\"kestrike\"", "kestrike"),
+        ("5", "5"),
+        ("[\"kestrike\"]", "['kestrike']"),
+        ("null", "None"),
+    ] {
+        expected.package = Some(parse(package).expect("the package parses"));
+        for arm in ["without", "with"] {
+            let argv = comparison.argv(&["m::a"], arm);
+            let argv = argv
+                .iter()
+                .map(|given| if given == "kestrike" { word } else { given })
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            comparison.arm(arm, &argv, "0", &exported);
+        }
+        let found = compared_runs(&comparison.evidence, &expected);
+        if word == "kestrike" {
+            assert!(found.is_ok(), "{found:?}");
+            continue;
+        }
+        let found = refused(found);
+        let shown = crate::python::repr(&Value::String(crate::text::Text::from(word)));
+        let head = format!("compare-without.argv is ['cargo', 'kani', '-p', {shown}, '--exact', ");
+        assert!(found.starts_with(&head), "{found}");
+        let named = format!("not cargo kani -p {word} --exact with its harnesses");
+        assert!(found.contains(&named), "{found}");
+    }
+}
