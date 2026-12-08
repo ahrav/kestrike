@@ -13,6 +13,45 @@ use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("extent_recorded.json");
+const REFUSAL_CONTROLS: &[&str] = &[
+    "target absent",
+    "target once",
+    "target twice",
+    "ordered mutations",
+    "later target twice",
+    "bound override",
+    "default bound",
+    "missing model",
+    "model not UTF-8",
+    "normalize before mutation",
+    "ordinary replay",
+    "module ignores extra setting",
+    "typecheck argv",
+    "empty invariant argv",
+    "missing invariant argv",
+];
+const WITNESS_CONTROLS: &[&str] = &[
+    "empty",
+    "one declaration",
+    "Unicode and layout",
+    "repeated declarations",
+];
+
+fn control_ids(rows: &[Value], expected: &[&str]) {
+    let ids: Vec<_> = rows
+        .iter()
+        .map(|row| text(get(object(row), "control")))
+        .collect();
+    assert_eq!(ids, expected);
+}
+
+fn declared(fields: &Value) -> Case {
+    assert!(
+        recorded_tests::sixteen_fields(fields),
+        "a case row holds exactly sixteen fields"
+    );
+    Case::try_from(recorded_fields(fields)).unwrap()
+}
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -84,8 +123,7 @@ pub(in super::super) fn cases_follow(family: &str, document: &str, count: usize,
     assert_eq!((generated.len(), rows.len()), (count, count));
     for (case, row) in generated.iter().zip(&rows) {
         let row = object(row);
-        let declared = Case::try_from(recorded_fields(get(row, "fields"))).unwrap();
-        assert_eq!(case, &declared);
+        assert_eq!(case, &declared(get(row, "fields")));
         let constants = DISPATCH.constants(case).unwrap();
         let settings = case.fields().settings.entries();
         let set = settings.iter().find(|(key, _)| key == "BOUND");
@@ -107,15 +145,18 @@ pub(in super::super) fn cases_follow(family: &str, document: &str, count: usize,
 }
 
 pub(in super::super) fn refusals_follow(family: &str, document: &str) {
-    let rows = member(family, document, "refusals");
-    assert_eq!(rows.len(), 15);
+    refusal_rows(family, &member(family, document, "refusals"));
+}
+
+fn refusal_rows(family: &str, rows: &[Value]) {
+    control_ids(rows, REFUSAL_CONTROLS);
     let model = format!("{family}.qnt");
     let missing = Scratch::new("family-missing-model");
     let undecoded = Scratch::new("family-undecoded-model");
     fs::write(undecoded.0.join(&model), [0xff]).unwrap();
     let returns = Scratch::new("family-carriage-returns");
     fs::write(returns.0.join(&model), "first\r\nsecond\rthird\n").unwrap();
-    for row in &rows {
+    for row in rows {
         let row = object(row);
         let mut fields = recorded_fields(get(row, "fields"));
         fields.family = family.into();
@@ -177,7 +218,7 @@ pub(in super::super) fn refusals_follow(family: &str, document: &str) {
 
 pub(in super::super) fn witnesses_follow(family: &str, document: &str) {
     let rows = member(family, document, "witnesses");
-    assert_eq!(rows.len(), 3);
+    control_ids(&rows, WITNESS_CONTROLS);
     let any = forms::safety(family).unwrap();
     assert_eq!(
         DISPATCH.family_cases(&any, None).unwrap_err().to_string(),
@@ -193,6 +234,39 @@ pub(in super::super) fn witnesses_follow(family: &str, document: &str) {
             .map(|case| case.fields().name.clone())
             .collect();
         assert_eq!(names, texts(get(row, "names")));
+    }
+}
+
+#[test]
+fn a_defaulted_case_field_and_replaced_controls_fail_the_replay() {
+    let probes = [
+        ("extent", DOCUMENT),
+        ("pool", include_str!("pool_recorded.json")),
+        ("visit", include_str!("visit_recorded.json")),
+    ];
+    for (family, document) in probes {
+        let cases = member(family, document, "cases");
+        let fields = get(object(&cases[0]), "fields");
+        let _ = declared(fields);
+        let mut short = object(fields).clone();
+        assert_eq!(short.remove("deadline"), Some(Value::Null));
+        assert!(std::panic::catch_unwind(|| declared(&Value::Object(short))).is_err());
+
+        let mut refusals = member(family, document, "refusals");
+        refusal_rows(family, &refusals);
+        let Value::Object(first) = &mut refusals[0] else {
+            unreachable!()
+        };
+        first.insert("result", Value::String("stray: another refusal".into()));
+        assert!(std::panic::catch_unwind(|| refusal_rows(family, &refusals)).is_err());
+        refusals[0] = refusals[1].clone();
+        assert!(std::panic::catch_unwind(|| refusal_rows(family, &refusals)).is_err());
+    }
+    for (family, document) in probes[..2].iter().copied() {
+        let mut rows = member(family, document, "witnesses");
+        control_ids(&rows, WITNESS_CONTROLS);
+        rows[2] = rows[1].clone();
+        assert!(std::panic::catch_unwind(|| control_ids(&rows, WITNESS_CONTROLS)).is_err());
     }
 }
 

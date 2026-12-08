@@ -323,7 +323,7 @@ fn model_matches(
     Ok(same)
 }
 
-fn sixteen_fields(row: &Value) -> bool {
+pub(super) fn sixteen_fields(row: &Value) -> bool {
     let row = object(row);
     row.len() == FIELDS.len() && FIELDS.iter().all(|key| row.get(key).is_some())
 }
