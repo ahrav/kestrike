@@ -561,7 +561,16 @@ fn controlled(document: &str, name: &str, count: usize, same: bool, tree_model: 
             let got = compare(&changed, name, &top);
             if refused {
                 let error = got.unwrap_err();
-                assert!(error.contains(&refusal), "{name}: {refusal}: {error}");
+                let module = format!("quint/{name}_check.py");
+                let wanted = if refusal.starts_with(&module) {
+                    let pairs = blobs(&changed).unwrap();
+                    let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
+                    let found = blob_id::<sha1::Sha1>(&fs::read(top.join(&module)).unwrap());
+                    format!("{module} is blob {found}, recorded {id}")
+                } else {
+                    refusal.clone()
+                };
+                assert!(error.ends_with(&wanted), "{name}: {wanted}: {error}");
             } else {
                 assert_eq!(got, passed(false), "{name}: {refusal}");
             }
@@ -722,7 +731,14 @@ fn a_drifted_model_passes_over_the_mutations_whose_targets_it_lacks() {
         .cases(&tree())
         .unwrap()
         .into_iter()
-        .find(|c| c.fields().family == "burst" && !c.fields().mutations.is_empty())
+        .find(|c| {
+            let f = c.fields();
+            f.family == "burst"
+                && f.mutations
+                    .iter()
+                    .all(|(old, _)| model.matches(old.as_str()).count() == 1)
+                && !f.mutations.is_empty()
+        })
         .unwrap();
     let target = &mutant.fields().mutations[0].0;
     let recorded = blobs(document).unwrap();
