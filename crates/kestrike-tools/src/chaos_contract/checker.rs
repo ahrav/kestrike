@@ -45,7 +45,7 @@ pub struct Checker {
     pub(super) frozen: Vec<Text>,
     /// The runs the receipts give, in the order they are read.
     pub(super) runs: Vec<Run>,
-    /// The check's reads of files, which answer each path's digests and mode from its first read.
+    /// The [`Files`] the checks ask for each digest, mode and record of the tree.
     pub(super) files: Files,
     /// The clock [`Checker::stamp`] reads.
     pub(super) clock: Clock,

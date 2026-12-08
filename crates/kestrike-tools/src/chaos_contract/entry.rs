@@ -669,8 +669,7 @@ fn checked(
                 name.as_bytes(),
             ))))
             .map_err(|error| {
-                let name = Text::from_os(error.path().as_os_str());
-                Refusal::raised_by(&python_text::system(error.error(), Some(&name)))
+                Refusal::raised_by(&python_text::system_at(error.error(), error.path()))
             })?,
             None => false,
         };

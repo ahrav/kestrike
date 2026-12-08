@@ -2,9 +2,13 @@
 //! This module pairs each message of [`crate::python_errors`] with its exception's class and writes
 //! the `UnicodeEncodeError` of a file name.
 
+use std::ffi::OsStr;
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 
 use crate::json::Text;
+use crate::paths::pure_os;
 use crate::python_errors::{os_error_class, os_error_text, unicode_decode_text};
 use crate::text::text;
 
@@ -55,6 +59,13 @@ pub fn system(error: &io::Error, name: Option<&Text>) -> Raised {
         Some(code) => Raised::new(os_error_class(code), os_error_text(code, name)),
         None => Raised::new("OSError", error.to_string()),
     }
+}
+
+/// `system_at` is [`system`] with the pure POSIX form of `path` as the file's name, the form
+/// Python's `pathlib` gives the path it hands a system call.
+pub fn system_at(error: &io::Error, path: &Path) -> Raised {
+    let pure = pure_os(path.as_os_str().as_bytes());
+    system(error, Some(&Text::from_os(OsStr::from_bytes(&pure))))
 }
 
 /// `undecodable` gives the `UnicodeDecodeError` of a strict UTF-8 decoding of `data`.

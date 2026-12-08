@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::chaos_contract::Checker;
-use crate::chaos_contract::python_text::{SYSTEM_CLASSES, system, unencodable};
+use crate::chaos_contract::python_text::{SYSTEM_CLASSES, system_at, unencodable};
 use crate::chaos_contract::reads::{
     RECEIPT_DEPTH, RECORD_DEPTH, Refusal, document, memory, resolved, text_of,
 };
@@ -32,7 +32,7 @@ const CAUGHT: [&str; 5] = [
 ];
 
 fn failed(path: &Path, error: &io::Error) -> Refusal {
-    Refusal::raised_by(&system(error, Some(&Text::from_os(path.as_os_str()))))
+    Refusal::raised_by(&system_at(error, path))
 }
 
 fn path_failed(error: PathError) -> Refusal {

@@ -23,8 +23,7 @@ use crate::python::{equal, hexdigest, repr_3_9};
 use crate::text::text;
 
 fn system(error: ownership::PathError) -> Refusal {
-    let name = Text::from_os(error.path().as_os_str());
-    Refusal::raised_by(&python_text::system(error.error(), Some(&name)))
+    Refusal::raised_by(&python_text::system_at(error.error(), error.path()))
 }
 
 fn os(text: &Text) -> Result<OsString, Refusal> {

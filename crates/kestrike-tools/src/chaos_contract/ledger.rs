@@ -67,8 +67,7 @@ impl Checker {
                 .map(|(root, script)| root.join(OsString::from_vec(pure_os(script.as_bytes()))));
             let found = match path {
                 Some(path) => ownership::is_file(&path).map_err(|error| {
-                    let name = Text::from_os(error.path().as_os_str());
-                    Refusal::raised_by(&python_text::system(error.error(), Some(&name)))
+                    Refusal::raised_by(&python_text::system_at(error.error(), error.path()))
                 })?,
                 None => false,
             };
