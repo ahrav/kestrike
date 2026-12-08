@@ -787,9 +787,26 @@ when the step's test selection or the nightly pin changes.
   with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
   2023, since the script takes the clang of that distribution alone
   (`clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`).
-- The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Runner
+- The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Its
+  program is the tool `guest-binder` (`bash scripts/tool.sh guest-binder`),
+  and a qemu receipt names its harness scripts/guest-binder.py in
+  `tool.name`, the name each stored qemu receipt holds. Runner
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
-  lane's header lists them. `verification/qemu/measurement.json` records a
+  lane's header lists them. The provisioned initrd holds the guest's init as
+  `/init`, and the lane appends the library test executable at
+  `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
+  `KESTRIKE_GUEST_*` inputs and the case's exact ID
+  (`KESTRIKE_GUEST_TEST_ID`) on the kernel command line, prints
+  `guest-binder: ready <facts>` once the guest can run the case, runs the case
+  as root by exact ID among the ignored cases with
+  `--test-threads=1 --nocapture`, prints `guest-binder: exit <code>` and powers
+  the guest off; a well-formed `<code>` is an optional `-` and one to three
+  ASCII digits (`EXIT_CODE` of `crates/kestrike-tools/src/guest_binder/console.rs`).
+  The receipt verifier requires `kernel=`, `modules=` and `iommu=` among the
+  ready facts. The binder's deadlines, grace and outcomes stand in
+  `crates/kestrike-tools/src/guest_binder/supervise.rs` and
+  `crates/kestrike-tools/src/guest_binder/outcome.rs`.
+  `verification/qemu/measurement.json` records a
   KVM measurement under the heavy runner's 4-CPU, 12 GiB quota with a guest
   of two CPUs, 2048 MiB, and a 64 MiB backing file; the envelope and receipt
   reject other guest settings. Before changing guest inputs, accelerator, or
