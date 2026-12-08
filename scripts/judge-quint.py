@@ -40,9 +40,9 @@ tree, `node --version` and the digest of the Node.js tree, the digest of the
 Apalache distribution Quint launches from `QUINT_HOME`, `quint --version`,
 the Apalache version Quint launches, the
 digest of the `node_modules` tree that holds Quint and the digests of the
-model and the runner under `quint/`, of the workspace and `kestrike`
-manifests and of every tracked file of `kestrike` and its path dependency
-`spdk-sys`, which the replay cases compile.
+model and the runner under `quint/`, of the workspace and `kestrike` manifests
+and of every tracked file of `kestrike`, `spdk-sys` and `WRITER`: what the replay
+cases compile and what the binder replay's trace writer builds from.
 
 `judge` credits only when the identity matches the declaration and the
 committed model, runner and compiled sources, `quint.argv` is the runner with the identified
@@ -160,6 +160,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = ROOT / "verification/quint/expected.json"
 MODELS = ROOT / "quint"
+WRITER = tuple(ROOT / name for name in ("crates/kestrike-tools", "scripts/tool.sh", "Cargo.lock", ".cargo/config.toml", ".github/workflows/agent-checks.yml"))
 CREDITED, MISMATCH, TOOL_FAILURE, INCOMPLETE = 0, 1, 2, 3
 VERDICTS = {CREDITED: "credited", MISMATCH: "outcome mismatch", TOOL_FAILURE: "tool failure", INCOMPLETE: "incomplete"}
 INTERRUPTED = (124, 130, 143)
@@ -229,11 +230,10 @@ def resolved(path):
 
 
 def model_files():
-    """Return the files a judgment binds: every `.qnt` model and `.py` script directly under `quint/`, and the
-    manifests and every tracked file of the local packages the replay cases compile, as the Kani judge lists them."""
+    """Return the files a judgment binds: every `.qnt` model and `.py` script directly under `quint/`, the manifests and every tracked file of the local packages the replay cases compile, as the Kani judge lists them, and the build inputs of the tool that writes the binder replay's traces (`WRITER`)."""
     kani = load("judge_kani", ROOT / "scripts/judge-kani.py")
     try:
-        sources = kani.compiled_sources()
+        sources = kani.compiled_sources(WRITER)
     except kani.Refusal as error:
         raise Refusal(TOOL_FAILURE, str(error)) from error
     return [*sorted([*MODELS.glob("*.qnt"), *MODELS.glob("*.py")]), *sources]

@@ -696,8 +696,8 @@ def checker_inputs(job):
     dependency `spdk-sys`, which the harness build compiles. A TLC lane binds
     its declaration and every model, configuration and the runner under `tla/`,
     and a Quint lane its declaration, the model and the runner under `quint/`,
-    and the manifests and tracked package files the Kani judge lists, which its
-    replay cases compile.
+    the manifests and tracked package files the Kani judge lists, which its
+    replay cases compile, and the build inputs of the binder replay's writer.
     """
     if job in ("verus", "kani"):
         return judge_call(job, lambda judge: judge.committed())
