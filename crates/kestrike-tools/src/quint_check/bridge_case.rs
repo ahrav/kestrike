@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::super::End;
 use super::super::run::{CASE_SECONDS, KILL_GRACE, Runner};
 use super::{IMPORT, LISTING, response, unlisted};
-use crate::json::{self, Integer, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::process::{self, GroupStop, Leader, POLL, exit_code};
 use crate::temp_dir::make_temp_dir;
 
@@ -76,6 +76,15 @@ with open(reply, 'x', encoding='utf-8') as file:
 ";
 
 impl LegacyCase {
+    #[cfg(test)]
+    pub(in crate::quint_check) fn planted(name: &str, family: &str) -> Self {
+        Self {
+            name: name.into(),
+            family: family.into(),
+            seconds: CASE_SECONDS,
+        }
+    }
+
     pub(in crate::quint_check) fn run(
         &self,
         runner: &Runner<'_>,
@@ -186,8 +195,7 @@ impl LegacyCase {
         let mut members = value.into_members();
         match (members.next(), members.next()) {
             (Some((key, Value::Object(value))), None)
-                if key == "passed"
-                    && matches!(value.get("case"), Some(Value::String(name)) if name.to_str() == Some(self.name.as_str())) =>
+                if key == "passed" && self.complete(&value) =>
             {
                 Ok(End::Passed(Value::Object(value)))
             }
@@ -202,6 +210,17 @@ impl LegacyCase {
             }
             _ => Err(bad()),
         }
+    }
+
+    fn complete(&self, value: &Object) -> bool {
+        matches!(value.get("case"), Some(Value::String(name)) if name.to_str() == Some(self.name.as_str()))
+            && matches!(value.get("expected"), Some(Value::String(expected)) if matches!(expected.to_str(), Some("ok" | "violation")))
+            && matches!(value.get("returncode"), Some(Value::Integer(_)))
+            && matches!(value.get("seconds"), Some(Value::Float(seconds)) if seconds.is_finite() && *seconds >= 0.0)
+            && matches!(value.get("port"), Some(Value::Null | Value::Integer(_)))
+            && matches!(value.get("command"), Some(Value::Array(argv)) if !argv.is_empty() && argv.iter().all(|word| matches!(word, Value::String(_))))
+            && matches!(value.get("constants"), Some(Value::Object(_)))
+            && matches!(value.get("inputs"), Some(Value::Object(inputs)) if !inputs.is_empty())
     }
 }
 

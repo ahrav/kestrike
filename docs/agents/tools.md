@@ -413,12 +413,11 @@ the run table from the Rust library, every other case from one start of the scri
 `crates/kestrike-tools/src/quint_check/bridge.rs`; a case the script refuses ends it with the script's
 sentence and exit 2.
 The cases of `crates/kestrike-tools/tests/quint_check.rs` compare the tool and the committed runner under
-`sh` stand-ins for Quint and Java. A native-only selection runs with no interpreter on `PATH`. A mixed
-selection records which case ran through the interpreter and checks the order and evidence of both cases.
-`crates/kestrike-tools/tests/quint_cases.rs` holds the listing of `quint-check cases` equal to the script's
-`cases()`. The tests that start Python leave with the script.
-`scripts/reproduce-test.py` stays the same way, cut to the items that `scripts/hardware-lane.py`,
-`scripts/test-hardware-lane.py` and `scripts/test-rust-lane.py` load, and holds no command: every
+`sh` stand-ins for Quint and Java. The selection test supplies its own run table and checks the
+native and bridge cases in runner order. `crates/kestrike-tools/tests/quint_cases.rs` holds the listing
+of `quint-check cases` equal to the script's `cases()`. The tests that start Python leave with the script.
+`scripts/reproduce-test.py` stays cut to the items that `scripts/hardware-lane.py` and
+`scripts/test-rust-lane.py` load. Every
 starter of the reproducer's command starts the tool `reproduce-test`, and the file leaves whole
 with the hardware lane's port. Its `metadata`, `build` and `supervise` still start Cargo and test
 executables where `scripts/hardware-lane.py` calls them.

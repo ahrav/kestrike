@@ -79,7 +79,7 @@ pub fn run(top: &Path) -> u8 {
 }
 
 fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
-    let script = if super::run_table::all_native() {
+    let script = if super::run_table::all_native(RUN_TABLE) {
         Vec::new()
     } else {
         match bridge::made(top).map_err(Unlisted::Failed)? {
