@@ -64,3 +64,10 @@ fn a_sweep_that_is_not_sound_has_no_valid_run() {
                     control or history run";
     assert_eq!((code, detail.as_str()), (INVALID, expected));
 }
+
+/// Under Python 3.9.25, `chaos/judges/reach/validity.py` reads a sweep status of 989 nested arrays:
+/// 994 less the call depth the family names.
+#[test]
+fn the_reach_validity_names_the_call_depth_at_which_its_script_first_reads_the_status() {
+    assert_eq!(Validity.status_frame(), 5);
+}

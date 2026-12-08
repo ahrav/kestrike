@@ -17,6 +17,12 @@ impl Family for Validity {
         Section::Scenarios
     }
 
+    /// `chaos/judges/reach/validity.py` first calls `Evidence.status` at depth 5 of the interpreter's
+    /// call stack, so it reads a sweep status of 989 nested arrays.
+    fn status_frame(&self) -> usize {
+        5
+    }
+
     fn decide(
         &mut self,
         _: &Object,

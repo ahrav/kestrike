@@ -402,6 +402,12 @@ impl Family for Figure {
         self.measured.clone()
     }
 
+    /// `chaos/judges/ordering/figure.py` first calls `Evidence.status` at depth 4 of the interpreter's
+    /// call stack, so it reads a sweep status of 990 nested arrays.
+    fn status_frame(&self) -> usize {
+        4
+    }
+
     fn decide(
         &mut self,
         row: &Object,
