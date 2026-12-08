@@ -149,7 +149,18 @@ mod layout_table {
 mod generated_tests;
 
 #[cfg(test)]
+mod generators_tests;
+
+#[cfg(test)]
+#[path = "../native/layout_table.rs"]
+mod layout_generator;
+
+#[cfg(test)]
 mod layout_tests;
+
+#[cfg(test)]
+#[path = "../native/macro_closure.rs"]
+mod macro_closure;
 
 #[cfg(test)]
 #[path = "../native/metadata.rs"]

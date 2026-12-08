@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "macro_closure.py", line 88, in <module>
+    reduced = expansions([line for line in kept_lines if directive.match(line)])
+  File "macro_closure.py", line 78, in expansions
+    run = subprocess.run(cpp, input="\n".join(probe) + "\n", capture_output=True, text=True)
+  File "<python library>/subprocess.py", line 505, in run
+    with Popen(*popenargs, **kwargs) as process:
+  File "<python library>/subprocess.py", line 951, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+  File "<python library>/subprocess.py", line 1707, in _execute_child
+    executable = args[0]
+IndexError: list index out of range
