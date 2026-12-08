@@ -1274,7 +1274,12 @@ fn both_pipes_are_read_to_their_ends_and_close_together_past_the_drain_bound() {
         let (parked, heard) = std::sync::mpsc::channel();
         let park = move |mut pipe: io::PipeWriter| {
             heard.recv().unwrap();
-            io::Write::write_all(&mut pipe, b"x")
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                io::Write::write_all(&mut pipe, b"x")?;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(())
         };
         let read = piped([first, Box::new(park)], fails, parked);
         let closed = vec![Some(io::ErrorKind::BrokenPipe); 2];
