@@ -1,5 +1,7 @@
 //! The chaos harness: the credential fence's probe and the checked file opens the harness shares.
 
+#[cfg(test)]
+pub(crate) mod alone_support;
 pub mod cgroup;
 pub mod files;
 pub mod listing;
