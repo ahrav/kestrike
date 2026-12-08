@@ -120,7 +120,9 @@ fn a_test_process_changes_no_line_of_the_suite_s_output_through_the_streams_it_i
         ),
         ("a line printed behind the attempts", Act::Pass, "wrote"),
     ];
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let acts: Vec<(&str, Act)> = attempts
         .iter()
         .map(|(name, act, _)| (*name, act.clone()))
@@ -153,7 +155,9 @@ fn a_test_process_changes_no_line_of_the_suite_s_output_through_the_streams_it_i
 
 #[test]
 fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_judge_reads_it() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let ordered = suite.base().join("ordered");
     made(&ordered);
     let printed_mark = suite.base().join("tmp/printed");
@@ -207,7 +211,9 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
 /// lane writes on either side of its 30-second wait for the copier.
 #[test]
 fn a_process_that_outlives_the_suite_with_its_output_open_holds_the_lane_thirty_seconds() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let began = Instant::now();
     let name = "a process left behind with the suite's output open";
     let ended = suite.run(&Arranged::new(&[(name, Act::LeaveBehind)]).bound(128));
@@ -252,7 +258,9 @@ fn a_process_that_outlives_the_suite_with_its_output_open_holds_the_lane_thirty_
 /// by the lane's marker, and then lets the test process print into the pipe.
 #[test]
 fn a_copier_that_ended_ahead_of_the_suite_s_output_fails_the_lane() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let named = suite.base().join("named");
     made(&named);
     let copier = suite.base().join("copier.pid");
@@ -317,7 +325,9 @@ fn a_copier_that_ended_ahead_of_the_suite_s_output_fails_the_lane() {
 /// stands, while the first attempt's `sleep 600` holds the suite's pipe open.
 #[test]
 fn a_stop_of_the_lane_leaves_no_copier_of_its_suite_s_output() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let stopping = suite.base().join("tmp/stopping");
     let attempts = [
         (
@@ -340,7 +350,9 @@ fn a_stop_of_the_lane_leaves_no_copier_of_its_suite_s_output() {
 
 #[test]
 fn the_suite_alone_starts_with_the_build_record_the_lane_took_from_its_build() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let attempts = [(
         "the build record",
         Act::PrintVariable("WEAKEN_BUILD_RECORD".into()),
@@ -355,7 +367,9 @@ fn the_suite_alone_starts_with_the_build_record_the_lane_took_from_its_build() {
 fn a_held_test_process_builds_below_the_target_directory_the_lane_made_at_the_checkout_s_top() {
     let launcher = fs::read_to_string(top().join("scripts/tool.sh")).expect("the launcher reads");
     let built = first(r"(?m)^    output=\$top/(target/\S+)$", &launcher)[1].to_owned();
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let attempts = [
         (
             "the launcher's build directory at the checkout's top",
@@ -375,7 +389,9 @@ fn a_held_test_process_builds_below_the_target_directory_the_lane_made_at_the_ch
 
 #[test]
 fn a_held_lane_leaves_the_target_directory_a_checkout_holds_as_it_stands() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let kept = suite.checkout().join("target/tools/kept");
     made(kept.parent().expect("kept has a directory"));
     fs::write(&kept, "kept\n").expect("kept is written");
@@ -415,7 +431,9 @@ fn mkdir_that_fails_on_target(suite: &Suite, makes: &str) -> PathBuf {
 
 #[test]
 fn a_held_lane_goes_on_where_target_was_made_behind_its_tests_of_the_name() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let marked = mkdir_that_fails_on_target(&suite, "\"$mkdir\" target");
     let name = "the launcher's build directory below the directory that stands";
     let attempts = [(name, made_below("target/tools"))];
@@ -457,7 +475,9 @@ fn stops_at_a_failed_mkdir_of_target(suite: &Suite, makes: &str) -> Option<PathB
 
 #[test]
 fn a_held_lane_stops_where_its_mkdir_of_target_fails_and_no_entry_stands() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     if let Some(target) = stops_at_a_failed_mkdir_of_target(&suite, ":") {
         assert!(absent(&target));
     }
@@ -465,7 +485,9 @@ fn a_held_lane_stops_where_its_mkdir_of_target_fails_and_no_entry_stands() {
 
 #[test]
 fn a_held_lane_stops_where_its_mkdir_of_target_fails_and_a_file_stands() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     if let Some(target) = stops_at_a_failed_mkdir_of_target(&suite, ": > target") {
         assert!(target.is_file());
     }
@@ -507,7 +529,9 @@ fn with_a_target_that_is_no_directory(
 
 #[test]
 fn a_held_lane_leaves_a_target_that_is_a_regular_file_and_runs_the_suite() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let take = |entry: &Path| fs::write(entry, "taken\n").expect("the file is written");
     if let Some(taken) = with_a_target_that_is_no_directory(&suite, take, "ENOTDIR") {
         let linked = fs::symlink_metadata(&taken)
@@ -522,7 +546,9 @@ fn a_held_lane_leaves_a_target_that_is_a_regular_file_and_runs_the_suite() {
 
 #[test]
 fn a_held_lane_leaves_a_target_that_is_a_link_without_an_end_and_runs_the_suite() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let take = |entry: &Path| symlink("no-such-directory", entry).expect("the link is made");
     if let Some(taken) = with_a_target_that_is_no_directory(&suite, take, "ENOENT") {
         assert_eq!(

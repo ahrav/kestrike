@@ -113,10 +113,8 @@ jobs:
         with:
           persist-credentials: false
       # The lane tests that start the tool peak-rss through the launcher,
-      # which builds it with the pinned stable, and
-      # test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace,
-      # which runs the pinned stable's Cargo, skip where that toolchain is not
-      # installed.
+      # which builds it with the pinned stable, skip where that toolchain is
+      # not installed.
       - name: Pinned toolchain
         run: >-
           exec timeout --kill-after=30s 5m

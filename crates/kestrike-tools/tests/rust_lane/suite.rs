@@ -7,9 +7,14 @@
 //!
 //! The stand-in Cargo is a shell file. It starts the two test binaries `deps/kestrike-0123abcd`
 //! and `deps/sim_worker-4567` through the runner a `CARGO_TARGET_<TRIPLE>_RUNNER` variable names,
-//! its first word resolved against Cargo's working directory, each in `checkout/crates/member`
-//! with `CARGO_MANIFEST_DIR` naming that directory; with `--lib` it starts the library's binary
-//! alone with the words behind `--`. Each binary is a shell file that starts this test executable
+//! its first word resolved against this tree's top, where [`tool::host`] built the tools' binary,
+//! each in `checkout/crates/member` with `CARGO_MANIFEST_DIR` naming that directory; with `--lib`
+//! it starts the library's binary alone with the words behind `--`. The stand-in `rustc` names
+//! the host target of that binary, and the lines start the launcher with the `RUSTUP_HOME` and
+//! `CARGO_HOME` of [`tool::homes`]. In the lane itself the step `tool` builds below the checkout's
+//! `target` ahead of `suite_hold`; here the launcher's top is this tree, which the checkout's
+//! `scripts` link names, so a case can give the checkout a `target` that is a file or a link with
+//! no end and read `suite_hold` behind it. Each binary is a shell file that starts this test executable
 //! in the role [`library`] or [`later`], so a binary's file operations are the role's own calls.
 
 use std::ffi::{OsStr, OsString};
@@ -25,6 +30,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::Lane;
+use super::tool;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{
     bounded, executable, role_needs_its_token, shell_token, shell_word, started_by_shell, waitable,
@@ -615,7 +621,8 @@ impl Arranged {
 pub(crate) const RUSTC: &str =
     "#!/usr/bin/env bash\necho \"rustc 1.99.0\"\necho \"host: aarch64-unknown-linux-gnu\"\n";
 
-/// The Cargo stand-in runs binaries from `$DEPS` with `$MEMBER` as their working directory. With
+/// The Cargo stand-in runs binaries from `$DEPS` with `$MEMBER` as their working directory and
+/// resolves a relative runner against `$TOP`. With
 /// `--lib` it returns the library binary's exit status; otherwise it runs both binaries and exits
 /// 101 if either returns a nonzero status.
 const CARGO: &str = r#"runner=()
@@ -623,7 +630,7 @@ for name in $(compgen -e); do
   case $name in CARGO_TARGET_*_RUNNER) read -r -a runner <<< "${!name}"; break ;; esac
 done
 if [ "${#runner[@]}" -gt 0 ] && [[ ${runner[0]} != /* ]]; then
-  runner[0]=$PWD/${runner[0]}
+  runner[0]=$TOP/${runner[0]}
 fi
 start() {
   local name=$1
@@ -756,14 +763,17 @@ fn written(path: &Path, text: &str) {
 pub(crate) struct Suite {
     lane: Lane,
     base: PathBuf,
+    host: String,
 }
 
 impl Suite {
-    pub(crate) fn new() -> Self {
+    /// `new` is `None` where [`tool::host`] skips for a missing toolchain.
+    pub(crate) fn new() -> Option<Self> {
+        let host = tool::host()?;
         let lane = Lane::new();
         let base = fs::canonicalize(lane.dir())
             .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()));
-        Self { lane, base }
+        Some(Self { lane, base, host })
     }
 
     pub(crate) fn lane(&self) -> &Lane {
@@ -838,6 +848,7 @@ impl Suite {
             .env("EVIDENCE", self.evidence())
             .env("TMPDIR", self.base.join("tmp"))
             .env("HOME", &self.base)
+            .envs(tool::homes())
             .env_remove("PEAK_RSS_HOLD");
         for control in CONTROLS {
             command.env_remove(control);
@@ -860,11 +871,16 @@ impl Suite {
         symlink(top().join("scripts"), checkout.join("scripts")).expect("scripts is linked");
         symlink(&checkout, checkout.join("again")).expect("again is linked");
         let bin = self.lane.bin();
-        executable(&bin.join("rustc"), RUSTC);
+        let rustc = format!(
+            "#!/usr/bin/env bash\necho \"rustc 1.99.0\"\necho {}\n",
+            shell_word(Path::new(&format!("host: {}", self.host)))
+        );
+        executable(&bin.join("rustc"), &rustc);
         let placed = format!(
-            "#!/usr/bin/env bash\nMEMBER={}\nDEPS={}\n{CARGO}",
+            "#!/usr/bin/env bash\nMEMBER={}\nDEPS={}\nTOP={}\n{CARGO}",
             shell_word(&member),
-            shell_word(&deps)
+            shell_word(&deps),
+            shell_word(top())
         );
         executable(&bin.join("cargo"), &placed);
         executable(&deps.join("kestrike-0123abcd"), &wrapper(&roles, "library"));
@@ -1133,7 +1149,9 @@ impl Suite {
 
 #[test]
 fn the_lines_take_the_library_s_controls_from_the_case_alone() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     let arranged = Arranged::new(&[])
         .env("STAND_IN_LACKS", "a case")
         .env("COPY_PID", "1");
@@ -1156,7 +1174,9 @@ fn the_lines_take_the_library_s_controls_from_the_case_alone() {
 #[test]
 #[should_panic(expected = "the command carries the marker")]
 fn a_case_s_own_marker_is_refused_before_the_lines_start() {
-    let suite = Suite::new();
+    let Some(suite) = Suite::new() else {
+        return;
+    };
     drop(suite.start(&Arranged::new(&[]).env("RUNNER_TRACKING_ID", "another")));
 }
 
