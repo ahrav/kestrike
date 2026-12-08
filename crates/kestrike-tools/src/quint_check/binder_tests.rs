@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use super::super::recorded_tests::held;
 use super::super::{Case, DISPATCH, Expected};
 use super::*;
 
@@ -231,4 +232,27 @@ fn the_reach_tables_and_the_campaign_name_every_action_and_outcome_of_the_model(
         .map(str::to_owned)
         .collect();
     assert_eq!(taken, ACTIONS.map(str::to_owned).into_iter().collect());
+}
+
+#[test]
+fn the_cases_texts_and_argv_are_the_rows_recorded_from_the_script_and_a_changed_row_fails() {
+    let differ = "the cases differ from the recorded rows";
+    let planted = [
+        [
+            "st.driver.nth(d) == 0 and st.overrides.nth(d) == 0",
+            "st.driver.nth(d) == 0",
+            differ,
+        ],
+        [
+            r#""invariant": "RollbackOnlyMoved""#,
+            r#""invariant": "safety""#,
+            differ,
+        ],
+        [
+            r#""--step", "recipe""#,
+            r#""--step", "step""#,
+            ": the argv differs from the recorded row",
+        ],
+    ];
+    held(include_str!("binder_recorded.json"), "binder", 67, &planted);
 }

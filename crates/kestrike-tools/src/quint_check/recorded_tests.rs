@@ -243,14 +243,14 @@ fn tree() -> std::path::PathBuf {
 
 /// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs.
 /// Before reading either file, `model_matches` checks that `pairs` names exactly
-/// `quint/<name>.qnt` and `quint/<name>_check.py`.
+/// `quint/<name>.qnt` and the path [`module_file`] gives.
 fn model_matches(
     pairs: &[(String, String)],
     name: &str,
     read: impl Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<bool, String> {
     let model_path = format!("quint/{name}.qnt");
-    let module_path = format!("quint/{name}_check.py");
+    let module_path = module_file(name);
     let named = |wanted: &String| pairs.iter().any(|(path, _)| path == wanted);
     if pairs.len() != 2 || !named(&model_path) || !named(&module_path) {
         return Err("recorded.blobs names other files than the model and the family module".into());
@@ -265,6 +265,14 @@ fn model_matches(
         }
     }
     Ok(same)
+}
+
+/// The script's module of family `name`. The families `detect` and `route` share one module.
+fn module_file(name: &str) -> String {
+    match name {
+        "detect" | "route" => "quint/detect_route_check.py".into(),
+        _ => format!("quint/{name}_check.py"),
+    }
 }
 
 fn sixteen_fields(row: &Value) -> bool {
@@ -302,7 +310,8 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         .map(|bytes| String::from_utf8(bytes).map_err(|e| format!("{model_path}: {e}")))
         .transpose()?
         .map(crate::text::newlines);
-    let own = (entry.module.cases)(text_of_model.as_deref()).map_err(|e| e.to_string())?;
+    let mut own = (entry.module.cases)(text_of_model.as_deref()).map_err(|e| e.to_string())?;
+    own.retain(|c| c.fields().family == name);
     if own != listed {
         return Err("the family's cases differ from the dispatch's listing".into());
     }
@@ -399,6 +408,31 @@ pub(super) fn family(document: &str, name: &str) -> Result<(usize, bool), String
         println!("{notice}");
     }
     Ok((compared.rows, compared.same))
+}
+
+/// `held` requires `count` rows that [`family`] accepts. Each `planted` entry replaces its first
+/// text once with its second, and `held` requires [`compare`] to refuse the copy with an error
+/// that ends in its third.
+pub(super) fn held(document: &str, name: &str, count: usize, planted: &[[&str; 3]]) {
+    let (rows, _) = family(document, name).unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert_eq!(rows, count, "{name}");
+    for [from, to, refusal] in planted {
+        let changed = document.replacen(from, to, 1);
+        assert_ne!(changed, document, "{name}: {from}");
+        let error = compare(&changed, name, &top()).unwrap_err();
+        assert!(error.ends_with(refusal), "{name}: {from}: {error}");
+    }
+    let digest = flipped(document, r#"["case.qnt", ""#);
+    let error = compare(&digest, name, &top()).unwrap_err();
+    let refusal = ": case.qnt differs from its recorded digest";
+    assert!(error.ends_with(refusal), "{name}: {error}");
+    let module = module_file(name);
+    let blob = flipped(document, &format!("\"{module}\": \""));
+    let error = compare(&blob, name, &top()).unwrap_err();
+    assert!(
+        error.starts_with(&format!("{module} is blob ")),
+        "{name}: {error}"
+    );
 }
 
 fn replaced_at(document: &str, key: &str, digit: &str) -> String {
