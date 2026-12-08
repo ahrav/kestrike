@@ -1261,13 +1261,13 @@ def tool_document(tool, words, inputs):
     and reaps the child, removes the directory and then ends the process by that signal."""
     shown = " ".join(["bash scripts/tool.sh", tool, *words])
     with terminations_raised():
-        held = {signal.SIGTERM, signal.SIGHUP}
-        signal.pthread_sigmask(signal.SIG_BLOCK, held)
+        directory = None
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP})
         try:
-            directory = tempfile.mkdtemp(prefix=f"{tool}-")
-        finally:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, held)
-        try:
+            try:
+                directory = tempfile.mkdtemp(prefix=f"{tool}-")
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
             arguments = []
             for name, value in inputs.items():
                 path = os.path.join(directory, f"{name}.json")
@@ -1280,7 +1280,8 @@ def tool_document(tool, words, inputs):
             except OSError as error:
                 raise Crash(f"{shown} cannot start: {error}") from error
         finally:
-            shutil.rmtree(directory, ignore_errors=True)
+            if directory is not None:
+                shutil.rmtree(directory, ignore_errors=True)
     try:
         document = json.loads(run.stdout.decode("utf-8"))
     except ValueError:

@@ -7300,6 +7300,7 @@ class CensusTool(unittest.TestCase):
         seen = []
         empty = json.dumps({"refusals": [], "reported": []}).encode()
         previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        terminate = signal.signal(signal.SIGTERM, signal.SIG_DFL)
         try:
             def run(command, **kwargs):
                 seen.append((signal.getsignal(signal.SIGHUP), signal.getsignal(signal.SIGTERM)))
@@ -7309,6 +7310,7 @@ class CensusTool(unittest.TestCase):
             self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
         finally:
             signal.signal(signal.SIGHUP, previous)
+            signal.signal(signal.SIGTERM, terminate)
         self.assertEqual(seen[0][0], signal.SIG_IGN)
         self.assertNotIn(seen[0][1], (signal.SIG_IGN, signal.SIG_DFL))
 

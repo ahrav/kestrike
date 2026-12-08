@@ -456,13 +456,10 @@ impl Store {
             Some(Value::String(t)) => Some(t),
             _ => None,
         };
-        let shown = |t: &Text| super::scan::unpaired(t);
+        let flat = |t: &Text| Text::join(" ", &t.split());
         if let Some(t) = lock_text.filter(|t| t.to_str().is_none()) {
-            let text = shown(t);
-            let apart = !crate::text::strip_str(&text).is_empty()
-                && !operations
-                    .iter()
-                    .any(|op| super::flat(&text).contains(&super::flat(&shown(op))));
+            let apart =
+                !t.strip().is_empty() && !operations.iter().any(|op| flat(t).contains(&flat(op)));
             if apart {
                 let fn_name = exclusion
                     .and_then(|e| e.get("fn"))
