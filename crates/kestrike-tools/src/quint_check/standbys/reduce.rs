@@ -213,6 +213,7 @@ pub(in crate::quint_check) fn code<'t>(block: &[&'t str]) -> HashSet<&'t str> {
 pub(in crate::quint_check) enum Names {
     /// Every kind of item defines names in one namespace.
     Shared,
+    /// Types define names in one namespace and the items of every other kind in a second one.
     TypesApart,
 }
 
