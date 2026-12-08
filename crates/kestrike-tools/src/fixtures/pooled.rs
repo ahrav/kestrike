@@ -197,7 +197,11 @@ struct Queue<'a, T> {
 
 impl<'a, T> Queue<'a, T> {
     fn claim(&mut self) -> Option<(usize, &'a Trace)> {
-        if self.stopped { None } else { self.pending.next() }
+        if self.stopped {
+            None
+        } else {
+            self.pending.next()
+        }
     }
 
     fn complete(&mut self, at: usize, result: Result<T, String>) {
@@ -235,7 +239,10 @@ fn scheduled<T: Send>(
                             std::panic::resume_unwind(panic);
                         }
                     };
-                    queue.lock().expect("queue operations do not panic").complete(at, result);
+                    queue
+                        .lock()
+                        .expect("queue operations do not panic")
+                        .complete(at, result);
                 }
             }) {
                 Ok(handle) => handles.push(handle),

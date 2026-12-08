@@ -89,7 +89,11 @@ fn corpus(document: &str) -> Object {
     for (path, blob) in BLOBS {
         assert_eq!(word(blobs, path), blob);
         match fs::read(top.join(path)) {
-            Ok(bytes) => assert_eq!(crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes), blob, "{path}"),
+            Ok(bytes) => assert_eq!(
+                crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
+                blob,
+                "{path}"
+            ),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => panic!("{path}: {error}"),
         }
@@ -474,7 +478,11 @@ fn the_model_read_and_output_size_use_the_binding_limit() {
     };
     let overhead = json::dump(&Value::Object(data(0))).len();
     assert_eq!(encoded(data(limit - overhead)).unwrap().len(), limit);
-    assert!(encoded(data(limit - overhead + 1)).unwrap_err().contains("exceeds"));
+    assert!(
+        encoded(data(limit - overhead + 1))
+            .unwrap_err()
+            .contains("exceeds")
+    );
 }
 
 #[test]
@@ -559,33 +567,43 @@ fn a_refused_kill_reports_the_still_running_child() {
 
 #[test]
 fn a_successful_worker_cannot_claim_after_a_sibling_error() {
-    let traces = ["first", "second", "third"].map(|name| {
-        Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![])
-    });
-    let mut work = Queue { pending: traces.iter().enumerate(), done: Vec::new(), stopped: false };
+    let traces = ["first", "second", "third"]
+        .map(|name| Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![]));
+    let mut work = Queue {
+        pending: traces.iter().enumerate(),
+        done: Vec::new(),
+        stopped: false,
+    };
     let (first, _) = work.claim().unwrap();
     let (second, _) = work.claim().unwrap();
     work.complete(first, Err("first".into()));
     work.complete(second, Ok(()));
     assert!(work.claim().is_none());
-    assert_eq!(work.pending.next().map(|(_, trace)| trace.name()), Some("third"));
+    assert_eq!(
+        work.pending.next().map(|(_, trace)| trace.name()),
+        Some("third")
+    );
 }
 
 #[test]
 fn successful_pool_results_keep_declaration_order_after_out_of_order_completion() {
     use std::sync::mpsc;
-    let traces = ["first", "second", "third"].map(|name| {
-        Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![])
-    });
+    let traces = ["first", "second", "third"]
+        .map(|name| Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![]));
     let (claimed, ready) = mpsc::channel();
     let ready = Mutex::new(ready);
     let output = scheduled(&traces, 2, |trace| {
         match trace.name() {
-            "first" => ready.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap(),
+            "first" => ready
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap(),
             "third" => claimed.send(()).unwrap(),
             _ => (),
         }
         Ok(trace.name().to_owned())
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(output, ["first", "second", "third"]);
 }

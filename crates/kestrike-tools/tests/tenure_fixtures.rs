@@ -107,7 +107,11 @@ fn read_corpus(document: &str) -> Object {
     ] {
         assert_eq!(word(blobs, path), id);
         match fs::read(Path::new(TOP).join(path)) {
-            Ok(bytes) => assert_eq!(kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&bytes), id, "{path}"),
+            Ok(bytes) => assert_eq!(
+                kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
+                id,
+                "{path}"
+            ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => panic!("{path}: {error}"),
         }

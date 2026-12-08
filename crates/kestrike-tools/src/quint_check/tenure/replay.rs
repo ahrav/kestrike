@@ -60,9 +60,15 @@ struct Recipe<'a> {
     actions: Vec<&'a str>,
 }
 
-fn recipe<'a>(name: &'static str, root: &'static str, parts: &[&[&'a str]]) -> Result<Recipe<'a>, Refusal> {
+fn recipe<'a>(
+    name: &'static str,
+    root: &'static str,
+    parts: &[&[&'a str]],
+) -> Result<Recipe<'a>, Refusal> {
     let actions = parts.concat();
-    if actions.is_empty() { return Err(Refusal(format!("{name}: the recipe is empty"))); }
+    if actions.is_empty() {
+        return Err(Refusal(format!("{name}: the recipe is empty")));
+    }
     let outside: Vec<_> = words(name, &actions)?
         .into_iter()
         .filter(|word| !ACTIONS.contains(word))
@@ -74,7 +80,11 @@ fn recipe<'a>(name: &'static str, root: &'static str, parts: &[&[&'a str]]) -> R
             "{name}: the recipe names {outside}, which the replay maps to no Rust call"
         )));
     }
-    Ok(Recipe { name, root, actions })
+    Ok(Recipe {
+        name,
+        root,
+        actions,
+    })
 }
 
 impl Recipe<'_> {
@@ -82,19 +92,37 @@ impl Recipe<'_> {
         let mut metadata = Object::new();
         metadata.insert("root", Value::String(self.root.into()));
         metadata.insert("seed", Value::String(format!("{SEED:#x}").into()));
-        metadata.insert("recipe", Value::Array(self.actions.iter().map(|&action| Value::String(action.into())).collect()));
+        metadata.insert(
+            "recipe",
+            Value::Array(
+                self.actions
+                    .iter()
+                    .map(|&action| Value::String(action.into()))
+                    .collect(),
+            ),
+        );
         metadata.insert("steps", Value::Integer(Integer::from(self.actions.len())));
         Trace::new(self.name, "tenure.qnt", metadata)
     }
 
     fn frame(&self) -> String {
-        let root = if self.root == "fresh" { "  action caseInit = init\n" } else { RECLAIM_INIT };
+        let root = if self.root == "fresh" {
+            "  action caseInit = init\n"
+        } else {
+            RECLAIM_INIT
+        };
         case::tenure(&self.actions.len().to_string(), root, &self.actions)
     }
 
     fn writer(self) -> fixtures::Trace {
         let frame = self.frame();
-        fixtures::Trace::directed(self.name.into(), SEED, self.actions.into_iter().map(str::to_owned).collect(), frame, vec![("root", Value::String(self.root.into()))])
+        fixtures::Trace::directed(
+            self.name.into(),
+            SEED,
+            self.actions.into_iter().map(str::to_owned).collect(),
+            frame,
+            vec![("root", Value::String(self.root.into()))],
+        )
     }
 }
 
