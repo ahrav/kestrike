@@ -5,3 +5,5 @@
 mod recorded;
 mod setup;
 mod sleeping;
+mod texts;
+mod tool;
