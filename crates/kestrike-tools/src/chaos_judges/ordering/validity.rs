@@ -1,18 +1,23 @@
-//! A run of an ordering-figure scenario is valid on each control's own counts: the sweep's records
-//! stand, read with a control run's defect as a label that no swept profile carries; the totals carry no
-//! flag; the swept profiles are the scenario's controls; and each control has the row's minimum of runs,
-//! a replay, no suspect, no miss and a delivered link fault.
+//! A run of an ordering-figure scenario is valid on each control's own counts: the core's `trusted`
+//! accepts the sweep's records; the totals carry no flag; the swept profiles are the scenario's
+//! controls; and each control has the row's minimum of runs, a replay, no suspect, no miss and a
+//! delivered link fault.
+//!
+//! A control run's defect is a label of the worker's build. The judge reads the records as a live
+//! run's, using an empty `defect` during validation and reporting the label in a valid run's detail.
 
+use crate::chaos_judges::core::values::{count, cut, held, member, named, object};
+use crate::chaos_judges::core::{
+    Code, Evidence, Family, HELD, INVALID, Section, Verdict, minimum, trusted,
+};
 use crate::json::{Object, Text, Value};
 use crate::text::text;
 
-use super::super::core::values::{count, cut, held, member, named, object};
-use super::super::core::{
-    Code, Evidence, Family, HELD, INVALID, Section, Verdict, minimum, trusted,
-};
 use super::records::{self, listed};
 
-/// The judge of a run's validity for an ordering-figure scenario row, which gives held or no verdict.
+/// The judge of a run's validity for an ordering-figure scenario row. It gives held for a valid run,
+/// invalid for a run whose records or counts fail a rule, and incomplete where the recorded sweep exit
+/// says the sweep stopped early.
 pub struct Validity;
 
 impl Family for Validity {

@@ -6,23 +6,30 @@
 
 use std::collections::BTreeSet;
 
+use crate::chaos_judges::core::values::{
+    count, counted, cut, fault, held, member, natural, object, shown, string, total,
+};
+use crate::chaos_judges::core::{
+    Evidence, INVALID, SWEEP_FLAGS, Verdict, distinct, identity, kinds, scenario_profiles,
+};
 use crate::json::{Object, Text, Value};
 use crate::python;
 use crate::text::text;
-
-use super::super::core::values::{
-    count, counted, cut, fault, held, member, natural, object, shown, string, total,
-};
-use super::super::core::{
-    Evidence, INVALID, SWEEP_FLAGS, Verdict, distinct, identity, kinds, scenario_profiles,
-};
 
 /// The suspect classes of a missed control run.
 pub const MISSED: [&str; 2] = ["control passed", "control met no check"];
 /// The `uncredited` key of a control run whose plant took no effect.
 pub const NO_EFFECT: &str = "unsuccessful: the control's plant took no effect";
-/// The totals keys that give a sweep its exit 1.
-pub const FLAGS: [&str; 4] = [SWEEP_FLAGS[0], SWEEP_FLAGS[1], SWEEP_FLAGS[2], "no_window"];
+/// The totals keys that give a sweep its exit 1: each of [`SWEEP_FLAGS`], then `no_window`.
+pub const FLAGS: [&str; SWEEP_FLAGS.len() + 1] = {
+    let mut flags = ["no_window"; SWEEP_FLAGS.len() + 1];
+    let mut at = 0;
+    while at < SWEEP_FLAGS.len() {
+        flags[at] = SWEEP_FLAGS[at];
+        at += 1;
+    }
+    flags
+};
 
 fn invalid(detail: Text) -> Verdict {
     Verdict::new(INVALID, detail)
@@ -50,13 +57,19 @@ pub fn flags(status: &Object) -> Vec<&'static str> {
 }
 
 /// `controls` gives the scenario's sweep list once the run swept exactly those profiles, each is a
-/// control in the listing and the status, every other profile that ran is marked a history and no
-/// control, and the status's `histories` totals equal the number of profiles so marked, the number of
-/// them with runs and the sum of their runs.
+/// control in the listing and the status with `history` and `failing_history` markers that agree with
+/// its listing line ([`kinds`]), every other profile that ran is marked a history and no control, and
+/// the status's `histories` totals equal the number of profiles so marked, the number of them with runs
+/// and the sum of their runs. The run record lists the swept profiles alone, so an unswept profile's
+/// history marker is the status's own word, held to those totals.
+///
+/// The evidence has passed [`Evidence::check`], which holds the run record's profile list to names.
 ///
 /// # Errors
 ///
-/// `controls` returns `INVALID` for the first of those rules that fails.
+/// `controls` returns `INVALID` for the first of those rules that fails, for a `runs` or a `histories`
+/// member that is no count, and for a `next` that is no count on an entry without runs that is no
+/// history. It passes on the verdict of [`scenario_profiles`] and of [`kinds`].
 pub fn controls(
     scenario: &Object,
     evidence: &Evidence,
@@ -273,7 +286,9 @@ pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
 }
 
 /// `totals` holds the status's totals of missed, no-effect and other-ending control runs to the sums
-/// over its entries marked as controls. Each entry holds a boolean control marker.
+/// over its entries marked as controls. The caller passes a status that the core's `recorded` returned,
+/// which holds every entry to a boolean control marker; `totals` sums the entries whose marker is
+/// `true`.
 ///
 /// # Errors
 ///
