@@ -312,7 +312,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         let label = "every_tenure_case_gives_its_recorded_argv_and_texts";
         let same = !passed_over(label, "the tenure.qnt digest", row);
         let case = named(text(name));
-        texts_hold(case, &pairs(recorded), &source(), "tenure.qnt", same).unwrap();
+        row_holds(case, &pairs(recorded), &source(), same).unwrap();
     }
     let replay = DISPATCH.inputs(named("tenure-replay"), &source());
     assert_eq!(
@@ -669,4 +669,27 @@ fn equal_model_blobs_hold_a_row_to_its_model_digest_and_other_blobs_pass_it_over
     );
     let skipped = |same| passes_over(same, "control", "the digest", &Value::Null);
     assert_eq!((skipped(true), skipped(false)), (false, true));
+}
+
+#[test]
+fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_text() {
+    let mutations = r#"{"mutations": [["def used(): int = 1", "def used(): int = 2"]]}"#;
+    let case = stray(&crate::json::parse_unique(mutations).unwrap(), "tenure");
+    let recorded = made_source("tenure-held", MADE);
+    let row = digests(&DISPATCH.inputs(&case, &recorded.0).unwrap());
+    let changed = MADE.replace("used(): int = 1", "used(): int = 3");
+    let changed = made_source("tenure-held-changed", &changed);
+    assert_eq!(
+        DISPATCH.inputs(&case, &changed.0).unwrap_err().to_string(),
+        "stray: mutation target is not unique"
+    );
+    assert_eq!(row_holds(&case, &row, &changed.0, false), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong(&row, "case.qnt"), &changed.0, false),
+        Err("stray: case.qnt differs from its recorded digest".into())
+    );
+    assert_eq!(
+        row_holds(&case, &row, &changed.0, true),
+        Err("stray: mutation target is not unique".into())
+    );
 }
