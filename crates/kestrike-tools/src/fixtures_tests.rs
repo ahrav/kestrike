@@ -435,6 +435,7 @@ fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
     let scratch = Scratch::new("close-order");
     let top = scratch.0.join("top");
     fs::create_dir_all(top.join("quint/put.qnt")).expect("a directory stands at the model's path");
+    let mut closed = 0;
     let outcome = generate_closing(
         &model,
         &top,
@@ -444,9 +445,11 @@ fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
         keep,
         |file| {
             crate::fixtures::close(file)?;
+            closed += 1;
             Err(std::io::Error::other("close failed"))
         },
     );
+    assert_eq!(closed, 1, "the model's close runs behind its failed read");
     assert_eq!(
         outcome,
         Err(format!(

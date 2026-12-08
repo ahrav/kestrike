@@ -425,7 +425,10 @@ fn read_trace(
     let mode = opened
         .metadata()
         .map(|status| status.permissions().mode() & 0o777);
-    let bytes = drained(opened, close);
+    let bytes = match mode {
+        Ok(_) => drained(opened, close),
+        Err(_) => close(opened).map(|()| Vec::new()),
+    };
     let (mode, bytes) = mode
         .and_then(|mode| bytes.map(|bytes| (mode, bytes)))
         .map_err(at(file))?;
