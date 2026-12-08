@@ -1879,8 +1879,8 @@ fn a_capacity_end_is_planned_beside_a_refused_end_whose_instance_another_entry_b
     capacity_end_beside(Refused::Taken);
 }
 
-/// `Plan::refused` names the stuck entries whose end has no instance to bind by shard in the view's order and,
-/// within a shard, by attach in entry order. On shard 1 two hosts outside the record's roles hold live entries
+/// `Plan::refused` names the stuck entries whose end has no instance to bind by rising shard number and, within
+/// a shard, by attach in entry order. On shard 1 two hosts outside the record's roles hold live entries
 /// that bind no instance, the higher-numbered host's entry ahead of the lower's; on shard 2 a third host holds
 /// one. The directory lists none of the three hosts, so no end has an instance to bind, and the context names
 /// the three entries stuck. The plan holds no `End` step, and its list reads shard 1's two entries in entry

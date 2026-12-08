@@ -22,14 +22,14 @@ static QUOTED: LazyLock<Regex> =
 
 const PRUNABLE: [&str; 4] = ["action", "def", "val", "pure def"];
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub(in crate::quint_check) struct Item<'t> {
     pub(in crate::quint_check) kind: &'t str,
     pub(in crate::quint_check) name: &'t str,
     pub(in crate::quint_check) lines: Vec<&'t str>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub(in crate::quint_check) struct Items<'t> {
     pub(in crate::quint_check) head: Vec<&'t str>,
     pub(in crate::quint_check) found: Vec<Item<'t>>,

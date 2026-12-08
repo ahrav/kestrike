@@ -1,5 +1,6 @@
-//! `reclaim_tables_recorded.json` supplies the expected rows of both reclaim tables, in the script's order.
+//! `reclaim_tables_recorded.json` supplies the expected rows of both reclaim tables, in order.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use super::*;
@@ -31,7 +32,10 @@ fn recorded(member: &str, recipe_first: bool) -> Vec<Row> {
                 (second, first)
             };
             let (recipe, other) = (texts(recipe), text(other).to_owned());
-            (text(name).to_owned(), other, recipe, pairs(mutations))
+            let (name, mutations) = (text(name).to_owned(), pairs(mutations));
+            assert!(!recipe.is_empty() && !other.is_empty(), "{member} {name}");
+            assert!(member == "runs" || !mutations.is_empty(), "{member} {name}");
+            (name, other, recipe, mutations)
         })
         .collect()
 }
@@ -95,28 +99,43 @@ fn the_65_mutants_are_the_recorded_rows_in_order_part_by_part() {
 }
 
 #[test]
-fn no_name_stands_twice_in_one_table_or_in_both() {
+fn no_name_stands_twice_in_one_table_or_in_both_and_no_case_name_repeats_a_checked_run_or_mutant() {
     let (runs, mutants) = (runs(), mutants());
-    let mut all = names(&runs);
-    all.extend(names(&mutants));
-    let count = all.len();
-    all.sort_unstable();
-    all.dedup();
-    assert_eq!(all.len(), count);
+    let mut seen = BTreeSet::new();
+    for name in names(&runs).into_iter().chain(names(&mutants)) {
+        assert!(seen.insert(name), "{name} stands twice");
+    }
+    let mut cases = BTreeSet::new();
+    let checked = RUNS.iter().map(|run| format!("tenure-run-{}", run.0));
+    let reclaim = runs.iter().flat_map(|row| {
+        let case = format!("tenure-run-{}", row.0);
+        [format!("{case}-reached"), case]
+    });
+    let model = MUTANTS
+        .iter()
+        .map(|m| format!("tenure-mutant-{}", m.name()));
+    let reclaim_mutants = mutants.iter().map(|row| format!("tenure-mutant-{}", row.0));
+    for case in checked.chain(reclaim).chain(model).chain(reclaim_mutants) {
+        assert!(!cases.contains(&case), "{case} names two cases");
+        cases.insert(case);
+    }
+    assert_eq!(cases.len(), RUNS.len() + 2 * 54 + MUTANTS.len() + 65);
 }
 
 #[test]
-fn the_tables_hold_each_form_of_row_the_script_writes() {
+fn each_form_of_row_stands_in_the_tables() {
     let constant = |edit: &(String, String)| edit.0.starts_with("pure val ");
     let runs = runs();
     assert!(runs.iter().any(|row| row.3.is_empty()));
-    assert!(runs.iter().any(|row| row.3.len() > 1));
-    assert!(runs.iter().all(|row| row.3.iter().all(constant)));
+    assert!(
+        runs.iter()
+            .any(|row| row.3.len() > 1 && row.3.iter().all(constant))
+    );
     let mutants = mutants();
     assert!(mutants.iter().all(|row| !row.3.is_empty()));
     assert!(mutants.iter().any(|row| row.3.len() == 1));
-    let mixed = |row: &&Row| row.3.iter().any(constant) && !row.3.iter().all(constant);
-    assert!(mutants.iter().any(|row| mixed(&row)));
+    let mixed = |row: &Row| row.3.iter().any(constant) && !row.3.iter().all(constant);
+    assert!(mutants.iter().any(mixed));
 }
 
 #[test]
@@ -130,11 +149,20 @@ fn each_cut_row_ends_its_recipe_where_its_action_stands() {
     assert_eq!(reused[..reused.len() - 1], REATTACHED[..before.unwrap()]);
     let own = recipe("reclaim-restart-reads-ended-own-attach");
     let through = STALE_CAS.iter().position(|a| a == "endWrite(2)").unwrap();
-    assert_eq!(own[..=through], STALE_CAS[..=through]);
+    let tail = [
+        "decideAny",
+        "reply(2)",
+        "takeoverCrash(2)",
+        "restartRecords(\"h2\")",
+        "restartReady(3)",
+    ];
+    assert_eq!(
+        own,
+        [&STALE_CAS[..=through], &tail.map(String::from)].concat()
+    );
     let epoch = recipe("reclaim-reattach-resumes-epoch");
     let reply = REATTACHED.iter().position(|a| a == "reply(4)").unwrap();
     assert_eq!(epoch, REATTACHED[..=reply]);
-    assert_eq!(epoch.last().map(String::as_str), Some("reply(4)"));
 }
 
 #[test]

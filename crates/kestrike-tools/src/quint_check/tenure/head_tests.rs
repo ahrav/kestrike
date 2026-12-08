@@ -105,13 +105,20 @@ fn the_recording_names_the_tree_s_blobs() {
             blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py")),
         ),
     ];
-    for document in [DOCUMENT, runs, reclaim, tables, cases, handoff] {
-        assert_eq!(recorded_tests::blobs(document).unwrap(), tree);
+    for (file, document) in [
+        ("head_recorded.json", DOCUMENT),
+        ("runs_recorded.json", runs),
+        ("reclaim_recorded.json", reclaim),
+        ("reclaim_tables_recorded.json", tables),
+        ("reclaim_cases_recorded.json", cases),
+        ("handoff_recorded.json", handoff),
+    ] {
+        assert_eq!(recorded_tests::blobs(document).unwrap(), tree, "{file}");
     }
 }
 
 #[test]
-fn the_recording_holds_the_twenty_tables_in_order_and_one_schedule_row_per_asked_name() {
+fn the_recording_holds_the_twenty_tables_in_order_and_eighty_three_schedule_rows() {
     let names: Vec<&str> = TABLES.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,
@@ -257,20 +264,20 @@ fn schedule_gives_the_recorded_scheduler_for_every_asked_name_in_each_state() {
     );
     let both = "restart-retires-recorded-holder";
     assert!(takeover.iter().any(|n| n == both) && restart.iter().any(|n| n == both));
-    for unlisted in ["restart-unlisted", "takeover-unlisted"] {
-        assert!(!restart.iter().chain(&takeover).any(|n| n == unlisted));
-        assert_eq!(schedule(unlisted), None, "{unlisted}");
+    for (stem, listed_in, other) in [
+        ("restart-skips-records", &restart, &takeover),
+        ("takeover-reread-after-timeout", &takeover, &restart),
+    ] {
+        assert!(listed_in.iter().any(|n| n == stem) && !other.iter().any(|n| n == stem));
+        let extension = format!("{stem}-unlisted");
+        for unlisted in [extension.as_str(), "restart-unlisted", "takeover-unlisted"] {
+            assert!(!restart.iter().chain(&takeover).any(|n| n == unlisted));
+            assert_eq!(schedule(unlisted), None, "{unlisted}");
+        }
     }
-    let mut required: Vec<&str> = restart
-        .iter()
-        .chain(&takeover)
-        .map(String::as_str)
-        .collect();
-    for mutant in &MUTANTS {
-        required.push(mutant.name());
-    }
-    required.extend_from_slice(&WITNESSES);
-    for name in required {
+    let listed = restart.iter().chain(&takeover).map(String::as_str);
+    let mutants = MUTANTS.iter().map(|mutant| mutant.name());
+    for name in listed.chain(mutants).chain(WITNESSES) {
         assert!(asked.contains(&name), "{name} is not asked");
     }
     assert!(asked.contains(&"safety"));
@@ -310,4 +317,11 @@ fn each_builder_gives_the_recorded_actions() {
             "arm[5]",
         ]
     );
+}
+
+#[test]
+fn a_mutant_table_with_a_row_of_no_replacement_is_refused() {
+    assert!(every_row_replaces(&MUTANTS));
+    let empty = mutant("empty", "NoEpochReuse", &[]);
+    assert!(!every_row_replaces(&[MUTANTS[0], empty]));
 }

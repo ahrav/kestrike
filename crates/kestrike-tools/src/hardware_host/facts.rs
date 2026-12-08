@@ -43,11 +43,8 @@ impl Kernel {
         page_size: i64,
         memlock: [libc::rlim_t; 2],
     ) -> Self {
-        let [system, node, release, version, machine] = uname;
-        let words = [system, node, release, version, machine, processor]
-            .map(|word| if word == "unknown" { Text::new() } else { word });
         Self {
-            words,
+            words: named(uname, processor),
             page_size,
             memlock: memlock.map(u64::cast_signed),
         }
@@ -61,9 +58,12 @@ impl Kernel {
     /// failure.
     pub fn read() -> io::Result<Self> {
         let uname = uname()?;
-        let [.., machine] = &uname;
-        let processor = machine.clone();
-        Ok(Self::new(uname, processor, page_size()?, memlock()?))
+        let processor = uname[4].clone();
+        Ok(Self {
+            words: named(uname, processor),
+            page_size: page_size()?,
+            memlock: memlock()?.map(u64::cast_signed),
+        })
     }
 
     pub fn release(&self) -> &Text {
@@ -82,6 +82,24 @@ impl Kernel {
     pub fn uname(&self) -> Text {
         Text::join(" ", &self.words)
     }
+
+    /// `words` reads `uname(2)` alone and returns the six words that [`Kernel::read`] holds: the
+    /// machine word again as the processor word, and each word `unknown` read as empty.
+    ///
+    /// # Errors
+    ///
+    /// `uname(2)` fails.
+    pub fn words() -> io::Result<[Text; 6]> {
+        let uname = uname()?;
+        let processor = uname[4].clone();
+        Ok(named(uname, processor))
+    }
+}
+
+fn named(uname: [Text; 5], processor: Text) -> [Text; 6] {
+    let [system, node, release, version, machine] = uname;
+    [system, node, release, version, machine, processor]
+        .map(|word| if word == "unknown" { Text::new() } else { word })
 }
 
 /// `uname` decodes the five `uname(2)` words as UTF-8, keeping each undecodable byte as a surrogate

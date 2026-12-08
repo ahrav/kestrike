@@ -126,6 +126,9 @@ fn command(run: &Run<'_>) -> Result<Vec<OsString>, Stop> {
     if run.release() {
         argv.push(OsString::from("--release"));
     }
+    if run.is_locked() {
+        argv.push(OsString::from("--locked"));
+    }
     argv.push(OsString::from("--no-run"));
     argv.push(OsString::from("--message-format=json"));
     Ok(argv)

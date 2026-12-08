@@ -8,7 +8,7 @@ use super::reduce::{entries, mutated, prune};
 use super::roots::{CONSTANT_BINDINGS, CONSTANTS};
 use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
-use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, forms};
+use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, Traces, forms};
 use crate::text::newlines;
 
 pub(super) const REPLAY_TEST: &str =
@@ -22,7 +22,7 @@ pub(in crate::quint_check) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: true,
+    binds_traces: Traces::Pending,
 };
 
 fn model(path: &Path) -> Result<String, Refusal> {
