@@ -104,7 +104,7 @@ fn a_file_that_cannot_be_read_is_a_crash_that_names_it() {
     let scratch = Scratch::new("read-json");
     fs::write(scratch.0.join("target.json"), "{\"x\": 1}").unwrap();
     let rows = recorded_rows("read_json");
-    assert_eq!(rows.len(), 32);
+    assert_eq!(rows.len(), 33);
     assert_eq!(READ_DEPTH, 256);
     let mut deep = Vec::new();
     for row in rows {
@@ -134,8 +134,9 @@ fn a_file_that_cannot_be_read_is_a_crash_that_names_it() {
                     (_, Some(rest)) => PathBuf::from(format!("/{}/{rest}", scratch.0.display())),
                     _ => scratch.0.join(opened),
                 };
-                let repr = Text::from_os(full.as_os_str()).repr();
-                let named = script.replace(&format!("'{opened}'"), &repr);
+                let repr = crate::python::repr_3_9(&Value::String(Text::from_os(full.as_os_str())));
+                let quoted = crate::python::repr_3_9(&Value::String(Text::from(opened)));
+                let named = script.replace(&quoted, &repr);
                 assert_eq!(reason, named, "{}", case(row));
             }
             continue;
@@ -391,4 +392,19 @@ fn a_failed_close_outranks_every_outcome_but_a_directorys() {
         Err(Unread::System(eio))
     );
     assert_eq!(closed_over(refused.clone(), Ok(())), refused);
+}
+
+#[test]
+fn the_longest_number_is_counted_outside_strings() {
+    use super::shared::{NUMBER_BYTES, longest_number};
+    for (text, bytes) in [
+        ("[]", 0),
+        ("[1, 22, -3.5e+10]", 8),
+        ("\"123456789\"", 0),
+        ("{\"12345\": 1.25, \"\\\"99999\": 7}", 4),
+        ("0.0000000000", 12),
+    ] {
+        assert_eq!(longest_number(text), bytes, "{text}");
+    }
+    assert_eq!(NUMBER_BYTES, 999_999_000);
 }

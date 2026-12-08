@@ -60,7 +60,7 @@ fn a_record_is_refused_by_its_first_failing_rule() {
 #[test]
 fn a_lane_credits_only_under_the_complete_expected_identity() {
     let rows = recorded_rows("identity_gap");
-    assert_eq!(rows.len(), 84);
+    assert_eq!(rows.len(), 87);
     for row in rows {
         let [receipt, expected] = args(row) else {
             panic!("{}: a receipt and the expected identity", case(row))

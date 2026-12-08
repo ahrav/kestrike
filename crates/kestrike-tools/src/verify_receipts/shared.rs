@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
-use crate::paths;
 use crate::text::{is_space, text};
+use crate::{paths, python};
 
 pub const READ_LIMIT: u64 = 1 << 30;
 
@@ -83,7 +83,7 @@ fn system(error: &io::Error, name: Option<&str>) -> String {
 pub(super) fn read_at_most(mut file: &File, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let mut input = Read::take(&mut file, limit.saturating_add(1));
     let mut data = Vec::new();
-    let mut chunk = [0u8; 1 << 16];
+    let mut chunk = [0u8; 8192];
     loop {
         let count = match input.read(&mut chunk) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -149,6 +149,26 @@ pub(super) fn depth(text: &str) -> usize {
     deepest
 }
 
+pub(super) const NUMBER_BYTES: usize = 999_999_000;
+
+/// `longest_number` is the length of the longest run of the bytes a JSON number holds, outside
+/// strings.
+pub(super) fn longest_number(text: &str) -> usize {
+    let (mut run, mut longest, mut string, mut escape) = (0usize, 0usize, false, false);
+    for byte in text.bytes() {
+        let numeric = !string && matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E');
+        run = if numeric { run + 1 } else { 0 };
+        longest = longest.max(run);
+        match byte {
+            _ if escape => escape = false,
+            b'\\' if string => escape = true,
+            b'"' => string = !string,
+            _ => (),
+        }
+    }
+    longest
+}
+
 /// `spelled` is `path` in the form of [`paths::pure_bytes`], the form in which Python's `pathlib`
 /// opens a path.
 pub(super) fn spelled(path: &Path) -> PathBuf {
@@ -174,7 +194,7 @@ pub fn read_json(path: &Path) -> Result<Value, Crash> {
     let shown = Text::from_os(path.as_os_str());
     let crash = |reason: &str| Crash(text!("unreadable ", shown, ": ", *reason));
     let opened = spelled(path);
-    let name = Text::from_os(opened.as_os_str()).repr();
+    let name = python::repr_3_9(&Value::String(Text::from_os(opened.as_os_str())));
     let named = |error: &io::Error| crash(&system(error, Some(&name)));
     let file = File::open(&opened).map_err(|error| named(&error))?;
     let read = read_at_most(&file, READ_LIMIT);
@@ -185,6 +205,11 @@ pub fn read_json(path: &Path) -> Result<Value, Crash> {
     };
     let bytes = bytes.ok_or_else(|| crash(&format!("it holds more than {READ_LIMIT} bytes")))?;
     let text = str::from_utf8(&bytes).map_err(|error| crash(&error.to_string()))?;
+    if longest_number(text) > NUMBER_BYTES {
+        return Err(crash(&format!(
+            "it holds a number of more than {NUMBER_BYTES} bytes"
+        )));
+    }
     let value = json::try_parse(text)
         .map_err(|unfit| crash(&unfit.to_string()))?
         .map_err(|error| crash(&error.to_string()))?;
