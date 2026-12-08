@@ -88,11 +88,13 @@ fn the_recording_names_the_tree_s_blobs() {
     let reclaim = include_str!("reclaim_recorded.json");
     let tables = include_str!("reclaim_tables_recorded.json");
     let cases = include_str!("reclaim_cases_recorded.json");
+    let handoff = include_str!("handoff_recorded.json");
     recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "tables").unwrap();
     recorded_tests::rows(runs, &SCRIPT_BLOB, "values").unwrap();
     recorded_tests::rows(reclaim, &SCRIPT_BLOB, "values").unwrap();
     recorded_tests::rows(tables, &SCRIPT_BLOB, "runs").unwrap();
     recorded_tests::rows(cases, &SCRIPT_BLOB, "reclaim").unwrap();
+    recorded_tests::rows(handoff, &SCRIPT_BLOB, "cases").unwrap();
     let tree = [
         (
             "quint/tenure_check.py".to_owned(),
@@ -103,7 +105,7 @@ fn the_recording_names_the_tree_s_blobs() {
             blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py")),
         ),
     ];
-    for document in [DOCUMENT, runs, reclaim, tables, cases] {
+    for document in [DOCUMENT, runs, reclaim, tables, cases, handoff] {
         assert_eq!(recorded_tests::blobs(document).unwrap(), tree);
     }
 }
