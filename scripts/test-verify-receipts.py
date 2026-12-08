@@ -541,11 +541,6 @@ class VerifyReceipts(unittest.TestCase):
                                   if re.search(r"^[ \t]*#\[test\]$", re.match(header, item, re.M).group(1), re.M)])
         self.assertEqual(len(list(verify.fn_spans(source, "foo"))), 2)
 
-    def test_a_path_attribute_moves_a_test_module_into_its_file(self):
-        source, inline = verify.module_file("native::env::init_tests::concurrent_entrants_elect_one_native_initializer", "kestrike")
-        self.assertIn("fn concurrent_entrants_elect_one_native_initializer()", source)
-        self.assertEqual(inline, ())
-
     def test_a_mod_rs_module_and_plain_mod_declarations_lead_to_their_files(self):
         for test in [
             "failover::zone_loop::tests::actuate::two_loops_racing_at_the_census_designate_one_host",

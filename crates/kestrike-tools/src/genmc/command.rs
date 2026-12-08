@@ -8,7 +8,8 @@
 //! `config` trusts the directory `--evidence` names, which [`check_config`] reads by name: it asks for
 //! the type of `cargo-config.json` there and then opens that name again. `identity` trusts the directory
 //! `--toolchain` names and the paths its record gives, which it reads, hashes and starts by name, and the
-//! directory `--evidence` names, which it makes and writes.
+//! directory `--evidence` names, which it makes and writes. `judge` trusts the directories `--evidence`
+//! and `--toolchain` name: it reads both by name and writes into the first by name.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -117,7 +118,9 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// fault on `err`, 2 with the message of a refusal, a missing key or an operating-system error (a failed
 /// lookup, listing, open, read or directory creation) on `err`, and 1 with
 /// one message on `err` for an [`Error`] of another variant, each message ending in one line feed.
-/// `identity` and `judge` start their children with `environ`. `judge` returns the report's code with
+/// `identity` and `judge` start their children with `environ`, and `judge` records `GITHUB_RUN_ID`,
+/// `GITHUB_RUN_ATTEMPT` and `GITHUB_JOB` from it in the receipt's `ci` member, `null` for an unset name.
+/// `judge` returns the report's code with
 /// the report's line on `out` and, where the report holds a reason, `judge-genmc: <reason>` on `err`. A
 /// failed write to `out` puts its error on `err`, and a failed write to either stream returns 120.
 pub(crate) fn command(

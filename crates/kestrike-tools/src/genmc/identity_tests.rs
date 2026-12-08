@@ -1,8 +1,8 @@
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -14,7 +14,7 @@ use crate::fixtures::tests::script;
 use crate::genmc::command::command;
 use crate::genmc::refusal::{Error, parse_json};
 use crate::json::{self, Object, Value};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
@@ -245,11 +245,14 @@ fn expected_entries(names: &Object, places: &Places) -> Object {
 /// another mode.
 pub(crate) fn place(path: &Path, spec: &Value, places: &Places) {
     let parent = path.parent().expect("a placed file has a parent");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .expect("the parents are made");
+    let mut missing: Vec<&Path> = parent
+        .ancestors()
+        .take_while(|ancestor| fs::symlink_metadata(ancestor).is_err())
+        .collect();
+    missing.reverse();
+    for ancestor in missing {
+        private_dir(ancestor).expect("the parents are made");
+    }
     if let Value::Object(form) = spec {
         if let Some(target) = form.get("link") {
             let target = PathBuf::from(OsString::from_vec(bytes(target, places, false)));
@@ -264,10 +267,7 @@ pub(crate) fn place(path: &Path, spec: &Value, places: &Places) {
             return;
         }
         if form.get("directory").is_some() {
-            DirBuilder::new()
-                .mode(0o700)
-                .create(path)
-                .expect("the directory is made");
+            private_dir(path).expect("the directory is made");
             if let Some(mode) = form.get("mode") {
                 let mode = count(mode);
                 assert!(
@@ -519,12 +519,12 @@ fn entered(row: &Object, parent: Option<&Path>) -> Option<Run> {
 }
 
 /// `separable` holds where `path` can stand as one entry of a `PATH`.
-fn separable(path: &Path) -> bool {
+pub(crate) fn separable(path: &Path) -> bool {
     !path.as_os_str().as_bytes().contains(&b':')
 }
 
-/// `held_open` returns the path, open file, and initial bytes for each regular file it can open directly
-/// under `evidence`.
+/// `held_open` returns the path, the open file and the bytes read through it for each regular file it can
+/// open directly under `evidence`, the file rewound to its start.
 fn held_open(evidence: &Path) -> Vec<(PathBuf, File, Vec<u8>)> {
     let Ok(listed) = fs::read_dir(evidence) else {
         return Vec::new();
@@ -533,23 +533,24 @@ fn held_open(evidence: &Path) -> Vec<(PathBuf, File, Vec<u8>)> {
     for entry in listed {
         let path = entry.expect("the evidence lists").path();
         let regular = fs::symlink_metadata(&path).is_ok_and(|status| status.is_file());
-        if regular && let Ok(file) = File::open(&path) {
-            let bytes = fs::read(&path).expect("a seeded evidence file reads");
+        if regular && let Ok(mut file) = File::open(&path) {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut file, &mut bytes).expect("a seeded evidence file reads");
+            io::Seek::rewind(&mut file).expect("the held descriptor rewinds");
             held.push((path, file, bytes));
         }
     }
     held
 }
 
-/// `overwritten` returns a seeded path when reading the path fails or yields different bytes, and the
-/// held descriptor also yields bytes different from the seed.
+/// `overwritten` returns each seeded path whose held descriptor now reads bytes other than the seed's;
+/// the comparison follows the original file across renames and detects changes to its final contents.
 fn overwritten(seeded: Vec<(PathBuf, File, Vec<u8>)>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for (path, mut file, bytes) in seeded {
-        let now = fs::read(&path).ok();
-        let mut old = Vec::new();
-        io::Read::read_to_end(&mut file, &mut old).expect("the held descriptor reads");
-        if now.as_ref() != Some(&bytes) && old != bytes {
+        let mut now = Vec::new();
+        io::Read::read_to_end(&mut file, &mut now).expect("the held descriptor reads");
+        if now != bytes {
             found.push(path);
         }
     }
@@ -569,21 +570,37 @@ fn restore(top: &Path, files: &[(&str, &Value)]) {
     }
 }
 
-/// `unnest` removes each planted file more than 64 components deep and its ancestor directories deeper
-/// than 64 components, by path and from the deepest up, and leaves the directory at depth 64 for the
-/// scratch cleanup.
+/// `unnest` removes each planted file more than 64 components deep during the scan. It collects the
+/// planted directories and the ancestors deeper than 64 components in one list, sorts the list deepest
+/// first and by path, drops the duplicates, and calls `remove_dir` in that order, so the directory at
+/// depth 64 stays for the scratch cleanup.
 fn unnest(top: &Path, files: &[(&str, &Value)]) {
+    let mut directories: Vec<PathBuf> = Vec::new();
     for (name, _) in files {
-        let parts: Vec<Component<'_>> = Path::new(name).components().collect();
-        if parts.len() <= 64 {
+        let parts = Path::new(name).components().count();
+        if parts <= 64 {
             continue;
         }
-        let mut path = top.join(name);
-        fs::remove_file(&path).expect("the deep file is removed");
-        for _ in 64..parts.len() - 1 {
-            path.pop();
-            fs::remove_dir(&path).expect("a level of the deep chain is removed");
+        let path = top.join(name);
+        let status = fs::symlink_metadata(&path).expect("the deep entry has a status");
+        if status.is_dir() {
+            directories.push(path.clone());
+        } else {
+            fs::remove_file(&path).expect("the deep file is removed");
         }
+        let mut ancestor = path;
+        for _ in 64..parts - 1 {
+            ancestor.pop();
+            directories.push(ancestor.clone());
+        }
+    }
+    directories.sort_unstable_by(|left, right| {
+        let depth = |path: &PathBuf| path.components().count();
+        depth(right).cmp(&depth(left)).then_with(|| left.cmp(right))
+    });
+    directories.dedup();
+    for directory in directories {
+        fs::remove_dir(&directory).expect("a level of the deep chain is removed");
     }
 }
 
@@ -600,7 +617,7 @@ pub(crate) fn ended(outcome: &Object, places: &Places) -> Ended {
 }
 
 /// `edited` applies the recorded edits, which rename the program in the recorded usage text.
-pub(crate) fn edited(text: &[u8]) -> Vec<u8> {
+fn edited(text: &[u8]) -> Vec<u8> {
     let mut text = String::from_utf8(text.to_vec()).expect("a usage text is UTF-8");
     for edit in items(at(members(at(&RECORDED, "recorded")), "edits")) {
         let pair = items(edit);
@@ -631,11 +648,8 @@ enum Outcome {
     Unreplayed(String),
 }
 
-/// `replay` holds the entry's streams and exit to the recorded ones outside the row's stated difference,
-/// its standard error to the row's `line` where it records one, and the evidence it leaves to the
-/// recorded `after`, unless `differs` is `"v"` and `entry.after` exists; then `replay` uses
-/// `entry.after`. A row of letter `"v"` holds where the entry gives the row's `entry` and that differs
-/// from the script's outcome in its exit, a stream or the evidence left.
+/// A row of letter `"v"` passes only where the entry's outcome differs from the script's recorded one in
+/// its exit status, stdout, stderr, or the evidence left after execution.
 fn replay(row: &Object, parent: Option<&Path>) -> Outcome {
     let name = utf8(at(row, "name"));
     let Some(Run {
@@ -781,14 +795,6 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(utf8(at(head, "commit")).len(), 40);
     assert_eq!(utf8(at(head, "release")), "3.9.25");
     assert_eq!(utf8(at(head, "locale")), "en_US.UTF-8");
-    let scripts = members(at(head, "scripts"));
-    for script in [
-        "scripts/judge-genmc.py",
-        "scripts/judge-rc11.py",
-        "scripts/hit-gate.py",
-    ] {
-        assert_eq!(utf8(at(scripts, script)).len(), 40, "{script}");
-    }
     assert!(utf8(at(head, "command")).contains("--no-replace-objects"));
     let differs = members(at(head, "differs"));
     let mut names: Vec<&str> = Vec::new();
@@ -826,8 +832,9 @@ fn the_document_names_the_blob_of_each_script_the_tree_holds() {
         assert_eq!(
             utf8(at(scripts, script)),
             entry_blob(&top, script),
-            "{script} differs from the blob the rows ran beside {RECORDED_SCRIPT}; read the change against \
-             its row of Rules held twice in docs/agents/tools.md"
+            "{script} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
+             the change against the rows it touches and, where they still hold, pin its new blob in this \
+             case as a literal, leaving the document's head as recorded"
         );
     }
 }
@@ -997,15 +1004,40 @@ fn digest_of_refuses_an_empty_block() {
 }
 
 #[test]
+fn unnest_removes_two_files_of_one_deep_directory_and_a_deep_directory() {
+    let scratch = Scratch::new("genmc-identity-unnest");
+    let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    let places = Places::new(&top);
+    let deep = vec!["d"; 69].join("/");
+    let names = [
+        format!("{deep}/a.rs"),
+        format!("{deep}/b.rs"),
+        format!("{deep}/e"),
+    ];
+    let file = Value::String("deep\n".into());
+    let mut directory = Object::new();
+    directory.insert("directory", Value::Bool(true));
+    let directory = Value::Object(directory);
+    let specs = [&file, &file, &directory];
+    for (name, spec) in names.iter().zip(specs) {
+        place(&top.join(name), spec, &places);
+    }
+    let files: Vec<(&str, &Value)> = names.iter().map(String::as_str).zip(specs).collect();
+    unnest(&top, &files);
+    let kept = top.join(vec!["d"; 64].join("/"));
+    let left: Vec<_> = fs::read_dir(&kept)
+        .expect("the directory at depth 64 stays")
+        .collect();
+    assert!(left.is_empty(), "the deep chain is removed: {left:?}");
+}
+
+#[test]
 fn a_top_with_a_colon_is_refused_and_one_without_is_taken() {
     assert!(!separable(Path::new("/scratch/a:b/top")));
     assert!(separable(Path::new("/scratch/a b'\"\u{e9}/top")));
     let scratch = Scratch::new("genmc-identity-colon");
     let parent = scratch.0.join("a:b");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&parent)
-        .expect("the parent is made");
+    private_dir(&parent).expect("the parent is made");
     let row = rows()
         .find(|row| utf8(at(row, "name")) == "admitted")
         .expect("the document records the admitted row");
@@ -1022,7 +1054,7 @@ fn a_top_with_a_colon_is_refused_and_one_without_is_taken() {
 /// # Panics
 ///
 /// `panic_words` panics when `caught` is `Ok(_)`.
-fn panic_words<T>(caught: std::thread::Result<T>) -> String {
+pub(crate) fn panic_words<T>(caught: std::thread::Result<T>) -> String {
     let Err(payload) = caught else {
         panic!("the call panics");
     };
@@ -1055,10 +1087,7 @@ fn the_observer_refuses_a_special_file_and_a_root_link_out_of_the_top() {
     let scratch = Scratch::new("genmc-identity-observer");
     let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
     let evidence = top.join("evidence");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&evidence)
-        .expect("the evidence is made");
+    private_dir(&evidence).expect("the evidence is made");
     assert_eq!(listing(&evidence, &top), Value::Object(Object::new()));
     crate::genmc::case::tests::socket_at(&evidence.join("s"));
     let observed = std::panic::catch_unwind(|| listing(&evidence, &top));
@@ -1087,10 +1116,7 @@ fn the_observer_refuses_a_special_file_and_a_root_link_out_of_the_top() {
 fn rows_replay_under_a_top_whose_path_needs_quoting() {
     let scratch = Scratch::new("genmc-identity-quoted");
     let parent = scratch.0.join("a b'\"\u{e9}");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&parent)
-        .expect("the parent is made");
+    private_dir(&parent).expect("the parent is made");
     for name in ["admitted", "evidence-link-at-identity"] {
         let row = rows()
             .find(|row| utf8(at(row, "name")) == name)

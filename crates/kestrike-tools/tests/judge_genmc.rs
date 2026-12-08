@@ -6,17 +6,16 @@
 //! action in `sh` and at the exec, ahead of the root's own handler.
 
 use std::fs::{self, File, Permissions};
-use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use kestrike_tools::json::{Value, parse_unique};
+use kestrike_tools::json::parse_unique;
 
-use crate::genmc_declaration::{ROOT, Scratch};
-use crate::pre_push_checks::file_size::started;
+use crate::genmc_declaration::{DECLARATION, ROOT, Scratch, array, member, read_repo, string};
+use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
 use crate::restart::bounded;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -25,9 +24,6 @@ const WITHIN: Duration = Duration::from_secs(120);
 /// `SIZE` is the length of the file size case's output file and the limited arm's soft file size
 /// limit, in bytes.
 const SIZE: u64 = 1 << 20;
-/// `ROOM` is the headroom above `SIZE`, in bytes, that the file size case requires of the test
-/// process's soft file size limit before either arm runs.
-const ROOM: u64 = 1 << 16;
 
 fn ran(args: &[&str]) -> Output {
     let mut command = Command::new(BINARY);
@@ -39,20 +35,10 @@ fn ran(args: &[&str]) -> Output {
 /// `declared` returns the `options` of `verification/genmc/expected.json`, each ending in a line
 /// feed.
 fn declared() -> String {
-    let path = ROOT.join("verification/genmc/expected.json");
-    let text = fs::read_to_string(&path).expect("the declaration reads");
-    let Value::Object(declaration) = parse_unique(&text).expect("the declaration is JSON") else {
-        panic!("the declaration is an object");
-    };
-    let Some(Value::Array(options)) = declaration.get("options") else {
-        panic!("the declaration's options are a list");
-    };
-    let lines: Vec<String> = options
+    let declaration = parse_unique(&read_repo(DECLARATION)).expect("the declaration is JSON");
+    let lines: Vec<String> = array(member(&declaration, "options"))
         .iter()
-        .map(|option| match option {
-            Value::String(text) => format!("{text}\n"),
-            other => panic!("an option is a string, not {other:?}"),
-        })
+        .map(|option| format!("{}\n", string(option)))
         .collect();
     assert!(!lines.is_empty(), "the declaration names an option");
     lines.concat()
@@ -72,10 +58,10 @@ fn options_prints_the_declared_options_and_exits_0() {
     );
 }
 
-/// A word outside the five commands is the parser's usage fault; the same run with `cases` and the
-/// profile `pr` is the control arm, which exits 0.
+/// A word that names no command is the parser's usage fault, whose last line lists the choices; the
+/// same run with `cases` and the profile `pr` is the control arm, which exits 0.
 #[test]
-fn a_word_outside_the_five_commands_exits_2() {
+fn a_word_that_names_no_command_exits_2() {
     let out = ran(&["nonesuch", "--profile", "pr"]);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(
@@ -87,10 +73,12 @@ fn a_word_outside_the_five_commands_exits_2() {
     let fault = "\njudge-genmc: error: argument command: invalid choice: 'nonesuch' (choose from ";
     let choices = stderr
         .split_once(fault)
-        .map(|(_, choices)| choices)
+        .and_then(|(_, choices)| choices.strip_suffix(")\n"))
+        .filter(|choices| !choices.contains('\n'))
         .unwrap_or_else(|| panic!("{stderr}"));
+    let choices: Vec<&str> = choices.split(", ").collect();
     for word in ["options", "cases", "identity", "config", "judge"] {
-        assert!(choices.contains(&format!("'{word}'")), "{stderr}");
+        assert!(choices.contains(&format!("'{word}'").as_str()), "{stderr}");
     }
     let control = ran(&["cases", "--profile", "pr"]);
     assert_eq!(
@@ -117,23 +105,25 @@ fn appended(out: &Path, limit: Option<u64>) -> Output {
 /// Each arm makes a file of `SIZE` zero bytes of mode 0600 and hands it to [`appended`]. Under a
 /// soft file size limit of `SIZE` the help's write returns `EFBIG` where the root has caught SIGXFSZ,
 /// and the binary exits 120 with the failed write's line; under the test process's own limit the
-/// binary exits 0 and the help follows the zero bytes. A soft limit below `SIZE + ROOM` fails the
-/// case before the first file is made.
+/// binary exits 0 and the bytes of a piped `-h` run follow the zero bytes. A soft limit below
+/// `SIZE + length`, where `length` is the piped help's byte count, fails the test before file
+/// creation.
 #[test]
 fn help_past_the_file_size_limit_exits_120_and_within_it_exits_0() {
-    let mut bounds = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
-    assert_eq!(read, 0, "{}", io::Error::last_os_error());
-    assert!(
-        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= SIZE + ROOM,
-        "the soft file size limit of {} bytes is below the {} bytes of the control arm",
-        bounds.rlim_cur,
-        SIZE + ROOM
+    let piped = ran(&["-h"]);
+    assert_eq!(
+        (piped.status.code(), piped.stderr.len()),
+        (Some(0), 0),
+        "{}",
+        String::from_utf8_lossy(&piped.stderr)
     );
+    assert!(
+        piped.stdout.starts_with(b"usage: judge-genmc [-h] "),
+        "{}",
+        String::from_utf8_lossy(&piped.stdout)
+    );
+    let length = u64::try_from(piped.stdout.len()).expect("the help's length fits a u64");
+    soft_file_size_at_least(SIZE + length);
     let scratch = Scratch::new("judge");
     for (name, limit) in [("limited", Some(SIZE)), ("control", None)] {
         let path = scratch.path().join(name);
@@ -164,8 +154,10 @@ fn help_past_the_file_size_limit_exits_120_and_within_it_exits_0() {
             );
         } else {
             assert_eq!((out.status.code(), stderr), (Some(0), String::new()));
-            let help = std::str::from_utf8(help).expect("the help is UTF-8");
-            assert!(help.starts_with("usage: judge-genmc [-h] "), "{help}");
+            assert_eq!(
+                String::from_utf8_lossy(help),
+                String::from_utf8_lossy(&piped.stdout)
+            );
         }
     }
 }

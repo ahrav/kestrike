@@ -68,6 +68,24 @@ fn full() -> Vec<u8> {
     vec![b'x'; usize::try_from(LIMIT).expect("the limit fits usize")]
 }
 
+/// `soft_file_size_at_least` panics unless the test process's soft file size limit is unlimited or at
+/// least `bytes`, naming both figures, so a case that grows a file to `bytes` fails on the limit
+/// before it writes.
+pub(crate) fn soft_file_size_at_least(bytes: u64) {
+    let mut bounds = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
+    assert_eq!(read, 0, "getrlimit: {}", io::Error::last_os_error());
+    assert!(
+        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= bytes,
+        "the soft file size limit of {} bytes is below the {bytes} bytes the case writes",
+        bounds.rlim_cur
+    );
+}
+
 fn at_limit(path: &Path) {
     fs::write(path, full()).expect("the file is written");
 }
