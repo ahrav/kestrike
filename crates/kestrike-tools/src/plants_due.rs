@@ -119,7 +119,8 @@ fn normpath(path: &str) -> String {
 }
 
 /// `named` returns each test target of the library in `tree` as Cargo names it, the object
-/// `bash scripts/tool.sh plant-runner roots --cargo=<cargo> <tree> crates/kestrike` prints: each
+/// `bash <top>/scripts/tool.sh plant-runner roots --cargo=<cargo> <tree> crates/kestrike`
+/// prints, started in the checkout `top`: each
 /// target's name with its root and whether the walk starts there. The command reads the null
 /// device and writes its diagnostics to this process's standard error. `named` returns
 /// `Ok(None)` where the command exits other than 0.
@@ -128,9 +129,11 @@ fn normpath(path: &str) -> String {
 ///
 /// `named` returns an error where the command cannot start or its output on exit 0 is no UTF-8
 /// JSON value.
-fn named(tree: &Path, cargo: &str) -> Result<Option<Value>, String> {
+fn named(top: &Path, tree: &Path, cargo: &str) -> Result<Option<Value>, String> {
     let run = Command::new("bash")
-        .args(["scripts/tool.sh", "plant-runner", "roots"])
+        .arg(top.join("scripts/tool.sh"))
+        .args(["plant-runner", "roots"])
+        .current_dir(top)
         .arg(format!("--cargo={cargo}"))
         .arg(tree)
         .arg(LIBRARY)
@@ -386,7 +389,7 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
     let mut changed: Vec<&str> = listed.split('\0').collect();
     changed.pop();
     let store = store(top);
-    let roots = named(top, cargo)?;
+    let roots = named(top, top, cargo)?;
     let mut proofs: Vec<Vec<Place>> = Vec::new();
     for plant in &store {
         proofs.push(vec![place(plant, top, roots.as_ref())?]);
@@ -405,7 +408,7 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
             let tree = before
                 .canonicalize()
                 .map_err(|error| format!("{}: {error}", before.display()))?;
-            let base_roots = named(&tree, cargo)?;
+            let base_roots = named(top, &tree, cargo)?;
             for (at, plant) in store.iter().enumerate() {
                 let was = place(plant, &tree, base_roots.as_ref())?;
                 let now = &proofs[at][0];
