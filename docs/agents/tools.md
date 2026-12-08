@@ -627,15 +627,19 @@ The ends:
   clock reads the limit, so an end that a reading sees complete is clean whatever the clock reads
   then. The tool can run past the limit by the wait's own pauses, about 2 ms (the poll's timeout is
   rounded up to whole milliseconds, so a remainder under a millisecond waits one, and a pause of up
-  to 1 ms between two readings can pass the limit), by the scheduler's delay, and by the time a
-  watch takes to read a large capture ahead of the clock's reading. The supervisor writes that
+  to 1 ms between two readings can pass the limit), and by the scheduler's delay. A reader thread
+  for each stream reads the tool's output, so a read that the kernel holds behind a stalled
+  writer, as one that sits in `splice` from an empty socket into the pipe, delays no reading of
+  the clock and no stop. The supervisor writes that
   line to its standard error, then the tool's standard output whole to its own, and exits with the
   tool's exit code, whatever it is.
 - Every other end behind a start writes nothing to standard output and one line
   `bounded-start: <reason>` of at most 4,096 bytes to standard error, and exits 125: the limit passed;
   standard output passed `--bytes`;
   standard error held a byte behind its first line feed or a 4,097th byte; the leader exited while a
-  process it started holds a stream open; a read, a poll or the wait failed; the supervisor's standard
+  process it started holds a stream open; the leader exited and a stream whose pipe reports no
+  writer was not read to its end within 10 seconds; a read, a poll or the wait failed; a reader
+  thread could not start, panicked, or did not end within 10 seconds behind the stop; the supervisor's standard
   input polled readable, at its end or with a byte, at any poll up to the leader's exit, also behind
   the end of both streams; the tool was ended by a signal; the supervisor took
   SIGHUP, SIGINT or SIGTERM up to the stop's return; another waiter reaped the leader, behind which
@@ -648,12 +652,16 @@ The ends:
   `SA_NOCLDWAIT`; a SIGXFSZ that cannot be caught; a `--seconds` that is
   not above zero, or that the monotonic clock cannot add to its reading; a `--bytes` below zero, or of
   `isize::MAX` or more, which no capture holds; a tool
-  named `bounded-start`; a capture buffer that cannot be reserved; a signal the supervisor took
-  ahead of the start (`took signal <n>`); a host that refuses `pidfd_open` on the supervisor's own
-  id, or that lets the open through and refuses through that descriptor the wait the group stop
-  makes first (`waitid` with `WEXITED | WNOWAIT | WNOHANG`, whose answer `ECHILD` shows the
-  host's support), where the group stop could signal nothing; a probe whose open fails refuses
-  with the open's error, whatever the error; a start that failed, as for a
+  named `bounded-start`; a capture whose buffers or wake socket cannot be made; a signal the supervisor took
+  ahead of the start (`took signal <n>`); a probe of the group stop that does not show the host's
+  support. For the probe the supervisor forks a child whose only call is `_exit`, waits by the
+  child's id until it has ended, opens a process descriptor on it and makes through that
+  descriptor the wait the group stop makes first (`waitid` with `WEXITED | WNOWAIT | WNOHANG`).
+  Only the answer that the child has ended passes. A fork, an open or a wait that fails refuses
+  with its error, whatever the error; the answer `ECHILD`, which the group stop would read as a
+  reap by another waiter and behind which it signals nothing, refuses, and so do the answer of a
+  running child and a child that another waiter reaped. The supervisor reaps the child on every
+  path. Further refusals: a start that failed, as for a
   program path that names no file; a standard input that polls readable ahead of the start, as the
   null device, a
   pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
@@ -665,14 +673,22 @@ The ends:
   reads from the signal record itself.
 
 Between two readings of the leader's state, at most 20 ms apart, the supervisor waits in `poll` on
-both pipes and its standard input, reads each pipe as its bytes arrive, up to 32 reads of a pipe
-between two looks at its standard input and its signal record, and returns to the leader at once
-when a pipe reaches its end or the clock reads the limit. Behind the leader's exit, a pipe whose
-read end does not report `POLLHUP` still has a writer, which ends the start as a held stream; a pipe
-that reports it is read to its end, and a read of it that returns `WouldBlock` while it is open and
-empty shows a writer that reopened it, which ends the start as a held stream too, unless the same
+its standard input and on the socket through which a reader thread reports, and returns to the
+leader at once when a stream reaches its end or the clock reads the limit. One reader thread for
+each stream, started behind the spawn with SIGHUP, SIGINT and SIGTERM blocked, waits in `poll` on
+its pipe and reads it as its bytes arrive, up to 32 reads between two looks at the start's end.
+The supervisor's own thread reads neither pipe: a read of a pipe waits for the pipe's lock, which
+a writer holds while the kernel copies into the pipe, and a poll does not. Behind the leader's
+exit, a pipe whose read end does not report `POLLHUP` still has a writer, which ends the start as
+a held stream; the supervisor's thread and the pipe's reader each make that poll, the reader
+ahead of every batch of reads. A pipe that reports `POLLHUP` is read to its end: the reader takes
+the count of bytes the pipe holds at its first such poll, and a read that returns a byte past
+that count, or `WouldBlock` while the pipe is open and empty, shows a writer that reopened the
+pipe, which ends the start as a held stream too, unless the same
 watch records a cut (the requester's close or byte, or the other stream's bound), whose reason
-stands. The limit, the
+stands. The wait for both streams' end behind the exit runs outside the limit and lasts at most
+10 seconds from the reading that found the exit; at that bound the start ends with a reason that
+names the unread stream. The limit, the
 requester's end and a signal take effect once
 the spawn has returned: the time the kernel takes to start the program counts toward the limit and
 is watched by nothing.
@@ -686,7 +702,12 @@ outside the stop, and so is a member of the group that the supervisor may not si
 set-user-ID program it started: the leader's reap shows the leader's end alone, so a requester
 starts through the supervisor only tools that keep its credentials. The supervisor signals nothing else, waits for no stream's end behind the kill, and
 sends nothing behind the reap. A stop that fails or a leader still unreaped behind the reap's 10
-seconds is named in the reason, which then says that the session may still run.
+seconds is named in the reason, which then says that the session may still run. Behind the stop
+the supervisor joins its reader threads. A reader inside a read that the kernel holds returns
+when the writer that holds the pipe's lock ends, as it does with the group; where a writer
+outside the stop holds the lock, the supervisor waits 10 seconds for both readers, leaves the
+unfinished thread and names it in the reason: a start that leaves a reader thread behind exits
+125, also where the tool exited by itself with both streams whole.
 
 The exit 125 is one that no constant of the crate and no launcher returns; a tool that passes a child's
 status on can, and the prefix `bounded-start: ` tells the two apart. A tool whose own one line opens
@@ -706,8 +727,11 @@ makes it behind any fork of its own and closes it only behind its read, and writ
 close of that end, the requester's death among them, or a byte through it ends the start. Python's
 `communicate` closes standard input first and so ends the start. The requester reads standard output to
 its end and then the line of standard error, which fits a pipe's buffer, and reads a refusal of the
-tool from exit 125 together with the prefix. A requester that holds a deadline counts the limit, the
-reap's 10 seconds, the supervisor's start and its writes, which run outside the limit; through
+tool from exit 125 together with the prefix. A requester that holds a deadline counts the limit,
+three waits of up to 10 seconds each (the wait for both streams' end behind the tool's exit, the
+wait for the leader's reap behind the stop's kill, and the wait for a reader thread behind the
+stop), the supervisor's start and its
+writes, which run outside the limit; through
 `scripts/tool.sh` also the launcher's build and its wait on Cargo's lock, which stand ahead of the
 supervisor's count and have no bound. A supervisor ended by a signal it does not handle and whose
 default action ends a process, SIGKILL and SIGQUIT among them, leaves the tool's

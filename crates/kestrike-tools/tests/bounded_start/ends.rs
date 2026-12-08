@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use kestrike_tools::bounded_start::{Ended, REAP, REFUSED, report};
 
+use super::stalled;
 use super::support::{
-    DESCRIPTORS_SPENT, Holders, Isolated, PIDFD_REFUSED, SIGNALLED, Scratch, WAIT_REFUSED, started,
+    DESCRIPTORS_SPENT, Holders, Isolated, PIDFD_REFUSED, SIGNALLED, Scratch, WAIT_CHILDLESS,
+    WAIT_REFUSED, started,
 };
 
 /// The opening of a stand-in whose first argument names the holders' FIFO and whose second names a
@@ -101,6 +103,35 @@ fn a_descendant_that_outlives_its_leader_ends_with_the_leader_s_group_at_the_lim
         staged.holders.ended(),
         "neither the leader nor its descendant runs"
     );
+}
+
+/// The `splice` stand-in holds its standard-output pipe lock in `splice` while that pipe holds a
+/// byte, so a read of the pipe returns only once the stand-in has ended. The control stand-in
+/// waits in `pause` and runs first. Each start returns at or after the 2-second limit and before
+/// the limit plus `REAP` plus 20 seconds for host load, ahead of the stand-in's own alarm at
+/// [`stalled::ALARM`] seconds. The holders' FIFO reader sees EOF when the stop terminates the
+/// stand-in.
+#[test]
+fn a_tool_that_holds_its_standard_output_s_lock_ends_at_the_limit() {
+    let limit = Duration::from_secs(2);
+    let bound = limit + REAP + Duration::from_secs(20);
+    assert!(bound < Duration::from_secs(stalled::ALARM.into()));
+    for role in ["pause", "splice"] {
+        let scratch = Scratch::new();
+        let (mut holders, _) = scratch.holders(stalled::HOLDERS);
+        let tool = stalled::stand_in(&scratch, role);
+        let mut isolated = Isolated::new(&tool, &[], limit.as_secs(), 4096, Stdio::piped());
+        let input = isolated.input();
+        assert!(holders.started(), "{role}: the stand-in runs");
+        let (ended, elapsed) = isolated.timed();
+        drop(input);
+        assert_eq!(ended, stopped("the limit of 2 seconds passed"), "{role}");
+        assert!(
+            elapsed >= limit && elapsed < bound,
+            "{role}: the start took {elapsed:?}"
+        );
+        assert!(holders.ended(), "{role}: the stand-in is gone");
+    }
 }
 
 /// A descendant that leads a session of its own stands outside the stop: after the leader's group
@@ -485,6 +516,9 @@ fn the_started_process_leads_a_session_with_descriptors_0_1_and_2_alone_and_the_
 /// descriptors that the role's open files fill, so the probe's open fails with `EMFILE`; and the
 /// signal with the first filter, where the probe's refusal stands ahead of the last look at the
 /// signal record.
+///
+/// The `wait-childless` row's filter answers `waitid` on a process descriptor with `ECHILD`, the
+/// answer that the group stop reads as a reap by another waiter.
 #[test]
 fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
     let scratch = Scratch::new();
@@ -496,14 +530,21 @@ fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
     let wait = format!(
         "waitid on a process descriptor failed, so no stop could signal the tool: {refused}"
     );
+    let childless = "waitid on a process descriptor answered ECHILD for an ended child that is \
+                     held unreaped, so no stop could signal the tool";
     let full = io::Error::from_raw_os_error(libc::EMFILE);
     let full =
         format!("a process descriptor cannot be opened, so no stop could signal the tool: {full}");
-    let rows: [(&str, &[&str], Option<String>); 6] = [
+    let rows: [(&str, &[&str], Option<String>); 7] = [
         ("control", &[], None),
         ("signalled", &[SIGNALLED], Some("took signal 15".to_owned())),
         ("refused", &[PIDFD_REFUSED], Some(descriptor.clone())),
         ("wait-refused", &[WAIT_REFUSED], Some(wait)),
+        (
+            "wait-childless",
+            &[WAIT_CHILDLESS],
+            Some(childless.to_owned()),
+        ),
         ("spent", &[DESCRIPTORS_SPENT], Some(full)),
         (
             "signalled-and-refused",

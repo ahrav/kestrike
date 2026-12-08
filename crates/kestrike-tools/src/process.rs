@@ -1241,7 +1241,7 @@ pub(crate) fn held(pid: u32) -> io::Result<Held> {
 /// # Errors
 ///
 /// `waitid` fails with an error other than `ECHILD` or `EINTR`.
-fn waited(kind: libc::idtype_t, id: libc::id_t, wait: libc::c_int) -> io::Result<Held> {
+pub(crate) fn waited(kind: libc::idtype_t, id: libc::id_t, wait: libc::c_int) -> io::Result<Held> {
     loop {
         // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to a
         // local that outlives the call; `si_status` reads the field `waitid` set for a child, or the
@@ -1535,7 +1535,7 @@ const ZERO: Word = 0;
 /// # Errors
 ///
 /// The kernel's error.
-fn pidfd(pid: u32) -> io::Result<OwnedFd> {
+pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `pidfd_open` takes a process id and a flag word by value and touches no memory of the
     // caller. The arguments are six long words for musl's `syscall`; the kernel's `pidfd_open`

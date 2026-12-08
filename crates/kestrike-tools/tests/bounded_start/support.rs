@@ -169,6 +169,8 @@ pub(super) const PIDFD_REFUSED: &str = "pidfd-refused";
 
 pub(super) const WAIT_REFUSED: &str = "pidfd-wait-refused";
 
+pub(super) const WAIT_CHILDLESS: &str = "pidfd-wait-childless";
+
 pub(super) const DESCRIPTORS_SPENT: &str = "descriptors-spent";
 
 /// `spent` lowers the soft limit of open descriptors to at most 64 and opens the null device until
@@ -217,8 +219,10 @@ impl Isolated {
     }
 
     /// `with` is [`Isolated::new`] with `settings` for the role: [`SIGNALLED`] records SIGTERM in
-    /// the role's interrupt record ahead of the start, and [`PIDFD_REFUSED`] installs a seccomp
-    /// filter that fails `pidfd_open` with `EPERM` in the role's thread and its children.
+    /// the role's interrupt record ahead of the start, [`PIDFD_REFUSED`] installs a seccomp
+    /// filter that fails `pidfd_open` with `EPERM` in the role's thread and its children, and
+    /// [`WAIT_REFUSED`] and [`WAIT_CHILDLESS`] install one that answers `waitid` on a process
+    /// descriptor with `EPERM` and with `ECHILD`.
     pub(super) fn with(
         program: &Path,
         args: &[&str],
@@ -310,10 +314,19 @@ fn assert_childless() {
     );
 }
 
+/// `threads` counts the threads of this process as `/proc/self/task` lists them. A joined thread
+/// can stay listed until the kernel has released its task.
+fn threads() -> usize {
+    fs::read_dir("/proc/self/task")
+        .expect("the role's threads list")
+        .count()
+}
+
 /// `refused` installs a seccomp filter in the calling thread that fails the system call `call` with
-/// `EPERM` and allows every other call; where `pidfd` holds, it fails the call only where its first
-/// argument has `P_PIDFD` in its low 32 bits. The thread's children inherit the filter.
-fn refused(call: libc::c_long, pidfd: bool) {
+/// `errno`, with the call left unmade, and allows every other call; where `pidfd` holds, it fails
+/// the call only where its first argument has `P_PIDFD` in its low 32 bits. The thread's children
+/// inherit the filter.
+fn refused(call: libc::c_long, pidfd: bool, errno: libc::c_int) {
     let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a filter code fits u16"),
         jt,
@@ -321,7 +334,7 @@ fn refused(call: libc::c_long, pidfd: bool) {
         k,
     };
     let call = u32::try_from(call).expect("a call number fits u32");
-    let errno = u32::try_from(libc::EPERM).expect("an errno fits u32");
+    let errno = u32::try_from(errno).expect("an errno fits u32");
     let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
     let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
     let mut filter = vec![
@@ -393,6 +406,9 @@ pub(super) fn started(program: &Path, args: &[&str], seconds: u64, bytes: u64) -
 /// In a process started by [`Isolated::new`], the role reads its request, runs [`start`] with
 /// its own standard input as the requester's descriptor and writes the end; in every other process
 /// it returns at once.
+///
+/// After the start returns, the role asserts that the kernel holds no child of it and that it has
+/// as many threads as ahead of the start, which it reads again for up to [`PATIENCE`].
 #[test]
 fn a_started_role_supervises_the_start_its_request_names() {
     let Some(place) = started_again(PLACE) else {
@@ -420,12 +436,16 @@ fn a_started_role_supervises_the_start_its_request_names() {
         interrupt.record(libc::SIGTERM);
     }
     if settings.contains(&PIDFD_REFUSED) {
-        refused(libc::SYS_pidfd_open, false);
+        refused(libc::SYS_pidfd_open, false, libc::EPERM);
     }
     if settings.contains(&WAIT_REFUSED) {
-        refused(libc::SYS_waitid, true);
+        refused(libc::SYS_waitid, true, libc::EPERM);
+    }
+    if settings.contains(&WAIT_CHILDLESS) {
+        refused(libc::SYS_waitid, true, libc::ECHILD);
     }
     let stdin = io::stdin();
+    let threads = threads();
     let spent = settings.contains(&DESCRIPTORS_SPENT).then(spent);
     let begun = Instant::now();
     let ended = start(
@@ -438,6 +458,11 @@ fn a_started_role_supervises_the_start_its_request_names() {
     let elapsed = begun.elapsed().as_millis().to_string();
     drop(spent);
     assert_childless();
+    let joined = Instant::now();
+    while self::threads() != threads && joined.elapsed() < PATIENCE {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(self::threads(), threads, "the start left a thread");
     let (kind, reason, stdout, stderr) = match ended {
         Ended::Clean {
             code,
