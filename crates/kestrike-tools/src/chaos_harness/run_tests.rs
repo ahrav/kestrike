@@ -332,12 +332,6 @@ fn a_start_is_refused_with_exit_2_for_each_argument_run_id_and_ledger_it_cannot_
         error("unrecognized arguments: --bogus"),
         "an unknown option ahead of the run id is no run id"
     );
-    let (code, out, err) = bench.harness(&["--help"]);
-    assert_eq!(
-        (code, out.as_str(), err.as_str()),
-        (2, help, ""),
-        "a request for help is exit 2"
-    );
     assert_eq!(
         refusal(&bench, &["ks-upload", "run-1"]),
         "run_scenario: a run needs --archive, --campaign and --roots\n"

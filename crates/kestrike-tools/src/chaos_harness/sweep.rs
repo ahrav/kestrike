@@ -82,6 +82,8 @@ impl std::fmt::Display for Fault {
     }
 }
 
+impl std::error::Error for Fault {}
+
 impl PartialEq for Fault {
     fn eq(&self, other: &Self) -> bool {
         self.shown() == other.shown()

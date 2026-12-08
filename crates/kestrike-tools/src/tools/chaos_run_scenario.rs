@@ -31,21 +31,22 @@ mod harness {
 
     /// `run` ignores SIGXFSZ, as the script's interpreter does, so a write past the soft file size
     /// limit fails with `EFBIG`. The harness starts each campaign command and each judge with the
-    /// signal at its default action, and each judge as `current_exe` with the resolved `top` and
+    /// signal at its default action, and each judge as `/proc/self/exe` with the resolved `top` and
     /// the judge tool's name.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
         let refused = |line: String| emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
         if let Err(error) = ignore_file_size_signal() {
             return refused(format!("{NAME}: SIGXFSZ cannot be ignored: {error}\n"));
         }
-        let (top, program) = match (top.canonicalize(), std::env::current_exe()) {
-            (Ok(top), Ok(program)) => (top, program),
-            (Err(error), _) | (_, Err(error)) => {
+        let top = match top.canonicalize() {
+            Ok(top) => top,
+            Err(error) => {
                 return refused(format!(
                     "{NAME}: cannot resolve the top or this program: {error}\n"
                 ));
             }
         };
+        let program = OsString::from("/proc/self/exe");
         let library = |name: &str| judges::digest(name).expect("the build hashes the library");
         let judged = library("chaos_judges");
         let judges: Vec<Judge<'_>> = JUDGES
@@ -55,7 +56,7 @@ mod harness {
                 digest: judged,
             })
             .collect();
-        let program = [program.into_os_string(), top.clone().into_os_string()];
+        let program = [program, top.clone().into_os_string()];
         let start = Start {
             top: &top,
             tool: NAME,
@@ -78,5 +79,5 @@ mod harness {
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     use std::io::Write;
     let _ = std::io::stderr().write_all(b"chaos-run-scenario: the harness runs on Linux alone\n");
-    1
+    2
 }
