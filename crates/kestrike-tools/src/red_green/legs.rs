@@ -45,6 +45,10 @@ const HOOKLESS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 /// The tool each leg starts in the program of [`Facts`].
 const TEST_RUN: &str = crate::test_run::TOOL;
 
+/// The runner exits with code 2 and a verdict that opens with `UNSTOPPED` when its supervised group
+/// cannot be stopped.
+const UNSTOPPED: &str = "rejected input: supervise: the group of ";
+
 /// A thread that reads one of the runner's pipes to its end.
 type Reader = JoinHandle<io::Result<Vec<u8>>>;
 
@@ -528,7 +532,8 @@ fn session(command: &mut std::process::Command) {
 /// # Errors
 ///
 /// The exit cannot be read, the signal cannot be sent, which leaves the runner unwaited, or the wait or
-/// a read fails.
+/// a read fails. With `readers` set to `Some(_)`, a runner that exits with code 2 and a verdict that
+/// opens with [`UNSTOPPED`] yields `Halt::Failed` containing the verdict.
 fn terminate(child: &mut Child, readers: Option<(Reader, Reader)>) -> Result<(), Halt> {
     let failed =
         |error: io::Error| Halt::Failed(text!("the runner cannot be stopped: ", error.to_string()));
@@ -543,9 +548,17 @@ fn terminate(child: &mut Child, readers: Option<(Reader, Reader)>) -> Result<(),
     if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
         return Err(failed(io::Error::last_os_error()));
     }
-    child.wait().map_err(failed)?;
+    let status = child.wait().map_err(failed)?;
     if let Some((out, err)) = readers {
-        joined(out).and_then(|_| joined(err)).map_err(failed)?;
+        let stdout = joined(out).map_err(failed)?;
+        joined(err).map_err(failed)?;
+        let verdict = runner::verdict(&stdout);
+        if process::exit_code(status) == 2 && verdict.starts_with(&Text::from(UNSTOPPED)) {
+            return Err(Halt::Failed(text!(
+                "the runner could not stop its process group: ",
+                verdict
+            )));
+        }
     }
     Ok(())
 }

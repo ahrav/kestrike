@@ -751,3 +751,52 @@ fn a_marker_that_is_no_regular_file_or_holds_no_canonical_ids_is_refused() {
     }
     assert!(start.elapsed() < ENDS, "each refusal returns at once");
 }
+
+/// A runner that answers the run's SIGTERM with exit 2 and the verdict of a group it cannot stop ends
+/// the run with exit 1 and a line that quotes the verdict. A runner that answers with the same exit
+/// and other words, or with exit 5 and the same words, ends it as the interruption.
+#[test]
+fn a_runner_that_cannot_stop_its_group_is_a_failed_stop_and_no_interruption() {
+    let unstopped =
+        "rejected input: supervise: the group of x cannot be stopped: its leader outlived the stop";
+    for (code, verdict, failed) in [
+        (2, unstopped, true),
+        (2, "rejected input: the build named 0 executables", false),
+        (5, unstopped, false),
+    ] {
+        let fx = Fixture::new();
+        let ready = fx.state.join("runner-ready");
+        let stub = fx.root.join("unstopped-runner");
+        super::support::executable(
+            &stub,
+            &format!(
+                "#!/bin/sh\ntrap 'printf \"%s\\n\" \"{verdict}\"; exit {code}' TERM\n: > '{}'\nwhile :; do \
+                 /bin/sleep 0.05; done\n",
+                ready.display()
+            ),
+        );
+        let running = fx.spawn(&Call {
+            env: Some(fx.with_env(&[(PROGRAM, stub.as_os_str())])),
+            ..Call::default()
+        });
+        wait_for(&ready);
+        running.signal(libc::SIGTERM);
+        let done = running.finish();
+        if failed {
+            assert_eq!(done.code, 1, "{}", done.shown());
+            assert_eq!(done.stdout, "", "{}", done.shown());
+            assert!(
+                done.stderr.contains(&format!(
+                    "red-green: the runner could not stop its process group: {unstopped}"
+                )),
+                "{}",
+                done.shown()
+            );
+            assert_eq!(fx.receipts(), Vec::<PathBuf>::new());
+            fx.assert_checkout_unchanged();
+        } else {
+            stopped(&fx, &done, libc::SIGTERM);
+        }
+        assert_eq!(fx.worktrees(), 1, "{}", done.shown());
+    }
+}

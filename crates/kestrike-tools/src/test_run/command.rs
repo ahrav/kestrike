@@ -255,7 +255,7 @@ fn steps(
         process
             .interrupt
             .recorded()
-            .map_or(Ok(()), |signal| Err(interrupted(signal)))
+            .map_or(Ok(()), |signal| Err(Stop::interrupted(signal)))
     };
     checked()?;
     let host = (process.host)().map_err(Stop::Fault)?;
@@ -275,13 +275,6 @@ fn steps(
             .ok_or_else(|| Stop::Fault(text!("the count of attempts passes ", usize::MAX)))?;
     }
     checked()
-}
-
-fn interrupted(signal: i32) -> Stop {
-    Stop::Refused {
-        code: INTERRUPTED,
-        reason: text!("interrupted by signal ", signal),
-    }
 }
 
 /// `ending` reads the signal record after `quiet` returns. It passes [`REJECTED`] to [`finish`] if
