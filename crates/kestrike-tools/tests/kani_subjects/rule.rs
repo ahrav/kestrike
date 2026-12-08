@@ -21,15 +21,13 @@ pub const SHAPE: &str = "the subject list is no object of `harnesses` and an opt
                          mapping files to lists of files";
 pub const FORM: &str = "the subject list is not its own value written in the form";
 pub const STRAY: &str = "the index listing holds an entry of another form";
-pub const UNLISTED: &str = "the list is no regular file of the index";
-
-/// The list's path from the repository's top.
-pub const SUBJECTS: &str = "verification/kani/subjects.json";
 
 /// Three parts keep the attribute's path off every line of this file, which the census reads.
 pub const PROOF: &str = concat!("kani", "::", "proof");
 
-static HARNESS: LazyLock<regex::Regex> =
+/// The group around `::` matches the same texts as a bare `::` and keeps this source line outside
+/// both census patterns.
+pub static HARNESS: LazyLock<regex::Regex> =
     LazyLock::new(|| compiled(r"#\[(cfg_attr\(kani, *)?kani(::)proof"));
 
 static NAMED: LazyLock<regex::Regex> =
@@ -149,7 +147,7 @@ pub fn faults(text: &str, harness_files: &BTreeSet<Text>, tracked: &BTreeSet<Tex
         let found = members.iter().find(|(member, _)| **member == wanted);
         found.map(|(_, rows)| rows.as_slice())
     };
-    let harnesses = table("harnesses").unwrap_or_default();
+    let harnesses = table("harnesses").expect("`tables` admits no list without `harnesses`");
     let keys: BTreeSet<&Text> = harnesses.iter().map(|(key, _)| *key).collect();
     let mut found: Vec<Text> = names
         .iter()
@@ -206,15 +204,23 @@ pub fn faults(text: &str, harness_files: &BTreeSet<Text>, tracked: &BTreeSet<Tex
     found
 }
 
+/// How the census classifies a tracked `.rs` file's text.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reading {
+    /// [`HARNESS`] matches the text, so the file is a harness file.
     Harness,
+    /// [`NAMED`] matches the text and [`HARNESS`] does not, so the census refuses the file.
     Unread,
+    /// Neither pattern matches the text.
     Plain,
 }
 
+/// Both patterns hold the literal `kani`, so a text without it reads as [`Reading::Plain`] before
+/// either pattern runs.
 pub fn reading(text: &str) -> Reading {
-    if HARNESS.is_match(text) {
+    if !text.contains("kani") {
+        Reading::Plain
+    } else if HARNESS.is_match(text) {
         Reading::Harness
     } else if NAMED.is_match(text) {
         Reading::Unread
@@ -226,6 +232,7 @@ pub fn reading(text: &str) -> Reading {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Entry {
     pub mode: Vec<u8>,
+    /// The stage as the listing's one ASCII digit.
     pub stage: u8,
     pub name: Vec<u8>,
     /// Bit 29 of the record's flags, which `git add -N` sets on the entry it leaves.
@@ -243,12 +250,15 @@ pub fn entries(listing: &[u8]) -> Result<Vec<Entry>, &'static str> {
     for record in ENTRY.captures_iter(listing) {
         let (whole, [mode, stage, name, flags]) = record.extract();
         covered += whole.len();
-        let nibble = flags.len().checked_sub(8).map(|at| flags[at]);
+        let nibble = flags
+            .len()
+            .checked_sub(8)
+            .and_then(|at| char::from(flags[at]).to_digit(16));
         found.push(Entry {
             mode: mode.to_vec(),
             stage: stage[0],
             name: name.to_vec(),
-            intent_to_add: nibble.is_some_and(|digit| nibble_value(digit) & 0b10 != 0),
+            intent_to_add: nibble.is_some_and(|value| value & 0b10 != 0),
         });
     }
     if covered == listing.len() {
@@ -258,15 +268,9 @@ pub fn entries(listing: &[u8]) -> Result<Vec<Entry>, &'static str> {
     }
 }
 
-fn nibble_value(digit: u8) -> u8 {
-    match digit {
-        b'0'..=b'9' => digit - b'0',
-        _ => digit - b'a' + 10,
-    }
-}
-
-/// `RECORDED` stores the head under `recorded`. Each `rows` entry stores one Python check call's
-/// arguments and returned sentences.
+/// `RECORDED` stores the head under `recorded`. Each `rows` entry holds a name and either one
+/// Python check call's arguments and returned sentences, with the file's bytes where the text was
+/// read back from a file, or bytes and the list reader's refusal of them.
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse(include_str!("faults_recorded.json")).expect("the recorded document is JSON")
 });
@@ -328,12 +332,17 @@ const BAND: &str = "nesting at the band's lower edge";
 fn each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault() {
     let base = string(&rows()[0], "text");
     assert_eq!(rows().len(), 60);
+    let names: BTreeSet<&Text> = rows().iter().map(|row| string(row, "name")).collect();
+    assert_eq!(names.len(), rows().len(), "each row has a name of its own");
+    for nesting in [BAND, "nesting one level below the band"] {
+        assert!(names.contains(&Text::from(nesting)), "{nesting:?}");
+    }
     let edge = match member(head(), "nesting_edge") {
         Some(Value::Integer(edge)) => edge.to_string(),
         other => panic!("nesting_edge is an integer, not {other:?}"),
     };
     let edge: usize = edge.parse().expect("a depth");
-    assert!(edge <= json::MAX_DEPTH, "{edge}");
+    assert!((1..=json::MAX_DEPTH).contains(&edge), "{edge}");
     let mut planted = 0;
     for row in rows().iter().filter(|row| member(row, "bytes").is_none()) {
         let name = string(row, "name");
@@ -366,4 +375,76 @@ fn each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault() {
         faults(&nested(json::MAX_DEPTH + 1), &none, &none),
         [NO_JSON]
     );
+}
+
+#[test]
+fn the_faults_follow_the_text_s_order_of_members_keys_and_paths() {
+    let text =
+        r#"{"by_hand": {"./b.rs": ["x"]}, "harnesses": {"./z.rs": ["q", "p"], "./a.rs": []}}"#;
+    let harness: BTreeSet<Text> = ["y.rs", "c.rs"].into_iter().map(Text::from).collect();
+    let expected = [
+        "the harness file ./c.rs is no key of the list",
+        "the harness file ./y.rs is no key of the list",
+        "the by_hand key ./b.rs is no harness file",
+        "the by_hand row of ./b.rs names x, no tracked file",
+        "the harnesses key ./z.rs is no harness file",
+        "the harnesses row of ./z.rs names q, no tracked file",
+        "the harnesses row of ./z.rs names p, no tracked file",
+        "the harnesses key ./a.rs is no harness file",
+        FORM,
+    ];
+    assert_eq!(faults(text, &harness, &BTreeSet::new()), expected);
+}
+
+#[test]
+fn a_text_reads_as_a_harness_a_refused_name_or_plain() {
+    for (text, read) in [
+        (format!("#[{PROOF}]\n"), Reading::Harness),
+        (format!("#[cfg_attr(kani,  {PROOF})]\n"), Reading::Harness),
+        (format!("// {PROOF}\n"), Reading::Unread),
+        (format!("#[cfg_attr(kani,\t{PROOF})]\n"), Reading::Unread),
+        (format!("kani\n{}proof\n", "::"), Reading::Plain),
+        ("fn proof() {}\n".to_owned(), Reading::Plain),
+    ] {
+        assert_eq!(reading(&text), read, "{text:?}");
+    }
+}
+
+fn record(mode: &str, stage: &str, name: &str, flags: &str) -> Vec<u8> {
+    format!(
+        "{mode} 0a {stage}\t{name}\0  ctime: 0:0\n  mtime: 0:0\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  \
+         size: 0\tflags: {flags}\n"
+    )
+    .into_bytes()
+}
+
+/// Bit 29 is the second bit of the eighth hexadecimal digit from the right, so a field of fewer
+/// digits never sets it and other bits of that digit leave it clear.
+#[test]
+fn the_index_listing_reads_each_record_and_its_intent_to_add_bit() {
+    for (flags, intent_to_add) in [
+        ("3000", false),
+        ("10000000", false),
+        ("40004000", false),
+        ("c0004000", false),
+        ("20004000", true),
+        ("60004000", true),
+        ("a0004000", true),
+        ("120004000", true),
+    ] {
+        let found = entries(&record("100755", "2", "d/x.rs", flags));
+        let expected = Entry {
+            mode: b"100755".to_vec(),
+            stage: b'2',
+            name: b"d/x.rs".to_vec(),
+            intent_to_add,
+        };
+        assert_eq!(found, Ok(vec![expected]), "{flags}");
+    }
+    assert_eq!(entries(b""), Ok(Vec::new()));
+    let one = record("100644", "0", "a", "0");
+    let two = [&one[..], &one[..]].concat();
+    assert_eq!(entries(&two).map(|found| found.len()), Ok(2));
+    let stray = [&one[..], b"stray\n", &one[..]].concat();
+    assert_eq!(entries(&stray), Err(STRAY));
 }
