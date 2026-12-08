@@ -679,6 +679,8 @@ fn judge_without_a_revision_takes_the_commit_head_names() {
         .arg("-C")
         .arg(&top)
         .args(["rev-parse", "HEAD"])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
