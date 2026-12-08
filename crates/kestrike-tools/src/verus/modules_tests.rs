@@ -529,7 +529,7 @@ fn a_surrogate_and_its_literal_escape_are_recorded_apart_and_refused_alike() {
     assert_ne!(
         words("names-surrogate-in-the-module"),
         Seen::Surrogate(surrogate(
-            r"pro\u{fffd}of::lemma names missing public module pro\udc80of"
+            "pro\u{fffd}of::lemma names missing public module pro\\udc80of"
         ))
     );
     assert_eq!(
