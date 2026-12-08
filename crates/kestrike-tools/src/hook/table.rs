@@ -83,10 +83,10 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Reconcile,
-        argv: &["python3", "scripts/judge-verus.py", "reconcile"],
+        argv: &["bash", "scripts/tool.sh", "judge-verus", "reconcile"],
         held: None,
         tools_target: false,
-        image: false,
+        image: true,
     },
     Row {
         check: Check::Links,
@@ -245,8 +245,8 @@ impl Check {
 pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
-/// [`SELECTION_PATTERN`] and [`INTAKE_PREFIX`].
-const SELECTION_INPUTS: [&str; 16] = [
+/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`] and [`QUINT_CHECK_PREFIX`].
+const SELECTION_INPUTS: [&str; 13] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
@@ -255,9 +255,6 @@ const SELECTION_INPUTS: [&str; 16] = [
     "verification/control-less.json",
     ".github/workflows/agent-checks.yml",
     "scripts/verify-receipts.py",
-    "scripts/test-verify-receipts.py",
-    "scripts/run-receipt-selftests.py",
-    "scripts/scan-tag-compare.py",
     "scripts/classify-atomics.py",
     "verification/atomics/census.json",
     "tla/check.py",
@@ -266,6 +263,8 @@ const SELECTION_INPUTS: [&str; 16] = [
 ];
 
 const INTAKE_PREFIX: &str = "verification/intake/";
+
+const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
 /// the match may end before one final line feed.
@@ -543,6 +542,7 @@ pub fn checks_for<S: AsRef<str>>(
             SELECTION_INPUTS.contains(&path)
                 || SELECTION_PATTERN.is_match(path)
                 || path.starts_with(INTAKE_PREFIX)
+                || at_or_under(&[QUINT_CHECK_PREFIX], path)
         })
     {
         checks.extend([Check::SelectTests, Check::Admit]);

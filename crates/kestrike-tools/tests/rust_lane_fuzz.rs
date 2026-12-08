@@ -16,7 +16,7 @@ use kestrike_tools::text::newlines;
 use crate::fis_support::member;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
-use crate::rust_lane::Lane;
+use crate::rust_lane::{Lane, cancelled_workflow_pins};
 use crate::rust_lane_loom::{library_test_units, record_lines};
 
 const LIMIT: Duration = Duration::from_secs(120);
@@ -125,6 +125,15 @@ esac
         Err(e) => panic!("{}: {e}", record.display()),
     };
     (step, recorded)
+}
+
+#[test]
+fn cancelled_fuzz_step_leaves_no_process() {
+    for job in ["fuzz", "fuzz-smoke"] {
+        let lane = Lane::new();
+        let pins = cancelled_workflow_pins(&lane, job);
+        assert!(pins.contains("cargo-fuzz 0.13.2"), "{job}: {pins}");
+    }
 }
 
 #[test]

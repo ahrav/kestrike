@@ -3,7 +3,7 @@
 //! remote-tracking ref, and a clone without that ref whose listing still prints a line ends with exit 2.
 
 use super::admit_base::{SCRIPT, admitted, argv, taught, words};
-use super::push::{Fixture, ZERO};
+use super::push::{Fixture, VERUS_PACKAGE, ZERO, reconcile_line};
 use super::sent::tracks_an_unrelated_root;
 
 const FULL: &str = "refs/remotes/origin/main";
@@ -41,8 +41,8 @@ const ALIASES: [&[&str]; 5] = [
     &["update-ref", "refs/remotes/refs/remotes/origin/main/HEAD"],
 ];
 
-/// The stand-ins' log, the admission's arguments, and the lines that announce the scan and the
-/// admission.
+/// The stand-ins' log followed by the reconciliation's start lines on standard error, the admission's
+/// arguments, and the lines that announce the scan and the admission.
 type Shown = (Vec<String>, Vec<String>, Vec<String>);
 
 /// Two commits over the fixture's base; `main` is the commit `refs/remotes/origin/main` names.
@@ -70,7 +70,10 @@ fn history(mid: (&str, &str), tip: (&str, &str), admits: bool) -> History {
 /// Only a range that starts at the fixture's base holds the Verus source's change, which runs
 /// reconciliation.
 fn source() -> History {
-    let (mid, tip) = (("crates/v.rs", "edited\n"), ("crates/plain.rs", "edited\n"));
+    let (mid, tip) = (
+        (VERUS_PACKAGE, "// edited\n"),
+        ("crates/plain.rs", "edited\n"),
+    );
     history(mid, tip, false)
 }
 
@@ -113,7 +116,7 @@ impl History {
         );
         if !self.admits {
             let reconciled = from == self.fx.base;
-            let ran = reconciled.then(|| "judge-verus.py reconcile".to_owned());
+            let ran = reconciled.then(|| reconcile_line(&self.tip).trim_end().to_owned());
             return (ran.into_iter().collect(), vec![], vec![scan]);
         }
         let announced = vec![scan, format!("pre-push: {tip}: {}", words(&self.main))];
@@ -170,7 +173,13 @@ impl History {
                     .filter(|line| line.contains(" --base "))
                     .map(str::to_owned)
                     .collect();
-                let shown = (self.fx.ran(), self.fx.lines(".argv"), announced);
+                let reconciled = run
+                    .stderr
+                    .lines()
+                    .filter(|line| line.ends_with(" judge-verus reconcile"))
+                    .map(str::to_owned);
+                let ran = self.fx.ran().into_iter().chain(reconciled).collect();
+                let shown = (ran, self.fx.lines(".argv"), announced);
                 assert_eq!(shown, self.expected(from), "{arm} {refs:?} {remote}");
             }
         }
@@ -262,16 +271,13 @@ fn an_empty_listing_starts_no_merge_base_where_a_branch_carries_the_full_name() 
     tracks_an_unrelated_root(|args| history.fx.git(args));
     history.fx.git(&["branch", FULL, &history.tip]);
     history.fx.wrap_git_around(LOGGED);
-    let every = [
-        "test-select-tests.py",
-        "verify-receipts.py admit",
-        "judge-verus.py reconcile",
-    ];
-    for (remote, ran) in [(ZERO, &every[..]), (history.mid.as_str(), &every[..2])] {
+    let every = ["test-select-tests.py", "verify-receipts.py admit"];
+    for remote in [ZERO, history.mid.as_str()] {
         history.fx.clear();
         let run = history.fx.push(&[(&history.tip, remote)]);
         assert_eq!(run.code, Some(0), "{remote}: {}", run.stderr);
-        assert_eq!(history.fx.ran(), ran, "{remote}");
+        assert_eq!(history.fx.ran(), every, "{remote}");
+        assert_eq!(run.reconciled(&history.tip), remote == ZERO, "{remote}");
         assert_eq!(history.fx.lines(".argv"), argv(&["admit"]), "{remote}");
         let skipped = run
             .stderr

@@ -3,8 +3,14 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 use super::*;
+use crate::json;
 use crate::paths::tests::Scratch;
-use crate::tla_check::recorded_support::{case_of, named, object_of, rows, text_of, top};
+use crate::tla_check::recorded_support::{
+    self, SCRIPT, case_of, member, named, object_of, text_of, top,
+};
+
+const NAME: &str = "run_recorded.json";
+const DOCUMENT: &str = include_str!("run_recorded.json");
 
 pub(in crate::tla_check) fn directory(path: &Path) {
     DirBuilder::new().mode(0o700).create(path).unwrap();
@@ -70,9 +76,34 @@ fn failure(error: &RunFailure, output: &Path) -> Object {
     result
 }
 
-#[test]
-fn each_recorded_run_matches_its_result_progress_and_retained_files() {
-    let recording = rows("run_recorded.json", include_str!("run_recorded.json"));
+fn private_top(root: &Path, label: &str) -> Scratch {
+    let private = Scratch::new(label);
+    directory(&private.0.join("tla"));
+    let document = json::parse_unique(DOCUMENT).unwrap();
+    let head = object_of(member(object_of(&document), "recorded"));
+    let inputs = object_of(member(head, "inputs"));
+    for path in inputs
+        .iter()
+        .map(|(path, _)| path.to_str().unwrap())
+        .chain([SCRIPT])
+    {
+        assert_eq!(
+            Path::new(path).parent(),
+            Some(Path::new("tla")),
+            "{NAME}: {path}"
+        );
+        let bytes =
+            fs::read(root.join(path)).unwrap_or_else(|error| panic!("{NAME}: {path}: {error}"));
+        new_file(&private.0.join(path), &bytes).unwrap();
+    }
+    private
+}
+
+fn replayed(root: &Path) {
+    let private = private_top(root, "tlc-run-recording");
+    let recording = recorded_support::read(NAME, DOCUMENT, &private.0)
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    let tree = private.0.join("tla");
     assert!(!recording.is_empty());
     for row in recording {
         assert_eq!(row.function, "run_case");
@@ -90,7 +121,7 @@ fn each_recorded_run_matches_its_result_progress_and_retained_files() {
                 plant_sources(&source, object_of(files));
                 (case_of(object_of(replaced)), source)
             }
-            [] => (named(&[name.clone(), replaced.clone()]), top().join("tla")),
+            [] => (named(&[name.clone(), replaced.clone()]), tree.clone()),
             _ => panic!("a case run has at most one source map"),
         };
         let mut out = Vec::new();
@@ -148,6 +179,24 @@ fn each_recorded_run_matches_its_result_progress_and_retained_files() {
             case.name
         );
     }
+}
+
+#[test]
+fn each_recorded_run_matches_its_result_progress_and_retained_files() {
+    replayed(&top());
+}
+
+#[test]
+fn a_registered_run_reads_only_the_recorded_inputs() {
+    let made = private_top(&top(), "tlc-run-top");
+    let tree = made.0.join("tla");
+    new_file(
+        &tree.join("LifecycleMC_TTrace_1.tla"),
+        b"---- MODULE LifecycleMC_TTrace_1 ----\n====\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("absent", tree.join(".#Device.tla")).unwrap();
+    replayed(&made.0);
 }
 
 #[test]
@@ -234,6 +283,86 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
                     }
                 );
             }
+        }
+    }
+}
+
+/// A signal recorded while SANY or TLC runs ends the run with that signal once the runner has killed
+/// and reaped the child; a signal recorded ahead of the run ends it before the case directory exists.
+#[test]
+fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
+    for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
+        let scratch = Scratch::new("tlc-interrupt");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(&source.join("M.tla"), b"---- MODULE M ----\n====\n").unwrap();
+        new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
+        let program = format!(
+            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 30; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
+            stalled.unwrap_or("control"),
+            super::super::COMPLETED
+        );
+        let case_dir = output.join("bounded");
+        let marker = case_dir.join("java.pid");
+        let interrupt = process::Interrupt::new();
+        let signal = if stalled.is_some() {
+            libc::SIGTERM
+        } else {
+            interrupt.record(libc::SIGINT);
+            libc::SIGINT
+        };
+        let mut out = Vec::new();
+        let began = Instant::now();
+        let result = thread::scope(|scope| {
+            if stalled.is_some() {
+                scope.spawn(|| {
+                    while java_pid(&marker).is_none() && began.elapsed() < Duration::from_secs(10) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    interrupt.record(signal);
+                });
+            }
+            run_with(
+                &case,
+                Paths {
+                    source: &source,
+                    output: &output,
+                    jar: Path::new("made.jar"),
+                },
+                &Integer::from(1_u64),
+                &java(&scratch.0, &program),
+                &mut out,
+                LIMITS,
+                Some(&interrupt),
+            )
+        });
+        assert!(began.elapsed() < Duration::from_secs(20));
+        assert!(
+            matches!(result, Err(RunFailure::Interrupted(found)) if found == signal),
+            "{result:?}"
+        );
+        let reached_tlc = stalled == Some("tlc2.TLC");
+        assert_eq!(case_dir.join("model.cfg").is_file(), stalled.is_some());
+        assert_eq!(case_dir.join("sany.log").is_file(), reached_tlc);
+        assert_eq!(case_dir.join("tlc.log").is_file(), reached_tlc);
+        assert_eq!(
+            out,
+            if reached_tlc {
+                b"RUN  bounded\n".as_slice()
+            } else {
+                b""
+            }
+        );
+        if stalled.is_some() {
+            let pid = java_pid(&marker).expect("the Java stand-in records its PID");
+            assert!(
+                matches!(fs::metadata(format!("/proc/{pid}")), Err(error) if error.kind() == io::ErrorKind::NotFound)
+            );
+        } else {
+            assert!(!case_dir.exists());
         }
     }
 }

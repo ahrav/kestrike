@@ -16,6 +16,7 @@ use crate::paths::{resolve, resolve_spelled_text};
 use crate::red_green::tree::blob_id;
 use crate::rust_text::{code_text, source_text};
 use crate::text::Text;
+use crate::verus::command::tests::{CUT, committed_blob};
 
 /// The commit whose scripts the recorder ran to write the rows.
 const RECORDED_AT: &str = "c965fe60f58bc4bae0d0ca703054987d3cf38d50";
@@ -230,15 +231,15 @@ fn recorded(observation: &Value) -> Seen {
     }
 }
 
-/// `seen` reads a tool failure by its reason, [`Error::Runtime`] as `RuntimeError`, and every other
-/// error by its `Debug` text.
+/// `seen` reads a tool failure by its reason, [`Error::Runtime`] and [`Error::Loop`] as
+/// `RuntimeError`, and every other error by its `Debug` text.
 fn seen<T>(result: Result<T, Error>, value: impl FnOnce(T) -> Seen) -> Seen {
     match result {
         Ok(found) => value(found),
         Err(Error::Refusal(refusal)) if refusal.code() == Code::ToolFailure => {
             Seen::Refused(refusal.reason().to_owned())
         }
-        Err(Error::Runtime(_)) => Seen::Raised("RuntimeError".to_owned()),
+        Err(Error::Runtime(_) | Error::Loop(_)) => Seen::Raised("RuntimeError".to_owned()),
         Err(other) => Seen::Raised(format!("{other:?}")),
     }
 }
@@ -418,7 +419,7 @@ fn the_raw_identifier_behind_a_later_letter_differs_as_stated() {
     }
 }
 
-/// `looping_root_words` checks the `Error::Runtime` message from `module_files` and `check_items` for
+/// `looping_root_words` checks the `Error::Loop` message from `module_files` and `check_items` for
 /// `map-looping-root` under `parent`, with the root's path spelled by [`Text::from_os`].
 fn looping_root_words(parent: &Path) {
     let (_scratch, top, sources) = placed(row("map-looping-root"), parent);
@@ -432,8 +433,8 @@ fn looping_root_words(parent: &Path) {
         check_items(&top, tests, &sources),
     ] {
         match result {
-            Err(Error::Runtime(found)) => assert_eq!(found, words),
-            other => panic!("a looping root is an error of the class Runtime, not {other:?}"),
+            Err(Error::Loop(found)) => assert_eq!(found, words),
+            other => panic!("a looping root is an error of the class Loop, not {other:?}"),
         }
     }
 }
@@ -1274,9 +1275,13 @@ fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
     let scripts = members(at(head(), "scripts"));
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(top.join("scripts").is_dir());
+    for script in SCRIPTS {
+        let committed = committed_blob(utf8(at(head(), "commit")), script);
+        assert_eq!(committed, utf8(at(scripts, script)), "{script}");
+    }
     let [verus, rc11] = SCRIPTS.map(|script| {
         let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = &blob {
+        if let Some(blob) = blob.as_ref().filter(|_| script != CUT) {
             assert_eq!(blob, utf8(at(scripts, script)), "{script}");
         }
         blob.is_some()

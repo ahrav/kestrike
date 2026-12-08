@@ -11,7 +11,6 @@
 //! run level, and the test checks the last step's refusal against the ending's message, then the
 //! ending.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -20,27 +19,21 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::{Duration, Instant};
 
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::process::Interrupt;
-use kestrike_tools::red_green::tree::blob_id;
 use kestrike_tools::test_run::{Reproduction, Run, Stop, finish, release_units};
 use kestrike_tools::text::Text;
-use sha1::Sha1;
 
 use super::fixture::{self, FALLBACK, State};
 use super::recorded::{array, artifact, bounded_step, object, string};
-use super::standins::{GRANDCHILD, STATE};
+use super::support::{GRACE, LIMIT, ends, names_in, spelled, wanted, watched};
 use crate::pre_push_checks::file_size;
-use crate::process_support::{Pinned, marker};
 use crate::restart::{Start, bounded, started_again};
 
 const ENDING: &str = "TEST_RUN_ENDING_STATE";
 const ENDING_STARTED: &str = "TEST_RUN_ENDING_STARTED";
-const LIMIT: Duration = Duration::from_secs(120);
-const GRACE: Duration = Duration::from_secs(10);
 const LIMITED_ROW: &str = "an unwritable record ends as a rejected input with no record named";
 const INTERRUPTED_ROW: &str =
     "an interrupted build of an integration target stops its group and ends with code 5";
@@ -134,26 +127,6 @@ fn stepped(
     }
 }
 
-fn wanted(state: &State, outcome: &Value) -> Result<Option<PathBuf>, Stop> {
-    if matches!(outcome, Value::String(text) if *text == "ok") {
-        return Ok(None);
-    }
-    let outcome = object(Some(outcome));
-    if let Some(path) = outcome.get("returned") {
-        return Ok(Some(PathBuf::from(state.marked(&string(Some(path))))));
-    }
-    if let Some(fault) = outcome.get("fault") {
-        return Err(Stop::Fault(Text::from(state.marked(&string(Some(fault))))));
-    }
-    match (outcome.get("code"), outcome.get("reason")) {
-        (Some(Value::Integer(code)), Some(reason)) => Err(Stop::Refused {
-            code: code.to_string().parse().expect("a code fits i32"),
-            reason: Text::from(state.marked(&string(Some(reason)))),
-        }),
-        _ => panic!("the outcome {outcome:?} needs the library's outcome"),
-    }
-}
-
 /// `replaced` expands markers in `text`, then applies the `library.replace` pairs in order, expanding
 /// markers in both `from` and `to`.
 fn replaced(state: &State, library: Option<&Value>, text: &str) -> String {
@@ -189,57 +162,6 @@ fn code(value: Option<&Value>) -> i32 {
     }
 }
 
-/// `Recording` records SIGTERM in its interrupt when it drops, so a watcher that panics still ends the
-/// wait of the step it watches.
-struct Recording<'a>(&'a Interrupt);
-
-impl Drop for Recording<'_> {
-    fn drop(&mut self) {
-        self.0.record(libc::SIGTERM);
-    }
-}
-
-fn published(path: &Path) -> libc::pid_t {
-    let begun = Instant::now();
-    loop {
-        if let Ok(bytes) = marker(path) {
-            return String::from_utf8(bytes)
-                .expect("an id is UTF-8")
-                .trim()
-                .parse()
-                .expect("an id is a number");
-        }
-        assert!(begun.elapsed() < LIMIT, "{} is published", path.display());
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// `watched` pins the hung stand-in and its grandchild by the state each carries, then records SIGTERM
-/// and returns both with the time read ahead of the record.
-fn watched(state: &Path, interrupt: &Interrupt) -> (Pinned, Pinned, Instant) {
-    let _recording = Recording(interrupt);
-    let token = state.as_os_str();
-    let grandchild = Pinned::carrying(published(&state.join("grandchild.pid")), GRANDCHILD, token)
-        .expect("the grandchild is pinned");
-    let leader = Pinned::carrying(published(&state.join("leader.pid")), STATE, token)
-        .expect("the stand-in is pinned");
-    assert!(!grandchild.ended() && !leader.ended(), "both run");
-    (leader, grandchild, Instant::now())
-}
-
-/// `ends` polls `pinned` until it has ended or [`LIMIT`] passes, since the group's SIGKILL returns
-/// before its target exits.
-fn ends(pinned: &Pinned) -> bool {
-    let begun = Instant::now();
-    while !pinned.ended() {
-        if begun.elapsed() >= LIMIT {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    true
-}
-
 fn interrupted_step(
     run: &mut Run<'_>,
     interrupt: &Interrupt,
@@ -266,21 +188,6 @@ fn interrupted_step(
         );
         outcome
     })
-}
-
-fn names_in(directory: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(directory)
-        .expect("the run directory lists")
-        .map(|entry| {
-            entry
-                .expect("the run directory lists")
-                .file_name()
-                .into_string()
-                .expect("a name is UTF-8")
-        })
-        .collect();
-    names.sort();
-    names
 }
 
 fn directory_holds(run: &Run<'_>, state: &State, recorded_run: &Object, name: &str) {
@@ -359,12 +266,6 @@ impl Write for Stream {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-fn spelled(outcome: &Result<Option<PathBuf>, Stop>) -> Result<Option<&OsStr>, &Stop> {
-    outcome
-        .as_ref()
-        .map(|path| path.as_deref().map(Path::as_os_str))
 }
 
 fn failed(state: &State) -> String {
@@ -628,21 +529,4 @@ fn role_of_the_limited_ending() {
     assert!(stdout.contains("artifact.json could not be written"));
     assert_eq!(err, b"", "no record is named");
     assert_eq!((early, none), (4, Vec::new()), "an unopened run");
-}
-
-/// The test fails if the SHA-1 blob ID of `scripts/reproduce-test.py` differs from the ID the document
-/// names. The test passes if `fs::read` returns `NotFound`.
-#[test]
-fn the_document_names_the_blob_of_the_script_in_the_tree() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/reproduce-test.py");
-    let script = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("{}: {error}", path.display()),
-    };
-    let blobs = object(recorded().get("blobs"));
-    assert_eq!(
-        string(blobs.get("scripts/reproduce-test.py")),
-        blob_id::<Sha1>(&script)
-    );
 }
