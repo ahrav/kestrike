@@ -4,7 +4,9 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+#[cfg(not(target_os = "linux"))]
+use std::process::Command;
+use std::process::{ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -64,26 +66,26 @@ pub fn run(
     stdout_factory: impl Fn() -> Stdio,
     limit: Duration,
 ) -> Result<(), Failure> {
-    let configure = |command: &mut Command| {
-        command
-            .args(args)
-            .current_dir(directory)
-            .stdout(stdout_factory());
-    };
     #[cfg(target_os = "linux")]
     let child = crate::process::refuse_ignored_sigchld()
         .map_err(io::Error::other)
         .and_then(|()| {
             let environ = std::env::vars_os().collect();
             crate::process::spawned(program, &environ, &mut |command| {
-                configure(command);
+                command
+                    .args(args)
+                    .current_dir(directory)
+                    .stdout(stdout_factory());
                 Ok(())
             })
         });
     #[cfg(not(target_os = "linux"))]
     let child = {
         let mut command = Command::new(program);
-        configure(&mut command);
+        command
+            .args(args)
+            .current_dir(directory)
+            .stdout(stdout_factory());
         command.spawn()
     };
     let mut child = child.map_err(Failure::Start)?;
