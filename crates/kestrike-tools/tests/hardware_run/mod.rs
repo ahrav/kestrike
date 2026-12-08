@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 
 mod fixture;
+mod ways_out;
 
 use std::fs;
 use std::path::{Path, PathBuf};

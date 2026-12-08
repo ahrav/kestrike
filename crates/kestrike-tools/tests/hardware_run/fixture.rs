@@ -455,7 +455,10 @@ fn lane_role() {
         &state,
         &arguments,
         &host,
-        |_| Ok::<Object, String>(rows),
+        |_| match fs::read_to_string(state.join("refusal")) {
+            Ok(refusal) => Err(refusal),
+            Err(_) => Ok::<Object, String>(rows),
+        },
         &mut out,
         &mut err,
     );
