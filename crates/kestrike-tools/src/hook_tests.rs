@@ -330,6 +330,26 @@ fn selected(paths: &[&str], sources: Option<&Members>, links: Option<&Members>) 
     checks_for(paths, sources, links, false, Held::default())
 }
 
+/// The launcher and the receipt verifier select `Check::TlaCheck` where the tip holds the row and
+/// leave it out where `tla_check` is false; a path under `tests/restart/` selects it in both.
+#[test]
+fn the_launcher_the_verifier_and_the_restart_helper_select_the_tlc_row() {
+    let none = Members::default();
+    let unheld = Held {
+        tla_check: false,
+        ..Held::default()
+    };
+    for path in ["scripts/tool.sh", "scripts/verify-receipts.py"] {
+        let held = selected(&[path], Some(&none), Some(&none));
+        assert!(held.contains(&Check::TlaCheck), "{path}");
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
+        assert!(!checks.contains(&Check::TlaCheck), "{path}");
+    }
+    let helper = "crates/kestrike-tools/tests/restart/bounded.rs";
+    let checks = checks_for(&[helper], Some(&none), Some(&none), false, unheld);
+    assert!(checks.contains(&Check::TlaCheck), "{checks:?}");
+}
+
 /// Each row's `held` path names a regular file of this checkout, so moving that file fails the case
 /// until the table names its new path. The directory of the host stop cases is the control.
 #[test]
@@ -598,12 +618,17 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),
-            [Check::LinksSelfTest, Check::Gameday, Check::HostStop],
+            [
+                Check::LinksSelfTest,
+                Check::Gameday,
+                Check::HostStop,
+                Check::TlaCheck
+            ],
             "{path}"
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, unheld),
-            [Check::LinksSelfTest, Check::HostStop],
+            [Check::LinksSelfTest, Check::HostStop, Check::TlaCheck],
             "{path}"
         );
     }

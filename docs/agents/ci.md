@@ -3535,7 +3535,9 @@ require:
   at or under `crates/kestrike-tools/src/tla_check/`,
   `crates/kestrike-tools/src/judge_tlc/`, `crates/kestrike-tools/tests/judge_tlc/`
   or `crates/kestrike-tools/tests/verify_tlc/`, which hold the two modules,
-  their cases and the recorded documents, or to the tool root
+  their cases and the recorded documents, at or under
+  `crates/kestrike-tools/tests/restart/`, the helper through which the
+  verifier's cases start the verifier, or to the tool root
   `crates/kestrike-tools/src/tools/judge_tlc.rs`, runs them at any tip; at a tip that
   holds the tools crate and lacks the cases, the library's test executable
   builds and the filter matches no case, and at a tip cut before the crate
@@ -3546,8 +3548,9 @@ require:
   `tla/Recovery.cfg`), to one of the eight model files named by
   `crates/kestrike-tools/src/tla_check/definitions_recorded.json`, or to
   `verification/tlc/expected.json`, the checker's
-  declaration of its cases, or to `verification/obligations.json`, which a
-  runner case reads, runs them at a tip that holds
+  declaration of its cases, to `verification/obligations.json`, which a
+  runner case reads, or to `scripts/verify-receipts.py` or `scripts/tool.sh`,
+  which the verifier's cases start, runs them at a tip that holds
   `crates/kestrike-tools/src/tla_check/mod.rs`, so a branch cut before the
   module runs nothing for this row. Where the row's command exits other than
   0, its entry in the list of failures holds the command and behind it what a

@@ -393,22 +393,20 @@ const SUITE_READS: [&str; 4] = [
     "verification/obligations.json",
 ];
 
-/// The directories of the TLC runner's library module and of the TLC judge's, which hold their unit
-/// cases and the recorded documents they replay, the judge's tool root, and the directories of the
-/// judge's and the receipt verifier's cases of the `tools` executable. A change at or under one runs the
-/// cases of all of them at any tip.
-const TLA_CHECK_OWN: [&str; 5] = [
+const TLA_CHECK_OWN: [&str; 6] = [
     "crates/kestrike-tools/src/judge_tlc/",
     "crates/kestrike-tools/src/tla_check/",
     "crates/kestrike-tools/src/tools/judge_tlc.rs",
     "crates/kestrike-tools/tests/judge_tlc/",
+    "crates/kestrike-tools/tests/restart/",
     "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
-/// `TLA_CHECK_READS` holds the runner script, whose blob id the runner module's recorded documents name,
-/// the four base configurations, the eight models named by the definitions recording, the checker's
-/// declaration of its cases, and the catalog the runner's recovery case reads.
-const TLA_CHECK_READS: [&str; 15] = [
+/// `TLA_CHECK_READS` holds the runner script `tla/check.py`, the models and configurations under
+/// `tla/`, the catalog, the registry `verification/tlc/expected.json`, and the launcher
+/// (`scripts/tool.sh`) and the receipt verifier (`scripts/verify-receipts.py`), both of which the
+/// receipt verifier's cases start.
+const TLA_CHECK_READS: [&str; 17] = [
     "tla/check.py",
     "tla/Device.cfg",
     "tla/Device.tla",
@@ -424,6 +422,8 @@ const TLA_CHECK_READS: [&str; 15] = [
     "tla/RecoveryMC.tla",
     "verification/obligations.json",
     "verification/tlc/expected.json",
+    "scripts/tool.sh",
+    "scripts/verify-receipts.py",
 ];
 
 /// `tla_check_own` holds for a path at or under a directory of [`TLA_CHECK_OWN`], a change to which

@@ -620,7 +620,11 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         } else if path.starts_with("crates/kestrike-tools/tests/restart/")
             || path.starts_with("crates/kestrike-tools/tests/process_support/")
         {
-            &[Check::LinksSelfTest, Check::HostStop]
+            if path.starts_with("crates/kestrike-tools/tests/restart/") {
+                &[Check::LinksSelfTest, Check::HostStop, Check::TlaCheck]
+            } else {
+                &[Check::LinksSelfTest, Check::HostStop]
+            }
         } else {
             &[Check::HostStop]
         };
