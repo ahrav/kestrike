@@ -52,6 +52,35 @@ pub(crate) fn merged(base: &Object, changes: &Object) -> Object {
     merged
 }
 
+/// `sweep` is the evidence of a sound sweep of [`scenario`] with `record` and `status` merged into its
+/// record and status, and a history line for `alpha` and for each profile of `more` with its next run.
+pub(crate) fn sweep(record: &str, status: &str, more: &[(&str, u64)]) -> (Run, Evidence) {
+    let run = Run::new("r-one");
+    let status = merged(&run.status(), &object(status));
+    let mut history = run.history("alpha", 8);
+    for (profile, next) in more {
+        history.push_str(&run.history(profile, *next));
+    }
+    run.fill(&status, &history, "", r#"{"findings": []}"#);
+    let evidence = run.opened(&merged(&run.record(), &object(record)));
+    (run, evidence)
+}
+
+/// The record and status changes of a control run of [`scenario`] that swept its defect `d-one` four
+/// times, caught three times, behind `alpha`.
+pub(crate) const CONTROL: (&str, &str) = (
+    r#"{"mode": "control", "defect": "d-one", "profiles": ["alpha", "d-one"],
+        "runs": {"d-one": {"first": 0, "next": 4}},
+        "listing": {"d-one": {"class": "control", "cluster": false, "fails": null}},
+        "commands": {"sweep": ["/c", "sweep", "--root", "/roots/r", "--archive", "/a", "--campaign",
+            "r-one", "--profiles", "alpha,d-one", "--workers", "2", "--batch", "5", "--for", "10",
+            "--set", "restarts=3"]}}"#,
+    r#"{"profiles": {"d-one": {"control": true, "runs": 4, "caught": 3, "missed": 0, "replays": 2,
+            "next": 4, "suspects": 0, "suspect_keys": {}, "uncredited": {"no effect": 1},
+            "caught_rules": {"the rule": 3}}},
+        "controls": {"profiles": 1, "runs": 4, "caught": 3, "no_effect": 1}}"#,
+);
+
 /// A run directory `<scratch>/<id>` that the case fills, removed with its scratch directory.
 pub(crate) struct Run {
     scratch: Scratch,

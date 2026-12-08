@@ -40,7 +40,17 @@ pub fn is_digest(text: &Text) -> bool {
 ///
 /// `minimum` returns an `INVALID` verdict quoting any value outside the integer range `1..=u64::MAX`.
 pub fn minimum(row: &Object, group: &str, key: &str) -> Result<u64, Verdict> {
-    let value = member(held(row, group), key);
+    minimum_under(row, group, &Text::from(key))
+}
+
+/// `minimum_under` is [`minimum`] for a key of any code points.
+///
+/// # Errors
+///
+/// As [`minimum`].
+pub fn minimum_under(row: &Object, group: &str, key: &Text) -> Result<u64, Verdict> {
+    let value = object(held(row, group)).and_then(|group| group.get_text(key));
+    let value = value.unwrap_or(&crate::json::Value::Null);
     natural(value).filter(|&floor| floor >= 1).ok_or_else(|| {
         let (id, value) = (named(held(row, "id")), shown(value));
         let rule = ": a minimum is an integer of at least 1";

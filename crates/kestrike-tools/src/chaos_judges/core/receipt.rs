@@ -1,0 +1,185 @@
+//! A receipt names the judged row, the command, the digest of each evidence file the judge read, the
+//! judge's digest, the rows' digests and the verdict. It goes into a directory under `chaos/receipts/`
+//! of the judge's own tree, reached through no link.
+
+use std::ffi::{CString, OsString};
+use std::fs::File;
+use std::io;
+use std::os::fd::AsFd as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::chaos_replay::opened_at;
+use crate::json::{Object, Text, Value};
+use crate::paths::{join, normalize, realpath, split};
+use crate::text::text;
+
+use super::evidence::Evidence;
+use super::values::{held, string};
+use super::{Code, row_digest};
+
+/// What the caller of a judge states of it: the checkout's top level, the tool's name, which is the
+/// first word of the receipt's command, and the digest of the judges' sources.
+pub struct Start<'a> {
+    pub top: &'a Path,
+    pub tool: &'a str,
+    pub digest: &'a str,
+}
+
+/// `stamp_at` writes the UTC time `seconds` after the epoch as `2026-11-20T22:58:00Z`, by the days
+/// algorithm of the proleptic Gregorian calendar (Hinnant, *chrono-Compatible Low-Level Date
+/// Algorithms*, `civil_from_days`).
+pub fn stamp_at(seconds: u64) -> String {
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    let shifted = days + 719_468;
+    let (era, day_of_era) = (shifted / 146_097, shifted % 146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let (hour, minute, second) = (rest / 3_600, rest % 3_600 / 60, rest % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+pub fn stamp_now() -> String {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
+    stamp_at(elapsed.map_or(0, |elapsed| elapsed.as_secs()))
+}
+
+/// The parts of one judgement that its receipt names.
+pub struct Judged<'a> {
+    pub row_id: &'a Text,
+    pub row: Option<&'a Object>,
+    pub scenario: Option<&'a Object>,
+    pub evidence: Option<&'a Evidence>,
+    pub code: Code,
+    pub detail: &'a Text,
+}
+
+/// `receipt_for` builds the receipt of one judgement with `at` as its `judged` time. Its `evidence` map
+/// holds the digest of each file the judge has read, so the caller reads every listed file first. The
+/// `judge` map holds the tool's name with the sources' digest, and `interpreter` the tool's name with
+/// the package's version.
+pub fn receipt_for(start: &Start<'_>, judged: &Judged<'_>, at: &str) -> Object {
+    let empty = Object::new();
+    let run = judged.evidence.map_or(&empty, Evidence::run);
+    let string_of = |text: &str| Value::String(Text::from(text));
+    let mut rows = Object::new();
+    if let Some(row) = judged.row.filter(|row| !row.is_empty()) {
+        rows.insert(judged.row_id.clone(), string_of(&row_digest(row)));
+    }
+    if let Some(scenario) = judged.scenario.filter(|scenario| !scenario.is_empty())
+        && let Some(id) = string(held(scenario, "id"))
+    {
+        rows.insert(id.clone(), string_of(&row_digest(scenario)));
+    }
+    let row_id = Value::String(judged.row_id.clone());
+    let mut judge = Object::new();
+    judge.insert(start.tool, string_of(start.digest));
+    let mut key = Object::new();
+    key.insert("row", row_id.clone());
+    for member in ["scenario", "mode", "defect"] {
+        key.insert(member, held(run, member).clone());
+    }
+    key.insert("command", Value::Array(vec![string_of(start.tool), row_id]));
+    let read = judged
+        .evidence
+        .map_or_else(Object::new, Evidence::read_digests);
+    key.insert("evidence", Value::Object(read));
+    key.insert("system_build", held(run, "system_build").clone());
+    key.insert("harness", held(run, "harness").clone());
+    key.insert("judge", Value::Object(judge));
+    key.insert("rows", Value::Object(rows));
+    key.insert("outcome", string_of(judged.code.word()));
+    key.insert("detail", Value::String(judged.detail.clone()));
+    let mut times = Object::new();
+    times.insert("run_id", held(run, "run_id").clone());
+    times.insert("started", held(run, "started").clone());
+    times.insert("judged", string_of(at));
+    let version = env!("CARGO_PKG_VERSION");
+    times.insert(
+        "interpreter",
+        string_of(&format!("{} {version}", start.tool)),
+    );
+    let mut receipt = Object::new();
+    receipt.insert("key", Value::Object(key));
+    receipt.insert("run", Value::Object(times));
+    receipt
+}
+
+/// Why a receipt path is refused: the class a refusal line names and its words.
+#[derive(Debug)]
+pub struct Refused {
+    pub class: &'static str,
+    pub words: Text,
+}
+
+impl From<io::Error> for Refused {
+    fn from(error: io::Error) -> Self {
+        let words = Text::from(error.to_string());
+        Self {
+            class: "OSError",
+            words,
+        }
+    }
+}
+
+/// `receipt_directory` opens the directory a receipt goes into and gives it with the receipt's file
+/// name. The path's parent is its own resolved form and lies below `<top>/chaos/receipts`; each
+/// component below that directory is opened relative to the one above it with `O_NOFOLLOW`.
+///
+/// # Errors
+///
+/// `receipt_directory` returns `ValueError` with its sentence for a path through a link or outside a
+/// directory under `chaos/receipts/`, and `OSError` for a failed open.
+pub fn receipt_directory(top: &Path, path: &Text) -> Result<(File, OsString), Refused> {
+    let linked = || Refused {
+        class: "ValueError",
+        words: text!("the receipt ", path.repr(), " names a path through a link"),
+    };
+    let spelled = path.to_os().ok_or_else(linked)?;
+    let here = std::env::current_dir()?;
+    let target = normalize(&join(here.as_os_str().as_bytes(), spelled.as_bytes()));
+    let (parent, name) = split(&target);
+    let base = top.join("chaos").join("receipts");
+    let resolved = realpath(Path::new(&OsString::from_vec(parent.clone())))?;
+    let through_link = base
+        .symlink_metadata()
+        .is_ok_and(|status| status.is_symlink());
+    if name.is_empty() || resolved.as_os_str().as_bytes() != parent || through_link {
+        return Err(linked());
+    }
+    let root = realpath(&base)?;
+    let below = Path::new(&OsString::from_vec(parent))
+        .strip_prefix(&root)
+        .ok()
+        .map(Path::to_owned);
+    let Some(below) = below.filter(|below| !below.as_os_str().is_empty()) else {
+        let rule = " lies outside a directory under chaos/receipts/";
+        let words = text!("the receipt ", path.repr(), rule);
+        return Err(Refused {
+            class: "ValueError",
+            words,
+        });
+    };
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let mut held = File::options().read(true).custom_flags(flags).open(&base)?;
+    for part in &below {
+        let part = CString::new(part.as_bytes()).map_err(io::Error::from)?;
+        held = File::from(opened_at(held.as_fd(), &part, flags)?);
+    }
+    Ok((held, OsString::from_vec(name)))
+}
+
+#[cfg(test)]
+#[path = "receipt_tests.rs"]
+mod tests;

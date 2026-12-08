@@ -105,15 +105,12 @@ fn a_record_that_is_a_link_a_list_or_a_cut_document_is_invalid() {
 #[test]
 fn an_unreadable_sentence_holds_the_first_120_code_points_of_the_error() {
     let run = Run::new("r-one");
-    let name = "n".repeat(200);
-    run.write(
-        "run.json",
-        format!(r#"{{"{name}": 1, "{name}": 2}}"#).as_bytes(),
-    );
-    let (_, detail) = refused(&run);
-    let head = "run.json is unreadable: ValueError: ";
-    let words = format!("the member '{}' stands twice in one object", "n".repeat(80));
-    assert_eq!(detail, format!("{head}{}", &words[..120]));
+    let mut evidence = run.opened(&object("{}"));
+    let name = "\u{e9}".repeat(121);
+    let refused = evidence.lines(&name).expect_err("an absent name");
+    let cut = "\u{e9}".repeat(120);
+    let sentence = format!("{name} is unreadable: FileNotFoundError: {cut}");
+    assert_eq!(told(&refused), (INVALID, sentence));
 }
 
 #[test]
