@@ -615,14 +615,26 @@ SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(64 << 20))
 
 def scan_tool_document(tool, words, accepted=(0,)):
     """Return the exit and the one JSON document of TOOL WORDS, run by `bounded-start` under `SCAN_TOOL_LIMITS` from this
-    process's own build with standard input a pipe this process holds until the start ends; anything else is `Crash`."""
+    process's own build with standard input a pipe this process holds until the start ends; anything else is `Crash`.
+    Both output pipes are read together for at most twice the start's seconds; past that the pipe is closed, which
+    ends the start, and the start is killed where it runs 10 seconds more."""
     done, last, binary = None, "", scan_tool_binary()
     if isinstance(binary, Crash): raise binary
     try:
         with subprocess.Popen([str(binary), str(ROOT), "bounded-start", *SCAN_TOOL_LIMITS, "--", tool, *words],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done:
-            out, err = done.stdout.read(), done.stderr.read()
-            done.wait()
+            held, done.stdin = done.stdin, None
+            try:
+                out, err = done.communicate(timeout=2 * int(SCAN_TOOL_LIMITS[1]))
+            except subprocess.TimeoutExpired as error:
+                held.close()
+                try:
+                    done.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    done.kill()
+                raise Crash(f"{tool} ran past {error.timeout} s") from error
+            finally:
+                held.close()
         last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
         if done.returncode in accepted and not err:
             return done.returncode, strict_json(out.decode("utf-8"))
