@@ -14,9 +14,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sha1::Sha1;
 
+#[cfg(target_os = "linux")]
+use super::spelled_root;
 use super::{
-    BLOCK, DigestError, HASHERS, decoded, hashed, hashed_file, hashed_through, install_digest,
-    opened, spelled_root,
+    BLOCK, DigestError, HASHERS, decoded, hashed, hashed_file, hashed_through, in_order,
+    install_digest, opened,
 };
 use crate::fixtures::close;
 use crate::genmc::case::tests::{in_time, socket_at};
@@ -445,17 +447,14 @@ impl Row {
     }
 
     /// Whether an entry of the tree sets a mode that leaves its owner unable to read it, or to list
-    /// and search it where it is a directory: such a row ends otherwise under the root user.
+    /// and search it where it is a directory. The row's recorded result rests on the kernel's refusal
+    /// under that mode, which [`refused_a_read`] probes for this process.
     pub(crate) fn needs_permissions(&self) -> bool {
         self.entries().iter().any(|entry| match entry.kind {
             Kind::Dir(mode) => mode & 0o500 != 0o500,
             Kind::File(mode, _) | Kind::Fifo(mode) | Kind::Socket(Some(mode)) => mode & 0o400 == 0,
             Kind::Link(_) | Kind::Socket(None) => false,
         })
-    }
-
-    pub(crate) fn skipped_as_root(&self) -> bool {
-        crate::ownership::real_uid() == 0 && self.needs_permissions()
     }
 
     fn entries(&self) -> Vec<Entry> {
@@ -536,10 +535,36 @@ fn blamed(row: &Row, root: &Path, path: &Path, error: &io::Error, errno: i32, wo
     assert_eq!(error.raw_os_error(), Some(errno), "{}: {error}", row.name());
 }
 
+/// Whether the kernel refuses this process the open of a file of mode 0, probed on a file the call
+/// creates in a scratch directory of its own. A process that holds `CAP_DAC_OVERRIDE` or
+/// `CAP_DAC_READ_SEARCH` opens that file, whatever its user ID; the call then prints why its caller
+/// passes over the rows and arms whose result rests on a refused read.
+pub(crate) fn refused_a_read() -> bool {
+    let scratch = Scratch::new("install-digest");
+    let probe = scratch.0.join("probe");
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o000)
+        .open(&probe)
+        .expect("the probe is made");
+    let refused = fs::File::open(&probe).is_err();
+    if !refused {
+        eprintln!(
+            "a file of mode 0 opens for this process, so the rows and arms that need a refused read are passed over"
+        );
+    }
+    refused
+}
+
 #[test]
 fn each_recorded_tree_digests_as_the_script_digests_it() {
     let rows = rows("install_digest");
-    for row in rows.iter().filter(|row| !row.skipped_as_root()) {
+    let refused = refused_a_read();
+    for row in rows
+        .iter()
+        .filter(|row| refused || !row.needs_permissions())
+    {
         let tree = row.build();
         let root = tree.root().join(row.path("root"));
         let found = if matches!(row.script(), Recorded::Waits) {
@@ -741,8 +766,8 @@ fn the_document_names_the_blobs_of_the_scripts_it_was_recorded_from() {
 /// mode 0 under a root digests to `ENXIO`, so `install_digest` passes `false` for it; `true` for that FIFO
 /// gives `EACCES`. Passed `true` for a FIFO it may open, `hashed_file` returns `ENXIO` once `fstat` names
 /// the descriptor a FIFO, within the ten seconds of `in_time`; passed `true` for a link to a readable
-/// file, its open fails with `ELOOP`. When `real_uid()` returns 0, the case returns before the mode-0
-/// paths.
+/// file, its open fails with `ELOOP`. Where [`refused_a_read`] finds a file of mode 0 open, the case
+/// returns before the mode-0 paths.
 #[test]
 fn an_entry_lstat_names_no_regular_file_is_refused_before_its_open() {
     let scratch = Scratch::new("install-digest");
@@ -776,7 +801,7 @@ fn an_entry_lstat_names_no_regular_file_is_refused_before_its_open() {
     let found =
         in_time(move || hashed_file(&open, true, &mut vec![0; BLOCK])).expect_err("fstat decides");
     assert_eq!(found.raw_os_error(), Some(libc::ENXIO));
-    if crate::ownership::real_uid() == 0 {
+    if !refused_a_read() {
         return;
     }
     fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("the mode is set");
@@ -840,6 +865,7 @@ fn directories_nested_past_the_walk_s_depth_end_the_digest_with_the_root_named()
 
 /// The empty path selects `.`, as Python's `Path("")` reads it, and every other spelling stands as
 /// given. Both `""` and `.` produce the SHA-256 of a manifest whose path field is `a`.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_empty_path_digests_the_working_directory() {
     for (spelled, walked) in [
@@ -869,6 +895,7 @@ fn the_empty_path_digests_the_working_directory() {
 
 /// `within` runs `call` on a thread whose working directory is `directory`, which leaves the test
 /// process's own working directory as it is.
+#[cfg(target_os = "linux")]
 fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         scope
@@ -913,10 +940,11 @@ fn a_failed_hash_ends_the_taking_of_further_files() {
 /// The manifest records `link <target> <path>` with the target from `readlink`, so a link into a
 /// directory the user may not search keeps its line and its siblings' lines in the digest. Siblings
 /// made before and after the link leave one behind it in creation order and in its reverse. The case
-/// returns where `real_uid()` returns 0, since root passes the directory's search permission.
+/// returns where [`refused_a_read`] finds a file of mode 0 open, since such a process passes the
+/// directory's search permission.
 #[test]
 fn a_link_into_a_directory_that_may_not_be_searched_keeps_its_siblings() {
-    if crate::ownership::real_uid() == 0 {
+    if !refused_a_read() {
         return;
     }
     let scratch = Scratch::new("install-digest");
@@ -996,6 +1024,37 @@ fn the_lowest_failing_index_is_returned_whichever_failure_ends_first() {
         ),
         other => panic!("{other:?}"),
     }
+}
+
+/// The case supplies fixed result orders to `in_order`, so its assertions are independent of worker
+/// scheduling.
+#[test]
+fn the_error_of_the_lowest_index_is_chosen_from_results_in_any_order() {
+    let paths = paths(3);
+    let files: Vec<(&Path, bool)> = paths.iter().map(|path| (path.as_path(), true)).collect();
+    let failed = |errno| Err(io::Error::from_raw_os_error(errno));
+    let hash = |name: &str| Ok((false, name.to_owned()));
+    match in_order(
+        &files,
+        vec![
+            (2, failed(libc::EIO)),
+            (1, failed(libc::EACCES)),
+            (0, hash("h0")),
+        ],
+    ) {
+        Err(DigestError::Entry(error)) => assert_eq!(
+            (error.path(), error.error().raw_os_error()),
+            (Path::new("f1"), Some(libc::EACCES))
+        ),
+        other => panic!("{other:?}"),
+    }
+    let hashes = in_order(
+        &files,
+        vec![(2, hash("h2")), (0, hash("h0")), (1, hash("h1"))],
+    )
+    .expect("every result is a hash");
+    let names: Vec<&str> = hashes.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["h0", "h1", "h2"]);
 }
 
 #[test]

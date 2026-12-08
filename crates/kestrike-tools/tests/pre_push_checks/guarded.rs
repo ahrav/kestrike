@@ -5,6 +5,7 @@ use std::fs;
 
 use super::chaos_checks::{CONTRACT_CHECK, RUN, contract};
 use super::push::{Fixture, ZERO, finished, top};
+use super::sent::tracks_an_unrelated_root;
 
 const REFUSED: &str = "holds what may be an AWS account number";
 const LEAK: &str = r#"{"account": 123456789012}"#;
@@ -204,6 +205,7 @@ fn a_new_ref_reads_the_records_of_commits_only_another_remote_holds() {
     fx.git(&["update-ref", "refs/remotes/origin/fork/x", &leaked]);
     fx.git(&["config", "remote.origin/fork.url", "elsewhere"]);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let head = fx.commit(&[("chaos/runs/run/run.json", RUN)]);
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -321,6 +323,7 @@ fn a_new_branch_without_origin_main_guards_the_chaos_records_of_its_tip() {
     ]);
     let head = fx.link("chaos/runs/linked/run.json", "../../elsewhere.json");
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     for line in [
@@ -439,8 +442,8 @@ fn a_failed_guard_read_ends_the_push_after_the_scan_and_before_any_check() {
     let fx = Fixture::new();
     let (existing, head) = weakened_with_a_record(&fx);
     fx.wrap_git_around(
-        "printf '%s\\n' \"$1\" >> \"$STUB_LOG.git\"\n\
-         if [ \"$1\" = ls-tree ]; then echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
+        "printf '%s\\n' \"$1 $2 $3\" >> \"$STUB_LOG.git\"\n\
+         if [ \"$1 $2\" = 'ls-tree -r' ]; then echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
     );
     let run = fx.push(&[(&head, &existing)]);
     assert_eq!(run.code, Some(2), "{}", run.stderr);
@@ -460,8 +463,12 @@ fn a_failed_guard_read_ends_the_push_after_the_scan_and_before_any_check() {
     );
     let invoked = fs::read_to_string(fx.logged(".git")).expect("the wrapper logs each Git command");
     let invoked: Vec<&str> = invoked.lines().collect();
-    let scanned = invoked.iter().position(|name| *name == "-c");
-    let guarded = invoked.iter().position(|name| *name == "ls-tree");
+    let scanned = invoked
+        .iter()
+        .position(|name| name.ends_with(" --literal-pathspecs"));
+    let guarded = invoked
+        .iter()
+        .position(|name| name.starts_with("ls-tree -r "));
     assert!(
         scanned.is_some() && scanned < guarded,
         "the scan reads Git before the guard: {invoked:?}"
