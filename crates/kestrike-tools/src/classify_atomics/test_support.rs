@@ -9,20 +9,7 @@ use crate::json::{self, Value};
 use crate::text::Text;
 
 pub(super) fn record() -> Value {
-    let record = json::parse_unique(include_str!("recorded.json")).unwrap();
-    let meta = member(&record, "recorded");
-    for (key, path) in [
-        ("blob", "scripts/classify-atomics.py"),
-        ("helper_blob", "scripts/judge-rc11.py"),
-    ] {
-        let bytes = std::fs::read(top().join(path)).unwrap();
-        assert_eq!(
-            crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
-            string(member(meta, key)),
-            "{path}"
-        );
-    }
-    record
+    json::parse_unique(include_str!("recorded.json")).unwrap()
 }
 pub(super) fn member<'a>(row: &'a Value, key: &str) -> &'a Value {
     let Value::Object(row) = row else {

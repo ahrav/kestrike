@@ -593,7 +593,9 @@ fn a_judge_script_change_runs_selection_checks() {
     assert_eq!(fx.ran(), strings(&SELECTION));
 }
 
-/// Each input of the admission runs the selection checks, and the Verus inventory reconciliation too.
+/// Every admission input runs the selection checks. Changes to `verification/verus/inventory.json` also run
+/// reconciliation, and a change to `crates/kestrike-tools/src/tools/classify_atomics.rs` also runs the links
+/// check.
 #[test]
 fn each_admission_input_runs_its_checks() {
     let fx = Fixture::new();
@@ -601,12 +603,7 @@ fn each_admission_input_runs_its_checks() {
         .into_iter()
         .chain([RECONCILE.to_owned()])
         .collect();
-    let cases: [(&str, &str, Vec<String>); 6] = [
-        (
-            "scripts/classify-atomics.py",
-            "x = 1\n",
-            strings(&SELECTION),
-        ),
+    let cases: [(&str, &str, Vec<String>); 5] = [
         ("tla/check.py", "x = 1\n", strings(&SELECTION)),
         ("quint/check.py", "x = 1\n", strings(&SELECTION)),
         (
@@ -631,6 +628,21 @@ fn each_admission_input_runs_its_checks() {
         let head = fx.commit(&[(path, content)]);
         let run = fx.push(&[(&head, &fx.base)]);
         assert_eq!(run.code, Some(0), "{path}: {}", run.stderr);
+        assert_eq!(fx.ran(), expected, "{path}");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        fx.clear();
+        fx.git(&["checkout", "-q", "--detach", &fx.base]);
+        let base = links(&fx);
+        let path = "crates/kestrike-tools/src/tools/classify_atomics.rs";
+        let head = fx.commit(&[(path, "fn x() {}\n")]);
+        let run = fx.push(&[(&head, &base)]);
+        assert_eq!(run.code, Some(0), "{path}: {}", run.stderr);
+        let expected: Vec<String> = strings(&SELECTION)
+            .into_iter()
+            .chain(strings(&LINKS))
+            .collect();
         assert_eq!(fx.ran(), expected, "{path}");
     }
 }

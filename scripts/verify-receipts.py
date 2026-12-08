@@ -37,8 +37,8 @@ under `if: always()`. A job the workflow lacks, or `rust-gate` itself, is
 `missing-job`; a job outside `rust-gate`'s needs or with a weaker structure is
 `gate-structure`; a job with a credit step, or a Loom module in the inventory,
 that no record names is `uncovered-lane`. The `admit` command also checks the
-atomic-site census against the catalog and inventory through
-scripts/classify-atomics.py, refuses each census refusal as `census` and
+atomic-site census against the catalog and inventory through the tool
+`bash scripts/tool.sh classify-atomics check`, refuses each census refusal as `census` and
 reports the census's needs-kernel obligations, which admission credits as nothing, under
 `census_needs_kernel`; the top-level `credited` speaks for catalog admission.
 The `admit` command also judges the intake register `verification/intake/`,
@@ -402,10 +402,12 @@ import os
 import re
 import resource
 import selectors
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from functools import cache, partial
@@ -1238,11 +1240,50 @@ def catalog_refusals(catalog, inventory, jobs):
 
 def census_judgment(catalog, inventory):
     """Return the atomic-site census's refusals against this catalog's shape-valid records and the inventory, each
-    under the code `census`, and the needs-kernel obligations it reports. `admit` reports the malformed records."""
-    classify = load_script("classify_atomics", ROOT / "scripts/classify-atomics.py")
+    under the code `census`, and the needs-kernel obligations it reports, as the tool `classify-atomics` judges them.
+    `admit` reports the malformed records."""
     admitted = {**catalog, "records": [r for r in catalog.get("records", []) if check_shape(r) is None]}
-    refusals, _, reported = classify.Census(admitted, inventory, control_text).judge(read_json(classify.CENSUS))
-    return [{"code": "census", "record": r["surface"], "reason": f"{r['code']}: {r['reason']}"} for r in refusals], reported
+    document = tool_document("classify-atomics", ["check"], {"catalog": admitted, "inventory": inventory})
+    refusals = [{"code": "census", "record": r["surface"], "reason": f"{r['code']}: {r['reason']}"} for r in document["refusals"]]
+    return refusals, document["reported"]
+
+
+def tool_document(tool, words, inputs):
+    """Return the JSON object that `bash scripts/tool.sh <tool> <words>` of this checkout writes on standard output,
+    with `--<name> FILE` for each member of `inputs`, FILE a new file of a new private directory that holds the
+    member's value as JSON. The object holds the lists `refusals` and `reported`, and the tool exits 1 exactly where
+    `refusals` holds an entry. Any other end raises `Crash` with the command and the tool's error: the error text of
+    the document an exit 2 writes, else the last line of standard error. The directory and its files are removed
+    on every return and every raise."""
+    shown = " ".join(["bash scripts/tool.sh", tool, *words])
+    directory = tempfile.mkdtemp(prefix=f"{tool}-")
+    try:
+        arguments = []
+        for name, value in inputs.items():
+            path = os.path.join(directory, f"{name}.json")
+            with open(path, "x", encoding="utf-8") as file:
+                json.dump(value, file)
+            arguments += [f"--{name}", path]
+        command = ["bash", str(ROOT / "scripts/tool.sh"), tool, *words, *arguments]
+        try:
+            run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        except OSError as error:
+            raise Crash(f"{shown} cannot start: {error}") from error
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+    try:
+        document = json.loads(run.stdout.decode("utf-8"))
+    except ValueError:
+        document = None
+    lines = run.stderr.decode("utf-8", "replace").splitlines()
+    last = lines[-1] if lines else ""
+    if run.returncode in (0, 1) and isinstance(document, dict) and all(
+            isinstance(document.get(key), list) for key in ("refusals", "reported")) \
+            and (run.returncode == 1) == bool(document["refusals"]):
+        return document
+    if run.returncode == 2 and isinstance(document, dict) and isinstance(document.get("error"), str):
+        raise Crash(f"{shown} exited 2: {document['error']}")
+    raise Crash(f"{shown} exited {run.returncode}: {last}")
 
 
 SOURCE_BYTES = 8 << 20

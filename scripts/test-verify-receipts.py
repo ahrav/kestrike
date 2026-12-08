@@ -7222,5 +7222,69 @@ class ContractChange(unittest.TestCase):
                 self.assertIn("--base names the commit admit compares the catalog with", err.getvalue())
 
 
+class CensusTool(unittest.TestCase):
+    """`census_judgment` starts the tool `classify-atomics` through a patched `subprocess.run`, which answers each
+    case's exit and streams and records the two input files while the call runs."""
+
+    def judged(self, code, stdout=b"", stderr=b"", fault=None):
+        seen = {}
+
+        def run(command, **kwargs):
+            seen["command"], seen["stdin"] = command, kwargs.get("stdin")
+            seen["files"] = {name: Path(command[at + 1]) for at, name in enumerate(command) if name in ("--catalog", "--inventory")}
+            seen["inputs"] = {name: json.loads(path.read_text()) for name, path in seen["files"].items()}
+            if fault is not None:
+                raise fault
+            return subprocess.CompletedProcess(command, code, stdout, stderr)
+        catalog = {"records": [{"id": "x"}, *CATALOG["records"][:1]]}
+        with mock.patch.object(verify.subprocess, "run", side_effect=run):
+            try:
+                return verify.census_judgment(catalog, {"tests": ["t"]}), seen
+            except verify.Crash as crash:
+                return crash, seen
+            finally:
+                for path in seen.get("files", {}).values():
+                    self.assertFalse(path.exists(), path)
+                    self.assertFalse(path.parent.exists(), path.parent)
+
+    def test_a_document_at_exit_0_or_1_is_the_census_judgment(self):
+        reported = [{"surface": "s", "observation": "o", "actor": "a", "fault": "f"}]
+        refusal = {"code": "dangling-check", "surface": "storage/gate word", "reason": "r"}
+        for code, refusals in ((0, []), (1, [refusal])):
+            with self.subTest(code=code):
+                document = json.dumps({"command": "check", "refusals": refusals, "dispositions": {}, "reported": reported}).encode()
+                (census, needs), seen = self.judged(code, document)
+                self.assertEqual(needs, reported)
+                self.assertEqual(census, [{"code": "census", "record": "storage/gate word", "reason": "dangling-check: r"}] if refusals else [])
+                self.assertEqual(seen["command"][:4], ["bash", str(ROOT / "scripts/tool.sh"), "classify-atomics", "check"])
+                self.assertEqual((seen["command"][4], seen["command"][6], seen["stdin"]), ("--catalog", "--inventory", subprocess.DEVNULL))
+                self.assertEqual(seen["inputs"], {"--catalog": {"records": CATALOG["records"][:1]}, "--inventory": {"tests": ["t"]}})
+
+    def test_every_other_end_of_the_tool_is_a_crash_with_its_line(self):
+        shown = "bash scripts/tool.sh classify-atomics check"
+        empty = json.dumps({"refusals": [], "reported": []}).encode()
+        refused = json.dumps({"refusals": [{"code": "c", "surface": None, "reason": "r"}], "reported": []}).encode()
+        cases = (
+            ("the launcher's 127", 127, b"", b"cargo: noise\ntool.sh: the build of kestrike-tools failed\n", f"{shown} exited 127: tool.sh: the build of kestrike-tools failed"),
+            ("an unreadable input", 2, b'{"command": "check", "error": "census.json: gone"}\n', b"", f"{shown} exited 2: census.json: gone"),
+            ("a usage fault", 2, b"", b"usage: classify-atomics\nclassify-atomics: error: bad\n", f"{shown} exited 2: classify-atomics: error: bad"),
+            ("a failed write", 120, b"", b"classify-atomics: standard output: Broken pipe\n", f"{shown} exited 120: classify-atomics: standard output: Broken pipe"),
+            ("exit 1 without a document", 1, b"", b"classify-atomics: an end\n", f"{shown} exited 1: classify-atomics: an end"),
+            ("output that is no document", 0, b"[]", b"", f"{shown} exited 0: "),
+            ("output that is no JSON", 0, b"\xff", b"", f"{shown} exited 0: "),
+            ("exit 0 with a refusal", 0, refused, b"", f"{shown} exited 0: "),
+            ("exit 1 without a refusal", 1, empty, b"", f"{shown} exited 1: "),
+            ("a signal", -9, b"", b"", f"{shown} exited -9: "),
+        )
+        for label, code, stdout, stderr, message in cases:
+            with self.subTest(label=label):
+                crash, seen = self.judged(code, stdout, stderr)
+                self.assertIsInstance(crash, verify.Crash)
+                self.assertEqual(str(crash), message)
+                self.assertEqual(sorted(seen["files"]), ["--catalog", "--inventory"])
+        crash, seen = self.judged(0, fault=FileNotFoundError(2, "No such file or directory"))
+        self.assertEqual(str(crash), f"{shown} cannot start: [Errno 2] No such file or directory")
+
+
 if __name__ == "__main__":
     unittest.main()

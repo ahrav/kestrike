@@ -186,6 +186,28 @@ def env_dump(path):
     return dict(line.split("=", 1) for line in Path(path).read_text().splitlines() if "=" in line)
 
 
+BUILT_TOOLS = set()
+
+
+def built_tool(tool):
+    """Start `bash scripts/tool.sh <tool> --help` once in this process, so a later credit start that judges the census
+    finds the tool built. The start runs in a process group of its own under 600 s of the monotonic clock, past which
+    the group is killed and the case fails."""
+    if tool in BUILT_TOOLS:
+        return
+    child = subprocess.Popen(["bash", "scripts/tool.sh", tool, "--help"], cwd=ROOT, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        _, err = child.communicate(timeout=600)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.communicate()
+        raise AssertionError(f"{tool} did not build within 600 s") from None
+    if child.returncode != 0:
+        raise AssertionError(f"{tool} did not build: exit {child.returncode}: {err.decode(errors='replace')}")
+    BUILT_TOOLS.add(tool)
+
+
 def lane_commands(text):
     """Map each lane to the `run:` text of the step that launches it.
 
@@ -1822,8 +1844,8 @@ class LaneCancellation(unittest.TestCase):
         jobs = workflow_jobs(workflow)
         body = jobs["rc11"]
         self.assertEqual(re.findall(r"scripts/rust-lane\.sh ([\w-]+)", body), ["herdtools", "rc11", "summary"])
-        self.assertEqual(re.findall(r"--kill-after=(\d+)s (\d+)m", body), [("60", "25"), ("60", "15")])
-        self.assertIn("timeout-minutes: 50", body)
+        self.assertEqual(re.findall(r"--kill-after=(\d+)s (\d+)m", body), [("60", "25"), ("60", "15"), ("30", "5")])
+        self.assertIn("timeout-minutes: 55", body)
         self.assertIn('HERDTOOLS7: "7.58"', workflow)
         self.assertIn(
             "if: >-\n      github.event_name != 'pull_request' ||\n"
@@ -2100,6 +2122,7 @@ class LaneCancellation(unittest.TestCase):
         step = subprocess.run(["bash", "scripts/rust-lane.sh", lane], cwd=ROOT, env=env, capture_output=True,
                               text=True, timeout=120)
         evidence = self.dir / "evidence"
+        built_tool("classify-atomics")
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", lane,
                                  "--evidence", str(evidence)], cwd=ROOT, env=env, capture_output=True, text=True,
                                 timeout=120)
@@ -2331,6 +2354,7 @@ class LaneCancellation(unittest.TestCase):
         env["PATH"] = f"{answering}:{env['PATH']}"
         lane = subprocess.run(["bash", "scripts/rust-lane.sh", "asan"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
         evidence = self.dir / "evidence"
+        built_tool("classify-atomics")
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", "asan", "--evidence", str(evidence)],
                                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
         return lane, json.loads(credit.stdout), calls.read_text().splitlines() if calls.exists() else []
@@ -2597,6 +2621,7 @@ class LaneCancellation(unittest.TestCase):
                    RUNNER_NAME=self.QEMU_MEASURED["host"]["runners"][0] if not measured else self.measured["host"]["runners"][0])
         lane = subprocess.run(["bash", "scripts/rust-lane.sh", "qemu"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
         evidence = self.dir / "evidence"
+        built_tool("classify-atomics")
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", "qemu", "--evidence", str(evidence)],
                                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
         return lane, json.loads(credit.stdout), guest
@@ -2737,6 +2762,7 @@ class LaneCancellation(unittest.TestCase):
                 self.native_install("x86-64-v2")
                 self.assertEqual(self.cancel(lane, self.commands[lane]), [])
                 self.assertIn("SPDK 25.5.1 at spdk-commit", self.pins_written())
+                built_tool("classify-atomics")
                 credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", lane,
                                          "--evidence", str(self.dir / "evidence")], cwd=ROOT, env=self.env,
                                         capture_output=True, text=True, timeout=120)
@@ -3262,8 +3288,9 @@ class LaneCancellation(unittest.TestCase):
         steps = [int(minutes) for _, minutes in named]
         listings = [int(m) for m in re.findall(r"LIST=\(deadline (\d+)m ", lane)]
         judged = [int(m) for m in re.findall(r"judge (\d+)m --cfg ordinary", lane)]
-        self.assertEqual((len(listings), len(judged)), (1, 1), lane)
-        nested = [*steps, *listings, *listings, *judged]
+        built_tool = [int(m) for m in re.findall(r"\n  deadline (\d+)m bash scripts/tool\.sh classify-atomics --help ", lane)]
+        self.assertEqual((len(listings), len(judged), len(built_tool)), (1, 1, 1), lane)
+        nested = [*steps, *listings, *listings, *judged, *built_tool]
         self.assertEqual([name for name, _ in named],
                          ["fmt", "check", "clippy", "build-worker", "build-net", "build-failover", "build-library", "build", "census", "contract"],
                          nested)
@@ -3294,7 +3321,7 @@ class LaneCancellation(unittest.TestCase):
         seconds = {name: [int(s) for s in re.findall(r"\bdeadline (\d+)s ", body)] for name, body in helpers.items()}
         self.assertEqual({name: len(found) for name, found in seconds.items()}, {"unheld_case": 1, "suite_hold": 1}, seconds)
         self.assertEqual([re.findall(r"\bdeadline \d+m ", body) for body in helpers.values()], [[], []])
-        self.assertRegex(lane, r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ", "the census self-test runs after the suite's evidence is written")
+        self.assertRegex(lane, r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ", "the census check runs after the suite's evidence is written")
         contract = lane.split("  step contract ", 1)[1]
         self.assertIn('RUSTFLAGS="--cfg protocol_contract"', contract)
         self.assertIn('CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract"', contract)

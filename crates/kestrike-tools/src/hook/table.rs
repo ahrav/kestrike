@@ -246,7 +246,7 @@ pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`] and [`INTAKE_PREFIX`].
-const SELECTION_INPUTS: [&str; 16] = [
+const SELECTION_INPUTS: [&str; 15] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
@@ -258,7 +258,6 @@ const SELECTION_INPUTS: [&str; 16] = [
     "scripts/test-verify-receipts.py",
     "scripts/run-receipt-selftests.py",
     "scripts/scan-tag-compare.py",
-    "scripts/classify-atomics.py",
     "verification/atomics/census.json",
     "tla/check.py",
     "quint/check.py",
@@ -266,6 +265,17 @@ const SELECTION_INPUTS: [&str; 16] = [
 ];
 
 const INTAKE_PREFIX: &str = "verification/intake/";
+
+const CENSUS_DIRS: [&str; 2] = [
+    "crates/kestrike-tools/src/classify_atomics/",
+    "crates/kestrike-tools/src/control_text/",
+];
+
+const CENSUS_READS: [&str; 3] = [
+    "crates/kestrike-tools/src/tools/classify_atomics.rs",
+    "crates/kestrike-tools/src/production_text.rs",
+    "crates/kestrike-tools/src/rust_text.rs",
+];
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
 /// the match may end before one final line feed.
@@ -541,6 +551,8 @@ pub fn checks_for<S: AsRef<str>>(
     if ignore_changed
         || any(&|path| {
             SELECTION_INPUTS.contains(&path)
+                || at_or_under(&CENSUS_DIRS, path)
+                || CENSUS_READS.contains(&path)
                 || SELECTION_PATTERN.is_match(path)
                 || path.starts_with(INTAKE_PREFIX)
         })

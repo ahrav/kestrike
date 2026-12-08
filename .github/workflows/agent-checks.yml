@@ -65,6 +65,7 @@ jobs:
           python3 scripts/test-reproduce-test.py
           python3 scripts/test-hardware-lane.py --ci
           python3 scripts/test-run-receipt-selftests.py
+          bash scripts/tool.sh classify-atomics --help
           python3 scripts/run-receipt-selftests.py
           python3 scripts/test-judge-rc11.py
           python3 scripts/test-judge-genmc.py
@@ -108,7 +109,7 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 17
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -750,7 +751,7 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 50
+    timeout-minutes: 55
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
@@ -768,6 +769,11 @@ jobs:
       - name: Summary
         if: always()
         run: bash scripts/rust-lane.sh summary rc11
+      - name: Pinned toolchain
+        if: always()
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: Obligation receipt and credit
         if: always()
         run: >-
@@ -1150,6 +1156,11 @@ jobs:
       - name: Summary
         if: always() && steps.checkout.outcome == 'success'
         run: bash scripts/rust-lane.sh summary quint
+      - name: Pinned toolchain
+        if: always() && steps.checkout.outcome == 'success'
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: Obligation receipt and credit
         if: always() && steps.checkout.outcome == 'success'
         run: >-
