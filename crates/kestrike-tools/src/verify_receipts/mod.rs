@@ -10,7 +10,9 @@ mod controls;
 mod entry;
 mod evidence;
 mod fault;
+mod fuzz;
 mod gate;
+mod intake;
 mod items;
 mod lane;
 mod policy;
@@ -22,11 +24,14 @@ mod results;
 mod rows;
 mod shapes;
 mod shared;
+mod source;
 mod values;
 mod views;
 mod witnesses;
 mod workspace;
+mod world_tests;
 
+pub use completion::Completion;
 pub use contract::{
     Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
     names_record,
@@ -34,6 +39,8 @@ pub use contract::{
 pub use controls::{control_gaps, control_runs};
 pub use entry::run;
 pub use fault::Fault;
+pub use fuzz::fuzz_completion;
+pub use intake::{Lookups, intake_judgment};
 pub use items::{Item, Items, Kind};
 pub use lane::{
     Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
@@ -50,9 +57,11 @@ pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
     same_json,
 };
+pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
 pub use views::{Views, rust_views};
 pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, tree_targets, witness_sources};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
+pub use world_tests::rule_texts;
 
 #[cfg(all(test, target_os = "linux"))]
 #[cfg(test)]
@@ -65,6 +74,10 @@ mod delivery_tests;
 mod entry_tests;
 #[cfg(test)]
 mod fault_tests;
+#[cfg(test)]
+mod fuzz_tests;
+#[cfg(test)]
+mod intake_tests;
 #[cfg(test)]
 mod items_tests;
 #[cfg(test)]
@@ -83,6 +96,8 @@ mod rows_tests;
 mod shapes_tests;
 #[cfg(test)]
 mod shared_tests;
+#[cfg(test)]
+mod source_tests;
 #[cfg(test)]
 mod table_tests;
 #[cfg(test)]
