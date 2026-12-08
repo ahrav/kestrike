@@ -174,7 +174,12 @@ fn placed_in(root: &Path, row: &Object) {
     }
     if let Some(before) = row.get("before") {
         for (name, spec) in members(before).iter() {
-            place(root, confined(name.to_str().expect("UTF-8")), spec);
+            let name = name.to_str().expect("UTF-8");
+            assert!(
+                !["started", "outcome.json"].contains(&name),
+                "{name} is the harness's own entry"
+            );
+            place(root, confined(name), spec);
         }
     }
 }
@@ -342,6 +347,16 @@ fn checked_paths(row: &Object, root: &Path, args: &[OsString], environ: &Environ
         }
     }
     for (verus, value) in option_values(args) {
+        let below = match value.as_bytes().strip_prefix(root.as_os_str().as_bytes()) {
+            Some(rest) => plain_os(&rest[rest.iter().take_while(|&&byte| byte == b'/').count()..])
+                .components()
+                .any(|part| matches!(part, Component::Normal(_))),
+            None => true,
+        };
+        assert!(
+            !verus || value.is_empty() || below,
+            "{name}: the directory of {value:?} stands under the row's root"
+        );
         if verus && !value.is_empty() && !value.as_bytes().contains(&b'/') {
             assert!(
                 path.is_some(),
@@ -1013,6 +1028,19 @@ fn a_recorded_path_out_of_the_row_s_root_is_refused_before_the_arm_runs() {
     );
     assert!(refused(|| drop(performed(&relative, &root))));
     assert!(absent(Path::new("escaped")));
+    let install_above = with(
+        row,
+        "args",
+        arguments(&[
+            "identity",
+            "--verus",
+            "{root}",
+            "--evidence",
+            "{root}/above",
+        ]),
+    );
+    assert!(refused(|| drop(performed(&install_above, &root))));
+    assert!(absent(&root.join("above")));
     let inside = with(
         row,
         "args",
