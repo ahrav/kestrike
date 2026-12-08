@@ -6,9 +6,8 @@ use std::io;
 use std::path::Path;
 
 use super::shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
-use super::test_support::{
-    SHAPES, ascii_or_utf8, field, items, object, pinned_text, recorded_rows,
-};
+use super::test_support::{SHAPES, ascii_or_utf8, field, items, object, recorded_rows};
+use crate::control_text::recorded_tests::{Pinned, pinned_text};
 use crate::json::{Text, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -103,14 +102,20 @@ fn held_texts_agree(script: &Path) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("{}: {error}", script.display())),
     };
-    for (name, digest) in object(recorded("texts")).iter() {
-        let name = name.to_str().expect("an ASCII name");
-        let text = pinned_text(&source, name)
-            .ok_or_else(|| format!("{name} binds no line of the script or several"))?;
-        if python::hexdigest(text.as_bytes()) != ascii_or_utf8(digest) {
-            return Err(format!(
-                "the text of {name} differs from the one the rows ran through"
-            ));
+    let kinds = [
+        ("functions", Pinned::Function),
+        ("assignments", Pinned::Assignment),
+        ("classes", Pinned::Class),
+    ];
+    for (member, kind) in kinds {
+        for (name, digest) in object(field(recorded("texts"), member)).iter() {
+            let name = name.to_str().expect("an ASCII name");
+            let text = pinned_text(&source, kind, name);
+            if python::hexdigest(text.as_bytes()) != ascii_or_utf8(digest) {
+                return Err(format!(
+                    "the text of {name} differs from the one the rows ran through"
+                ));
+            }
         }
     }
     Ok(())
@@ -122,14 +127,17 @@ fn checkout_script() -> std::path::PathBuf {
 
 #[test]
 fn the_checkout_holds_the_texts_the_shape_rows_ran_through() {
-    let names: Vec<_> = object(recorded("texts"))
+    let mut names: Vec<_> = ["functions", "assignments", "classes"]
         .iter()
+        .flat_map(|member| object(field(recorded("texts"), member)).iter())
         .map(|(name, _)| name.clone())
         .collect();
-    let walk: Vec<_> = items(recorded("walk"))
+    let mut walk: Vec<_> = items(recorded("walk"))
         .iter()
         .map(|name| Text::from(ascii_or_utf8(name)))
         .collect();
+    names.sort();
+    walk.sort();
     assert_eq!(names, walk);
     assert_eq!(names.len(), 17);
     held_texts_agree(&checkout_script()).unwrap();
