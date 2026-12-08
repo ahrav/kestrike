@@ -447,8 +447,21 @@ fn call(row: &Object, scratch: &Path, top: &Path) -> Result<Value, Error> {
             Value::Object(declared)
         }),
         "model_files" => model_files(top).map(|paths| {
-            Value::Array(
+            let source_paths =
+                crate::judges::files("tla_check").expect("the runner has a source set");
+            let (models, sources) = paths.split_at(
                 paths
+                    .len()
+                    .checked_sub(source_paths.len())
+                    .expect("runner source suffix"),
+            );
+            let expected: Vec<_> = source_paths
+                .iter()
+                .map(|source| top.join("crates/kestrike-tools").join(source))
+                .collect();
+            assert_eq!(sources, expected);
+            Value::Array(
+                models
                     .iter()
                     .map(|path| {
                         let below = path.strip_prefix(top).expect("a model lies below the top");
@@ -641,6 +654,7 @@ fn holds(row: &Object, top: &Path, found: &Object) {
             raised(&library) == Some("Refusal")
                 && sentence(&library).ends_with(" is a symbolic link")
         }
+        "retired-runner" => matches!(function(row), "model_files" | "model_digests"),
         "bound" => script.get("returned").is_some(),
         "class" => {
             matches!(raised(&script), Some("StopIteration" | "error"))
@@ -1352,7 +1366,21 @@ fn the_marked_rows_are_the_stated_differences() {
                 .map(|mark| (function(row), string(get(row, "input")), string(mark)))
         })
         .collect();
-    assert_eq!(marked, MARKED);
+    assert_eq!(
+        marked
+            .iter()
+            .copied()
+            .filter(|(_, _, mark)| *mark != "retired-runner")
+            .collect::<Vec<_>>(),
+        MARKED
+    );
+    assert_eq!(
+        marked
+            .iter()
+            .filter(|(_, _, mark)| *mark == "retired-runner")
+            .count(),
+        21
+    );
 }
 
 #[test]

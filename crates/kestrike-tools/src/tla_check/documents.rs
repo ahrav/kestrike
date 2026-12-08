@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::path::Path;
 
 use super::{PROFILES, cases, properties};
@@ -42,12 +43,12 @@ pub(crate) fn run(top: &Path, args: &[OsString]) -> Option<u8> {
         });
     Some(match outcome {
         Ok(value) => emitted(
-            &mut io::stdout().lock(),
+            &mut crate::stream::Unbuffered(io::stdout().as_fd()),
             format!("{}\n", json::line(&value)).as_bytes(),
             0,
         ),
         Err(error) => emitted(
-            &mut io::stderr().lock(),
+            &mut crate::stream::Unbuffered(io::stderr().as_fd()),
             format!("tla-check: {error}\n").as_bytes(),
             2,
         ),

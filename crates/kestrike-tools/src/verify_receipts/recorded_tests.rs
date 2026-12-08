@@ -68,10 +68,10 @@ fn every_recorded_command_has_its_exit_and_streams() {
 #[test]
 fn recorder_identifies_the_script_and_its_inputs() {
     let header = field(&DOCUMENT, "recorded");
-    let blob = "ea99c4eb169da489477a3c1d69978220d9025f2f";
+    let blob = "51915d0685ac49fe83fbcdbdc429f8cdc16eac40";
     assert_eq!(
         ascii_or_utf8(field(header, "commit")),
-        "021577719611a59aeb115293ef7c083f12c83857"
+        "0d6a0026674c83ba1fc989cc808fa820178bd37e"
     );
     assert_eq!(ascii_or_utf8(field(header, "script")), blob);
     assert_eq!(
@@ -90,7 +90,7 @@ fn recorder_identifies_the_script_and_its_inputs() {
         ),
         (
             "scripts/rust-lane.sh",
-            "fa72b2ad9d02a92af8f00fe91d8350d41d859d09",
+            "e9e1d5eece00f0a8198814c9f50d6346ce9c12de",
         ),
     ] {
         assert_eq!(ascii_or_utf8(field(field(header, "inputs"), input)), id);

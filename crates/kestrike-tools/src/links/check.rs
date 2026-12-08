@@ -6,7 +6,7 @@ use super::anchor::{Across, anchor, resolved_under};
 use super::next;
 use super::registry::{self, ACTION, Model, Registry};
 use crate::text::{Text, text};
-use crate::tla_check::{Case, definitions, exit_status, identifiers};
+use crate::tla_check::{Case, completes, definitions, identifiers};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -36,6 +36,7 @@ pub(super) enum End {
 /// A citation ending in `.rs` matches against comment-blanked text. A matching span counts when
 /// its literal-masked view contains a non-whitespace character, including a preserved opener or
 /// adjacent code. Every occurrence in other files' UTF-8 text counts after newline normalization.
+/// Coverage combines cases with an expected exit status of zero.
 /// A successful registry read reaches the first stop probe. Later probes run at model steps,
 /// ahead of each uncached Rust read, and after a conflicting open during a write-lease wait.
 #[must_use]
@@ -200,21 +201,21 @@ fn actions(stop: &mut dyn FnMut() -> bool, module: &str) -> Result<Option<NextBo
     if stop() {
         return Err(End::Stopped);
     }
-    let definitions = definitions(module).map_err(|error| {
+    let parsed = definitions(module).map_err(|error| {
         End::Line(text!(
             "the TLC runner refuses the model: ",
             error.to_string()
         ))
     })?;
-    Ok(definitions.get("Next").map(|next| {
-        let defined = definitions
+    Ok(parsed.get("Next").map(|body| {
+        let defined = parsed
             .ordered()
             .iter()
             .filter(|d| d.name != "Next")
             .map(|d| Text::from(d.name.as_str()))
             .collect();
         (
-            next::unquoted(&next::points(&Text::from(next.body.as_str()))),
+            next::unquoted(&next::points(&Text::from(body.body.as_str()))),
             defined,
         )
     }))
@@ -256,13 +257,13 @@ fn coverage(
     }
     let mut covered = BTreeSet::new();
     for case in cases.iter().filter(|case| *name == case.target.as_str()) {
-        let status = exit_status(&case.expected).map_err(|error| {
+        let completes = completes(case).map_err(|error| {
             End::Line(text!(
                 "the TLC runner cannot list its cases: ",
                 error.to_string()
             ))
         })?;
-        if status == 0 {
+        if completes {
             covered.extend(
                 case.coverage
                     .iter()

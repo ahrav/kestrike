@@ -27,7 +27,7 @@ use std::fs;
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
-pub(crate) use bounded::bounded;
+pub(crate) use bounded::{bounded, nonblocking, read_once};
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,

@@ -76,8 +76,7 @@ pub(super) fn document(top: &Path, name: &OsStr, cases: &[Case]) -> Result<Value
             )));
         }
     };
-    let model = newlines(model.to_owned());
-    let defined = definitions(&model).map_err(|e| e.to_string())?;
+    let defined = definitions(model).map_err(|e| e.to_string())?;
     let mut found = BTreeSet::new();
     let mut conjuncts = None;
     for case in cases {

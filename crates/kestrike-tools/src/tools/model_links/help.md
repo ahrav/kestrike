@@ -74,7 +74,9 @@ rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust f
 comment that never closes; a model the runner refuses to parse or a case with an unknown outcome.
 Model and anchor paths must resolve inside the tree root. A path whose resolution stops at a looping
 link counts as outside it. The tool reads the registry, a trusted input, at its fixed path under the
-root through any link. Its compiled runner parses the models and supplies the cases. It reads cited
+root through any link. The root supplies the registry, models and cited files. Coverage uses the
+parser and completing cases compiled into the checking binary. The pre-push hook uses its own image
+to check the pushed tip. The tool reads cited
 files in the same process and checks that each opened anchor file is regular before reading it.
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the

@@ -219,11 +219,10 @@ the TLC lane runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
-earns no TLC credit. No time bound applies to a case beyond the lane's
-deadline on the whole profile run, which ends when the lane's allowance has
-passed since the lane started: twice the seconds of the `scheduled`
-profile's longest run on the runner class the schedule uses, which
-`scripts/rust-lane.sh` declares as `TLC_MEASURED_SECONDS`.
+earns no TLC credit. The runner bounds each Java start. The lane also bounds
+the whole profile run to twice `TLC_MEASURED_SECONDS`, measured from the
+start of the lane. The constant records the longest scheduled run used to
+set the allowance.
 
 ### Unreached spans
 
@@ -450,8 +449,9 @@ without abandonment (`Releases`), and `unproven-stop` (`Drains`).
 
 Every case is in the `pr` tier, so `--tier pr` and `--tier scheduled` run the
 same cases. Each TLC obligation record names the `pr` module.
-`scripts/rust-lane.sh tlc pr|scheduled` runs a profile under the JDK and jar
-pinned in `verification/tlc/expected.json`, and the tool `judge-tlc` credits
+`scripts/rust-lane.sh tlc pr|scheduled` runs a profile on Linux with the
+pinned Rust toolchain and the JDK and jar from `verification/tlc/expected.json`.
+The tool `judge-tlc` credits
 it when the installed JDK tree, the jar, the models and each case's generated
 configuration match that declaration and the run meets the
 [registry and kill rules](#registry-counts-and-kill-rules), among them each
@@ -469,9 +469,9 @@ and version together. A new jar can change counts, so in the same change run
 the lane's `pr` profile under the new pin, compare each completing case's
 count with what `pins` prints, and update the `cases` counts that changed. A
 lane run whose counts differ from the pins fails at the judge, and `pins`
-still prints its entries; run `pins` on the run's evidence before the next
-lane run replaces it, since a run deletes the previous `tlc` directory and
-`results.json`.
+still prints its entries. Save the evidence before starting another run.
+Once the lane accepts the invocation and evidence directory, it clears the
+previous TLC output tree and flat run records there before reading the lockfile.
 ## Request identity and replay
 
 [Identity.tla](Identity.tla) models the identities that bound every effect of

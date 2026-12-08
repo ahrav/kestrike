@@ -593,15 +593,13 @@ def load_script(name, path):
 def scan_tool_binary():
     built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
     cleanup = atexit.register(lambda: shutil.rmtree(built, ignore_errors=True))
-    left = None if TOOL_DEADLINE is None else max(0, TOOL_DEADLINE - time.monotonic())
     try:
-        done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "judge-tlc", "-h"],
-                              stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=left)
+        done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "tla-check", "profiles"],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=REJUDGE_SECONDS if TOOL_DEADLINE is None else max(0, TOOL_DEADLINE - time.monotonic()))
     except subprocess.TimeoutExpired as error:
         atexit.unregister(cleanup)
-        raise Crash(f"the TLC verifier build exceeded the aggregate deadline; the build directory is left at {built}") from error
-    binary = next(built.glob("*/debug/kestrike-tools"), None)
-    if done.returncode or binary is None:
+        raise Crash(f"the TLC verifier build exceeded the {'aggregate ' if TOOL_DEADLINE is not None else ''}deadline; the build directory is left at {built}") from error
+    if done.returncode or (binary := next(built.glob("*/debug/kestrike-tools"), None)) is None:
         raise Crash(f"the tools binary is not built: {(done.stderr.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
     return binary
 
@@ -609,29 +607,26 @@ def scan_tool_binary():
 SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(1 << 20))
 
 
-def scan_tool_document(tool, words, accepted=(0,), limits=SCAN_TOOL_LIMITS, shared=False):
-    done, last = None, ""
-    label = f"{tool} {' '.join(words)}" if tool == "tla-check" else tool
+def scan_tool_document(tool, words, limits=SCAN_TOOL_LIMITS, shared=False):
+    done, last, label = None, "", f"{tool} {' '.join(words)}" if (document := tool == "tla-check") else tool
     try:
-        start = ["bash", str(ROOT / "scripts/tool.sh")] if shared else [str(scan_tool_binary()), str(ROOT)]
-        portable = tool == "tla-check" and sys.platform != "linux"
-        command = [*start, *([] if portable else ["bounded-start", *limits, "--"]), tool, *words]
+        target = os.environ.get("KESTRIKE_ADMIT_TOOLS_TARGET") if shared else None
+        start = ["bash", str(ROOT / "scripts/tool.sh"), *(("--guarded-build", target) if target else ())] if shared else [str(scan_tool_binary()), str(ROOT)]
+        command = [*start, *([] if document else ["bounded-start", *limits, "--"]), tool, *words]
         with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors, subprocess.Popen(
-                command, stdin=subprocess.PIPE, stdout=output, stderr=errors) as done:
+                command, stdin=subprocess.DEVNULL if document else subprocess.PIPE, stdout=output, stderr=errors) as done:
             try:
-                done.wait(timeout=int(limits[1]) if portable else None)
+                done.wait(timeout=int(limits[1]) + 15 + (REJUDGE_SECONDS if shared else 0))
             except subprocess.TimeoutExpired as error:
                 done.kill()
-                raise Crash(f"{label} exited 125: the document deadline elapsed") from error
+                raise Crash(f"{label}: the start deadline elapsed, including launcher preparation") from error
             output.seek(0)
-            errors.seek(0)
-            bound = int(limits[-1]) + 1
-            out = output.read(bound)
-            err = errors.read(bound - len(out) if portable else -1)
-        if portable and len(out) + len(err) == bound:
+            errors.seek(max(0, errors.seek(0, os.SEEK_END) - 4096))
+            out, err = output.read(bound := int(limits[-1]) + 1), errors.read(4096)
+        if len(out) == bound:
             raise Crash(f"{label} exited {done.returncode}: the document exceeded the byte limit")
         last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
-        if done.returncode in accepted and not err and (tool != "tla-check" or out.endswith(b"\n") and b"\n" not in out[:-1]):
+        if done.returncode == 0 and not err and (not document or out.endswith(b"\n") and b"\n" not in out[:-1]):
             return done.returncode, (strict_json if tool == "tla-check" else json.loads)(out.decode("utf-8"))
     except (OSError, ValueError, RecursionError) as error:
         status = f" (exit {getattr(done, 'returncode', None)})" if tool == "tla-check" else ""
@@ -640,8 +635,7 @@ def scan_tool_document(tool, words, accepted=(0,), limits=SCAN_TOOL_LIMITS, shar
 
 
 def tla_document(word, *args):
-    seconds = REJUDGE_SECONDS if TOOL_DEADLINE is None else int(TOOL_DEADLINE - time.monotonic()) - 15
-    if seconds <= 0:
+    if (seconds := REJUDGE_SECONDS if TOOL_DEADLINE is None else int(TOOL_DEADLINE - time.monotonic()) - 15) <= 0:
         raise Crash(f"tla-check {word} exited 125: the remaining deadline cannot start the tool")
     _, doc = scan_tool_document("tla-check", [word, *args], limits=("--seconds", str(seconds), "--bytes", str(RESULT_BYTES)), shared=TLC_SHARED)
     texts = lambda values: isinstance(values, list) and all(isinstance(value, str) for value in values)
@@ -1183,11 +1177,16 @@ def control_text(test, job=None, crate="*"):
     one per line.
     A TLC control is a runner case, and its text is the outcome the case
     declares; a Quint control's is its declared outcome and the property
-    it checks. One process reads each control once.
+    it checks, which the control's violation text must equal. A TLC runner whose load raises an `Exception`, or a
+    Quint runner its judge refuses, is a crash. The text comes from committed sources, so one process reads
+    each control once however many records cite it.
     """
     if job in ("tlc", "quint"):
-        case = runner_cases(job).get(test)
-        return "" if case is None else case if job == "tlc" else f"{case.expected} {case.invariant or case.temporal}"
+        cases = runner_cases(job)
+        if test not in cases:
+            return ""
+        case = cases[test]
+        return case.expected if job == "tlc" else f"{case.expected} {case.invariant or case.temporal}"
     if job in TAG_COMPARE:
         return next((site.get("flags", "") for site in read_json(CHECKER_JOBS[job])["sites"] if site["site"] == test), "")
     name = test.rsplit("::", 1)[-1]
@@ -1205,25 +1204,25 @@ PASS_CASES = None
 def runner_cases(job):
     if PASS_CASES is not None and job in PASS_CASES:
         return PASS_CASES[job]
-    cases = (tla_document("cases") if job == "tlc" else
+    cases = ({name: argparse.Namespace(expected=outcome) for name, outcome in tla_document("cases").items()} if job == "tlc" else
              judge_call(job, lambda judge: {case.name: case for case in judge.runner().cases()}))
     if PASS_CASES is not None:
         PASS_CASES[job] = cases
     return cases
 
 
-def admit(catalog, inventory, jobs):
+def admit(catalog, inventory, jobs, check_tlc=True):
     """Return the catalog's refusals against the inventory and the workflow jobs. For the length of this call,
     `PASS_CASES` holds each checker runner's cases once loaded; it is None again when the call returns or raises."""
     global PASS_CASES
     PASS_CASES = {}
     try:
-        return catalog_refusals(catalog, inventory, jobs)
+        return catalog_refusals(catalog, inventory, jobs, check_tlc)
     finally:
         PASS_CASES = None
 
 
-def catalog_refusals(catalog, inventory, jobs):
+def catalog_refusals(catalog, inventory, jobs, check_tlc=True):
     """Return the refusals `admit` reports, census refusals excluded."""
     refusals, seen, covered = [], set(), set()
 
@@ -1265,10 +1264,10 @@ def catalog_refusals(catalog, inventory, jobs):
         for control in record["controls"]:
             if not isinstance(control["violation"], str) or not control["violation"].strip():
                 refuse("missing-violation", name, f"control {control['test']} names no violation text")
-            elif control["test"] in declared and (control["violation"] != control_text(control["test"], record["job"])
-                                                  if record["job"] == "quint"
-                                                  else control["violation"] not in control_text(
-                                                      control["test"], record["job"], derived.get(control["test"], "*"))):
+            elif control["test"] in declared and (control["violation"] != control_text(control["test"], "quint")
+                    if record["job"] == "quint" else control["violation"] not in (
+                        checker_declaration("tlc")["cases"].get(control["test"], {}).get("outcome", "") if not check_tlc and record["job"] == "tlc"
+                        else control_text(control["test"], record["job"], derived.get(control["test"], "*")))):
                 refuse("missing-violation", name, f"{control['violation']!r} differs from the outcome of {control['test']}"
                        if record["job"] == "quint" else
                        f"{control['violation']!r} is absent from the attributes and body of {control['test']}")
@@ -1906,7 +1905,6 @@ CATCH_FIELDS = ("history", "rule", "tally")
 FIX_STATES = ("merged", "not-delivered")
 ACTION_PLACES = ("obligation", "rule", "model")
 MODEL_SUFFIXES = {"tla": ".tla", "quint": ".qnt"}
-MODEL_JOBS = {"tla": "tlc", "quint": "quint"}
 WORLD_TESTS = ROOT / "crates/kestrike/src/net/world_tests"
 TEST_ID = re.compile(r"[A-Za-z_]\w{0,199}(?:::[A-Za-z_]\w{0,199})*")
 DIGEST = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{64}(?![0-9A-Za-z])")
@@ -2022,9 +2020,8 @@ def history_names():
 
 @cache
 def model_runner(root):
-    job = MODEL_JOBS[root]
     try:
-        return load_script(f"judge_{job}", CHECKER_JUDGES[job]).runner()
+        return load_script("judge_quint", CHECKER_JUDGES["quint"]).runner()
     except Crash:
         raise
     except (Exception, SystemExit) as error:
@@ -2139,7 +2136,7 @@ def model_properties(model):
     if file.parent != root.resolve():
         return None
     if parts[0] == "tla":
-        answer = tla_document("properties", file.name)
+        answer = tla_document("properties", parts[1])
         if "unreadable" in answer:
             raise Unreadable(answer["unreadable"])
         if answer["sha256"] != hashlib.sha256(text.encode("utf-8")).hexdigest():
@@ -4028,7 +4025,7 @@ def rejudged(select, catalog, inventory, receipt, evidence, expected, seconds=No
         return [{"code": "unbound-input", "record": None, "reason": f"the aggregate's {AGGREGATE_SECONDS} s ran out before the lane was judged"}]
     try:
         if receipt.get("job") == "tlc":
-            previous, TOOL_DEADLINE = TOOL_DEADLINE, time.monotonic() + (REJUDGE_SECONDS if seconds is None else seconds)
+            previous, TOOL_DEADLINE = TOOL_DEADLINE, time.monotonic() + min(REJUDGE_SECONDS, REJUDGE_SECONDS if seconds is None else seconds)
             try:
                 scan_tool_binary()
                 seconds = TOOL_DEADLINE - time.monotonic()
@@ -4038,7 +4035,7 @@ def rejudged(select, catalog, inventory, receipt, evidence, expected, seconds=No
                 raise Crash("the aggregate deadline ran out while building the TLC verifier tool")
         return contained(lambda: recredit(select, catalog, inventory, receipt, evidence, expected), f"judging {evidence.name}",
                          None if seconds is None else min(REJUDGE_SECONDS, seconds))
-    except Crash as error:
+    except (Crash, OSError) as error:
         return [{"code": "unbound-input", "record": None, "reason": f"the lane's evidence cannot be judged again: {error}"}]
 
 
@@ -4191,7 +4188,7 @@ def main(argv=None):
     parser.add_argument("--read-only", action="store_true")
     parser.add_argument("--base")
     args = parser.parse_args(argv)
-    TLC_SHARED = args.command not in ("credit", "aggregate")
+    TLC_SHARED = not (args.command == "aggregate" or args.command == "credit" and args.job == "tlc")
     if args.base is not None and args.command != "admit":
         parser.error("--base names the commit admit compares the catalog with")
     if args.command == "gate":
@@ -4223,7 +4220,7 @@ def main(argv=None):
         inventory = select.load_inventory(select.INVENTORY)
         admission, reported = [], []
         if args.command != "receipt":
-            admission = admit(catalog, inventory, workflow_jobs(WORKFLOW.read_text()))
+            admission = admit(catalog, inventory, workflow_jobs(WORKFLOW.read_text()), args.command != "credit" or args.job == "tlc")
             census, reported = census_judgment(catalog, inventory)
             admission += census
         if args.command == "admit":

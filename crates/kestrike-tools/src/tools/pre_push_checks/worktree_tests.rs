@@ -3290,8 +3290,21 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 | Check::LinksSelfTest
                 | Check::TlaCheck
         );
-        assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
-        assert!(!placed(row.check, false), "{:?}", row.check);
+        for admission_builds in [false, true] {
+            let admit = admission_builds && row.check == Check::Admit;
+            assert_eq!(
+                placed(row.check, true, admission_builds),
+                cargo || admit,
+                "{:?}",
+                row.check
+            );
+            assert_eq!(
+                placed(row.check, false, admission_builds),
+                admit,
+                "{:?}",
+                row.check
+            );
+        }
     }
 }
 

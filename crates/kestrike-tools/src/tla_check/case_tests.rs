@@ -441,6 +441,30 @@ fn a_made_case_checks_coverage_liveness_and_the_mutation_outcome() {
 }
 
 #[test]
+fn made_ends_names_precede_coverage_and_require_a_finite_trace() {
+    let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &["bad coverage"]);
+    case.ends = vec!["bad end".into()];
+    assert_eq!(
+        case.clone().checked().unwrap_err().to_string(),
+        "made: ends ('bad end',) is not a tuple of action names"
+    );
+    case.coverage = vec!["Act".into()];
+    for outcome in [
+        "Error: Temporal property Live was violated.",
+        "Error: Temporal properties were violated.",
+    ] {
+        case.expected = outcome.into();
+        case.ends.clear();
+        assert!(case.clone().checked().is_ok());
+        case.ends = vec!["Act".into()];
+        assert_eq!(
+            case.clone().checked().unwrap_err().to_string(),
+            "made: ends names a last step, and a temporal counterexample is a lasso"
+        );
+    }
+}
+
+#[test]
 fn each_declared_case_passes_checked() {
     for case in cases() {
         let name = case.name.clone();
