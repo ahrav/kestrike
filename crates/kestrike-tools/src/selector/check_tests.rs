@@ -149,9 +149,10 @@ fn a_registry_the_load_refuses_is_the_one_problem() {
 
 /// A control sequence that the lane's reader removes stands in the bytes `check` parses.
 #[test]
-fn a_control_sequence_in_the_inventory_or_the_catalog_is_the_one_problem() {
+fn a_control_sequence_in_a_committed_document_is_the_one_problem() {
     for (file, kind) in [
         ("scripts/test-inventory.json", "inventory"),
+        ("scripts/test-registry.json", "registry"),
         ("verification/obligations.json", "catalog"),
     ] {
         let scratch = Top::new();

@@ -122,8 +122,8 @@ fn problem_of(error: &Error) -> Text {
     }
 }
 
-/// `load` reads the committed inventory and catalog through [`read_plain`], so a rule judges each
-/// file's bytes with its control sequences as they stand.
+/// `load` reads the committed inventory, registry and catalog through [`read_plain`], so a rule judges
+/// each file's bytes with its control sequences as they stand.
 fn load(top: &Path) -> Result<Loaded<'_>, Error> {
     let loaded = load_documents(top, read_plain)?;
     Ok(Loaded {
