@@ -147,7 +147,7 @@ fn quint_refuses_an_executable_text_file_without_a_shebang() {
             &[],
             &scratch.0,
             Stdio::null,
-            Duration::MAX,
+            Duration::from_secs(120),
         )
     };
     let outcome = call();
@@ -170,47 +170,63 @@ fn quint_refuses_an_executable_text_file_without_a_shebang() {
 #[cfg(target_os = "linux")]
 #[test]
 fn quint_refuses_auto_reaping_sigchld_before_spawn() {
+    use std::cell::Cell;
+
     use crate::restart::{rerun, started_again};
+
+    extern "C" fn notified(_: libc::c_int) {}
 
     const START: &str = "KESTRIKE_QUINT_SIGCHLD_START";
     const MODE: &str = "KESTRIKE_QUINT_SIGCHLD_MODE";
     if let Some(directory) = started_again(START) {
         let mode = std::env::var(MODE).expect("the parent gives a SIGCHLD mode");
+        let (handler, flags, reason) = match mode.as_str() {
+            "default" => (libc::SIG_DFL, 0, None),
+            "handler" => (notified as *const () as libc::sighandler_t, 0, None),
+            "ignored" => (libc::SIG_IGN, 0, Some(crate::process::SIGCHLD_IGNORED)),
+            "nocldwait" => (
+                libc::SIG_DFL,
+                libc::SA_NOCLDWAIT,
+                Some(crate::process::SIGCHLD_NOCLDWAIT),
+            ),
+            _ => panic!("unknown SIGCHLD mode: {mode}"),
+        };
         let quint = directory.join("quint");
         script(&quint, "#!/bin/sh\nprintf '%s\\n' started > started\n");
-        // SAFETY: this subprocess runs only this case. `sigaction` reads the local action;
-        // its zeroed mask is empty, and the handler is set to SIG_DFL or SIG_IGN.
-        let installed = unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = libc::SIG_DFL;
-            if mode == "ignored" {
-                action.sa_sigaction = libc::SIG_IGN;
-            } else if mode == "nocldwait" {
-                action.sa_flags = libc::SA_NOCLDWAIT;
-            }
-            libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut())
-        };
+        // SAFETY: all-zero bytes are valid for every field of libc::sigaction, including its
+        // nullable restorer where present.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = handler;
+        action.sa_flags = flags;
+        // SAFETY: this subprocess runs only this case. The action supplies an empty mask,
+        // SIG_DFL, SIG_IGN or a no-op handler, and flags of zero or SA_NOCLDWAIT.
+        let installed =
+            unsafe { libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut()) };
         assert_eq!(installed, 0, "the child test sets its own SIGCHLD action");
+        let configured = Cell::new(false);
         let outcome = run(
             quint.as_os_str(),
             &[],
             &directory,
-            Stdio::null,
+            || {
+                configured.set(true);
+                Stdio::null()
+            },
             Duration::MAX,
         );
+        assert_eq!(
+            configured.get(),
+            reason.is_none(),
+            "launch setup under {mode}: {outcome:?}"
+        );
         let marker = directory.join("started");
-        let reason = match mode.as_str() {
-            "ignored" => crate::process::SIGCHLD_IGNORED,
-            "nocldwait" => crate::process::SIGCHLD_NOCLDWAIT,
-            "default" => {
-                outcome.expect("Quint starts and is reaped with the default action");
-                assert_eq!(
-                    fs::read(marker).expect("the child marked its start"),
-                    b"started\n"
-                );
-                return;
-            }
-            _ => panic!("unknown SIGCHLD mode: {mode}"),
+        let Some(reason) = reason else {
+            outcome.expect("Quint starts and is reaped under a waitable action");
+            assert_eq!(
+                fs::read(marker).expect("the child marked its start"),
+                b"started\n"
+            );
+            return;
         };
         assert!(
             !marker.try_exists().expect("the marker can be checked"),
@@ -222,7 +238,7 @@ fn quint_refuses_auto_reaping_sigchld_before_spawn() {
         );
         return;
     }
-    for mode in ["default", "ignored", "nocldwait"] {
+    for mode in ["default", "handler", "ignored", "nocldwait"] {
         let mut command = Command::new(std::env::current_exe().expect("the test executable"));
         command.env(MODE, mode);
         rerun(

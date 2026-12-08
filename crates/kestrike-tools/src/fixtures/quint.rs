@@ -4,9 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::Path;
-#[cfg(not(target_os = "linux"))]
-use std::process::Command;
-use std::process::{ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,37 +38,49 @@ impl fmt::Display for Failure {
     }
 }
 
-/// `stdout` supplies the child's standard output. The child inherits standard input, standard error and
-/// the environment. The timer starts once `spawn` returns. A failed status read returns at once and sends the
-/// child no signal, since the child may already be reaped.
+/// The timer starts once `spawn` returns. On a status-read error, `run` leaves the child untouched
+/// because it may already have been reaped.
 ///
 /// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
 /// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
+///
+/// On Linux a bare program name follows `crate::process::spawned`'s `PATH` rules. An entry of
+/// `PATH_MAX` bytes or more before the last entry refuses the start, even after a valid candidate.
+/// The Linux launcher snapshots the process environment.
+/// The launcher calls `stdout_factory` during command configuration.
+///
+/// An ignored SIGCHLD is a Linux startup error.
+/// On Linux, `run` also fails at startup if the SIGCHLD disposition has `SA_NOCLDWAIT` set.
 pub fn run(
     program: &OsStr,
     args: &[OsString],
     directory: &Path,
-    stdout: impl Fn() -> Stdio,
+    stdout_factory: impl Fn() -> Stdio,
     limit: Duration,
 ) -> Result<(), Failure> {
-    #[cfg(target_os = "linux")]
-    let mut child = {
-        crate::process::refuse_ignored_sigchld()
-            .map_err(|reason| Failure::Start(io::Error::other(reason)))?;
-        let environ = std::env::vars_os().collect();
-        crate::process::spawned(program, &environ, &mut |command| {
-            command.args(args).current_dir(directory).stdout(stdout());
-            Ok(())
-        })
-        .map_err(Failure::Start)?
+    let configure = |command: &mut Command| {
+        command
+            .args(args)
+            .current_dir(directory)
+            .stdout(stdout_factory());
     };
+    #[cfg(target_os = "linux")]
+    let child = crate::process::refuse_ignored_sigchld()
+        .map_err(io::Error::other)
+        .and_then(|()| {
+            let environ = std::env::vars_os().collect();
+            crate::process::spawned(program, &environ, &mut |command| {
+                configure(command);
+                Ok(())
+            })
+        });
     #[cfg(not(target_os = "linux"))]
-    let mut child = Command::new(program)
-        .args(args)
-        .current_dir(directory)
-        .stdout(stdout())
-        .spawn()
-        .map_err(Failure::Start)?;
+    let child = {
+        let mut command = Command::new(program);
+        configure(&mut command);
+        command.spawn()
+    };
+    let mut child = child.map_err(Failure::Start)?;
     let start = Instant::now();
     let mut pause = Duration::from_micros(500);
     loop {

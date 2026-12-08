@@ -150,6 +150,9 @@ pub fn keep(_: &mut Object, _: &Trace) -> Result<(), String> {
     Ok(())
 }
 
+/// The caller reserves all waits that could reap a Quint child for this function, including waits
+/// in other threads and signal handlers. Keep SIGCHLD at its default disposition or a non-reaping
+/// handler with `SA_NOCLDWAIT` clear throughout the run.
 pub fn write(
     model: &Model,
     top: &Path,
