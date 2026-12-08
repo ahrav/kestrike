@@ -10,7 +10,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 use kestrike_tools::json::{Object, Value};
@@ -33,13 +33,7 @@ const COMMANDS: [(&str, &str, &str); 5] = [
 ];
 
 fn placed(path: &Path, contents: &str, mode: u32) {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path.parent().expect("a parent"))
-        .expect("the directory is made");
-    fs::write(path, contents).expect("the file is written");
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    super::replay::written(path, contents.as_bytes(), mode);
 }
 
 /// `launcher` lays the launcher's tree and its stand-ins into the case's top and places the built

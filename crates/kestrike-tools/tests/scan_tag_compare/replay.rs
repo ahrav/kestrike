@@ -141,13 +141,24 @@ fn unplaced(bytes: &[u8], top: &Path) -> Vec<u8> {
     out
 }
 
-fn written(path: &Path, contents: &[u8], mode: u32) {
+/// When `mode & 0o111 != 0`, `written` passes `contents` as UTF-8 text to `super::script`, which writes
+/// the executable in a child process. The writer child holds the executable's only writable descriptor
+/// and exits before `super::script` returns, so a run can start the executable. Otherwise, `written`
+/// supplies `mode` to `OpenOptions`.
+pub(super) fn written(path: &Path, contents: &[u8], mode: u32) {
     let parent = path.parent().expect("a file's path has a parent");
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(parent)
         .unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
+    if mode & 0o111 != 0 {
+        super::script(
+            path,
+            std::str::from_utf8(contents).expect("an executable stand-in is a text"),
+        );
+        return;
+    }
     OpenOptions::new()
         .write(true)
         .create_new(true)
