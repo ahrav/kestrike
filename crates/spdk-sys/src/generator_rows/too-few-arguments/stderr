@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  File "macro_closure.py", line 24, in <module>
+    header, output, allowlist, cpp = sys.argv[1], sys.argv[2], re.compile(sys.argv[3]), sys.argv[4:]
+IndexError: list index out of range
