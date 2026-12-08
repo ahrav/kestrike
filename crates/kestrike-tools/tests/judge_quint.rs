@@ -1,0 +1,423 @@
+#![cfg(target_os = "linux")]
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use kestrike_tools::environ::Environ;
+use kestrike_tools::json::{self, Value};
+use kestrike_tools::judge_quint::{bound_files, minted};
+use kestrike_tools::temp_dir::make_temp_dir;
+use kestrike_tools::text::Text;
+
+use crate::scratch_support::scratch_root;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+const WITHIN: Duration = Duration::from_secs(300);
+const WORDS: [&str; 12] = [
+    "trees",
+    "identity",
+    "judge",
+    "pins",
+    "shard",
+    "artifact",
+    "host-run",
+    "derive",
+    "model-files",
+    "blocked-cases",
+    "outcomes",
+    "properties",
+];
+const RUN_VARIABLES: [&str; 4] = [
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+    "QUINT_HOST_RUN",
+    "GITHUB_JOB",
+];
+
+fn tree() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the checkout's top resolves")
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let root = scratch_root()
+            .canonicalize()
+            .expect("the scratch root resolves");
+        Self(make_temp_dir("judge-quint-", &root).expect("the scratch directory is made"))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Ended {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+fn ran(args: &[&str], variables: &[(&str, &str)]) -> Ended {
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .arg("judge-quint")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in RUN_VARIABLES {
+        command.env_remove(name);
+    }
+    command.envs(variables.iter().copied());
+    let mut child = command.spawn().expect("the tool starts");
+    let mut out = child.stdout.take().expect("a pipe for standard output");
+    let mut err = child.stderr.take().expect("a pipe for standard error");
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        out.read_to_string(&mut text).map(|_| text)
+    });
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        err.read_to_string(&mut text).map(|_| text)
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait().expect("the tool's status reads") {
+            Some(status) => break status,
+            None if started.elapsed() > WITHIN => {
+                child.kill().expect("the late tool is killed");
+                child.wait().expect("the killed tool is reaped");
+                panic!("judge-quint {args:?} ran past {WITHIN:?}");
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    Ended {
+        code: status.code(),
+        out: reader
+            .join()
+            .expect("the reader ends")
+            .expect("standard output is UTF-8"),
+        err: errors
+            .join()
+            .expect("the reader ends")
+            .expect("standard error is UTF-8"),
+    }
+}
+
+fn last_line(text: &str) -> &str {
+    text.lines().last().unwrap_or_default()
+}
+
+#[test]
+fn help_names_the_twelve_words_with_nothing_on_standard_error() {
+    let ended = ran(&["-h"], &[]);
+    assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
+    let listed = format!("{{{}}}", WORDS.join(","));
+    assert!(ended.out.contains(&listed), "{}", ended.out);
+}
+
+#[test]
+fn a_word_outside_the_twelve_and_a_word_without_its_arguments_exit_2() {
+    let rows = [
+        (
+            vec!["frobnicate"],
+            "judge-quint: error: argument command: invalid choice: 'frobnicate'",
+        ),
+        (vec!["shard"], "judge-quint: error: shard needs --shard"),
+        (
+            vec!["artifact"],
+            "judge-quint: error: artifact needs --shard",
+        ),
+        (
+            vec!["judge", "--shard", "0", "--evidence", "x"],
+            "judge-quint: error: --shard selects a shard, names its artifact or records its producer identity",
+        ),
+        (
+            vec!["identity", "--java", "j"],
+            "judge-quint: error: identity needs its arguments; see the usage",
+        ),
+        (
+            vec!["trees", "--node", "", "--modules", "m"],
+            "judge-quint: error: trees needs its arguments; see the usage",
+        ),
+        (
+            vec!["judge"],
+            "judge-quint: error: judge needs its arguments; see the usage",
+        ),
+        (
+            vec!["shard", "--shard", "2"],
+            "judge-quint: error: argument --shard: invalid choice: 2 (choose from 0, 1)",
+        ),
+        (
+            vec!["shard", "--shard", "x"],
+            "judge-quint: error: argument --shard: invalid int value: 'x'",
+        ),
+        (
+            vec!["host-run", "extra"],
+            "judge-quint: error: unrecognized arguments: extra",
+        ),
+    ];
+    for (args, line) in rows {
+        let ended = ran(&args, &[]);
+        assert_eq!(ended.code, Some(2), "{args:?}");
+        assert_eq!(ended.out, "", "{args:?}");
+        assert!(
+            last_line(&ended.err).starts_with(line),
+            "{args:?}: {}",
+            ended.err
+        );
+    }
+}
+
+#[test]
+fn trees_digests_the_two_staged_trees_and_refuses_another_tree_with_one_line() {
+    let scratch = Scratch::new();
+    let (node, modules) = (scratch.0.join("node"), scratch.0.join("modules"));
+    for directory in [&node, &modules] {
+        fs::create_dir(directory).expect("the tree is made");
+    }
+    let ended = ran(
+        &[
+            "trees",
+            "--node",
+            node.to_str().expect("a UTF-8 path"),
+            "--modules",
+            modules.to_str().expect("a UTF-8 path"),
+        ],
+        &[],
+    );
+    assert_eq!((ended.code, ended.out.as_str()), (Some(2), ""));
+    assert_eq!(ended.err.lines().count(), 1, "{}", ended.err);
+    assert!(
+        ended
+            .err
+            .starts_with("judge-quint: the staged node tree digests to "),
+        "{}",
+        ended.err
+    );
+}
+
+#[test]
+fn host_run_prints_one_name_that_the_judge_reads_as_minted() {
+    let ended = ran(&["host-run"], &[]);
+    assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
+    let name = ended.out.strip_suffix('\n').expect("one line");
+    assert!(!name.contains('\n'), "{name}");
+    assert!(minted(&Text::from(name)).is_some(), "{name}");
+}
+
+#[test]
+fn artifact_names_the_shards_directory_for_the_one_run_of_its_environment() {
+    let host = "host-20261204T112307Z-9f2c61ab";
+    let github = [("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")];
+    let ended = ran(&["artifact", "--shard", "1"], &github);
+    assert_eq!(
+        (ended.code, ended.out.as_str(), ended.err.as_str()),
+        (Some(0), "quint-shard-1-42-3\n", "")
+    );
+    let ended = ran(&["artifact", "--shard", "0"], &[("QUINT_HOST_RUN", host)]);
+    assert_eq!(
+        (ended.code, ended.out.as_str()),
+        (Some(0), format!("quint-shard-0-{host}\n").as_str())
+    );
+    let refusals: [(&[(&str, &str)], &str); 3] = [
+        (
+            &[],
+            "judge-quint: Quint shards require a GitHub run and attempt",
+        ),
+        (
+            &[("QUINT_HOST_RUN", host), ("GITHUB_RUN_ATTEMPT", "3")],
+            "judge-quint: Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ATTEMPT",
+        ),
+        (
+            &[("QUINT_HOST_RUN", "42")],
+            "judge-quint: QUINT_HOST_RUN holds '42', which is no host run's name",
+        ),
+    ];
+    for (variables, line) in refusals {
+        let ended = ran(&["artifact", "--shard", "0"], variables);
+        assert_eq!(
+            (ended.code, ended.out.as_str()),
+            (Some(2), ""),
+            "{variables:?}"
+        );
+        assert!(ended.err.starts_with(line), "{}", ended.err);
+        assert_eq!(ended.err.lines().count(), 1);
+    }
+}
+
+#[test]
+fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
+    let names = |index: &str| -> Vec<String> {
+        let ended = ran(&["shard", "--shard", index], &[]);
+        assert_eq!(
+            (ended.code, ended.err.as_str()),
+            (Some(0), ""),
+            "shard {index}"
+        );
+        ended.out.lines().map(str::to_owned).collect()
+    };
+    let (first, second) = (names("0"), names("1"));
+    let mut sorted = first.clone();
+    sorted.sort();
+    assert_eq!(first, sorted, "a shard's names stand in name order");
+    let both: BTreeSet<&String> = first.iter().chain(&second).collect();
+    assert_eq!(
+        both.len(),
+        first.len() + second.len(),
+        "the shards share a name"
+    );
+    let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
+        .expect("the registry reads");
+    let Ok(Value::Object(registry)) = json::parse_unique(&registry) else {
+        panic!("the registry is no JSON object");
+    };
+    let Some(Value::Array(tests)) = registry.get("tests") else {
+        panic!("the registry lists no tests");
+    };
+    let declared: BTreeSet<String> = tests
+        .iter()
+        .map(|name| match name {
+            Value::String(name) => name.to_string(),
+            other => panic!("{other:?} is no name"),
+        })
+        .collect();
+    assert_eq!(both.into_iter().cloned().collect::<BTreeSet<_>>(), declared);
+}
+
+#[test]
+fn model_files_prints_the_librarys_listing_with_the_judges_sources_behind_it() {
+    let ended = ran(&["model-files"], &[]);
+    assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
+    let printed: Vec<&str> = ended.out.lines().collect();
+    let environ: Environ = std::env::vars_os().collect();
+    let mut seen = BTreeSet::new();
+    let listed: Vec<String> = bound_files(&tree(), &environ)
+        .expect("the listing")
+        .into_iter()
+        .filter(|path| seen.insert(path.clone()))
+        .map(|path| path.to_str().expect("a UTF-8 path").to_owned())
+        .collect();
+    assert_eq!(printed, listed);
+    assert!(printed.contains(&"quint/session.qnt"));
+    assert_eq!(
+        printed.last(),
+        Some(&"crates/kestrike-tools/src/judge_quint/view.rs")
+    );
+}
+
+#[test]
+fn derive_prints_one_object_of_receipt_and_report_at_exit_0_for_refused_evidence() {
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    let ended = ran(
+        &[
+            &format!("--evidence={}", evidence.display()),
+            "derive",
+            "--revision=",
+            "--profile=quint",
+        ],
+        &[("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")],
+    );
+    assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
+    let line = ended.out.strip_suffix('\n').expect("one line");
+    let Ok(Value::Object(pair)) = json::parse_unique(line) else {
+        panic!("{line} is no JSON object");
+    };
+    let keys: Vec<String> = pair.iter().map(|(key, _)| key.to_string()).collect();
+    assert_eq!(keys, ["receipt", "report"]);
+    let Some(Value::Object(report)) = pair.get("report") else {
+        panic!("the report is no object");
+    };
+    assert_eq!(json::line(report.get("code").expect("a code")), "2");
+    let Some(Value::Object(receipt)) = pair.get("receipt") else {
+        panic!("the receipt is no object");
+    };
+    assert_eq!(receipt.get("revision"), Some(&Value::Null));
+    assert_eq!(
+        json::line(receipt.get("ci").expect("the receipt's ci")),
+        "{\"GITHUB_JOB\": null, \"GITHUB_RUN_ATTEMPT\": \"3\", \"GITHUB_RUN_ID\": \"42\"}"
+    );
+    assert_eq!(
+        fs::read_dir(&evidence)
+            .expect("the directory lists")
+            .count(),
+        0,
+        "derive writes no file"
+    );
+}
+
+#[test]
+fn judge_writes_the_report_and_the_receipt_and_exits_with_the_reports_code() {
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    let path = evidence.to_str().expect("a UTF-8 path");
+    let ended = ran(&["judge", "--evidence", path, "--revision", "abc"], &[]);
+    assert_eq!(ended.code, Some(2));
+    let report = fs::read_to_string(evidence.join("report.json")).expect("the report is written");
+    let Ok(Value::Object(report)) = json::parse_unique(&report) else {
+        panic!("the report is no JSON object");
+    };
+    let reason = match report.get("reason") {
+        Some(Value::String(reason)) => reason.to_string(),
+        other => panic!("{other:?} is no reason"),
+    };
+    assert!(reason.starts_with("unreadable "), "{reason}");
+    assert_eq!(ended.err, format!("judge-quint: {reason}\n"));
+    assert_eq!(
+        ended.out,
+        format!("{}\n", json::line_sorted(&Value::Object(report)))
+    );
+    let receipt =
+        fs::read_to_string(evidence.join("receipt.json")).expect("the receipt is written");
+    let Ok(Value::Object(receipt)) = json::parse_unique(&receipt) else {
+        panic!("the receipt is no JSON object");
+    };
+    let Some(Value::Object(inputs)) = receipt.get("inputs") else {
+        panic!("the receipt holds no inputs");
+    };
+    let written = fs::read(evidence.join("report.json")).expect("the report reads");
+    assert_eq!(
+        inputs.get("report.json"),
+        Some(&Value::String(
+            kestrike_tools::python::hexdigest(&written).into()
+        ))
+    );
+    assert!(
+        inputs
+            .get("crates/kestrike-tools/src/judge_quint/mod.rs")
+            .is_some(),
+        "the receipt binds the judge's sources"
+    );
+    let pins = ran(&["pins", "--evidence", path, "--revision", "abc"], &[]);
+    assert_eq!((pins.code, pins.out.as_str()), (Some(2), ""));
+    assert_eq!(pins.err, format!("judge-quint: {reason}\n"));
+    let missing = scratch.0.join("absent");
+    let ended = ran(
+        &[
+            "judge",
+            "--evidence",
+            missing.to_str().expect("a UTF-8 path"),
+            "--revision",
+            "abc",
+        ],
+        &[],
+    );
+    assert_eq!((ended.code, ended.out.as_str()), (Some(2), ""));
+    assert!(!missing.exists(), "a refused write makes no directory");
+}
