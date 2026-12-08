@@ -326,15 +326,20 @@ fn nested(depth: usize) -> String {
 /// [`json::parse`] reads it up to [`json::MAX_DEPTH`], so [`faults`] gives the shape's sentence.
 const BAND: &str = "nesting at the band's lower edge";
 
-/// For text rows other than [`BAND`], the test requires [`faults`] to return the recorded
+/// The repeated `harnesses` member's first value nests at the recorded edge, which the recorder's
+/// interpreter refuses as no JSON; [`json::parse`] keeps the last value, `{}`, so [`faults`]
+/// judges that value and gives the form's sentence.
+const HIDDEN: &str = "nesting at the band's lower edge under a repeated member";
+
+/// For text rows other than [`BAND`] and [`HIDDEN`], the test requires [`faults`] to return the recorded
 /// sentences, whole and in order, and counts 39 rows of planted lists.
 #[test]
 fn each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault() {
     let base = string(&rows()[0], "text");
-    assert_eq!(rows().len(), 60);
+    assert_eq!(rows().len(), 61);
     let names: BTreeSet<&Text> = rows().iter().map(|row| string(row, "name")).collect();
     assert_eq!(names.len(), rows().len(), "each row has a name of its own");
-    for nesting in [BAND, "nesting one level below the band"] {
+    for nesting in [BAND, HIDDEN, "nesting one level below the band"] {
         assert!(names.contains(&Text::from(nesting)), "{nesting:?}");
     }
     let edge = match member(head(), "nesting_edge") {
@@ -357,6 +362,12 @@ fn each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault() {
         }
         if *name == "nesting one level below the band" {
             assert_eq!(text, nested(edge - 1), "{name:?}");
+        }
+        if *name == HIDDEN {
+            assert_eq!(expected, [NO_JSON], "{name:?}");
+            expected = vec![Text::from(FORM)];
+            let hidden = format!(r#"{{"harnesses": {}, "harnesses": {{}}}}"#, nested(edge));
+            assert_eq!(text, hidden, "{name:?}");
         }
         assert_eq!(faults(text, &harness, &tracked), expected, "{name:?}");
         let words = name.to_str().expect("a row's name is UTF-8");
