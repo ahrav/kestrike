@@ -102,7 +102,7 @@ pub(super) fn select_packages(
 
 const DEPTH_LIMIT: usize = 128;
 
-enum Input {
+pub(crate) enum Input {
     Body(String, PathBuf, PathBuf),
     Override(PathBuf),
     Conventional { flat: PathBuf, directory: PathBuf },
@@ -163,7 +163,7 @@ fn child_path(base: &Path, child: &str) -> PathBuf {
     }
 }
 
-fn walk(first: Input, names: &[&str]) -> Result<Vec<String>, PathError> {
+pub(crate) fn walk(first: Input, names: &[&str]) -> Result<Vec<String>, PathError> {
     let total = names.len();
     let mut pending = vec![(first, names)];
     let mut found = Vec::new();

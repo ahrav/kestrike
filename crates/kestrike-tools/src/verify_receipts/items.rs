@@ -3,7 +3,7 @@
 //! patterns meet is code. Each byte offset in the masked code identifies the same position in its
 //! source.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -102,8 +102,8 @@ impl Item {
     }
 }
 
-/// The items of one masked code with its blocks, each computed once. Every scope a method takes
-/// is a span of that code.
+/// The items of one masked code with its blocks and each scope's unbuilt answer, each computed
+/// once. Every scope a method takes is a span of that code.
 pub struct Items {
     masked: String,
     keys: Vec<(Kind, String)>,
@@ -111,6 +111,7 @@ pub struct Items {
     places: HashMap<(Kind, String), usize>,
     modules: OnceCell<Vec<Range<usize>>>,
     blocks: OnceCell<Vec<Range<usize>>>,
+    unbuilt: RefCell<HashMap<Range<usize>, bool>>,
 }
 
 impl Items {
@@ -124,6 +125,7 @@ impl Items {
             places: HashMap::new(),
             modules: OnceCell::new(),
             blocks: OnceCell::new(),
+            unbuilt: RefCell::new(HashMap::new()),
         };
         for found in ITEM.captures_iter(masked) {
             let group = |index| found.get(index).map(|group| group.range());
@@ -225,10 +227,17 @@ impl Items {
         }
         let end = scope.end.min(masked.len());
         let mut brackets = Vec::new();
-        while let Some(found) = masked
-            .get(at..end)
-            .and_then(|ahead| INNER_ATTRIBUTE.captures(ahead))
-        {
+        // The pattern runs only where a `#` stands behind the blanks: its search costs time in
+        // the blank lines that a masked comment leaves at a scope's start.
+        while let Some(ahead) = masked.get(at..end) {
+            let marked = ahead.trim_start_matches(|c: char| is_space(u32::from(c)));
+            if !marked.starts_with('#') {
+                break;
+            }
+            let Some(found) = INNER_ATTRIBUTE.captures(marked) else {
+                break;
+            };
+            at = end - marked.len();
             let bracket = found.get(1).expect("the bracket always takes part");
             brackets.push(at + bracket.start()..at + bracket.end());
             at += found.get_match().end();
@@ -239,9 +248,15 @@ impl Items {
     /// Whether `scope` opens with `#![cfg(any())]` or `#![cfg(false)]`, alone or among its
     /// other inner attributes. These predicates disable the module in every build.
     pub fn unbuilt_scope(&self, scope: &Range<usize>) -> bool {
-        self.scope_opening(scope)
+        if let Some(&unbuilt) = self.unbuilt.borrow().get(scope) {
+            return unbuilt;
+        }
+        let unbuilt = self
+            .scope_opening(scope)
             .into_iter()
-            .any(|bracket| UNBUILT_INNER.is_match(&self.masked[bracket]))
+            .any(|bracket| UNBUILT_INNER.is_match(&self.masked[bracket]));
+        self.unbuilt.borrow_mut().insert(scope.clone(), unbuilt);
+        unbuilt
     }
 
     /// The `kind` items named `name` that `scope` declares directly, in source order: each whose

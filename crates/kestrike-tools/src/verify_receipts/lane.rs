@@ -1,0 +1,525 @@
+//! Whether the workspace lane's test build compiles a test or a module on each of its two
+//! architectures, read from a crate root's text and its module files, and the witnesses and
+//! ignores that build lists. Every answer holds for the one architecture asked, and a `cfg` the
+//! lane's tables hold no value for refuses the answer.
+//!
+//! A [`Fault`] of this module carries one of three kinds by its class: [`unweighed`] holds for a
+//! `cfg` the reader cannot weigh, [`no_scope`] for a module path or a name that leads to no
+//! scope, and every other class is a file the walk failed to read or a comment that never closes.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::fault::Fault;
+use super::items::{ATTRIBUTE, Items, Kind};
+use super::views::rust_views;
+use crate::classes::{SPACE, captures_bounded, compiled};
+use crate::control_text::{Input, Refusal, cfg_formula, cfg_truth, walk};
+use crate::json::Value;
+use crate::python;
+use crate::text::{Text, words};
+
+/// An architecture of the hosts that run the workspace lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arch {
+    X86_64,
+    Aarch64,
+}
+
+impl Arch {
+    /// Both architectures, in the lane's order.
+    pub const LANE: [Self; 2] = [Self::X86_64, Self::Aarch64];
+
+    /// The value of `target_arch` on a host of this architecture.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::X86_64 => "x86_64",
+            Self::Aarch64 => "aarch64",
+        }
+    }
+}
+
+/// The options the lane's test build sets or leaves unset: the dev profile with its debug
+/// assertions, outside Miri and loom.
+pub(super) const LANE_OPTIONS: [(&str, bool); 4] = [
+    ("test", true),
+    ("debug_assertions", true),
+    ("miri", false),
+    ("loom", false),
+];
+
+/// The values of each key-value option on a 64-bit Linux host of either architecture. The
+/// tables hold `target_arch` apart, as the architecture's own name.
+pub(super) const LANE_VALUES: [(&str, &[&str]); 3] = [
+    ("target_os", &["linux"]),
+    ("target_pointer_width", &["64"]),
+    ("target_has_atomic", &["8", "16", "32", "64", "ptr"]),
+];
+
+/// The values an `aarch64` host holds beside [`LANE_VALUES`]: its atomics reach 128 bits.
+const AARCH64_VALUES: [(&str, &str); 1] = [("target_has_atomic", "128")];
+
+/// The values a 64-bit Linux host of `arch` holds for the key-value option `name`.
+pub(super) fn lane_values(name: &str, arch: Arch) -> Option<Vec<&'static str>> {
+    let (_, shared) = LANE_VALUES.iter().find(|(key, _)| *key == name)?;
+    let mut values = shared.to_vec();
+    if arch == Arch::Aarch64 {
+        let further = AARCH64_VALUES.iter().filter(|(key, _)| *key == name);
+        values.extend(further.map(|&(_, value)| value));
+    }
+    Some(values)
+}
+
+const UNWEIGHED: &str = "ValueError";
+const UNPARSED: &str = "Unparsed";
+const NO_SCOPE: &str = "LookupError";
+
+/// Whether `fault` is a `cfg` this module cannot weigh: a predicate outside the grammar, a name
+/// the lane's tables hold no value for, or an attribute other than `cfg` that applies one.
+pub fn unweighed(fault: &Fault) -> bool {
+    matches!(fault.class(), UNWEIGHED | UNPARSED)
+}
+
+/// Whether `fault` is a module path that leads to no single scope, or a name its scope does not
+/// declare.
+pub fn no_scope(fault: &Fault) -> bool {
+    fault.class() == NO_SCOPE
+}
+
+/// Returns whether `predicate`, the text between the parentheses of a `cfg` attribute, holds in
+/// the lane's test build on a host of `arch`.
+///
+/// # Errors
+///
+/// An [`unweighed`] fault with the formula reader's sentence for a predicate it refuses, and with
+/// `cfg(<predicate>) names <name>, which the workspace lane's build declares no value for` for
+/// the first option outside [`LANE_OPTIONS`] or key outside [`LANE_VALUES`] and `target_arch`.
+pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
+    let formula = cfg_formula(predicate).map_err(|refusal| {
+        let class = match refusal {
+            Refusal::Unparsed(_) => UNPARSED,
+            Refusal::Depth(_) => UNWEIGHED,
+        };
+        Fault::new(class, refusal.to_string())
+    })?;
+    cfg_truth(&formula, |name, value| {
+        let held = match value {
+            None => LANE_OPTIONS
+                .iter()
+                .find(|(option, _)| *option == name)
+                .map(|&(_, held)| held),
+            Some(value) if name == "target_arch" => Some(value == arch.name()),
+            Some(value) => lane_values(name, arch).map(|values| values.contains(&value)),
+        };
+        held.ok_or_else(|| {
+            Fault::new(
+                UNWEIGHED,
+                format!(
+                    "cfg({predicate}) names {name}, which the workspace lane's build declares no value for"
+                ),
+            )
+        })
+    })
+}
+
+static CFG_ATTRIBUTE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"#!?\[{SPACE}*cfg{SPACE}*\(")));
+
+/// `cfg` and its `(`; the search holds the match to a word edge ahead of `cfg`.
+static APPLIED_CFG: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"cfg{SPACE}*\(")));
+
+/// Returns whether every `cfg` attribute in `attributes` holds on a host of `arch`. Each
+/// `#[cfg(` or `#![cfg(` opens a predicate that runs to its closing parenthesis, and every
+/// predicate goes to [`cfg_holds`] for evaluation.
+///
+/// # Errors
+///
+/// The first fault of [`cfg_holds`]. Then an [`unweighed`] fault where the text outside those
+/// attributes holds `target_arch` (`an attribute that is no cfg names target_arch: <text>`) or
+/// applies a `cfg(` (`an attribute that is no cfg applies one: <text>`), with `<text>` the words
+/// of `attributes` joined by one space.
+pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
+    let mut held = true;
+    let mut rest = String::new();
+    let mut at = 0;
+    // Both patterns hold the word `cfg`, so a text without it is read by neither.
+    let named = attributes.contains("cfg");
+    let found = named.then(|| CFG_ATTRIBUTE.find_iter(attributes));
+    for opened in found.into_iter().flatten() {
+        let mut depth = 1_usize;
+        let (mut last, mut end) = (opened.end(), opened.end());
+        for (offset, c) in attributes[opened.end()..].char_indices() {
+            if depth == 0 {
+                break;
+            }
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            last = opened.end() + offset;
+            end = last + c.len_utf8();
+        }
+        // The predicate ends ahead of the last character read: its closing parenthesis, or the
+        // text's last character where the parenthesis never closes.
+        held = cfg_holds(&attributes[opened.end()..last], arch)? && held;
+        // A `cfg(` inside an earlier predicate starts ahead of `at` and adds nothing here.
+        rest.push_str(attributes.get(at..opened.start()).unwrap_or(""));
+        at = end;
+    }
+    rest.push_str(&attributes[at..]);
+    let joined = || words(attributes).collect::<Vec<_>>().join(" ");
+    if rest.contains("target_arch") {
+        return Err(Fault::new(
+            UNWEIGHED,
+            format!(
+                "an attribute that is no cfg names target_arch: {}",
+                joined()
+            ),
+        ));
+    }
+    if named && captures_bounded(&APPLIED_CFG, &rest, 0).is_some() {
+        return Err(Fault::new(
+            UNWEIGHED,
+            format!("an attribute that is no cfg applies one: {}", joined()),
+        ));
+    }
+    Ok(held)
+}
+
+/// An inner attribute at a line's start; group 1 is the attribute.
+static LINE_INNER: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"(?m)^[ \t]*(#!{})", &ATTRIBUTE[1..])));
+
+static TEST_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^[ \t]*#\[test\]"));
+
+/// One module scope: its code, its items over its masked code, and each inner attribute at a
+/// line's start that stands outside every brace block.
+pub struct ScopeViews {
+    code: String,
+    items: Items,
+    inner: Vec<Range<usize>>,
+    /// Each brace's offset with the count of `{` less the count of `}` through that brace.
+    braces: Vec<(usize, isize)>,
+}
+
+impl ScopeViews {
+    fn new(code: &str, masked: &str) -> Self {
+        let mut open = 0_isize;
+        let braces: Vec<_> = masked
+            .bytes()
+            .enumerate()
+            .filter_map(|(at, byte)| {
+                open += match byte {
+                    b'{' => 1,
+                    b'}' => -1,
+                    _ => return None,
+                };
+                Some((at, open))
+            })
+            .collect();
+        let mut views = Self {
+            code: code.to_owned(),
+            items: Items::new(masked),
+            inner: Vec::new(),
+            braces,
+        };
+        views.inner = LINE_INNER
+            .captures_iter(masked)
+            .filter(|found| views.outside_blocks(found.get_match().start()))
+            .map(|found| {
+                found
+                    .get(1)
+                    .expect("the attribute always takes part")
+                    .range()
+            })
+            .collect();
+        views
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn items(&self) -> &Items {
+        &self.items
+    }
+
+    /// The code of each inner attribute of the scope itself, in order.
+    pub fn inner(&self) -> impl Iterator<Item = &str> {
+        self.inner.iter().map(|span| &self.code[span.clone()])
+    }
+
+    /// Whether as many `{` as `}` stand ahead of `at` in the masked code.
+    pub fn outside_blocks(&self, at: usize) -> bool {
+        let ahead = self.braces.partition_point(|&(brace, _)| brace < at);
+        ahead == 0 || self.braces[ahead - 1].1 == 0
+    }
+
+    fn declared(&self, kind: Kind, name: &str) -> Vec<&str> {
+        let whole = 0..self.items.masked().len();
+        self.items
+            .direct_matches(&whole, kind, name, false)
+            .into_iter()
+            .filter(|item| self.outside_blocks(item.span().start))
+            .map(|item| &self.code[item.attributes()])
+            .collect()
+    }
+}
+
+/// [`LaneRoot::lane_witness`] attempts at most `WITNESS_SCOPES` scope lookups, counting the
+/// starting module.
+pub const WITNESS_SCOPES: usize = 1 << 16;
+
+type Read = Result<Rc<ScopeViews>, Fault>;
+
+/// The crate root caches resolved scopes and [`no_scope`] faults by module path. A later lookup
+/// retries the walk after any other fault. The cached results hold while the module files under
+/// the directory stay as they are.
+pub struct LaneRoot<'a> {
+    text: &'a str,
+    directory: &'a Path,
+    source: &'a Path,
+    scopes: RefCell<HashMap<Vec<String>, Read>>,
+}
+
+impl<'a> LaneRoot<'a> {
+    /// `text` is the root's text, `directory` the directory its modules resolve under, and
+    /// `source` the root file, which names the root in a fault.
+    pub fn new(text: &'a str, directory: &'a Path, source: &'a Path) -> Self {
+        Self {
+            text,
+            directory,
+            source,
+            scopes: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// The one scope the module path `names` leads to from the root.
+    ///
+    /// # Errors
+    ///
+    /// A [`no_scope`] fault with `the module path '<path>' resolves to <n> module scopes` where
+    /// the walk gives no scope text or two that differ. The walk's fault for a module file it
+    /// fails to read and for a path of 128 names or more, and the views' fault for a block
+    /// comment that never closes.
+    pub fn scope_views(&self, names: &[&str]) -> Result<Rc<ScopeViews>, Fault> {
+        let key: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+        if let Some(read) = self.scopes.borrow().get(&key) {
+            return read.clone();
+        }
+        let first = Input::Body(
+            self.text.to_owned(),
+            self.directory.to_owned(),
+            self.source.to_owned(),
+        );
+        let texts = walk(first, names)?;
+        let distinct: HashSet<&str> = texts.iter().map(String::as_str).collect();
+        let path = names.join("::");
+        let read = match distinct.iter().next() {
+            Some(scope) if distinct.len() == 1 => {
+                let views = rust_views(scope, &Text::from(path), false)?;
+                Ok(Rc::new(ScopeViews::new(views.code(), views.masked())))
+            }
+            _ => Err(Fault::new(
+                NO_SCOPE,
+                format!(
+                    "the module path {} resolves to {} module scopes",
+                    python::repr_3_9(&Value::String(Text::from(path))),
+                    distinct.len()
+                ),
+            )),
+        };
+        self.scopes.borrow_mut().insert(key, read.clone());
+        read
+    }
+
+    /// Returns whether the lane's test build on a host of `arch` compiles the `fn` that the test
+    /// id `test` names, or with `module` the module that the path names: every `cfg` on the way
+    /// holds there. The way is the inner attributes of each scope from the root down and the
+    /// attribute lines of one declaration of each name, so a name declared twice counts where
+    /// either declaration's attributes hold. A declaration stands directly in its scope and
+    /// outside every brace block.
+    ///
+    /// # Errors
+    ///
+    /// The walk propagates the first fault from [`LaneRoot::scope_views`] or
+    /// [`attributes_hold`]. A [`no_scope`] fault with
+    /// `<path, or "the crate root"> declares no <kind> <name> for <id>` for a name its scope does
+    /// not declare.
+    pub fn lane_compiles(&self, test: &str, arch: Arch, module: bool) -> Result<bool, Fault> {
+        let names: Vec<&str> = test.split("::").collect();
+        for depth in 0..names.len() + usize::from(module) {
+            let scope = self.scope_views(&names[..depth])?;
+            if !every(scope.inner(), arch)? {
+                return Ok(false);
+            }
+            let Some(&name) = names.get(depth) else {
+                break;
+            };
+            let (kind, word) = if module || depth + 1 < names.len() {
+                (Kind::Mod, "mod")
+            } else {
+                (Kind::Fn, "fn")
+            };
+            let declared = scope.declared(kind, name);
+            if declared.is_empty() {
+                let path = names[..depth].join("::");
+                let place = if path.is_empty() {
+                    "the crate root"
+                } else {
+                    &path
+                };
+                return Err(Fault::new(
+                    NO_SCOPE,
+                    format!("{place} declares no {word} {name} for {test}"),
+                ));
+            }
+            let mut any = false;
+            for attributes in declared {
+                any = attributes_hold(attributes, arch)? || any;
+            }
+            if !any {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The id of the first test the lane's test build on a host of `arch` compiles at or below
+    /// `module`, or `None` if the search finds none. The search visits scopes breadth first from
+    /// `module` and skips paths for which `scope_views` returns a [`no_scope`] fault. In item
+    /// index order, a `mod` joins the scopes to read, and a `fn` is a candidate where one of its
+    /// items, outside every brace block and under no unbuilt attribute, holds `#[test]` at a
+    /// line's start in its attribute lines. The search skips a candidate when `lane_compiles`
+    /// returns an [`unweighed`] fault. The search examines function declarations in the
+    /// unexpanded source.
+    ///
+    /// # Errors
+    ///
+    /// A scope read can return a fault other than [`no_scope`]. The search also returns a fault
+    /// when it dequeues path number [`WITNESS_SCOPES`] + 1, counting `module` first. The search
+    /// propagates a [`no_scope`] fault when `lane_compiles` returns it for a candidate.
+    pub fn lane_witness(&self, module: &str, arch: Arch) -> Result<Option<String>, Fault> {
+        self.witness_within(module, arch, WITNESS_SCOPES)
+    }
+
+    /// [`LaneRoot::lane_witness`] with `scopes` as its bound on scope lookups.
+    pub(super) fn witness_within(
+        &self,
+        module: &str,
+        arch: Arch,
+        scopes: usize,
+    ) -> Result<Option<String>, Fault> {
+        let mut pending = vec![module.to_owned()];
+        let mut next = 0;
+        while let Some(path) = pending.get(next).cloned() {
+            next += 1;
+            if next > scopes {
+                return Err(Fault::new(
+                    "Crash",
+                    format!("the module {module} holds more than {scopes} module scopes"),
+                ));
+            }
+            let names: Vec<&str> = path.split("::").collect();
+            let scope = match self.scope_views(&names) {
+                Err(fault) if no_scope(&fault) => continue,
+                read => read?,
+            };
+            for (kind, name, found) in scope.items.index() {
+                let test = format!("{path}::{name}");
+                if kind == Kind::Mod {
+                    pending.push(test);
+                    continue;
+                }
+                let candidate = found.iter().any(|item| {
+                    scope.outside_blocks(item.span().start)
+                        && !item.unbuilt()
+                        && TEST_ATTRIBUTE.is_match(&scope.code[item.attributes()])
+                });
+                if !candidate {
+                    continue;
+                }
+                match self.lane_compiles(&test, arch, false) {
+                    Ok(true) => return Ok(Some(test)),
+                    Ok(false) => {}
+                    Err(fault) if unweighed(&fault) => {}
+                    Err(fault) => return Err(fault),
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The lane lists these runnable names for `arch`: each test in `tests` that the build
+    /// compiles, then each witness found for `modules`, then the witness of each module of
+    /// `unbuilt`, the modules declared unbuilt for `arch`, that the build compiles all the same.
+    /// Each name stands once, in that order.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`LaneRoot::lane_compiles`] and [`LaneRoot::lane_witness`], and an
+    /// [`unweighed`] fault for a module of `unbuilt` that the build compiles and that the reader
+    /// finds no runnable witness for.
+    pub fn lane_listing(
+        &self,
+        tests: &[&str],
+        modules: &[&str],
+        unbuilt: &[&str],
+        arch: Arch,
+    ) -> Result<Vec<String>, Fault> {
+        let mut names = self.lane_ignores(tests, arch)?;
+        for module in modules {
+            names.extend(self.lane_witness(module, arch)?);
+        }
+        for module in unbuilt {
+            if !self.lane_compiles(module, arch, true)? {
+                continue;
+            }
+            let witness = self.lane_witness(module, arch)?.ok_or_else(|| {
+                Fault::new(
+                    UNWEIGHED,
+                    format!(
+                        "the build for {} compiles the module {module}, declared unbuilt for it, and the reader finds no test under it: gate the module, since a test a macro declares is not read",
+                        arch.name()
+                    ),
+                )
+            })?;
+            names.push(witness);
+        }
+        let mut seen = HashSet::new();
+        names.retain(|name| seen.insert(name.clone()));
+        Ok(names)
+    }
+
+    /// The tests of `ignored` that the lane's test build on a host of `arch` compiles, in their
+    /// order.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`LaneRoot::lane_compiles`].
+    pub fn lane_ignores(&self, ignored: &[&str], arch: Arch) -> Result<Vec<String>, Fault> {
+        let mut names = Vec::new();
+        for &name in ignored {
+            if self.lane_compiles(name, arch, false)? {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
+    }
+}
+
+/// `every` returns the first fault even if an earlier attribute evaluated to `false`.
+fn every<'t>(attributes: impl Iterator<Item = &'t str>, arch: Arch) -> Result<bool, Fault> {
+    let mut all = true;
+    for text in attributes {
+        all = attributes_hold(text, arch)? && all;
+    }
+    Ok(all)
+}

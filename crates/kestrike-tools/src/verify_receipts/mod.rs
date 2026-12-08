@@ -12,6 +12,7 @@ mod evidence;
 mod fault;
 mod gate;
 mod items;
+mod lane;
 mod policy;
 mod ratchet;
 mod records;
@@ -33,6 +34,9 @@ pub use controls::{control_gaps, control_runs};
 pub use entry::run;
 pub use fault::Fault;
 pub use items::{Item, Items, Kind};
+pub use lane::{
+    Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
+};
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub use report::Refusal;
@@ -49,7 +53,6 @@ pub use views::{Views, rust_views};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 
 #[cfg(all(test, target_os = "linux"))]
-#[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
 mod controls_tests;
@@ -61,6 +64,8 @@ mod entry_tests;
 mod fault_tests;
 #[cfg(test)]
 mod items_tests;
+#[cfg(test)]
+mod lane_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
