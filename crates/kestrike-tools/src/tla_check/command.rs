@@ -1,23 +1,23 @@
 //! `--case` and `--tier` intersect; selected cases retain their order in `available` regardless of `--case` argument order.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::run::{
-    LIMITS, Paths, at, check_interrupt, new_file, progress, read_limited, run_with, runtime,
-    string, strings,
+    Java, LIMITS, Paths, at, check_interrupt, new_file, normalized, progress, read_limited,
+    run_with, string, strings,
 };
 use super::{Case, PROFILES, RunFailure, cases, member};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
-use crate::stream::Unbuffered;
+use crate::stream::{Unbuffered, writable};
 use crate::{process, python, temp_dir};
 
 const JAR_BOUND: u64 = 256 * 1024 * 1024;
@@ -153,23 +153,30 @@ fn output(path: Option<&Path>, environ: &Environ) -> io::Result<PathBuf> {
 }
 
 fn timestamp(now: SystemTime) -> Result<String, RunFailure> {
-    let since = now.duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
-    let seconds = since.as_secs();
-    if seconds >= 253_402_300_800 {
+    let nanos = match now.duration_since(UNIX_EPOCH) {
+        Ok(since) => i128::try_from(since.as_nanos()).expect("Duration fits signed nanoseconds"),
+        Err(before) => {
+            -i128::try_from(before.duration().as_nanos()).expect("Duration fits signed nanoseconds")
+        }
+    };
+    let micros = nanos.div_euclid(1_000);
+    let seconds = micros.div_euclid(1_000_000);
+    if !(-62_135_596_800..253_402_300_800).contains(&seconds) {
         return Err(RunFailure::Invalid(
             "the UTC year is out of range".to_owned(),
         ));
     }
-    let days = seconds / 86_400 + 719_468;
+    let days = seconds.div_euclid(86_400) + 719_468;
+    let seconds = seconds.rem_euclid(86_400);
     let (era, day) = (days / 146_097, days % 146_097);
     let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
     let in_year = day - (365 * year + year / 4 - year / 100);
     let march = (5 * in_year + 2) / 153;
     let day = in_year - (153 * march + 2) / 5 + 1;
     let month = (march + 2) % 12 + 1;
-    let year = year + era * 400 + u64::from(month <= 2);
+    let year = year + era * 400 + i128::from(month <= 2);
     let (hour, minute, second) = (seconds / 3600 % 24, seconds / 60 % 60, seconds % 60);
-    let micros = since.subsec_micros();
+    let micros = micros.rem_euclid(1_000_000);
     let fraction = if micros == 0 {
         String::new()
     } else {
@@ -189,6 +196,29 @@ struct Facts<'a> {
     interrupt: Option<&'a process::Interrupt>,
 }
 
+fn runtime(facts: &Facts<'_>) -> Result<String, RunFailure> {
+    let (status, log) = Java {
+        args: &[OsStr::new("-version")],
+        directory: None,
+        environ: facts.environ,
+        limit: facts.version_limit,
+        interrupt: facts.interrupt,
+        expiry: &format!(
+            "java -version did not end within {} seconds",
+            facts.version_limit.as_secs_f64()
+        ),
+    }
+    .captured(LIMITS.log, "java -version output")?;
+    let log = normalized(log)?;
+    if !status.success() {
+        return Err(RunFailure::Runtime(format!(
+            "java -version failed with exit {}",
+            process::exit_code(status)
+        )));
+    }
+    Ok(log)
+}
+
 fn record(jar: &Path, facts: &Facts<'_>) -> Result<Object, RunFailure> {
     let file = OpenOptions::new()
         .read(true)
@@ -203,10 +233,12 @@ fn record(jar: &Path, facts: &Facts<'_>) -> Result<Object, RunFailure> {
         .map_err(|error| RunFailure::Invalid(error.to_string()))?;
     let manifest =
         String::from_utf8(manifest).map_err(|error| RunFailure::Decode(error.utf8_error()))?;
-    let runtime = runtime(facts.environ, facts.version_limit, facts.interrupt)?;
+    let jar_digest = python::hexdigest(&bytes);
+    drop(bytes);
+    let runtime = runtime(facts)?;
     let mut result = Object::new();
     result.insert("date", string(timestamp((facts.now)())?));
-    result.insert("jar_sha256", string(python::hexdigest(&bytes)));
+    result.insert("jar_sha256", string(jar_digest));
     result.insert("jar_manifest", string(manifest));
     result.insert("runtime", string(runtime));
     Ok(result)
@@ -224,9 +256,12 @@ fn execute(
         .output
         .unwrap_or(Path::new("temporary output"))))?;
     let source = top.join("tla");
-    let source = source.canonicalize().map_err(at(&source))?;
-    let jar = selection.jar.canonicalize().map_err(at(selection.jar))?;
-    progress(out, &format!("Evidence: {}", evidence.display()))?;
+    let source = crate::paths::resolve(&source).map_err(at(&source))?;
+    let jar = crate::paths::resolve(selection.jar).map_err(at(selection.jar))?;
+    out.write_all(b"Evidence: ")
+        .and_then(|()| out.write_all(evidence.as_os_str().as_encoded_bytes()))
+        .map_err(RunFailure::Stream)?;
+    progress(out, "")?;
     let mut summary = record(&jar, facts)?;
     let mut results = Vec::new();
     let ran = selection.selected.iter().try_for_each(|case| {
@@ -253,6 +288,10 @@ fn execute(
     bytes.push('\n');
     check_interrupt(facts.interrupt)?;
     if let Err(error) = new_file(&evidence.join("results.json"), bytes.as_bytes()) {
+        if matches!(ran, Err(RunFailure::Stream(_))) {
+            progress(err, &format!("tla-check: {error}"))?;
+            return ran;
+        }
         if let Err(ref case) = ran {
             progress(err, &format!("tla-check: {case}"))?;
         }
@@ -272,6 +311,70 @@ fn emitted(stream: &mut dyn Write, bytes: &[u8], code: u8) -> u8 {
     } else {
         120
     }
+}
+
+fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
+    let named = File::from(fd.try_clone_to_owned()?).metadata()?;
+    if !named.file_type().is_fifo() {
+        return Ok(None);
+    }
+    let info = fs::read_to_string(format!("/proc/thread-self/fdinfo/{}", fd.as_raw_fd()))?;
+    let flags = info
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))
+        .and_then(|word| i32::from_str_radix(word.trim(), 8).ok())
+        .ok_or_else(|| io::Error::other("the stream has no access-mode record"))?;
+    if flags & libc::O_ACCMODE == libc::O_RDONLY {
+        return Err(io::Error::from_raw_os_error(libc::EBADF));
+    }
+    let pipe = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | (flags & libc::O_DIRECT))
+        .open(format!("/proc/thread-self/fd/{}", fd.as_raw_fd()))?;
+    let opened = pipe.metadata()?;
+    if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+        return Err(io::Error::other("the output pipe changed"));
+    }
+    Ok(Some(pipe))
+}
+
+struct EntryStream<'a>(BorrowedFd<'a>, Option<Option<File>>);
+
+impl Write for EntryStream<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let interrupted = || {
+            process::INTERRUPT
+                .check()
+                .map_err(|_| io::Error::other("the entry was interrupted"))
+        };
+        interrupted()?;
+        if self.1.is_none() {
+            self.1 = Some(open_pipe(self.0)?);
+        }
+        let Some(Some(pipe)) = self.1.as_mut() else {
+            return Unbuffered(self.0).write(bytes);
+        };
+        loop {
+            interrupted()?;
+            match pipe.write(bytes) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    writable(pipe.as_fd(), interrupted)?
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn signal_exit(signal: i32) -> u8 {
+    u8::try_from(signal)
+        .ok()
+        .and_then(|signal| 128_u8.checked_add(signal))
+        .unwrap_or(1)
 }
 
 fn command(
@@ -304,42 +407,66 @@ fn command(
     match execute(top, &selection, facts, out, err) {
         Ok(()) => 0,
         Err(RunFailure::Stream(_)) => 120,
-        Err(RunFailure::Interrupted(signal)) => emitted(
-            err,
-            format!("tla-check: interrupted by signal {signal}\n").as_bytes(),
-            u8::try_from(signal)
-                .ok()
-                .and_then(|signal| 128_u8.checked_add(signal))
-                .unwrap_or(1),
-        ),
+        Err(RunFailure::Interrupted(signal)) => {
+            let _ = emitted(
+                err,
+                format!("tla-check: interrupted by signal {signal}\n").as_bytes(),
+                1,
+            );
+            signal_exit(signal)
+        }
         Err(error) => emitted(err, format!("tla-check: {error}\n").as_bytes(), 1),
     }
 }
 
 /// `run` returns 120 if a standard-stream write or flush fails.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    if let Err(error) = process::install_handlers() {
+    run_at(
+        top,
+        args,
+        &cases(),
+        io::stdout().as_fd(),
+        io::stderr().as_fd(),
+    )
+}
+
+fn run_at(
+    top: &Path,
+    args: &[OsString],
+    available: &[Case],
+    out: BorrowedFd<'_>,
+    err: BorrowedFd<'_>,
+) -> u8 {
+    if let Err(error) =
+        crate::stream::catch_file_size_signal().and_then(|()| process::install_handlers())
+    {
         return emitted(
-            &mut Unbuffered(io::stderr().as_fd()),
+            &mut Unbuffered(err),
             format!("tla-check: signal handlers could not be installed: {error}\n").as_bytes(),
             1,
         );
     }
     let facts = Facts {
-        available: &cases(),
+        available,
         environ: &std::env::vars_os().collect(),
         now: SystemTime::now,
         jar_bound: JAR_BOUND,
         version_limit: VERSION_LIMIT,
         interrupt: Some(&process::INTERRUPT),
     };
-    command(
+    let code = command(
         top,
         args,
         &facts,
-        &mut Unbuffered(io::stdout().as_fd()),
-        &mut Unbuffered(io::stderr().as_fd()),
-    )
+        &mut EntryStream(out, None),
+        &mut EntryStream(err, None),
+    );
+    if code == 120
+        && let Some(signal) = process::INTERRUPT.recorded()
+    {
+        return signal_exit(signal);
+    }
+    code
 }
 
 #[cfg(test)]

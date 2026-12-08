@@ -1,9 +1,7 @@
-use std::sync::LazyLock;
-
 use super::*;
 use crate::paths::tests::Scratch;
 use crate::tla_check::recorded_support::{member, object_of, rows, text_of};
-use crate::tla_check::run::tests::{directory, java, printed_line};
+use crate::tla_check::run::tests::{directory, java, java_pid, plant_sources, printed_line};
 
 const DOCUMENT: &str = include_str!("command_recorded.json");
 
@@ -50,13 +48,7 @@ fn placed(top: &Path, arguments: &[Value]) -> Invocation {
     };
     let source = top.join("tla");
     directory(&source);
-    for (name, value) in object_of(files).iter() {
-        new_file(
-            &source.join(name.to_str().unwrap()),
-            text_of(value).as_bytes(),
-        )
-        .unwrap();
-    }
+    plant_sources(&source, object_of(files));
     let env = java(top, text_of(script));
     let jar_path = top.join("tlc.jar");
     if let Value::String(bytes) = jar {
@@ -111,8 +103,7 @@ fn expected_exit_and_stderr(expected: &Object) -> (Value, String) {
 
 #[test]
 fn command_replays_each_recorded_result_file_and_exit() {
-    static SECONDS: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r#"(?m)^(\s*"seconds": )\d+\.\d+,$"#).unwrap());
+    let seconds = regex::Regex::new(r#"(?m)^(\s*"seconds": )\d+\.\d{1,2},$"#).unwrap();
     let recorded = rows("command_recorded.json", DOCUMENT);
     assert!(!recorded.is_empty());
     for row in recorded {
@@ -144,7 +135,10 @@ fn command_replays_each_recorded_result_file_and_exit() {
             "{args:?}"
         );
         let printed = String::from_utf8(out).unwrap();
-        let printed = printed.lines().map(printed_line).collect::<String>();
+        let printed = printed
+            .split_inclusive('\n')
+            .map(printed_line)
+            .collect::<String>();
         assert_eq!(
             string(normalize(&printed)),
             *member(expected, "stdout"),
@@ -162,7 +156,7 @@ fn command_replays_each_recorded_result_file_and_exit() {
         };
         assert_eq!(entries, *member(expected, "entries"), "{args:?}");
         let retained = match fs::read_to_string(output.join("results.json")) {
-            Ok(result) => string(normalize(&SECONDS.replace_all(&result, "${1}0.0,"))),
+            Ok(result) => string(normalize(&seconds.replace_all(&result, "${1}0.0,"))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Value::Null,
             Err(error) => panic!("the result could not be read: {error}"),
         };
@@ -235,7 +229,16 @@ fn timestamp_formats_whole_seconds_and_leading_fractional_zeroes() {
         timestamp(UNIX_EPOCH + Duration::from_secs(951_782_400)).unwrap(),
         "2000-02-29T00:00:00+00:00"
     );
+    assert_eq!(
+        timestamp(UNIX_EPOCH - Duration::from_millis(500)).unwrap(),
+        "1969-12-31T23:59:59.500000+00:00"
+    );
+    assert_eq!(
+        timestamp(UNIX_EPOCH - Duration::from_nanos(1)).unwrap(),
+        "1969-12-31T23:59:59.999999+00:00"
+    );
     assert!(timestamp(UNIX_EPOCH + Duration::from_secs(253_402_300_800)).is_err());
+    assert!(timestamp(UNIX_EPOCH - Duration::from_secs(62_135_596_801)).is_err());
 }
 
 #[test]
@@ -261,7 +264,9 @@ fn jar_and_version_limits_stop_before_the_result_record() {
             interrupt: None,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
+        let start = std::time::Instant::now();
         assert_eq!(command(&scratch.0, &args, &facts, &mut out, &mut err), 1);
+        assert!(start.elapsed() < Duration::from_secs(4));
         assert_eq!(
             out,
             format!("Evidence: {}\n", output.display()).into_bytes()
@@ -321,10 +326,15 @@ fn an_interrupt_reaps_java_without_publishing_results() {
             "--case".into(),
             "put".into(),
         ];
-        std::process::exit(i32::from(run(
-            &super::super::recorded_support::top(),
-            &args,
-        )));
+        let code = run(&super::super::recorded_support::top(), &args);
+        let pid = java_pid(&root.join("output/put/java.pid")).unwrap();
+        let own = libc::pid_t::try_from(std::process::id()).unwrap();
+        assert!(
+            Stat::read(pid)
+                .unwrap()
+                .is_none_or(|record| record.parent != own)
+        );
+        std::process::exit(i32::from(code));
     }
 
     let records = rows("command_recorded.json", DOCUMENT);
@@ -332,15 +342,17 @@ fn an_interrupt_reaps_java_without_publishing_results() {
         let scratch = Scratch::new("tlc-interrupt");
         let mut arguments = records.first().unwrap().arguments.clone();
         arguments[1] = string(
-            "#!/bin/sh\ncase $1 in -version) printf '%s\\n' Java; exit 0;; esac\ncase $5 in tla2sany.SANY) printf 'Semantic processing of module %s\\n' \"${6%.tla}\";; tlc2.TLC) printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 4;; *) exit 98;; esac\n",
+            "#!/bin/sh\ncase $1 in -version) printf '%s\\n' Java; exit 0;; esac\ncase $5 in tla2sany.SANY) printf 'Semantic processing of module %s\\n' \"${6%.tla}\";; tlc2.TLC) printf '%s\\n' \"$$\" > java.pid; attempts=0; while [ ! -f release ] && [ \"$attempts\" -lt 300 ]; do /usr/bin/sleep .1; attempts=$((attempts+1)); done;; *) exit 98;; esac\n",
         );
         let Invocation {
             mut env, output, ..
         } = placed(&scratch.0, &arguments);
         env.push((ROLE.into(), scratch.0.clone().into_os_string()));
         let exe = std::env::current_exe().unwrap();
-        let mut role = process::spawned(exe.as_os_str(), &env, &mut |command| {
+        let mut role = process::spawned(OsStr::new("/usr/bin/env"), &env, &mut |command| {
             command
+                .args(["--default-signal=INT", "--"])
+                .arg(&exe)
                 .args(["--exact", TEST])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -353,25 +365,29 @@ fn an_interrupt_reaps_java_without_publishing_results() {
         let stamp = output.join("put/java.pid");
         let began = Instant::now();
         let java = loop {
-            if let Ok(raw) = fs::read_to_string(&stamp)
-                && let Ok(pid) = raw.trim().parse()
+            if let Some(pid) = java_pid(&stamp)
                 && let Some(process) = Stat::read(pid).unwrap()
                 && process.parent == parent
             {
                 break process;
             }
             assert!(
-                began.elapsed() < Duration::from_secs(3),
+                began.elapsed() < Duration::from_secs(10),
                 "the role did not start TLC"
             );
             std::thread::sleep(Duration::from_millis(5));
         };
+        let release = output.join("put/release");
         if stop {
             assert!(pinned.signal(libc::SIGINT).unwrap());
+        } else {
+            new_file(&release, b"").unwrap();
         }
-        let status = process::exited_within(&mut role, Duration::from_secs(10), None)
-            .unwrap()
-            .unwrap();
+        let status = process::exited_within(&mut role, Duration::from_secs(6), None).unwrap();
+        if status.is_none() && stop {
+            new_file(&release, b"").unwrap();
+        }
+        let status = status.expect("the role finishes before its Java stand-in's fallback");
         assert_eq!(status.code(), Some(if stop { 130 } else { 1 }));
         pinned.released();
         assert!(
@@ -439,4 +455,331 @@ fn the_environment_supplies_the_jar_and_the_parent_of_the_evidence() {
     assert!(evidence.join("later/tlc.log").is_file());
     assert!(evidence.join("first/tlc.log").is_file());
     assert!(printed.ends_with("All 3 expected outcomes verified.\n"));
+}
+
+#[test]
+fn native_path_bytes_reach_java_evidence_and_json() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("tlc-native-bytes");
+    let docs = rows("command_recorded.json", DOCUMENT);
+    let mut args = docs[0].arguments.clone();
+    args[1] =
+        string(text_of(&args[1]).replace("tlc2.TLC)", "tlc2.TLC) printf '%s' \"$4\" > classpath;"));
+    let Invocation { mut env, .. } = placed(&scratch.0, &args);
+    let parent = scratch.0.join(OsStr::from_bytes(b"output-\xff"));
+    directory(&parent);
+    env.push(("TMPDIR".into(), parent.into_os_string()));
+    let jar = scratch.0.join(OsStr::from_bytes(b"jar-\xff"));
+    fs::rename(scratch.0.join("tlc.jar"), &jar).unwrap();
+    symlink(&jar, scratch.0.join("tlc.jar")).unwrap();
+    let supplemental = OsStr::from_bytes(b"\xff.tla");
+    new_file(&scratch.0.join("tla").join(supplemental), b"made module\n").unwrap();
+    let facts = Facts {
+        available: &available(),
+        environ: &env,
+        now: fixed_now,
+        jar_bound: JAR_BOUND,
+        version_limit: VERSION_LIMIT,
+        interrupt: None,
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let args = [
+        "--jar".into(),
+        scratch.0.join("tlc.jar").into_os_string(),
+        "--case".into(),
+        "first".into(),
+    ];
+    assert_eq!(
+        command(&scratch.0, &args, &facts, &mut out, &mut err),
+        0,
+        "{err:?}"
+    );
+    let line = out
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap()
+        .strip_prefix(b"Evidence: ")
+        .unwrap();
+    assert!(line.windows(9).any(|window| window == b"output-\xff/"));
+    let evidence = Path::new(OsStr::from_bytes(line));
+    assert_eq!(
+        fs::read(evidence.join("first/classpath")).unwrap(),
+        jar.as_os_str().as_bytes()
+    );
+    assert_eq!(
+        fs::read(evidence.join("first").join(supplemental)).unwrap(),
+        b"made module\n"
+    );
+    let summary = fs::read_to_string(evidence.join("results.json")).unwrap();
+    assert!(summary.contains(r"jar-\udcff"));
+    assert!(summary.contains(&format!(
+        r#""\udcff.tla": "{}""#,
+        python::hexdigest(b"made module\n")
+    )));
+}
+
+#[test]
+fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
+    use crate::process_support::Pinned;
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    const ROLE: &str = "KESTRIKE_TLC_FULL_PIPE_ROLE";
+    const TEST: &str =
+        "tla_check::command::tests::a_signal_ends_the_entry_waiting_to_write_a_full_pipe";
+    const FIXTURE: &str = "KESTRIKE_TLC_FULL_PIPE_FIXTURE";
+    if let Ok(stream) = std::env::var(ROLE) {
+        let sink = OpenOptions::new()
+            .write(true)
+            .open(std::env::var_os(FIXTURE).unwrap())
+            .unwrap();
+        let null = OpenOptions::new().write(true).open("/dev/null").unwrap();
+        let (arg, out, err) = if stream == "stdout" {
+            ("--help", &sink, &null)
+        } else {
+            ("--invalid-option", &null, &sink)
+        };
+        std::process::exit(i32::from(run_at(
+            Path::new("."),
+            &[arg.into()],
+            &[],
+            out.as_fd(),
+            err.as_fd(),
+        )));
+    }
+    for stream in ["stdout", "stderr"] {
+        let scratch = Scratch::new("tlc-full-pipe");
+        let pipe = scratch.0.join("pipe");
+        crate::red_green::evidence::tests::mkfifo(&pipe);
+        let reader = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+            .unwrap();
+        let mut fill = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+            .unwrap();
+        loop {
+            match fill.write(&[b'x'; 4096]) {
+                Ok(4096) => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                outcome => panic!("unexpected fill result: {outcome:?}"),
+            }
+        }
+        drop(fill);
+        let exe = std::env::current_exe().unwrap();
+        let env = vec![
+            (ROLE.into(), stream.into()),
+            (FIXTURE.into(), pipe.into_os_string()),
+        ];
+        let mut role = process::spawned(OsStr::new("/usr/bin/env"), &env, &mut |cmd| {
+            cmd.args(["--default-signal=INT", "--"])
+                .arg(&exe)
+                .args(["--exact", TEST])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            Ok(())
+        })
+        .unwrap();
+        let pin = Pinned::child(&role);
+        let identity =
+            fs::read_link(format!("/proc/thread-self/fd/{}", reader.as_raw_fd())).unwrap();
+        let descriptors = format!("/proc/{}/fd", role.id());
+        let start = Instant::now();
+        loop {
+            let matches = fs::read_dir(&descriptors)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|fd| fs::read_link(fd.path()).is_ok_and(|target| target == identity))
+                .count();
+            if matches >= 2 {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(pin.signal(libc::SIGINT).unwrap());
+        let status = process::exited_within(&mut role, Duration::from_secs(10), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.code(), Some(130));
+        pin.released();
+        drop(reader);
+    }
+}
+
+#[test]
+fn file_size_limits_return_the_artifact_and_stream_exit_codes() {
+    use crate::process_support::Pinned;
+    use std::process::Stdio;
+
+    const ROLE: &str = "KESTRIKE_TLC_FILE_LIMIT_ROLE";
+    const ROOT: &str = "KESTRIKE_TLC_FILE_LIMIT_FIXTURE";
+    const TEST: &str =
+        "tla_check::command::tests::file_size_limits_return_the_artifact_and_stream_exit_codes";
+    if let Ok(stream) = std::env::var(ROLE) {
+        let top = PathBuf::from(std::env::var_os(ROOT).unwrap());
+        let args = [
+            "--jar".into(),
+            top.join("tlc.jar").into_os_string(),
+            "--output".into(),
+            top.join("output").into_os_string(),
+        ];
+        let sink = if stream == "stdout" {
+            OpenOptions::new()
+                .append(true)
+                .open(top.join("stdout"))
+                .unwrap()
+        } else {
+            OpenOptions::new().write(true).open("/dev/null").unwrap()
+        };
+        std::process::exit(i32::from(run_at(
+            &top,
+            &args,
+            &[],
+            sink.as_fd(),
+            io::stderr().as_fd(),
+        )));
+    }
+
+    let docs = rows("command_recorded.json", DOCUMENT);
+    for (stream, capped, expected) in [
+        ("stdout", true, 120),
+        ("results", true, 1),
+        ("stdout", false, 0),
+    ] {
+        let scratch = Scratch::new("tlc-file-limit");
+        let Invocation {
+            mut env, output, ..
+        } = placed(&scratch.0, &docs[0].arguments);
+        fs::remove_dir_all(scratch.0.join("tla")).unwrap();
+        env.push((ROLE.into(), stream.into()));
+        env.push((ROOT.into(), scratch.0.clone().into_os_string()));
+        new_file(&scratch.0.join("stdout"), &[b'x'; 64]).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let program = if capped {
+            OsStr::new("/usr/bin/prlimit")
+        } else {
+            exe.as_os_str()
+        };
+        let mut role = process::spawned(program, &env, &mut |cmd| {
+            if capped {
+                cmd.args(["--fsize=64:64", "--"]).arg(&exe);
+            }
+            cmd.args(["--exact", TEST])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            Ok(())
+        })
+        .unwrap();
+        let pin = Pinned::child(&role);
+        let status = process::exited_within(&mut role, Duration::from_secs(10), None)
+            .unwrap()
+            .unwrap();
+        let stderr = String::from_utf8(role.wait_with_output().unwrap().stderr).unwrap();
+        pin.released();
+        assert_eq!(status.code(), Some(expected), "{stderr}");
+        let results = output.join("results.json");
+        match expected {
+            120 => assert!(!results.exists()),
+            1 => assert_eq!(
+                stderr,
+                format!(
+                    "tla-check: {}: File too large (os error 27)\n",
+                    results.display()
+                )
+            ),
+            0 => assert!(results.is_file()),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn the_three_java_starts_merge_both_streams_in_write_order() {
+    let scratch = Scratch::new("tlc-merged-streams");
+    let docs = rows("command_recorded.json", DOCUMENT);
+    let mut args = docs[0].arguments.clone();
+    let complete = super::super::COMPLETED;
+    args[1] = string(format!(
+        "#!/bin/sh\nprintf '[one]\\n'\ncase $1 in -version) printf '[version]\\r\\n' >&2;; *) case $5 in tla2sany.SANY) printf '%s\\r\\n' 'Semantic processing of module Small' >&2;; tlc2.TLC) printf '%s\\r\\n' '{complete}' >&2;; esac;; esac\nprintf '[two]\\n'\n"
+    ));
+    let Invocation {
+        mut args,
+        env,
+        output,
+    } = placed(&scratch.0, &args);
+    args.extend([OsString::from("--case"), OsString::from("first")]);
+    let facts = Facts {
+        available: &available(),
+        environ: &env,
+        now: fixed_now,
+        jar_bound: JAR_BOUND,
+        version_limit: VERSION_LIMIT,
+        interrupt: None,
+    };
+    let mut err = Vec::new();
+    assert_eq!(
+        command(&scratch.0, &args, &facts, &mut Vec::new(), &mut err),
+        0,
+        "{err:?}"
+    );
+    let sany = fs::read(output.join("first/sany.log")).unwrap();
+    let tlc = fs::read(output.join("first/tlc.log")).unwrap();
+    assert_eq!(sany, b"[one]\nSemantic processing of module Small\n[two]\n");
+    assert_eq!(tlc, format!("[one]\n{complete}\r\n[two]\n").as_bytes());
+    let kept =
+        json::parse_unique(&fs::read_to_string(output.join("results.json")).unwrap()).unwrap();
+    let kept = object_of(&kept);
+    assert_eq!(
+        member(kept, "runtime"),
+        &string("[one]\n[version]\n[two]\n")
+    );
+    let Value::Array(results) = member(kept, "results") else {
+        panic!("results is no array");
+    };
+    let logs = object_of(member(object_of(&results[0]), "logs"));
+    assert_eq!(member(logs, "sany.log"), &string(python::hexdigest(&sany)));
+    assert_eq!(member(logs, "tlc.log"), &string(python::hexdigest(&tlc)));
+}
+
+#[test]
+fn a_failed_stream_keeps_exit_120_when_result_writing_also_fails() {
+    let scratch = Scratch::new("tlc-failed-stream-and-write");
+    let docs = rows("command_recorded.json", DOCUMENT);
+    let mut args = docs[0].arguments.clone();
+    args[1] = string(text_of(&args[1]).replace(
+        "tla2sany.SANY)",
+        "tla2sany.SANY) printf old > ../results.json;",
+    ));
+    let Invocation { args, env, output } = placed(&scratch.0, &args);
+    let facts = Facts {
+        available: &available(),
+        environ: &env,
+        now: fixed_now,
+        jar_bound: JAR_BOUND,
+        version_limit: VERSION_LIMIT,
+        interrupt: None,
+    };
+    let mut err = Vec::new();
+    assert_eq!(
+        command(&scratch.0, &args, &facts, &mut OneLine::default(), &mut err),
+        120
+    );
+    let result = output.join("results.json");
+    assert_eq!(
+        err,
+        format!(
+            "tla-check: {}: File exists (os error 17)\n",
+            result.display()
+        )
+        .into_bytes()
+    );
+    assert_eq!(fs::read(&result).unwrap(), b"old");
 }
