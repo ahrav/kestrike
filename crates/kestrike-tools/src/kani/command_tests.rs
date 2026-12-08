@@ -624,9 +624,15 @@ fn file_size_role() -> ! {
         unsafe { libc::dup2(fd, libc::STDOUT_FILENO) },
         libc::STDOUT_FILENO
     );
-    // SAFETY: `SIG_DFL` selects the default signal action, and `set` is a local set that
-    // `sigemptyset` initializes before `sigaddset` and `pthread_sigmask` read it.
+    // SAFETY: `SIG_DFL` selects the default signal action, `set` is a local set that
+    // `sigemptyset` initializes before `sigaddset` and `pthread_sigmask` read it, and `setrlimit`
+    // reads the local `core`.
     unsafe {
+        let core = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        assert_eq!(libc::setrlimit(libc::RLIMIT_CORE, &core), 0);
         assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_DFL), libc::SIG_ERR);
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
@@ -695,6 +701,7 @@ fn the_root_exits_120_past_the_soft_file_size_limit_and_0_below_it() {
         let mut started = Started::new(std::env::current_exe().expect("the test executable"));
         started
             .args([name.as_str(), "--exact", "--test-threads=1"])
+            .current_dir(&scratch.0)
             .env(FILE_SIZE_OUT, &out)
             .env(FILE_SIZE_ARM, arm);
         let start = Start::of(&mut started, FILE_SIZE_STARTED);
