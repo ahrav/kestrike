@@ -1473,7 +1473,7 @@ fn past_the_drain_bound_both_pipes_close_with_no_signal_where_the_starter_ignore
         "macro_closure: cannot read the preprocessor's standard output: it holds more than {LIMIT} \
          bytes\n"
     );
-    let left = "cat >/dev/null; ( yes; echo $? >ended ) & exit 0";
+    let left = "cat >/dev/null; ( yes; echo $? >ending; mv ending ended ) & exit 0";
     let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", left];
     let ignored = ["timeout", "30", "env", "--ignore-signal=CHLD"];
     assert_eq!(
@@ -1489,12 +1489,17 @@ fn past_the_drain_bound_both_pipes_close_with_no_signal_where_the_starter_ignore
         ended, "141\n",
         "the writer behind the preprocessor ends by SIGPIPE"
     );
-    let sleeper = "cat >/dev/null; sleep 120 >/dev/null & exec yes";
+    let sleeper = "cat >/dev/null; sleep 120 >/dev/null & echo $! >pid; mv pid sleeper; exec yes";
     let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", sleeper];
-    assert_eq!(
-        launched(&dir, &["timeout", "30"], &closure, &args),
-        (Some(1), past)
-    );
+    let ran = launched(&dir, &["timeout", "30"], &closure, &args);
+    let pid = fs::read_to_string(dir.join("sleeper")).unwrap();
+    let pid = pid.trim();
+    let command = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    if command == b"sleep\x00120\x00" {
+        let stopped = Command::new("kill").arg(pid).status().unwrap();
+        assert!(stopped.success(), "the sleeper {pid} ends");
+    }
+    assert_eq!(ran, (Some(1), past));
     assert!(!dir.join("kept.h").exists());
     fs::remove_dir_all(&dir).unwrap();
 }
