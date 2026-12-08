@@ -1,8 +1,27 @@
 use std::collections::BTreeSet;
 
-use super::{listed, walked};
+use super::{digest_of, listed, walked};
 use crate::json::Text;
 use crate::paths::tests::Scratch;
+
+#[test]
+fn digest_of_over_the_checkout_s_files_is_the_build_s_digest() {
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for library in ["chaos_harness", "chaos_judges"] {
+        let read = |path: &str| std::fs::read(top.join(path)).ok();
+        assert_eq!(
+            digest_of(library, read).as_deref(),
+            crate::judges::digest(library),
+            "{library}"
+        );
+        assert_eq!(
+            crate::judges::tree_digest(library, &top).ok().as_deref(),
+            crate::judges::digest(library),
+            "{library}"
+        );
+    }
+    assert_eq!(digest_of("chaos_harness", |_| None), None);
+}
 
 #[test]
 fn a_walk_ends_where_python_passes_its_recursion_limit() {

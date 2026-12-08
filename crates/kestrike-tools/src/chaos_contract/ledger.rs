@@ -12,7 +12,7 @@ use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
 use crate::chaos_contract::python_text;
 use crate::chaos_contract::reads::Refusal;
-use crate::chaos_contract::tools::library;
+use crate::chaos_contract::tools::judge_tool;
 use crate::chaos_contract::values::{
     Parameters, Table, as_dict, as_list, get, inside, is_string, names, number, one_of, row_id,
     text,
@@ -52,7 +52,7 @@ impl Checker {
             );
             return Ok(());
         };
-        let tool = library(script).is_some();
+        let tool = judge_tool(script);
         if !tool && !inside(&Value::String(script.clone())) {
             let detail = text!(
                 repr_3_9(&Value::String(script.clone())),

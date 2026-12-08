@@ -430,30 +430,34 @@ impl Checker {
             }
         }
         let mut digests: BTreeMap<Text, Value> = BTreeMap::new();
+        let mut builds: BTreeMap<&'static str, Option<Value>> = BTreeMap::new();
         let mut unfrozen: BTreeSet<(Text, &str)> = BTreeSet::new();
         let mut stale: Vec<(Text, Text)> = Vec::new();
         for run in self.runs.iter().filter(|run| run.usable) {
             for (stem, receipt) in run.receipts.iter() {
                 for kind in ["judge", "harness"] {
                     for (path, digest) in as_dict(get(receipt, kind)).iter() {
-                        let built = library(path);
-                        let frozen = blobs.get(path);
-                        if built.is_none() && frozen.is_none() {
-                            unfrozen.insert((path.clone(), kind));
-                            continue;
-                        }
-                        let known = match (digests.get(path), built, frozen) {
+                        let known = match (digests.get(path), library(path), blobs.get(path)) {
                             (Some(known), _, _) => known.clone(),
                             (None, Some(library), _) => {
-                                let Some(known) = frozen_build(environ, root, &blobs, library)?
-                                else {
+                                let built = match builds.get(library) {
+                                    Some(built) => built.clone(),
+                                    None => {
+                                        let built = frozen_build(environ, root, &blobs, library)?;
+                                        builds.insert(library, built.clone());
+                                        built
+                                    }
+                                };
+                                let Some(known) = built else {
                                     unfrozen.insert((path.clone(), kind));
                                     continue;
                                 };
-                                digests.insert(path.clone(), known.clone());
                                 known
                             }
-                            (None, None, None) => continue,
+                            (None, None, None) => {
+                                unfrozen.insert((path.clone(), kind));
+                                continue;
+                            }
                             (None, None, Some(frozen)) => {
                                 let id = os(&frozen.id)?;
                                 let words =

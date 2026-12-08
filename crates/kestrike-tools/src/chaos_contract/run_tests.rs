@@ -439,6 +439,34 @@ fn stale_gives_each_reason_in_its_order() {
 }
 
 #[test]
+fn stale_requires_the_harness_tool_in_a_receipt_a_judge_tool_wrote() {
+    let ledger = r#"{"scenarios": [{"id": "s", "judge": "chaos-judge-validity s", "invariants": ["i"]}],
+        "invariants": [{"id": "i", "judge": "chaos-judge-invariant i"}]}"#;
+    let mut checker = Checker::new(object(ledger), Arguments::default());
+    let mut judge = Object::new();
+    judge.insert(Text::from("chaos-judge-invariant"), digest(b"a library"));
+    let command = Value::Array(vec![string("chaos-judge-invariant"), string("i")]);
+    let judged = with(receipt(&checker, "i", "held"), "command", command);
+    let judged = with(judged, "judge", Value::Object(judge));
+    let mut reason = |receipt: Object| {
+        checker
+            .stale(&Text::from("i"), &receipt)
+            .expect("no refusal")
+            .map(|reason| reason.to_string())
+    };
+    assert_eq!(
+        reason(judged.clone()).as_deref(),
+        Some("its harness digests leave out chaos-run-scenario")
+    );
+    let mut harness = Object::new();
+    harness.insert(Text::from("chaos-run-scenario"), digest(b"a library"));
+    assert_eq!(
+        reason(with(judged, "harness", Value::Object(harness))),
+        None
+    );
+}
+
+#[test]
 fn stale_finds_a_scenario_that_judges_no_such_row() {
     let ledger = r#"{"scenarios": [{"id": "s", "judge": "j.py", "invariants": []}],
         "invariants": [{"id": "i", "judge": "k.py"}]}"#;
