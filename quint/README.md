@@ -187,9 +187,10 @@ python3 scripts/judge-quint.py pins --evidence evidence
 ```
 
 `pins` applies every check of `judge` except the comparisons with the `cases`
-map, the reads of the receipt's inputs included, and prints each entry, with
-each count read from the case's log, only for a run those checks credit. It
-writes no report or receipt. For any other run it prints nothing on stdout,
+map, including the receipt's inputs and the build inputs of the replay writers
+`binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures`. It prints
+each entry and its count from the case's log only for a run those checks credit.
+It writes no report or receipt. For any other run it prints nothing on stdout,
 writes the refusal to stderr and exits with the refusal's code. That is the
 code `judge` gives the same evidence when the `cases` map is current and each
 pinned count equals its log. A `cases` map that names other cases or outcomes

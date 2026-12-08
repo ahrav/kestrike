@@ -42,7 +42,7 @@ the Apalache version Quint launches, the
 digest of the `node_modules` tree that holds Quint and the digests of the
 model and the runner under `quint/`, of the workspace and `kestrike` manifests
 and of every tracked file of `kestrike`, `spdk-sys` and `WRITER`: what the replay
-cases compile and what the binder replay's trace writer builds from.
+cases compile and what `binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures` build from.
 
 `judge` credits only when the identity matches the declaration and the
 committed model, runner and compiled sources, `quint.argv` is the runner with the identified
@@ -230,7 +230,7 @@ def resolved(path):
 
 
 def model_files():
-    """Return the files a judgment binds: every `.qnt` model and `.py` script directly under `quint/`, the manifests and every tracked file of the local packages the replay cases compile, as the Kani judge lists them, and the build inputs of the tool that writes the binder replay's traces (`WRITER`)."""
+    """Return the files a judgment binds: every `.qnt` model and `.py` script directly under `quint/`, the manifests and every tracked file of the local packages the replay cases compile, as the Kani judge lists them, and the build inputs of `binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures` (`WRITER`)."""
     kani = load("judge_kani", ROOT / "scripts/judge-kani.py")
     try:
         sources = kani.compiled_sources(WRITER)
