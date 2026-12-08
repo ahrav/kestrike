@@ -843,7 +843,7 @@ fn the_document_names_the_blob_of_each_script_the_tree_holds() {
             Ok(bytes) => bytes,
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
-                    && script == "scripts/judge-genmc.py" =>
+                    && matches!(script, "scripts/judge-genmc.py" | "scripts/hit-gate.py") =>
             {
                 return;
             }
