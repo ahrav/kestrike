@@ -981,11 +981,8 @@ fn metadata(place: &Path, log: &Path, out: &mut File) -> i32 {
     let target = std::env::var("CARGO_TARGET_DIR").ok();
     let build = std::env::var("CARGO_BUILD_BUILD_DIR").ok();
     let lock = fs::read_to_string("Cargo.lock").ok();
-    let parent: libc::pid_t = read(Path::new("/proc/self/status"))
-        .lines()
-        .find_map(|line| line.strip_prefix("PPid:"))
-        .and_then(|id| id.trim().parse().ok())
-        .expect("the status names the stand-in's starter");
+    let parent = libc::pid_t::try_from(std::os::unix::process::parent_id())
+        .expect("a process id fits pid_t");
     // SAFETY: `getsid` takes an integer and touches no memory of the caller.
     let session = unsafe { libc::getsid(parent) };
     let cwd = std::env::current_dir().expect("the rerun's directory is known");
@@ -1123,9 +1120,14 @@ fn build(args: &[String], out: &mut File) -> i32 {
 /// fails with libtest's summary.
 fn test(args: &[String], out: &mut File) -> i32 {
     let mode = read(Path::new("mode")).trim().to_owned();
-    let test = option(args, "--exact").to_owned();
+    let listing = args.iter().any(|arg| arg == "--list");
+    let test = if listing {
+        args.last().expect("a listing names its test").clone()
+    } else {
+        option(args, "--exact").to_owned()
+    };
     let code = code_of(&mode, &test);
-    if args.iter().any(|arg| arg == "--list") {
+    if listing {
         if code != 2 && !args.iter().any(|arg| arg == "--ignored") {
             say(out, &format!("{test}: test"));
         }

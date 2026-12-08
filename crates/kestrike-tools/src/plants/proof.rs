@@ -189,7 +189,7 @@ impl Run<'_> {
         let (target, proof) = rerun;
         let place = self.proof_place();
         let (log, kept) = (place.join(label), place.join("artifacts").join(label));
-        let mut argv = vec![
+        let argv = [
             OsString::from(IMAGE),
             tree.as_os_str().to_os_string(),
             OsString::from(TOOL),
@@ -197,8 +197,8 @@ impl Run<'_> {
             joined("--target", &os(target)),
             OsString::from(ATTEMPTS),
             joined("--test", &os(proof)),
+            joined("--artifacts", kept.as_os_str()),
         ];
-        argv.push(joined("--artifacts", kept.as_os_str()));
         let env = self.cargo_env(&place.join("target"), Some(&tree.join("Cargo.lock")), &[]);
         let started = Logged {
             log: &log,

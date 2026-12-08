@@ -59,9 +59,10 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    run can read, leaves as it stands, and with a Cargo target directory of
    its own.
    Both reruns run the image that runs this tool, so a patch of the tree
-   changes no program they start. The tool gives Cargo `--locked`, so a tree
-   whose `Cargo.lock` is absent or does not satisfy its manifests ends the
-   rerun as rejected input, exit 2. A run in which no patch applies starts
+   changes no program they start. `reproduce-test` gives Cargo `--locked`, so
+   a rerun in a tree that holds the run's `Cargo.lock` where that lock does
+   not satisfy the tree's manifests ends as rejected input, exit 2; a tree
+   without the run's lock is the run's own check, below. A run in which no patch applies starts
    no rerun. The
    run first reruns on the head the proof of each plant whose patch applies,
    then applies each such plant there in turn, reruns its proof and resets
@@ -69,14 +70,14 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    of the run's bytes after it and the last line of its output, once white
    space is stripped from both ends of the whole output, opens with the
    verdict text this tool holds for its exit of 0 or 1, `not reproduced` or
-   `reproduced`, the words the tool prints for those exits. A plant
+   `reproduced`, the words `reproduce-test` prints for those exits. A plant
    whose proof's reruns both count, and do not exit 0
    on the head and 1 on the plant, is `not live`: `n` does not count it. Any
    other ending leaves the plant with no verdict: a build failure (3), a
    crash (4), a watchdog expiry (6), a rejected test ID (2), an exit of 0 or
-   1 without its verdict line, any other exit (the tool's fault or
-   argument error, 2, its panic, 101, and a verdict it cannot write, 120,
-   among them), a changed or missing `Cargo.lock`, a patch
+   1 without its verdict line, any other exit (a fault or argument
+   error of `reproduce-test`, 2, its panic, 101, and a verdict it cannot
+   write, 120, among them), a changed or missing `Cargo.lock`, a patch
    that changes a `Cargo.lock` the head tracks, or a rerun
    that cannot start or prints no UTF-8 text. The lockfile is checked after a
    rerun whose output is UTF-8 text; a rerun that prints no UTF-8 text gets
@@ -193,7 +194,7 @@ that judged the run, and the plants `--plant` selected (null for the whole
 store). A run with `--plant` writes a score over the selected plants alone.
 For each plant it holds `id`, `row`, `fix`, `files` and `proof` from its
 record, and `target` where the record holds one, the result and its reason, the proof's exits on the head and on the
-plant (`proof_exits`), where the tool's record of each of those two reruns
+plant (`proof_exits`), where the record `reproduce-test` left of each of those two reruns
 stands (`proof_logs`), the planted commit and tree, the archive's
 build digest, the campaign, the profiles, the counts, each profile's runs,
 `next`, run range, passes and suspects, the root's control and history
