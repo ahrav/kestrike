@@ -15,6 +15,7 @@ use std::path::Path;
 use super::{Case, Command, Dispatch, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership;
 use crate::paths;
 use crate::python;
 use crate::text::Text;
@@ -42,8 +43,8 @@ impl Trace {
     ///
     /// # Errors
     ///
-    /// `Trace::new` returns a `Refusal` if `steps` is present but not an integer, or if `steps` is absent
-    /// and `recipe` is missing or has no length.
+    /// `Trace::new` returns a `Refusal` if `steps` is present but not an integer (a float or a boolean
+    /// included), or if `steps` is absent and `recipe` is missing or has no length.
     pub fn new(
         name: impl Into<String>,
         model: impl Into<String>,
@@ -166,7 +167,8 @@ impl Dispatch {
         }
     }
 
-    /// `replay_steps` returns step counts for traces matching `<family>.qnt`, in declaration order.
+    /// `replay_steps` returns step counts for traces matching `<family>.qnt`, in declaration order, and
+    /// `Ok(None)` wherever [`Dispatch::replay_traces`] returns `Ok(None)`.
     ///
     /// # Errors
     ///
@@ -185,19 +187,27 @@ impl Dispatch {
 }
 
 /// `verify_fixtures` binds the traces in `directory` to `declared`, reading each model under `source` and
-/// each trace's `#meta[key]` object.
+/// each trace's `#meta[key]` object. An empty `directory` lists the current directory. A trace binds when
+/// each declared member other than `model_sha256` equals, by Python's `==`, the recorded member of that
+/// name, an absent recorded member reading as null; when the recorded `model_sha256` equals the SHA-256
+/// of its model's bytes, whatever the declaration holds under that name; and when the length of
+/// `states` is the declared steps plus one. `verify_fixtures` accepts additional recorded members.
 ///
 /// # Errors
 ///
 /// `verify_fixtures` returns the first refusal. A repeated name in `declared` gives `<name>: declared
-/// twice`. When the directory's `.itf.json` names, with that suffix stripped, differ from the declared
-/// name set, it gives `<the directory's last component>: fixture names differ from the declaration`; a
-/// missing path, a non-directory, a link loop or a denied scan gives an empty listing, and other listing
-/// failures name the directory's path. After the names match, `verify_fixtures` reads each distinct model
-/// in the order the declaration first names it, then checks each trace in declaration order: a failed
-/// read, nesting past `json::MAX_DEPTH` and a reservation the JSON reader cannot make name the trace's
-/// path, and the other refusals are `<name>: fixture is malformed: <reason>`, `<name>: fixture model,
-/// recipe or bounds drifted` and `<name>: fixture stopped before its final action`.
+/// twice`. When the directory's `.itf.json` names, with that suffix stripped, differ byte for byte from
+/// the declared name set, it gives `<the directory's last component>: fixture names differ from the
+/// declaration`; a path that holds a NUL byte, a missing path, a non-directory, a status error `ENOTDIR`,
+/// `EBADF` or `ELOOP` and a denied scan give an empty listing. For every other status or scan error,
+/// `verify_fixtures` reports the directory path and the system's error text. After the names match,
+/// `verify_fixtures` reads each distinct model in first-declaration order. If a model read fails,
+/// `verify_fixtures` reports the model's path under `source` before it reads any trace. It then checks
+/// each trace in declaration order: a failed read, nesting past `json::MAX_DEPTH` and a reservation the
+/// JSON reader cannot make name the trace's path; a trace that is no UTF-8 or JSON, or lacks the object,
+/// `#meta` object, key object or `states` length the binding reads, gives `<name>: fixture is
+/// malformed: <reason>`; a differing member or digest gives `<name>: fixture model, recipe or bounds
+/// drifted`; and a wrong length of `states` gives `<name>: fixture stopped before its final action`.
 pub fn verify_fixtures(
     directory: &Path,
     source: &Path,
@@ -287,28 +297,40 @@ fn parts<'d>(data: &'d Value, key: &str) -> Result<(&'d Object, usize), &'static
     Ok((recorded, states))
 }
 
+/// `listed` lists `.` for an empty `directory`.
 fn listed(directory: &Path) -> Result<Vec<OsString>, Refusal> {
-    let failed = |e: io::Error| Refusal(format!("{}: {e}", directory.display()));
-    if directory.as_os_str().as_bytes().contains(&0) {
-        return Ok(Vec::new());
-    }
-    match fs::metadata(directory) {
-        Ok(info) if info.is_dir() => {}
-        Ok(_) => return Ok(Vec::new()),
-        Err(e) if unlisted(&e) => return Ok(Vec::new()),
-        Err(e) => return Err(failed(e)),
-    }
-    match scanned(directory) {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
-        scan => scan.map_err(failed),
+    let directory = spelled(directory);
+    let status = ownership::status(directory)
+        .map(|found| found.map(|info| info.is_dir()))
+        .map_err(ownership::PathError::into_error);
+    classified(directory, status, || scanned(directory))
+}
+
+fn spelled(directory: &Path) -> &Path {
+    if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
     }
 }
 
-fn unlisted(e: &io::Error) -> bool {
-    matches!(
-        e.raw_os_error(),
-        Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-    )
+/// `status` is `Ok(Some(is_dir))` for an entry and `Ok(None)` for an entry `ownership::status` reads as
+/// absent; `classified` calls `scan` only when `status` is `Ok(Some(true))`.
+fn classified(
+    directory: &Path,
+    status: io::Result<Option<bool>>,
+    scan: impl FnOnce() -> io::Result<Vec<OsString>>,
+) -> Result<Vec<OsString>, Refusal> {
+    let failed = |e: io::Error| Refusal(format!("{}: {}", directory.display(), reason(&e)));
+    match status {
+        Ok(Some(true)) => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(e) => return Err(failed(e)),
+    }
+    match scan() {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
+        scan => scan.map_err(failed),
+    }
 }
 
 fn scanned(directory: &Path) -> io::Result<Vec<OsString>> {
@@ -322,27 +344,48 @@ fn scanned(directory: &Path) -> io::Result<Vec<OsString>> {
     Ok(stems)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// While `OPENED` holds `Some`, `read` appends the path before each open attempt, including attempts
+    /// that fail.
+    static OPENED: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// `read` returns the bytes of the regular file at `path`, with the sentences of `gameday::read_file`
-/// for an unsynced read. The one open uses `O_NOFOLLOW | O_NONBLOCK`,
+/// for an unsynced read, `<path>: the path holds a NUL byte` when `path` contains a NUL byte, and
+/// `<path>: <reason>` for a failed close. The one open uses `O_NOFOLLOW | O_NONBLOCK`,
 /// so a link at the last component fails the open and a named pipe opens at once and is refused as no
 /// regular file. The type and the size come from the opened file, and the read asks for one byte past
 /// the size to tell a file that grew. A failed close replaces every other outcome.
 fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
-    #[cfg(test)]
-    tests::OPENED.with_borrow_mut(|opened| opened.push(path.to_path_buf()));
     if path.as_os_str().as_bytes().contains(&0) {
         return Err(Refusal(format!(
             "{}: the path holds a NUL byte",
             path.display()
         )));
     }
+    #[cfg(test)]
+    OPENED.with_borrow_mut(|opened| {
+        if let Some(opened) = opened {
+            opened.push(path.to_path_buf());
+        }
+    });
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|e| unread(path, &e))?;
     let outcome = whole(&file, path);
-    match close(file) {
+    closed(outcome, close(file), path)
+}
+
+fn closed(
+    outcome: Result<Vec<u8>, Refusal>,
+    close: io::Result<()>,
+    path: &Path,
+) -> Result<Vec<u8>, Refusal> {
+    match close {
         Ok(()) => outcome,
         Err(e) => Err(Refusal(format!("{}: {}", path.display(), reason(&e)))),
     }
@@ -360,8 +403,25 @@ fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
             path.display()
         )));
     }
+    sized(file, size, path)
+}
+
+/// `sized` attempts to reserve `size.saturating_add(1)` bytes and reads at most that many from `reader`;
+/// a read past `size` gives the refusal of a file that grew.
+fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Refusal> {
+    let wanted = size.saturating_add(1);
     let mut bytes = Vec::new();
-    file.take(size.saturating_add(1))
+    usize::try_from(wanted)
+        .ok()
+        .and_then(|wanted| bytes.try_reserve_exact(wanted).ok())
+        .ok_or_else(|| {
+            Refusal(format!(
+                "{}: {wanted} more bytes do not fit in memory",
+                path.display()
+            ))
+        })?;
+    reader
+        .take(wanted)
         .read_to_end(&mut bytes)
         .map_err(|e| unread(path, &e))?;
     if u64::try_from(bytes.len()).is_ok_and(|read| read > size) {
