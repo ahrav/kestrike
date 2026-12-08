@@ -21,12 +21,8 @@ use super::push::{
 };
 use super::repository::{child, id};
 
-const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
-const EVERY: [&str; 3] = [
-    "test-select-tests.py",
-    "verify-receipts.py admit",
-    "judge-verus.py reconcile",
-];
+const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
+const EVERY: [&str; 2] = ["verify-receipts.py admit", "judge-verus.py reconcile"];
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -131,7 +127,7 @@ fn a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_ru
     let manifest = "[package]\nname = \"demo\"\n\n[[bench]]\nname = \"paths\"\npath = \"src/bench.rs\"\nharness = false\n";
     let head = fx.commit(&[
         ("crates/demo/Cargo.toml", manifest),
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
     ]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -160,10 +156,10 @@ fn a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_ru
     let checked = run
         .stderr
         .find(&format!(
-            "pre-push: {}: python3 scripts/test-select-tests.py",
+            "pre-push: {}: python3 scripts/verify-receipts.py admit",
             &head[..12]
         ))
-        .expect("the selection check is announced");
+        .expect("the admission is announced");
     assert!(scanned < refused && refused < checked, "{}", run.stderr);
 }
 
@@ -817,7 +813,7 @@ fn a_failed_scan_leaves_the_later_scans_and_the_checks_to_run() {
     fx.git(&["rm", "-q", "--", "a.folded"]);
     let head = fx.commit(&[
         ("perf.data", "\n"),
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
     ]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);

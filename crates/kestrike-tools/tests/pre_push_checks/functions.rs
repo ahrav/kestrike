@@ -202,9 +202,9 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
 
 /// The suite tool's row runs its cases by a `cargo test` filter, built into the launcher's target
 /// directory. A change at or under the tool's directory or the cases' directory runs them at any tip. The
-/// cases run the tool over the committed selection judge, so the judge and each file it loads runs them at
-/// a tip that holds them; the judge's own self-test, the lane script, a guide and a record the judge does
-/// not load never do.
+/// cases run the tool over the committed inventory, registry and catalog, so a change of one of the
+/// three runs them at a tip that holds them; the lane script, a guide and a record outside the three
+/// leave the row unselected.
 #[test]
 fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
     assert_eq!(
@@ -234,32 +234,10 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/tests/suite_with_selection",
         "crates/kestrike-tools/tests/suite_with_selection/mod.rs",
     ];
-    let judge = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py"),
-    )
-    .expect("the selection judge reads");
-    let loaded = [
-        ("INVENTORY", "scripts/test-inventory.json"),
-        ("REGISTRY", "scripts/test-registry.json"),
-        ("CATALOG", "verification/obligations.json"),
-    ];
-    for (name, path) in loaded {
-        let assigned: Vec<&str> = judge
-            .lines()
-            .filter_map(|line| line.strip_prefix(&format!("{name} = ")))
-            .collect();
-        assert_eq!(assigned.len(), 1, "{name}");
-        let file = Path::new(path)
-            .file_name()
-            .and_then(|file| file.to_str())
-            .expect("the path ends in a name");
-        assert!(assigned[0].contains(&format!("\"{file}\")")), "{name}");
-    }
     let inputs = [
-        "scripts/select-tests.py",
-        loaded[0].1,
-        loaded[1].1,
-        loaded[2].1,
+        "scripts/test-inventory.json",
+        "scripts/test-registry.json",
+        "verification/obligations.json",
     ];
     for path in own.into_iter().chain(inputs) {
         assert!(
@@ -284,7 +262,6 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
         assert_eq!(selected(path, unheld), expected, "{path}");
     }
     for path in [
-        "scripts/test-select-tests.py",
         "scripts/rust-lane.sh",
         "docs/agents/ci.md",
         "verification/control-less.json",
@@ -611,7 +588,6 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
         "scripts/hardware-lane.py",
         "scripts/reproduce-test.py",
-        "scripts/select-tests.py",
         "scripts/hit-gate.py",
         "scripts/verify-receipts.py",
         "scripts/fis-profiles.json",
