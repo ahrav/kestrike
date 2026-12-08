@@ -7,6 +7,8 @@
 //!
 //! The comparison replaces the top's path with `{top}` in each stream and file. For a receipt, the
 //! comparison filters digests for the paths in `COMMITTED` from `inputs` and `judges` from `tool`.
+//!
+//! `replay_recorded.json` contains only cases for script rules the tool preserves.
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
