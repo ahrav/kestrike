@@ -4238,8 +4238,10 @@ pull request that cites a mutation report, follow
   so the workspace lane refuses on an architecture a module is declared
   unbuilt for, and only a command that names `--arch` judges a listing
   there. The inventory declares no module unbuilt.
-  `scripts/test-select-tests.py` holds the declarations to the sources:
-  for each libtest target whose witnesses the inventory declares, it
+  The cases of `crates/kestrike-tools/src/selector/lane_build_tests.rs`,
+  `each_lane_architecture_lists_every_required_control` with the cases of
+  its reader, hold the declarations to the sources: for each libtest target
+  whose witnesses the inventory declares, the first
   reads the `cfg` attributes on the way to each required control and each
   test the registry ignores for that target, on each `mod` declaration
   above it, in each module scope's inner attributes and on the test,
@@ -4250,7 +4252,7 @@ pull request that cites a mutation report, follow
   unbuilt is borne out by a `cfg` on the way to the module, which keeps
   every test under it from the build. Where the build compiles the module,
   the listing names such a fn under it and the judge refuses the listing
-  for it, and where the self-test finds none it fails, since it cannot
+  for it, and where the reader finds none the case fails, since it cannot
   tell that from tests a macro declares. A `cfg` that excludes an architecture
   with no declaration, and a declaration the sources do not bear out, each
   fail that case. Those targets are a crate's library and its
@@ -4262,7 +4264,8 @@ pull request that cites a mutation report, follow
   the lane's listing judgment on each host is the check. The values it
   holds for `target_os`, `target_pointer_width` and `target_has_atomic` on
   each architecture are compared with those `rustc --print cfg` prints for
-  that architecture's Linux target.
+  that architecture's Linux target by
+  `the_lane_values_are_the_ones_rustc_prints_for_each_architecture`.
 
 ### Intake
 
