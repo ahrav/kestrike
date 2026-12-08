@@ -8,6 +8,9 @@ use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use sha1::Sha1;
+
+use super::models::digests_by;
 use super::{Listing, MODELS, model_digests, model_files};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
@@ -17,6 +20,7 @@ use crate::kani::{COMPILED, MANIFESTS};
 use crate::paths::tests::Scratch;
 use crate::process::{self, Interrupt};
 use crate::python::hexdigest;
+use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("models_recorded.json");
@@ -80,12 +84,31 @@ fn os(value: &Value) -> OsString {
     text(value).to_os().expect("a path the recorder made")
 }
 
-fn build(top: &Path, tree: &Value) {
+/// `plain` requires nonempty, NUL-free relative path components and rejects `.`, `..`, and paths at
+/// or below any entry in `links`.
+fn plain(name: &OsStr, links: &[OsString]) {
+    assert!(
+        name.as_bytes()
+            .split(|&byte| byte == b'/')
+            .all(|part| !matches!(part, b"" | b"." | b"..") && !part.contains(&0)),
+        "{name:?} is no relative path of plain names"
+    );
+    assert!(
+        links.iter().all(|link| !Path::new(name).starts_with(link)),
+        "{name:?} stands at or below a link"
+    );
+}
+
+/// `build` makes each entry of `tree` below `top` and returns the names of the links it made.
+fn build(top: &Path, tree: &Value) -> Vec<OsString> {
+    let mut links = Vec::new();
     for entry in array(tree) {
         let [name, kind, mode, data] = array(entry) else {
             panic!("{entry:?} has four members");
         };
-        let path = top.join(os(name));
+        let name = os(name);
+        plain(&name, &links);
+        let path = top.join(&name);
         match string(kind) {
             "dir" => DirBuilder::new()
                 .mode(0o700)
@@ -101,7 +124,11 @@ fn build(top: &Path, tree: &Value) {
                 file.write_all(text(data).as_bytes())
                     .expect("the file is written");
             }
-            "link" => symlink(os(data), &path).expect("the link is made"),
+            "link" => {
+                assert!(mode == &Value::Null, "{name:?} is a link with a mode");
+                symlink(os(data), &path).expect("the link is made");
+                links.push(name);
+            }
             other => panic!("the kind {other}"),
         }
         if let Value::Integer(mode) = mode {
@@ -109,6 +136,7 @@ fn build(top: &Path, tree: &Value) {
             fs::set_permissions(&path, Permissions::from_mode(mode)).expect("the mode is set");
         }
     }
+    links
 }
 
 /// `git` runs `git -C <top> <args>` in `environ` under [`GIT_LIMIT`] and holds it to exit 0; the
@@ -161,7 +189,7 @@ fn built(row: &Object) -> Built {
         .mode(0o700)
         .create(&top)
         .expect("the top is made");
-    build(&top, get(row, "tree"));
+    let links = build(&top, get(row, "tree"));
     let mut environ: Environ = vec![
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("GIT_CEILING_DIRECTORIES".into(), scratch.0.clone().into()),
@@ -177,11 +205,15 @@ fn built(row: &Object) -> Built {
         }
     }
     for path in listed(row, "deleted") {
+        plain(&path, &links);
         fs::remove_file(top.join(path)).expect("the tracked file is removed");
     }
     let closed: Vec<PathBuf> = listed(row, "closed")
         .into_iter()
-        .map(|path| top.join(path))
+        .map(|path| {
+            plain(&path, &links);
+            top.join(path)
+        })
         .collect();
     for path in &closed {
         fs::set_permissions(path, Permissions::from_mode(0o000)).expect("the entry is closed");
@@ -276,6 +308,10 @@ fn digested(listing: &Listing, top: &Path) -> Ended {
 /// `digests`, or to `rust` where the row marks a stated difference.
 fn replay(row: &Object) {
     let name = string(get(row, "name"));
+    if !array(get(row, "closed")).is_empty() && crate::ownership::real_uid() == 0 {
+        eprintln!("{name}: skipped, since root reads a closed entry");
+        return;
+    }
     let built = built(row);
     let top = built.top.as_path();
     let lead = row.get("lead").map(string);
@@ -499,7 +535,7 @@ fn the_checkout_lists_every_model_and_script_under_quint_the_manifests_and_the_t
         })
         .map(|name| Path::new(MODELS).join(name))
         .collect();
-    quint.sort();
+    quint.sort_by_cached_key(|path| Text::from_os(path.as_os_str()));
     assert!(quint.iter().any(|path| path.ends_with("check.py")));
     assert!(
         quint
@@ -571,5 +607,169 @@ fn the_listing_keeps_each_failed_read_and_digests_returns_the_first() {
             (Text::from("z"), Text::from(hexdigest(b"z\n").as_str())),
             (Text::from("a"), Text::from(hexdigest(b"a\n").as_str())),
         ])
+    );
+}
+
+#[test]
+fn the_recorded_blobs_of_the_script_and_its_loaded_judges_are_the_blobs_in_the_tree() {
+    let blobs = object(get(object(get(&DOCUMENT, "recorded")), "blobs"));
+    let named: Vec<&str> = blobs
+        .iter()
+        .map(|(path, _)| path.to_str().expect("a UTF-8 path"))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "scripts/judge-quint.py",
+            "scripts/judge-kani.py",
+            "scripts/judge-genmc.py",
+            "scripts/judge-verus.py",
+            "scripts/judge-rc11.py"
+        ]
+    );
+    for path in named {
+        let script = match fs::read(checkout().join(path)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{path}: {error}"),
+        };
+        assert_eq!(string(get(blobs, path)), blob_id::<Sha1>(&script), "{path}");
+    }
+}
+
+fn composed(tree: &str) -> Object {
+    match json::parse(&format!(
+        r#"{{"name": "composed", "tree": {tree}, "git": "repository", "tracked": [], "deleted": [], "closed": []}}"#
+    )) {
+        Ok(Value::Object(row)) => row,
+        other => panic!("{other:?} is no row"),
+    }
+}
+
+/// The standalone byte `0x80` decodes to U+DC80, which sorts after `é` (U+00E9), where its byte
+/// sorts ahead of the bytes `0xC3 0xA9` that spell `é`.
+#[test]
+fn the_quint_names_sort_by_code_point_with_each_undecodable_byte_as_its_surrogate() {
+    let built = built(&composed(r#"[["quint", "dir", null, null]]"#));
+    let quint = built.top.join(MODELS);
+    for name in [&b"\x80.qnt"[..], "\u{e9}.qnt".as_bytes(), b"a.py"] {
+        fs::write(quint.join(OsStr::from_bytes(name)), b"m\n").expect("the model is written");
+    }
+    let files = model_files(&built.top, &built.environ).expect("the tree lists");
+    let quint: Vec<&[u8]> = files[..3]
+        .iter()
+        .map(|path| path.as_os_str().as_bytes())
+        .collect();
+    assert_eq!(
+        quint,
+        [
+            &b"quint/a.py"[..],
+            "quint/\u{e9}.qnt".as_bytes(),
+            b"quint/\x80.qnt"
+        ]
+    );
+    let listing = model_digests(&built.top, &files);
+    let names: Vec<&Text> = listing.entries().take(3).map(|(name, _)| name).collect();
+    let wanted: Vec<Text> = files[..3]
+        .iter()
+        .map(|path| Text::from_os(path.as_os_str()))
+        .collect();
+    assert_eq!(names, wanted.iter().collect::<Vec<_>>());
+}
+
+/// A `quint` that is a link to itself fails its lookup with `ELOOP`, which lists no model; the
+/// control, a `quint` directory holding one model, lists it.
+#[test]
+fn a_quint_that_is_a_link_loop_lists_no_model() {
+    let looped = built(&composed(r#"[["quint", "link", null, "quint"]]"#));
+    let files = model_files(&looped.top, &looped.environ).expect("the tree lists");
+    assert_eq!(files, MANIFESTS.map(PathBuf::from).to_vec());
+    let held = built(&composed(
+        r#"[["quint", "dir", null, null], ["quint/a.qnt", "file", null, "m\n"]]"#,
+    ));
+    let files = model_files(&held.top, &held.environ).expect("the tree lists");
+    assert_eq!(files[0], Path::new("quint/a.qnt"));
+}
+
+/// The reader returns success on a retry, so a second read of `missing` would replace its initial
+/// `ENOENT`.
+#[test]
+fn each_distinct_path_is_read_once_in_the_order_of_its_first_place() {
+    let files: Vec<PathBuf> = ["a", "missing", "a", "missing", "z"]
+        .map(PathBuf::from)
+        .to_vec();
+    let mut asked: Vec<PathBuf> = Vec::new();
+    let listing = digests_by(&files, &mut |path| {
+        let again = asked.iter().any(|seen| seen == path);
+        asked.push(path.to_path_buf());
+        match (path.to_str(), again) {
+            (_, true) => Ok("read again".to_owned()),
+            (Some("missing"), false) => {
+                Err(Error::Os(std::io::Error::from_raw_os_error(libc::ENOENT)))
+            }
+            (_, false) => Ok(format!("first read of {}", path.display())),
+        }
+    });
+    assert_eq!(asked, ["a", "missing", "z"].map(PathBuf::from));
+    let entries: Vec<(String, Result<String, Option<i32>>)> = listing
+        .entries()
+        .map(|(name, read)| {
+            let read = read.map(str::to_owned).map_err(|error| match error {
+                Error::Os(error) => error.raw_os_error(),
+                other => panic!("{other:?}"),
+            });
+            (name.to_string(), read)
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("a".to_owned(), Ok("first read of a".to_owned())),
+            ("missing".to_owned(), Err(Some(libc::ENOENT))),
+            ("z".to_owned(), Ok("first read of z".to_owned())),
+        ]
+    );
+}
+
+/// A failed reservation carries a kind and no system error code; `digests` gives it back with
+/// that kind and its words.
+#[test]
+fn a_failed_reservation_is_rebuilt_with_its_kind_and_words() {
+    let listing = digests_by(&[PathBuf::from("a")], &mut |_| {
+        Err(Error::Os(std::io::Error::new(
+            std::io::ErrorKind::OutOfMemory,
+            "the buffer cannot be reserved",
+        )))
+    });
+    for _ in 0..2 {
+        match listing.digests() {
+            Err(Error::Os(error)) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
+                assert_eq!(error.raw_os_error(), None);
+                assert_eq!(error.to_string(), "the buffer cannot be reserved");
+            }
+            other => panic!("{other:?} is no rebuilt reservation"),
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "stands at or below a link")]
+fn a_fixture_entry_below_a_link_is_refused_before_it_is_made() {
+    let scratch = Scratch::new("models");
+    build(
+        &scratch.0,
+        &json::parse(r#"[["out", "link", null, "/"], ["out/x", "file", null, "x"]]"#)
+            .expect("a tree"),
+    );
+}
+
+#[test]
+#[should_panic(expected = "is no relative path of plain names")]
+fn a_fixture_entry_that_climbs_out_is_refused_before_it_is_made() {
+    let scratch = Scratch::new("models");
+    build(
+        &scratch.0,
+        &json::parse(r#"[["../x", "file", null, "x"]]"#).expect("a tree"),
     );
 }

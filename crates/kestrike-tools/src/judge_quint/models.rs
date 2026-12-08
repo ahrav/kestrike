@@ -14,6 +14,7 @@ use crate::environ::Environ;
 use crate::genmc::refusal::Error;
 use crate::json::{Object, Value};
 use crate::kani::compiled_sources;
+use crate::ownership::ignored;
 use crate::text::Text;
 
 /// The directory below the checkout's top that holds the models and their scripts.
@@ -73,7 +74,7 @@ impl Listing {
 pub fn model_files(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
     let sources = compiled_sources(top, environ)?;
     let mut names = quint_names(top)?;
-    names.sort();
+    names.sort_by_cached_key(|name| Text::from_os(name));
     Ok(names
         .into_iter()
         .map(|name| Path::new(MODELS).join(name))
@@ -87,7 +88,7 @@ fn quint_names(top: &Path) -> Result<Vec<OsString>, Error> {
     match fs::metadata(&directory) {
         Ok(status) if status.is_dir() => {}
         Ok(_) => return Ok(Vec::new()),
-        Err(error) if unlisted(&error) => return Ok(Vec::new()),
+        Err(error) if ignored(&error) => return Ok(Vec::new()),
         Err(error) => return Err(Error::Os(error)),
     }
     let entries = match fs::read_dir(&directory) {
@@ -108,27 +109,25 @@ fn quint_names(top: &Path) -> Result<Vec<OsString>, Error> {
     Ok(names)
 }
 
-/// `quint_names` treats `ENOENT`, `ENOTDIR`, `EBADF` and `ELOOP` at the lookup of `quint` as an
-/// empty listing.
-fn unlisted(error: &io::Error) -> bool {
-    matches!(
-        error.raw_os_error(),
-        Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-    )
-}
-
 /// `model_digests` reads each distinct path of `files` once with [`read_below`] under `top`, in
 /// the order of its first place, and returns the [`Listing`] of its repository path with the
 /// SHA-256 of the bytes read or with the read's error.
 pub fn model_digests(top: &Path, files: &[PathBuf]) -> Listing {
+    digests_by(files, &mut |path| {
+        read_below(top, path).map(|read| read.digest().to_owned())
+    })
+}
+
+/// `digests_by` is [`model_digests`] with `read` in place of the read through [`read_below`].
+pub(super) fn digests_by(
+    files: &[PathBuf],
+    read: &mut dyn FnMut(&Path) -> Result<String, Error>,
+) -> Listing {
     let mut seen: HashSet<&Path> = HashSet::new();
     let entries = files
         .iter()
         .filter(|path| seen.insert(path.as_path()))
-        .map(|path| {
-            let read = read_below(top, path).map(|read| read.digest().to_owned());
-            (Text::from_os(path.as_os_str()), read)
-        })
+        .map(|path| (Text::from_os(path.as_os_str()), read(path)))
         .collect();
     Listing { entries }
 }
