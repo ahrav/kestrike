@@ -3,10 +3,11 @@
 
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use crate::restart::executable;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -68,8 +69,7 @@ fn identity_refuses_a_closure_file_in_its_working_directory() {
         fs::write(libdir.join(name), "let x = 0\n").expect("writes");
     }
     let herd = root.join("herd7");
-    fs::write(&herd, "#!/bin/sh\necho '7.58, Rev: exported'\n").expect("writes");
-    fs::set_permissions(&herd, fs::Permissions::from_mode(0o755)).expect("sets");
+    executable(&herd, "#!/bin/sh\necho '7.58, Rev: exported'\n");
     let (herd, libdir) = (herd.display().to_string(), libdir.display().to_string());
     let evidence = root.join("evidence").display().to_string();
     let args = [
@@ -84,11 +84,22 @@ fn identity_refuses_a_closure_file_in_its_working_directory() {
     let ran = judge(&work, &args);
     assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
     fs::write(work.join("rc11.cat"), "let x = 1\n").expect("writes");
+    let fresh = root.join("fresh").display().to_string();
+    let args = [
+        "identity",
+        "--herd7",
+        &herd,
+        "--libdir",
+        &libdir,
+        "--evidence",
+        &fresh,
+    ];
     let ran = judge(&work, &args);
     assert_eq!(ran.status.code(), Some(2));
     assert_eq!(
         text(&ran.stderr),
         "judge-rc11: the working directory holds closure files ['rc11.cat'], which herd7 would load first\n"
     );
+    assert!(!root.join("fresh").exists());
     fs::remove_dir_all(&root).expect("the scratch directory is removed");
 }

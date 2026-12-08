@@ -69,6 +69,64 @@ fn a_result_outside_its_declaration_is_refused_with_its_code_and_completion() {
     let sometimes = |run: &Herd<'_>| herd(SOMETIMES, sc, run);
     let never = |run: &Herd<'_>| herd(NEVER, nc, run);
     assert_eq!(outcome(SOMETIMES, &sometimes(&ok), 0), Ok(()));
+    let judged =
+        judge_test(SOMETIMES, &s, &sometimes(&ok), &Integer::from(0u64)).expect("credited");
+    assert_eq!(
+        (
+            judged.outcome.as_str(),
+            judged.positive,
+            judged.negative,
+            judged.states
+        ),
+        (
+            "Sometimes",
+            Integer::from(1u64),
+            Integer::from(3u64),
+            Integer::from(4u64)
+        )
+    );
+    let forged = |name: &str,
+                  condition: &str,
+                  verdict: &str,
+                  outcome: &str,
+                  positive: u64,
+                  negative: u64| {
+        format!(
+            "Test {name} Allowed\nStates 4\n{verdict}\nWitnesses\nPositive: {positive} Negative: {negative}\n\
+             Condition {condition}\nObservation {name} {outcome} {positive} {negative}\nHash=0123abcd\n"
+        )
+    };
+    for (text, reason) in [
+        (
+            forged(SOMETIMES, sc, "Ok", "Sometimes", 0, 3),
+            "Sometimes needs Ok with both counts above zero, not Ok 0 3",
+        ),
+        (
+            forged(SOMETIMES, sc, "Ok", "Sometimes", 1, 0),
+            "Sometimes needs Ok with both counts above zero, not Ok 1 0",
+        ),
+        (
+            forged(NEVER, nc, "No", "Never", 1, 3),
+            "Never needs No with zero positives over a nonempty domain, not No 1 3",
+        ),
+    ] {
+        let name = if text.contains(SOMETIMES) {
+            SOMETIMES
+        } else {
+            NEVER
+        };
+        let (code, words, _) = outcome(name, &text, 0).expect_err(reason);
+        assert_eq!((code, words), (Code::Mismatch, format!("{name} {reason}")));
+    }
+    let twice = sometimes(&ok).replace("States 4\n", "States 4\nStates 4\n");
+    assert_eq!(
+        outcome(SOMETIMES, &twice, 0).map_err(|(_, words, _)| words),
+        Err(format!("{SOMETIMES} prints 2 States lines"))
+    );
+    assert_eq!(
+        outcome(SOMETIMES, &sometimes(&ok), 130).map_err(|(code, _, ended)| (code, ended)),
+        Err((Code::Incomplete, "timeout"))
+    );
     assert_eq!(outcome(NEVER, &never(&no), 0), Ok(()));
     assert_eq!(
         outcome(
@@ -290,10 +348,22 @@ fn a_complete_matching_run_credits_every_declared_test_and_a_gap_in_it_is_refuse
             )),
         ),
         (" 0 ", None),
+        (
+            "\u{667}x",
+            Some(format!(
+                "{first} records no exit code: invalid literal for int() with base 10: '\u{667}x'"
+            )),
+        ),
     ] {
         fs::write(top.evidence.join(format!("herd-{first}.exit")), exit).expect("writes");
         assert_eq!(judged(&top, true).err(), words, "{exit}");
     }
+    fs::write(top.evidence.join(format!("herd-{first}.exit")), b"\xff").expect("writes");
+    let refused = judged(&top, true).expect_err("an exit record outside UTF-8 is refused");
+    assert!(
+        refused.starts_with(&format!("{first} records no exit code: ")),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -311,9 +381,68 @@ fn the_identity_and_the_relation_rules_are_checked_before_any_run_is_read() {
         ("\"cos.cat\":\"", "\"cos.cat\":\"f", "the model closure "),
     ] {
         fs::write(&identity, held.replacen(from, to, 1)).expect("writes");
+        fs::write(
+            top.evidence
+                .join("herd-C0-cutoff-production-pin-first.exit"),
+            "2\n",
+        )
+        .expect("writes");
         let refused = judged(&top, true).expect_err(reason);
         assert!(refused.starts_with(reason), "{refused}");
     }
+    fs::write(
+        top.evidence
+            .join("herd-C0-cutoff-production-pin-first.exit"),
+        "0\n",
+    )
+    .expect("writes");
+    fs::write(
+        &identity,
+        held.replacen("\"version\": \"7.58, Rev: exported\", ", "", 1),
+    )
+    .expect("writes");
+    assert_eq!(
+        judged(&top, true),
+        Err("herd7 reports None, declared 7.58".to_owned())
+    );
+    let extra = top.litmus("Z9-extra");
+    fs::write(&extra, "C Z9-extra\n").expect("writes");
+    let digest = crate::python::hexdigest(b"C Z9-extra\n");
+    fs::write(
+        &identity,
+        held.replacen(
+            "\"tests\": {",
+            &format!("\"tests\": {{\"Z9-extra\":\"{digest}\","),
+            1,
+        ),
+    )
+    .expect("writes");
+    let refused = judged(&top, true).expect_err("an undeclared litmus file is refused");
+    assert!(
+        refused.starts_with("the litmus files ['C0-cutoff-production-pin-first',"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("'Z9-extra'] differ from the declared tests ["),
+        "{refused}"
+    );
+    fs::remove_file(&extra).expect("removes");
+    let mut widened = declaration();
+    if let Value::Object(expected) = &mut widened
+        && let Some(Value::Array(options)) = expected.get_mut("options")
+    {
+        options.push(Value::String("-skipcheck".into()));
+    }
+    let record = crate::json::parse(&held).expect("parses");
+    let refused = super::check_identity(&widened, &record, &mut || {
+        unreachable!("the options refuse first")
+    })
+    .expect_err("a widening option is refused")
+    .to_string();
+    assert_eq!(
+        refused,
+        "the declared options ['-model', 'rc11.cat', '-speedcheck', 'false', '-skipcheck'] widen or skip checks"
+    );
     fs::write(&identity, &held).expect("writes");
     fs::write(
         top.litmus("L1-both-fences"),

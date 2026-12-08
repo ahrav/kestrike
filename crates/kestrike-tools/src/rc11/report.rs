@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use super::identity::litmus_names;
 use super::judgment::{Failure, Judged, judge, read_json};
 use super::reads::{Reads, os_words};
 use super::{EXPECTED, LITMUS};
@@ -162,13 +163,10 @@ fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Fail
             digests.insert(Text::from_os(OsStr::from_bytes(&name)), string(&digest));
         }
     }
-    let mut litmus: Vec<Vec<u8>> = std::fs::read_dir(top.join(LITMUS))
-        .map_err(|error| Failure::Os(os_words(&error, &top.join(LITMUS))))?
-        .map(|entry| entry.map(|entry| entry.file_name().as_bytes().to_vec()))
-        .collect::<Result<_, _>>()
-        .map_err(Failure::Os)?;
-    litmus.retain(|name| name.ends_with(b".litmus"));
-    litmus.sort();
+    let litmus: Vec<Vec<u8>> = litmus_names(&top.join(LITMUS))?
+        .into_iter()
+        .map(|name| name.as_bytes().to_vec())
+        .collect();
     let mut committed: Vec<Vec<u8>> = COMMITTED
         .into_iter()
         .chain([EXPECTED])
@@ -202,6 +200,7 @@ fn receipt(
     record: Record<'_>,
 ) -> Result<Value, Failure> {
     let credited = record.code == 0;
+    let inputs = inputs(top, evidence, reads)?;
     let pins = evidence.join("pins.txt");
     let provenance: Vec<Value> = if pins.exists() {
         let bytes = reads
@@ -253,7 +252,7 @@ fn receipt(
             .revision
             .map_or(Value::Null, |revision| Value::String(revision.clone())),
     );
-    receipt.insert("inputs", Value::Object(inputs(top, evidence, reads)?));
+    receipt.insert("inputs", Value::Object(inputs));
     receipt.insert("tool", Value::Object(tool));
     receipt.insert(
         "assumptions",

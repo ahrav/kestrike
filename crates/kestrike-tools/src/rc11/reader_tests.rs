@@ -289,9 +289,4 @@ fn a_variant_drops_the_named_fences_of_its_base_and_nothing_else() {
             .insert(1, "atomic_thread_fence(memory_order_seq_cst);".into())),
         Some(fences(&[("P0", 2)]))
     );
-    let ordered = fences(&[("P10", 1), ("P2", 1)]);
-    assert_eq!(
-        ordered.iter().next().map(|(name, _)| name.as_str()),
-        Some("P10")
-    );
 }

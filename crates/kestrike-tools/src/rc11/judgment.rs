@@ -388,8 +388,7 @@ pub fn judge(
         )));
     }
     let record = read_json(reads, &evidence.join("identity.json"))?;
-    let digests = litmus_digests(top, reads)?;
-    check_identity(expected, &record, &digests)?;
+    check_identity(expected, &record, &mut || litmus_digests(top, reads))?;
     let Value::Object(tests) = member(expected, "tests")? else {
         unreachable!("relation_defects refuses tests that are no object");
     };
@@ -443,11 +442,20 @@ pub fn judge(
             )));
         }
         let exit = read_bytes(reads, &exit_path)?;
-        let exit = decoded(exit)?;
-        let exit = int(&Value::String(
-            ascii_digits(crate::text::strip_str(&exit)).into(),
-        ))
-        .map_err(|error| tool_failure(format!("{name} records no exit code: {error}")))?;
+        let exit = decoded(exit)
+            .map_err(|error| error.to_string())
+            .and_then(|exit| {
+                let stripped = crate::text::strip_str(&exit);
+                int(&Value::String(ascii_digits(stripped).into())).map_err(|error| {
+                    let refused = "invalid literal for int() with base 10: ";
+                    if error.starts_with(refused) {
+                        format!("{refused}{}", Text::from(stripped).repr())
+                    } else {
+                        error
+                    }
+                })
+            })
+            .map_err(|error| tool_failure(format!("{name} records no exit code: {error}")))?;
         let output = read_bytes(reads, &text_path)?;
         let output = newlines(String::from_utf8_lossy(output).into_owned());
         results.insert(name.to_owned(), judge_test(name, declared, &output, &exit)?);

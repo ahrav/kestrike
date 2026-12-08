@@ -137,7 +137,9 @@ fn an_input_the_receipt_cannot_read_or_a_report_the_judge_cannot_write_exits_2()
         .evidence
         .join("herd-C0-cutoff-production-pin-first.argv");
     fs::set_permissions(&argv, fs::Permissions::from_mode(0o0)).expect("sets");
-    if fs::read(&argv).is_err() {
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("the unreadable command record is readable to root; that arm is left out");
+    } else {
         let (code, _, err) = ran(&top.path, &args, &Environ::new());
         assert_eq!(code, 2);
         assert!(
@@ -176,8 +178,7 @@ fn identity_follows_includes_and_records_each_digest_and_refuses_a_set_herdlib()
         fs::write(libdir.join(name), text).expect("writes");
     }
     let herd = top.evidence.join("herd7");
-    fs::write(&herd, "#!/bin/sh\necho '7.58, Rev: exported'\n").expect("writes");
-    fs::set_permissions(&herd, fs::Permissions::from_mode(0o755)).expect("sets");
+    crate::fixtures::tests::script(&herd, "#!/bin/sh\necho '7.58, Rev: exported'\n");
     let written = top.evidence.join("identity");
     let (herd_text, lib_text, out_text) = (
         herd.display().to_string(),
@@ -230,4 +231,51 @@ fn identity_follows_includes_and_records_each_digest_and_refuses_a_set_herdlib()
             format!("judge-rc11: the model closure names cross.cat, absent from {lib_text}\n")
         )
     );
+}
+
+#[test]
+fn a_set_herdlib_is_refused_before_herd7_starts_and_an_empty_one_is_read_as_unset() {
+    let top = Top::new("rc11-herdlib");
+    let libdir = top.evidence.join("lib");
+    fs::create_dir(&libdir).expect("makes");
+    for name in ["rc11.cat", "stdlib.cat"] {
+        fs::write(libdir.join(name), "let x = 0\n").expect("writes");
+    }
+    let starts = top.evidence.join("starts");
+    let herd = top.evidence.join("herd7");
+    crate::fixtures::tests::script(
+        &herd,
+        &format!(
+            "#!/bin/sh\necho started >> '{}'\necho '7.58, Rev: exported'\n",
+            starts.display()
+        ),
+    );
+    let written = top.evidence.join("identity");
+    let (herd_text, lib_text) = (herd.display().to_string(), libdir.display().to_string());
+    let out_text = written.display().to_string();
+    let args = [
+        "identity",
+        "--herd7",
+        &herd_text,
+        "--libdir",
+        &lib_text,
+        "--evidence",
+        &out_text,
+    ];
+    let set: Environ = vec![("HERDLIB".into(), lib_text.clone().into())];
+    let (code, out, err) = ran(&top.path, &args, &set);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert_eq!(
+        err,
+        "judge-rc11: HERDLIB is set, so herd7 could load a model file outside its library directory\n"
+    );
+    assert!(!starts.exists() && !written.exists());
+    let empty: Environ = vec![("HERDLIB".into(), "".into())];
+    let (code, _, err) = ran(&top.path, &args, &empty);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        fs::read_to_string(&starts).expect("herd7 started"),
+        "started\n"
+    );
+    assert!(written.join("identity.json").exists());
 }

@@ -284,7 +284,7 @@ fn judge(
         Err(failure @ Failure::Crash(_)) => return refused(err, 1, &failure.to_string()),
         Err(failure) => return refused(err, 2, &failure.to_string()),
     };
-    let mut text = json::indented(&report).expect("a report holds no float");
+    let mut text = json::indented_by_nonfinite(&report, 2);
     text.push('\n');
     if let Err(refusal) = write_receipt(&joined(evidence, "report.json"), &text) {
         return refused(err, 2, &refusal.to_string());
@@ -297,20 +297,19 @@ fn judge(
             Value::String(hexdigest(text.as_bytes()).into()),
         );
     }
-    let mut written_receipt = json::indented(&receipt).expect("a receipt holds no float");
+    let mut written_receipt = json::indented_by_nonfinite(&receipt, 2);
     written_receipt.push('\n');
     if let Err(refusal) = write_receipt(&joined(evidence, "receipt.json"), &written_receipt) {
         return refused(err, 2, &refusal.to_string());
     }
     let mut line = json::line_sorted(&report);
     line.push('\n');
-    if printed(out, err, line.as_bytes()) != 0 {
-        return STREAM_FAILED;
-    }
-    match reason {
+    let shown = printed(out, err, line.as_bytes());
+    let code = match reason {
         Some(reason) if !reason.is_empty() => refused(err, code, &reason),
         _ => code,
-    }
+    };
+    if shown == 0 { code } else { STREAM_FAILED }
 }
 
 fn written(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {

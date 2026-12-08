@@ -8,6 +8,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
+use std::io;
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -210,31 +211,57 @@ pub fn closure(libdir: &Path, model: &Text) -> Result<Object, Error> {
 /// included.
 pub fn litmus_digests(top: &Path, reads: &mut Reads) -> Result<Object, Error> {
     let directory = top.join(LITMUS);
-    let listing =
-        std::fs::read_dir(&directory).map_err(|error| Error::Os(os_words(&error, &directory)))?;
-    let mut names = Vec::new();
-    for entry in listing {
-        let name = entry.map_err(Error::Os)?.file_name();
-        let stem = name.as_bytes().strip_suffix(b".litmus");
-        if let Some(stem) = stem {
-            let stem = if stem.is_empty() {
-                name.as_bytes()
-            } else {
-                stem
-            };
-            names.push((Text::from_os(OsStr::from_bytes(stem)), name));
-        }
-    }
-    names.sort_by(|left, right| left.1.cmp(&right.1));
     let mut digests = Object::new();
-    for (stem, name) in names {
+    for name in litmus_names(&directory)? {
+        let stem = name.as_bytes().strip_suffix(b".litmus").unwrap_or_default();
+        let stem = if stem.is_empty() {
+            name.as_bytes()
+        } else {
+            stem
+        };
         let path = directory.join(&name);
         let digest = reads
             .digest(&path)
             .map_err(|error| Error::Os(os_words(&error, &path)))?;
-        digests.insert(stem, Value::String(digest.into()));
+        digests.insert(
+            Text::from_os(OsStr::from_bytes(stem)),
+            Value::String(digest.into()),
+        );
     }
     Ok(digests)
+}
+
+/// `litmus_names` gives the names of the `*.litmus` entries of `directory` in byte order. A failed
+/// `read_dir` of kind `NotFound`, `NotADirectory` or `PermissionDenied` yields an empty list, as
+/// Python's `Path.glob` yields no path there.
+///
+/// # Errors
+///
+/// `litmus_names` returns [`Error::Os`] for any other failed listing.
+pub fn litmus_names(directory: &Path) -> Result<Vec<OsString>, Error> {
+    let listing = match std::fs::read_dir(directory) {
+        Ok(listing) => listing,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(Error::Os(os_words(&error, directory))),
+    };
+    let mut names = Vec::new();
+    for entry in listing {
+        let name = entry.map_err(Error::Os)?.file_name();
+        if name.as_bytes().ends_with(b".litmus") {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 
 /// `pins` is the text of `pins.txt` for `record`: the herd7 version with the executable's digest, the
@@ -263,17 +290,22 @@ fn pins(record: &Value) -> Result<String, Error> {
     Ok(text)
 }
 
-/// `check_identity` holds the identity `record` to `expected` and to `tests`, the litmus digests of
-/// the checkout, in this order: the herd7 version, the declared options, the model closure, the
-/// litmus digests, and the set of litmus files against the declared tests. Two values compare as
-/// Python's `==` compares them.
+/// `check_identity` holds the identity `record` to `expected` and to the litmus digests of the
+/// checkout that `tests` gives, in this order: the herd7 version, the declared options, the model
+/// closure, the litmus digests, and the set of litmus files against the declared tests.
+/// `check_identity` calls `tests` after the first three checks pass. Value equality follows Python's
+/// `==`.
 ///
 /// # Errors
 ///
 /// `check_identity` returns a tool failure on the first drift it detects, a missing recorded
 /// `version` included. It propagates [`Error::Key`] or [`Error::Type`] where a member lookup or a
-/// type check fails.
-pub fn check_identity(expected: &Value, record: &Value, tests: &Object) -> Result<(), Error> {
+/// type check fails, and the error of `tests`.
+pub fn check_identity(
+    expected: &Value,
+    record: &Value,
+    tests: &mut dyn FnMut() -> Result<Object, Error>,
+) -> Result<(), Error> {
     let recorded = |key| crate::genmc::refusal::lookup(record, key);
     let version = recorded("version")?;
     let herd7 = text_of(member(expected, "herd7")?, "the declared herd7")?;
@@ -313,7 +345,7 @@ pub fn check_identity(expected: &Value, record: &Value, tests: &Object) -> Resul
             str_of(declared)
         )));
     }
-    let tests = Value::Object(tests.clone());
+    let tests = Value::Object(tests()?);
     if !equal(recorded("tests")?.unwrap_or(&Value::Null), &tests) {
         return Err(tool_failure(
             "the litmus files changed since the identity was taken".to_owned(),
@@ -351,4 +383,3 @@ fn text_of<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Error> {
         _ => Err(Error::Type(format!("{what} is no string"))),
     }
 }
-

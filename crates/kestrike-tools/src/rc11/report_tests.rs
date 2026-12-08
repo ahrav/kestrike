@@ -161,3 +161,112 @@ fn evidence_or_a_declaration_of_another_shape_is_a_tool_failure_with_a_report() 
         assert_eq!(member(&receipt, &["bounds", "options"]), &Value::Null);
     }
 }
+
+#[test]
+fn the_receipt_binds_the_bytes_the_judgment_read() {
+    let top = Top::new("rc11-reads");
+    top.evidence_for(&|_, text| text);
+    let path = top.evidence.join("herd-L1-both-fences.txt");
+    let judged = fs::read(&path).expect("reads");
+    let mut reads = crate::rc11::reads::Reads::new();
+    assert_eq!(reads.bytes(&path).expect("reads"), judged.as_slice());
+    fs::write(&path, b"changed").expect("writes");
+    assert_eq!(reads.digest(&path).expect("digests"), hexdigest(&judged));
+    let litmus = top.litmus("L1-both-fences");
+    let committed = fs::read(&litmus).expect("reads");
+    fs::write(&path, &judged).expect("writes");
+    let expected = crate::json::parse(
+        &fs::read_to_string(top.path.join(crate::rc11::EXPECTED)).expect("reads"),
+    )
+    .expect("parses");
+    let mut reads = crate::rc11::reads::Reads::new();
+    super::judge(&top.path, &top.evidence, &expected, true, &mut reads).expect("credited");
+    fs::write(&path, b"changed").expect("writes");
+    fs::write(&litmus, b"changed").expect("writes");
+    let inputs = super::inputs(&top.path, &top.evidence, &mut reads).expect("the inputs read");
+    assert_eq!(
+        inputs.get("herd-L1-both-fences.txt"),
+        Some(&string(&hexdigest(&judged)))
+    );
+    assert_eq!(
+        inputs.get("verification/rc11/litmus/L1-both-fences.litmus"),
+        Some(&string(&hexdigest(&committed)))
+    );
+}
+
+#[test]
+fn a_credited_receipt_holds_the_fixed_fields_and_each_digest_of_its_inputs() {
+    let top = Top::new("rc11-fields");
+    top.evidence_for(&|_, text| text);
+    let receipt = derived(&top, &Environ::new()).receipt;
+    for (key, value) in [
+        ("job", "rc11"),
+        ("lane", "rc11"),
+        ("replay", "bash scripts/rust-lane.sh rc11"),
+    ] {
+        assert_eq!(member(&receipt, &[key]), &string(value), "{key}");
+    }
+    for key in ["module", "violation", "detail"] {
+        assert_eq!(member(&receipt, &[key]), &Value::Null, "{key}");
+    }
+    assert_eq!(member(&receipt, &["failed"]), &Value::Array(Vec::new()));
+    assert_eq!(
+        member(&receipt, &["assumptions"]),
+        &Value::Array(vec![
+            string("finite C11/RC11 litmus evidence for the inventoried encodings only"),
+            string("the Rust translation, compiler and hardware obligations stay separate"),
+        ])
+    );
+    assert_eq!(
+        crate::json::text(member(&receipt, &["bounds", "options"])),
+        r#"["-model","rc11.cat","-speedcheck","false"]"#
+    );
+    let Value::Object(inputs) = member(&receipt, &["inputs"]) else {
+        panic!("the inputs are an object");
+    };
+    for (name, digest) in inputs.iter() {
+        let name = name.to_str().expect("ASCII");
+        let path = if name.contains('/') {
+            top.path.join(name)
+        } else {
+            top.evidence.join(name)
+        };
+        assert_eq!(
+            digest,
+            &string(&hexdigest(&fs::read(&path).expect("reads"))),
+            "{name}"
+        );
+    }
+    let tests = member(&receipt, &["bounds", "tests", "L1-both-fences"]);
+    assert_eq!(
+        crate::json::text(tests),
+        r#"{"outcome":"Never","positive":0,"negative":3,"states":4}"#
+    );
+}
+
+#[test]
+fn a_declaration_with_a_non_finite_option_gets_a_report_and_a_receipt() {
+    let top = Top::new("rc11-nan");
+    top.evidence_for(&|_, text| text);
+    let declared = fs::read_to_string(top.path.join(crate::rc11::EXPECTED)).expect("reads");
+    let planted = declared.replacen("\"-model\",", "NaN, \"-model\",", 1);
+    assert_ne!(planted, declared);
+    fs::write(top.path.join(crate::rc11::EXPECTED), planted).expect("writes");
+    let evidence = top.evidence.display().to_string();
+    let args: Vec<std::ffi::OsString> = [
+        "judge",
+        "--evidence",
+        &evidence,
+        "--revision",
+        &"0".repeat(40),
+    ]
+    .iter()
+    .map(Into::into)
+    .collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = crate::rc11::command::command(&top.path, &args, &Environ::new(), &mut out, &mut err);
+    assert_eq!(code, 2, "{}", String::from_utf8_lossy(&err));
+    let receipt =
+        fs::read_to_string(top.evidence.join("receipt.json")).expect("the receipt stands");
+    assert!(receipt.contains("\"options\": [\n      NaN,"), "{receipt}");
+}
