@@ -8,9 +8,10 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::checker::{Checker, checker_declaration, checker_inputs, kani_declaration};
+use super::checker::{Checker, Judges, checker_declaration, checker_inputs, kani_declaration};
+use super::credit::CheckerAnswers;
 use super::starts::{Limit, Starts};
-use crate::json;
+use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 
 const BRIEF: Limit = Limit::new(NonZeroU32::new(5).unwrap(), 1 << 16);
@@ -261,4 +262,80 @@ fn every_other_job_s_declaration_is_read_from_its_file_with_no_start() {
     let verus = Checker::of("verus").expect("a checker job");
     let unread = checker_declaration(&checkout.starts, BRIEF, verus).expect_err("no file");
     assert!(unread.to_string().starts_with("unreadable "), "{unread}");
+}
+
+fn parsed(text: &str) -> Value {
+    json::parse(text).expect("the case's JSON")
+}
+
+fn names(answer: Result<Vec<Value>, super::fault::Fault>) -> Result<String, String> {
+    answer
+        .map(|names| json::line(&Value::Array(names)))
+        .map_err(|fault| fault.to_string())
+}
+
+#[test]
+fn the_cases_of_a_genmc_profile_come_from_the_declaration_with_no_start() {
+    let checkout = Checkout::new("answers-genmc", "");
+    let mut judges = Judges::new(&checkout.starts, BRIEF);
+    let expected = parsed(r#"{"profiles": {"pr": ["b", "a"], "scheduled": ["c"]}}"#);
+    let mut cases = |module: &str| names(judges.profile_cases("genmc", &expected, &module.into()));
+    assert_eq!(cases("scheduled"), Ok(r#"["a", "b", "c"]"#.to_owned()));
+    assert_eq!(
+        cases("nightly"),
+        Err("Crash: profile 'nightly' is not declared".to_owned())
+    );
+    assert_eq!(checkout.started(), "");
+}
+
+#[test]
+fn the_cases_of_a_kani_or_tlc_profile_and_kani_s_evidence_files_are_the_judge_s_lines() {
+    let checkout = Checkout::new("answers-lines", "bind::proofs::one\nbind::proofs::two\n");
+    let mut judges = Judges::new(&checkout.starts, BRIEF);
+    let listed = Ok(r#"["bind::proofs::one", "bind::proofs::two"]"#.to_owned());
+    let (unread, module) = (Value::Null, Text::from("scheduled"));
+    for (job, started) in [
+        ("kani", "[judge-kani][cases][--profile=scheduled]"),
+        ("tlc", "[judge-tlc][profile-cases][--profile=scheduled]"),
+    ] {
+        assert_eq!(names(judges.profile_cases(job, &unread, &module)), listed);
+        assert_eq!(checkout.started(), started);
+    }
+    assert_eq!(names(judges.evidence_files(&module)), listed);
+    assert_eq!(
+        checkout.started(),
+        "[judge-kani][evidence-files][--profile=scheduled]"
+    );
+}
+
+#[test]
+fn printed_lines_other_than_distinct_nonempty_names_that_each_end_in_a_line_feed_are_a_crash() {
+    let answer = |printed: &str| {
+        let checkout = Checkout::new("answers-planted", printed);
+        let mut judges = Judges::new(&checkout.starts, BRIEF);
+        names(judges.profile_cases("kani", &Value::Null, &Text::from("pr")))
+    };
+    let refused = |reason: &str| {
+        Err(format!(
+            "Crash: judge-kani cases printed no lines of names: {reason}"
+        ))
+    };
+    assert_eq!(answer(""), Ok("[]".to_owned()));
+    assert_eq!(answer("a\nb"), refused("its last line has no line feed"));
+    assert_eq!(answer("a\n\nb\n"), refused("it holds an empty line"));
+    assert_eq!(answer("\n"), refused("it holds an empty line"));
+    assert_eq!(answer("a\nb\na\n"), refused("it holds the line 'a' twice"));
+}
+
+#[test]
+fn a_job_with_no_profiles_and_a_job_that_is_no_checker_are_refused_with_no_start() {
+    let checkout = Checkout::new("answers-refused", "a\n");
+    let mut judges = Judges::new(&checkout.starts, BRIEF);
+    assert_eq!(
+        names(judges.profile_cases("rc11", &Value::Null, &Text::from("pr"))),
+        Err("KeyError: 'rc11'".to_owned())
+    );
+    let undeclared = judges.declaration("workspace").expect_err("no checker job");
+    assert_eq!(undeclared.to_string(), "KeyError: 'workspace'");
+    assert_eq!(checkout.started(), "");
 }

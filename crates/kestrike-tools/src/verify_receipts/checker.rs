@@ -9,16 +9,18 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::credit::CheckerAnswers;
 use super::evidence::named;
 use super::fault::Fault;
 use super::register::strict_json;
 use super::shared::{Crash, read_json, same_json, spelled};
 use super::starts::{Limit, Starts, Variable};
 use super::values::said;
-use crate::json::{Object, Value};
+use crate::genmc::refusal::Error as JudgeError;
+use crate::json::{Object, Text, Value};
 use crate::judge_quint::{CI_RUN, HOST_RUN};
 use crate::text::text;
-use crate::{judge_tlc, python};
+use crate::{genmc, judge_tlc, python};
 
 /// The tag comparison lanes, one for each architecture. Both share one declaration and one judge.
 pub const TAG_COMPARE: [&str; 2] = ["tag-compare-x86-64", "tag-compare-aarch64"];
@@ -343,10 +345,7 @@ pub fn checker_inputs(
     let mut inputs = vec![declaration.clone()];
     match checker.job {
         "verus" | "kani" => return listed("committed"),
-        "tlc" => inputs.extend(
-            judge_tlc::model_files(top)
-                .map_err(|error| Fault::new("OSError", error.to_string()))?,
-        ),
+        "tlc" => inputs.extend(judge_tlc::model_files(top).map_err(judge_fault)?),
         QUINT => inputs.extend(listed("model-files")?),
         job if TAG_COMPARE.contains(&job) => {
             inputs.push(top.join(format!("scripts/{}.py", checker.tool)));
@@ -410,4 +409,137 @@ pub fn checker_declaration(
         return kani_declaration(starts, limit);
     }
     read_json(&spelled(&starts.top().join(checker.declaration)))
+}
+
+/// `judge_fault` keeps the class of an error a judge's library returns: a judge's own refusal is
+/// a `Crash` fault with its reason, and every other error a fault of the Python exception class
+/// the library's variant stands for.
+fn judge_fault(error: JudgeError) -> Fault {
+    let class = match &error {
+        JudgeError::Refusal(_) => "Crash",
+        JudgeError::Os(_) => "OSError",
+        JudgeError::Value(_) => "ValueError",
+        JudgeError::Key(_) => "KeyError",
+        JudgeError::Type(_) => "TypeError",
+        JudgeError::Runtime(_) => "RecursionError",
+        JudgeError::Loop(_) => "RuntimeError",
+        JudgeError::Index(_) => "IndexError",
+    };
+    Fault::new(class, error.to_string())
+}
+
+fn unknown(job: &str) -> Fault {
+    Fault::new("KeyError", Text::from(job).repr())
+}
+
+/// `Judges` supplies judge data for checker-lane credit. `Judges` reads declaration files, calls
+/// judge libraries in process, or runs a judge's tool under the limit it holds.
+#[derive(Clone, Copy, Debug)]
+pub struct Judges<'a> {
+    starts: &'a Starts,
+    limit: Limit,
+}
+
+impl<'a> Judges<'a> {
+    pub fn new(starts: &'a Starts, limit: Limit) -> Self {
+        Self { starts, limit }
+    }
+
+    /// `evidence_files` returns the names `judge-kani evidence-files --profile=<module>` prints:
+    /// the evidence files a completed Kani receipt of that profile binds beside the lane's fixed
+    /// files.
+    ///
+    /// # Errors
+    ///
+    /// `evidence_files` returns the `Crash` faults of [`Judges::lines`].
+    pub fn evidence_files(&self, module: &Text) -> Result<Vec<Value>, Fault> {
+        self.lines("judge-kani", "evidence-files", module)
+    }
+
+    /// `lines` starts `<tool> <command> --profile=<module>` and reads its output as UTF-8 lines
+    /// that each end in a line feed. An empty output gives no name.
+    ///
+    /// # Errors
+    ///
+    /// `lines` returns a `Crash` fault: `profile <repr> is not declared` with no start for a
+    /// `module` that holds a surrogate no path encodes, the crash of [`Starts::output`], and
+    /// `<tool> <command> printed no lines of names: <reason>` for an output that is no UTF-8,
+    /// whose last line has no line feed, or that holds an empty line or one line twice.
+    fn lines(&self, tool: &str, command: &str, module: &Text) -> Result<Vec<Value>, Fault> {
+        let Some(profile) = module.to_os() else {
+            let sentence = text!("profile ", module.repr(), " is not declared");
+            return Err(Crash::new(sentence).into());
+        };
+        let words = [OsString::from(command), option("--profile", &profile)];
+        let printed = self.starts.output(tool, &words, self.limit, &[])?;
+        let refused = |reason: &str| {
+            let sentence = text!(
+                *tool,
+                " ",
+                *command,
+                " printed no lines of names: ",
+                *reason
+            );
+            Fault::from(Crash::new(sentence))
+        };
+        let text = str::from_utf8(&printed).map_err(|error| refused(&error.to_string()))?;
+        if text.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(body) = text.strip_suffix('\n') else {
+            return Err(refused("its last line has no line feed"));
+        };
+        let mut names: Vec<&str> = Vec::new();
+        for line in body.split('\n') {
+            if line.is_empty() {
+                return Err(refused("it holds an empty line"));
+            }
+            if names.contains(&line) {
+                let shown = Text::from(line).repr();
+                return Err(refused(&format!("it holds the line {shown} twice")));
+            }
+            names.push(line);
+        }
+        Ok(names
+            .into_iter()
+            .map(|name| Value::String(Text::from(name)))
+            .collect())
+    }
+}
+
+impl CheckerAnswers for Judges<'_> {
+    /// # Errors
+    ///
+    /// `declaration` returns a `KeyError` fault for a `job` outside [`CHECKERS`] and the crash
+    /// of [`checker_declaration`] as a `Crash` fault.
+    fn declaration(&mut self, job: &str) -> Result<Value, Fault> {
+        let checker = Checker::of(job).ok_or_else(|| unknown(job))?;
+        Ok(checker_declaration(self.starts, self.limit, checker)?)
+    }
+
+    /// For `genmc` the answer comes from calling [`genmc::profile::profile_cases`] in-process
+    /// with `expected` and `module`. For `kani` the answer is the lines `judge-kani cases
+    /// --profile=<module>` prints, and for `tlc` the lines `judge-tlc profile-cases
+    /// --profile=<module>` prints; both tools read their own declaration.
+    ///
+    /// # Errors
+    ///
+    /// `profile_cases` returns a `KeyError` fault for any other `job`, the fault [`judge_fault`]
+    /// gives an error of the GenMC library, and the `Crash` faults of [`Judges::lines`].
+    fn profile_cases(
+        &mut self,
+        job: &str,
+        expected: &Value,
+        module: &Text,
+    ) -> Result<Vec<Value>, Fault> {
+        match job {
+            "genmc" => {
+                let profile = Value::String(module.clone());
+                genmc::profile::profile_cases(expected, &profile).map_err(judge_fault)
+            }
+            "kani" => self.lines("judge-kani", "cases", module),
+            "tlc" => self.lines("judge-tlc", "profile-cases", module),
+            _ => Err(unknown(job)),
+        }
+    }
 }
