@@ -339,18 +339,14 @@ fn listed_once(callers: &Value) -> Result<Vec<Text>, Stop> {
 }
 
 fn has_line(output: &str, line: &str) -> bool {
-    let mut from = 0;
-    while let Some(found) = output.get(from..).and_then(|rest| rest.find(line)) {
-        let at = from + found;
-        let end = at + line.len();
-        if (at == 0 || output.as_bytes()[at - 1] == b'\n')
-            && output.as_bytes().get(end).is_none_or(|&byte| byte == b'\n')
-        {
-            return true;
-        }
-        from = at + output[at..].chars().next().map_or(1, char::len_utf8);
-    }
-    false
+    let mut starts = std::iter::once(0).chain(output.match_indices('\n').map(|(at, _)| at + 1));
+    starts.any(|at| {
+        output[at..].starts_with(line)
+            && output
+                .as_bytes()
+                .get(at + line.len())
+                .is_none_or(|&byte| byte == b'\n')
+    })
 }
 
 pub(super) fn callers_gaps(evidence: &Path, callers: &[Text]) -> Result<Vec<Text>, Stop> {
