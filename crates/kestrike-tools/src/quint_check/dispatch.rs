@@ -113,6 +113,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("marklog", &super::marklog::FAMILY),
     ("mempool", &super::mempool::FAMILY),
     ("mint", &super::mint::FAMILY),
+    ("overlap", &super::overlap::FAMILY),
     ("parked", &super::parked::FAMILY),
     ("pool", &super::pool::FAMILY),
     ("prefix", &super::prefix::FAMILY),
