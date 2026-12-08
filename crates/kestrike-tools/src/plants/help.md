@@ -220,6 +220,12 @@ from the record `proof_logs` names and refuses a score whose `proof_exits`
 that record does not state; it credits a run that writes false records, since
 the run writes the records' names and digests too.
 
+Where the first argument is the word `roots`, the tool prints the root Cargo
+names for each test target of one crate of a tree and starts no run:
+`plant-runner roots --help` gives its arguments, the form of its line and its
+exits. `plants-due` of `scripts/rust-lane.sh` calls it for the checkout and
+for the merge base's tree.
+
 Exit 0: every plant is caught or missed and every miss has its cause. Exit 1:
 a miss has no `miss_cause`. Exit 3: no miss lacks its cause, and a plant has
 no verdict, is not live or has a patch that does not apply, so the score
