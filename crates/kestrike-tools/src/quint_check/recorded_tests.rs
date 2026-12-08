@@ -166,6 +166,27 @@ pub(super) fn texts_hold(
 }
 
 #[test]
+fn a_row_with_another_file_name_or_another_count_of_files_does_not_hold() {
+    let case = forms::safety("burst").unwrap();
+    let texts = DISPATCH.inputs(&case, &tree()).unwrap();
+    let row: Vec<(String, String)> = texts
+        .iter()
+        .map(|(file, body)| (file.clone(), hexdigest(body.as_bytes())))
+        .collect();
+    assert_eq!(row.len(), 2);
+    let held = |row: &[(String, String)]| texts_hold(&case, row, &tree(), "burst.qnt", true);
+    assert_eq!(held(&row), Ok(()));
+    let differs = Err("burst-safety: the input texts differ in name".to_owned());
+    let mut renamed = row.clone();
+    renamed[1].0 = "other.qnt".into();
+    assert_eq!(held(&renamed), differs);
+    let mut longer = row.clone();
+    longer.push(row[1].clone());
+    assert_eq!(held(&longer), differs);
+    assert_eq!(held(&row[..1]), differs);
+}
+
+#[test]
 fn recorded_blobs_pair_distinct_paths_with_full_lowercase_object_ids() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
     let doc = |map: &str| {
