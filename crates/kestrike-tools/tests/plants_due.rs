@@ -28,6 +28,19 @@ const LIBRARY_ROOT: &str = "crates/kestrike/src/lib.rs";
 const STORE: &str = "verification/plants";
 const REFUSED: &str = "plant-runner roots: cargo metadata exited 101: ";
 
+fn tool() -> &'static str {
+    let tool = env!("CARGO_BIN_EXE_kestrike-tools");
+    assert!(!tool.contains('\''), "{tool} stands in single quotes");
+    tool
+}
+
+fn forwarded() -> String {
+    format!(
+        "[ \"$1\" = plants-due ] && exec '{}' \"$(dirname \"$0\")/..\" \"$@\"\n",
+        tool()
+    )
+}
+
 fn record(id: &str, proof: &str, target: Option<&str>) -> String {
     let target = target.map_or_else(String::new, |name| format!(r#", "target": "{name}""#));
     format!(
@@ -77,18 +90,14 @@ impl Checkout {
         };
         let (scratch, root) = (checkout.scratch.clone(), checkout.root.clone());
         let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for name in [
-            "rust-lane.sh",
-            "verify-receipts.py",
-            "judge-rc11.py",
-            "test-inventory.json",
-        ] {
+        for name in ["rust-lane.sh", "test-inventory.json"] {
             let text = fs::read(tree.join("scripts").join(name)).expect("the tree's file reads");
             write(&root.join("scripts").join(name), text);
         }
-        let tool = env!("CARGO_BIN_EXE_kestrike-tools");
-        assert!(!tool.contains('\''), "{tool} stands in single quotes");
-        let launcher = format!("#!/bin/sh\nexec '{tool}' \"$(dirname \"$0\")/..\" \"$@\"\n");
+        let launcher = format!(
+            "#!/bin/sh\nexec '{}' \"$(dirname \"$0\")/..\" \"$@\"\n",
+            tool()
+        );
         write(&root.join("scripts/tool.sh"), launcher);
         let source = root.join("crates/kestrike/src");
         write(&root.join("crates/kestrike/Cargo.toml"), manifest);
@@ -1013,9 +1022,9 @@ fn a_link_outside_the_sources_in_the_merge_base_ends_no_run() {
 #[test]
 fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() {
     let test = "#[test]\nfn more() {}\n";
+    let deep = format!("{}::more", vec!["a"; 129].join("::"));
     let faulted = |checkout: &Checkout, name: &str| {
         let (code, out, _) = checkout.ran(|checkout| {
-            fs::remove_file(checkout.path("scripts/judge-rc11.py")).expect("the lexer's file goes");
             checkout.append(LIBRARY_PROOF, test);
             checkout.append(TARGET_PROOF, test);
         });
@@ -1026,12 +1035,15 @@ fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() 
             "{name}: {out}"
         );
     };
-    faulted(
-        &Checkout::new(MANIFEST, "failover_unit"),
-        "the library's walk",
-    );
+    let library = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        let path = checkout.path("verification/plants/p-library/plant.json");
+        write(&path, record("p-library", &deep, None));
+    });
+    faulted(&library, "the library's walk");
     let alone = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
         checkout.remove("verification/plants/p-library");
+        let path = checkout.path("verification/plants/p-target/plant.json");
+        write(&path, record("p-target", &deep, Some("failover_unit")));
     });
     faulted(&alone, "the walk from a target's root");
 }
@@ -1039,8 +1051,11 @@ fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() 
 #[test]
 fn a_launcher_that_fails_leaves_each_target_undecided_and_ends_no_run() {
     let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
-        let failing = "#!/bin/sh\necho 'tool.sh: no rustup on PATH' >&2\necho '{\"failover_unit\": \
-                       [\"crates/kestrike/src/failover_unit.rs\", true]}'\nexit 127\n";
+        let failing = format!(
+            "#!/bin/sh\n{}echo 'tool.sh: no rustup on PATH' >&2\necho '{{\"failover_unit\": \
+             [\"crates/kestrike/src/failover_unit.rs\", true]}}'\nexit 127\n",
+            forwarded()
+        );
         write(&checkout.path("scripts/tool.sh"), failing);
     });
     let said = |trees: usize| "tool.sh: no rustup on PATH\n".repeat(trees);
@@ -1473,9 +1488,10 @@ fn a_root_where_a_walk_starts_in_one_tree_alone_leaves_its_target_undecided() {
     let answering = |checkout_starts: bool, base_starts: bool| {
         Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
             let launcher = format!(
-                "#!/bin/sh\ncase \"$4\" in\n*/checkout) echo '{{\"failover_unit\": \
+                "#!/bin/sh\n{}case \"$4\" in\n*/checkout) echo '{{\"failover_unit\": \
                  [\"{TARGET_ROOT}\", {checkout_starts}]}}' ;;\n*) echo '{{\"failover_unit\": \
-                 [\"{TARGET_ROOT}\", {base_starts}]}}' ;;\nesac\n"
+                 [\"{TARGET_ROOT}\", {base_starts}]}}' ;;\nesac\n",
+                forwarded()
             );
             write(&checkout.path("scripts/tool.sh"), launcher);
         })
@@ -1528,7 +1544,8 @@ fn a_target_that_is_a_list_or_holds_a_lone_surrogate_is_printed_as_json_text() {
 #[test]
 fn a_record_without_a_target_is_judged_with_no_manifest_and_no_launcher() {
     let checkout = library_store(&[], |checkout| {
-        checkout.remove("scripts/tool.sh");
+        let refusing = format!("#!/bin/sh\n{}exit 127\n", forwarded());
+        write(&checkout.path("scripts/tool.sh"), refusing);
         checkout.remove(MANIFEST_PATH);
     });
     let proof = format!("{SOURCE}/serve_tests.rs");

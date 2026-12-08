@@ -59,6 +59,7 @@ pub mod paths;
 pub mod peak_rss;
 #[cfg(target_os = "linux")]
 pub mod plants;
+pub mod plants_due;
 #[cfg(target_os = "linux")]
 pub mod process;
 #[cfg(all(test, target_os = "linux"))]
