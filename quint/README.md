@@ -157,8 +157,8 @@ failure. The judge's self-tests keep the entries in name order, one
 line each, as `pins` prints them, and
 apply these checks to the committed tree on every pull request, and require
 the entry of each control an obligation record cites to equal the text
-`control_text` of `scripts/verify-receipts.py` gives for that control, which
-`verify-receipts.py admit` requires the control's violation text to equal.
+the tool `verify-receipts` reads for that control, which
+`verify-receipts admit` requires the control's violation text to equal.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
@@ -204,7 +204,7 @@ so `pins` refuses both.
 
 The scheduled lane runs the cases in two shard jobs, and its `quint` job
 judges both raw artifacts into one receipt, the join. To re-derive a join
-outside its workflow attempt, as `scripts/verify-receipts.py credit --receipt
+outside its workflow attempt, as `verify-receipts credit --receipt
 --read-only`, `bash scripts/tool.sh acceptance judge` and `bash scripts/tool.sh readiness judge`
 do, use a checkout at the run's revision and:
 
@@ -218,7 +218,7 @@ do, use a checkout at the run's revision and:
    workflow run, whose own values the judge would otherwise read:
 
 ```sh
-GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT python3 scripts/verify-receipts.py credit \
+GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT bash scripts/tool.sh verify-receipts credit \
   --job quint --receipt DIR/receipt.json --evidence DIR --read-only
 ```
 
@@ -272,7 +272,7 @@ that exports `STABLE` as above:
 
 ```sh
 QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join
-QUINT_HOST_RUN=$name python3 scripts/verify-receipts.py credit \
+QUINT_HOST_RUN=$name bash scripts/tool.sh verify-receipts credit \
   --job quint --receipt JOIN/receipt.json --evidence JOIN
 ```
 

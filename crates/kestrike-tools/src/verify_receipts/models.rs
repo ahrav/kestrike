@@ -345,25 +345,57 @@ fn model_properties(top: &Path, model: &Text) -> Result<Option<HashSet<String>>,
 /// <file>: <error>` for an error of the runner, and each other [`Fault`] of [`bounded_text`] and
 /// [`ownership::is_file`] outside the class `Unreadable`.
 pub fn model_gap(top: &Path, model: &Value, name: &Text) -> Result<Option<Text>, Fault> {
-    let quoted = python::repr_3_9(model);
-    let Value::String(path) = model else {
-        return Ok(Some(text!("model ", quoted, NO_FILE)));
-    };
-    match model_properties(top, path) {
-        Err(fault) if fault.class() == "Unreadable" => Ok(Some(text!(
-            "model ",
-            quoted,
-            " cannot be read: ",
-            fault.reason()
-        ))),
-        Err(fault) => Err(fault),
-        Ok(None) => Ok(Some(text!("model ", quoted, NO_FILE))),
-        Ok(Some(properties)) => {
-            let held = name.to_str().is_some_and(|name| properties.contains(name));
-            Ok((!held).then(|| {
-                let name = python::repr_3_9(&Value::String(name.clone()));
-                text!(name, " is no invariant of the model ", quoted)
-            }))
+    Models::new(top).gap(model, name)
+}
+
+/// `Models` answers [`model_gap`] for one checkout and keeps each model's property set once it
+/// reads it, since the committed models stay unchanged for one judgment.
+pub struct Models<'a> {
+    top: &'a Path,
+    read: HashMap<Text, Option<HashSet<String>>>,
+}
+
+impl<'a> Models<'a> {
+    pub fn new(top: &'a Path) -> Self {
+        Self {
+            top,
+            read: HashMap::new(),
         }
+    }
+
+    /// `gap` gives [`model_gap`]'s answer for `model` and `name`.
+    ///
+    /// # Errors
+    ///
+    /// `gap` returns the faults [`model_gap`] returns.
+    pub fn gap(&mut self, model: &Value, name: &Text) -> Result<Option<Text>, Fault> {
+        let quoted = python::repr_3_9(model);
+        let Value::String(path) = model else {
+            return Ok(Some(text!("model ", quoted, NO_FILE)));
+        };
+        if !self.read.contains_key(path) {
+            match model_properties(self.top, path) {
+                Err(fault) if fault.class() == "Unreadable" => {
+                    return Ok(Some(text!(
+                        "model ",
+                        quoted,
+                        " cannot be read: ",
+                        fault.reason()
+                    )));
+                }
+                Err(fault) => return Err(fault),
+                Ok(properties) => {
+                    self.read.insert(path.clone(), properties);
+                }
+            }
+        }
+        let Some(properties) = &self.read[path] else {
+            return Ok(Some(text!("model ", quoted, NO_FILE)));
+        };
+        let held = name.to_str().is_some_and(|name| properties.contains(name));
+        Ok((!held).then(|| {
+            let name = python::repr_3_9(&Value::String(name.clone()));
+            text!(name, " is no invariant of the model ", quoted)
+        }))
     }
 }

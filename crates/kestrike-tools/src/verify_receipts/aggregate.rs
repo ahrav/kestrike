@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::completion::Completion;
+use super::credit::blocked_lines;
 use super::domains::{Domain, LaneKey};
 use super::fault::Fault;
 use super::ingest::{Artifact, codes_of};
@@ -450,33 +451,6 @@ fn rejudged(
         .unwrap_or_else(unbound)
 }
 
-/// `blocked_lines` lists each Quint case withheld at an external gate, by record and by case in
-/// the order of their names.
-pub fn blocked_lines(blocked: &Object) -> Vec<Text> {
-    let mut records: Vec<&(Text, Value)> = blocked.iter().collect();
-    records.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut lines = Vec::new();
-    for (record, cases) in records {
-        let Value::Object(cases) = cases else {
-            continue;
-        };
-        let mut cases: Vec<&(Text, Value)> = cases.iter().collect();
-        cases.sort_by(|left, right| left.0.cmp(&right.0));
-        for (case, gate) in cases {
-            lines.push(text!(
-                "- ",
-                record,
-                ": ",
-                case,
-                " withheld at ",
-                said(gate),
-                "; no credit"
-            ));
-        }
-    }
-    lines
-}
-
 /// What the `aggregate` command reports for a [`Verdict`].
 pub struct Report {
     /// The lines of the run's summary: the heading, one line for each lane with the lines of
@@ -491,7 +465,11 @@ pub struct Report {
 impl Verdict {
     /// `report` writes a complete lane as its execution count, its count of executed names and
     /// its artifact, and every other lane with its reason.
-    pub fn report(&self, event: &str) -> Report {
+    ///
+    /// # Errors
+    ///
+    /// `report` returns the fault of [`blocked_lines`] for the Quint lane's withheld records.
+    pub fn report(&self, event: &str) -> Result<Report, Fault> {
         let state = if self.complete {
             "complete"
         } else {
@@ -523,7 +501,7 @@ impl Verdict {
             };
             lines.push(line);
             if let Some(blocked) = &entry.blocked {
-                lines.extend(blocked_lines(blocked));
+                lines.extend(blocked_lines(blocked)?);
             }
             if entry.reason.is_some() && !entry.advisory && !entry.pending {
                 refusals.push(Refusal {
@@ -554,11 +532,11 @@ impl Verdict {
         );
         extra.insert("other_attempts", Value::Array(others));
         extra.insert("event", Value::String(event.into()));
-        Report {
+        Ok(Report {
             lines,
             refusals,
             extra,
-        }
+        })
     }
 }
 

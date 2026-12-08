@@ -6,7 +6,8 @@
 
 use std::path::Path;
 
-use super::barrier::{Callers, Gap, barrier_judgment};
+use super::barrier::{Callers, barrier_judgment, refused};
+use super::credit::Refused;
 use super::evidence::named;
 use super::fault::Fault;
 use super::shapes::receipt_shape_gap;
@@ -15,27 +16,15 @@ use crate::json::{Object, Text, Value};
 use crate::text::text;
 use crate::{hit_gate, ownership, python};
 
-/// `refusal` is one refusal as a report writes it: its code, a null record and its reason.
-pub(super) fn refusal(code: &str, reason: Value) -> Value {
-    let mut row = Object::new();
-    row.insert("code", Value::String(code.into()));
-    row.insert("record", Value::Null);
-    row.insert("reason", reason);
-    Value::Object(row)
-}
-
 fn only(name: &str, value: Value) -> Value {
     let mut document = Object::new();
     document.insert(name, value);
     Value::Object(document)
 }
 
-fn judged(receipt: Value, refusals: Option<Vec<Gap>>) -> Value {
+fn judged(receipt: Value, refusals: Option<Vec<Refused>>) -> Value {
     let refusals = refusals.map_or(Value::Null, |refusals| {
-        let rows = refusals
-            .into_iter()
-            .map(|(code, reason)| refusal(code, reason));
-        Value::Array(rows.collect())
+        Value::Array(refusals.iter().map(Refused::row).collect())
     });
     let mut document = Object::new();
     document.insert("receipt", receipt);
@@ -66,10 +55,10 @@ pub fn ingest(
     callers: &Callers<'_>,
 ) -> Result<Value, Fault> {
     let name = Text::from_os(evidence.file_name().unwrap_or_default());
-    let refused = |reason: Text| only("refused", Value::String(reason));
+    let left_unread = |reason: Text| only("refused", Value::String(reason));
     if let Err(unsafe_tree) = hit_gate::plain_tree(evidence, &text!("lane evidence ", name.repr()))
     {
-        return Ok(refused(unsafe_tree.sentence().clone()));
+        return Ok(left_unread(unsafe_tree.sentence().clone()));
     }
     let path = named(evidence, "receipt.json");
     let present = ownership::is_file(&path)?;
@@ -88,14 +77,14 @@ pub fn ingest(
         let (receipt, mut refusals) =
             barrier_judgment(top, evidence, revision, saved.as_ref(), callers)?;
         if let Some(gap) = receipt_shape_gap(&receipt) {
-            return Ok(refused(text!(
+            return Ok(left_unread(text!(
                 "the receipt derived from the barrier lane's evidence: ",
                 gap
             )));
         }
         if present && saved.is_none() {
             let reason = "the lane's receipt.json holds null";
-            refusals.push(("unbound-input", Value::String(reason.into())));
+            refusals.push(refused("unbound-input", Value::String(reason.into())));
         }
         return Ok(judged(receipt, Some(refusals)));
     }
@@ -103,11 +92,11 @@ pub fn ingest(
         return Ok(only("unread", Value::Bool(true)));
     };
     if let Some(gap) = receipt_shape_gap(&saved) {
-        return Ok(refused(Text::from(gap)));
+        return Ok(left_unread(Text::from(gap)));
     }
     if barrier {
         let reason = "the barrier lane's artifact holds no report.json to judge its scan from";
-        let refusals = vec![("unbound-input", Value::String(reason.into()))];
+        let refusals = vec![refused("unbound-input", Value::String(reason.into()))];
         return Ok(judged(saved, Some(refusals)));
     }
     Ok(judged(saved, None))

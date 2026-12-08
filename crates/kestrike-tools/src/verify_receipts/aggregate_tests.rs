@@ -350,7 +350,7 @@ fn a_receipt_of_another_attempt_is_listed_and_left_out() {
     let verdict = judged(lanes, &domains, &mut children).unwrap();
     assert_eq!(reason(&verdict, "campaigns"), "complete");
     assert!(verdict.complete);
-    let report = verdict.report("schedule");
+    let report = verdict.report("schedule").unwrap();
     let lines: Vec<&str> = report
         .lines
         .iter()
@@ -461,7 +461,7 @@ fn an_advisory_lane_and_a_pending_job_leave_the_aggregate_complete() {
             "tag-compare-aarch64"
         ]
     );
-    let report = verdict.report("schedule");
+    let report = verdict.report("schedule").unwrap();
     assert!(report.refusals.is_empty());
     let asan = verdict
         .lanes
@@ -487,7 +487,7 @@ fn an_advisory_lane_and_a_pending_job_leave_the_aggregate_complete() {
         verdict.lanes.iter().filter(|entry| entry.pending).count(),
         3
     );
-    let report = verdict.report("push");
+    let report = verdict.report("push").unwrap();
     let records: Vec<String> = report
         .refusals
         .iter()

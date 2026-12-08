@@ -4,10 +4,16 @@
 //! before submitting those inputs.
 
 #[cfg(target_os = "linux")]
+mod admit;
+#[cfg(target_os = "linux")]
 mod aggregate;
 mod arguments;
 #[cfg(target_os = "linux")]
 mod barrier;
+#[cfg(target_os = "linux")]
+mod catalog;
+#[cfg(target_os = "linux")]
+mod census;
 #[cfg(target_os = "linux")]
 mod checker;
 mod completion;
@@ -16,8 +22,12 @@ mod contained;
 mod contract;
 mod controls;
 #[cfg(target_os = "linux")]
+mod credit;
+#[cfg(target_os = "linux")]
 mod domains;
 mod entry;
+#[cfg(target_os = "linux")]
+mod envelope;
 mod evidence;
 mod fault;
 mod fuzz;
@@ -33,8 +43,6 @@ mod lane_evidence;
 mod lane_listings;
 mod models;
 mod module_walk;
-#[cfg(target_os = "linux")]
-mod peak;
 mod policy;
 mod ratchet;
 #[cfg(target_os = "linux")]
@@ -59,11 +67,14 @@ mod workspace;
 mod world_tests;
 
 #[cfg(target_os = "linux")]
-pub use aggregate::{AGGREGATE, Children, Entry, Held, Report, Verdict, aggregate, blocked_lines};
+pub use aggregate::{AGGREGATE, Children, Entry, Held, Report, Verdict, aggregate};
 #[cfg(target_os = "linux")]
-pub use barrier::{Callers, Gap, barrier_judgment, barrier_receipt, callers_gaps};
+pub use barrier::{Callers, barrier_judgment, barrier_receipt, callers_gaps};
 #[cfg(target_os = "linux")]
-pub use checker::{CHECKERS, Checker, Derived, PROFILED, Run, TAG_COMPARE, derive_checker_receipt};
+pub use checker::{
+    CHECKERS, Checker, Derived, Judges, PROFILED, Run, TAG_COMPARE, checker_declaration,
+    checker_inputs, derive_checker_receipt, kani_declaration,
+};
 pub use completion::Completion;
 #[cfg(target_os = "linux")]
 pub use contained::{child_document, child_value, ran_past, returned_more};
@@ -73,8 +84,17 @@ pub use contract::{
 };
 pub use controls::{control_gaps, control_runs};
 #[cfg(target_os = "linux")]
+pub use credit::{
+    CheckerAnswers, Lane, Refused, UnheldGap, Workspace, blocked_lines, credit, credited_modules,
+};
+#[cfg(target_os = "linux")]
 pub use domains::{Domain, LaneKey, lane_domains};
-pub use entry::run;
+pub use entry::{run, serve};
+#[cfg(target_os = "linux")]
+pub use envelope::{
+    basis_gaps, console_gaps, envelope_gaps, guest_gaps, lineage_gaps, namespace_ids,
+    qualification_gaps, required_controls,
+};
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
 pub use histories::history_names;
@@ -88,17 +108,15 @@ pub use lane::{
 #[cfg(target_os = "linux")]
 pub use lane_evidence::lane_evidence;
 pub use lane_listings::{LaneJudge, libtest_roots};
-pub use models::model_gap;
+pub use models::{Models, model_gap};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
-#[cfg(target_os = "linux")]
-pub use peak::peak_gap;
 pub use ratchet::ratchet_judgment;
 #[cfg(target_os = "linux")]
-pub use receipt::{Lane, build_receipt, ci_of, declared_lanes, selection_args};
+pub use receipt::{LaneRun, build_receipt, ci_of, declared_lanes, selection_args};
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub use regression::Regressions;
 #[cfg(target_os = "linux")]
-pub use rejudge::{Expectation, Judges, recredit};
+pub use rejudge::{Expectation, LaneJudges, recredit};
 pub use report::Refusal;
 pub use rows::{
     Target, cause_gaps, cited_sources, covered_ids, disagreement_gaps, exclusion_gaps,
@@ -118,8 +136,11 @@ pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure
 pub use world_tests::rule_texts;
 
 #[cfg(all(test, target_os = "linux"))]
-mod checker_tests;
+mod catalog_tests;
 #[cfg(all(test, target_os = "linux"))]
+mod checker_inputs_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod checker_tests;
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]

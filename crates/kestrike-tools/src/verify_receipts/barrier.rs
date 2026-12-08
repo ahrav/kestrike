@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use super::credit::Refused;
 use super::domains::BARRIERS;
 use super::evidence::{named, opened, read_open};
 use super::fault::Fault;
@@ -33,9 +34,6 @@ const SCAN_FIELDS: [&str; 4] = ["credited", "sha256", "sites", "machine"];
 
 /// The bounds of the start that reads the declared callers' run: 60 seconds and 1 MiB.
 const CALLERS: Limit = Limit::new(std::num::NonZeroU32::new(60).unwrap(), 1 << 20);
-
-/// A refusal of the barrier lane: its code and its reason.
-pub type Gap = (&'static str, Value);
 
 /// The reader of the lane's run of the declared callers: it takes the callers' names and
 /// returns the gaps of the run, as [`callers_gaps`] does for one evidence directory.
@@ -122,6 +120,15 @@ fn barrier_scan(top: &Path, evidence: &Path) -> Result<Result<Object, Text>, Fau
     Ok(Ok(scan))
 }
 
+/// `refused` is a refusal that names no record.
+pub(super) fn refused(code: &'static str, reason: Value) -> Refused {
+    Refused {
+        code,
+        record: Value::Null,
+        reason,
+    }
+}
+
 fn held<'a>(members: &'a Object, name: &str) -> &'a Value {
     members.get(name).unwrap_or(&Value::Null)
 }
@@ -152,7 +159,7 @@ pub fn barrier_receipt(
     top: &Path,
     evidence: &Path,
     callers: &Callers<'_>,
-) -> Result<(Value, Vec<Gap>), Fault> {
+) -> Result<(Value, Vec<Refused>), Fault> {
     let report_path = named(evidence, "report.json");
     let Value::Object(report) = read_json(&report_path)? else {
         return Err(Fault::new(
@@ -198,12 +205,11 @@ pub fn barrier_receipt(
             _ => Err(Fault::new("TypeError", "a declared caller is no text")),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut refusals: Vec<Gap> = Vec::new();
-    let said_reason = |reason: Text| Value::String(reason);
+    let mut refusals: Vec<Refused> = Vec::new();
     let gaps = callers(&names)?;
     if !gaps.is_empty() {
         let reason = text!("the declared callers' run: ", Text::join("; ", &gaps));
-        refusals.push(("raw-failed", said_reason(reason)));
+        refusals.push(refused("raw-failed", Value::String(reason)));
     }
     if !python::truthy(held(&report, "credited")) {
         let reason = held(&report, "reason");
@@ -212,9 +218,9 @@ pub fn barrier_receipt(
         } else {
             Value::String("a declared site lacks a sufficient barrier".into())
         };
-        refusals.push(("raw-failed", reason));
+        refusals.push(refused("raw-failed", reason));
     } else if let Err(unbound) = &scan {
-        refusals.push(("unbound-input", Value::String(unbound.clone())));
+        refusals.push(refused("unbound-input", Value::String(unbound.clone())));
     } else {
         let differs: Vec<Text> = SCAN_FIELDS
             .into_iter()
@@ -226,10 +232,10 @@ pub fn barrier_receipt(
                 "report.json differs from the scan judged again from extents.json in ",
                 listed(&differs)
             );
-            refusals.push(("raw-scan-mismatch", said_reason(reason)));
+            refusals.push(refused("raw-scan-mismatch", Value::String(reason)));
         }
     }
-    let mut refuse = |reason: Text| refusals.push(("identity", Value::String(reason)));
+    let mut refuse = |reason: Text| refusals.push(refused("identity", Value::String(reason)));
     let scan_ci = truthy_or_empty(held(&report, "ci"));
     let built_ci = truthy_or_empty(held(identity, "ci"));
     if !python::equal(&scan_ci, &built_ci) {
@@ -317,11 +323,11 @@ pub fn barrier_judgment(
     revision: &Text,
     saved: Option<&Value>,
     callers: &Callers<'_>,
-) -> Result<(Value, Vec<Gap>), Fault> {
+) -> Result<(Value, Vec<Refused>), Fault> {
     let (derived, mut refusals) = barrier_receipt(top, evidence, callers)?;
     if saved.is_some_and(|saved| !same_json(saved, &derived)) {
         let reason = "the receipt differs from the receipt derived from the evidence";
-        refusals.push(("unbound-input", Value::String(reason.into())));
+        refusals.push(refused("unbound-input", Value::String(reason.into())));
     }
     let scanned = held(members(&derived)?, "revision");
     if !python::equal(scanned, &Value::String(revision.clone())) {
@@ -331,7 +337,7 @@ pub fn barrier_judgment(
             ", expected ",
             revision
         );
-        refusals.push(("unbound-revision", Value::String(reason)));
+        refusals.push(refused("unbound-revision", Value::String(reason)));
     }
     Ok((derived, refusals))
 }

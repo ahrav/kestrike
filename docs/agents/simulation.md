@@ -494,7 +494,7 @@ run names, with exit 2 and `plant.json is unreadable`. A change
 under a plant's directory, to a file its record names in `files`, or to the
 file that holds its proof makes that plant due. A record names its proof by
 test ID and no file, so the command takes the proof's file from the ID: the
-file that `module_walk` of `scripts/verify-receipts.py` reaches for the ID's
+file that the module walk of `crates/kestrike-tools/src/verify_receipts/module_walk.rs` reaches for the ID's
 module path from the root of the proof's test target, through each `mod`
 declaration and each `#[path]` attribute, as the compiler looks a module up.
 A record without a `target` walks from the library's root of `kestrike`. A
@@ -1073,7 +1073,7 @@ with the checks `AGENTS.md` lists for Rust changes:
 cargo test -p kestrike --test net_unit -- net::world_tests
 cargo test -p kestrike --test sim_worker -- --exact histories::each_history_replays_in_a_fresh_process
 bash scripts/tool.sh select-tests check
-python3 scripts/verify-receipts.py admit
+bash scripts/tool.sh verify-receipts admit
 ```
 
 The tests of `net::world_tests` build in the `net_unit` test target, with

@@ -188,7 +188,7 @@ pub fn structure_gaps(name: &Text, job: Job<'_>, needs: &[Text]) -> Result<Vec<T
         gaps.push(text!(
             "job ",
             *name,
-            " lacks a verify-receipts.py credit step under if: always()"
+            " lacks a verify-receipts credit step under if: always()"
         ));
     }
     Ok(gaps)

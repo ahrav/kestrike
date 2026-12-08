@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{COMMITTED, Lane, build_receipt, ci_of, selection_args};
+use super::{COMMITTED, LaneRun, build_receipt, ci_of, selection_args};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -77,7 +77,7 @@ fn built(
 ) -> Result<Value, String> {
     let (job, module, revision) = (Text::from(job), module.map(Text::from), Text::from("r1"));
     let ci = ci_of(|_| None);
-    let lane = Lane {
+    let lane = LaneRun {
         top,
         inventory,
         job: &job,

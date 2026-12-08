@@ -5,11 +5,12 @@
 
 use std::path::Path;
 
+use super::barrier::refused;
 use super::checker::{Checker, Run};
+use super::credit::Refused;
 use super::evidence::named;
 use super::fault::Fault;
-use super::ingest::refusal;
-use super::receipt::{Lane, build_receipt, declared_lanes, selection_args};
+use super::receipt::{LaneRun, build_receipt, declared_lanes, selection_args};
 use super::shared::{Crash, same_json};
 use crate::json::{Object, Text, Value};
 use crate::ownership;
@@ -19,7 +20,7 @@ use crate::text::text;
 const QUINT_SHARDS: &str = "shards";
 
 /// The judgments a lane's second judgment calls outside this module.
-pub trait Judges {
+pub trait LaneJudges {
     /// `derive` returns the receipt the judge of `checker` derives from `evidence` at
     /// `revision`, under the profile `module` and for the shard runs of `run`, and whether the
     /// lane's `report.json` is the report of that judgment.
@@ -37,7 +38,7 @@ pub trait Judges {
     ) -> Result<(Value, bool), Crash>;
 
     /// `credit` returns the refusals credit gives the records of `job` and `module` against
-    /// `receipt` at `revision`, each as the object a report writes.
+    /// `receipt` at `revision`.
     ///
     /// # Errors
     ///
@@ -49,7 +50,7 @@ pub trait Judges {
         module: Option<&Text>,
         revision: &Text,
         evidence: &Path,
-    ) -> Result<Vec<Value>, Fault>;
+    ) -> Result<Vec<Refused>, Fault>;
 }
 
 /// The run a lane's second judgment expects: the committed files it judges against and the
@@ -65,12 +66,12 @@ pub struct Expectation<'a> {
     pub attempt: &'a Text,
 }
 
-fn unbound(reason: Text) -> Value {
-    refusal("unbound-input", Value::String(reason))
+fn unbound(reason: Text) -> Refused {
+    refused("unbound-input", Value::String(reason))
 }
 
 /// `recredit` returns the refusals credit gives the lane of the saved `receipt` when its
-/// `evidence` is judged again, each as the object a report writes.
+/// `evidence` is judged again.
 ///
 /// A Quint artifact with no `shards` directory holds no shard run to judge and is
 /// `saved-join-only`. A job with neither a checker judge, a fuzz lane nor [`selection_args`] is
@@ -86,11 +87,11 @@ fn unbound(reason: Text) -> Value {
 /// `recredit` returns a fault where the status of the `shards` directory cannot be read or the
 /// inventory's `qualified` lanes are no object of objects.
 pub fn recredit(
-    judges: &dyn Judges,
+    judges: &dyn LaneJudges,
     expected: &Expectation<'_>,
     receipt: &Object,
     evidence: &Path,
-) -> Result<Vec<Value>, Fault> {
+) -> Result<Vec<Refused>, Fault> {
     let job = match receipt.get("job") {
         Some(Value::String(job)) => job.clone(),
         _ => Text::new(),
@@ -101,7 +102,7 @@ pub fn recredit(
     };
     if job == "quint" && !ownership::is_dir(&named(evidence, QUINT_SHARDS))? {
         let reason = "the quint artifact holds the join's saved report and manifest and no shards directory to judge";
-        return Ok(vec![refusal(
+        return Ok(vec![refused(
             "saved-join-only",
             Value::String(reason.into()),
         )]);
@@ -115,7 +116,7 @@ pub fn recredit(
             "no judge in this checkout derives the credit of job ",
             job.repr()
         );
-        return Ok(vec![refusal("unbound-lane", Value::String(reason))]);
+        return Ok(vec![refused("unbound-lane", Value::String(reason))]);
     }
     let ci = receipt.get("ci").cloned().unwrap_or(Value::Null);
     let derive = || -> Result<(Value, bool), Fault> {
@@ -133,7 +134,7 @@ pub fn recredit(
             }
             None => {
                 let empty = Object::new();
-                let lane = Lane {
+                let lane = LaneRun {
                     top: expected.top,
                     inventory: expected.inventory,
                     job: &job,

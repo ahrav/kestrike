@@ -103,7 +103,7 @@ impl Lane {
         .unwrap();
         (
             receipt,
-            refusals.into_iter().map(|(code, _)| code).collect(),
+            refusals.into_iter().map(|refused| refused.code).collect(),
         )
     }
 }
@@ -154,9 +154,9 @@ fn an_honest_lane_derives_a_completed_receipt_of_its_passing_sites() {
     )
     .unwrap();
     assert_eq!(refusals.len(), 1);
-    assert_eq!(refusals[0].0, "unbound-revision");
+    assert_eq!(refusals[0].code, "unbound-revision");
     assert_eq!(
-        json::line(&refusals[0].1),
+        json::line(&refusals[0].reason),
         r#""the scan's revision 'r1', expected r2""#
     );
 }
@@ -281,9 +281,9 @@ fn each_planted_defect_of_the_scan_or_its_identity_earns_its_refusal() {
         ])
     };
     let (_, refusals) = barrier_receipt(&lane.scratch.0, &lane.evidence(), &gaps).unwrap();
-    assert_eq!(refusals[0].0, "raw-failed");
+    assert_eq!(refusals[0].code, "raw-failed");
     assert_eq!(
-        json::line(&refusals[0].1),
+        json::line(&refusals[0].reason),
         r#""the declared callers' run: the callers exited 1; no ok line for x""#
     );
 }

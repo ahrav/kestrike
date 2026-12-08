@@ -114,9 +114,9 @@ fn tool_of(job: &str) -> &'static str {
     }
 }
 
-/// `Lane` names one lane and the run whose evidence its receipt derives from.
+/// `LaneRun` names one lane and the run whose evidence its receipt derives from.
 #[derive(Clone, Copy, Debug)]
-pub struct Lane<'a> {
+pub struct LaneRun<'a> {
     /// The checkout's top directory, which holds the committed inventory, registry and catalog.
     pub top: &'a Path,
     /// The value of the committed inventory file.
@@ -489,7 +489,7 @@ fn parsed_run(evidence: &Path) -> Result<Result<Names, Text>, Fault> {
 /// name: each of [`INPUTS`] that stands in `evidence`; for the Miri lane and a fuzz lane each
 /// further regular file of [`lane_evidence`]; and each of [`COMMITTED`] below the checkout, by
 /// its path there.
-fn digests(lane: &Lane<'_>, evidence: &Path, fuzz: bool) -> Result<Object, Fault> {
+fn digests(lane: &LaneRun<'_>, evidence: &Path, fuzz: bool) -> Result<Object, Fault> {
     let mut inputs = Object::new();
     for name in INPUTS {
         if let Some(bytes) = bytes_of(evidence, name)? {
@@ -537,7 +537,7 @@ fn digests(lane: &Lane<'_>, evidence: &Path, fuzz: bool) -> Result<Object, Fault
 /// symbolic link, exceeds [`READ_LIMIT`] or is no UTF-8 where its text is read, where the exit
 /// code of a lane without [`selection_args`] is no integer, where the inventory lacks a member a
 /// rule reads, and where a committed file cannot be read.
-pub fn build_receipt(lane: &Lane<'_>, evidence: &Path) -> Result<Value, Fault> {
+pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault> {
     let (job, module) = (lane.job, lane.module);
     let fuzz = declared_lanes(lane.inventory, false)?.contains(&job);
     let report_path = named(evidence, "report.json");
