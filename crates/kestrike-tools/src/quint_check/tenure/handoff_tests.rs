@@ -7,7 +7,7 @@ use super::*;
 use crate::json::{Integer, Value};
 use crate::quint_check::case_tests::{array, fields, object, text};
 use crate::quint_check::recorded_tests;
-use crate::quint_check::{Case, CaseFields, Refusal};
+use crate::quint_check::{Case, CaseFields, Depth, Refusal};
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("handoff_recorded.json");
@@ -264,19 +264,40 @@ fn a_missing_named_row_or_an_overflowing_bound_is_refused_with_no_case() {
             "tenure-mutant-handoff-target-serves-on-read: the model mutants hold no row {on_read}"
         )
     );
-    let mut wide = roots.to_vec();
-    wide[0].2 = usize::MAX;
+    let mut over = roots.to_vec();
+    over[1].2 = usize::MAX;
     assert_eq!(
-        refusal(&wide, &HANDOFF_REACHES, runs, reclaim, model),
-        "tenure-handoff-serving: its bound overflows"
-    );
-    let mut wider = roots.to_vec();
-    wider[1].2 = usize::MAX;
-    assert_eq!(
-        refusal(&wider, &HANDOFF_REACHES, runs, reclaim, model),
+        refusal(&over, &HANDOFF_REACHES, runs, reclaim, model),
         "tenure-handoff-draining: its bound overflows"
     );
     assert_eq!(handoff().unwrap().len(), 72);
+}
+
+#[test]
+fn a_bound_of_usize_max_is_written_with_its_depth_one_past_it() {
+    let mut widest = HANDOFF_ROOTS.to_vec();
+    widest[0].2 = usize::MAX;
+    let cases = handoff_cases(
+        &widest,
+        &HANDOFF_REACHES,
+        &*HANDOFF_RUNS,
+        &*HANDOFF_MUTANTS,
+        &*RECLAIM_MUTANTS,
+        &MUTANTS,
+    )
+    .unwrap();
+    assert_eq!(cases.len(), 72);
+    let serving = cases[0].fields();
+    assert_eq!(serving.name, "tenure-handoff-serving");
+    assert_eq!(
+        serving.settings.entries().to_vec(),
+        [("BOUND".to_owned(), usize::MAX.to_string())]
+    );
+    let past = (usize::MAX as u128 + 1).to_string();
+    assert_eq!(
+        serving.depth.as_ref().map(Depth::as_str),
+        Some(past.as_str())
+    );
 }
 
 #[test]

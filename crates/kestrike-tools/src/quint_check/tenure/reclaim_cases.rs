@@ -154,7 +154,7 @@ pub fn arm_root_cases(
     Ok(cases)
 }
 
-fn bounded(case: &str, prefix: usize, turns: usize) -> Result<usize, Refusal> {
+pub(super) fn bounded(case: &str, prefix: usize, turns: usize) -> Result<usize, Refusal> {
     let bound = prefix.checked_add(turns);
     bound.ok_or_else(|| Refusal(format!("{case}: its bound overflows")))
 }

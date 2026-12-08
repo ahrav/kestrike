@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use super::reclaim::position;
+use super::reclaim_cases::bounded;
 use super::*;
 use crate::json::Integer;
 use crate::quint_check::{Case, CaseFields, Depth, Expected, Refusal};
@@ -396,11 +397,7 @@ fn searched(
     suffix: String,
 ) -> Result<(CaseFields, usize), Refusal> {
     let (_, prefix, turns, mutations) = root;
-    let bound = prefix
-        .len()
-        .checked_add(*turns)
-        .filter(|&bound| bound < usize::MAX);
-    let bound = bound.ok_or_else(|| Refusal(format!("{case}: its bound overflows")))?;
+    let bound = bounded(&case, prefix.len(), *turns)?;
     let extra = format!(
         "{HANDOFF_INIT}{}{suffix}",
         prefixed(prefix, Some("handoffStep"))
@@ -424,7 +421,7 @@ pub fn handoff_cases(
     for root in roots {
         let case = format!("tenure-handoff-{}", root.0);
         let (mut f, bound) = searched(root, case, "safety", String::new())?;
-        f.depth = Some(Depth::from(Integer::from(bound + 1)));
+        f.depth = Some(Depth::after(&Integer::from(bound)));
         cases.push(Case::try_from(f)?);
     }
     for &(root_name, witness) in reaches {
