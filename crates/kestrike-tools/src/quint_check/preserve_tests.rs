@@ -4,12 +4,14 @@ use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
 use super::super::coverage::tests::{
-    Recorded, holds_recording, recorded, recorded_commands_give_the_scripts_argv_or_refuse, source,
+    Recorded, command_failure, command_row, holds_recording, probes, recorded,
+    recorded_commands_give_the_scripts_argv_or_refuse, source, with_result,
 };
 use super::super::{CaseFields, DISPATCH};
 use super::*;
 use crate::json::Value;
 use crate::python::hexdigest as hex;
+use crate::text::Text;
 
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
@@ -40,9 +42,21 @@ fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_whi
 
 #[test]
 fn a_command_without_its_invariant_refuses_where_the_script_leaves_a_hole() {
-    assert_eq!(
-        recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED, "preserve"),
-        9
+    recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED, "preserve", &probes("preserve"));
+}
+
+#[test]
+fn a_recorded_refusal_of_the_step_the_preserve_argv_keeps_fails_the_command_comparison() {
+    let sentence = "stray: the preserve command drops the case's step next";
+    let probes = probes("preserve");
+    let row = with_result(
+        command_row(&RECORDED, &probes[8]),
+        Value::String(Text::from(sentence)),
+    );
+    let message = command_failure(vec![row], "preserve", &probes[8..]);
+    assert!(
+        message.contains("a refusal row declares a tlc case"),
+        "{message}"
     );
 }
 
@@ -119,11 +133,12 @@ fn a_preserve_mutation_target_absent_repeated_or_removed_refuses() {
     let texts = DISPATCH.inputs(&stray_case(&[first]), &source()).unwrap();
     assert_eq!(texts[0].0, "preserve.qnt");
     assert!(texts[0].1.contains("pure val END = false"));
-    for mutations in [
+    let refused = [
         &[("no such text", "x")][..],
         &[("st.srv", "x")],
         &[first, first],
-    ] {
+    ];
+    for mutations in refused {
         assert_eq!(
             DISPATCH
                 .inputs(&stray_case(mutations), &source())
@@ -133,7 +148,15 @@ fn a_preserve_mutation_target_absent_repeated_or_removed_refuses() {
         );
     }
     let rows = refusals("inputs");
-    assert_eq!(rows.len(), 4);
+    let declared: Vec<_> = rows
+        .iter()
+        .map(|row| fields(row.get("fields").unwrap()))
+        .collect();
+    let probes: Vec<_> = std::iter::once(&[first][..])
+        .chain(refused)
+        .map(|mutations| stray_case(mutations).fields().clone())
+        .collect();
+    assert_eq!(declared, probes);
     for row in rows {
         let case = Case::try_from(fields(row.get("fields").unwrap())).unwrap();
         let result = DISPATCH.inputs(&case, &source());

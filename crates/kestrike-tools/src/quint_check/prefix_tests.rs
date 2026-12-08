@@ -5,11 +5,13 @@ use std::sync::LazyLock;
 
 use super::super::case_tests::{object, text};
 use super::super::coverage::tests::{
-    Recorded, holds_recording, recorded, recorded_commands_give_the_scripts_argv_or_refuse, source,
+    Recorded, command_failure, command_row, holds_recording, probes, recorded,
+    recorded_commands_give_the_scripts_argv_or_refuse, source, with_result,
 };
 use super::super::{Command, DISPATCH};
 use super::*;
 use crate::json::Value;
+use crate::text::Text;
 
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
@@ -31,9 +33,22 @@ fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_whi
 
 #[test]
 fn a_command_without_its_invariant_refuses_where_the_script_leaves_a_hole() {
-    assert_eq!(
-        recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED, "prefix"),
-        9
+    recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED, "prefix", &probes("prefix"));
+}
+
+#[test]
+fn a_recorded_argv_with_the_step_the_prefix_argv_drops_fails_the_command_comparison() {
+    let probes = probes("prefix");
+    let stepless = command_row(&RECORDED, &probes[7]);
+    let Value::Array(mut argv) = object(&stepless).get("result").unwrap().clone() else {
+        panic!("the row of the empty invariant without a step holds an argv")
+    };
+    argv.extend(["--step", "next"].map(|arg| Value::String(Text::from(arg))));
+    let row = with_result(command_row(&RECORDED, &probes[8]), Value::Array(argv));
+    let message = command_failure(vec![row], "prefix", &probes[8..]);
+    assert!(
+        message.contains("the script refuses a tlc case whose step"),
+        "{message}"
     );
 }
 

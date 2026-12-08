@@ -3,26 +3,30 @@ use std::sync::LazyLock;
 use super::super::case_tests::{array, fields, object, text};
 use super::super::coverage::declared;
 use super::super::coverage::tests::{
-    Recorded, holds_recording, recorded, recorded_commands_give_the_scripts_argv_or_refuse, source,
+    Recorded, command_failure, command_row, holds_recording, probes, recorded,
+    recorded_commands_give_the_scripts_argv_or_refuse, recorded_from, source,
 };
 use super::super::{CaseFields, DISPATCH, Depth};
 use super::*;
 use crate::json::Value;
+use crate::paths::tests::Scratch;
 use crate::python::hexdigest as hex;
+
+const MODELS: [&str; 7] = [
+    "joins.qnt",
+    "capture.qnt",
+    "coverage.qnt",
+    "prefix.qnt",
+    "preserve.qnt",
+    "saturation.qnt",
+    "suffix.qnt",
+];
 
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
         include_str!("join_recorded.json"),
         include_bytes!("../../../../quint/join_check.py"),
-        &[
-            "joins.qnt",
-            "capture.qnt",
-            "coverage.qnt",
-            "prefix.qnt",
-            "preserve.qnt",
-            "saturation.qnt",
-            "suffix.qnt",
-        ],
+        &MODELS,
     )
 });
 
@@ -43,12 +47,63 @@ fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_re
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
 }
 
+fn join_probes() -> Vec<CaseFields> {
+    let mut probes = probes("join");
+    probes.push(CaseFields {
+        invariant: Some("safety".into()),
+        step: Some(String::new()),
+        ..declared("join", "stray".into())
+    });
+    probes
+}
+
 #[test]
 fn a_command_without_its_invariant_or_step_refuses_where_the_script_leaves_a_hole() {
-    assert_eq!(
-        recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED, "join"),
-        10
+    recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED, "join", &join_probes());
+}
+
+#[test]
+fn a_command_row_repeated_in_the_place_of_another_fails_the_command_comparison() {
+    let probes = join_probes();
+    let mut rows: Vec<Value> = probes
+        .iter()
+        .map(|probe| command_row(&RECORDED, probe))
+        .collect();
+    assert_eq!(rows.len(), 10);
+    rows[9] = rows[2].clone();
+    let message = command_failure(rows, "join", &probes);
+    assert!(
+        message.contains("the command rows declare the family's probes"),
+        "{message}"
     );
+}
+
+#[test]
+fn a_tree_model_that_equals_a_reduced_copy_is_passed_over() {
+    let root = Scratch::new("join-reduced-copy");
+    for name in MODELS {
+        std::fs::copy(source().join(name), root.0.join(name)).unwrap();
+    }
+    let reduced = "module capture {\n  pure val CAP = 1\n}\n";
+    std::fs::write(root.0.join("capture.qnt"), reduced).unwrap();
+    let safety = RECORDED
+        .cases
+        .iter()
+        .map(object)
+        .find(|row| fields(row.get("fields").unwrap()).name == "join-capture-suffix-safety")
+        .unwrap();
+    assert!(fields(safety.get("fields").unwrap()).mutations.is_empty());
+    let copy = array(safety.get("texts").unwrap())
+        .iter()
+        .map(array)
+        .find(|pair| text(&pair[0]) == "capture.qnt")
+        .unwrap();
+    let document =
+        include_str!("join_recorded.json").replace(text(&copy[1]), &hex(reduced.as_bytes()));
+    let module = include_bytes!("../../../../quint/join_check.py");
+    let passed = recorded_from(&document, module, &MODELS, &root.0);
+    assert!(passed.passed.iter().any(|name| name == "capture.qnt"));
+    assert!(!passed.held.contains("capture.qnt"));
 }
 
 fn edited(edit: &Value) -> impl Fn(&str) -> Result<String, Refusal> + '_ {
