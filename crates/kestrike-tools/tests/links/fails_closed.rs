@@ -5,7 +5,7 @@ use kestrike_tools::links::Outcome;
 use kestrike_tools::text::Text;
 
 use super::anchors::{PLANTED, add_anchor};
-use super::support::{ALL, MODEL, REGISTRY, Tree, ended, lines, models_of, object, string};
+use super::support::{MODEL, REGISTRY, Tree, ended, lines, models_of, object, string};
 
 fn first_anchor(tree: &Tree, name: &str, change: impl FnOnce(&mut kestrike_tools::json::Object)) {
     tree.change_row(name, |rows, at| {
@@ -131,11 +131,9 @@ fn fails_closed() {
     });
     child_row("no-next", |tree| {
         tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
-        tree.models("runner", &ALL[1..]);
         lines(&["tla/Lifecycle.tla: the model defines no Next"])
     });
     child_row("unclosed", |tree| {
-        tree.models("runner", &ALL);
         tree.file("file-unclosed");
         add_anchor(tree, PLANTED, "fn x(", None);
         ended(
@@ -144,7 +142,6 @@ fn fails_closed() {
         )
     });
     child_row("undecoded", |tree| {
-        tree.models("runner", &ALL);
         tree.file("file-undecoded");
         add_anchor(tree, PLANTED, "fn x(", None);
         let head =
@@ -158,7 +155,6 @@ fn fails_closed() {
         ))
     });
     child_row("read-exit", |tree| {
-        tree.models("runner", &ALL);
         tree.file("file-read-exit");
         add_anchor(tree, PLANTED, "fn x(", None);
         ended("the check stopped on SystemExit: 0")

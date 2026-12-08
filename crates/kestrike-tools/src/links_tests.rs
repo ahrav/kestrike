@@ -685,11 +685,15 @@ fn a_refused_load_answer_stops_and_reaps_the_child() {
             SHAPE,
         ),
         (
-            "{\"n\": 0, \"failed\": {\"file\": \"tla/check.py\", \"kind\": \"exit\", \"class\": \"X\", \"text\": \"t\"}}\n",
+            "{\"n\": 0, \"failed\": {\"file\": \"scripts/judge-verus.py\", \"kind\": \"exit\", \"class\": \"X\", \"text\": \"t\"}}\n",
             SHAPE,
         ),
         (
-            "{\"n\": 0, \"step\": \"read\", \"failed\": {\"file\": \"tla/check.py\", \"text\": \"t\"}}\n",
+            "{\"n\": 0, \"step\": \"read\", \"failed\": {\"file\": \"scripts/judge-verus.py\", \"text\": \"t\"}}\n",
+            SHAPE,
+        ),
+        (
+            "{\"n\": 0, \"failed\": {\"file\": \"tla/check.py\", \"text\": \"t\"}}\n",
             SHAPE,
         ),
         (
