@@ -109,7 +109,10 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::watchdog_fixtures::MODEL, Style::Record, Some(60)),
         (tools::fill_fixtures::MODEL, Style::Record, Some(60)),
         (tools::put_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::extent_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::pool_fixtures::MODEL, Style::Record, Some(60)),
         (tools::read_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::visit_fixtures::MODEL, Style::Record, Some(120)),
         (tools::binder_fixtures::MODEL, Style::Recipe, None),
     ];
     for (model, style, seconds) in models {
