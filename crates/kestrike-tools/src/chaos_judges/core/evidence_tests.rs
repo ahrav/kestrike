@@ -393,6 +393,27 @@ fn lines_are_framed_by_line_feeds_and_blank_frames_are_left_out() {
 }
 
 #[test]
+fn a_refused_reservation_while_a_file_is_parsed_is_the_judge_fault_of_a_memory_error() {
+    let run = Run::new("r-one");
+    let wide = format!(r#"{{"a": [{}]}}"#, vec!["0"; 1 << 13].join(","));
+    run.write("wide.json", wide.as_bytes());
+    run.write("many.jsonl", "0\n".repeat(1 << 13).as_bytes());
+    let mut evidence = run.opened(&object("{}"));
+    let reason = Text::from("absent");
+    let (document, lines) = crate::heap::limited(1 << 16, || {
+        let document = evidence.json("wide.json", INVALID, &reason).map(drop);
+        (document, evidence.lines("many.jsonl").map(drop))
+    });
+    let fault = (INVALID, "judge fault: MemoryError: ".to_owned());
+    assert_eq!(
+        document.map_err(|verdict| told(&verdict)),
+        Err(fault.clone())
+    );
+    assert_eq!(lines.map_err(|verdict| told(&verdict)), Err(fault));
+    assert_eq!(evidence.lines("many.jsonl").expect("reads").len(), 1 << 13);
+}
+
+#[test]
 fn the_digest_pass_ends_at_the_first_failed_read_and_leaves_a_refused_name_out() {
     let run = Run::new("r-one");
     for name in ["a.json", "b.json", "c.json"] {

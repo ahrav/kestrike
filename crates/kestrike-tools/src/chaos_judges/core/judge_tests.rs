@@ -834,6 +834,16 @@ fn the_usage_block_wraps_as_the_script_s_parser_wraps_it() {
     }
 }
 
+/// A plant, the receipt the judge is started with, and the exit, the standard output and the
+/// standard error the script gave.
+type Plant<'a> = (
+    &'a dyn Fn(&Tree) -> bool,
+    Option<&'a str>,
+    u8,
+    String,
+    String,
+);
+
 /// Python 3.9.25 (`python3 -I -B`) runs `chaos/judges/core/validity.py` on the same plants to
 /// produce the expected classes and words. When the process can open mode-0 paths, the test runs
 /// the judge but skips result checks for the plants of that mode.
@@ -841,7 +851,7 @@ fn the_usage_block_wraps_as_the_script_s_parser_wraps_it() {
 fn evidence_and_a_receipt_path_the_system_refuses_give_the_script_s_class_and_words() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     let closed = |path: &std::path::Path| {
-        fs::set_permissions(path, fs::Permissions::from_mode(0)).expect("mode 0");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o0)).expect("mode 0");
         fs::File::open(path).is_err()
     };
     let judged = |plant: &dyn Fn(&Tree) -> bool, receipt: Option<&str>| {
@@ -857,7 +867,7 @@ fn evidence_and_a_receipt_path_the_system_refuses_give_the_script_s_class_and_wo
     let no_directory =
         "i-one: invalid: the evidence directory is no directory of its own, or is a link: ";
     let refused = "i-one: refused the receipt path: ";
-    let plants: [(&dyn Fn(&Tree) -> bool, Option<&str>, u8, String, String); 8] = [
+    let plants: [Plant<'_>; 8] = [
         (
             &|tree| {
                 tree.run.write("extra.bin", b"x");

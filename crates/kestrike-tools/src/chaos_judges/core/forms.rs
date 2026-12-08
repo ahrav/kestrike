@@ -193,7 +193,8 @@ pub enum ParseError {
     Digits(json::Error),
     /// The member's name stands twice in one object.
     Repeated(Text),
-    /// The document nests past [`NESTING`] or past the reader's own limit.
+    /// The document nests past the levels the script's interpreter reads, or past the reader's own
+    /// limit.
     Deep,
     /// The reader failed to reserve memory; `Display` writes an empty string.
     Memory(json::Unfit),

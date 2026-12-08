@@ -193,6 +193,12 @@ impl Family for Invariant {
         Section::Invariants
     }
 
+    /// `chaos/judges/core/invariant.py` first calls `Evidence.status` one call above the depth of
+    /// `chaos/judges/core/validity.py`.
+    fn status_frame(&self) -> usize {
+        6
+    }
+
     fn decide(
         &mut self,
         row: &Object,

@@ -26,7 +26,7 @@ use crate::judges;
 use crate::python;
 use crate::text::text;
 
-use super::evidence::Evidence;
+use super::evidence::{Evidence, STATUS_FRAME};
 use super::read::{class_of, entry_of};
 use super::receipt::{Judged, KEY, LIBRARY, Start, receipt_for, receipt_place, stamp_now};
 use super::values::{cut, fault, held, named, object, quoted, shown, string};
@@ -76,6 +76,14 @@ pub trait Family {
     /// The sentence that ends the detail of every verdict line and receipt.
     fn scope(&self) -> Option<&'static str> {
         None
+    }
+
+    /// The depth of the interpreter's call stack inside `Evidence.status` where the family's script
+    /// first calls it, counting the script's module as 1. The script reads a sweep status of 994 less
+    /// this depth nested arrays and objects, and its walk of the status raises `RecursionError` past
+    /// the interpreter's 1,000 calls. The default is the depth of `chaos/judges/core/validity.py`.
+    fn status_frame(&self) -> usize {
+        STATUS_FRAME
     }
 }
 
@@ -309,6 +317,7 @@ fn decided(
     let (row, scenarios) = rows_under(start.top, section, row_id, descriptor)?;
     let row = parts.row.insert(row);
     let evidence = parts.evidence.insert(Evidence::open(directory)?);
+    evidence.status_frame = family.status_frame();
     let names = held(evidence.run(), "scenario").clone();
     let unhashable = match &names {
         Value::Array(_) => Some("list"),

@@ -34,6 +34,11 @@ const RECORD_LEVELS: usize = 990;
 /// `chaos/judges/core/validity.py` first reads them: five call levels below the ledger.
 const DOCUMENT_LEVELS: usize = 987;
 
+/// The depth of the interpreter's call stack inside `Evidence.status` where
+/// `chaos/judges/core/validity.py` first calls it. The script reads the sweep status 994 less this
+/// depth levels deep.
+pub(super) const STATUS_FRAME: usize = 7;
+
 /// `LINE_LEVELS` limits array and object nesting in each JSON-lines record, where
 /// `chaos/judges/core/validity.py` first reads one: six call levels below the ledger.
 const LINE_LEVELS: usize = 986;
@@ -61,6 +66,11 @@ pub struct Evidence {
     lines: BTreeMap<String, Rc<Vec<Value>>>,
     /// [`Evidence::judged_as`] overrides the copied sweep status for `body` when given `Some(status)`.
     pub(super) status: Option<Object>,
+    /// The depth of the interpreter's call stack inside the script's `Evidence.status` where the
+    /// judge's script first calls it; [`Family::status_frame`] gives it.
+    ///
+    /// [`Family::status_frame`]: super::judge::Family::status_frame
+    pub(super) status_frame: usize,
 }
 
 fn unreadable(name: &str, class: &str, words: &Text) -> Verdict {
@@ -184,6 +194,7 @@ impl Evidence {
             objects: BTreeMap::new(),
             lines: BTreeMap::new(),
             status: None,
+            status_frame: STATUS_FRAME,
         };
         evidence.run = evidence.json("run.json", INCOMPLETE, &Text::from(NO_RECORD))?;
         Ok(evidence)
@@ -255,6 +266,7 @@ impl Evidence {
         };
         let levels = match name {
             "run.json" => RECORD_LEVELS,
+            "sweep-status.json" => 994usize.saturating_sub(self.status_frame),
             _ => DOCUMENT_LEVELS,
         };
         let value = parse_within(&data, levels).map_err(|error| unparsed(name, &error))?;

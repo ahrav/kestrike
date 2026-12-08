@@ -10,7 +10,7 @@ use crate::text::text;
 use super::evidence::Evidence;
 use super::rows::{is_digest, is_name};
 use super::values::{
-    cut, equals, held, is_text, member, named, object, quoted, shown, string, whole,
+    cut, equals, fault, held, is_text, member, named, object, quoted, shown, string, whole,
 };
 use super::{
     INCOMPLETE, INVALID, Verdict, WALL_CLOCK_KEYS, row_digest, same, stamp, without_wall_clock,
@@ -18,6 +18,33 @@ use super::{
 
 fn invalid(detail: Text) -> Verdict {
     Verdict::new(INVALID, detail)
+}
+
+/// The interpreter's limit of nested calls.
+const CALLS: usize = 1000;
+
+/// `walked` gives the class and words of the `RecursionError` that the script's recursive
+/// `without_wall_clock` raises on `value` at call depth `depth`, or `None` when the interpreter
+/// walks the value. Each call takes one more call for its type test, and each array or object puts
+/// its members two calls deeper. The members of an object stand in the document's order, and
+/// `walked` skips members named in [`WALL_CLOCK_KEYS`].
+fn walked(value: &Value, depth: usize) -> Option<&'static str> {
+    if depth > CALLS {
+        return Some("RecursionError: maximum recursion depth exceeded");
+    }
+    if depth == CALLS {
+        return Some(
+            "RecursionError: maximum recursion depth exceeded while calling a Python object",
+        );
+    }
+    match value {
+        Value::Array(items) => items.iter().find_map(|item| walked(item, depth + 2)),
+        Value::Object(members) => members
+            .iter()
+            .filter(|(name, _)| !WALL_CLOCK_KEYS.iter().any(|clock| *name == *clock))
+            .find_map(|(_, member)| walked(member, depth + 2)),
+        _ => None,
+    }
 }
 
 /// `recorded_exit` returns the sweep's recorded exit where it is the integer 0 or 1.
@@ -225,6 +252,9 @@ impl Evidence {
         let mut status = Object::new();
         for (key, value) in read.iter() {
             if !WALL_CLOCK_KEYS.iter().any(|clock| *key == *clock) {
+                if let Some(raised) = walked(value, self.status_frame + 2) {
+                    return Err(fault(raised));
+                }
                 status.insert(key.clone(), without_wall_clock(value));
             }
         }

@@ -203,3 +203,21 @@ fn rule_digest_hashes_the_utf8_bytes_and_gives_none_for_a_lone_surrogate() {
     let lone = Text::from_code_points([0x61, 0xd800]).expect("code points");
     assert_eq!(rule_digest(&lone), None);
 }
+
+#[test]
+fn a_refused_reservation_of_the_reader_or_of_the_nesting_check_is_a_memory_error_without_words() {
+    let text = format!("[{}]", vec!["0"; 1 << 16].join(","));
+    let refused = crate::heap::limited(1 << 16, || parse(text.as_bytes()).err());
+    let refused = refused.expect("the reader's reservation is refused");
+    assert!(matches!(refused, ParseError::Memory(_)), "{refused:?}");
+    assert!(refused.memory());
+    assert_eq!(
+        (refused.class(), refused.to_string().as_str()),
+        ("MemoryError", "")
+    );
+
+    let value = json::parse(&text).expect("JSON");
+    let walked = crate::heap::limited(1 << 16, || super::nesting_reserved(&value).is_err());
+    assert!(walked, "the walk's reservation is refused");
+    assert_eq!(super::nesting_reserved(&value).ok(), Some(1));
+}
