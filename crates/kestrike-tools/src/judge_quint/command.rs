@@ -24,7 +24,7 @@ use super::identity::{Paths, Shard, identity};
 use super::installation::{REGISTRY, trees};
 use super::models::{bound_files, model_digests};
 use super::readers::{read_json, write_output};
-use super::registry::{Pinned, blocked_cases, declared_cases, shard_cases};
+use super::registry::{Pinned, blocked_cases, declared_cases, runner_cases, shard_cases};
 use super::result::RunnerView;
 use super::roster::roster;
 use super::run::{CI_RUN, HOST_RUN, host_run_name, shard_name, shard_run};
@@ -665,14 +665,11 @@ fn blocked(top: &Path) -> Result<Done, Error> {
 
 fn outcomes(top: &Path) -> Result<Done, Error> {
     let mut document = Object::new();
-    for case in loaded(top, roster(top))? {
+    let cases = loaded(top, roster(top))?;
+    runner_cases(&cases)?;
+    for case in &cases {
         let fields = case.fields();
         let name = fields.name.as_str();
-        if document.get(name).is_some() {
-            return Err(tool_failure(format!(
-                "the runner lists the case {name} twice"
-            )));
-        }
         let property = |property: &Option<String>| {
             property
                 .as_deref()
