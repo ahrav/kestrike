@@ -4,7 +4,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::chaos_harness::alone_support::alone;
+use crate::chaos_harness::tests::alone;
 use crate::paths::tests::Scratch;
 
 /// A directory tree in a scratch directory that stands in for a delegated cgroup root: each group
