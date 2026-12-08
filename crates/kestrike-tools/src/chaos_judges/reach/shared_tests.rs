@@ -1,15 +1,14 @@
-use std::iter::Peekable;
 use std::path::Path;
-use std::slice::Iter;
 
-use super::super::super::core::evidence_support::{Run, object, told, value};
+use super::super::super::core::evidence_support::{Run, merged, object, told, value};
 use super::super::super::core::{INCOMPLETE, INVALID};
 use super::super::sweep_support::{CONTROL, scenario, sweep};
 use super::{
-    COVERAGE, EXCUSED, MISSED, NO_PASS_RUNS, REACH_KEYS, ROWS, SCOPE, bounded, excused,
-    excused_reached, missed_runs, names, quoted, reach_counts, reach_entries, sound,
+    COVERAGE, EXCUSED, MISSED, NO_PASS_RUNS, REACH_KEYS, SCOPE, bounded, excused, excused_reached,
+    missed_runs, names, quoted, quoted_names, reach_counts, reach_entries, reach_keys, sound,
 };
 use crate::json::{Text, Value};
+use crate::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
 
 fn read(path: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -33,91 +32,42 @@ fn between<'a>(source: &'a str, head: &str, close: &str) -> Result<&'a str, Stri
     Ok(&source[at..at + end])
 }
 
-#[derive(Debug, PartialEq)]
-enum Token {
-    Text(String),
-    Number,
-    Mark(char),
+/// The entries directly inside the group at `group`, or at the top, apart from punctuation.
+fn parts(tokens: &Tokens, group: Option<usize>) -> Vec<(usize, &Entry)> {
+    let direct = tokens.direct_entries(group).expect("a group");
+    direct
+        .filter(|(_, entry)| *entry.kind() != Kind::Punct)
+        .collect()
 }
 
-/// `tokens` skips whitespace and recognizes strings, numbers, and the marks `( ) [ ] , &`. It rejects
-/// other characters outside a string, a comment's slash included.
-fn tokens(text: &str) -> Result<Vec<Token>, String> {
-    let mut tokens = Vec::new();
-    let mut letters = text.chars().peekable();
-    while let Some(letter) = letters.next() {
-        match letter {
-            _ if letter.is_whitespace() => {}
-            '(' | ')' | '[' | ']' | ',' | '&' => tokens.push(Token::Mark(letter)),
-            '0'..='9' => {
-                while letters
-                    .next_if(|next| next.is_ascii_digit() || *next == '_')
-                    .is_some()
-                {}
-                tokens.push(Token::Number);
-            }
-            '"' => {
-                let mut text = String::new();
-                loop {
-                    match letters.next() {
-                        Some('\\') => drop(letters.next()),
-                        Some('"') => break,
-                        Some(letter) => text.push(letter),
-                        None => return Err("a string of the table does not close".to_owned()),
-                    }
-                }
-                tokens.push(Token::Text(text));
-            }
-            _ => return Err(format!("the table holds `{letter}`, which no row holds")),
-        }
+/// The text between a string literal's quotes as the source spells it, an escape with its backslash.
+fn spelled<'a>(text: &'a str, entry: &Entry) -> Option<&'a str> {
+    match entry.kind() {
+        Kind::Literal {
+            kind: LiteralKind::Str,
+            content: Some(range),
+        } => Some(&text[range.clone()]),
+        _ => None,
     }
-    Ok(tokens)
 }
 
-struct Cursor<'a>(Peekable<Iter<'a, Token>>);
+fn is_group(entry: &Entry, bracket: Bracket) -> bool {
+    matches!(entry.kind(), Kind::Group { bracket: found, .. } if *found == bracket)
+}
 
-impl Cursor<'_> {
-    fn mark(&mut self, mark: char) -> Result<(), String> {
-        match self.0.next() {
-            Some(Token::Mark(found)) if *found == mark => Ok(()),
-            other => Err(format!(
-                "the table holds {other:?} where a row holds `{mark}`"
-            )),
+/// `events` gives the string that opens each parenthesis group of the square group at `list`.
+fn events(text: &str, tokens: &Tokens, list: usize) -> Result<Vec<String>, String> {
+    let mut events = Vec::new();
+    for (pair, entry) in parts(tokens, Some(list)) {
+        let unread = || format!("the table pairs no event at line {}", entry.line());
+        if !is_group(entry, Bracket::Parenthesis) {
+            return Err(unread());
         }
+        let inside = parts(tokens, Some(pair));
+        let event = inside.first().and_then(|(_, name)| spelled(text, name));
+        events.push(event.ok_or_else(unread)?.to_owned());
     }
-
-    fn closed(&mut self, close: char) -> Result<(), String> {
-        self.0.next_if_eq(&&Token::Mark(','));
-        self.mark(close)
-    }
-
-    fn text(&mut self) -> Result<String, String> {
-        match self.0.next() {
-            Some(Token::Text(text)) => Ok(text.clone()),
-            other => Err(format!(
-                "the table holds {other:?} where a row holds a name"
-            )),
-        }
-    }
-
-    /// `events` reads `&[("<event>", <number or reason>), ...]` and gives the events.
-    fn events(&mut self) -> Result<Vec<String>, String> {
-        self.mark('&')?;
-        self.mark('[')?;
-        let mut events = Vec::new();
-        while self.0.next_if_eq(&&Token::Mark('(')).is_some() {
-            events.push(self.text()?);
-            self.mark(',')?;
-            match self.0.next() {
-                Some(Token::Number | Token::Text(_)) => {}
-                other => return Err(format!("the table pairs an event with {other:?}")),
-            }
-            self.closed(')')?;
-            self.mark(',')?;
-        }
-        self.mark(']')?;
-        Ok(events)
-    }
+    Ok(events)
 }
 
 type Table = Vec<(String, Vec<String>, Vec<String>)>;
@@ -127,26 +77,39 @@ type Table = Vec<(String, Vec<String>, Vec<String>)>;
 /// profile twice.
 fn table(source: &str) -> Result<Table, String> {
     let head = "\npub(super) const REQUIRED: &[MeasuredRow] = &[\n";
-    let tokens = tokens(between(source, head, "\n];")?)?;
-    let mut cursor = Cursor(tokens.iter().peekable());
+    let body = between(source, head, "\n];")?;
+    let tokens = rust_tokens::read(body)
+        .map_err(|refused| format!("the table does not lex at line {}", refused.line()))?;
     let mut rows = Table::new();
-    while cursor.0.peek().is_some() {
-        cursor.mark('(')?;
-        let profile = cursor.text()?;
-        cursor.mark(',')?;
-        if cursor.0.next() != Some(&Token::Number) {
-            return Err(format!("the table's row of {profile} holds no pass count"));
+    for (index, row) in parts(&tokens, None) {
+        let unread = || format!("the table holds text that is no row at line {}", row.line());
+        if !is_group(row, Bracket::Parenthesis) {
+            return Err(unread());
         }
-        cursor.mark(',')?;
-        let required = cursor.events()?;
-        cursor.mark(',')?;
-        let excused = cursor.events()?;
-        cursor.closed(')')?;
-        cursor.mark(',')?;
-        if rows.iter().any(|(name, _, _)| *name == profile) {
+        let inside = parts(&tokens, Some(index));
+        let [(_, name), (_, passes), required, excused] = inside.as_slice() else {
+            return Err(unread());
+        };
+        let counted = matches!(
+            passes.kind(),
+            Kind::Literal {
+                kind: LiteralKind::Integer,
+                ..
+            }
+        );
+        let lists = is_group(required.1, Bracket::Square) && is_group(excused.1, Bracket::Square);
+        let Some(profile) = spelled(body, name).filter(|_| counted && lists) else {
+            return Err(unread());
+        };
+        if rows.iter().any(|(name, _, _)| name == profile) {
             return Err(format!("the table repeats the profile {profile}"));
         }
-        rows.push((profile, required, excused));
+        let required = events(body, &tokens, required.0)?;
+        rows.push((
+            profile.to_owned(),
+            required,
+            events(body, &tokens, excused.0)?,
+        ));
     }
     match rows.is_empty() {
         true => Err("the table holds no row".to_owned()),
@@ -160,12 +123,9 @@ fn sorted(mut names: Vec<String>) -> Vec<String> {
 }
 
 fn strings(text: &str) -> Vec<String> {
-    let tokens = tokens(text).expect("a list of strings");
-    let text = |token| match token {
-        Token::Text(text) => Some(text),
-        _ => None,
-    };
-    tokens.into_iter().filter_map(text).collect()
+    let tokens = rust_tokens::read(text).expect("a list of strings");
+    let spelled = |entry| spelled(text, entry).map(str::to_owned);
+    tokens.entries().iter().filter_map(spelled).collect()
 }
 
 const TABLE: &str = "campaign/seeds/required.rs";
@@ -178,11 +138,10 @@ fn the_excused_pairs_and_the_rows_are_those_of_the_supervisor_s_required_event_t
         .iter()
         .map(|(profile, _, _)| profile.as_str())
         .collect();
-    assert_eq!(profiles, ROWS);
+    assert_eq!(profiles, EXCUSED.map(|(profile, _)| profile));
     for ((profile, required, excused_events), (name, copy)) in rows.iter().zip(EXCUSED) {
-        assert_eq!(profile, name);
         assert_eq!(excused_events, copy, "{profile}");
-        assert_eq!(excused(profile), Some(copy), "{profile}");
+        assert_eq!(excused(profile), Some((name, copy)), "{profile}");
         let all = [required.clone(), excused_events.clone()].concat();
         let counters = COVERAGE.iter().map(|event| (*event).to_owned()).collect();
         assert_eq!(sorted(all), sorted(counters), "{profile}");
@@ -202,13 +161,24 @@ fn the_table_reader_refuses_a_table_it_cannot_read_whole() {
         .find(|letter: char| letter.is_ascii_digit())
         .expect("a pass count");
     let spelled = format!("{}_{}", &first[..=digit], &first[digit + 1..]);
-    assert_eq!(table(&source.replacen(first, &spelled, 1)), Ok(read));
+    assert_eq!(
+        table(&source.replacen(first, &spelled, 1)),
+        Ok(read.clone())
+    );
     let refused = |edited: String, words: &str| {
         let error = table(&edited).expect_err(words);
         assert!(error.contains(words), "{error}");
     };
-    let noted = format!("    // {}", first.trim_start().replace('\n', "\n    // "));
-    refused(source.replacen(first, &noted, 1), "which no row holds");
+    let noted = format!("    // {}\n", first.trim().replace('\n', "\n    // "));
+    let without = table(&source.replacen(first, &noted, 1)).expect("a comment is no row");
+    assert_eq!(without, read[1..]);
+    let name = format!("\"{}\"", read[0].0);
+    let escaped = name.replacen('-', "\\x2d", 1);
+    let other = table(&source.replacen(&name, &escaped, 1)).expect("an escaped name reads");
+    assert_eq!(other[0].0, escaped.trim_matches('"'));
+    assert_ne!(other[0].0, read[0].0);
+    let loose = first.replacen("&[", "[", 1).replacen("],", "], 7,", 1);
+    refused(source.replacen(first, &loose, 1), "is no row at line");
     let twice = format!("{first}{first}");
     refused(source.replacen(first, &twice, 1), "repeats the profile");
     let renamed = source.replacen("const REQUIRED: ", "const OTHER: ", 1);
@@ -338,6 +308,32 @@ fn a_quoted_value_is_one_line_of_ascii_json_cut_at_200_characters() {
     assert_eq!(quoted(&value("NaN")), "NaN");
     let long = Value::String(Text::from("x".repeat(300)));
     assert_eq!(quoted(&long), format!("\"{}", "x".repeat(199)));
+    let numbers: Vec<String> = (0..300).map(|number| number.to_string()).collect();
+    let accents = "\u{e9}".repeat(300);
+    for document in [
+        "[]".to_owned(),
+        "{}".to_owned(),
+        r#"{"a": {}, "b": [[], [1.5, -0.0, 1e22, true]], "c": ""}"#.to_owned(),
+        format!("[{}]", numbers.join(", ")),
+        format!(r#"{{"k": ["{accents}", 1], "after": 2}}"#),
+        format!(
+            r#"{{"{}": [{{"{accents}": [null, "{accents}"]}}]}}"#,
+            "k".repeat(190)
+        ),
+        format!(r#"[[["{}", {{"m": [7]}}]], "{accents}"]"#, "y".repeat(188)),
+    ] {
+        let value = value(&document);
+        let whole: String = crate::json::line(&value).chars().take(200).collect();
+        assert_eq!(quoted(&value), whole, "{document}");
+        if let Value::Array(items) = &value {
+            let texts: Vec<Text> = items
+                .iter()
+                .filter_map(|item| super::string(item).cloned())
+                .collect();
+            let listed = Value::Array(texts.iter().cloned().map(Value::String).collect());
+            assert_eq!(quoted_names(&texts), quoted(&listed), "{document}");
+        }
+    }
 }
 
 #[test]
@@ -567,6 +563,35 @@ fn the_core_s_rules_run_with_the_reach_keys_set_aside_and_a_label_as_a_live_run(
 }
 
 #[test]
+fn the_core_refuses_a_record_beside_either_reach_key() {
+    let unverified = r#"{"sweep_exit": 1, "restored": {"archive_verified": false}}"#;
+    let unpassed = r#"{"no_pass": ["cluster-broad"],
+        "profiles": {"cluster-broad": {"pass": 0, "covered": 0, "reached": null}}}"#;
+    for status in [CONTROL.1, unpassed] {
+        assert!(
+            sound_on(r#"{"sweep_exit": 1}"#, status, "").is_ok(),
+            "{status}"
+        );
+        let detail = unsound(unverified, status, "");
+        assert!(detail.starts_with("restoration not shown: "), "{detail}");
+    }
+}
+
+#[test]
+fn a_status_that_carries_no_window_is_judged_as_one_without_that_key() {
+    let flagged = r#"{"no_window": ["cluster-swarm"]}"#;
+    assert!(sound_on("{}", flagged, "").is_ok());
+    assert_eq!(
+        unsound(r#"{"sweep_exit": 1}"#, flagged, ""),
+        "campaign sweep exited 1 and its totals carry none of alarm, no_pass, unreached"
+    );
+    let both = merged(&object(CONTROL.1), &object(flagged));
+    let both = crate::json::line(&Value::Object(both));
+    let sweep = sound_on(CONTROL.0, &both, "").expect("a reach key beside no_window");
+    assert_eq!(reach_keys(&sweep.status), ["unreached"]);
+}
+
+#[test]
 fn an_alarm_a_wide_integer_and_an_entry_that_is_no_object_are_refused() {
     assert_eq!(
         unsound("{}", r#"{"alarm": false}"#, ""),
@@ -612,6 +637,13 @@ fn each_profile_of_the_scenario_is_swept_outside_the_controls_with_runs_and_a_re
         "cluster-broad has 100 runs and 0 replays; a sound sweep ran each profile and replayed a run of it in \
          a fresh process"
     );
+    let unrun =
+        r#"{"profiles": {"cluster-broad": {"runs": 0, "pass": 0, "covered": 0, "reached": null}}}"#;
+    assert_eq!(
+        unsound("{}", unrun, ""),
+        "cluster-broad has 0 runs and 1 replays; a sound sweep ran each profile and replayed a run of it in a \
+         fresh process"
+    );
 }
 
 #[test]
@@ -640,6 +672,16 @@ fn a_scenario_profile_s_suspects_are_of_class_violation_by_key_and_by_listed_lin
         unsound("{}", one, &violations),
         "suspects.jsonl lists 2 suspects of cluster-broad under 'other', and the status counts 1"
     );
+    let keyed = r#"{"profiles": {"cluster-broad": {"suspects": 1, "suspect_keys": {"violation: abc": 1}},
+        "h-one": {"control": false, "runs": 70, "pass": 60, "covered": 0, "caught": 0, "replays": 0,
+            "missed": 0, "next": 70, "suspects": 1, "suspect_keys": {"limit: wall": 1}, "uncredited": {},
+            "reached": {}}}}"#;
+    let listed = format!(
+        "{}{}",
+        lines.suspect("cluster-broad", "violation: abc", "violation", 3),
+        lines.suspect("h-one", "limit: wall", "limit", 4)
+    );
+    assert!(sound_on("{}", keyed, &listed).is_ok());
 }
 
 #[test]

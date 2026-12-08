@@ -2,11 +2,13 @@
 //! `threshold.min_covered_passes` is the covered-pass floor at which the sweep's required-event gate is
 //! armed; `threshold.min_reaching_passes` is 1.
 //!
-//! The verdict is broken when the status lists a profile of the scenario under `unreached` or
-//! `no_pass`; held when each profile of the scenario has the floor of covered passes and a reaching
-//! pass for each counter its table row requires; incomplete when a profile is under the floor and the
-//! status lists none of the scenario's profiles; and invalid otherwise. A control run's row names in
-//! `control.defect` the excused pair its table requires, as `requires-<event>-of-<profile>`.
+//! `decide` returns the first applicable verdict. Invalid: a malformed row, a control label that fails
+//! to match `requires-<event>-of-<profile>`, a scenario profile without a table row, an `unreached`
+//! entry that the profile's counts or the table contradict, and a required event with no reaching
+//! pass that the status of a profile at the floor does not list. Broken: the status lists a profile
+//! of the scenario under `unreached` or `no_pass`, and in a control it lists the planted pair.
+//! Invalid: a reach key names only profiles outside the scenario. Incomplete: a profile of the
+//! scenario is under the floor. Invalid: a control's sweep lists no planted pair. Held otherwise.
 
 use crate::json::{Object, Text};
 use crate::text::text;
@@ -18,20 +20,24 @@ use super::super::core::{
     scenario_profiles,
 };
 use super::shared::{
-    COVERAGE, ROWS, SCOPE, counter, entries, excused, excused_reached, invalid, quoted,
-    quoted_name, quoted_names, reach_counts, sound,
+    COVERAGE, SCOPE, counter, entries, excused, excused_reached, invalid, quoted, quoted_name,
+    quoted_names, reach_counts, sound,
 };
 
+/// The judge of the required-event invariant on a run of a scenario that lists it.
 pub struct Reach;
 
+/// The profile and the event of the excused pair that a control's table requires.
+type Plant = Option<(&'static str, &'static str)>;
+
+/// `planted` reads the row's `control.defect` label, `requires-<event>-of-<profile>`, and gives the
+/// pair as `(profile, event)` in the table's own names. A live run gives `None`.
+///
 /// # Errors
 ///
 /// `planted` returns `INVALID` for a control run whose defect is not the row's `control.defect`, a
 /// label of another form than `requires-<event>-of-<profile>`, and a pair that [`excused`] lacks.
-pub fn planted(
-    row: &Object,
-    evidence: &Evidence,
-) -> Result<Option<(&'static str, &'static str)>, Verdict> {
+fn planted(row: &Object, evidence: &Evidence) -> Result<Plant, Verdict> {
     if evidence.live() {
         return Ok(None);
     }
@@ -54,22 +60,20 @@ pub fn planted(
         let tail = ": control.defect names no pair as requires-<event>-of-<profile>";
         return Err(invalid(text!(id, tail)));
     };
-    let row_of = ROWS.iter().find(|row| **row == profile);
-    let found =
-        excused(profile).and_then(|events| events.iter().find(|excused| **excused == event));
-    match (row_of, found) {
-        (Some(profile), Some(event)) => Ok(Some((*profile, *event))),
-        _ => {
-            let pair = format!(": control.defect plants {profile}: {event}");
-            let tail = ", and the committed table excuses no such pair";
-            Err(invalid(text!(id, pair, tail)))
-        }
-    }
+    let found = excused(profile).and_then(|(name, events)| {
+        let event = events.iter().find(|excused| **excused == event)?;
+        Some((name, *event))
+    });
+    found.map(Some).ok_or_else(|| {
+        let pair = format!(": control.defect plants {profile}: {event}");
+        let tail = ", and the committed table excuses no such pair";
+        invalid(text!(id, pair, tail))
+    })
 }
 
 /// `disagreement` says why the profile's counts or the table contradict an `unreached` entry: the
 /// profile is under the floor, a covered pass reached the event, or the table excuses it.
-pub fn disagreement(reached: u64, armed: bool, required: bool) -> Option<String> {
+fn disagreement(reached: u64, armed: bool, required: bool) -> Option<String> {
     if !armed {
         let rule = "the profile is under the row's covered-pass floor, where the gate is not armed";
         return Some(rule.to_owned());
@@ -84,9 +88,10 @@ pub fn disagreement(reached: u64, armed: bool, required: bool) -> Option<String>
     })
 }
 
-/// `listed` writes one break clause with the profile's planted event first, so a control's detail
-/// starts with `unreached <profile>: <event>`.
-pub fn listed(profile: &str, events: &[Text], plant: Option<(&str, &str)>) -> String {
+/// `listed` writes one break clause. Where `plant` names `profile`, the clause opens with the planted
+/// event, whether or not `events` holds it, so a control's detail starts with
+/// `unreached <profile>: <event>`.
+fn listed(profile: &str, events: &[Text], plant: Plant) -> String {
     let first = plant
         .filter(|(planted, _)| *planted == profile)
         .map(|(_, event)| event);
@@ -99,6 +104,63 @@ pub fn listed(profile: &str, events: &[Text], plant: Option<(&str, &str)>) -> St
         .chain(rest.map(Text::to_string))
         .collect();
     format!("unreached {profile}: {}", named.join(", "))
+}
+
+/// One profile of the scenario with the counts the decision reads. `armed` holds where `covered` is
+/// at least the row's floor.
+struct Swept<'a> {
+    name: &'a str,
+    reached: &'a [u64; COVERAGE.len()],
+    covered: u64,
+    armed: bool,
+}
+
+/// `agreement` holds the `unreached` events the status lists for one profile to that profile's counts
+/// and to its row of the table, which requires `planted` beside the events it does not excuse.
+///
+/// # Errors
+///
+/// `agreement` returns `INVALID` for a listed event that [`disagreement`] contradicts and, for an
+/// armed profile, for a required event with zero reaching passes that `events` lacks.
+fn agreement(profile: &Swept<'_>, events: &[Text], planted: Option<&str>) -> Result<(), Verdict> {
+    let name = profile.name;
+    let excused_here = excused(name).map_or(&[][..], |(_, events)| events);
+    let required = |event: &str| !excused_here.contains(&event) || planted == Some(event);
+    for event in events {
+        let at =
+            counter(event).ok_or_else(|| fault("an unreached event is no coverage counter"))?;
+        let contradiction =
+            disagreement(profile.reached[at], profile.armed, required(COVERAGE[at]));
+        if let Some(contradiction) = contradiction {
+            return Err(invalid(format!(
+                "the status lists {name}: {event} under unreached, and {contradiction}"
+            )));
+        }
+    }
+    if !profile.armed {
+        return Ok(());
+    }
+    let mut omitted = Vec::new();
+    for (at, event) in COVERAGE.into_iter().enumerate() {
+        let listed = events.iter().any(|listed| *listed == event);
+        if required(event) && profile.reached[at] == 0 && !listed {
+            omitted.push(event);
+        }
+    }
+    if let Some(unshown) = omitted.iter().find(|event| planted == Some(**event)) {
+        return Err(invalid(format!(
+            "the control's sweep lists no unreached entry for its planted pair {name}: {unshown}, \
+             which no covered pass reached, so the plant shows no effect"
+        )));
+    }
+    if !omitted.is_empty() {
+        return Err(invalid(format!(
+            "no covered pass of {name} reached {}, which the committed table requires, and the status \
+             lists no unreached entry for it",
+            omitted.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 impl Family for Reach {
@@ -134,72 +196,41 @@ impl Family for Reach {
             return Err(invalid(text!(id, ": the row holds no property text")));
         };
         let plant = planted(row, evidence)?;
-        let profiles = distinct(&scenario_profiles(scenario)?);
-        if let Some(unlisted) = profiles.iter().find(|profile| excused(profile).is_none()) {
+        let names = distinct(&scenario_profiles(scenario)?);
+        if let Some(unlisted) = names.iter().find(|name| excused(name).is_none()) {
             let head = "the committed required-event table has no row for the scenario's profile ";
             return Err(invalid(format!("{head}{unlisted}")));
         }
-        let counts = reach_counts(&sweep.status, &profiles)?;
+        let counts = reach_counts(&sweep.status, &names)?;
         let excused_pairs = excused_reached(&counts);
         let entries = entries(&sweep.status)?;
-        let mut covered = Vec::new();
-        for profile in &profiles {
-            let what = text!("profile ", profile);
-            covered.push(count(held(entries, profile), "covered", &what)?);
+        let mut profiles = Vec::new();
+        for (name, reached) in &counts {
+            let what = text!("profile ", name);
+            let covered = count(held(entries, name), "covered", &what)?;
+            profiles.push(Swept {
+                name,
+                reached,
+                covered,
+                armed: covered >= floor,
+            });
         }
-        for ((profile, reached), covered) in counts.iter().zip(&covered) {
-            let armed = *covered >= floor;
-            let events = sweep.unreached_of(profile).unwrap_or_default();
-            let planted_here = plant
-                .filter(|(name, _)| *name == profile.as_str())
-                .map(|(_, event)| event);
-            let excused_here = excused(profile).unwrap_or_default();
-            let required =
-                |event: &str| !excused_here.contains(&event) || planted_here == Some(event);
-            for event in events {
-                let at = counter(event)
-                    .ok_or_else(|| fault("an unreached event is no coverage counter"))?;
-                let contradiction = disagreement(reached[at], armed, required(COVERAGE[at]));
-                if let Some(contradiction) = contradiction {
-                    return Err(invalid(format!(
-                        "the status lists {profile}: {event} under unreached, and {contradiction}"
-                    )));
-                }
-            }
-            let mut omitted = Vec::new();
-            for (at, event) in COVERAGE.into_iter().enumerate() {
-                let listed = events.iter().any(|listed| *listed == event);
-                if required(event) && reached[at] == 0 && !listed {
-                    omitted.push(event);
-                }
-            }
-            let unshown = omitted.iter().find(|event| planted_here == Some(**event));
-            if let (true, Some(unshown)) = (armed, unshown) {
-                return Err(invalid(format!(
-                    "the control's sweep lists no unreached entry for its planted pair {profile}: \
-                     {unshown}, which no covered pass reached, so the plant shows no effect"
-                )));
-            }
-            if armed && !omitted.is_empty() {
-                return Err(invalid(format!(
-                    "no covered pass of {profile} reached {}, which the committed table requires, and \
-                     the status lists no unreached entry for it",
-                    omitted.join(", ")
-                )));
-            }
+        for profile in &profiles {
+            let events = sweep.unreached_of(profile.name).unwrap_or_default();
+            let planted_here = plant.filter(|(name, _)| *name == profile.name);
+            agreement(profile, events, planted_here.map(|(_, event)| event))?;
         }
         let mut breaks = Vec::new();
         for profile in &profiles {
-            if let Some(events) = sweep.unreached_of(profile) {
-                breaks.push(listed(profile, events, plant));
+            if let Some(events) = sweep.unreached_of(profile.name) {
+                breaks.push(listed(profile.name, events, plant));
             }
         }
-        let unpassed = |profile: &&String| {
-            let named = |name: &Text| *name == profile.as_str();
-            sweep.no_pass.iter().any(named)
-        };
-        let unpassed = profiles.iter().filter(unpassed);
-        breaks.extend(unpassed.map(|profile| format!("no_pass {profile}")));
+        for profile in &profiles {
+            if sweep.no_pass.iter().any(|name| *name == profile.name) {
+                breaks.push(format!("no_pass {}", profile.name));
+            }
+        }
         let shown = |(profile, event): &(&str, &str)| {
             let events = sweep.unreached_of(profile);
             events.is_some_and(|events| events.iter().any(|listed| *listed == *event))
@@ -231,10 +262,10 @@ impl Family for Reach {
                 quoted_names(&sweep.no_pass)
             )));
         }
-        let under = profiles.iter().zip(&covered);
-        let short: Vec<String> = under
-            .filter(|(_, covered)| **covered < floor)
-            .map(|(profile, covered)| format!("{profile} {covered}"))
+        let short: Vec<String> = profiles
+            .iter()
+            .filter(|profile| !profile.armed)
+            .map(|profile| format!("{} {}", profile.name, profile.covered))
             .collect();
         if !short.is_empty() {
             let detail = format!(
@@ -250,11 +281,13 @@ impl Family for Reach {
                  effect"
             )));
         }
-        let mut parts: Vec<Text> = profiles
-            .iter()
-            .zip(&covered)
-            .map(|(profile, covered)| Text::from(format!("{profile} {covered} covered passes")))
-            .collect();
+        let covered = |profile: &Swept<'_>| {
+            Text::from(format!(
+                "{} {} covered passes",
+                profile.name, profile.covered
+            ))
+        };
+        let mut parts: Vec<Text> = profiles.iter().map(covered).collect();
         parts.extend(reached(scenario, evidence, &sweep.status)?);
         let witness = object(held(row, "witness")).and_then(|witness| witness.get("expect"));
         let witness = witness.map_or_else(Text::new, named);
