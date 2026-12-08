@@ -361,6 +361,15 @@ states its rule and the two kinds of change that get no run.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
+The tool `quint-check` is startable while `quint/check.py` stands: with no family registered in the run
+table of `crates/kestrike-tools/src/quint_check/`, its run is the bridge, `run` of
+`crates/kestrike-tools/src/quint_check/bridge.rs`, which starts `python3 quint/check.py` once with the tool's
+operands in the caller's directory and environment, passes the first of SIGINT, SIGTERM and SIGHUP it
+receives to the script's process group, and returns the script's exit, or 128 plus the signal that ended
+it; the output directory and every byte under it are the script's. The `quint` lane starts the runner
+through it, and the Quint judge credits a run recorded under that command alone. The first change that
+registers a family in the run table replaces the bridge by the per-case choice, and the change that deletes
+`quint/check.py` deletes the bridge, as the entry of 2026-12-08 in `docs/DECISIONS.md` states.
 
 ## Rules held twice
 

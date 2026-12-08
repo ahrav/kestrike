@@ -130,10 +130,13 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 0.62.1 under `QUINT_HOME/apalache-dist-0.62.1`:
 
 ```sh
-python3 quint/check.py --quint "$(command -v quint)" --workers 8
+bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
-The lane, `bash scripts/rust-lane.sh quint`, installs the pinned tools itself.
+The tool `quint-check` starts `python3 quint/check.py` with the operands it
+is given and returns the script's exit; the script writes the output
+directory. The lane, `bash scripts/rust-lane.sh quint`, installs the pinned
+tools itself and starts the runner through the same command.
 
 ### Registry, counts and the recipe step
 
@@ -172,7 +175,7 @@ the pin changes, with the pinned tools and worker count and an output
 directory that does not exist yet:
 
 ```sh
-python3 quint/check.py --quint BIN --workers 8 --case NAME --output DIR
+bash scripts/tool.sh quint-check --quint BIN --workers 8 --case NAME --output DIR
 ```
 
 The case's distinct count is the second element of its `states` in

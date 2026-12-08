@@ -4500,8 +4500,8 @@ class LaneCancellation(unittest.TestCase):
         python = ('  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;\n'
                   '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
                   '  "scripts/judge-quint.py identity") exit 0 ;;\n'
-                  '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
-        step, root = self.checker_lane(["quint", "1"], python, HOME=str(home))
+                  '  *"quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
+        step, root = self.checker_lane(["quint", "1"], python, HOME=str(home), RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")), CARGO_HOME=os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")))
         self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
         self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")

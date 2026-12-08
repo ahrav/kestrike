@@ -4,6 +4,8 @@
 //! The recorded names identify the runner by its blob. A change confined to a family module can leave
 //! its recording stale until registration brings that family's generated names into the comparison.
 
+#[cfg(target_os = "linux")]
+pub mod bridge;
 mod case;
 mod dispatch;
 pub mod forms;

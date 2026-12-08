@@ -149,8 +149,7 @@ class JudgeQuint(unittest.TestCase):
                       "install": {"sha256": EXPECTED["quint"]["install"], "files": 4678}},
             "models": dict(MODEL_DIGESTS),
         }
-        self.argv = ["/usr/bin/python3", "quint/check.py", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
-                     "--output", str(self.evidence / "quint")]
+        self.argv = ["bash", "scripts/tool.sh", "quint-check", "--quint", QUINT, "--workers", str(EXPECTED["workers"]), "--output", str(self.evidence / "quint")]
         self.results = {name: self.result(case) for name, case in CASES.items()}
         self.exit = 0
         self.runtime = f'openjdk version "{EXPECTED["java"]["version"]}" 2026-08-18 LTS\n'
@@ -684,13 +683,13 @@ class JudgeQuint(unittest.TestCase):
         self.refused(judge_quint.TOOL_FAILURE, "changed since the identity")
 
     def test_another_command_is_a_tool_failure(self):
-        for change in (lambda argv: argv.__setitem__(0, "/usr/bin/python2"), lambda argv: argv.__setitem__(3, "/opt/other/quint"),
-                       lambda argv: argv.__setitem__(5, "1"), lambda argv: argv.__setitem__(7, "/tmp/elsewhere"),
-                       lambda argv: argv.append("--case")):
-            with self.subTest(change=change):
+        for start, stop, words in ((0, 1, ["/bin/bash"]), (0, 1, ["/bin/sh"]), (0, 3, ["/usr/bin/python3", "quint/check.py"]), (1, 2, ["tool.sh"]),
+                                   (2, 3, ["judge-quint"]), (1, 2, []), (4, 5, ["/opt/other/quint"]), (6, 7, ["1"]), (8, 9, ["/tmp/elsewhere"]),
+                                   (9, 9, ["--case"])):
+            with self.subTest(start=start, words=words):
                 self.setUp()
-                change(self.argv)
-                self.refused(judge_quint.TOOL_FAILURE, "runner command differs")
+                self.argv[start:stop] = words
+                self.refused(judge_quint.TOOL_FAILURE, "runner command differs") if words != ["/bin/bash"] else self.assertTrue(self.judge()["credited"])
 
     def test_an_interrupted_run_is_incomplete(self):
         for code in judge_quint.INTERRUPTED:
@@ -1604,7 +1603,7 @@ def shard_artifact(producer, artifact, index, names, run, revision):
     (producer / "quint.txt").write_text("".join(f"PASS {name}\n" for name in names))
     (producer / "quint.exit").write_text("0\n")
     (producer / "quint.argv").write_text("\n".join(
-        ["python3", "quint/check.py", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
+        ["bash", "scripts/tool.sh", "quint-check", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
          "--output", str(producer / "quint"), *(arg for name in names for arg in ("--case", name))]) + "\n")
     producer.rename(artifact)
 
