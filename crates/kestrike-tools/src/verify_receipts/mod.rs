@@ -31,8 +31,6 @@ mod lane;
 mod lane_listings;
 mod models;
 mod module_walk;
-#[cfg(target_os = "linux")]
-mod peak;
 mod policy;
 mod ratchet;
 mod records;
@@ -84,8 +82,6 @@ pub use lane::{
 pub use lane_listings::{LaneJudge, libtest_roots};
 pub use models::{Models, model_gap};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
-#[cfg(target_os = "linux")]
-pub use peak::peak_gap;
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub use regression::Regressions;
