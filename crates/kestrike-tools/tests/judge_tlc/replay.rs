@@ -943,6 +943,9 @@ fn record() {
     recorded.insert("commit", text(BASE));
     recorded.insert("blob", text(BLOB));
     recorded.insert("script", text(SCRIPT));
+    let mut blobs = Object::new();
+    blobs.insert(SCRIPT, text(BLOB));
+    recorded.insert("blobs", Value::Object(blobs));
     recorded.insert("python", text(&python_release()));
     recorded.insert(
         "command",
