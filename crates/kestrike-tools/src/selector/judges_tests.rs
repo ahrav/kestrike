@@ -1,0 +1,894 @@
+//! These tests check the listing judges and the run judges against the rows of `judges_recorded.json`.
+//! Its head names the commit, the interpreter, the machine, the recorder's command with its program,
+//! and each file the recorder loaded with its blob. `inventories` holds each inventory a row names:
+//! `declared` is the checkout's declared inventory, `small` is a declared inventory of two crates, and
+//! each other is `small` with one change, `small` before its ignores are declared, or an empty list.
+//! The tables `listing`, `run`, `filter`, `loom` and `sweep` hold
+//! the rows of the listing judges, [`judge_run`], [`check_scoped_filter`], [`loom_summaries`] and
+//! [`judge_sweep`]. A row names its rule, its inputs and the recorded result under `script`: the value
+//! returned, a refusal's code, reason and report, or the class of the exception raised. A refusal's
+//! report that holds an integer of more digits than the recorder writes stands as `unwritable`. A row
+//! whose result differs from the judge's says how under `stated`.
+//!
+//! [`unpacked`] replaces each integer item of a list by the string at that index of [`NAMES`], the
+//! sorted distinct strings that stand as list items anywhere in `inventories.declared` or in `names`.
+//! A row's `run` is the run's text, or a list of parts: a string, or an object of one outcome word with
+//! the names of its outcome lines. A row's `judged` names the `listing` row whose returned report and
+//! identities it takes, and a filter row's `ran` names the `run` row whose returned report it takes.
+
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use super::{
+    MIRI_SELECTIONS, SCOPED, check_scoped_filter, judge_asan, judge_loom, judge_miri,
+    judge_ordinary, judge_qualified, judge_run, judge_scoped, judge_sweep, loom_summaries,
+};
+use crate::json::{self, Integer, Object, Value};
+use crate::selector::{
+    EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Identities, Identity, Listing, Reported,
+    Summary, TOOL_FAILURE, ZERO_SELECTION, parse_summaries,
+};
+use crate::text::Text;
+
+static RECORDED: LazyLock<Value> = LazyLock::new(|| {
+    json::parse_unique(include_str!("judges_recorded.json")).expect("the recorded document is JSON")
+});
+
+static NAMES: LazyLock<Vec<Text>> = LazyLock::new(|| {
+    let mut names = BTreeSet::new();
+    listed_strings(at(at(&RECORDED, "inventories"), "declared"), &mut names);
+    listed_strings(at(&RECORDED, "names"), &mut names);
+    names.into_iter().collect()
+});
+
+fn listed_strings(value: &Value, found: &mut BTreeSet<Text>) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                match item {
+                    Value::String(name) => {
+                        found.insert(name.clone());
+                    }
+                    other => listed_strings(other, found),
+                }
+            }
+        }
+        Value::Object(object) => {
+            for (_, member) in object.iter() {
+                listed_strings(member, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn unpacked(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| match item {
+                    Value::Integer(at) => Value::String(NAMES[index(at)].clone()),
+                    other => unpacked(other),
+                })
+                .collect(),
+        ),
+        Value::Object(object) => {
+            let mut members = Object::new();
+            for (key, member) in object.iter() {
+                members.insert(key.clone(), unpacked(member));
+            }
+            Value::Object(members)
+        }
+        other => other.clone(),
+    }
+}
+
+fn index(integer: &Integer) -> usize {
+    integer.to_string().parse().expect("an index fits in usize")
+}
+
+fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
+    member(value, key).unwrap_or_else(|| panic!("{key} in {value:?}"))
+}
+
+fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    let Value::Object(object) = value else {
+        panic!("an object, not {value:?}");
+    };
+    object.get(key)
+}
+
+const TABLES: [&str; 5] = ["listing", "run", "filter", "loom", "sweep"];
+
+static ROWS: LazyLock<Object> = LazyLock::new(|| {
+    let mut tables = Object::new();
+    for table in TABLES {
+        tables.insert(table, unpacked(at(&RECORDED, table)));
+    }
+    tables
+});
+
+fn text_of(value: &Value) -> &Text {
+    let Value::String(text) = value else {
+        panic!("a text, not {value:?}");
+    };
+    text
+}
+
+fn str_of(value: &Value) -> &str {
+    text_of(value).to_str().expect("a text of scalar values")
+}
+
+fn array(value: &Value) -> &[Value] {
+    let Value::Array(items) = value else {
+        panic!("an array, not {value:?}");
+    };
+    items
+}
+
+fn object(value: &Value) -> &Object {
+    let Value::Object(object) = value else {
+        panic!("an object, not {value:?}");
+    };
+    object
+}
+
+fn rows(table: &str) -> &'static [Value] {
+    array(ROWS.get(table).expect("a table of the document"))
+}
+
+fn row(table: &str, name: &str) -> &'static Value {
+    rows(table)
+        .iter()
+        .find(|row| *text_of(at(row, "name")) == name)
+        .unwrap_or_else(|| panic!("the recorded document holds the row {name} of {table}"))
+}
+
+fn inventory(row: &Value) -> &'static Value {
+    at(at(&RECORDED, "inventories"), str_of(at(row, "inventory")))
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    let names = array(value).iter();
+    names.map(|name| str_of(name).to_owned()).collect()
+}
+
+fn texts(value: &Value) -> Vec<Text> {
+    array(value)
+        .iter()
+        .map(|name| text_of(name).clone())
+        .collect()
+}
+
+fn listing_of(value: &Value) -> Listing {
+    let targets = array(value).iter().map(|target| {
+        let [name, names] = array(target) else {
+            panic!("a target and its names, not {target:?}");
+        };
+        (str_of(name).to_owned(), strings(names))
+    });
+    targets.collect()
+}
+
+fn identities_of(value: &Value) -> Identities {
+    let identities = array(value).iter().map(|identity| {
+        let [key, runnable, ignored] = array(identity) else {
+            panic!("a key with its runnable and its ignored names, not {identity:?}");
+        };
+        let identity = Identity {
+            runnable: strings(runnable).into_iter().collect(),
+            ignored: strings(ignored).into_iter().collect(),
+        };
+        (str_of(key).to_owned(), identity)
+    });
+    identities.collect()
+}
+
+/// `run_text` joins the parts of a row's `run`; an object part gives the line `test <name> ... <word>`
+/// for each name under each of its words.
+fn run_text(row: &Value) -> Text {
+    let run = at(row, "run");
+    let Value::Array(parts) = run else {
+        return text_of(run).clone();
+    };
+    let mut text = Text::new();
+    for part in parts {
+        match part {
+            Value::String(lines) => text.push_text(lines),
+            outcomes => {
+                for (word, names) in object(outcomes).iter() {
+                    for name in array(names) {
+                        text.push_str("test ");
+                        text.push_text(text_of(name));
+                        text.push_str(" ... ");
+                        text.push_text(word);
+                        text.push_str("\n");
+                    }
+                }
+            }
+        }
+    }
+    text
+}
+
+fn string(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+fn names(names: &BTreeSet<String>) -> Value {
+    Value::Array(names.iter().map(|name| string(name)).collect())
+}
+
+fn returned(value: Value) -> Value {
+    let mut out = Object::new();
+    out.insert("returns", value);
+    Value::Object(out)
+}
+
+/// `stopped` writes a refusal as `{"refused": {"code", "reason", "report"}}` and a fault as
+/// `{"fault": <sentence>}`.
+fn stopped(reported: &Reported) -> Value {
+    let mut out = Object::new();
+    match &reported.error {
+        Error::Refused(refusal) => {
+            let code =
+                u64::try_from(refusal.code()).expect("a refusal's code is no negative number");
+            let mut refused = Object::new();
+            refused.insert("code", Value::Integer(Integer::from(code)));
+            refused.insert("reason", Value::String(refusal.reason().clone()));
+            refused.insert("report", Value::Object(reported.report.clone()));
+            out.insert("refused", Value::Object(refused));
+        }
+        Error::Fault(sentence) => out.insert("fault", Value::String(sentence.clone())),
+    }
+    Value::Object(out)
+}
+
+fn written<T>(result: Result<T, Reported>, value: impl FnOnce(T) -> Value) -> Value {
+    match result {
+        Ok(found) => returned(value(found)),
+        Err(reported) => stopped(&reported),
+    }
+}
+
+fn selection(report: Object, identities: &Identities) -> Value {
+    let identities = identities.iter().map(|(key, identity)| {
+        Value::Array(vec![
+            string(key),
+            names(&identity.runnable),
+            names(&identity.ignored),
+        ])
+    });
+    let mut out = Object::new();
+    out.insert("report", Value::Object(report));
+    out.insert("identities", Value::Array(identities.collect()));
+    Value::Object(out)
+}
+
+fn summary(summary: &Summary) -> Value {
+    let count = |count: &Integer| Value::Integer(count.clone());
+    let listed = |names: &[String]| Value::Array(names.iter().map(|name| string(name)).collect());
+    let mut out = Object::new();
+    out.insert("lines", Value::Integer(Integer::from(summary.lines())));
+    out.insert("passed", count(summary.passed()));
+    out.insert("failed", count(summary.failed()));
+    out.insert("ignored", count(summary.ignored()));
+    out.insert("filtered", count(summary.filtered()));
+    out.insert("ok", listed(summary.ok()));
+    out.insert("FAILED", listed(summary.failed_names()));
+    out.insert("ignored_names", listed(summary.ignored_names()));
+    Value::Object(out)
+}
+
+fn judged_listing(row: &Value) -> Value {
+    let held = inventory(row);
+    let (listing, ignored) = (
+        listing_of(at(row, "listing")),
+        listing_of(at(row, "ignored")),
+    );
+    let result = match str_of(at(row, "judge")) {
+        "loom" => judge_loom(held, text_of(at(row, "module")), &listing, &ignored),
+        "ordinary" => {
+            let entry = match at(row, "entry") {
+                Value::Null => None,
+                key => Some(at(held, str_of(key))),
+            };
+            let arch = match at(row, "arch") {
+                Value::Null => None,
+                arch => Some(str_of(arch)),
+            };
+            let (crates, targets) = (texts(at(row, "crates")), texts(at(row, "targets")));
+            judge_ordinary(held, &crates, &targets, &listing, &ignored, entry, arch)
+        }
+        "asan" => judge_asan(held, &listing, &ignored),
+        "miri" => judge_miri(held, &listing, &ignored, &texts(at(row, "selection"))),
+        "scoped" => judge_scoped(held, str_of(at(row, "cfg")), &listing, &ignored),
+        "qualified" => judge_qualified(held, text_of(at(row, "lane")), &listing, &ignored),
+        other => panic!("no listing judge is named {other}"),
+    };
+    written(result, |(report, identities)| {
+        selection(report, &identities)
+    })
+}
+
+/// `judged_of` returns the report and the identities a row takes: those the `listing` row under its
+/// `judged` returned, or its own `report` and `identities`.
+fn judged_of(row: &Value) -> (Object, Identities) {
+    let source = match member(row, "judged") {
+        Some(name) => at(at(self::row("listing", str_of(name)), "script"), "returns"),
+        None => row,
+    };
+    let identities = member(source, "identities").map(identities_of);
+    (
+        object(at(source, "report")).clone(),
+        identities.unwrap_or_default(),
+    )
+}
+
+fn integer(value: &Value) -> &Integer {
+    let Value::Integer(integer) = value else {
+        panic!("an integer, not {value:?}");
+    };
+    integer
+}
+
+fn judged_run(row: &Value) -> Value {
+    let (report, identities) = judged_of(row);
+    let summaries = parse_summaries(&run_text(row)).expect("the row's run parses");
+    let unfiltered = *at(row, "unfiltered") == Value::Bool(true);
+    let exit = integer(at(row, "exit"));
+    let result = match member(row, "module") {
+        Some(module) => loom_summaries(&summaries, text_of(module), &report)
+            .and_then(|summaries| judge_run(report, &identities, &summaries, exit, unfiltered)),
+        None => judge_run(report, &identities, &summaries, exit, unfiltered),
+    };
+    written(result, Value::Object)
+}
+
+fn judged_filter(row: &Value) -> Value {
+    let report = match member(row, "ran") {
+        Some(name) => at(at(self::row("run", str_of(name)), "script"), "returns"),
+        None => at(row, "report"),
+    };
+    written(check_scoped_filter(object(report)), |()| Value::Null)
+}
+
+fn judged_loom(row: &Value) -> Value {
+    let (report, _) = judged_of(row);
+    let summaries = parse_summaries(&run_text(row)).expect("the row's run parses");
+    let result = loom_summaries(&summaries, text_of(at(row, "module")), &report);
+    written(result, |summaries| {
+        let mut out = Object::new();
+        for (module, found) in &summaries {
+            out.insert(module.as_str(), summary(found));
+        }
+        Value::Object(out)
+    })
+}
+
+fn judged_sweep(row: &Value) -> Value {
+    let (report, identities) = judged_of(row);
+    let (seeds, exit) = (integer(at(row, "seeds")), integer(at(row, "exit")));
+    let result = judge_sweep(&run_text(row), seeds, report, &identities, exit);
+    written(result, Value::Object)
+}
+
+fn judged(table: &str, row: &Value) -> Value {
+    match table {
+        "listing" => judged_listing(row),
+        "run" => judged_run(row),
+        "filter" => judged_filter(row),
+        "loom" => judged_loom(row),
+        "sweep" => judged_sweep(row),
+        other => panic!("no table is named {other}"),
+    }
+}
+
+fn has(value: &Value, key: &str) -> bool {
+    member(value, key).is_some()
+}
+
+/// For each row of `table` under `rule` that neither states a difference nor records a raised
+/// exception, `holds` calls `shape` on the recorded result and asserts that the judge's written result
+/// equals it. It returns the count of rows compared.
+fn holds(table: &str, rule: &str, shape: impl Fn(&Value)) -> usize {
+    let mut compared = 0;
+    for row in rows(table) {
+        let script = at(row, "script");
+        if str_of(at(row, "rule")) != rule || has(row, "stated") || has(script, "raised") {
+            continue;
+        }
+        shape(script);
+        let name = str_of(at(row, "name"));
+        assert_eq!(judged(table, row), *script, "the row {name} of {table}");
+        compared += 1;
+    }
+    compared
+}
+
+fn returns(script: &Value) {
+    assert!(has(script, "returns"), "{script:?}");
+}
+
+fn refused_with(code: i32, words: &'static str) -> impl Fn(&Value) {
+    move |script| {
+        let refused = at(script, "refused");
+        let code = Integer::from(u64::try_from(code).expect("a code"));
+        assert_eq!(*at(refused, "code"), Value::Integer(code));
+        let reason = str_of(at(refused, "reason"));
+        assert!(reason.contains(words), "{reason:?} holds {words:?}");
+    }
+}
+
+/// The rules of each table, each with the count of its rows; every rule stands in a case below.
+const RULES: [(&str, &str, usize); 35] = [
+    ("listing", "credit", 17),
+    ("listing", "unknown", 5),
+    ("listing", "zero", 11),
+    ("listing", "targets", 14),
+    ("listing", "capture", 5),
+    ("listing", "tests", 4),
+    ("listing", "ignores", 12),
+    ("listing", "one target", 4),
+    ("listing", "unbuilt", 7),
+    ("listing", "witnesses", 9),
+    ("listing", "side", 6),
+    ("listing", "shape", 25),
+    ("listing", "committed", 33),
+    ("run", "committed", 28),
+    ("run", "credit", 10),
+    ("run", "summaries", 9),
+    ("run", "counts", 7),
+    ("run", "outcomes", 9),
+    ("run", "exit", 4),
+    ("run", "witnesses", 4),
+    ("run", "shape", 11),
+    ("filter", "committed", 8),
+    ("filter", "filter", 8),
+    ("filter", "shape", 5),
+    ("loom", "committed", 18),
+    ("loom", "loom", 7),
+    ("loom", "shape", 6),
+    ("sweep", "committed", 1),
+    ("sweep", "credit", 4),
+    ("sweep", "seeds", 11),
+    ("sweep", "markers", 8),
+    ("sweep", "blocks", 9),
+    ("sweep", "exit", 3),
+    ("sweep", "witnesses", 5),
+    ("sweep", "shape", 7),
+];
+
+fn count(table: &str, rule: &str) -> usize {
+    RULES
+        .iter()
+        .find(|(of, name, _)| *of == table && *name == rule)
+        .map(|(_, _, rows)| *rows)
+        .unwrap_or_else(|| panic!("the rule {rule} of {table}"))
+}
+
+#[test]
+fn each_recorded_row_stands_under_a_rule_with_a_case() {
+    for table in TABLES {
+        for row in rows(table) {
+            let (rule, name) = (str_of(at(row, "rule")), str_of(at(row, "name")));
+            assert!(
+                RULES
+                    .iter()
+                    .any(|(of, held, _)| *of == table && *held == rule),
+                "the row {name} of {table} stands under {rule}"
+            );
+        }
+    }
+    for (table, rule, expected) in RULES {
+        let found = rows(table)
+            .iter()
+            .filter(|row| str_of(at(row, "rule")) == rule);
+        assert_eq!(found.count(), expected, "the rule {rule} of {table}");
+    }
+}
+
+#[test]
+fn the_head_names_the_recorder_s_command_and_each_file_it_loaded() {
+    let head = at(&RECORDED, "recorded");
+    assert_eq!(str_of(at(head, "commit")).len(), 40);
+    let command = strings(at(head, "command"));
+    assert_eq!(command[..5], ["python3", "-I", "-B", "-c", "<program>"]);
+    assert_eq!(command[5], str_of(at(head, "commit")));
+    assert!(str_of(at(head, "program")).contains("judge_sweep"));
+    let loaded = array(at(head, "loaded"));
+    assert_eq!(loaded.len(), 4);
+    for file in loaded {
+        assert!(!str_of(at(file, "path")).is_empty());
+        assert_eq!(str_of(at(file, "blob")).len(), 40);
+    }
+}
+
+fn all(table: &str, rule: &str, shape: impl Fn(&Value)) {
+    assert_eq!(holds(table, rule, shape), count(table, rule));
+}
+
+fn either(script: &Value) {
+    assert!(
+        has(script, "returns") || has(script, "refused"),
+        "{script:?}"
+    );
+}
+
+fn no_report(script: &Value) {
+    assert!(object(at(at(script, "refused"), "report")).is_empty());
+}
+
+#[test]
+fn a_listing_that_holds_its_declaration_returns_its_report_and_identities() {
+    all("listing", "credit", returns);
+    let credited = at(
+        at(row("listing", "every crate of the inventory"), "script"),
+        "returns",
+    );
+    let keys: Vec<&Text> = array(at(credited, "identities"))
+        .iter()
+        .map(|identity| text_of(&array(identity)[0]))
+        .collect();
+    let targets: Vec<&Text> = object(at(credited, "report"))
+        .iter()
+        .map(|(target, _)| target)
+        .collect();
+    assert_eq!(keys, targets);
+}
+
+#[test]
+fn the_committed_inventory_s_listings_are_judged_as_recorded() {
+    all("listing", "committed", either);
+    let whole = at(row("listing", "the committed ordinary cfg"), "script");
+    let targets = object(at(at(whole, "returns"), "report")).len();
+    let declared = object(at(
+        inventory(row("listing", "the committed ordinary cfg")),
+        "ordinary",
+    ))
+    .iter()
+    .map(|(_, declared)| array(at(declared, "targets")).len());
+    assert_eq!(targets, declared.sum::<usize>());
+}
+
+#[test]
+fn a_module_a_crate_or_a_target_outside_the_inventory_is_a_tool_failure_without_a_report() {
+    all("listing", "unknown", |script| {
+        refused_with(TOOL_FAILURE, " not ")(script);
+        no_report(script);
+    });
+}
+
+#[test]
+fn a_listing_without_a_runnable_test_is_a_zero_selection() {
+    all("listing", "zero", refused_with(ZERO_SELECTION, " no "));
+}
+
+#[test]
+fn a_listing_of_other_targets_than_the_declared_ones_is_an_inventory_mismatch() {
+    all("listing", "targets", refused_with(INVENTORY_MISMATCH, ""));
+}
+
+#[test]
+fn an_ignored_listing_without_a_listed_target_is_a_tool_failure() {
+    let words = "the --ignored listing lacks targets ";
+    all("listing", "capture", refused_with(TOOL_FAILURE, words));
+}
+
+#[test]
+fn a_listing_holds_each_declared_or_selected_test() {
+    all(
+        "listing",
+        "tests",
+        refused_with(INVENTORY_MISMATCH, " tests "),
+    );
+}
+
+#[test]
+fn the_listed_ignores_equal_the_declared_ignores_and_are_listed() {
+    all("listing", "ignores", |script| {
+        refused_with(INVENTORY_MISMATCH, "")(script);
+        let reason = str_of(at(at(script, "refused"), "reason"));
+        let phrases = [
+            " ignores undeclared tests ",
+            " declares ignores absent from the --ignored listing ",
+            " ignores tests absent from the --list listing ",
+        ];
+        assert!(
+            phrases.iter().any(|phrase| reason.contains(phrase)),
+            "{reason}"
+        );
+    });
+}
+
+#[test]
+fn a_test_that_two_unit_test_targets_list_is_an_inventory_mismatch() {
+    let words = " are listed by more than one target, ";
+    all(
+        "listing",
+        "one target",
+        refused_with(INVENTORY_MISMATCH, words),
+    );
+}
+
+#[test]
+fn a_build_for_an_architecture_is_judged_without_its_unbuilt_modules() {
+    all("listing", "unbuilt", either);
+    let built = at(row("listing", "a listing built for aarch64"), "script");
+    let witnesses = at(at(at(at(built, "returns"), "report"), "alpha"), "witnesses");
+    assert!(has(at(witnesses, "runnable_modules"), "core"));
+    assert!(!has(at(witnesses, "runnable_modules"), "isa::x86"));
+}
+
+#[test]
+fn each_required_module_and_control_is_runnable() {
+    all("listing", "witnesses", either);
+}
+
+#[test]
+fn a_selection_lies_on_its_lane_s_side_of_the_ignores() {
+    all(
+        "listing",
+        "side",
+        refused_with(INVENTORY_MISMATCH, " lists no "),
+    );
+}
+
+fn mismatch(words: &'static str) -> impl Fn(&Value) {
+    refused_with(EXECUTION_MISMATCH, words)
+}
+
+#[test]
+fn a_run_that_executes_its_listing_returns_the_report_with_its_counts() {
+    all("run", "credit", returns);
+    all("run", "committed", returns);
+}
+
+#[test]
+fn each_listed_target_reports_its_summary_and_no_other_target_reports_one() {
+    all("run", "summaries", mismatch(""));
+}
+
+#[test]
+fn a_run_s_counts_equal_the_listing_s() {
+    all("run", "counts", mismatch(""));
+}
+
+#[test]
+fn a_run_s_outcome_lines_name_the_identity_s_tests() {
+    all("run", "outcomes", mismatch("alpha "));
+}
+
+#[test]
+fn a_run_s_exit_code_is_judged_behind_its_targets() {
+    all("run", "exit", mismatch(""));
+    let short = at(
+        row("run", "a target short of a test in a run that exits 101"),
+        "script",
+    );
+    mismatch("beta executed 0 of 1 runnable tests")(short);
+}
+
+#[test]
+fn a_run_counts_the_tests_it_executed_under_each_required_module() {
+    all("run", "witnesses", either);
+    let run = at(row("run", "a run of every crate"), "script");
+    let witnesses = at(at(at(run, "returns"), "alpha"), "witnesses");
+    assert_eq!(
+        at(witnesses, "executed_modules"),
+        at(witnesses, "runnable_modules")
+    );
+}
+
+#[test]
+fn a_scoped_run_filters_out_every_listed_test_outside_its_selection() {
+    all("filter", "filter", either);
+    all("filter", "committed", |script| {
+        assert_eq!(*at(script, "returns"), Value::Null);
+    });
+}
+
+#[test]
+fn a_loom_run_holds_one_summary_of_the_module_s_binary() {
+    all("loom", "committed", returns);
+    all("loom", "loom", either);
+    let words = "a loom run needs one summary from alpha, found ";
+    let refused = rows("loom")
+        .iter()
+        .filter(|row| str_of(at(row, "rule")) == "loom" && has(at(row, "script"), "refused"));
+    for row in refused {
+        mismatch(words)(at(row, "script"));
+    }
+}
+
+#[test]
+fn a_sweep_that_runs_each_seed_once_in_order_returns_the_executions_of_every_seed() {
+    all("sweep", "credit", returns);
+    all("sweep", "committed", returns);
+    let swept = at(row("sweep", "a sweep of the committed kernels"), "script");
+    let counts = at(at(swept, "returns"), "kestrike");
+    assert_eq!(*at(counts, "seeds"), Value::Integer(Integer::from(64u64)));
+    assert_eq!(
+        *at(counts, "executed"),
+        Value::Integer(Integer::from(192u64))
+    );
+}
+
+#[test]
+fn a_sweep_s_seeds_run_from_zero_to_the_declared_count() {
+    all("sweep", "seeds", either);
+}
+
+#[test]
+fn a_sweep_stops_at_an_unsupported_operation_or_a_failing_seed() {
+    all("sweep", "markers", either);
+    let named = row(
+        "sweep",
+        "a failing seed line that names an unsupported operation",
+    );
+    refused_with(TOOL_FAILURE, "the interpreter met an FAILING SEED: 7")(at(named, "script"));
+}
+
+#[test]
+fn each_seed_of_a_sweep_is_judged_as_one_run_of_the_selection() {
+    all("sweep", "blocks", mismatch(""));
+    all("sweep", "exit", mismatch(""));
+}
+
+#[test]
+fn a_sweep_s_report_holds_the_modules_its_seeds_executed() {
+    all("sweep", "witnesses", either);
+    let refused = at(
+        row("sweep", "witnesses in the refusal of the second seed"),
+        "script",
+    );
+    let report = at(at(refused, "refused"), "report");
+    assert!(has(
+        at(at(report, "alpha"), "witnesses"),
+        "executed_modules"
+    ));
+    let first = at(
+        row("sweep", "witnesses in the refusal of the first seed's run"),
+        "script",
+    );
+    let report = at(at(first, "refused"), "report");
+    assert!(!has(
+        at(at(report, "alpha"), "witnesses"),
+        "executed_modules"
+    ));
+}
+
+/// The fault of each row of the rule `shape` but one, as `table|row|sentence`. The row's recorded
+/// result is a raised exception, or a value or a refusal from which the row states the difference.
+const FAULTS: &str = r"listing|a loom judgment of an inventory that is a list|the inventory is no object
+listing|a loom judgment without the loom cfg|the inventory holds no loom
+listing|a loom module without tests|loom module a_model holds no tests
+listing|a loom module without a target|loom module a_model holds no target
+listing|a loom module before its ignores are declared|loom module a_model holds no ignored
+listing|an ordinary judgment without the ordinary cfg|the inventory holds no ordinary
+listing|a crate before its ignores are declared|crate alpha holds no ignored
+listing|a crate that is null|crate beta is no object
+listing|required witnesses without modules|the required entry of alpha_net holds no modules
+listing|a target's ignores that are a number|the ignores of alpha are no list of strings
+listing|unit test targets that are null|the unit_tests of crate alpha are no list of strings
+listing|an entry whose ignores are a list|the entry's ignored map is no object
+listing|an asan judgment without the asan entry|the inventory holds no asan
+listing|a miri judgment without the miri cfg|the inventory holds no miri
+listing|a miri target that is a list|the miri target is no string
+listing|the miri cfg before its ignores are declared|the miri cfg holds no ignored
+listing|a cfg outside the scoped cfgs|no scoped cfg is named miri
+listing|a qemu entry without a crate|the qemu entry holds no crate
+listing|a lane the inventory lacks|the inventory holds no qualified lane lane-absent
+listing|a fuzz lane|qualified lane fuzz-smoke holds no crate
+listing|a lane whose crate the inventory lacks|the inventory holds no crate zeta
+listing|a loom module whose tests are a string|the tests of loom module a_model are no list of strings
+listing|a loom module whose name holds a lone surrogate|the name '\ud800' holds a lone surrogate, which no identity or summary names
+listing|the committed fuzz lane fuzz-smoke|qualified lane fuzz-smoke holds no crate
+listing|the committed fuzz lane fuzz|qualified lane fuzz holds no crate
+run|counts that are a list|the report's entry of alpha is no object
+run|counts without a runnable count|the report's entry of alpha holds no runnable
+run|counts without a declared_ignored count|the report's entry of alpha holds no declared_ignored
+run|a target the identities lack|the identities name no target alpha
+run|witnesses without runnable_modules|the witnesses entry of alpha holds no runnable_modules
+run|witnesses that are null|the witnesses entry of alpha is no object
+run|runnable_modules that are a number|the runnable_modules of alpha name no modules
+run|runnable_modules that hold a null|the runnable_modules of alpha are no list of strings
+run|a runnable count that is a float|the runnable count of alpha is no integer
+run|a declared_ignored count that is false|the declared_ignored count of alpha is no integer
+run|a passed count of 4300 digits beside a failed test|the passed and failed counts of alpha sum past 4300 digits
+filter|filter counts without a selected count|the report's entry of alpha holds no selected
+filter|filter counts without a filtered count|the report's entry of alpha holds no filtered
+filter|filter counts that are a list|the report's entry of alpha is no object
+filter|a listed count that is a string|the listed count of alpha is no integer
+filter|a filtered count that is a float|the filtered count of alpha is no integer
+loom|a target that is a number|the target of a_model is no string
+loom|a report without the module|the report holds no module b_model
+loom|a module's counts without a target|the report's entry of a_model holds no target
+loom|a module's counts that are null|the report's entry of a_model is no object
+loom|a target that is a list|the target of a_model is no string
+loom|a module named by a lone surrogate|the name '\ud800' holds a lone surrogate, which no identity or summary names
+sweep|a sweep of an empty report|the report names no target
+sweep|a sweep of counts that are a list|the report's entry of alpha is no object
+sweep|a sweep of counts that are a number|the report's entry of alpha is no object
+sweep|no seed run on counts that are a list|the report's entry of alpha is no object
+sweep|a sweep of a target the identities lack|the identities name no target alpha
+sweep|a seed of 4301 digits|a seed of the run reads as no integer: a string of 4301 digits passes the limit of 4300 for integer conversion";
+
+/// The row of the rule `shape` for which the judge returns a refusal.
+const UNBUILT_SEEDS: &str = "a declared count of seeds past the size of a list";
+
+#[test]
+fn a_value_the_judge_cannot_read_is_a_fault() {
+    let mut faulted = 0;
+    for line in FAULTS.lines() {
+        let [table, name, sentence] = line.split('|').collect::<Vec<_>>()[..] else {
+            panic!("a table, a row and a sentence, not {line}");
+        };
+        let row = row(table, name);
+        assert_eq!(str_of(at(row, "rule")), "shape", "{name}");
+        let script = at(row, "script");
+        assert_eq!(
+            has(script, "raised"),
+            !has(row, "stated"),
+            "the row {name} of {table} states each difference from a result the script computes"
+        );
+        let mut fault = Object::new();
+        fault.insert("fault", string(sentence));
+        assert_eq!(judged(table, row), Value::Object(fault), "{name}");
+        faulted += 1;
+    }
+    let shaped: usize = TABLES.iter().map(|table| count(table, "shape")).sum();
+    assert_eq!(faulted + 1, shaped);
+}
+
+/// The declared seed count exceeds the interpreter's list-length limit, so the script raises
+/// `OverflowError` when it builds the declared seeds; `judge_sweep` compares seed by seed and refuses
+/// the three seeds the run names.
+#[test]
+fn a_declared_count_of_seeds_of_any_size_is_compared_with_the_run_s_seeds() {
+    let row = row("sweep", UNBUILT_SEEDS);
+    assert!(has(row, "stated"));
+    assert_eq!(str_of(at(at(row, "script"), "raised")), "OverflowError");
+    let found = judged("sweep", row);
+    let reason = "the run covered seeds [0, 1, 2]..[0, 1, 2] (3), declared 0..1000000000000000000000000000000";
+    refused_with(EXECUTION_MISMATCH, reason)(&found);
+    let (report, _) = judged_of(row);
+    assert_eq!(*at(at(&found, "refused"), "report"), Value::Object(report));
+}
+
+/// The `stated` rows cover how the script handles a string's characters as test names, a float or a
+/// boolean as a count, a number as a target, a sum past the digits it writes, and a key that holds a
+/// lone surrogate: it computes a result for each of them.
+#[test]
+fn each_stated_row_records_a_result_that_the_script_computed() {
+    let mut stated = 0;
+    for table in TABLES {
+        for row in rows(table).iter().filter(|row| has(row, "stated")) {
+            let (name, script) = (str_of(at(row, "name")), at(row, "script"));
+            assert_eq!(str_of(at(row, "rule")), "shape", "{name}");
+            assert_eq!(
+                has(script, "raised"),
+                name == UNBUILT_SEEDS,
+                "the row {name} of {table}"
+            );
+            stated += 1;
+        }
+    }
+    assert_eq!(stated, 9);
+    let unwritten = row("run", "a passed count of 4300 digits beside a failed test");
+    let refused = at(at(unwritten, "script"), "refused");
+    assert_eq!(str_of(at(refused, "reason")), "alpha failed 1 tests");
+    assert!(has(at(refused, "report"), "unwritable"));
+}
+
+#[test]
+fn each_scoped_and_each_interpreter_cfg_names_an_entry_of_the_committed_inventory() {
+    let declared = at(at(&RECORDED, "inventories"), "declared");
+    for (cfg, entry) in SCOPED.iter().chain(&MIRI_SELECTIONS) {
+        assert!(
+            !array(at(at(declared, entry), "tests")).is_empty(),
+            "the cfg {cfg} selects the tests of {entry}"
+        );
+    }
+}

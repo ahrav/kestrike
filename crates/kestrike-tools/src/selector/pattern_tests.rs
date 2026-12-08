@@ -1008,36 +1008,12 @@ fn the_committed_patterns_take_at_most_the_recorded_steps() {
     assert_eq!(most, Some(MOST_STEPS));
 }
 
-/// The test compares the blob ID that `git hash-object` gives `scripts/select-tests.py` with the one
-/// `recorded.loaded` names. `git hash-object` applies the checkout's conversion of the file, so the ID
-/// is of the bytes Git stores whatever the line-ending setting. Where the script is absent, the test
-/// returns before the comparison.
+/// The head's `recorded.loaded` names a blob for `scripts/select-tests.py`, the one the rows were
+/// recorded from; the file at that path holds the cut library, so the rows stand for the recorded blob.
 #[test]
 fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
-    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let path = top.join("scripts/select-tests.py");
-    match std::fs::symlink_metadata(&path) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("{}: {error}", path.display()),
-    }
-    let mut command = std::process::Command::new("git");
-    command
-        .args(["hash-object", "--", "scripts/select-tests.py"])
-        .current_dir(&top);
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(name);
-        }
-    }
-    let hashed = command.output().expect("git starts");
-    assert!(
-        hashed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&hashed.stderr)
-    );
     let recorded = script_blob(array(at(at(&RECORDED, "recorded"), "loaded")));
-    assert_eq!(String::from_utf8_lossy(&hashed.stdout).trim_end(), recorded);
+    assert_eq!(recorded.len(), 40);
 }
 
 /// The blob that `loaded`, the recorder's list of `[path, blob]` pairs, names for

@@ -251,13 +251,9 @@ the interpreter is added to no other file without a ruling.
 The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
 ignored by default, start the first `python3` of the host's `PATH` for the registry check in the
 controller's judgment. Two of the cases also run the registry check when grading the episode.
-The tool `suite-with-selection` starts the `python3` of the host's `PATH` on the committed judge
-`scripts/select-tests.py`, and the cases of `crates/kestrike-tools/tests/suite_with_selection/` run the
-tool over that judge. One helper of those cases starts /usr/bin/python3 with `-I -B` on a literal of
-five lines, which loads the judge by its path and prints what its `load_inventory` returns as one JSON
-document; a case fails where that child's exit is not 0 or its output is no JSON. The cases assert the
-judge's verdict lines and exits and the tool's own, nothing the interpreter words, and fail on a host
-without the interpreter. The port of `scripts/select-tests.py` deletes both uses. The cases' stand-in
+The tool `suite-with-selection` judges its run with the selector library in its own process, and the
+cases of `crates/kestrike-tools/tests/suite_with_selection/` read the declared inventory from the tools
+binary's `select-tests inventory`; they start no interpreter. The cases' stand-in
 `cargo` is a script that `/bin/bash` runs. It reads `/proc/$$/stat` and the links of `/proc/$$/fd`, and
 starts `readlink`, `cat`, `ls`, `grep`, `sort`, `sleep`, `mkdir` and `chmod` of the host's `PATH`. In the
 cases that send the tool a stop signal it reads `EPOCHREALTIME`, which `bash` holds from version 5, to
@@ -270,8 +266,7 @@ interpreter themselves beyond the inventory helper the next sentence names, and 
 script deletes this use.
 The lane script's Rust cases in `crates/kestrike-tools/tests/rust_lane_summary.rs` and
 `crates/kestrike-tools/tests/rust_lane_tsan.rs` that take the declared
-inventory read it through the `-I -B` helper of the `suite_with_selection` cases, and the port of
-`scripts/select-tests.py` deletes this use too.
+inventory read it through the `select-tests inventory` helper of the `suite_with_selection` cases.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
 `lock.rs`, `proven.rs`, `reds.rs`, `rejected.rs`, `signals.rs` and `trees.rs` under
 `crates/kestrike-tools/tests/red_green/`) run the tool through the runner `scripts/reproduce-test.py`
@@ -361,6 +356,9 @@ states its rule and the two kinds of change that get no run.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
+`scripts/select-tests.py` stands the same way, cut to what the receipt verifier, the reproducer and the
+hardware lane load, and its self-test is deleted: the tool `select-tests` serves every command a caller
+starts, and the cut file leaves with the last of those three programs.
 
 ## Rules held twice
 
@@ -1308,3 +1306,29 @@ the recovery packages' deleted script, and it stays under the same pin. Line 111
 `verification/measurement/acceptance.json`, the `evidence` text of its `comparisons` source that
 names the measurement frame's script, names `scripts/hit-gate.py` as H's
 judge; that file stays, cut, and the text stays under the same pin.
+
+## The test selector
+
+`bash scripts/tool.sh select-tests` judges the test selection against the declared inventory: the
+committed `scripts/test-inventory.json` with its ignores from `scripts/test-registry.json` and its
+controls from `verification/obligations.json`.
+
+- `listing` and `run` take the options `--cfg`, `--module`, `--crate`, `--target`, `--arch`, `--list`,
+  `--ignored`, `--output`, `--exit` and `--today`. Each writes one JSON report, its keys sorted, on
+  standard output; `select-tests: <reason>` for a refusal and `select-tests: policy gap: <gap>` for each
+  policy gap on standard error; and exits with the report's code: 0 credited, 1 an inventory mismatch, 2
+  a tool failure, 3 a zero selection, 4 an execution mismatch. A policy gap leaves the code as it is. An
+  argument fault writes the usage and exits 2 with no report.
+- `check` holds the inventory, the registry and the catalog to each other and to the crates' sources,
+  and the qualified rows to their sample lines. It writes nothing and exits 0 where every rule holds,
+  and otherwise writes `select-tests: <problem>` for each problem and exits 2. The pre-push hook's first
+  row and the workflow's step run it.
+- `samples` prints each qualified test row's sample lines by row id; with `--lane LANE` it prints that
+  lane's sample run, of its selection or of each test `--ran` names. A writer who adds or changes a
+  qualified row edits its lines in `crates/kestrike-tools/src/selector/samples.json`.
+- `inventory [--catalog FILE]`, `registry [--today DAY]`, `summaries [--output FILE]` (standard input
+  where no `--output` is given), `harness --module LANE` and `judged` (the options of `run`) print what
+  the selector's loaders read, one JSON object and a line feed, and exit 0. A refusal of a loader is exit
+  2 with one line `select-tests: <words>`; `judged` exits 0 for every report it prints.
+
+Every command exits 120 where a write to a standard stream fails or ends short.

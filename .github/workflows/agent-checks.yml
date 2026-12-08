@@ -61,7 +61,7 @@ jobs:
           MEASUREMENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
           RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
         run: |
-          python3 scripts/test-select-tests.py
+          bash scripts/tool.sh select-tests check
           python3 scripts/test-reproduce-test.py
           python3 scripts/test-hardware-lane.py --ci
           python3 scripts/test-run-receipt-selftests.py
