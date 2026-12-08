@@ -15,7 +15,10 @@ use super::fixture::{
 const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 fn word(fixture: &mut Fixture, flag: &str, value: &str) {
-    let argv = fixture.argv.as_mut().expect("the fixture records a command");
+    let argv = fixture
+        .argv
+        .as_mut()
+        .expect("the fixture records a command");
     let at = argv.iter().position(|word| word == flag).expect("the flag");
     argv[at + 1] = value.to_owned();
 }
@@ -33,7 +36,11 @@ fn the_identity_record_is_held_to_the_registry_and_the_committed_models() {
     let (sha, version) = (jar("sha256"), jar("version"));
     let java = |fixture: &mut Fixture| {
         let reported = text("openjdk version \"17.0.2\" 2022-01-18");
-        put(member_mut(&mut fixture.identity, "java"), "version", reported);
+        put(
+            member_mut(&mut fixture.identity, "java"),
+            "version",
+            reported,
+        );
     };
     let tree = |fixture: &mut Fixture| {
         let java = member_mut(&mut fixture.identity, "java");
@@ -80,7 +87,12 @@ fn the_recorded_command_is_held_to_the_lane_s_command() {
     let missing = |fixture: &mut Fixture| fixture.argv = None;
     let rows: [Row<'_>; 4] = [
         ("another worker count", &workers, 2, "the lane ran".into()),
-        ("a command without its tier", &untiered, 2, "the lane ran".into()),
+        (
+            "a command without its tier",
+            &untiered,
+            2,
+            "the lane ran".into(),
+        ),
         ("another interpreter", &python2, 2, "the lane ran".into()),
         (
             "no tlc.argv",
@@ -148,7 +160,12 @@ fn the_results_header_is_held_to_the_registry_and_the_profile() {
         fixture.results = vec![("put".to_owned(), text("put"))];
     };
     let rows: [Row<'_>; 6] = [
-        ("another runtime", &runtime, 2, "the runner ran under".into()),
+        (
+            "another runtime",
+            &runtime,
+            2,
+            "the runner ran under".into(),
+        ),
         (
             "another jar",
             &jar,
@@ -193,8 +210,18 @@ fn each_result_is_held_to_the_runner_s_case() {
     };
     let failed = code("duplicate-credit", 255);
     let declared_then_failed = |fixture: &mut Fixture| {
-        set(fixture, "duplicate-credit", "returncode", super::fixture::int(12));
-        set(fixture, "stalled-supplier", "returncode", super::fixture::int(12));
+        set(
+            fixture,
+            "duplicate-credit",
+            "returncode",
+            super::fixture::int(12),
+        );
+        set(
+            fixture,
+            "stalled-supplier",
+            "returncode",
+            super::fixture::int(12),
+        );
     };
     let (violation_zero, control_zero) = (code("duplicate-credit", 0), code("stalled-supplier", 0));
     let lacks = |fixture: &mut Fixture| {
@@ -205,13 +232,19 @@ fn each_result_is_held_to_the_runner_s_case() {
         let at = words.len() - 3;
         words.splice(at..at, [text("-lncheck"), text("final")]);
     };
-    let coverage = |fixture: &mut Fixture| set(fixture, "put", "coverage", Value::Array(Vec::new()));
+    let coverage =
+        |fixture: &mut Fixture| set(fixture, "put", "coverage", Value::Array(Vec::new()));
     let tier = |fixture: &mut Fixture| {
         fixture.scheduled();
         set(fixture, "put", "tier", text("scheduled"));
     };
     let rows: [Row<'_>; 9] = [
-        ("another outcome", &outcome, 1, "NoPublication exited".into()),
+        (
+            "another outcome",
+            &outcome,
+            1,
+            "NoPublication exited".into(),
+        ),
         (
             "a violation's failure exit",
             &failed,
@@ -274,7 +307,11 @@ fn each_case_credits_only_from_its_own_retained_inputs() {
     let target = checkout().case(mutated).target.clone();
     let digest = |name: &'static str, file: &'static str, value: String| {
         move |fixture: &mut Fixture| {
-            put(member_mut(fixture.result(name), "inputs"), file, text(&value));
+            put(
+                member_mut(fixture.result(name), "inputs"),
+                file,
+                text(&value),
+            );
         }
     };
     let model = digest("publish-revoked", "Lifecycle.tla", ZEROS.to_owned());
@@ -306,7 +343,8 @@ fn each_case_credits_only_from_its_own_retained_inputs() {
             "an edited model",
             &model,
             2,
-            "publish-revoked checked models or a configuration other than the committed ones".into(),
+            "publish-revoked checked models or a configuration other than the committed ones"
+                .into(),
         ),
         (
             "another configuration",
@@ -314,8 +352,18 @@ fn each_case_credits_only_from_its_own_retained_inputs() {
             2,
             "put checked models or a configuration other than the committed ones".into(),
         ),
-        ("a deleted module", &no_module, 2, "put retains no Recovery.tla".into()),
-        ("a deleted configuration", &no_cfg, 2, "put retains no model.cfg".into()),
+        (
+            "a deleted module",
+            &no_module,
+            2,
+            "put retains no Recovery.tla".into(),
+        ),
+        (
+            "a deleted configuration",
+            &no_cfg,
+            2,
+            "put retains no model.cfg".into(),
+        ),
         (
             "a substituted module",
             &other_module,
@@ -353,7 +401,12 @@ fn a_result_s_states_are_two_decimal_counts_of_an_explored_state() {
         set(fixture, "NoPublication", "states", texts(&["10", "0"]));
     };
     let rows: [Row<'_>; 2] = [
-        ("no states", &none, 1, "put records no explored state".into()),
+        (
+            "no states",
+            &none,
+            1,
+            "put records no explored state".into(),
+        ),
         (
             "zero distinct states",
             &zero,

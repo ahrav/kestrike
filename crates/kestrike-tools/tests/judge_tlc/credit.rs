@@ -9,7 +9,8 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::python::hexdigest;
 
 use super::fixture::{
-    Fixture, checkout, completes, copied, get, int, killed, member, object, parsed, ran, text, texts,
+    Fixture, checkout, completes, copied, get, int, killed, member, object, parsed, ran, text,
+    texts,
 };
 
 /// `unreached` is the span report of the healthy fixture: only `put` lists line 2 of
@@ -81,7 +82,11 @@ fn assert_bounds(bounds: &Value) {
             let Value::Array(mutated) = member(held, "mutated") else {
                 panic!("{}'s mutated actions are a list", case.name);
             };
-            assert!(mutated.contains(&text(checkout.step(&case.name))), "{}", case.name);
+            assert!(
+                mutated.contains(&text(checkout.step(&case.name))),
+                "{}",
+                case.name
+            );
         } else {
             assert_eq!(
                 (get(held, "baseline"), get(held, "mutated")),
@@ -94,7 +99,10 @@ fn assert_bounds(bounds: &Value) {
     assert_eq!(kills, 62);
     let basis = |name: &str| {
         let held = member(bounds, name);
-        (member(held, "baseline").clone(), member(held, "mutated").clone())
+        (
+            member(held, "baseline").clone(),
+            member(held, "mutated").clone(),
+        )
     };
     let (baseline, mutated) = basis("publish-missing-range");
     assert_eq!(baseline, text("put"));
@@ -104,11 +112,27 @@ fn assert_bounds(bounds: &Value) {
     assert!(actions.contains(&text("OPublish")));
     assert!(!actions.contains(&text("Next")) && !actions.contains(&text("Spec")));
     for (name, baseline, mutated) in [
-        ("admit-over-share", "identity-share-of-one", &["Admit", "Refuse"][..]),
-        ("admit-over-put-cap", "identity-put-caps", &["Admit", "Refuse"]),
-        ("admit-over-peer-put-cap", "identity-peer-put-cap", &["Admit", "Refuse"]),
+        (
+            "admit-over-share",
+            "identity-share-of-one",
+            &["Admit", "Refuse"][..],
+        ),
+        (
+            "admit-over-put-cap",
+            "identity-put-caps",
+            &["Admit", "Refuse"],
+        ),
+        (
+            "admit-over-peer-put-cap",
+            "identity-peer-put-cap",
+            &["Admit", "Refuse"],
+        ),
         ("replay-without-watermark", "identity", &["Replay"]),
-        ("replay-without-epoch", "identity", &["Conflict", "Replay", "UnknownAnswer"]),
+        (
+            "replay-without-epoch",
+            "identity",
+            &["Conflict", "Replay", "UnknownAnswer"],
+        ),
         ("result-after-replacement", "identity", &["End"]),
     ] {
         assert_eq!(basis(name), (text(baseline), texts(mutated)), "{name}");
@@ -123,7 +147,10 @@ fn a_complete_pr_run_is_credited_with_every_case_s_bounds() {
     let mut fixture = Fixture::new();
     let judged = fixture.judge();
     let (report, receipt) = (&judged.report, &judged.receipt);
-    assert_eq!((judged.ran.code, judged.ran.err()), (Some(0), String::new()));
+    assert_eq!(
+        (judged.ran.code, judged.ran.err()),
+        (Some(0), String::new())
+    );
     assert_eq!(
         (member(report, "code"), member(report, "reason")),
         (&int(0), &Value::Null)
@@ -148,7 +175,10 @@ fn a_complete_pr_run_is_credited_with_every_case_s_bounds() {
     assert_eq!(sorted(member(report, "cases")), sorted(bounds));
     assert_bounds(bounds);
     assert_eq!(sorted(member(report, "unreached")), sorted(&unreached()));
-    assert_eq!(sorted(member(report, "unreached_read")), sorted(&read_counts()));
+    assert_eq!(
+        sorted(member(report, "unreached_read")),
+        sorted(&read_counts())
+    );
     let inputs = member(receipt, "inputs");
     for name in ["report.json", "identity.json", "tlc.argv", "results.json"] {
         let bytes = fs::read(fixture.evidence.join(name)).expect("the evidence file reads");
@@ -173,13 +203,14 @@ fn a_scheduled_run_judges_the_pr_cases_and_is_refused_without_them() {
     names.sort();
     let listed: Vec<&str> = names.iter().map(String::as_str).collect();
     assert_eq!(
-        (member(&judged.receipt, "module"), member(&judged.receipt, "executed")),
+        (
+            member(&judged.receipt, "module"),
+            member(&judged.receipt, "executed")
+        ),
         (&text("scheduled"), &texts(&listed))
     );
     let scheduled = checkout().names("scheduled");
-    fixture
-        .results
-        .retain(|(name, _)| scheduled.contains(name));
+    fixture.results.retain(|(name, _)| scheduled.contains(name));
     let first = &checkout().names("pr")[0];
     fixture.refused(2, &format!("miss ['{first}'"));
 }
@@ -225,7 +256,11 @@ fn evidence_moved_off_the_lane_is_judged_alike_only_away_from_its_host() {
     }
     fs::write(moved.join("tlc.argv"), argv.join("\n") + "\n").expect("tlc.argv writes");
     let printed = fs::read_to_string(moved.join("tlc.txt")).expect("tlc.txt reads");
-    let elsewhere = printed.replacen(&format!("Evidence: {}", argv[9]), "Evidence: /elsewhere/tlc", 1);
+    let elsewhere = printed.replacen(
+        &format!("Evidence: {}", argv[9]),
+        "Evidence: /elsewhere/tlc",
+        1,
+    );
     fs::write(moved.join("tlc.txt"), elsewhere).expect("tlc.txt writes");
     let report = member(&derived(&fixture), "report").clone();
     let reason = kestrike_tools::python::str_of(member(&report, "reason")).to_string();
@@ -235,7 +270,11 @@ fn evidence_moved_off_the_lane_is_judged_alike_only_away_from_its_host() {
     let ran = ran(&mut on_host);
     let report = super::fixture::read(&moved.join("report.json"));
     let reason = kestrike_tools::python::str_of(member(&report, "reason")).to_string();
-    assert_eq!((ran.code, member(&report, "code")), (Some(2), &int(2)), "{reason}");
+    assert_eq!(
+        (ran.code, member(&report, "code")),
+        (Some(2), &int(2)),
+        "{reason}"
+    );
     assert!(reason.contains("not python3"), "{reason}");
     fixture.write();
     let own = fs::read_to_string(fixture.evidence.join("tlc.txt")).expect("tlc.txt reads");
