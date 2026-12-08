@@ -1,6 +1,8 @@
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read as _};
-use std::os::fd::{AsRawFd as _, BorrowedFd};
+use std::os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -88,12 +90,14 @@ pub(super) fn entry_of(directory: BorrowedFd<'_>) -> PathBuf {
     PathBuf::from(format!("/proc/thread-self/fd/{}", directory.as_raw_fd()))
 }
 
-/// `opened_under` opens `name` for reading with `flags`. A relative `name` resolves through the path
-/// returned by [`entry_of`]; an absolute `name` resolves from the root.
+/// `opened_under` opens `name` for reading with `flags` through `openat` on `directory`, and starts
+/// the call again where a signal interrupts it. A relative `name` resolves from the directory the
+/// descriptor holds; an absolute `name` resolves from the root.
 ///
 /// # Errors
 ///
-/// `opened_under` returns `ENOENT` for an empty `name` and propagates the open's error.
+/// `opened_under` returns `ENOENT` for an empty `name`, `EINVAL` for a `name` that holds a NUL byte,
+/// and the open's error.
 pub(super) fn opened_under(
     directory: BorrowedFd<'_>,
     name: &Path,
@@ -102,17 +106,30 @@ pub(super) fn opened_under(
     if name.as_os_str().is_empty() {
         return Err(io::Error::from_raw_os_error(libc::ENOENT));
     }
-    let mut path = entry_of(directory);
-    path.push(name);
-    File::options().read(true).custom_flags(flags).open(path)
+    let name = CString::new(name.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | flags;
+    loop {
+        // SAFETY: `directory` is an open descriptor and `name` a NUL-terminated string, both live for
+        // the call.
+        let opened = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
+        if opened >= 0 {
+            // SAFETY: `opened` is a new open descriptor that this call alone owns.
+            return Ok(unsafe { File::from_raw_fd(opened) });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 /// `read_regular` opens `path` once with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, tests the kind on the
 /// open descriptor and reads at most `bound + 1` bytes, so the returned data holds at most `bound`
 /// bytes regardless of the reported file size.
 ///
-/// With `directory` and a nonempty relative `path`, the open uses the descriptor's entry under
-/// `/proc/thread-self/fd`. A relative `path` can leave the directory through `..` or an intermediate
+/// With `directory` and a nonempty relative `path`, the open is an `openat` on the descriptor. A
+/// relative `path` can leave the directory through `..` or an intermediate
 /// symlink; an absolute `path` resolves from the root.
 ///
 /// # Errors
@@ -120,8 +137,7 @@ pub(super) fn opened_under(
 /// [`ReadError::Directory`] for an opened directory, [`ReadError::Irregular`] for another opened entry
 /// that is no regular file, [`ReadError::Large`] for more
 /// bytes than `bound`, and [`ReadError::System`] for a failed open, status call or read. With
-/// `directory`, an empty `path` yields `ENOENT`. A nonempty relative `path` yields `ENOENT` if the
-/// descriptor's `/proc/thread-self/fd` entry is missing. A failed close of the opened descriptor is a
+/// `directory`, an empty `path` yields `ENOENT`. A failed close of the opened descriptor is a
 /// [`ReadError::System`] that takes the place of the status call's, the kind's or the read's error.
 pub fn read_regular(
     directory: Option<BorrowedFd<'_>>,

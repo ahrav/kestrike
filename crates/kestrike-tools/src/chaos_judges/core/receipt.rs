@@ -172,8 +172,7 @@ impl Refused {
 /// `receipt_directory` returns `ValueError` with its sentence for a path through a link or outside a
 /// directory under `chaos/receipts/`, and for a failed system call the class and the words of the
 /// `OSError` Python 3.9 raises. A
-/// component below `chaos/receipts` opens through the entry of the directory above it under
-/// `/proc/thread-self/fd`, so the open fails with `ENOENT` if that entry is missing.
+/// component below `chaos/receipts` opens through [`opened_under`] on the directory above it.
 pub fn receipt_directory(top: &Path, path: &Text) -> Result<(File, OsString), Refused> {
     receipt_place(top, path).map(|(folder, name, _)| (folder, name))
 }
@@ -212,7 +211,7 @@ pub(super) fn receipt_place(top: &Path, path: &Text) -> Result<(File, OsString, 
 }
 
 /// `descended` opens the directory `base` and then each component of `below` from the directory
-/// above it, through that descriptor's entry under `/proc/thread-self/fd`. Each open is for a
+/// above it, through [`opened_under`]. Each open is for a
 /// directory and follows no link at its last name.
 ///
 /// # Errors
