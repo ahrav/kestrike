@@ -20,8 +20,42 @@ use crate::text::text;
 /// The seconds since the Unix epoch, rounded down.
 pub type Clock = fn() -> i64;
 
+/// `system_clock` reads `SystemTime::now()` and converts the whole seconds through `gmtime_r`, as
+/// Python's `datetime.now(timezone.utc)` does. Under a zone file with leap seconds, such as
+/// `TZ=right/UTC`, a successful conversion subtracts the leap-second correction at the sampled
+/// instant. If `civil` returns `None`, `system_clock` returns the raw seconds.
 pub fn system_clock() -> i64 {
-    since_epoch(SystemTime::now())
+    let raw = since_epoch(SystemTime::now());
+    civil(raw).unwrap_or(raw)
+}
+
+/// `civil` gives the seconds since the Unix epoch of the calendar fields `gmtime_r` reads for `raw`,
+/// a second of 60 read as 59, and `None` where `gmtime_r` gives no fields or a year outside 0 to
+/// 9999.
+fn civil(raw: i64) -> Option<i64> {
+    let seconds = libc::time_t::try_from(raw).ok()?;
+    let mut fields = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: `gmtime_r` reads the `time_t` behind its first pointer and writes one `tm` behind its
+    // second. Both point to storage of this frame, and the fields are read after a non-null return.
+    let fields = unsafe {
+        if libc::gmtime_r(&seconds, fields.as_mut_ptr()).is_null() {
+            return None;
+        }
+        fields.assume_init()
+    };
+    let year = fields.tm_year.checked_add(1900)?;
+    if !(0..=9999).contains(&year) {
+        return None;
+    }
+    let stamp = format!(
+        "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        fields.tm_mon.checked_add(1)?,
+        fields.tm_mday,
+        fields.tm_hour,
+        fields.tm_min,
+        fields.tm_sec.min(59)
+    );
+    (stamp.len() == 20 && stamp.is_ascii()).then(|| self::seconds(&stamp))
 }
 
 /// `since_epoch` gives the whole seconds from the Unix epoch to `now`, rounded down on both sides of

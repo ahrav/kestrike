@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{LAST_DAY, Reading, seconds, since_epoch};
+use super::{LAST_DAY, Reading, civil, seconds, since_epoch};
 use crate::chaos_contract::support_tests::{fixed, object};
 use crate::chaos_contract::{Arguments, Checker};
 use crate::chaos_judges::core::row_digest;
@@ -105,6 +105,40 @@ fn since_epoch_rounds_down_on_both_sides_of_the_epoch() {
     assert_eq!(since_epoch(UNIX_EPOCH - Duration::from_secs(1)), -1);
     assert_eq!(since_epoch(UNIX_EPOCH - Duration::from_millis(500)), -1);
     assert_eq!(since_epoch(UNIX_EPOCH - Duration::from_millis(1_500)), -2);
+}
+
+const SAMPLED: i64 = 1_796_766_427;
+
+#[test]
+#[ignore = "a child of civil_follows_the_zone_file_of_the_process, which sets TZ for it"]
+fn civil_prints_its_correction() {
+    let read = civil(SAMPLED).expect("the fields of a time in 2026");
+    println!("correction={}", SAMPLED - read);
+}
+
+#[test]
+fn civil_follows_the_zone_file_of_the_process() {
+    let correction = |zone: &str| {
+        let child = std::process::Command::new(std::env::current_exe().expect("this executable"))
+            .args([
+                "--exact",
+                "chaos_contract::run::tests::civil_prints_its_correction",
+            ])
+            .args(["--ignored", "--nocapture"])
+            .env("TZ", zone)
+            .output()
+            .expect("the child starts");
+        assert!(child.status.success(), "{child:?}");
+        let said = String::from_utf8(child.stdout).expect("UTF-8");
+        let line = said
+            .lines()
+            .find_map(|line| line.strip_prefix("correction="));
+        line.expect("the child's line").to_owned()
+    };
+    assert_eq!(correction("UTC"), "0");
+    if Path::new("/usr/share/zoneinfo/right/UTC").exists() {
+        assert_eq!(correction("right/UTC"), "27");
+    }
 }
 
 #[test]

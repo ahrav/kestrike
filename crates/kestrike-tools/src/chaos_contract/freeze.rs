@@ -54,7 +54,17 @@ fn listed(record: &Text) -> Result<(Text, Text, Text), Refusal> {
     }
 }
 
-fn walked(directory: &Path, relative: &[u8], found: &mut BTreeSet<Text>) -> Result<(), Refusal> {
+/// The frozen script under Python 3.9.25 walks a directory that stands this many levels below a
+/// frozen entry where the directory holds no directory, and ends in a `RecursionError` where it
+/// holds a directory or a link to one.
+const WALK_DEPTH: usize = 992;
+
+fn walked(
+    directory: &Path,
+    relative: &[u8],
+    level: usize,
+    found: &mut BTreeSet<Text>,
+) -> Result<(), Refusal> {
     let Ok(listing) = std::fs::read_dir(directory) else {
         return Ok(());
     };
@@ -75,6 +85,11 @@ fn walked(directory: &Path, relative: &[u8], found: &mut BTreeSet<Text>) -> Resu
                 || (kind.is_symlink()
                     && std::fs::metadata(&path).is_ok_and(|status| status.is_dir()))
         });
+        if folder && level >= WALK_DEPTH {
+            return Err(Refusal::failed(Text::from(
+                "RecursionError: maximum recursion depth exceeded while calling a Python object",
+            )));
+        }
         if folder && !ownership::is_link(&path).map_err(system)? {
             folders.push((path, inner));
         } else {
@@ -83,7 +98,7 @@ fn walked(directory: &Path, relative: &[u8], found: &mut BTreeSet<Text>) -> Resu
     }
     for (path, inner) in folders {
         if !std::fs::symlink_metadata(&path).is_ok_and(|status| status.is_symlink()) {
-            walked(&path, &inner, found)?;
+            walked(&path, &inner, level + 1, found)?;
         }
     }
     Ok(())
@@ -394,7 +409,7 @@ impl Checker {
                 every.insert(stripped);
                 continue;
             }
-            walked(&target, &pure, &mut every)?;
+            walked(&target, &pure, 0, &mut every)?;
         }
         for path in every {
             if path == *ledger || under(&path, &unread) {
