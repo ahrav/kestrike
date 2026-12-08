@@ -18,8 +18,10 @@ use crate::restart::executable;
 const MANIFEST: &str = "META-INF/MANIFEST.MF";
 /// The first line the healthy stand-in writes on standard error.
 const REPORTED: &str = "openjdk version \"21.0.12\" 2026-07-15 LTS";
-/// The healthy stand-in writes [`REPORTED`] and a second line on standard error and exits 0.
-const HEALTHY_JAVA: &str = "printf '%s\\n' 'openjdk version \"21.0.12\" 2026-07-15 LTS' \
+/// The argument guard ties [`REPORTED`] to a probe whose one argument is `-version`, so a probe with
+/// other arguments records an empty version and the identity cases fail.
+const HEALTHY_JAVA: &str = "[ \"$#\" -eq 1 ] && [ \"$1\" = -version ] || exit 64\n\
+     printf '%s\\n' 'openjdk version \"21.0.12\" 2026-07-15 LTS' \
      'OpenJDK Runtime Environment Temurin-21.0.12+7' >&2";
 const HEALTHY_MANIFEST: &str =
     "Manifest-Version: 1.0\nImplementation-Version: 2.19\nMain-Class: tlc2.TLC\n";

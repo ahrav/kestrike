@@ -14,13 +14,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
-use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::judge_tlc::{REGISTRY, digests, model_digests, read_json};
@@ -29,7 +27,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use kestrike_tools::tla_check::{self, Case};
 
-use crate::restart::waitable;
+use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 
 pub(crate) const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -594,8 +592,9 @@ impl Fixture {
     }
 
     /// `judged` runs `judge` on the evidence as it stands and returns the run with the report and the
-    /// receipt it wrote. It asserts that the exit is the report's code and that standard output is the
-    /// report read back, one line with sorted keys.
+    /// receipt it wrote. It asserts that the exit is the report's code, that standard output is the
+    /// report read back, one line with sorted keys, and that each of `report.json` and `receipt.json`
+    /// holds its value at a two-space indent with sorted keys and a final line feed.
     pub(crate) fn judged(&self) -> Judged {
         let ran = ran(&mut self.command(&self.words("judge")));
         let report = read(&self.evidence.join("report.json"));
@@ -603,6 +602,11 @@ impl Fixture {
         let code = python::str_of(member(&report, "code")).to_string();
         assert_eq!(ran.code.map(|code| code.to_string()), Some(code), "{ran}");
         assert_eq!(ran.out(), json::line_sorted(&report) + "\n", "{ran}");
+        for (name, value) in [("report.json", &report), ("receipt.json", &receipt)] {
+            let written = fs::read(self.evidence.join(name)).expect("the document reads");
+            let layout = json::indented_by_nonfinite(value, 2) + "\n";
+            assert_eq!(String::from_utf8_lossy(&written), layout, "{name}");
+        }
         Judged {
             ran,
             report,
@@ -684,51 +688,15 @@ impl std::fmt::Display for Ran {
     }
 }
 
-/// `ran` starts `command` with standard input on `/dev/null` and standard output and standard error
-/// on pipes. If the child still runs at the [`WITHIN`] deadline, `ran` attempts to kill it, calls
-/// `wait`, and panics.
+/// `ran` takes the command out of `command`, leaving `Command::new(BINARY)` in its place, and runs it
+/// under [`bounded`] with the limit [`WITHIN`]: standard input on `/dev/null`, both streams on pipes,
+/// and a panic where the child or a holder of its streams runs past the limit.
 pub(crate) fn ran(command: &mut Command) -> Ran {
-    finished(command, Stdio::piped())
-}
-
-fn drained(stream: Option<impl Read + Send + 'static>) -> Option<JoinHandle<Vec<u8>>> {
-    stream.map(|mut stream| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stream.read_to_end(&mut bytes).expect("the stream reads");
-            bytes
-        })
-    })
-}
-
-fn finished(command: &mut Command, out: Stdio) -> Ran {
-    command
-        .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(Stdio::piped());
-    waitable().unwrap_or_else(|reason| panic!("the child is not started: {reason}"));
-    let mut child = command.spawn().expect("the child starts");
-    let stdout = drained(child.stdout.take());
-    let stderr = drained(child.stderr.take());
-    let deadline = Instant::now() + WITHIN;
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the child is waited on") {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("the child ends within {WITHIN:?}");
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    let joined = |reader: Option<JoinHandle<Vec<u8>>>| {
-        reader.map_or_else(Vec::new, |reader| reader.join().expect("the reader ends"))
-    };
+    let output = bounded(std::mem::replace(command, Command::new(BINARY)), WITHIN);
     Ran {
-        code: status.code(),
-        stdout: joined(stdout),
-        stderr: joined(stderr),
+        code: output.status.code(),
+        stdout: output.stdout,
+        stderr: output.stderr,
     }
 }
 
