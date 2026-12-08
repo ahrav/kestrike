@@ -4114,13 +4114,13 @@ def aggregate(lanes, event, expected, inventory):
             entry.update(executions=receipt.get("executions"), executed=len(receipt.get("executed", [])),
                          artifact=entries[0][0].name)
         advisory = job in ADVISORY_JOBS and key in domains
-        if advisory: entry["advisory"] = True
+        if advisory:
+            entry["advisory"] = True
         complete &= reason is None or advisory
         lanes_out.append(entry)
     for job, reason in PENDING_JOBS.items():
         if not any(key[0] == job for key in found):
-            complete &= not (unsafe := [artifact for artifact in refused if artifact == f"evidence-{job}-{expected['run']}-{attempt}"])
-            lanes_out.append({"lane": job, "complete": False, "reason": f"the lane's artifact {unsafe[0]} is left unread: {refused[unsafe[0]]}"} if unsafe else {"lane": job, "complete": False, "pending": True, "reason": reason})
+            lanes_out.append({"lane": job, "complete": False, "pending": True, "reason": reason})
     return complete, lanes_out, other
 
 

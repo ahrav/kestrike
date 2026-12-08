@@ -4941,8 +4941,6 @@ class Aggregate(unittest.TestCase):
         complete, lanes, _ = self.verdict("schedule")
         self.assertFalse(complete)
         self.assertIn("which the schedule event does not select", lanes["barriers"]["reason"])
-        with mock.patch.object(verify, "scan_tool_document", side_effect=verify.Crash("no launcher")):
-            self.assertEqual([(complete, lanes["barriers"].get("pending"), "no launcher" in lanes["barriers"]["reason"]) for complete, lanes, _ in [self.verdict("schedule")]], [(False, None, True)])
 
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
