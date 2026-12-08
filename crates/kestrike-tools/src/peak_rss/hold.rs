@@ -7,7 +7,12 @@
 //! the domain keeps its access, the standard streams among them. The held process keeps its user, its
 //! groups and its mounts, and starts with `no_new_privs` set. The domain handles file rights alone:
 //! a held process writes the user's files outside the held directory and its path, signals the
-//! user's processes, and changes a second mount of the held directory.
+//! user's processes, and changes a second mount of the held directory. The kernel keys each rule to
+//! the inode of the entry the hold opened, so where an entry beside the path is the held directory,
+//! a directory above it or a file in it, that directory or file stays writable under the name the
+//! caller held: a parent that folds case lists a directory of the path under another spelling, a
+//! second mount of such a directory can stand beside the path, and a hard link beside the path can
+//! name a file in the held directory.
 //!
 //! A hold requires Linux 6.2 with Landlock among its security modules. It refuses a directory that
 //! differs from its physical path, one equal to the temporary directory or one of its ancestors, one
@@ -448,7 +453,7 @@ fn refused(directory: &[u8], report: io::Result<Reported>) -> bool {
     true
 }
 
-fn reason(report: io::Result<Reported>) -> Option<Vec<u8>> {
+pub(super) fn reason(report: io::Result<Reported>) -> Option<Vec<u8>> {
     Some(match report {
         Ok(Reported::Nothing) => return None,
         Ok(Reported::Call(call, errno)) => match CALLS.get(call as usize) {
@@ -555,26 +560,69 @@ fn tried(held: Held, path: &CStr, step: Step) -> ! {
 /// passes over any other status. Its polling delay starts at [`process::FIRST_PAUSE`] and doubles up
 /// to [`process::POLL`]; each sleep takes the lesser of that delay and the time left to `bound`.
 /// `ended` polls before checking the clock. If the poll returns `None` and at least `bound` has
-/// elapsed since `forked`, `ended` sends one `SIGKILL`, waits for the child's end with no bound and
-/// returns `None`.
-fn ended(pid: libc::pid_t, forked: Instant, bound: Duration) -> io::Result<Option<i32>> {
+/// elapsed since `forked`, `ended` returns what [`stopped`] returns for `pid`, a `SIGKILL` and a
+/// second `bound`. An error carries the name of the call that failed.
+fn ended(
+    pid: libc::pid_t,
+    forked: Instant,
+    bound: Duration,
+) -> Result<Option<i32>, (&'static str, io::Error)> {
+    if let Some(status) = polled(pid, forked, bound)? {
+        return Ok(Some(status));
+    }
+    stopped(
+        pid,
+        |pid| {
+            // SAFETY: the unreaped child retains `pid`, so `kill` targets that child.
+            if unsafe { libc::kill(pid, libc::SIGKILL) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        },
+        bound,
+    )
+}
+
+/// `polled` polls `pid` with `WNOHANG` and returns the status of an exit or a death by signal.
+/// After a poll yields `None`, `polled` returns `None` if at least `bound` has elapsed since `from`.
+fn polled(
+    pid: libc::pid_t,
+    from: Instant,
+    bound: Duration,
+) -> Result<Option<i32>, (&'static str, io::Error)> {
     let mut pause = process::FIRST_PAUSE;
     loop {
-        if let Some(status) = waited(pid, libc::WNOHANG)? {
+        if let Some(status) = waited(pid, libc::WNOHANG).map_err(|error| ("waitpid", error))? {
             return Ok(Some(status));
         }
-        let left = bound.saturating_sub(forked.elapsed());
+        let left = bound.saturating_sub(from.elapsed());
         if left.is_zero() {
-            break;
+            return Ok(None);
         }
         paused(left.min(pause));
         pause = (pause * 2).min(process::POLL);
     }
-    // SAFETY: the unreaped child retains `pid`, so `kill` targets that child.
-    if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
-        return Err(io::Error::last_os_error());
+}
+
+/// `stopped` calls `kill` once with `pid`. Where the send succeeds, it waits for the child's end
+/// with no bound and returns `Ok(None)` once the child is reaped. Where the send fails, the child
+/// may still run, so `stopped` passes `grace` to [`polled`] and returns the send's error under
+/// `kill`. Each poll checks the child before checking elapsed time, so even a poll after `grace`
+/// can reap the child. A wait error takes precedence under `waitpid`.
+pub(super) fn stopped(
+    pid: libc::pid_t,
+    kill: impl FnOnce(libc::pid_t) -> io::Result<()>,
+    grace: Duration,
+) -> Result<Option<i32>, (&'static str, io::Error)> {
+    if let Err(error) = kill(pid) {
+        polled(pid, Instant::now(), grace)?;
+        return Err(("kill", error));
     }
-    while waited(pid, 0)?.is_none() {}
+    while waited(pid, 0)
+        .map_err(|error| ("waitpid", error))?
+        .is_none()
+    {}
     Ok(None)
 }
 
@@ -664,14 +712,19 @@ fn answer(directory: &[u8], path: &[u8], bound: u64, ended: Option<i32>, report:
 /// [`Tried::Refused`]. Otherwise it returns 1, with one line on standard error for a refusal of the
 /// start, a file the step made, the step's error, and a child whose poll shows no exit when the
 /// deadline expires `bound` seconds after the fork, which it kills and reaps; a child that ends by a
-/// signal or with another code gives no line.
+/// signal or with another code gives no line. Where the kernel refuses the `SIGKILL`, `probe` polls
+/// the child with `bound` as the grace period, checking the child before checking elapsed time.
+/// It returns 1 with the line `peak-rss: kill: <error>`, or `peak-rss: waitpid: <error>` where a
+/// poll of that grace period fails. Where that grace period ends with the child running, `probe`
+/// returns without reaping it.
 ///
 /// # Safety
 ///
 /// `step` runs in a child forked from a process that may hold other threads. It calls only
 /// async-signal-safe functions, allocates nothing, takes no lock, runs no destructor and does not
 /// panic. From the call to its return, the caller keeps SIGCHLD waitable and makes no other wait
-/// that can reap the forked child, so the id `probe` signals stays that child's.
+/// that can reap the forked child, so the id `probe` signals stays that child's. A child that
+/// `probe` returns without reaping stays the caller's to reap.
 pub unsafe fn probe(directory: &OsStr, bound: u64, step: Step) -> u8 {
     let directory = directory.as_bytes();
     if let Err(reason) = process::refuse_ignored_sigchld() {
@@ -707,7 +760,7 @@ pub unsafe fn probe(directory: &OsStr, bound: u64, step: Step) -> u8 {
     let report = hold.started();
     match ended(pid, forked, Duration::from_secs(bound)) {
         Ok(ended) => answer(directory, &path, bound, ended, report),
-        Err(error) => failed("waitpid", &error),
+        Err((call, error)) => failed(call, &error),
     }
 }
 
