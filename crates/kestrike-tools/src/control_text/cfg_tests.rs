@@ -69,7 +69,7 @@ fn json_of(formula: &Formula) -> Value {
         Formula::All(parts) => vec![word("all"), list(parts)],
         Formula::Any(parts) => vec![word("any"), list(parts)],
         Formula::Not(part) => vec![word("not"), json_of(part)],
-        Formula::Is(name, value) => vec![
+        Formula::Is { word: name, value } => vec![
             word("is"),
             word(name),
             value.as_deref().map_or(Value::Null, word),
@@ -116,14 +116,20 @@ fn check_formula(row: &Value) {
     }
 }
 
-fn check_rule(wanted: &str) -> usize {
+const RULES: [&str; 6] = ["tokens", "values", "keywords", "unparsed", "depth", "names"];
+
+fn check_rule(wanted: &str) {
     let doc = recorded();
-    let held: Vec<_> = rows(&doc, "formulas")
-        .filter(|row| string(field(row, "rule")) == wanted)
-        .inspect(|row| check_formula(row))
-        .collect();
-    assert!(!held.is_empty(), "no row of {wanted:?}");
-    held.len()
+    let mut held = 0;
+    for row in rows(&doc, "formulas") {
+        let rule = string(field(row, "rule"));
+        assert!(RULES.contains(&rule), "{row:?}");
+        if rule == wanted {
+            check_formula(row);
+            held += 1;
+        }
+    }
+    assert!(held > 0, "no row of {wanted:?}");
 }
 
 fn row_of<'a>(doc: &'a Value, member: &str, predicate: &str) -> &'a Value {
@@ -138,7 +144,7 @@ fn check_truth(row: &Value) {
     assert_eq!(&json_of(&formula), field(row, "formula"), "{predicate:?}");
     let (holds, refuses) = (pairs(field(row, "holds")), pairs(field(row, "refuses")));
     let mut asked = Vec::new();
-    let truth = cfg_truth(&formula, &mut |word: &str, value: Option<&str>| {
+    let truth = cfg_truth(&formula, |word, value| {
         let pair = (word.to_owned(), value.map(str::to_owned));
         asked.push(pair.clone());
         if refuses.contains(&pair) {
@@ -150,7 +156,10 @@ fn check_truth(row: &Value) {
     assert_eq!(asked, pairs(field(row, "asked")), "{predicate:?}");
     match field(row, "truth") {
         &Value::Bool(expected) => assert_eq!(truth, Ok(expected), "{predicate:?}"),
-        Value::Null => assert_eq!(truth, Err(refuses[0].clone()), "{predicate:?}"),
+        Value::Null => {
+            assert_eq!(refuses.len(), 1, "{predicate:?}");
+            assert_eq!(truth, Err(refuses[0].clone()), "{predicate:?}");
+        }
         other => panic!("expected a truth: {other:?}"),
     }
 }
@@ -233,7 +242,10 @@ fn a_name_outside_ascii_is_read_in_its_nfc_form() {
     assert_eq!(different, 3);
     assert_eq!(
         cfg_formula("cafe\u{301}"),
-        Ok(Formula::Is("caf\u{e9}".to_owned(), None))
+        Ok(Formula::Is {
+            word: "caf\u{e9}".to_owned(),
+            value: None
+        })
     );
 }
 
@@ -268,9 +280,10 @@ fn changed_texts(path: &Path) -> Option<Vec<String>> {
     }
 }
 
-fn planted(source: &str, from: &str, to: &str) -> String {
-    assert_eq!(source.matches(from).count(), 1, "{from}");
-    source.replacen(from, to, 1)
+fn planted(source: &str, kind: Pinned, name: &str, from: &str, to: &str) -> String {
+    let item = pinned_text(source, kind, name);
+    assert_eq!(item.matches(from).count(), 1, "{from}");
+    source.replacen(item, &item.replacen(from, to, 1), 1)
 }
 
 #[test]
@@ -304,12 +317,20 @@ fn the_script_s_cfg_texts_hold_their_recorded_digests() {
     let source = fs::read_to_string(checkout().join(SCRIPT)).unwrap();
     let pattern = planted(
         &source,
-        "CFG_TOKEN = re.compile(",
-        "CFG_TOKEN = re.compile( ",
+        Pinned::Assignment,
+        "CFG_TOKEN",
+        "re.compile(",
+        "re.compile( ",
     );
     assert_eq!(changed_in(&pattern), ["CFG_TOKEN"]);
-    let function = planted(&source, "    return name[2:] if", "    return  name[2:] if");
+    let function = planted(
+        &source,
+        Pinned::Function,
+        "word_of",
+        "return name",
+        "return  name",
+    );
     assert_eq!(changed_in(&function), ["word_of"]);
-    let other = planted(&source, "def cfg_met(predicates", "def cfg_met( predicates");
+    let other = format!("{source}\ndef unpinned_probe():\n    return 0\n");
     assert_eq!(changed_in(&other), Vec::<String>::new());
 }

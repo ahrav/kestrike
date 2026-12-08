@@ -33,7 +33,10 @@ pub enum Formula {
     Any(Vec<Formula>),
     Not(Box<Formula>),
     /// An option by its word, with the value of a key-value pair, or `None` for a bare option.
-    Is(String, Option<String>),
+    Is {
+        word: String,
+        value: Option<String>,
+    },
 }
 
 /// Why [`cfg_formula`] refuses a predicate. Each variant holds the predicate's words joined by one
@@ -66,8 +69,8 @@ impl std::error::Error for Refusal {}
 ///
 /// # Errors
 ///
-/// [`Refusal::Depth`] where the parentheses nest deeper than 64, checked ahead of the parse, and
-/// [`Refusal::Unparsed`] for every other predicate outside the grammar.
+/// [`Refusal::Depth`] where the running count of `(` tokens less `)` tokens passes 64, checked
+/// ahead of the parse, and [`Refusal::Unparsed`] for every other predicate outside the grammar.
 pub fn cfg_formula(predicate: &str) -> Result<Formula, Refusal> {
     let tokens = tokens(predicate);
     let text = || words(predicate).collect::<Vec<_>>().join(" ");
@@ -91,19 +94,26 @@ pub fn cfg_formula(predicate: &str) -> Result<Formula, Refusal> {
 /// # Errors
 ///
 /// The first error that `held` returns.
-pub fn cfg_truth<E, F>(formula: &Formula, held: &mut F) -> Result<bool, E>
+pub fn cfg_truth<E>(
+    formula: &Formula,
+    mut held: impl FnMut(&str, Option<&str>) -> Result<bool, E>,
+) -> Result<bool, E> {
+    truth(formula, &mut held)
+}
+
+fn truth<E, F>(formula: &Formula, held: &mut F) -> Result<bool, E>
 where
     F: FnMut(&str, Option<&str>) -> Result<bool, E>,
 {
     match formula {
-        Formula::Is(word, value) => held(word, value.as_deref()),
-        Formula::Not(part) => Ok(!cfg_truth(part, held)?),
+        Formula::Is { word, value } => held(word, value.as_deref()),
+        Formula::Not(part) => Ok(!truth(part, held)?),
         Formula::All(parts) => parts
             .iter()
-            .try_fold(true, |all, part| Ok(cfg_truth(part, held)? && all)),
+            .try_fold(true, |all, part| Ok(truth(part, held)? && all)),
         Formula::Any(parts) => parts
             .iter()
-            .try_fold(false, |any, part| Ok(cfg_truth(part, held)? || any)),
+            .try_fold(false, |any, part| Ok(truth(part, held)? || any)),
     }
 }
 
@@ -149,9 +159,21 @@ fn parse(tokens: &[&str], at: usize) -> Option<(Formula, usize)> {
     }
     if tokens.get(at + 1) == Some(&"=") {
         let value = cfg_value(tokens.get(at + 2)?)?;
-        return Some((Formula::Is(word.to_owned(), Some(value)), at + 3));
+        return Some((
+            Formula::Is {
+                word: word.to_owned(),
+                value: Some(value),
+            },
+            at + 3,
+        ));
     }
-    Some((Formula::Is(word.to_owned(), None), at + 1))
+    Some((
+        Formula::Is {
+            word: word.to_owned(),
+            value: None,
+        },
+        at + 1,
+    ))
 }
 
 fn name_of(written: &str) -> String {
@@ -228,7 +250,7 @@ fn name_end(text: &str, at: usize) -> Option<usize> {
             .find(|c| !is_name_character(c))
             .map_or(text.len(), |offset| from + offset)
     };
-    let from = if text[at..].starts_with("r#") && run(at + 2) > at + 2 {
+    let from = if text[at..].starts_with("r#") {
         at + 2
     } else {
         at
@@ -237,9 +259,11 @@ fn name_end(text: &str, at: usize) -> Option<usize> {
 }
 
 fn is_name_character(c: char) -> bool {
-    c.is_ascii_alphanumeric()
-        || c == '_'
-        || !(c.is_ascii() || is_space(u32::from(c)) || matches!(c, '\u{200e}' | '\u{200f}'))
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        !is_space(u32::from(c)) && !matches!(c, '\u{200e}' | '\u{200f}')
+    }
 }
 
 /// Returns the value of the string token `token`: a raw string's text, or a string's text with
@@ -274,12 +298,9 @@ fn raw_text(token: &str) -> Option<&str> {
 }
 
 /// Reads the escape behind a `\` from `chars` and appends the character it names to `value`; a
-/// line continuation appends nothing, and a `\` that ends the text appends itself.
+/// line continuation appends nothing.
 fn escape(chars: &mut std::str::Chars<'_>, value: &mut String) -> Option<()> {
-    let Some(letter) = chars.next() else {
-        value.push('\\');
-        return Some(());
-    };
+    let letter = chars.next()?;
     let rest = chars.as_str();
     match letter {
         'n' => value.push('\n'),
