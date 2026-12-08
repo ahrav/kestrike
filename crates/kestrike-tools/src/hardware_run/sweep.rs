@@ -943,7 +943,7 @@ impl Sweep<'_> {
 /// # Errors
 ///
 /// A handler fails to register or the signal mask fails to change.
-fn record_signals(interrupt: &'static Interrupt) -> io::Result<()> {
+pub(super) fn record_signals(interrupt: &'static Interrupt) -> io::Result<()> {
     let registered = blocked(|| {
         [libc::SIGTERM, libc::SIGINT]
             .into_iter()

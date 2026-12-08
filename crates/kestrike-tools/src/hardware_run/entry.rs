@@ -252,19 +252,17 @@ fn request(args: &Options) -> Result<Request, Failure> {
 /// process inherited, refuses a start with SIGCHLD ignored, and marks every descriptor above 2
 /// close-on-exec, so a child closes an inherited sweep reservation at its exec.
 fn behind_the_lane(interrupt: &'static Interrupt) -> Result<(), Text> {
-    for signal in [libc::SIGTERM, libc::SIGINT] {
-        // SAFETY: `Interrupt::record` runs a lock-free compare-exchange and a lock-free bounded
-        // increment, so the action is async-signal-safe.
-        unsafe { signal_hook::low_level::register(signal, move || interrupt.record(signal)) }
-            .map_err(|error| text!("the signal handlers are not installed: ", error.to_string()))?;
-    }
+    super::sweep::record_signals(interrupt)
+        .map_err(|error| text!("the signal handlers are not installed: ", error.to_string()))?;
     crate::process::refuse_ignored_sigchld().map_err(Text::from)?;
     const ZERO: libc::c_long = 0;
+    const FIRST: libc::c_long = 3;
     let last = libc::c_long::from(libc::c_int::MAX);
     let flags = libc::c_long::from(libc::CLOSE_RANGE_CLOEXEC as libc::c_int);
     // SAFETY: `close_range` reads its three integer arguments and touches no memory; the six
     // `c_long` words are the number musl's `syscall` reads.
-    let closed = unsafe { libc::syscall(libc::SYS_close_range, 3, last, flags, ZERO, ZERO, ZERO) };
+    let closed =
+        unsafe { libc::syscall(libc::SYS_close_range, FIRST, last, flags, ZERO, ZERO, ZERO) };
     if closed == -1 {
         let error = io::Error::last_os_error();
         return Err(text!(

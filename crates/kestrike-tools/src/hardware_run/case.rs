@@ -310,7 +310,7 @@ impl Execution<'_> {
             .cloned()
             .collect();
         for (name, value) in given.iter() {
-            if let (Some(name), Some(value)) = (name.to_str(), value_text(value).to_os()) {
+            if let (Some(name), Some(value)) = (name.to_str(), string(value).to_os()) {
                 crate::environ::set(&mut env, name, value);
             }
         }
@@ -324,7 +324,7 @@ impl Execution<'_> {
         entry.insert("command", Value::Array(command.clone()));
         let argv: Vec<OsString> = command
             .iter()
-            .map(|word| value_text(word).to_os().unwrap_or_default())
+            .map(|word| string(word).to_os().unwrap_or_default())
             .collect();
         let stdout = dir.join(format!("{stem}.stdout"));
         let stderr = dir.join(format!("{stem}.stderr"));
@@ -544,10 +544,6 @@ impl Execution<'_> {
         }
         Ok(())
     }
-}
-
-fn value_text(value: &Value) -> Text {
-    string(value)
 }
 
 /// `evidence_file` returns `Ok(None)` if `path.to_os()` fails. Otherwise it attempts one nonblocking
