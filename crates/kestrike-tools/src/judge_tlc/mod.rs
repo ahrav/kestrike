@@ -4,9 +4,17 @@
 
 #[cfg(target_os = "linux")]
 mod registry;
+#[cfg(target_os = "linux")]
+mod report;
+#[cfg(target_os = "linux")]
+mod spans;
 
 #[cfg(target_os = "linux")]
 pub use registry::{
     Kind, Model, NESTING_BOUND, READ_BOUND, REGISTRY, check_entries, entry, model_digests,
     model_files, read_json, registry, section,
 };
+#[cfg(target_os = "linux")]
+pub use report::span_report;
+#[cfg(target_os = "linux")]
+pub use spans::unreached;
