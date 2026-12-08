@@ -8,14 +8,13 @@ its header; this file holds the policy that chooses what runs where.
 
 Pull requests and pushes to `main` run, in dependency order:
 
-1. Comment policy, script contract tests, hardware smoke checks, lane
-   cancellation tests, and pinned stable rustfmt over every tracked Rust file,
+1. Comment policy, script contract tests, hardware smoke checks, and pinned
+   stable rustfmt over every tracked Rust file,
    including the Verus, GenMC, and fuzz sources outside the workspace. The
    review workflow's contract cases run in the workspace suite of step 3.
    The lane script's cases of the tools crate, under
    `crates/kestrike-tools/tests/rust_lane/` and the entries `rust_lane_*`
-   beside it, run in the workspace suite of step 3, and the cases still in
-   `scripts/test-rust-lane.py` are step 1's lane cancellation tests.
+   beside it, run in the workspace suite of step 3.
 2. The small RC11 checker after step 1. Native preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight: format, check, clippy, the build
@@ -291,7 +290,7 @@ selects the full suite.
 
 A gate that lands branches on `main` from outside this workflow takes its
 verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
-the script commands of the `comment-policy` and `lane-script` jobs. The
+the script commands of the `comment-policy` job. The
 `rust-format`, `preflight`, `workspace`, `campaigns`, `search`, `fuzz-smoke`,
 `rc11` and `rust-gate` jobs then stand outside that verdict. The table names,
 for each judgment those jobs make beyond the suite's pass, the cover it has
@@ -780,7 +779,6 @@ when the step's test selection or the nightly pin changes.
   other records do: a
   lineage names one build's archives, and the build script and the lanes
   refuse an install that measures other archives, the stub installs of
-  `scripts/test-rust-lane.py` and of
   `crates/kestrike-tools/tests/rust_lane_native.rs` among them. `install.sh build` ends by writing
   its build's lineage into the checkout's record; leave that change
   uncommitted. A change of the install's headers needs the record made again

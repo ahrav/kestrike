@@ -182,3 +182,37 @@ fn every_documented_loom_command_names_the_lanes_unit_count() {
         assert!(line.contains(&expected), "{line}");
     }
 }
+
+/// A function of the lane script that hands Cargo `--release` builds a test target holding the
+/// library's whole module tree, so its build takes the codegen units the orderings tool pins.
+#[test]
+fn every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count() {
+    let units = library_test_units();
+    let pins = newlines(
+        fs::read_to_string(top().join("crates/kestrike-tools/src/tools/weaken_orderings/pins.rs"))
+            .unwrap(),
+    );
+    let pinned: Vec<_> =
+        regex::Regex::new(r#"(?m)^pub\(super\) const LIBRARY_TEST_UNITS: &str = "(\d+)";$"#)
+            .unwrap()
+            .captures_iter(&pins)
+            .map(|row| row[1].to_owned())
+            .collect();
+    assert_eq!(pinned, [units], "weaken-orderings");
+    let script = newlines(fs::read_to_string(top().join(SCRIPT)).unwrap());
+    let release = regex::Regex::new(r"\s--release\s").unwrap();
+    let mut releasing: Vec<(String, String)> = regex::Regex::new(r"(?ms)^(\w+)\(\) \{\n(.*?)^\}$")
+        .unwrap()
+        .captures_iter(&script)
+        .filter(|function| release.is_match(&function[2]))
+        .map(|function| (function[1].to_owned(), function[2].to_owned()))
+        .collect();
+    releasing.sort();
+    let names: Vec<&str> = releasing.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["campaign_fuzz", "loom", "tag_compare"]);
+    let set = regex::Regex::new(r#"CARGO_PROFILE_RELEASE_CODEGEN_UNITS="?\$LIBRARY_TEST_UNITS\b"#)
+        .unwrap();
+    for (name, body) in &releasing {
+        assert!(set.is_match(body), "{name} sets no unit count on its build");
+    }
+}

@@ -768,7 +768,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
     let stable = first(r#"(?m)^  STABLE: "([^"\n]+)"$"#, &workflow)[1].to_owned();
     let jobs = workflow_jobs(&workflow);
     first(
-        r#"(?s)\n +rustup toolchain install "\$STABLE" --profile minimal\n.*\n +run: python3 scripts/test-rust-lane\.py\n"#,
+        r#"\n +rustup toolchain install "\$STABLE" --profile minimal\n"#,
         jobs.get("lane-script"),
     );
     let record = lane.path("peak-rss.txt");
