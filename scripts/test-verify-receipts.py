@@ -4973,6 +4973,23 @@ class Aggregate(unittest.TestCase):
                 verify.aggregate(lanes, "schedule", expected("1"), self.INVENTORY)
             self.assertEqual(len(calls), count, (selected, name, link))
 
+    def test_a_lane_that_needs_no_tool_is_judged_without_a_build_where_no_barrier_receipt_is_eligible(self):
+        self.lane("evidence-workspace-7-1", "workspace")
+        with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertTrue(lanes["workspace"]["complete"], lanes["workspace"])
+
+    def test_a_failed_lookup_of_the_built_tool_is_the_kept_crash_and_the_other_lanes_are_credited(self):
+        self.fast()
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        start = subprocess.Popen
+        with mock.patch.object(verify.subprocess, "Popen", lambda argv, **kw: start(["/bin/true"], **kw)), \
+                mock.patch.object(verify.Path, "glob", side_effect=OSError(28, "No space left on device")):
+            built = scan_tool_binary()
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((str(built), lanes["workspace"]["complete"]), ("the tools binary is not built: [Errno 28] No space left on device", True))
+
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
             with self.subTest(event=event):

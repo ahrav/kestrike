@@ -610,9 +610,9 @@ def scan_tool_binary():
                 done.wait()
             log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
             tail = log.read()
+        binary = next(built.glob("*/debug/kestrike-tools"), None)
     except OSError as error:
         return Crash(f"the tools binary is not built: {error}")
-    binary = next(built.glob("*/debug/kestrike-tools"), None)
     if done.returncode or binary is None:
         return Crash(f"the tools binary is not built: {(tail.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
     return binary
