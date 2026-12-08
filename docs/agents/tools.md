@@ -762,23 +762,23 @@ standard error and exit 2; a failed write to standard output exits 120.
 
 | Command | Options | Reads and writes | Exit |
 | --- | --- | --- | --- |
-| `arguments` | none | prints the declaration's CBMC arguments, one a line | 0 |
-| `bands` | none | writes each band file the declaration renders under `crates/kestrike/src/`, following a link at the name | 0 |
-| `batches` | `--profile` | prints the profile's batches, one a line, harnesses separated by spaces | 0 |
-| `cases` | `--profile` | prints the profile's harnesses, one a line | 0 |
-| `committed` | none | prints one JSON array of the checkout paths a receipt binds | 0 |
-| `compare` | `--evidence` | compares `compare-without.*` with `compare-with.*`; prints the comparison | 0 equal, 1 a difference |
-| `derive` | `--evidence`, `--revision`, `--profile` | judges away from the lane's host; prints one JSON object with `report` and `receipt`, and writes no file | 0 |
-| `evidence-files` | `--profile` | prints the run record's name and every batch file of the profile, one a line | 0 |
-| `identity` | `--evidence`, `--kani-home`, `--cargo-kani` | starts `cargo-kani kani --version`; writes `identity.json` and `pins.txt` | 0 |
-| `inventory` | `--evidence` | checks `kani-list.json` against the declaration; prints nothing | 0 |
-| `judge` | `--evidence`, `--profile`, `--kani-home`, `--cargo-kani`, `--revision` | judges on the lane's host; writes `report.json`, then `receipt.json` | the judgment's code, 0 to 3 |
-| `profiles` | none | prints one JSON object of each profile's harnesses | 0 |
-| `record batch` | `--evidence`, `--index`, `--start` | appends batch `--index` to `kani-run.json` | 0 |
-| `record begin` | `--evidence`, `--profile`, `--workers`, `--total`, `--cap` | writes a new run record `kani-run.json` | 0 |
-| `record complete` | `--evidence` | marks the run complete where every batch is recorded | 0 |
-| `record remaining` | `--evidence` | prints the whole seconds the total leaves and the seconds since `begin` | 0 |
-| `record timeout` | `--evidence`, `--index` | records the batch the total cut off | 0 |
+| arguments | none | prints the declaration's CBMC arguments, one a line | 0 |
+| bands | none | writes each band file the declaration renders under `crates/kestrike/src/`, following a link at the name | 0 |
+| batches | `--profile` | prints the profile's batches, one a line, harnesses separated by spaces | 0 |
+| cases | `--profile` | prints the profile's harnesses, one a line | 0 |
+| committed | none | prints one JSON array of the checkout paths a receipt binds | 0 |
+| compare | `--evidence` | compares `compare-without.*` with `compare-with.*`; prints the comparison | 0 equal, 1 a difference |
+| derive | `--evidence`, `--revision`, `--profile` | judges away from the lane's host; prints one JSON object with `report` and `receipt`, and writes no file | 0 |
+| evidence-files | `--profile` | prints the run record's name and every batch file of the profile, one a line | 0 |
+| identity | `--evidence`, `--kani-home`, `--cargo-kani` | starts `cargo-kani kani --version`; writes `identity.json` and `pins.txt` | 0 |
+| inventory | `--evidence` | checks `kani-list.json` against the declaration; prints nothing | 0 |
+| judge | `--evidence`, `--profile`, `--kani-home`, `--cargo-kani`, `--revision` | judges on the lane's host; writes `report.json`, then `receipt.json` | the judgment's code, 0 to 3 |
+| profiles | none | prints one JSON object of each profile's harnesses | 0 |
+| record batch | `--evidence`, `--index`, `--start` | appends batch `--index` to `kani-run.json` | 0 |
+| record begin | `--evidence`, `--profile`, `--workers`, `--total`, `--cap` | writes a new run record `kani-run.json` | 0 |
+| record complete | `--evidence` | marks the run complete where every batch is recorded | 0 |
+| record remaining | `--evidence` | prints the whole seconds the total leaves and the seconds since `begin` | 0 |
+| record timeout | `--evidence`, `--index` | records the batch the total cut off | 0 |
 
 The judgment's codes: 0 credited, 1 an outcome mismatch, 2 a tool failure, 3 an interrupted run. The
 judge reads each evidence file once, refuses a link at an evidence name and a file above 1 GiB, and
