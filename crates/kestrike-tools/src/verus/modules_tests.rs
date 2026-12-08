@@ -11,10 +11,11 @@ use sha1::Sha1;
 use super::{Sources, check_items, module_files, shown};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Object, Value};
-use crate::paths::resolve;
 use crate::paths::tests::Scratch;
+use crate::paths::{resolve, resolve_spelled_text};
 use crate::red_green::tree::blob_id;
 use crate::rust_text::{code_text, source_text};
+use crate::text::Text;
 
 /// The commit whose scripts the recorder ran to write the rows.
 const RECORDED_AT: &str = "c965fe60f58bc4bae0d0ca703054987d3cf38d50";
@@ -47,8 +48,12 @@ fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
 }
 
 fn utf8(value: &Value) -> &str {
+    text(value).to_str().expect("a recorded text is UTF-8")
+}
+
+fn text(value: &Value) -> &Text {
     match value {
-        Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
+        Value::String(text) => text,
         other => panic!("a string, not {other:?}"),
     }
 }
@@ -70,14 +75,14 @@ fn row(name: &str) -> &'static Object {
         .unwrap_or_else(|| panic!("the document records the row {name}"))
 }
 
-/// `relative` checks that `name` holds normal path components alone, so the path joined to a row's
+/// `relative` checks that `path` holds normal path components alone, so the path joined to a row's
 /// top stays lexically under it.
-fn relative(name: &str) -> &Path {
-    let path = Path::new(name);
+fn relative(path: &Path) -> &Path {
     assert!(
         path.components()
             .all(|part| matches!(part, Component::Normal(_))),
-        "{name} is a relative path of plain names"
+        "{} is a relative path of plain names",
+        path.display()
     );
     path
 }
@@ -111,10 +116,13 @@ fn place(top: &Path, path: &Path, spec: &Value) {
 }
 
 /// `listed` appends each entry under `directory` whose name ends in `.rs`, and descends into each entry
-/// whose own type is a directory. Where `read_dir(directory)` fails, `listed` leaves `found` unchanged.
-fn listed(directory: &Path, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
+/// whose own type is a directory. Where `package` is true, a link loop at `directory` lists nothing, as
+/// the row of a looping package root needs; every other error of `read_dir` fails the case.
+fn listed(directory: &Path, package: bool, found: &mut Vec<PathBuf>) {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if package && error.raw_os_error() == Some(libc::ELOOP) => return,
+        Err(error) => panic!("{}: {error}", directory.display()),
     };
     for entry in entries {
         let entry = entry.expect("the package lists");
@@ -123,34 +131,45 @@ fn listed(directory: &Path, found: &mut Vec<PathBuf>) {
             found.push(path.clone());
         }
         if entry.file_type().expect("the entry has a type").is_dir() {
-            listed(&path, found);
+            listed(&path, false, found);
         }
     }
 }
 
-/// `sources` reads the package's sources under `top` and the row's declared sources, each keyed by
-/// its resolved path with its comment-blanked text.
+fn read(path: &Path) -> String {
+    let text = source_text(path).unwrap_or_else(|error| panic!("{error}"));
+    code_text(&text, path).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// `sources` reads the package's sources under `top` and the row's declared sources. A listed path is
+/// keyed by its resolved path as [`Text::from_os`] decodes it, and a declared name by the resolution
+/// of its own spelling under `top`.
 fn sources(top: &Path, row: &Object) -> Sources {
     let mut paths = Vec::new();
-    listed(&top.join(PACKAGE), &mut paths);
+    listed(&top.join(PACKAGE), true, &mut paths);
     paths.sort();
+    let mut found: Sources = paths
+        .into_iter()
+        .map(|path| {
+            let resolved = resolve(&path).expect("a source resolves");
+            (Text::from_os(resolved.as_os_str()), read(&path))
+        })
+        .collect();
     let Value::Array(declared) = at(row, "sources") else {
         panic!("the declared sources are an array");
     };
-    let mut declared: Vec<&str> = declared.iter().map(utf8).collect();
+    let mut declared: Vec<&Text> = declared.iter().map(text).collect();
     declared.sort_unstable();
-    paths.extend(declared.iter().map(|name| top.join(relative(name))));
-    paths
-        .into_iter()
-        .map(|path| {
-            let text = source_text(&path).unwrap_or_else(|error| panic!("{error}"));
-            let code = code_text(&text, &path).unwrap_or_else(|error| panic!("{error}"));
-            (
-                resolve(&path).expect("a source resolves").into_os_string(),
-                code,
-            )
-        })
-        .collect()
+    for name in declared {
+        let encoded = name.to_os().expect("a declared name encodes");
+        relative(Path::new(&encoded));
+        let mut spelled = Text::from_os(top.as_os_str());
+        spelled.push_str("/");
+        spelled.push_text(name);
+        let key = resolve_spelled_text(&spelled).expect("a source resolves");
+        found.insert(key, read(&top.join(encoded)));
+    }
+    found
 }
 
 #[derive(Debug, PartialEq)]
@@ -158,8 +177,8 @@ enum Seen {
     Map(Vec<(String, String)>),
     Passed,
     Refused(String),
-    /// A recorded refusal whose words hold a lone surrogate, written with its backslash escape.
-    Surrogate(String),
+    /// A recorded refusal whose words hold a lone surrogate, kept code point for code point.
+    Surrogate(Text),
     Raised(String),
 }
 
@@ -167,7 +186,8 @@ const UNRESOLVED: &str = " does not resolve: ";
 
 /// Where `differs` is `Some("r")`, `stated` keeps a refusal's text through the first [`UNRESOLVED`],
 /// since the interpreter supplies the rest of the script's words. Where it is `Some("s")`, `stated`
-/// turns `Seen::Surrogate(words)` into `Seen::Refused(words)`, the escape the Rust reason writes.
+/// turns `Seen::Surrogate(words)` into `Seen::Refused` of the words with each surrogate written as its
+/// backslash escape, as the Rust reason writes it.
 fn stated(seen: Seen, differs: Option<&str>) -> Seen {
     match seen {
         Seen::Refused(words) if differs == Some("r") => {
@@ -176,7 +196,7 @@ fn stated(seen: Seen, differs: Option<&str>) -> Seen {
                 None => words,
             })
         }
-        Seen::Surrogate(words) if differs == Some("s") => Seen::Refused(words),
+        Seen::Surrogate(words) if differs == Some("s") => Seen::Refused(words.to_string()),
         other => other,
     }
 }
@@ -200,7 +220,7 @@ fn recorded(observation: &Value) -> Seen {
         {
             match words.to_str() {
                 Some(words) => Seen::Refused(words.to_owned()),
-                None => Seen::Surrogate(words.to_string()),
+                None => Seen::Surrogate(words.clone()),
             }
         }
         (["raised", "words"], _) if matches!(at(observation, "words"), Value::String(_)) => {
@@ -231,13 +251,13 @@ fn placed(row: &Object, parent: &Path) -> (Scratch, PathBuf, Sources) {
     let top = scratch.0.join("top");
     let files = members(at(row, "files"));
     for (name, spec) in files.iter() {
-        let name = name.to_str().expect("a file name is UTF-8");
+        let name = Path::new(name.to_str().expect("a file name is UTF-8"));
         place(&top, &top.join(relative(name)), spec);
     }
     let sources = sources(&top, row);
     for (name, spec) in files.iter() {
         if let Value::String(_) = spec {
-            let name = name.to_str().expect("a file name is UTF-8");
+            let name = Path::new(name.to_str().expect("a file name is UTF-8"));
             fs::write(top.join(relative(name)), "pub mod other;\nfn other() {}\n")
                 .expect("the file is written again");
         }
@@ -283,10 +303,9 @@ fn observed(row: &Object, parent: &Path) -> [(&'static str, Seen); 2] {
     })
 }
 
-/// `mismatch` returns the row's name with each observation of [`observed`] that differs from the
-/// recorded one, or `None` where both agree.
 fn mismatch(row: &Object) -> Option<String> {
-    mismatch_under(row, &std::env::temp_dir().canonicalize().expect("resolves"))
+    let scratch = Scratch::new("verus-modules");
+    mismatch_under(row, &scratch.0)
 }
 
 fn mismatch_under(row: &Object, parent: &Path) -> Option<String> {
@@ -300,40 +319,54 @@ fn mismatch_under(row: &Object, parent: &Path) -> Option<String> {
                 "{function}: the row of difference s records {raw:?}"
             ));
         }
-        let script = match differs {
-            Some("u") => rust_side(function),
+        let expected = match differs {
+            Some("u") => rust_side(utf8(at(row, "name")), function),
             _ => stated(raw, differs),
         };
-        if ours != script {
+        if ours != expected {
             found.push(format!(
-                "{function}: {ours:?} where the script gives {script:?}"
+                "{function}: {ours:?} where the row expects {expected:?}"
             ));
         }
     }
     (!found.is_empty()).then(|| format!("{}: {}", utf8(at(row, "name")), found.join("; ")))
 }
 
-/// `rust_side` returns what the functions give on the row of the stated difference `u`, where the
-/// crate's lexer reads the raw string's prefix behind U+0870 as part of an identifier.
-fn rust_side(function: &str) -> Seen {
-    let outside = "{top}/verification/verus/src/arithmetic.rs";
+/// `rust_side` returns what the functions give on the row `name` of the stated difference `u`. Behind
+/// U+0870 the crate's lexer reads a raw string's prefix `r"` as part of an identifier, which masks the
+/// path attribute, and reads `r#r"` as a raw string at the later `r`, which keeps it.
+fn rust_side(name: &str, function: &str) -> Seen {
+    let (arithmetic, check) = match name {
+        "map-later-letter-ahead-of-a-raw-prefix" => {
+            let outside = "{top}/verification/verus/src/arithmetic.rs";
+            (
+                outside,
+                Seen::Refused(format!(
+                    "arithmetic::extent_counts names {outside}, outside the scanned sources"
+                )),
+            )
+        }
+        "map-later-letter-ahead-of-a-raw-identifier" => {
+            ("{top}/crates/kestrike/src/arithmetic.rs", Seen::Passed)
+        }
+        other => panic!("{other} is no row of difference u"),
+    };
     match function {
         "module_files" => Seen::Map(vec![
-            ("arithmetic".to_owned(), outside.to_owned()),
+            ("arithmetic".to_owned(), arithmetic.to_owned()),
             (
                 "proof".to_owned(),
                 "{top}/verification/verus/src/proof.rs".to_owned(),
             ),
         ]),
-        _ => Seen::Refused(format!(
-            "arithmetic::extent_counts names {outside}, outside the scanned sources"
-        )),
+        _ => check,
     }
 }
 
 #[test]
 fn the_raw_prefix_behind_a_later_letter_differs_as_stated() {
-    let row = row("map-later-letter-ahead-of-a-raw-prefix");
+    let name = "map-later-letter-ahead-of-a-raw-prefix";
+    let row = row(name);
     assert_eq!(mismatch(row), None);
     let script = Seen::Map(vec![
         (
@@ -350,40 +383,106 @@ fn the_raw_prefix_behind_a_later_letter_differs_as_stated() {
     for function in ["module_files", "check_items"] {
         assert_ne!(
             recorded(at(row, function)),
-            rust_side(function),
+            rust_side(name, function),
             "{function}"
         );
     }
 }
 
 #[test]
+fn the_raw_identifier_behind_a_later_letter_differs_as_stated() {
+    let name = "map-later-letter-ahead-of-a-raw-identifier";
+    let row = row(name);
+    assert_eq!(mismatch(row), None);
+    let inside = "{top}/verification/verus/src/arithmetic.rs";
+    let script = Seen::Map(vec![
+        ("arithmetic".to_owned(), inside.to_owned()),
+        (
+            "proof".to_owned(),
+            "{top}/verification/verus/src/proof.rs".to_owned(),
+        ),
+    ]);
+    assert_eq!(recorded(at(row, "module_files")), script);
+    assert_eq!(
+        recorded(at(row, "check_items")),
+        Seen::Refused(format!(
+            "arithmetic::extent_counts names {inside}, outside the scanned sources"
+        ))
+    );
+    for function in ["module_files", "check_items"] {
+        assert_ne!(
+            recorded(at(row, function)),
+            rust_side(name, function),
+            "{function}"
+        );
+    }
+}
+
+/// `looping_root_words` checks the `Error::Runtime` message from `module_files` and `check_items` for
+/// `map-looping-root` under `parent`, with the root's path spelled by [`Text::from_os`].
+fn looping_root_words(parent: &Path) {
+    let (_scratch, top, sources) = placed(row("map-looping-root"), parent);
+    let words = format!(
+        "symlink loop from {}/verification/verus/src/lib.rs",
+        Text::from_os(top.as_os_str())
+    );
+    let tests = members(at(row("map-looping-root"), "tests"));
+    for result in [
+        module_files(&top, &sources).map(|_| ()),
+        check_items(&top, tests, &sources),
+    ] {
+        match result {
+            Err(Error::Runtime(found)) => assert_eq!(found, words),
+            other => panic!("a looping root is an error of the class Runtime, not {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn the_stated_rows_give_the_module_s_own_words() {
-    let parent = std::env::temp_dir().canonicalize().expect("resolves");
-    let unresolved = |words: &str| {
-        let words = format!("module arithmetic names a path that does not resolve: {words}");
+    let scratch = Scratch::new("verus-modules-words");
+    let parent = &scratch.0;
+    let unresolved = |module: &str, words: &str| {
+        let words = format!("module {module} names a path that does not resolve: {words}");
         [
             ("module_files", Seen::Refused(words.clone())),
             ("check_items", Seen::Refused(words)),
         ]
     };
     assert_eq!(
-        observed(row("map-looping-path"), &parent),
-        unresolved("symlink loop from {top}/verification/verus/src/looped")
-    );
-    assert_eq!(
-        observed(row("map-change-08"), &parent),
-        unresolved("embedded null byte")
-    );
-    let (_scratch, top, sources) = placed(row("map-looping-root"), &parent);
-    let Err(Error::Runtime(words)) = module_files(&top, &sources) else {
-        panic!("a looping root is an error of the class Runtime");
-    };
-    assert_eq!(
-        words,
-        format!(
-            "symlink loop from {}",
-            top.join("verification/verus/src/lib.rs").display()
+        observed(row("map-looping-path"), parent),
+        unresolved(
+            "arithmetic",
+            "symlink loop from {top}/verification/verus/src/looped"
         )
+    );
+    assert_eq!(
+        observed(row("map-second-default-candidate-does-not-resolve"), parent),
+        unresolved(
+            "proof",
+            "symlink loop from {top}/verification/verus/src/proof/mod.rs"
+        )
+    );
+    assert_eq!(
+        observed(row("map-change-08"), parent),
+        unresolved("arithmetic", "embedded null byte")
+    );
+    looping_root_words(parent);
+}
+
+#[test]
+fn a_first_default_candidate_that_does_not_resolve_refuses_its_module() {
+    let scratch = Scratch::new("verus-modules-first");
+    let (_inner, top, sources) = placed(row("map-module-as-mod-rs"), &scratch.0);
+    let first = top.join(PACKAGE).join("proof.rs");
+    symlink("proof.rs", &first).expect("the link is made");
+    let words = format!(
+        "module proof names a path that does not resolve: symlink loop from {}",
+        Text::from_os(first.as_os_str())
+    );
+    assert_eq!(
+        seen(module_files(&top, &sources), |_| Seen::Passed),
+        Seen::Refused(words)
     );
 }
 
@@ -398,24 +497,55 @@ fn a_path_outside_utf8_is_written_as_the_functions_write_it() {
     for name in ["map-missing-root", "names-base-package-passes"] {
         assert_eq!(mismatch_under(row(name), &parent), None, "{name}");
     }
+    looping_root_words(&parent);
+    let (_inner, top, sources) = placed(row("map-missing-root"), &parent);
+    let Err(Error::Refusal(refusal)) = module_files(&top, &sources) else {
+        panic!("a missing root is refused");
+    };
+    assert!(
+        refusal.reason().contains(r"/p\udcff/"),
+        "{}",
+        refusal.reason()
+    );
+}
+
+fn surrogate(words: &str) -> Text {
+    Text::from_code_points(words.chars().map(|c| match c {
+        '\u{fffd}' => 0xdc80,
+        other => u32::from(other),
+    }))
+    .expect("the code points form a text")
 }
 
 #[test]
 fn a_surrogate_and_its_literal_escape_are_recorded_apart_and_refused_alike() {
     let words = |name: &str| recorded(at(row(name), "check_items"));
-    let escaped = r"pro\udc80of::lemma names missing public module pro\udc80of".to_owned();
     assert_eq!(
         words("names-surrogate-in-the-module"),
-        Seen::Surrogate(escaped.clone())
+        Seen::Surrogate(surrogate(
+            "pro\u{fffd}of::lemma names missing public module pro\u{fffd}of"
+        ))
+    );
+    assert_ne!(
+        words("names-surrogate-in-the-module"),
+        Seen::Surrogate(surrogate(
+            r"pro\u{fffd}of::lemma names missing public module pro\udc80of"
+        ))
+    );
+    assert_eq!(
+        words("names-surrogate-in-the-function"),
+        Seen::Surrogate(surrogate(
+            "{top}/verification/verus/src/proof.rs declares no function for proof::lem\u{fffd}ma"
+        ))
     );
     assert_eq!(
         words("names-literal-escape-in-the-module"),
-        Seen::Refused(escaped)
+        Seen::Refused(r"pro\udc80of::lemma names missing public module pro\udc80of".to_owned())
     );
-    let parent = std::env::temp_dir().canonicalize().expect("resolves");
+    let scratch = Scratch::new("verus-modules-surrogate");
     assert_eq!(
-        observed(row("names-surrogate-in-the-module"), &parent),
-        observed(row("names-literal-escape-in-the-module"), &parent)
+        observed(row("names-surrogate-in-the-module"), &scratch.0),
+        observed(row("names-literal-escape-in-the-module"), &scratch.0)
     );
 }
 
@@ -426,7 +556,291 @@ fn a_row_altered_in_one_observation_fails() {
     let mut passed = Object::new();
     passed.insert("passed", Value::Bool(true));
     altered.insert("check_items", Value::Object(passed));
-    assert!(mismatch(&altered).is_some());
+    assert!(mismatch(&altered).is_some_and(|found| found.contains("check_items:")));
+    let mut reordered = row("map-modules-keep-the-root-s-order").clone();
+    assert_eq!(mismatch(&reordered), None);
+    let mut map = Object::new();
+    let recorded_map = members(at(members(at(&reordered, "module_files")), "map"));
+    let pairs: Vec<_> = recorded_map.iter().collect();
+    for &(name, file) in pairs.iter().rev() {
+        map.insert(name.clone(), file.clone());
+    }
+    let mut observation = Object::new();
+    observation.insert("map", Value::Object(map));
+    reordered.insert("module_files", Value::Object(observation));
+    let found = mismatch(&reordered).expect("a reordered map fails");
+    assert!(
+        found.contains("module_files:") && !found.contains("check_items:"),
+        "{found}"
+    );
+}
+
+#[test]
+fn a_row_of_difference_s_records_a_surrogate() {
+    let mut marked = row("names-literal-escape-in-the-module").clone();
+    assert_eq!(mismatch(&marked), None);
+    marked.insert("differs", Value::String(Text::from("s")));
+    assert!(mismatch(&marked).is_some());
+}
+
+#[test]
+fn an_observation_of_no_recorded_shape_is_refused() {
+    for shape in [
+        r#"{"passed": false}"#,
+        r#"{"passed": 1}"#,
+        r#"{"refused": "x", "code": 1}"#,
+        r#"{"refused": "x"}"#,
+        r#"{"refused": 1, "code": 2}"#,
+        r#"{"raised": "RuntimeError"}"#,
+        r#"{"raised": "RuntimeError", "words": 1}"#,
+        r#"{"map": {}, "passed": true}"#,
+    ] {
+        let value = json::parse_unique(shape).expect("the shape is JSON");
+        assert!(
+            std::panic::catch_unwind(|| recorded(&value)).is_err(),
+            "{shape}"
+        );
+    }
+}
+
+/// `RECORDED_REFUSALS` pairs each row with an expected refusal substring from `module_files` and
+/// `check_items` where the root is refused, and from `check_items` alone where the map stands.
+const RECORDED_REFUSALS: &[(&str, &[&str], &str)] = &[
+    (
+        "map-change-01",
+        BOTH,
+        "module arithmetic carries an attribute the module map cannot resolve: #[path = r\"",
+    ),
+    (
+        "map-change-02",
+        BOTH,
+        "module arithmetic carries an attribute the module map cannot resolve: #[cfg_attr(all(), path = ",
+    ),
+    (
+        "map-change-03",
+        BOTH,
+        "lib.rs:4 holds an item other than an attribute or a `pub mod` declaration",
+    ),
+    (
+        "map-change-04",
+        BOTH,
+        "module arithmetic carries an attribute the module map cannot resolve: #[cfg(any())]",
+    ),
+    (
+        "map-change-05",
+        BOTH,
+        "the package root maps module arithmetic to more than one file",
+    ),
+    (
+        "map-change-06",
+        BOTH,
+        "lib.rs:5 holds an item other than an attribute or a `pub mod` declaration",
+    ),
+    (
+        "map-change-07",
+        BOTH,
+        "lib.rs:5 holds an item other than an attribute or a `pub mod` declaration",
+    ),
+    (
+        "map-change-08",
+        BOTH,
+        "module arithmetic names a path that does not resolve: embedded null byte",
+    ),
+    (
+        "map-change-09",
+        BOTH,
+        "the package root carries an attribute the module map cannot resolve: #[doc = '\"']",
+    ),
+    (
+        "map-change-10",
+        BOTH,
+        "the package root carries an attribute the module map cannot resolve: #[doc = '\"']",
+    ),
+    (
+        "map-change-11",
+        BOTH,
+        "lib.rs:3 holds an item other than an attribute or a `pub mod` declaration",
+    ),
+    (
+        "map-change-12",
+        BOTH,
+        "the package root maps module extra to more than one file",
+    ),
+    (
+        "map-change-13",
+        BOTH,
+        "the package root carries an attribute the module map cannot resolve: #![cfg(any())]",
+    ),
+    (
+        "map-change-14",
+        BOTH,
+        "the package root carries an attribute the module map cannot resolve: #![cfg_attr(all(), cfg(any()))]",
+    ),
+    (
+        "map-trailing-attribute",
+        BOTH,
+        "lib.rs ends with an attribute that no `pub mod` declaration follows",
+    ),
+    (
+        "map-module-with-both-files",
+        BOTH,
+        "module proof has both {top}/verification/verus/src/proof.rs and {top}/verification/verus/src/proof/mod.rs",
+    ),
+    (
+        "map-missing-root",
+        BOTH,
+        "the package root {top}/verification/verus/src/lib.rs is outside the scanned sources",
+    ),
+    (
+        "map-repeated-module-with-a-looping-path",
+        BOTH,
+        "the package root maps module proof to more than one file",
+    ),
+    (
+        "map-extra-closing-bracket-behind-an-attribute",
+        BOTH,
+        "lib.rs:1 holds an item other than an attribute or a `pub mod` declaration",
+    ),
+    (
+        "names-absent-function",
+        CHECK,
+        "declares no function for arithmetic::absent",
+    ),
+    (
+        "names-missing-module",
+        CHECK,
+        "absent::extent_counts names missing public module absent",
+    ),
+    (
+        "names-module-file-outside-the-sources",
+        CHECK,
+        "arithmetic::extent_counts names {top}/crates/kestrike/src/arithmetic.rs, outside the scanned sources",
+    ),
+    (
+        "names-declared-source-spelled-with-surrogate-escapes",
+        CHECK,
+        "arithmetic::extent_counts names {top}/crates/kestrike/src/\u{e9}.rs, outside the scanned sources",
+    ),
+    (
+        "map-second-default-on-disk-outside-the-sources-and-no-first",
+        CHECK,
+        "proof::lemma names {top}/verification/verus/src/proof.rs, outside the scanned sources",
+    ),
+];
+
+const BOTH: &[&str] = &["module_files", "check_items"];
+const CHECK: &[&str] = &["check_items"];
+
+#[test]
+fn each_listed_row_records_its_rule_s_refusal() {
+    for &(name, functions, words) in RECORDED_REFUSALS {
+        for function in functions {
+            match recorded(at(row(name), function)) {
+                Seen::Refused(found) => {
+                    assert!(found.contains(words), "{name} {function}: {found}")
+                }
+                other => panic!("{name} {function} records {other:?}"),
+            }
+        }
+    }
+}
+
+fn rekeyed(mut sources: Sources, path: &Path) -> Sources {
+    let key = Text::from_os(path.as_os_str());
+    let code = sources.remove(&key).expect("the sources hold the key");
+    let mut doubled = Text::from("/");
+    doubled.push_text(&key);
+    sources.insert(doubled, code);
+    sources
+}
+
+#[test]
+fn a_key_under_a_double_slash_is_another_source() {
+    let scratch = Scratch::new("verus-modules-doubled");
+    let (_inner, top, sources) = placed(row("names-base-package-passes"), &scratch.0);
+    let root = top.join(PACKAGE).join("lib.rs");
+    let sources = rekeyed(sources, &root);
+    let words = format!(
+        "the package root {} is outside the scanned sources",
+        Text::from_os(root.as_os_str())
+    );
+    assert_eq!(
+        seen(module_files(&top, &sources), |_| Seen::Passed),
+        Seen::Refused(words.clone())
+    );
+    let tests = members(at(row("names-base-package-passes"), "tests"));
+    assert_eq!(
+        seen(check_items(&top, tests, &sources), |()| Seen::Passed),
+        Seen::Refused(words)
+    );
+    let (_both, top, sources) = placed(row("map-module-with-both-files"), &scratch.0);
+    let tests = members(at(row("map-module-with-both-files"), "tests"));
+    for (doubled, kept) in [("proof/mod.rs", "proof.rs"), ("proof.rs", "proof/mod.rs")] {
+        let sources = rekeyed(sources.clone(), &top.join(PACKAGE).join(doubled));
+        let modules = module_files(&top, &sources).expect("the map stands");
+        assert_eq!(
+            modules[1],
+            ("proof".to_owned(), top.join(PACKAGE).join(kept))
+        );
+        assert!(check_items(&top, tests, &sources).is_ok(), "{kept}");
+    }
+}
+
+#[test]
+fn a_relative_top_maps_as_its_absolute_spelling() {
+    let scratch = Scratch::new("verus-modules-relative");
+    let top = scratch.0.join("top");
+    let src = top.join(PACKAGE);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(src.join("sub/proof"))
+        .expect("the package is made");
+    fs::write(src.join("lib.rs"), "pub mod proof;\n").expect("the root is written");
+    fs::write(src.join("sub/proof/mod.rs"), "fn lemma() {}\n").expect("the module is written");
+    symlink(src.join("proof/../sub/proof"), src.join("proof")).expect("the link is made");
+    let mut files = Vec::new();
+    listed(&src, true, &mut files);
+    let sources: Sources = files
+        .iter()
+        .map(|path| {
+            let resolved = resolve(path).expect("a source resolves");
+            (Text::from_os(resolved.as_os_str()), read(path))
+        })
+        .collect();
+    let here = std::env::current_dir().expect("the working directory reads");
+    let mut relative = PathBuf::new();
+    for _ in here.components().skip(1) {
+        relative.push("..");
+    }
+    relative.push(top.strip_prefix("/").expect("the top is absolute"));
+    let Value::Object(tests) = json::parse_unique(r#"{"proof::lemma": "claim"}"#).expect("JSON")
+    else {
+        panic!("an object");
+    };
+    for spelled in [&top, &relative] {
+        let modules = module_files(spelled, &sources).expect("the map stands");
+        assert_eq!(
+            modules,
+            [("proof".to_owned(), src.join("sub/proof/mod.rs"))],
+            "{}",
+            spelled.display()
+        );
+        assert!(check_items(spelled, &tests, &sources).is_ok());
+    }
+}
+
+#[test]
+fn the_listing_absorbs_a_looping_package_directory_alone() {
+    let scratch = Scratch::new("verus-modules-listing");
+    let looped = scratch.0.join("looped");
+    symlink("looped", &looped).expect("the link is made");
+    let mut found = Vec::new();
+    listed(&looped, true, &mut found);
+    assert!(found.is_empty());
+    assert!(std::panic::catch_unwind(|| listed(&looped, false, &mut Vec::new())).is_err());
+    let absent = scratch.0.join("absent");
+    assert!(std::panic::catch_unwind(|| listed(&absent, true, &mut Vec::new())).is_err());
 }
 
 /// `RULES` pairs each rule's case name with its row names.
@@ -503,6 +917,7 @@ const RULES: &[(&str, &[&str])] = &[
             "map-pub-joined-to-mod",
             "map-root-is-a-link",
             "map-root-link-with-a-stray-item",
+            "map-extra-closing-bracket-behind-an-attribute",
         ],
     ),
     (
@@ -548,6 +963,7 @@ const RULES: &[(&str, &[&str])] = &[
             "map-change-05",
             "map-change-12",
             "map-two-modules-of-one-name",
+            "map-repeated-module-with-a-looping-path",
         ],
     ),
     (
@@ -570,6 +986,8 @@ const RULES: &[(&str, &[&str])] = &[
             "map-nul-behind-a-self-link-that-a-later-step-cancels",
             "map-nul-behind-a-self-link-that-stays",
             "map-nul-ahead-of-a-self-link",
+            "map-second-default-on-disk-outside-the-sources",
+            "map-second-default-on-disk-outside-the-sources-and-no-first",
         ],
     ),
     (
@@ -600,6 +1018,8 @@ const RULES: &[(&str, &[&str])] = &[
             "names-module-file-outside-the-sources",
             "names-module-with-neither-file",
             "map-candidate-outside-the-package-and-the-top",
+            "names-declared-source-spelled-with-surrogate-escapes",
+            "names-declared-source-spelled-as-its-decoded-text",
         ],
     ),
     (
@@ -645,6 +1065,7 @@ const RULES: &[(&str, &[&str])] = &[
             "names-name-starting-outside-ascii",
             "names-name-starting-with-a-letter-of-unicode-14",
             "map-later-letter-ahead-of-a-raw-prefix",
+            "map-later-letter-ahead-of-a-raw-identifier",
         ],
     ),
     (
@@ -783,9 +1204,9 @@ fn every_row_stands_in_a_rule_and_every_rule_has_a_case() {
 #[test]
 fn a_stated_difference_cuts_the_interpreter_s_words_alone() {
     let refused = |words: &str| Seen::Refused(words.to_owned());
-    let ours = "module a names a path that does not resolve: the path holds a NUL";
-    let script = "module a names a path that does not resolve: embedded null byte";
-    let other = "module b names a path that does not resolve: embedded null byte";
+    let ours = "module a names a path that does not resolve: symlink loop from /x/looped";
+    let script = "module a names a path that does not resolve: Symlink loop from '/x/looped'";
+    let other = "module b names a path that does not resolve: Symlink loop from '/x/looped'";
     let r = Some("r");
     assert_eq!(stated(refused(ours), r), stated(refused(script), r));
     assert_ne!(stated(refused(ours), r), stated(refused(other), r));
@@ -807,7 +1228,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
         .iter()
         .map(|(letter, _)| letter.to_str().expect("UTF-8"))
         .collect();
-    assert_eq!(letters, ["r", "t", "u", "s"]);
+    assert_eq!(letters, ["r", "t", "u", "s", "e"]);
     let marked: Vec<(&str, &str)> = rows()
         .filter_map(|row| Some((utf8(at(row, "name")), utf8(row.get("differs")?))))
         .collect();
@@ -820,6 +1241,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
             ("map-looping-path", "r"),
             ("map-second-default-candidate-does-not-resolve", "r"),
             ("map-later-letter-ahead-of-a-raw-prefix", "u"),
+            ("map-later-letter-ahead-of-a-raw-identifier", "u"),
         ]
     );
 }
@@ -852,13 +1274,12 @@ fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
     let scripts = members(at(head(), "scripts"));
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(top.join("scripts").is_dir());
-    let mut present = Vec::new();
-    for script in SCRIPTS {
+    let [verus, rc11] = SCRIPTS.map(|script| {
         let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
         if let Some(blob) = &blob {
             assert_eq!(blob, utf8(at(scripts, script)), "{script}");
         }
-        present.push(blob.is_some());
-    }
-    assert!(!present[0] || present[1], "{SCRIPTS:?}: {present:?}");
+        blob.is_some()
+    });
+    assert!(!verus || rc11, "{SCRIPTS:?}: {verus} {rc11}");
 }
