@@ -56,6 +56,11 @@ pub(crate) fn module(main: &str, model: &str, bindings: &str, extra: &str) -> St
     format!("module {main} {{\n  import {model}({bindings}).* from \"./{model}\"\n{extra}}}\n")
 }
 
+pub(crate) fn tenure(bound: &str, extra: &str, recipe: &[&str]) -> String {
+    let extra = format!("{extra}{}", grouped(Some(recipe)));
+    module("coreCase", "tenure", &format!("BOUND = {bound}"), &extra)
+}
+
 pub(crate) fn turned(recipe: Option<&[&str]>) -> String {
     let Some(recipe) = recipe.filter(|recipe| !recipe.is_empty()) else {
         return String::new();

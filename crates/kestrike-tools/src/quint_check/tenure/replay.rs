@@ -1,0 +1,172 @@
+//! A tenure replay starts at the fresh or serving root. Its declaration gives generation and
+//! binding the same ordered actions and records the root alongside the recipe.
+
+use std::collections::BTreeSet;
+
+use super::{RECLAIM_INIT, arm, r_cas, r_takeover};
+use crate::fixtures::case;
+use crate::json::{Integer, Object, Value};
+use crate::python;
+use crate::quint_check::{Declaration, Refusal, Trace};
+
+const DIRECTORY: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
+const SEED: u64 = 0x7e00;
+const ACTIONS: [&str; 24] = [
+    "start",
+    "decideAny",
+    "decideOf",
+    "reply",
+    "timeout",
+    "command",
+    "observe",
+    "freshReport",
+    "freshWrite",
+    "restartRecords",
+    "restartReady",
+    "restartReport1",
+    "restartBump",
+    "restartPreempt",
+    "restartRegister",
+    "restartReread",
+    "restartLineagePreempt",
+    "restartReport2",
+    "restartDeviceFail",
+    "takeoverStart",
+    "takeoverReport1",
+    "takeoverPreempt",
+    "takeoverCrash",
+    "nameStandby",
+];
+
+fn words<'a>(name: &str, recipe: &[&'a str]) -> Result<BTreeSet<&'a str>, Refusal> {
+    recipe
+        .iter()
+        .map(|action| {
+            let end = action.find(|c| !python::is_word(c)).unwrap_or(action.len());
+            if end == 0 {
+                return Err(Refusal(format!(
+                    "{name}: a recipe action starts with no word"
+                )));
+            }
+            Ok(&action[..end])
+        })
+        .collect()
+}
+
+fn recipe(name: &str, root: &str, parts: &[&[&str]]) -> Result<Trace, Refusal> {
+    let actions = parts.concat();
+    let outside: Vec<_> = words(name, &actions)?
+        .into_iter()
+        .filter(|word| !ACTIONS.contains(word))
+        .map(|word| Value::String(word.into()))
+        .collect();
+    if !outside.is_empty() {
+        let outside = python::repr(&Value::Array(outside));
+        return Err(Refusal(format!(
+            "{name}: the recipe names {outside}, which the replay maps to no Rust call"
+        )));
+    }
+    let mut metadata = Object::new();
+    metadata.insert("root", Value::String(root.into()));
+    metadata.insert("seed", Value::String(format!("{SEED:#x}").into()));
+    metadata.insert(
+        "recipe",
+        Value::Array(actions.iter().map(|&a| Value::String(a.into())).collect()),
+    );
+    metadata.insert("steps", Value::Integer(Integer::from(actions.len())));
+    Trace::new(name, "tenure.qnt", metadata)
+}
+
+fn restart_through_reply(p: u64) -> [String; 6] {
+    [
+        "restartRecords(\"h1\")".into(),
+        format!("restartReady({p})"),
+        format!("restartReport1({p})"),
+        format!("restartBump({p})"),
+        "decideAny".into(),
+        format!("reply({p})"),
+    ]
+}
+
+#[rustfmt::skip]
+pub fn replay_declaration() -> Result<Declaration, Refusal> {
+    let cas = r_cas("h2", 2);
+    let cas: Vec<_> = cas.iter().map(String::as_str).collect();
+    let taken = r_takeover("h2", 2);
+    let taken: Vec<_> = taken.iter().map(String::as_str).collect();
+    let arm = arm(3);
+    let arm: Vec<_> = arm.iter().map(String::as_str).collect();
+    let report = [r#"restartRecords("h2")"#, "restartReady(3)", "restartReport1(3)"];
+    let lost = [r#"takeoverStart("h2")"#, "decideAny", "timeout(2)"];
+    let fresh = [r#"start("h1")"#, "decideAny", "reply(1)", "freshReport(1)", "freshWrite(1)"];
+    let withdrawn = [r#"observe(1, "planned")"#];
+    let own2 = restart_through_reply(2);
+    let own2 = own2.each_ref().map(String::as_str);
+    let own3 = restart_through_reply(3);
+    let own3 = own3.each_ref().map(String::as_str);
+    let pass2 = ["restartPreempt(2, false)", "restartReport2(2)"];
+    let pass3 = ["restartPreempt(3, false)", "restartReport2(3)"];
+    let win3 = ["takeoverReport1(3)", "takeoverPreempt(3)", "restartReport2(3)"];
+    let h3 = [r#"nameStandby("h3")"#, r#"takeoverStart("h3")"#, "decideAny", "reply(3)"];
+    let race = [r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)",
+                r#"takeoverStart("h2")"#, "restartBump(2)"];
+    let rows = [
+        recipe("fresh_activates", "fresh", &[&fresh, &["command(1)", r#"observe(1, "newerFence")"#]]),
+        recipe("fresh_reply_lost", "fresh", &[&[fresh[0], "decideAny", "timeout(1)"]]),
+        recipe("fresh_timeout_then_commit", "fresh", &[&[fresh[0], "timeout(1)", "decideAny"]]),
+        recipe("takeover_reaches_fb", "serving", &[&taken, &["command(2)", "command(1)", r#"observe(1, "laterTenure")"#, "command(2)"]]),
+        recipe("takeover_unnamed_refuses", "serving", &[&[r#"takeoverStart("h3")"#, cas[0], "decideAny", "reply(3)"], &win3]),
+        recipe("takeover_stale_designation", "serving", &[&[cas[0], h3[0]], &cas[1..]]),
+        recipe("takeover_reply_lost_then_arm", "serving", &[&lost, &report, &arm, &["command(3)"]]),
+        recipe("takeover_crash_then_arm", "serving", &[&cas, &["takeoverCrash(2)"], &report, &arm]),
+        recipe("takeover_crash_registered_then_arm", "serving", &[&cas, &["takeoverReport1(2)", "takeoverCrash(2)"], &report, &arm]),
+        recipe("takeover_chain_recovers", "serving", &[&cas, &["takeoverCrash(2)"], &h3, &win3]),
+        recipe("takeover_paused_refuses_later_holder", "serving", &[&cas, &h3, &win3, &["takeoverReport1(2)"]]),
+        recipe("arm_register_fails", "serving", &[&lost, &report, &arm[..3], &["restartDeviceFail(3)"]]),
+        recipe("arm_preempt_fails", "serving", &[&lost, &report, &arm[..5], &["restartDeviceFail(3)"]]),
+        recipe("restart_reaches_fb", "serving", &[&withdrawn, &own2, &pass2, &["command(2)"]]),
+        recipe("restart_ready_fails_then_rerun", "serving", &[&withdrawn, &[own2[0], "restartDeviceFail(2)"], &own3, &pass3]),
+        recipe("restart_report1_fails", "serving", &[&withdrawn, &own2[..2], &["restartDeviceFail(2)"]]),
+        recipe("restart_preempt_fails_then_rerun", "serving", &[&withdrawn, &own2, &["restartDeviceFail(2)"], &own3, &pass3]),
+        recipe("restart_report2_fails", "serving", &[&withdrawn, &own2, &[pass2[0], "restartDeviceFail(2)"]]),
+        recipe("restart_reply_lost_then_rerun", "serving", &[&withdrawn, &own2[..5], &["timeout(2)"], &own3, &pass3]),
+        recipe("restart_timeout_then_commit", "serving", &[&withdrawn, &own2[..4], &["timeout(2)", "decideAny"], &own3, &pass3]),
+        recipe("restart_wins_the_race", "serving", &[&withdrawn, &race, &["decideOf(2)", "decideOf(3)", "reply(2)", "reply(3)"], &pass2]),
+        recipe("takeover_wins_the_race", "serving", &[&withdrawn, &race, &["decideOf(3)", "decideOf(2)", "reply(2)", "reply(3)"], &win3]),
+    ];
+    Declaration::new(DIRECTORY, "tenure", rows.into_iter().collect::<Result<_, _>>()?)
+}
+
+pub(crate) fn as_text(value: &Value) -> Option<&str> {
+    match value {
+        Value::String(text) => text.to_str(),
+        _ => None,
+    }
+}
+
+pub fn replay_case_text(trace: &Trace) -> Result<String, Refusal> {
+    let root = match trace.metadata().get("root").and_then(as_text) {
+        Some("fresh") => "  action caseInit = init\n",
+        Some("serving") => RECLAIM_INIT,
+        _ => {
+            return Err(Refusal(format!(
+                "{}: the trace names no tenure root",
+                trace.name()
+            )));
+        }
+    };
+    let Some(Value::Array(actions)) = trace.metadata().get("recipe") else {
+        return Err(Refusal(format!(
+            "{}: the trace names no tenure recipe",
+            trace.name()
+        )));
+    };
+    let recipe: Option<Vec<_>> = actions.iter().map(as_text).collect();
+    let recipe =
+        recipe.ok_or_else(|| Refusal(format!("{}: a recipe action must be text", trace.name())))?;
+    Ok(case::tenure(&trace.steps().to_string(), root, &recipe))
+}
+
+#[cfg(test)]
+#[path = "replay_tests.rs"]
+mod tests;
