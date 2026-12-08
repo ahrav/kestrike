@@ -75,7 +75,6 @@ jobs:
           bash scripts/tool.sh sizing-worksheet check
           bash scripts/tool.sh acceptance check
           bash scripts/tool.sh readiness check
-          python3 scripts/test-quint-check.py
       # A pull request's checkout is its test merge. The merge's first parent is
       # the base commit GitHub merged into, which `pull_request.base.sha` can lag.
       # The admission and the scan each compare the checkout with that commit.

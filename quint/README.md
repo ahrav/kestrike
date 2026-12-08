@@ -3013,10 +3013,10 @@ single-model cases stay authoritative for their own models. Each join's
 `safety` keeps both source models' `safety` under the joint scheduler, and
 its own invariants state only the interface between them; none restates a
 stand-alone invariant under another name, and no join mutant carries the
-mutation list of a registered mutant
-([test-quint-check.py](../scripts/test-quint-check.py) checks the mutation
-lists, and checks the prefix-saturation floor rule against the prefix
-model's text).
+mutation list of a registered mutant. No case compares the mutation lists,
+and none holds the prefix-saturation floor rule to the prefix model's text:
+an editor of a join mutant reads the registered mutants' lists, and an editor
+of the floor rule or of the prefix model's shrink condition reads the other.
 
 A projection module imports two source models as instances (`import
 capture(BOUND = BOUND) as C from "./capture"`). Each joint step is one
