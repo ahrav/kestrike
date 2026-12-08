@@ -4285,8 +4285,8 @@ pull request that cites a mutation report, follow
   list. `admit` checks each entry against its record and compares no base
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
-- A test that failed once in CI is run with `scripts/reproduce-test.py` before
-  the next merge that touches the same Cargo package. Cite the run's
+- A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
+  before the next merge that touches the same Cargo package. Cite the run's
   `artifact.json` path and result line in the PR. `not reproduced` covers
   single-test isolation only. Rebuild with the failing lane's compiler and
   environment: `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
@@ -4302,8 +4302,8 @@ pull request that cites a mutation report, follow
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
   `scripts/rust-lane.sh` runs it; for a loom lane, `--release`
-  with `RUSTFLAGS="--cfg loom"`, where `--release` makes
-  `scripts/reproduce-test.py` build at the lane's 16 codegen units
+  with `RUSTFLAGS="--cfg loom"`, where `--release` makes the tool
+  `reproduce-test` build at the lane's 16 codegen units
   (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) and record the count in
   `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
@@ -4344,7 +4344,12 @@ pull request that cites a mutation report, follow
   `scripts/test-select-tests.py` checks the match and the registry's
   `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
-  first-failure reference; renewal is a reviewed registry edit citing the
+  first-failure reference. The recipe opens with
+  `bash scripts/tool.sh reproduce-test`, optionally behind exactly the
+  quarantine lane's three words
+  `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+  with `<STABLE>` the pin of `.github/workflows/agent-checks.yml`; renewal is
+  a reviewed registry edit citing the
   still-open ticket. The validator reports a row lacking these, or expired, as
   a `policy gap`; report it without blocking the pull request. The nightly
   quarantine job over that registry is the one repeat path for an ignored

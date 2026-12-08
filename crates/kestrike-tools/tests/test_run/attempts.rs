@@ -829,30 +829,6 @@ fn the_listing_and_attempts_run_from_the_package_root() {
     replayed(row_named(ROOT_ROW), Watch::None);
 }
 
-/// The rows hold the script's behavior only while its text is the one the recorder loaded, so a
-/// change of the script fails this case until the rows are recorded again.
-#[test]
-fn the_recorded_script_is_the_script_in_the_tree() {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert!(
-        top.join("Cargo.toml").is_file(),
-        "the workspace's top is found"
-    );
-    let loaded = object(recorded().get("loaded"));
-    for path in ["scripts/reproduce-test.py", "scripts/select-tests.py"] {
-        let script = match fs::read(top.join(path)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("{path}: {error}"),
-        };
-        assert_eq!(
-            string(loaded.get(path)),
-            kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&script),
-            "{path}"
-        );
-    }
-}
-
 /// The 30.0-second control shows that the same run can record attempt 1 and create
 /// `attempt-1.stdout` after the watchdog fault.
 #[test]

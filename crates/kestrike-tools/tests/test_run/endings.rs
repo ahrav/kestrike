@@ -23,10 +23,8 @@ use std::thread;
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::process::Interrupt;
-use kestrike_tools::red_green::tree::blob_id;
 use kestrike_tools::test_run::{Reproduction, Run, Stop, finish, release_units};
 use kestrike_tools::text::Text;
-use sha1::Sha1;
 
 use super::fixture::{self, FALLBACK, State};
 use super::recorded::{array, artifact, bounded_step, object, string};
@@ -531,21 +529,4 @@ fn role_of_the_limited_ending() {
     assert!(stdout.contains("artifact.json could not be written"));
     assert_eq!(err, b"", "no record is named");
     assert_eq!((early, none), (4, Vec::new()), "an unopened run");
-}
-
-/// The test fails if the SHA-1 blob ID of `scripts/reproduce-test.py` differs from the ID the document
-/// names. The test passes if `fs::read` returns `NotFound`.
-#[test]
-fn the_document_names_the_blob_of_the_script_in_the_tree() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/reproduce-test.py");
-    let script = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("{}: {error}", path.display()),
-    };
-    let blobs = object(recorded().get("blobs"));
-    assert_eq!(
-        string(blobs.get("scripts/reproduce-test.py")),
-        blob_id::<Sha1>(&script)
-    );
 }

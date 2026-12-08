@@ -1,84 +1,18 @@
 #!/usr/bin/env python3
-"""Run one Rust test by exact ID, serially, until it fails or N attempts pass.
-
-Usage:
-  reproduce-test.py --package NAME --target lib|INTEGRATION --test ID --attempts N
-      [--watchdog SECONDS] [--artifacts DIR] [--run-id ID] [--lane NAME]
-      [--cargo PATH] [--release]
-
-It builds once with `cargo test --no-run --message-format=json`, adding
-`--release` when given so a loom lane failure rebuilds the lane's release
-executable. A `--release` run sets `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`
-for the build, the listings and the attempts, whatever count the invoking
-environment names: the loom lane builds the library test target at that
-count (`LIBRARY_TEST_UNITS` of `scripts/rust-lane.sh`), where the release
-profile's one unit does not fit that target's compiler into a build
-runner's memory. The build runs in its own process group, so an interruption stops
-the compiler and build-script processes with it. It resolves the target's
-test executable from the compiler artifact and requires exactly one
-`--list --exact` line; a matching `--list --ignored --exact` line marks the
-ID ignored. Each listing and each attempt runs the executable directly from
-the package root, as `cargo test` does, in its own process group; attempts
-add `--exact`, `--ignored` for an ignored ID, and run under the watchdog.
-An attempt passes only when it exits 0, its output holds exactly one
-`test ID ... ok` outcome for the requested ID and no other executed or
-ignored test, as `select-tests.py` parses outcome lines, and its one summary
-reads `1 passed; 0 failed; 0 ignored`. The first other outcome stops the run.
-
-`artifact.json` records the listed build and run environment variables,
-the release build's codegen-unit count among them, and
-every `KESTRIKE_*` input a hardware test reads. Every run past its
-argument checks writes a new directory under
-`--artifacts`, keyed by run ID, CI run attempt and lane, holding
-`artifact.json` and each attempt's output. Attempt output files are written
-as each attempt runs; `artifact.json` records the attempts when the run ends.
-After N passing attempts it prints `not reproduced in N attempts`.
-
-Exit 0 is not reproduced, 1 reproduced (a test failure), 2 rejected input,
-an unusable tool or an `artifact.json` that cannot be written, 3 build
-failure, 4 crash (a signal, a nonzero exit without a failed-test summary, an
-attempt without a passing summary, or a passing summary without exactly one
-`ok` outcome for the requested ID and no other executed or ignored test), 5
-interruption and 6 watchdog expiry.
-"""
-
-import argparse
 import contextlib
 import hashlib
-import importlib.util
 import json
-import math
 import os
 import platform
 import re
 import signal
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
 
 
-def _load_selector():
-    spec = importlib.util.spec_from_file_location("select_tests", Path(__file__).with_name("select-tests.py"))
-    if spec is None or spec.loader is None:
-        raise SystemExit("select-tests.py cannot be loaded")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-selector = _load_selector()
 NOT_REPRODUCED, REPRODUCED, REJECTED, BUILD_FAILURE, CRASH, INTERRUPTED, WATCHDOG = range(7)
-RESULTS = {
-    NOT_REPRODUCED: "not reproduced",
-    REPRODUCED: "reproduced",
-    REJECTED: "rejected input",
-    BUILD_FAILURE: "build failure",
-    CRASH: "crash",
-    INTERRUPTED: "interruption",
-    WATCHDOG: "watchdog expiry",
-}
 ENVIRONMENT = (
     "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUST_BACKTRACE", "RUST_MIN_STACK",
     "CARGO_BUILD_TARGET", "CARGO_UNSTABLE_BUILD_STD", "CARGO_PROFILE_DEV_OPT_LEVEL", "CARGO_PROFILE_DEV_DEBUG", "SPDK_PKG_CONFIG_PATH",
@@ -89,9 +23,6 @@ ENVIRONMENT = (
 )
 # The codegen units of a `--release` build, as `LIBRARY_TEST_UNITS` of scripts/rust-lane.sh sets them for the loom lane.
 LIBRARY_TEST_UNITS = "16"
-DOC_TEST = re.compile(r" - .*\(line \d+\)")
-PASSED = re.compile(r"^test result: ok\. 1 passed; 0 failed; 0 ignored; \d+ measured; \d+ filtered out;")
-FAILED = re.compile(r"^test result: FAILED\. \d+ passed; [1-9]\d* failed;")
 
 
 class Stop(Exception):
@@ -131,19 +62,6 @@ class Run:
         self.pending = None
         self.package_root = None
 
-    def interrupt(self, signum, _frame):
-        """Handle SIGTERM or SIGINT: stop the supervised group and raise Stop.
-
-        While `supervise` is between creating a process and registering it as
-        `child`, the signal is recorded in `pending` and honored by `supervise`
-        once the process is registered, so the new process is stopped too.
-        """
-        if self.spawning:
-            self.pending = signum
-            return
-        if self.child is not None:
-            stop_group(self.child)
-        raise Stop(INTERRUPTED, f"interrupted by signal {signum}")
 
     def open(self):
         """Create the run directory and record the run's identity and tree: the revision, whether a tracked file
@@ -202,20 +120,6 @@ class Run:
     def save(self):
         if self.dir is not None:
             (self.dir / "artifact.json").write_text(json.dumps(self.record, indent=2, sort_keys=True) + "\n")
-
-    def finish(self, code, message):
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        self.record.update(result=message, exit=code)
-        try:
-            self.save()
-        except OSError as error:
-            code, message = REJECTED, f"{RESULTS[REJECTED]}: artifact.json could not be written ({error}); {message}"
-        else:
-            if self.dir is not None:
-                print(f"artifact: {self.dir / 'artifact.json'}", file=sys.stderr)
-        print(message)
-        return code
 
 
 def metadata(run):
@@ -374,67 +278,6 @@ def build(run):
     return executable
 
 
-def select(run, executable):
-    test = run.args.test
-    found = {}
-    for flag in ([], ["--ignored"]):
-        argv = [str(executable), "--list", "--exact", *flag, test]
-        name = "list-ignored" if flag else "list"
-        status = supervise(run, argv, run.dir / f"{name}.stdout", run.dir / f"{name}.stderr", cwd=run.package_root)
-        if status != 0:
-            raise Stop(REJECTED, f"{' '.join(argv)} exited {status}")
-        found["ignored" if flag else "listed"] = [
-            line for line in (run.dir / f"{name}.stdout").read_text(errors="replace").splitlines()
-            if line == f"{test}: test"
-        ]
-    listed, ignored = found["listed"], found["ignored"]
-    if len(listed) != 1 or len(ignored) > 1:
-        raise Stop(REJECTED, f"{test!r} matched {len(listed)} listed and {len(ignored)} ignored tests")
-    run.record["ignored"] = bool(ignored)
-    run.save()
-    return bool(ignored)
-
-
-def attempt(run, executable, number, ignored):
-    argv = [str(executable), "--exact", run.args.test, "--test-threads=1", *(["--ignored"] if ignored else [])]
-    stdout = run.dir / f"attempt-{number}.stdout"
-    stderr = run.dir / f"attempt-{number}.stderr"
-    started = time.time()
-    entry = {"attempt": number, "command": argv, "started": started}
-    run.record["attempts"].append(entry)
-    try:
-        status = supervise(run, argv, stdout, stderr, seconds=run.args.watchdog, cwd=run.package_root)
-    except subprocess.TimeoutExpired as expired:
-        entry.update(seconds=round(time.time() - started, 3), status="watchdog")
-        raise Stop(WATCHDOG, f"attempt {number} exceeded the {run.args.watchdog} s watchdog") from expired
-    except Stop:
-        entry.update(seconds=round(time.time() - started, 3), status="interrupted")
-        raise
-    entry.update(seconds=round(time.time() - started, 3), exit=status)
-    lines = stdout.read_text(errors="replace").splitlines()
-    summary = [line for line in lines if line.startswith("test result:")]
-    entry["summary"] = summary
-    if status < 0:
-        raise Stop(CRASH, f"attempt {number} died from signal {-status}")
-    if len(summary) == 1 and FAILED.match(summary[0]) and status != 0:
-        raise Stop(REPRODUCED, f"reproduced on attempt {number}")
-    if status != 0:
-        raise Stop(CRASH, f"attempt {number} exited {status} without a failed-test summary")
-    if len(summary) != 1 or not PASSED.match(summary[0]):
-        raise Stop(CRASH, f"attempt {number} ended without exactly one passing test: {summary}")
-    # The summary counts tests, not names: the attempt credits only the requested ID's own `ok` outcome.
-    try:
-        parsed = selector.parse_summaries("\n".join(lines))
-    except selector.Refusal as refusal:
-        raise Stop(CRASH, f"attempt {number} output does not parse: {refusal}") from None
-    outcomes = {kind: [name for counts in parsed.values() for name in counts[kind]]
-                for kind in ("ok", "FAILED", "ignored_names")}
-    entry["outcomes"] = outcomes
-    if outcomes != {"ok": [run.args.test], "FAILED": [], "ignored_names": []}:
-        raise Stop(CRASH, f"attempt {number} passed {outcomes['ok']}, failed {outcomes['FAILED']} and ignored "
-                          f"{outcomes['ignored_names']}, not exactly {run.args.test!r} once")
-
-
 def wait_for_exit(process, seconds):
     """Return the exit status when the process exits, or raise TimeoutExpired.
 
@@ -476,68 +319,3 @@ def stop_group(process):
             continue
     with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
-
-
-def parser():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--package", required=True)
-    parser.add_argument("--target", required=True, help="lib or an integration test target name")
-    parser.add_argument("--test", required=True, help="the full test ID as the harness lists it")
-    parser.add_argument("--attempts", required=True, type=int)
-    parser.add_argument("--watchdog", type=float, default=1500.0, help="seconds per attempt (default 1500)")
-    parser.add_argument("--artifacts", default="target/reproduce", help="default target/reproduce")
-    parser.add_argument("--run-id")
-    parser.add_argument("--lane", default="local")
-    parser.add_argument("--cargo", default="cargo")
-    parser.add_argument(
-        "--release", action="store_true", help="build the release profile, as the loom lane does",
-    )
-    return parser
-
-
-def registry_key(args):
-    """Return the test registry's (target, id) for the test that parsed arguments select.
-
-    The registry names a library test by its crate's lib target, the package
-    name with `-` replaced by `_`, where this tool's grammar says `lib`.
-    """
-    target = args.package.replace("-", "_") if args.target == "lib" else args.target
-    return target, args.test
-
-
-def reported(code, verdict):
-    """Tell whether a finished run is a reported result rather than a failure of the run.
-
-    Only not reproduced, reproduced and watchdog expiry are reported, and only
-    when the printed verdict names the same result. A signal death exits
-    outside this set, and an uncaught Python exception exits 1 without
-    printing a verdict.
-    """
-    return code in (NOT_REPRODUCED, REPRODUCED, WATCHDOG) and verdict.startswith(RESULTS[code])
-
-
-def main(argv=None):
-    args = parser().parse_args(argv)
-    run = Run(args)
-    signal.signal(signal.SIGTERM, run.interrupt)
-    signal.signal(signal.SIGINT, run.interrupt)
-    try:
-        if args.attempts < 1 or not (math.isfinite(args.watchdog) and args.watchdog > 0):
-            raise Stop(REJECTED, "--attempts must be positive and --watchdog a positive finite number of seconds")
-        if DOC_TEST.search(args.test):
-            raise Stop(REJECTED, f"{args.test!r} is a doc-test ID; doc tests have no executable to repeat")
-        run.open()
-        run.resolve()
-        executable = build(run)
-        ignored = select(run, executable)
-        for number in range(1, args.attempts + 1):
-            attempt(run, executable, number, ignored)
-    except Stop as stop:
-        return run.finish(stop.code, f"{RESULTS[stop.code]}: {stop}")
-    except Exception as error:
-        return run.finish(REJECTED, f"{RESULTS[REJECTED]}: {type(error).__name__}: {error}")
-    return run.finish(NOT_REPRODUCED, f"not reproduced in {args.attempts} attempts")
-
-
-if __name__ == "__main__":
-    sys.exit(main())
