@@ -41,6 +41,7 @@ pub mod host_stop_controller;
 pub mod install_digest;
 pub mod json;
 pub mod judges;
+pub mod kani;
 #[cfg(target_os = "linux")]
 pub mod links;
 pub mod measure;

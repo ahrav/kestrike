@@ -964,6 +964,7 @@ fn the_table_names_the_eight_judges_with_ordered_paths_under_each() {
             "acceptance",
             "hardware_lane",
             "hit_gate",
+            "kani",
             "measurement_frame",
             "readiness",
             "recovery_packages",
