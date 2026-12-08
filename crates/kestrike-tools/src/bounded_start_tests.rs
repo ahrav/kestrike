@@ -4,14 +4,16 @@
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{
-    Bounds, CHUNK, Capture, Cut, Found, NAMES, Reader, TRIES, Watch, concluded, held, nonblocking,
-    polled, queued,
+    Bounds, CHUNK, Capture, Cut, Ended, Found, LINE, NAMES, Reader, Shared, TRIES, Watch,
+    concluded, held, merged, nonblocking, polled, probed, queued, unsigned,
 };
 use crate::json::Integer;
 use crate::process::{Interrupt, Leader};
@@ -22,12 +24,6 @@ fn bounds(seconds: u64, bytes: u64) -> Bounds {
     Bounds::new(&Integer::from(seconds), &Integer::from(bytes)).expect("the bounds hold")
 }
 
-fn read_end(reader: io::PipeReader) -> File {
-    let reader = OwnedFd::from(reader);
-    nonblocking(reader.as_fd()).expect("the read end is made nonblocking");
-    File::from(reader)
-}
-
 fn hung_up(fd: BorrowedFd<'_>) {
     let begun = Instant::now();
     while polled(fd).expect("the pipe polls") & libc::POLLHUP == 0 {
@@ -36,38 +32,41 @@ fn hung_up(fd: BorrowedFd<'_>) {
     }
 }
 
-/// `packets` makes a pipe in packet mode whose read end holds `count` packets of one byte each and
-/// reports `POLLHUP`. The write end is nonblocking, so a pipe with fewer slots than `count` fails
-/// the case at the first packet past them.
-fn packets(count: usize) -> File {
-    let mut fds = [-1; 2];
-    // SAFETY: `fds` has room for the two descriptors that `pipe2` writes.
-    let made = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_DIRECT | libc::O_CLOEXEC) };
-    assert_eq!(made, 0, "{}", io::Error::last_os_error());
-    // SAFETY: `pipe2` returned both descriptors, and each `OwnedFd` alone owns its descriptor.
-    let (reader, writer) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    nonblocking(writer.as_fd()).expect("the write end is made nonblocking");
-    let mut writer = File::from(writer);
-    for packet in 1..=count {
-        if let Err(error) = writer.write_all(b"p") {
-            panic!("packet {packet} of {count} does not fit the pipe: {error}");
-        }
-    }
+fn seeded(bytes: &[u8]) -> File {
+    let (reader, mut writer) = io::pipe().expect("the tool's pipe is made");
+    writer.write_all(bytes).expect("the bytes are written");
     drop(writer);
+    let reader = OwnedFd::from(reader);
     nonblocking(reader.as_fd()).expect("the read end is made nonblocking");
     hung_up(reader.as_fd());
     File::from(reader)
 }
 
-/// The test drives each watch on the returned `Reader` directly.
-fn reader(pipe: File, at: usize, bound: usize, tries: usize) -> Reader {
+fn open() -> (File, io::PipeWriter) {
+    let (reader, writer) = io::pipe().expect("the tool's pipe is made");
+    let reader = OwnedFd::from(reader);
+    nonblocking(reader.as_fd()).expect("the read end is made nonblocking");
+    (File::from(reader), writer)
+}
+
+/// The test drives each watch on the returned `Reader` directly. Each read of it takes `chunk`
+/// bytes at most, and `exited` is the leader's exit as the reader sees it.
+fn reader(pipe: File, at: usize, bound: usize, chunk: usize, exited: bool) -> Reader {
+    let (_, wake) = UnixStream::pair().expect("the wake socket pair is made");
+    let shared = Shared {
+        exited: AtomicBool::new(exited),
+        stopped: AtomicBool::new(false),
+        found: Mutex::new([None, None]),
+        wake,
+    };
     Reader {
+        shared: Arc::new(shared),
         pipe: Arc::new(pipe),
         at,
         bound,
-        held: Vec::new(),
-        chunk: vec![0; CHUNK],
-        tries,
+        bytes: Vec::new(),
+        chunk: vec![0; chunk],
+        tries: TRIES,
         due: None,
     }
 }
@@ -82,10 +81,10 @@ fn reopened(pipe: &File) -> File {
 }
 
 /// `reported` waits until the reader of stream `at` has stored its finding.
-fn reported(capture: &Capture<'_>, at: usize) {
+fn reported(shared: &Shared, at: usize) {
     let begun = Instant::now();
     let stored = || {
-        let found = capture.shared.found.lock();
+        let found = shared.found.lock();
         found.unwrap_or_else(PoisonError::into_inner)[at].is_some()
     };
     while !stored() {
@@ -99,6 +98,13 @@ fn found(watch: Watch) -> Found {
         Watch::Found(found) => found,
         Watch::Idle => panic!("the watch left the pipe idle"),
         Watch::Busy => panic!("the watch used its reads"),
+    }
+}
+
+fn is_held(found: Found, name: &str) {
+    match found {
+        Found::Held(reason) => assert_eq!(reason, held(name)),
+        other => panic!("{name}: {other:?}"),
     }
 }
 
@@ -191,7 +197,7 @@ fn a_writer_behind_the_exit_names_its_stream_whatever_the_pipe_holds() {
             }
             let mut capture =
                 Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
-            let started = capture.reading(at, Some(OwnedFd::from(reader)));
+            let started = capture.reading(at, OwnedFd::from(reader));
             assert_eq!(started, Ok(()), "{name}");
             let interrupt = Interrupt::new();
             let decided = concluded(
@@ -216,18 +222,21 @@ fn a_writer_behind_the_exit_names_its_stream_whatever_the_pipe_holds() {
     }
 }
 
-/// The pipe holds more packets than one watch reads, so a drain that stops behind one watch leaves
-/// packets unread.
+/// The pipe holds two bytes, each read takes one and each watch makes one read, so a drain that
+/// stops behind one watch leaves a byte unread. The case publishes the leader's exit ahead of the
+/// reader's start, so each watch of the reader's thread runs behind the exit.
 #[test]
 fn a_pipe_whose_writers_are_gone_is_read_to_its_end_past_one_watch() {
-    let (tries, count) = (1, 2);
-    let mut one = reader(packets(count), 0, 64, tries);
-    assert!(matches!(one.watch(false), Watch::Busy), "one watch ends");
-    assert_eq!(one.held.len(), tries, "one watch leaves packets");
+    let mut one = reader(seeded(b"pp"), 0, 64, 1, false);
+    one.tries = 1;
+    assert!(matches!(one.watch(), Watch::Busy), "one watch ends");
+    assert_eq!(one.bytes, b"p", "one watch leaves a byte");
     let (requester, _held) = io::pipe().expect("the requester's pipe is made");
     let mut capture = Capture::reserved(64, requester.as_fd()).expect("the capture reserves");
-    capture.tries = tries;
-    let started = capture.reading(0, Some(OwnedFd::from(packets(count))));
+    capture.tries = 1;
+    capture.spare[0] = Some((Vec::new(), vec![0; 1]));
+    capture.shared.exited.store(true, Ordering::SeqCst);
+    let started = capture.reading(0, OwnedFd::from(seeded(b"pp")));
     assert_eq!(started, Ok(()));
     let interrupt = Interrupt::new();
     let decided = concluded(
@@ -242,16 +251,21 @@ fn a_pipe_whose_writers_are_gone_is_read_to_its_end_past_one_watch() {
         capture.open[0].is_none(),
         "the drain reached the pipe's end"
     );
-    assert_eq!(capture.streams().0, vec![b'p'; count]);
+    assert_eq!(capture.streams().0, b"pp");
     assert_eq!(capture.joined(), None);
 }
 
+/// The first reader's one-byte buffer makes `bytes.len()` count reads; the second reader can keep
+/// up to `CHUNK` bytes per read, and a read of the source can return fewer.
 #[test]
 fn one_watch_reads_a_pipe_at_most_its_tries() {
-    let zeros = File::open("/dev/zero").expect("the null source opens");
-    let mut reader = reader(zeros, 0, 1 << 30, TRIES);
-    assert!(matches!(reader.watch(false), Watch::Busy));
-    assert_eq!(reader.held.len(), TRIES * CHUNK);
+    let zeros = || File::open("/dev/zero").expect("the null source opens");
+    let mut counted = reader(zeros(), 0, 1 << 30, 1, false);
+    assert!(matches!(counted.watch(), Watch::Busy));
+    assert_eq!(counted.bytes.len(), TRIES);
+    let mut whole = reader(zeros(), 0, 1 << 30, CHUNK, false);
+    assert!(matches!(whole.watch(), Watch::Busy));
+    assert!(whole.bytes.len() <= TRIES * CHUNK, "{}", whole.bytes.len());
 }
 
 /// The requester holds a byte from the start, and each row stores a reader's finding ahead of the
@@ -280,12 +294,9 @@ fn a_watch_that_takes_both_ends_leaves_the_requester_s_close_to_the_next_watch()
     let (requester, sender) = io::pipe().expect("the requester's pipe is made");
     let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
     for at in [0, 1] {
-        let (reader, writer) = io::pipe().expect("the tool's pipe is made");
-        drop(writer);
-        hung_up(reader.as_fd());
-        let started = capture.reading(at, Some(OwnedFd::from(reader)));
+        let started = capture.reading(at, OwnedFd::from(seeded(b"")));
         assert_eq!(started, Ok(()));
-        reported(&capture, at);
+        reported(&capture.shared, at);
     }
     assert!(!capture.watch(), "the requester is idle");
     assert!(
@@ -310,7 +321,7 @@ fn a_turn_ends_at_the_cutoff_or_a_signal_and_otherwise_at_its_window() {
     let (requester, _held) = io::pipe().expect("the requester's pipe is made");
     let (reader, _writer) = io::pipe().expect("the tool's pipe is made");
     let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
-    let started = capture.reading(0, Some(OwnedFd::from(reader)));
+    let started = capture.reading(0, OwnedFd::from(reader));
     assert_eq!(started, Ok(()));
     let quiet = Interrupt::new();
     assert!(
@@ -321,20 +332,22 @@ fn a_turn_ends_at_the_cutoff_or_a_signal_and_otherwise_at_its_window() {
     let signalled = Interrupt::new();
     signalled.record(libc::SIGHUP);
     assert!(capture.turn(&signalled, later), "the signal ends the turn");
+    let begun = Instant::now();
     assert!(!capture.turn(&quiet, later), "the window ends the turn");
+    assert!(begun.elapsed() >= capture.window, "{:?}", begun.elapsed());
     assert!(capture.cut.is_none(), "{:?}", capture.cut);
     assert_eq!(capture.joined(), None, "the idle reader ends at the join");
 }
 
-/// The writer sends each byte once the pipe is empty, so a turn that returned behind its first
-/// watch would leave bytes unsent and the pipe open. The window outlasts the case.
+/// The writer sends each byte once the pipe is empty and then closes. The turn's window of 120
+/// seconds outlasts the case, so the turn returns at the reader's report of the pipe's end.
 #[test]
-fn a_turn_takes_bytes_as_they_arrive_until_the_pipe_s_end() {
+fn a_turn_returns_at_the_pipe_s_end_with_the_bytes_that_arrived() {
     let (requester, _held) = io::pipe().expect("the requester's pipe is made");
     let (reader, mut writer) = io::pipe().expect("the tool's pipe is made");
     let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
     capture.window = Duration::from_secs(120);
-    let started = capture.reading(0, Some(OwnedFd::from(reader)));
+    let started = capture.reading(0, OwnedFd::from(reader));
     assert_eq!(started, Ok(()));
     let sender = std::thread::spawn(move || {
         for byte in *b"abc" {
@@ -347,10 +360,12 @@ fn a_turn_takes_bytes_as_they_arrive_until_the_pipe_s_end() {
         }
     });
     let later = Instant::now() + Duration::from_secs(3600);
+    let begun = Instant::now();
     assert!(
         !capture.turn(&Interrupt::new(), later),
         "the pipe's end ends the turn"
     );
+    assert!(begun.elapsed() < capture.window, "{:?}", begun.elapsed());
     sender.join().expect("the writer ends");
     assert!(capture.open[0].is_none(), "the turn took the pipe's end");
     assert_eq!(capture.streams().0, b"abc");
@@ -362,13 +377,10 @@ fn a_turn_takes_bytes_as_they_arrive_until_the_pipe_s_end() {
 #[test]
 fn a_read_that_blocks_on_an_open_pipe_behind_the_exit_is_the_held_stream_end() {
     for (at, name) in NAMES.into_iter().enumerate() {
-        let (pipe, _writer) = io::pipe().expect("the tool's pipe is made");
-        let mut reader = reader(read_end(pipe), at, 16, TRIES);
+        let (pipe, _writer) = open();
+        let mut reader = reader(pipe, at, 16, CHUNK, false);
         assert!(matches!(reader.reads(false), Watch::Idle), "{name}");
-        match found(reader.reads(true)) {
-            Found::Held(reason) => assert_eq!(reason, held(name)),
-            other => panic!("{name}: {other:?}"),
-        }
+        is_held(found(reader.reads(true)), name);
     }
 }
 
@@ -392,27 +404,22 @@ fn an_exit_behind_both_streams_ends_is_refused_where_the_requester_reached_its_e
 }
 
 /// The pipe holds three bytes and reports `POLLHUP` when the reader counts it. The test then
-/// reopens a write end and starts a thread that writes zeros. The test waits until the queue
-/// exceeds three bytes. Each row's first call returns the held-stream end with at most `CHUNK`
-/// bytes kept: `watch` polls again and sees the writer, while `reads` detects the held stream by
-/// reading more than the counted three bytes. The bound of 1 GiB is the only other end of the
-/// reads.
+/// reopens a write end and keeps the writer active. The test waits until the queue exceeds three
+/// bytes. Each row makes one call that may make one read: `watch` polls again and reports the
+/// writer with no byte read, while `reads` keeps the three counted bytes of a longer read and
+/// reports the writer.
 #[test]
-fn a_pipe_kept_readable_behind_the_first_poll_is_the_held_stream_end_in_one_watch() {
+fn a_pipe_kept_readable_behind_the_count_is_the_held_stream_end_in_one_watch() {
     for polls in [true, false] {
-        let (pipe, mut writer) = io::pipe().expect("the tool's pipe is made");
-        writer.write_all(b"abc").expect("the bytes are written");
-        drop(writer);
-        let pipe = read_end(pipe);
-        hung_up(pipe.as_fd());
-        let mut reader = reader(pipe, 0, 1 << 30, TRIES);
+        let mut reader = reader(seeded(b"abc"), 0, 1 << 30, CHUNK, true);
+        reader.tries = 1;
         assert_eq!(reader.counted(), Ok(()));
         assert_eq!(reader.due, Some(3));
         let mut writer = reopened(&reader.pipe);
         let left = Arc::new(AtomicBool::new(false));
         let leaves = Arc::clone(&left);
         let filler = std::thread::spawn(move || {
-            while !leaves.load(Ordering::SeqCst) && writer.write_all(&[0; 4096]).is_ok() {}
+            while !leaves.load(Ordering::SeqCst) && writer.write_all(&[0; 16]).is_ok() {}
         });
         let begun = Instant::now();
         while queued(reader.pipe.as_fd()).expect("the pipe counts") <= 3 {
@@ -420,74 +427,123 @@ fn a_pipe_kept_readable_behind_the_first_poll_is_the_held_stream_end_in_one_watc
             std::thread::sleep(Duration::from_millis(1));
         }
         let watch = if polls {
-            reader.watch(true)
+            reader.watch()
         } else {
             reader.reads(true)
         };
-        match found(watch) {
-            Found::Held(reason) => assert_eq!(reason, held(NAMES[0]), "{polls}"),
-            other => panic!("{polls}: {other:?}"),
-        }
-        let kept = reader.held.len();
+        is_held(found(watch), NAMES[0]);
+        let kept = std::mem::take(&mut reader.bytes);
         left.store(true, Ordering::SeqCst);
         drop(reader);
         filler.join().expect("the writer ends");
-        assert!(kept <= CHUNK, "{polls}: the reader kept {kept} bytes");
+        assert_eq!(kept, if polls { &b""[..] } else { b"abc" }, "{polls}");
     }
 }
 
 /// Each row's pipe reports `POLLHUP` at every poll of its reader. In the first row a writer opens
-/// the pipe behind the reader's count, writes two bytes and closes, so the next read returns five
-/// bytes against a count of three. The control row reads the three bytes and the end.
+/// the pipe between the reader's count and its first poll, writes one byte and closes, so the read
+/// returns four bytes against a count of three. The control row reads the three bytes and the
+/// end.
 #[test]
-fn bytes_past_the_count_of_the_first_poll_show_a_writer_that_came_and_left() {
+fn a_byte_past_the_count_shows_a_writer_that_came_and_left_ahead_of_the_poll() {
     for writes in [true, false] {
-        let (pipe, mut writer) = io::pipe().expect("the tool's pipe is made");
-        writer.write_all(b"abc").expect("the bytes are written");
-        drop(writer);
-        let pipe = read_end(pipe);
-        hung_up(pipe.as_fd());
-        let mut reader = reader(pipe, 0, 16, TRIES);
+        let mut reader = reader(seeded(b"abc"), 0, 16, CHUNK, true);
         assert_eq!(reader.counted(), Ok(()));
         if writes {
             let mut writer = reopened(&reader.pipe);
-            writer.write_all(b"de").expect("the bytes are written");
+            writer.write_all(b"d").expect("the byte is written");
             drop(writer);
             hung_up(reader.pipe.as_fd());
         }
-        match (writes, found(reader.watch(true))) {
-            (true, Found::Held(reason)) => assert_eq!(reason, held(NAMES[0])),
+        match (writes, found(reader.watch())) {
+            (true, found) => is_held(found, NAMES[0]),
             (false, Found::End(bytes)) => assert_eq!(bytes, b"abc"),
-            (_, other) => panic!("{writes}: {other:?}"),
+            (false, other) => panic!("{other:?}"),
         }
     }
 }
 
-/// The first watch reads one of the pipe's two packets. In the first row the case opens a write
-/// end behind the first watch and holds it, so the second watch's poll reports a writer while one
-/// counted packet remains unread. The control row keeps the write end closed and reads both
-/// packets and the end.
+/// The first watch reads one of the two bytes. When the writer opens, the second watch reports the
+/// writer before reading the remaining byte. The control row keeps the write end closed and reads
+/// both bytes and the end.
 #[test]
 fn a_writer_that_opens_the_pipe_between_two_watches_is_found_at_the_next_poll() {
     for opens in [true, false] {
-        let mut reader = reader(packets(2), 1, 16, 1);
-        assert!(matches!(reader.watch(true), Watch::Busy), "{opens}");
+        let mut reader = reader(seeded(b"pp"), 1, 16, 1, true);
+        reader.tries = 1;
+        assert!(matches!(reader.watch(), Watch::Busy), "{opens}");
         assert_eq!(reader.due, Some(1), "{opens}");
         let writer = opens.then(|| reopened(&reader.pipe));
         if opens {
-            match found(reader.watch(true)) {
-                Found::Held(reason) => assert_eq!(reason, held(NAMES[1])),
-                other => panic!("{other:?}"),
-            }
-            assert_eq!(reader.held, b"p");
+            is_held(found(reader.watch()), NAMES[1]);
+            assert_eq!(reader.bytes, b"p");
         } else {
-            assert!(matches!(reader.watch(true), Watch::Busy));
-            match found(reader.watch(true)) {
+            assert!(matches!(reader.watch(), Watch::Busy));
+            match found(reader.watch()) {
                 Found::End(bytes) => assert_eq!(bytes, b"pp"),
                 other => panic!("{other:?}"),
             }
         }
         drop(writer);
+    }
+}
+
+/// Each row counts a pipe whose bytes fit the stream's bound. A writer then adds `extra`, which
+/// passes the bound named in the row, and closes. The read keeps the counted bytes and reports the
+/// writer. In each control the counted bytes themselves pass the bound, and the cut stands.
+#[test]
+fn bytes_past_the_count_are_a_writer_s_and_not_the_stream_s_own_past_its_bound() {
+    type Row = (usize, usize, &'static [u8], &'static [u8], &'static str);
+    let rows: [Row; 3] = [
+        (0, 3, b"abc", b"d", "standard output passed 3 bytes"),
+        (
+            1,
+            16,
+            b"a\n",
+            b"b",
+            "standard error held more than one line",
+        ),
+        (
+            1,
+            3,
+            b"abc",
+            b"d",
+            "standard error held a line of more than",
+        ),
+    ];
+    for (at, bound, seed, extra, cut) in rows {
+        let mut first = reader(seeded(seed), at, bound, CHUNK, true);
+        assert_eq!(first.counted(), Ok(()));
+        let mut writer = reopened(&first.pipe);
+        writer.write_all(extra).expect("the bytes are written");
+        drop(writer);
+        hung_up(first.pipe.as_fd());
+        is_held(found(first.watch()), NAMES[at]);
+        assert_eq!(first.bytes, seed, "{cut}");
+        let whole = [seed, extra].concat();
+        let mut control = reader(seeded(&whole), at, bound, CHUNK, true);
+        match found(control.watch()) {
+            Found::Cut(found) => assert!(found.reason(3).starts_with(cut), "{found:?}"),
+            other => panic!("{cut}: {other:?}"),
+        }
+    }
+}
+
+/// The reader's bound of 16 bytes is below `LINE`. The pipe stays open, so the read behind the
+/// sixteenth byte returns `Watch::Idle`. The seventeenth byte makes the line exceed the reader's
+/// bound and triggers `Found::Cut(Cut::Long)`.
+#[test]
+fn a_line_of_standard_error_is_long_one_byte_past_its_reader_s_bound() {
+    const { assert!(16 < LINE) };
+    let (pipe, mut writer) = open();
+    let mut reader = reader(pipe, 1, 16, CHUNK, false);
+    writer.write_all(&[b'a'; 16]).expect("the line is written");
+    assert!(matches!(reader.watch(), Watch::Idle));
+    assert_eq!(reader.bytes.len(), 16);
+    writer.write_all(b"a").expect("the byte is written");
+    match found(reader.watch()) {
+        Found::Cut(Cut::Long) => {}
+        other => panic!("{other:?}"),
     }
 }
 
@@ -520,10 +576,10 @@ fn a_cut_of_the_same_watch_stands_ahead_of_a_held_stream() {
 fn the_drain_ends_at_a_writer_and_at_its_bound_while_a_reader_reports_nothing() {
     let (requester, _held) = io::pipe().expect("the requester's pipe is made");
     for (at, name) in NAMES.into_iter().enumerate() {
-        let (pipe, writer) = io::pipe().expect("the tool's pipe is made");
+        let (pipe, writer) = open();
         let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
         capture.drain = Duration::from_secs(1);
-        capture.open[at] = Some(Arc::new(read_end(pipe)));
+        capture.open[at] = Some(Arc::new(pipe));
         let interrupt = Interrupt::new();
         assert_eq!(capture.drained(&interrupt), Err(held(name)));
         drop(writer);
@@ -537,26 +593,209 @@ fn the_drain_ends_at_a_writer_and_at_its_bound_while_a_reader_reports_nothing() 
     }
 }
 
-/// The first thread waits for the case's release and so is unfinished at the join's bound; the
-/// second has returned.
+/// The test starts the reader before publishing the leader's exit; the reader may enter its poll
+/// before or after publication. The test keeps the writer open and checks the report from the
+/// reader's own watch. The case writes again while the reader has reported nothing, since the
+/// reader may read the first byte in a watch it began ahead of the exit.
 #[test]
-fn a_reader_unfinished_at_the_join_s_bound_is_named_and_a_finished_one_is_joined() {
+fn a_running_reader_reports_a_writer_that_writes_behind_the_exit() {
+    for (at, name) in NAMES.into_iter().enumerate() {
+        let (requester, _held) = io::pipe().expect("the requester's pipe is made");
+        let (pipe, mut writer) = io::pipe().expect("the tool's pipe is made");
+        let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
+        assert_eq!(capture.reading(at, OwnedFd::from(pipe)), Ok(()));
+        capture.shared.exited.store(true, Ordering::SeqCst);
+        let stored = |shared: &Shared| {
+            let found = shared.found.lock();
+            found.unwrap_or_else(PoisonError::into_inner)[at].take()
+        };
+        let mut reported = None;
+        for _ in 0..8 {
+            writer.write_all(b"x").expect("the byte is written");
+            let begun = Instant::now();
+            while reported.is_none() && begun.elapsed() < Duration::from_secs(2) {
+                reported = stored(&capture.shared);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if reported.is_some() {
+                break;
+            }
+        }
+        is_held(reported.expect("the reader reports"), name);
+        assert_eq!(capture.joined(), None, "{name}");
+    }
+}
+
+fn in_read(fd: i32) -> bool {
+    let opening = format!("{} 0x{fd:x} ", libc::SYS_read);
+    let tasks = std::fs::read_dir("/proc/self/task").expect("the threads list");
+    tasks.flatten().any(|task| {
+        let record = std::fs::read_to_string(task.path().join("syscall"));
+        record.is_ok_and(|record| record.starts_with(&opening))
+    })
+}
+
+/// A thread of the case sits in `splice` from a socket into the pipe's write end. The socket's
+/// low-water mark of two bytes keeps the call waiting behind the one byte it moves into the pipe,
+/// with the pipe's lock held, until the case sends the second byte. The case starts the reader
+/// once the pipe polls readable and waits until the reader's thread is inside its read. The turn
+/// then returns at an expired cutoff, and the join names the reader at its bound of 200 ms. After
+/// the second byte the reader's read returns, and the reader drops its share of the state.
+#[test]
+fn a_reader_inside_a_read_that_the_kernel_holds_delays_neither_the_turn_nor_the_join() {
     let (requester, _held) = io::pipe().expect("the requester's pipe is made");
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let waits = std::thread::spawn(move || {
-        let _ = released.recv_timeout(PATIENCE);
+    let (pipe, writer) = io::pipe().expect("the tool's pipe is made");
+    let (source, mut sink) = UnixStream::pair().expect("the socket pair is made");
+    let low: libc::c_int = 2;
+    let size = libc::socklen_t::try_from(size_of::<libc::c_int>()).expect("a size fits");
+    // SAFETY: `setsockopt` reads `size` bytes at the address of `low`, which outlives the call.
+    let set = unsafe {
+        let value = (&raw const low).cast();
+        libc::setsockopt(
+            source.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVLOWAT,
+            value,
+            size,
+        )
+    };
+    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    sink.write_all(b"x")
+        .expect("the socket's first byte is written");
+    let splicer = std::thread::spawn(move || {
+        let null = std::ptr::null_mut();
+        // SAFETY: `splice` takes both descriptors, the length and the flags by value, and reads a
+        // null offset as the descriptor's own position. The thread owns both descriptors.
+        unsafe { libc::splice(source.as_raw_fd(), null, writer.as_raw_fd(), null, 65536, 0) }
     });
-    let returned = std::thread::spawn(|| {});
     let begun = Instant::now();
-    while !returned.is_finished() {
-        assert!(begun.elapsed() < PATIENCE, "the second thread returns");
+    while polled(pipe.as_fd()).expect("the pipe polls") & libc::POLLIN == 0 {
+        assert!(begun.elapsed() < PATIENCE, "the splice moves its byte");
         std::thread::sleep(Duration::from_millis(1));
     }
+    let fd = pipe.as_raw_fd();
     let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
-    capture.join = Duration::from_millis(50);
-    capture.readers = [Some(waits), Some(returned)];
+    capture.join = Duration::from_millis(200);
+    assert_eq!(capture.reading(0, OwnedFd::from(pipe)), Ok(()));
+    while !in_read(fd) {
+        assert!(begun.elapsed() < PATIENCE, "the reader enters its read");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(capture.turn(&Interrupt::new(), Instant::now()));
+    assert!(capture.cut.is_none(), "{:?}", capture.cut);
+    let shared = Arc::clone(&capture.shared);
     let left = capture.joined();
-    drop(release);
     let reason = "the reader of the tool's standard output did not end within 0 seconds";
     assert_eq!(left.as_deref(), Some(reason));
+    sink.write_all(b"y")
+        .expect("the socket's second byte is written");
+    let moved = splicer.join().expect("the splice returns");
+    assert!(moved > 0, "{}", io::Error::last_os_error());
+    while Arc::strong_count(&shared) > 1 {
+        assert!(begun.elapsed() < PATIENCE, "the reader ends");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The test holds `release` through every join, so each waiting thread is unfinished there unless
+/// its wait of 30 seconds expires first. The panicking thread has ended ahead of the join.
+#[test]
+fn the_join_names_each_reader_it_leaves_or_finds_panicked_and_joins_the_rest() {
+    let (requester, _held) = io::pipe().expect("the requester's pipe is made");
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Arc::new(Mutex::new(released));
+    let waits = || {
+        let released = Arc::clone(&released);
+        std::thread::spawn(move || {
+            let released = released.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = released.recv_timeout(PATIENCE);
+        })
+    };
+    let ended = |panics: bool| {
+        let thread = std::thread::spawn(move || {
+            if panics {
+                std::panic::resume_unwind(Box::new(()));
+            }
+        });
+        let begun = Instant::now();
+        while !thread.is_finished() {
+            assert!(begun.elapsed() < PATIENCE, "the thread ends");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        thread
+    };
+    let unfinished =
+        |name: &str| format!("the reader of the tool's {name} did not end within 0 seconds");
+    let rows = [
+        (
+            [Some(waits()), Some(ended(false))],
+            Some(unfinished(NAMES[0])),
+        ),
+        (
+            [Some(waits()), Some(waits())],
+            Some(format!(
+                "{}; {}",
+                unfinished(NAMES[0]),
+                unfinished(NAMES[1])
+            )),
+        ),
+        (
+            [Some(ended(false)), Some(ended(true))],
+            Some("the reader of the tool's standard error panicked".to_owned()),
+        ),
+        ([Some(ended(false)), None], None),
+    ];
+    for (readers, left) in rows {
+        let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
+        capture.join = Duration::from_millis(50);
+        capture.readers = readers;
+        assert_eq!(capture.joined(), left);
+    }
+    drop(release);
+}
+
+#[test]
+fn a_reader_left_by_the_join_stops_a_clean_end_and_follows_every_other_reason() {
+    let clean = || Ended::Clean {
+        code: 0,
+        stdout: b"out".to_vec(),
+        stderr: Vec::new(),
+    };
+    let left = || Some("left".to_owned());
+    assert_eq!(merged(None, clean()), clean());
+    assert_eq!(merged(left(), clean()), Ended::Stopped("left".to_owned()));
+    let stopped = Ended::Stopped("the limit of 2 seconds passed".to_owned());
+    let both = Ended::Stopped("the limit of 2 seconds passed; left".to_owned());
+    assert_eq!(merged(left(), stopped), both);
+    let refused = Ended::Refused("took signal 15".to_owned());
+    let both = Ended::Refused("took signal 15; left".to_owned());
+    assert_eq!(merged(left(), refused), both);
+}
+
+#[test]
+fn a_count_of_two_gibibytes_or_more_keeps_its_value() {
+    assert_eq!(unsigned(libc::c_int::MIN), 1 << 31);
+    assert_eq!(unsigned(-1), (1 << 32) - 1);
+    assert_eq!(unsigned(3), 3);
+}
+
+/// The test expects `probed` to return `Ok(())` for `/bin/sleep 0`; the child can exit before or
+/// during the probe.
+#[test]
+fn the_probe_passes_on_an_ended_child_and_kills_one_that_outlasts_its_patience() {
+    let spawned = |program: &str, arg: &str| {
+        let mut command = std::process::Command::new(program);
+        command.arg(arg).stdin(std::process::Stdio::null());
+        command.spawn().expect("the child starts")
+    };
+    let id = |child: &std::process::Child| libc::pid_t::try_from(child.id()).expect("an id fits");
+    let mut ended = spawned("/bin/sleep", "0");
+    assert_eq!(probed(id(&ended), PATIENCE), Ok(()));
+    assert!(ended.wait().expect("the child is reaped").success());
+    let mut sleeps = spawned("/bin/sleep", "300");
+    let refused = probed(id(&sleeps), Duration::from_millis(100));
+    let status = sleeps.wait().expect("the child is reaped");
+    let reason = "the probe's child did not end within 0 seconds";
+    assert_eq!(refused, Err(reason.to_owned()));
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
 }

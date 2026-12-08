@@ -1241,27 +1241,43 @@ pub(crate) fn held(pid: u32) -> io::Result<Held> {
 /// # Errors
 ///
 /// `waitid` fails with an error other than `ECHILD` or `EINTR`.
-pub(crate) fn waited(kind: libc::idtype_t, id: libc::id_t, wait: libc::c_int) -> io::Result<Held> {
+fn waited(kind: libc::idtype_t, id: libc::id_t, wait: libc::c_int) -> io::Result<Held> {
     loop {
-        // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to a
-        // local that outlives the call; `si_status` reads the field `waitid` set for a child, or the
-        // zero it left.
-        let (found, signal, code, status) = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let options = libc::WEXITED | libc::WNOWAIT | wait;
-            let found = libc::waitid(kind, id, &mut info, options);
-            (found, info.si_signo, info.si_code, info.si_status())
-        };
-        if found == 0 {
-            return Ok(reported(signal, code, status));
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::ECHILD) => return Ok(Held::Gone),
-            Some(libc::EINTR) => {}
-            _ => return Err(error),
+        match answered(kind, id, wait) {
+            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
+            answer => return answer,
         }
     }
+}
+
+/// `answered` makes one `waitid` call with the options of [`waited`] and returns `EINTR` to the
+/// caller. [`waited`] retries on every `EINTR`.
+///
+/// # Errors
+///
+/// `waitid` fails with an error other than `ECHILD`.
+pub(crate) fn answered(
+    kind: libc::idtype_t,
+    id: libc::id_t,
+    wait: libc::c_int,
+) -> io::Result<Held> {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to a
+    // local that outlives the call; `si_status` reads the field `waitid` set for a child, or the
+    // zero it left.
+    let (found, signal, code, status) = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOWAIT | wait;
+        let found = libc::waitid(kind, id, &mut info, options);
+        (found, info.si_signo, info.si_code, info.si_status())
+    };
+    if found == 0 {
+        return Ok(reported(signal, code, status));
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ECHILD) {
+        return Ok(Held::Gone);
+    }
+    Err(error)
 }
 
 /// `reported` reads the `si_signo`, `si_code` and `si_status` that a `waitid` left for a child. A

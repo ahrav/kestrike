@@ -1,8 +1,9 @@
 //! A stand-in that the test executable plays behind a shell wrapper: it writes the holders' byte and
 //! then sits in one system call until a signal ends it. In the `splice` role the call holds the lock
-//! on the standard-output pipe while it contains a byte, so a reader waits inside the kernel until
-//! the stand-in exits. In the `pause` role, the stand-in waits in `pause` and leaves the pipe lock
-//! available to readers.
+//! on the standard-output pipe while it contains a byte, so a read of that pipe waits inside the
+//! kernel until the stand-in exits. In the `hold` role the call holds the same lock and moves no
+//! byte, so the last close of the pipe's read end waits. In the `pause` role, the stand-in waits in
+//! `pause` and leaves the pipe lock available to readers.
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
@@ -22,7 +23,7 @@ pub(super) const HOLDERS: &str = "holders";
 /// SIGALRM terminates a surviving stand-in `ALARM` seconds after it arms the timer.
 pub(super) const ALARM: u32 = 60;
 
-const ROLES: [&str; 2] = ["splice", "pause"];
+const ROLES: [&str; 3] = ["splice", "hold", "pause"];
 
 const NO_FIFO: &str = "the case made the holders' FIFO";
 
@@ -31,9 +32,9 @@ fn case(role: &str) -> String {
     crate::case_id(module_path!(), &name)
 }
 
-/// `stand_in` writes the wrapper of `role`, one of `splice` and `pause`, into `scratch`: it names
-/// `scratch` in [`PLACE`], leaves the shell's token there and replaces the shell with the test
-/// executable's case of that role.
+/// `stand_in` writes the wrapper of `role`, one of [`ROLES`], into `scratch`: it names `scratch`
+/// in [`PLACE`], leaves the shell's token there and replaces the shell with the test executable's
+/// case of that role.
 pub(super) fn stand_in(scratch: &Scratch, role: &str) -> PathBuf {
     assert!(ROLES.contains(&role), "{role} is a role");
     let body = format!(
@@ -46,9 +47,12 @@ pub(super) fn stand_in(scratch: &Scratch, role: &str) -> PathBuf {
     scratch.stand_in(role, &body)
 }
 
-/// A process that claimed the wrapper's token opens the holders' FIFO, writes its byte, sets the
-/// alarm and makes the role's call; every other process returns at once.
-fn stalled(splices: bool) {
+/// A process that claimed the wrapper's token opens the holders' FIFO, sets the alarm, writes the
+/// holders' byte as its last step ahead of the role's call, and makes that call; every other
+/// process returns at once. `queued` is the count of bytes that the socket holds for the `splice`
+/// call, against its low-water mark of two: one byte moves into the pipe and the call waits for
+/// the second, and with none the call waits for the first.
+fn stalled(queued: Option<usize>) {
     let Some(place) = started_by_shell(PLACE) else {
         return;
     };
@@ -56,49 +60,56 @@ fn stalled(splices: bool) {
         .write(true)
         .open(place.join(HOLDERS))
         .expect(NO_FIFO);
+    // SAFETY: `alarm` takes its seconds by value.
+    unsafe { libc::alarm(ALARM) };
+    let Some(queued) = queued else {
+        holders
+            .write_all(b"x")
+            .expect("the holders' byte is written");
+        // SAFETY: `pause` takes no argument.
+        unsafe { libc::pause() };
+        panic!("pause returned");
+    };
+    let (source, mut sink) = UnixStream::pair().expect("the socket pair is made");
+    let low: libc::c_int = 2;
+    let size = libc::socklen_t::try_from(size_of::<libc::c_int>()).expect("a size fits");
+    // SAFETY: `setsockopt` reads `size` bytes at the address of `low`, which outlives the call.
+    let set = unsafe {
+        let value = (&raw const low).cast();
+        libc::setsockopt(
+            source.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVLOWAT,
+            value,
+            size,
+        )
+    };
+    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    sink.write_all(&b"x"[..queued])
+        .expect("the socket's byte is written");
     holders
         .write_all(b"x")
         .expect("the holders' byte is written");
-    // SAFETY: `alarm` takes its seconds by value.
-    unsafe { libc::alarm(ALARM) };
-    if splices {
-        let (source, mut sink) = UnixStream::pair().expect("the socket pair is made");
-        let low: libc::c_int = 2;
-        let size = libc::socklen_t::try_from(size_of::<libc::c_int>()).expect("a size fits");
-        // SAFETY: `setsockopt` reads `size` bytes at the address of `low`, which outlives the call.
-        let set = unsafe {
-            let value = (&raw const low).cast();
-            libc::setsockopt(
-                source.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_RCVLOWAT,
-                value,
-                size,
-            )
-        };
-        assert_eq!(set, 0, "{}", io::Error::last_os_error());
-        sink.write_all(b"x").expect("the socket's byte is written");
-        let null = std::ptr::null_mut();
-        // SAFETY: `splice` takes both descriptors, the length and the flags by value, and reads a
-        // null offset as the descriptor's own position.
-        let moved = unsafe { libc::splice(source.as_raw_fd(), null, 1, null, 65536, 0) };
-        panic!("splice returned {moved}: {}", io::Error::last_os_error());
-    }
-    // SAFETY: `pause` takes no argument.
-    unsafe { libc::pause() };
-    panic!("pause returned");
+    let null = std::ptr::null_mut();
+    // SAFETY: `splice` takes both descriptors, the length and the flags by value, and reads a
+    // null offset as the descriptor's own position.
+    let moved = unsafe { libc::splice(source.as_raw_fd(), null, 1, null, 65536, 0) };
+    panic!("splice returned {moved}: {}", io::Error::last_os_error());
 }
 
-/// The socket's low-water mark of two bytes keeps the call waiting behind the one byte it moves
-/// into the pipe, with the pipe's lock held.
 #[test]
 fn a_stand_in_sits_in_splice_until_a_signal_ends_it() {
-    stalled(true);
+    stalled(Some(1));
+}
+
+#[test]
+fn a_stand_in_sits_in_hold_until_a_signal_ends_it() {
+    stalled(Some(0));
 }
 
 #[test]
 fn a_stand_in_sits_in_pause_until_a_signal_ends_it() {
-    stalled(false);
+    stalled(None);
 }
 
 #[test]
