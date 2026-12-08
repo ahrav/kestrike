@@ -1331,8 +1331,8 @@ fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
     }
 }
 
-/// `CUT_SCRIPT` is the working-tree SHA-1 blob ID of `scripts/judge-genmc.py`, which defines the functions
-/// that the receipt verifier and the Kani judge load.
+/// The SHA-1 Git blob ID of `scripts/judge-genmc.py` as the working tree holds it: the file that defines
+/// the functions the receipt verifier and the Kani judge load.
 const CUT_SCRIPT: &str = "3b72527d75b8a1e557b2df80c02e0bb3eceebcc8";
 
 #[test]
