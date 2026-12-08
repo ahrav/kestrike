@@ -41,12 +41,14 @@ evidence=$(cd "$5" && for f in *; do
 [ -f "$STAND/receipt.$3" ] && /usr/bin/sed -e "s|@STARTED@|$started|g" \
   -e "s|@EVIDENCE@|{${evidence%, }}|" "$STAND/receipt.$3" > "$7"
 echo "$3 was judged by $2 under $1"
+echo "$PWD|$5|$7" > "$STAND/places.$3"
 exit "$(/usr/bin/cat "$STAND/exit.$3" 2>/dev/null || echo 0)"
 "#;
 
 struct Bench {
     scratch: Scratch,
     program: Vec<OsString>,
+    top: PathBuf,
 }
 
 fn object(text: &str) -> Object {
@@ -77,7 +79,12 @@ impl Bench {
         script(&at("campaign"), CAMPAIGN);
         script(&at("judge"), JUDGE);
         let program = vec![at("judge").into_os_string(), OsString::from("the-top")];
-        let bench = Self { scratch, program };
+        let top = at("top");
+        let bench = Self {
+            scratch,
+            program,
+            top,
+        };
         bench.set(
             "out.listing",
             r#"{"capabilities": "profile: upload class=live\n"}"#,
@@ -132,7 +139,7 @@ impl Bench {
     }
 
     fn harness(&self, args: &[&str]) -> (u8, String, String) {
-        let top = self.at("top");
+        let top = self.top.clone();
         let start = Start {
             top: &top,
             tool: "chaos-run-scenario",
@@ -316,6 +323,28 @@ fn a_run_is_refused_ahead_of_any_directory_for_each_path_it_cannot_take() {
     assert!(
         cgroup.contains(" holds no cgroup.procs: --cgroup-root names a delegated cgroup"),
         "{cgroup}"
+    );
+}
+
+#[test]
+fn a_top_given_through_a_link_is_resolved_once_for_the_judges_paths() {
+    let name = "a_top_given_through_a_link_is_resolved_once_for_the_judges_paths";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let mut bench = Bench::new();
+    std::os::unix::fs::symlink(bench.at("top"), bench.at("link")).expect("the link");
+    bench.top = bench.at("link");
+    let (code, _, err) = bench.run(&[]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let top = fs::canonicalize(bench.at("top")).expect("the top");
+    let top = top.display();
+    assert_eq!(
+        bench.file("stand/places.ks-upload"),
+        format!(
+            "{top}|{top}/chaos/runs/run-1|{top}/chaos/receipts/.run-1.staging/ks-upload.json\n"
+        ),
+        "the judge runs in the resolved top and takes its paths under it"
     );
 }
 

@@ -47,7 +47,8 @@ pub const ENVIRONMENT: [&str; 8] = [
 ];
 
 pub struct Start<'a> {
-    /// The checkout's top, which holds `chaos/`.
+    /// The checkout's top, which holds `chaos/`. The harness resolves it once and runs each judge
+    /// there. The caller must supply an absolute, resolved path when a `program` argument needs one.
     pub top: &'a Path,
     /// The run record uses `tool` as the key for `digest` in its `harness` object.
     pub tool: &'a str,
@@ -358,7 +359,8 @@ fn harness(
         let shown = Text::from_os(control.unwrap_or_default()).repr();
         return Err(Refused(text!("defect ", shown, rule)));
     };
-    let chaos = start.top.join("chaos");
+    let top = resolve(start.top).map_err(failed)?;
+    let chaos = top.join("chaos");
     let (runs, receipts) = (chaos.join("runs"), chaos.join("receipts"));
     for (folder, name) in [(&runs, "runs"), (&receipts, "receipts")] {
         if fs::symlink_metadata(folder).is_ok_and(|status| status.is_symlink()) {
@@ -437,6 +439,7 @@ fn harness(
     };
     let run = Run {
         start,
+        top: &top,
         environ,
         plan: &plan,
         cgroup: &cgroup,
@@ -448,6 +451,7 @@ fn harness(
 
 struct Run<'a> {
     start: &'a Start<'a>,
+    top: &'a Path,
     environ: &'a Environ,
     plan: &'a Plan,
     cgroup: &'a Root,
@@ -460,6 +464,10 @@ impl Run<'_> {
         let plan = self.plan;
         let handled = process::handled_set();
         process::mask(libc::SIG_BLOCK, &handled).map_err(failed)?;
+        let unblocked = |refusal: Refused| {
+            let _ = process::mask(libc::SIG_UNBLOCK, &handled);
+            refusal
+        };
         let made = fs::create_dir_all(self.receipts.parent().unwrap_or(self.receipts))
             .and_then(|()| fs::create_dir(self.receipts))
             .and_then(|()| fs::create_dir_all(plan.out.parent().unwrap_or(&plan.out)))
@@ -467,7 +475,12 @@ impl Run<'_> {
             .and_then(|()| fs::DirBuilder::new().mode(0o700).create(&plan.scratch));
         made.map_err(|error| {
             let rule = " names an earlier run or its directories cannot be made: ";
-            Refused(text!("run id ", plan.run_id, rule, error.to_string()))
+            unblocked(Refused(text!(
+                "run id ",
+                plan.run_id,
+                rule,
+                error.to_string()
+            )))
         })?;
         let kept = |name: &&str| {
             Some((
@@ -497,7 +510,7 @@ impl Run<'_> {
         let first = recorded.text(plan, &swept, &unfinished());
         replace_file(&record, &first).map_err(|error| {
             let head = text!("cannot write chaos/runs/", plan.run_id, "/run.json: ");
-            Refused(text!(head, error.to_string()))
+            unblocked(Refused(text!(head, error.to_string())))
         })?;
         process::install_handlers().map_err(failed)?;
         let mut counted = BTreeSet::new();
@@ -557,7 +570,7 @@ impl Run<'_> {
             binding.insert(name, last.get(name).cloned().unwrap_or(Value::Null));
         }
         let judges = Judges {
-            top: self.start.top,
+            top: self.top,
             program: self.start.program,
             table: self.start.judges,
             environ: self.environ,
