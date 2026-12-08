@@ -318,35 +318,49 @@ fn the_runner_takes_the_tool_s_process_directory_and_words() {
     assert_eq!(ran, words);
 }
 
+fn pause(child: &mut Child, deadline: Instant, awaited: &str) {
+    if let Some(status) = child.try_wait().expect("the run is waited on") {
+        panic!("the run ended before {awaited}: {status}");
+    }
+    assert!(
+        Instant::now() < deadline,
+        "{awaited} comes within {WITHIN:?}"
+    );
+    std::thread::sleep(Duration::from_millis(10));
+}
+
+/// The `started` marker establishes that the stand-in has started, but the script may still be
+/// entering its wait. For the script, the test checks `/proc/<pid>/wchan` before sending SIGTERM:
+/// `do_wait` indicates that the script is waiting; `0` or a read error leaves its wait state unknown.
 #[test]
 fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
     let (tool, script) = both(HANGS, "1", |child, dir| {
         let deadline = Instant::now() + WITHIN;
         while !dir.join("started").exists() {
-            if let Some(status) = child.try_wait().expect("the run is waited on") {
-                panic!("the run ended before the stand-in started: {status}");
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the stand-in starts within {WITHIN:?}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
+            pause(child, deadline, "the stand-in's start");
         }
         let line = fs::read(format!("/proc/{}/cmdline", child.id())).expect("the line reads");
         let script = tree().join("quint/check.py");
         let mut words = line.split(|byte| *byte == 0);
         let executable = words.next();
         let top_or_script = words.next();
+        let runs_script = top_or_script == Some(script.as_os_str().as_encoded_bytes());
         assert!(
             if !RUN_TABLE.is_empty() && executable == Some(BINARY.as_bytes()) {
                 top_or_script == Some(tree().as_os_str().as_encoded_bytes())
                     && words.next() == Some(b"quint-check")
             } else {
-                top_or_script == Some(script.as_os_str().as_encoded_bytes())
+                runs_script
             },
             "{}",
             String::from_utf8_lossy(&line)
         );
+        let waiting = format!("/proc/{}/wchan", child.id());
+        while runs_script
+            && fs::read_to_string(&waiting).is_ok_and(|place| place != "do_wait" && place != "0")
+        {
+            pause(child, deadline, "the script's wait for the case");
+        }
         let pid = libc::pid_t::try_from(child.id()).expect("a process id");
         // SAFETY: `kill` takes two integers; `child` stands unreaped, so `pid` names it.
         assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
