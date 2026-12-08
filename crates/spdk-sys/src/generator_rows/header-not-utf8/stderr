@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "macro_closure.py", line 27, in <module>
+    lines = source.read().split("\n")
+  File "<python library>/codecs.py", line 322, in decode
+    (result, consumed) = self._buffer_decode(data, self.errors, final)
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 153: invalid start byte

@@ -499,8 +499,7 @@ fn jobs_use_the_runner_pool_without_a_shared_job_lock() {
     );
 }
 
-#[test]
-fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
+fn assert_runner_roles(jobs: &workflow::Keyed) {
     let short = [
         "preflight",
         "workspace",
@@ -509,19 +508,23 @@ fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
         "fuzz-smoke",
     ];
     let runs_on = compiled(r"(?m)^    runs-on: \[self-hosted, linux, x64, (.+)\]$");
-    for (name, body) in both_workflow_jobs().iter() {
+    for (name, body) in jobs.iter() {
         if let Some(selector) = pinned_runner(name) {
             assert_in(&format!("    runs-on: {selector}\n"), body);
             continue;
         }
         if HOSTED.contains(&name) {
             assert_in("    runs-on: ubuntu-24.04\n", body);
+            assert_not_in("self-hosted", body);
             continue;
         }
         let found = captured(&runs_on, body);
         let selector =
             Selector::read(&found[1]).unwrap_or_else(|reason| panic!("job {name}: {reason}"));
-        for event in EVENTS {
+        for event in EVENTS
+            .into_iter()
+            .chain((name == "gate").then_some("workflow_run"))
+        {
             let expected = if matches!(event, "pull_request" | "push") && short.contains(&name) {
                 "kestrike-vm-build"
             } else {
@@ -530,9 +533,242 @@ fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
             assert_eq!(selector.label(event), expected, "job {name}, event {event}");
         }
     }
+}
+
+#[test]
+fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
+    assert_runner_roles(&both_workflow_jobs());
     let review = read(".github/workflows/claude-code-review.yml");
     assert_in("runs-on: ubuntu-24.04\n", &review);
     assert!(!search("kestrike-(?:ci|vm)", &review));
+}
+
+#[test]
+fn software_jobs_use_only_dedicated_build_runner_roles() {
+    use workflow::{CHECKER_LANES, RUNNERS};
+
+    let text = read(WORKFLOW);
+    let software = workflow_jobs(&text);
+    let hardware = workflow_jobs(&read(HARDWARE_WORKFLOW));
+    let hardware_jobs = BTreeSet::from(["gate", "hardware", "fis"]);
+    let expected = LANES
+        .into_iter()
+        .chain(HOSTED)
+        .chain(RUNNERS.map(|(_, job)| job))
+        .chain(["fis-controller"])
+        .filter(|job| !hardware_jobs.contains(job))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(software.names().collect::<BTreeSet<_>>(), expected);
+    assert_eq!(hardware.names().collect::<BTreeSet<_>>(), hardware_jobs);
+    let jobs = software.union(hardware);
+    assert_runner_roles(&jobs);
+    let controller_dependency = compiled(r"needs:.*fis-controller");
+    for (name, body) in jobs.iter() {
+        assert!(
+            !controller_dependency.is_match(body),
+            "{name} waits on the controller suite"
+        );
+    }
+    for name in ["comment-policy", "lane-script", "rust-format", "preflight"]
+        .into_iter()
+        .chain(CHECKER_LANES)
+    {
+        assert_in(
+            "github.event.pull_request.head.repo.full_name == github.repository",
+            jobs.get(name),
+        );
+    }
+    let controller = jobs.get("fis-controller");
+    assert_in(
+        "github.event_name == 'schedule' ||\n      github.event_name == 'workflow_dispatch'",
+        controller,
+    );
+    assert_in("needs: workspace", controller);
+    assert_not_in("--ignored fis_controller::", jobs.get("lane-script"));
+    assert_in("if: always()", jobs.get("rust-gate"));
+    assert_in(
+        "python3 scripts/verify-receipts.py gate",
+        jobs.get("rust-gate"),
+    );
+    assert_in("CARGO_BUILD_JOBS: \"4\"", &text);
+    assert_in("RUST_TEST_THREADS: \"4\"", &text);
+    controller_process_cases(controller);
+}
+
+const FIS_PROCESS_COMMAND: &str =
+    "test --locked -p kestrike-tools --test tools -- --ignored fis_controller::";
+
+fn controller_process_cases(controller: &str) {
+    use crate::pre_push_checks::push::top;
+    use std::fs;
+
+    let sources = top().join("crates/kestrike-tools/tests/fis_controller");
+    assert!(sources.join("mod.rs").is_file());
+    let count: usize = fs::read_dir(&sources)
+        .expect("the FIS controller tests directory lists")
+        .map(|entry| entry.expect("the directory entry lists").path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.as_encoded_bytes().ends_with(b".rs"))
+        })
+        .map(|path| {
+            fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+                .matches("#[ignore = \"a process case of the FIS controller")
+                .count()
+        })
+        .sum();
+    assert!(count > 0, "the FIS filter names ignored process cases");
+
+    let (ahead, tail) = controller
+        .split_once("\n      - name: FIS controller process cases\n")
+        .expect("the FIS controller job has a process-cases step");
+    let (before_toolchains, _) = ahead
+        .split_once("bash scripts/rust-lane.sh toolchains")
+        .expect("the toolchains step precedes the FIS process cases");
+    assert_not_in(FIS_PROCESS_COMMAND, before_toolchains);
+    let step = before(tail, "\n      - ");
+    let block = step
+        .strip_prefix("        run: |\n")
+        .or_else(|| {
+            step.split_once("\n        run: |\n")
+                .map(|(_, block)| block)
+        })
+        .expect("the process-cases step has a literal run block");
+    let first = block
+        .lines()
+        .find(|line| !line.trim_matches(' ').is_empty())
+        .expect("the literal block has commands");
+    let indentation = first.len() - first.trim_start_matches(' ').len();
+    assert!(
+        indentation > 8,
+        "run block contents indent deeper than the run key"
+    );
+    let prefix = &first[..indentation];
+    let script = block
+        .lines()
+        .map_while(|line| {
+            line.strip_prefix(prefix)
+                .or_else(|| line.trim_matches(' ').is_empty().then_some(""))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_in(FIS_PROCESS_COMMAND, &script);
+    #[cfg(target_os = "linux")]
+    run_controller_cases(&script);
+}
+
+#[cfg(target_os = "linux")]
+fn run_controller_cases(script: &str) {
+    use crate::restart::executable;
+    use crate::rust_lane::{Lane, led_by};
+    use std::{fs, os::unix::fs::DirBuilderExt, time::Duration};
+    for (passed, status, want, keep_log) in [
+        (0, 0, 1, false),
+        (48, 0, 0, false),
+        (48, 101, 101, false),
+        (48, 0, 0, true),
+    ] {
+        let lane = Lane::new();
+        let scratch = lane.path("step-work");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&scratch)
+            .expect("step scratch is fresh");
+        executable(
+            &scratch.join("cargo"),
+            &format!(
+                "#!/bin/sh\n[ \"$#\" -eq 10 ] && [ \"$*\" = '+0 {FIS_PROCESS_COMMAND}' ] || exit 98\necho 'test result: ok. {passed} passed; 0 failed; 0 ignored;'\nexit {status}\n"
+            ),
+        );
+        let kept;
+        let program = if keep_log {
+            kept = script.replace("trap 'rm -f \"$log\"' EXIT\n", "");
+            assert_ne!(kept, script, "the step installs its log removal trap");
+            kept.as_str()
+        } else {
+            script
+        };
+        let mut shell = lane.command("bash");
+        shell
+            .args(["-e", "-c", program])
+            .current_dir(&scratch)
+            .env("PATH", led_by(&scratch))
+            .env("STABLE", "0")
+            .env("TMPDIR", &scratch);
+        let result = lane.run_within(shell, Duration::from_secs(30));
+        assert_eq!(
+            result.code,
+            Some(want),
+            "passed={passed}, cargo status={status}: {result:?}"
+        );
+        let entries: Vec<_> = fs::read_dir(&scratch)
+            .expect("step scratch lists")
+            .map(|entry| entry.expect("step entry lists").file_name())
+            .collect();
+        if keep_log {
+            assert_eq!(
+                entries.len(),
+                2,
+                "without the exit trap, the log remains: {entries:?}"
+            );
+        } else {
+            assert_eq!(entries, ["cargo"], "the step removes its temporary log");
+        }
+    }
+}
+
+#[test]
+fn each_qualified_job_spells_its_own_lane_in_every_step() {
+    let text = read(WORKFLOW);
+    let aliases = compiled(&format!(r"(?m)^{SPACE}*(?:- )?(?:{NAME}+: )?[*&]{NAME}+$"));
+    assert!(
+        !aliases.is_match(&text),
+        "workflow uses a YAML anchor or alias"
+    );
+    assert_not_in("github.job", &text);
+    let jobs = workflow_jobs(&text);
+    for job in ["campaigns", "search", "fuzz-smoke", "search-nightly"] {
+        let body = jobs.get(job);
+        assert_eq!(
+            lane_calls(body).collect::<Vec<_>>(),
+            ["toolchains", job, "summary"],
+            "{job}"
+        );
+        assert_in(
+            &format!("run: bash scripts/rust-lane.sh summary {job}\n"),
+            body,
+        );
+        assert_in(
+            &format!("verify-receipts.py credit --job {job} --evidence evidence"),
+            body,
+        );
+        assert_in(&format!("evidence-{job}-${{{{ github.run_id"), body);
+    }
+}
+
+#[test]
+fn the_barrier_scan_runs_on_every_event_with_its_evidence() {
+    let text = read(WORKFLOW);
+    let jobs = workflow_jobs(&text);
+    let body = jobs.get("barriers");
+    assert_eq!(
+        lane_calls(body).collect::<Vec<_>>(),
+        ["toolchains", "barriers"]
+    );
+    assert_in("needs: [comment-policy, lane-script, rust-format]", body);
+    assert_not_in("github.event_name == 'schedule'", body);
+    assert_in(
+        "github.event.pull_request.head.repo.full_name == github.repository",
+        body,
+    );
+    assert_in("- name: Evidence\n        if: always()", body);
+    assert_in(
+        "retention-days: ${{ job.status == 'success' && 14 || 90 }}",
+        body,
+    );
+    assert_in("if-no-files-found: error", body);
+    assert_in("python3 scripts/test-scan-barriers.py", &text);
 }
 
 #[test]
@@ -559,6 +795,10 @@ fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
         ),
         (format!("\u{c}{accepted}"), pull_request),
         (format!(" \u{c}{accepted}"), pull_request),
+        (
+            accepted.replacen("'pull_request'", "'Pull_Request'", 1),
+            pull_request,
+        ),
         (
             accepted.replacen(
                 "'pull_request')",

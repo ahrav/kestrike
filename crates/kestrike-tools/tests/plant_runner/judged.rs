@@ -561,6 +561,19 @@ fn the_judge_reads_a_score_of_more_than_64_mib_whole() {
     ran(&mut fx, &["p-catch", "p-miss"]);
     let mut padded = vec![b' '; 65 << 20];
     padded.extend(fs::read(&fx.score).expect("the score reads"));
+    let mut bounds = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    let needed = u64::try_from(padded.len()).expect("the score's length fits u64");
+    assert!(
+        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= needed,
+        "the soft file size limit of {} bytes is below the {needed} bytes of the padded score",
+        bounds.rlim_cur
+    );
     fs::write(&fx.score, padded).expect("the score takes 65 MiB of spaces ahead of its text");
     let length = fs::metadata(&fx.score).expect("the score's status").len();
     assert!(length > 64 << 20, "{length}");

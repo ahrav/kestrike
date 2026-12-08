@@ -23,12 +23,15 @@ pub struct Package {
 /// non-string value gives the reason `a package lacks a name, version or manifest_path`. A Cargo that
 /// cannot start, a run before [`Run::open`] and an unreadable output file are faults.
 pub fn metadata(run: &Run<'_>) -> Result<Vec<Package>, Stop> {
-    let argv = [
+    let mut argv = vec![
         run.request().cargo.clone(),
         OsString::from("metadata"),
         OsString::from("--format-version"),
         OsString::from("1"),
     ];
+    if run.is_locked() {
+        argv.push(OsString::from("--locked"));
+    }
     let (status, out) = exited(run, "metadata", &argv)?;
     if status != 0 {
         return Err(Stop::refused(
