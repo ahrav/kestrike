@@ -344,6 +344,7 @@ fn holds_closed(row: &Value, path: &Path) {
     let found = read_through(
         path,
         bound,
+        true,
         |mut file, buffer| match read_error {
             Some(code) => Err(io::Error::from_raw_os_error(code)),
             None => file.read(buffer),
@@ -593,6 +594,7 @@ fn an_empty_file_whose_reads_come_in_records_is_refused_as_grown() {
     let found = read_through(
         &path,
         READ_BYTES,
+        true,
         |_, buffer| {
             asked.push(buffer.len());
             records(buffer)
@@ -685,6 +687,7 @@ fn changed_at_first_read(path: &Path, change: impl FnOnce(&File)) -> Result<Text
     read_through(
         path,
         READ_BYTES,
+        true,
         |mut file, buffer| {
             if let Some(change) = change.take() {
                 let other = OpenOptions::new()
@@ -722,6 +725,7 @@ fn a_refused_buffer_is_given_behind_the_close_and_a_failed_close_ahead_of_it() {
             read_through(
                 &path,
                 READ_BYTES,
+                true,
                 |mut file, buffer| file.read(buffer),
                 |file| {
                     close(file)?;

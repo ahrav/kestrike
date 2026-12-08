@@ -8,14 +8,17 @@
 
 #![cfg(target_os = "linux")]
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use kestrike_tools::json::{Value, parse};
 
 use crate::pre_push_checks::push::{Run, top};
+use crate::restart::shell_word;
 use crate::rust_lane::Lane;
 use crate::suite_with_selection::{committed, member, texts};
 
@@ -36,8 +39,8 @@ const COPIED: [&str; 4] = [
 /// `launcher` returns the shell source for the scratch root's `scripts/tool.sh`: the script execs the binary
 /// Cargo built for the cases, with `root` as its top and its own arguments behind.
 fn launcher(root: &Path) -> String {
-    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
-    format!("exec '{binary}' '{}' \"$@\"\n", root.display())
+    let binary = Path::new(env!("CARGO_BIN_EXE_kestrike-tools"));
+    format!("exec {} {} \"$@\"\n", shell_word(binary), shell_word(root))
 }
 
 /// `evidence_dir` panics where `evidence` already stands in the scratch directory, so each case's
@@ -66,7 +69,25 @@ fn unlink(path: &Path, missing_ok: bool) {
 fn started(lane: &Lane, cwd: &Path, words: &[&str]) -> Run {
     let mut all = vec!["summary"];
     all.extend_from_slice(words);
-    lane.run(lane.lane(cwd, Path::new(SCRIPT), &all))
+    let mut command = lane.lane(cwd, Path::new(SCRIPT), &all);
+    if cwd != top() {
+        scrubbed(&mut command);
+    }
+    lane.run(command)
+}
+
+/// `scrubbed` removes from `command` each name beginning `GIT_` that the test process or `command`
+/// carries, so Git takes the repository from the command's working directory.
+fn scrubbed(command: &mut Command) {
+    let own: Vec<OsString> = command
+        .get_envs()
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    for name in std::env::vars_os().map(|(name, _)| name).chain(own) {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            command.env_remove(name);
+        }
+    }
 }
 
 fn summarized(lane: &Lane, cwd: &Path, words: &[&str]) -> String {
@@ -109,6 +130,7 @@ fn absent(path: &Path) {
 fn revision(lane: &Lane, root: &Path) -> String {
     let mut command = lane.command("git");
     command.args(["rev-parse", "HEAD"]).current_dir(root);
+    scrubbed(&mut command);
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{step:?}");
     step.stdout.trim().to_owned()
@@ -116,6 +138,17 @@ fn revision(lane: &Lane, root: &Path) -> String {
 
 #[track_caller]
 fn committed_checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
+    committed_checkout_under(lane, sources, &[])
+}
+
+/// `committed_checkout_under` sets `runner` on each Git command ahead of [`scrubbed`], as the
+/// environment a test runner hands the case.
+#[track_caller]
+fn committed_checkout_under(
+    lane: &Lane,
+    sources: &[(&str, &str)],
+    runner: &[(&str, &Path)],
+) -> PathBuf {
     let root = checkout(lane, sources);
     for words in [
         &["init", "-q"][..],
@@ -135,6 +168,9 @@ fn committed_checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
         command
             .args(words)
             .current_dir(&root)
+            .envs(runner.iter().copied());
+        scrubbed(&mut command);
+        command
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null");
         let step = lane.run(command);
@@ -143,8 +179,10 @@ fn committed_checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
     root
 }
 
+/// `checkout`'s root name holds a space and a single quote, so each case that starts the root's launcher
+/// reads both paths of [`launcher`] as single shell words.
 fn checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
-    let root = lane.path("checkout");
+    let root = lane.path("the case's checkout");
     let made = |path: &Path| {
         let parent = path.parent().expect("a file of the root has a parent");
         DirBuilder::new()
@@ -192,6 +230,77 @@ fn whole(summary: &str, line: &str) {
 
 fn count(summary: &str, line: &str) -> usize {
     summary.lines().filter(|found| *found == line).count()
+}
+
+/// `git_in` sets `runner` on the command ahead of [`scrubbed`], which runs only where `scrub` holds, and
+/// points both Git configuration paths at `/dev/null`.
+#[track_caller]
+fn git_in(
+    lane: &Lane,
+    cwd: &Path,
+    words: &[&str],
+    runner: &[(&str, &Path)],
+    scrub: bool,
+) -> String {
+    let mut command = lane.command("git");
+    command
+        .args(words)
+        .current_dir(cwd)
+        .envs(runner.iter().copied());
+    if scrub {
+        scrubbed(&mut command);
+    }
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{words:?}: {step:?}");
+    step.stdout
+}
+
+#[test]
+fn a_scratch_checkout_leaves_the_runner_s_repository_as_it_stands() {
+    let lane = Lane::new();
+    let other = lane.path("runner's repository");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&other)
+        .expect("the directory is made");
+    write(&other.join("kept"), "kept\n");
+    let author = [
+        "-c",
+        "user.name=case",
+        "-c",
+        "user.email=case@example.invalid",
+    ];
+    for words in [
+        &["init", "-q"][..],
+        &["add", "kept"][..],
+        &[&author[..], &["commit", "-q", "-m", "kept"]].concat()[..],
+    ] {
+        git_in(&lane, &other, words, &[], true);
+    }
+    let state = || {
+        let head = git_in(&lane, &other, &["symbolic-ref", "HEAD"], &[], true);
+        let tip = git_in(&lane, &other, &["rev-parse", "HEAD"], &[], true);
+        let index = fs::read(other.join(".git/index")).expect("the index reads");
+        (head, tip, index)
+    };
+    let before = state();
+    let (git_dir, index) = (other.join(".git"), other.join(".git/index"));
+    let runner = [
+        ("GIT_DIR", git_dir.as_path()),
+        ("GIT_INDEX_FILE", index.as_path()),
+    ];
+    let root = committed_checkout_under(&lane, &[], &runner);
+    assert_eq!(state(), before);
+    assert_ne!(revision(&lane, &root), before.1.trim());
+    git_in(&lane, &root, &["add", "-A"], &runner, false);
+    assert_ne!(
+        state().2,
+        before.2,
+        "the control arm's add reaches the runner's index"
+    );
 }
 
 /// A credited Quint report prints the replay case's traces and actions and the progress case's

@@ -320,14 +320,18 @@ fn registry_cfgs(cfg: &str) -> Vec<&str> {
 }
 
 pub(super) fn load_declared(top: &Path) -> Result<(Value, Registry), Error> {
-    load_documents(top).map(|loaded| (loaded.declared, loaded.registry))
+    load_documents(top, read).map(|loaded| (loaded.declared, loaded.registry))
 }
 
-pub(super) fn load_documents(top: &Path) -> Result<Documents, Error> {
+pub(super) fn load_documents(
+    top: &Path,
+    reader: fn(&Path) -> Result<Text, Error>,
+) -> Result<Documents, Error> {
     declared_with_registry(
         &top.join(INVENTORY),
         &top.join(REGISTRY),
         &top.join(CATALOG),
+        reader,
     )
 }
 

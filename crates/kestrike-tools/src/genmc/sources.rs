@@ -265,7 +265,7 @@ pub fn no_nul(target: &str) -> io::Result<&str> {
 pub fn package_sources(package: &Path, root: &Path) -> io::Result<Vec<PathBuf>> {
     within(root, package).map_err(Outside::into_error)?;
     let mut listed = walk(package)?;
-    listed.sort();
+    listed.sort_by_cached_key(|path| decoded(path));
     let mut files = Vec::new();
     for path in listed {
         if under_target(&path, package) {
@@ -290,12 +290,21 @@ pub fn package_sources(package: &Path, root: &Path) -> io::Result<Vec<PathBuf>> 
         }
     }
     let listed: BTreeSet<&PathBuf> = files.iter().collect();
-    let extra: Vec<PathBuf> = included
+    let mut extra: Vec<PathBuf> = included
         .into_iter()
         .filter(|path| !listed.contains(path))
         .collect();
+    extra.sort_by_cached_key(|path| decoded(path));
     files.extend(extra);
     Ok(files)
+}
+
+/// `decoded` is the sort key of `path` as Python orders `pathlib` paths: each component as text, a byte
+/// outside UTF-8 standing as its surrogate escape.
+fn decoded(path: &Path) -> Vec<crate::text::Text> {
+    path.components()
+        .map(|part| crate::text::Text::from_os(part.as_os_str()))
+        .collect()
 }
 
 #[cfg(test)]

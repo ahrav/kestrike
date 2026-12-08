@@ -8,6 +8,7 @@
 //! Two rules of `check` read the samples: the rows of the test lanes and the rows with sample lines are
 //! one set, and the judge credits each lane's run that prints its rows' sample lines.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use super::check::{Loaded, at, names, string};
 use super::command::{
     Args, STREAM_FAILED, answered, load_declared, stopped, verdict_of_declared, written,
 };
+use super::input::normalized;
 use super::{Error, Refusal, TOOL_FAILURE, libtest_lane, selection_of};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::json::{self, Object, Value};
@@ -188,7 +190,7 @@ fn integer_text(value: Option<&Value>) -> Text {
     }
 }
 
-fn text_list(value: Option<&Value>) -> Vec<Text> {
+pub(super) fn text_list(value: Option<&Value>) -> Vec<Text> {
     match value {
         Some(Value::Array(items)) => items
             .iter()
@@ -565,21 +567,17 @@ pub(super) fn lane_run(
     let mut listed: Vec<Text> = Vec::new();
     if let Some(unselected) = unselected {
         if matches!(at(unselected, &["required"]), Some(Value::Bool(true))) {
-            listed.extend(
-                names(
-                    declared,
-                    &["ordinary", &krate, "required", &target, "tests"],
-                )
-                .into_iter()
-                .map(Text::from),
-            );
+            let required = ["ordinary", &krate, "required", &target, "tests"];
+            listed.extend(text_list(at(declared, &required)));
         }
-        listed.extend(names(unselected, &["names"]).into_iter().map(Text::from));
+        listed.extend(text_list(at(unselected, &["names"])));
     }
     if !among {
         listed.extend(selection.iter().cloned());
     }
     listed.extend(ignored.iter().cloned());
+    let mut seen = HashSet::new();
+    listed.retain(|name| seen.insert(name.clone()));
     let rows: Vec<(Value, Vec<Text>)> = lane_rows(lane)
         .iter()
         .map(|row| {
@@ -631,13 +629,11 @@ pub(super) fn sampled_runs(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 listing(&sample.ignored, header),
             ),
             (PathBuf::from("run.txt"), run),
-        ];
+        ]
+        .map(|(path, text)| (path, normalized(text)));
         let inputs = |path: &Path| -> Result<Text, Error> {
-            let found = texts
-                .iter()
-                .find(|(held, _)| held == path)
-                .map(|(_, text)| text.as_str());
-            Ok(Text::from(found.unwrap_or_default()))
+            let found = texts.iter().find(|(held, _)| held == path);
+            Ok(found.map(|(_, text)| text.clone()).unwrap_or_default())
         };
         let args = Args {
             command: Text::from("run"),

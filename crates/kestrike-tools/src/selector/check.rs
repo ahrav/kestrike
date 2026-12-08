@@ -20,6 +20,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
+use super::input::read_plain;
+use super::samples::text_list;
 use super::{Error, READ_BYTES, Registry, cited_tests};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
@@ -120,8 +122,10 @@ fn problem_of(error: &Error) -> Text {
     }
 }
 
+/// `load` reads the committed inventory and catalog through [`read_plain`], so a rule judges each
+/// file's bytes with its control sequences as they stand.
 fn load(top: &Path) -> Result<Loaded<'_>, Error> {
-    let loaded = load_documents(top)?;
+    let loaded = load_documents(top, read_plain)?;
     Ok(Loaded {
         top,
         declared: loaded.declared,
@@ -218,10 +222,10 @@ fn rows<'a>(loaded: &'a Loaded) -> Vec<(String, String, String, &'a Value)> {
         .collect()
 }
 
-fn list_repr(items: &[String]) -> String {
+fn list_repr(items: &[impl Clone + Into<Text>]) -> String {
     let items = items
         .iter()
-        .map(|item| Value::String(Text::from(item.as_str())))
+        .map(|item| Value::String(item.clone().into()))
         .collect();
     python::repr(&Value::Array(items))
 }
@@ -450,8 +454,12 @@ fn miri_classes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         let id = shown(&row.key().id);
         let cause = row.object().get("cause").cloned();
         let twin = |field: &str| {
-            let id = row.key().id.to_str()?;
-            row_field(loaded, "ordinary", "kestrike", id, field)
+            let rows = loaded.registry.rows().iter();
+            rows.map(|other| (other.key(), other))
+                .find(|(key, _)| {
+                    key.cfg == "ordinary" && key.target == "kestrike" && key.id == row.key().id
+                })
+                .and_then(|(_, other)| other.object().get(field).cloned())
         };
         match twin("class") {
             Some(class) => {
@@ -488,17 +496,20 @@ const PUT_SOURCES: [(&str, &str); 2] = [
 ];
 
 pub(super) fn put_census_problems(
-    registry: &[(String, String, String, String)],
+    registry: &[(String, Text, String, String)],
     sources: &[(&str, String)],
 ) -> Vec<String> {
-    let mut rows: Vec<&(String, String, String, String)> = registry
+    let mut rows: Vec<&(String, Text, String, String)> = registry
         .iter()
         .filter(|(cfg, id, ..)| {
-            cfg == "ordinary" && sources.iter().any(|(module, _)| id.starts_with(module))
+            cfg == "ordinary"
+                && sources
+                    .iter()
+                    .any(|(module, _)| id.starts_with(&(*module).into()))
         })
         .collect();
     rows.sort_by(|left, right| left.1.cmp(&right.1));
-    let registered: Vec<String> = rows.iter().map(|row| row.1.clone()).collect();
+    let registered: Vec<Text> = rows.iter().map(|row| row.1.clone()).collect();
     let (mut problems, mut source) = (Vec::new(), Vec::new());
     for (module, text) in sources {
         let found = ignores(&IGNORE_ATTRIBUTE, text);
@@ -507,7 +518,11 @@ pub(super) fn put_census_problems(
                 "{module} carries an ignore attribute without cause text on a test fn"
             ));
         }
-        source.extend(found.into_iter().map(|(name, _)| format!("{module}{name}")));
+        source.extend(
+            found
+                .into_iter()
+                .map(|(name, _)| Text::from(format!("{module}{name}"))),
+        );
     }
     source.sort();
     if registered != source {
@@ -528,7 +543,7 @@ pub(super) fn put_census_problems(
 }
 
 fn put_census(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let registry: Vec<(String, String, String, String)> = loaded
+    let registry: Vec<(String, Text, String, String)> = loaded
         .registry
         .rows()
         .iter()
@@ -537,7 +552,7 @@ fn put_census(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             let part = |text: &Text| text.to_str().unwrap_or_default().to_owned();
             (
                 part(&key.cfg),
-                part(&key.id),
+                key.id.clone(),
                 row.class().to_owned(),
                 part(&key.target),
             )
@@ -966,8 +981,12 @@ fn worker_witnesses(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "the ordinary kestrike entry requires no sim_worker witnesses",
         ));
     }
-    for module in names(&loaded.declared, &[&required[..], &["modules"]].concat()) {
-        if !text.contains(&format!("\"{module}::")) {
+    for module in text_list(at(
+        &loaded.declared,
+        &[&required[..], &["modules"]].concat(),
+    )) {
+        let spelled = module.to_str();
+        if !spelled.is_some_and(|module| text.contains(&format!("\"{module}::"))) {
             problems.push(text!(
                 "the required worker module ",
                 module,
@@ -975,8 +994,9 @@ fn worker_witnesses(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             ));
         }
     }
-    for test in names(&loaded.declared, &[&required[..], &["tests"]].concat()) {
-        if !text.contains(&format!("\"{test}\"")) {
+    for test in text_list(at(&loaded.declared, &[&required[..], &["tests"]].concat())) {
+        let spelled = test.to_str();
+        if !spelled.is_some_and(|test| text.contains(&format!("\"{test}\""))) {
             problems.push(text!(
                 "the required worker test ",
                 test,
@@ -1474,9 +1494,8 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let mut problems = Vec::new();
     for (directory, _) in listed(&store)? {
         let path = directory.join("plant.json");
-        match fs::metadata(&path) {
-            Ok(status) if status.is_file() => records.push(path),
-            Ok(_) => {}
+        match fs::symlink_metadata(&path) {
+            Ok(_) => records.push(path),
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound
                     || error.raw_os_error() == Some(libc::ENOTDIR) => {}

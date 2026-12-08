@@ -36,8 +36,8 @@ use crate::restart::{executable, role_needs_its_token, shell_token, shell_word, 
 
 const ROLE_TEST: &str = "test_run::attempts::role";
 const STARTS: &str = "TEST_RUN_ATTEMPTS_STARTS";
-const STATE: &str = "TEST_RUN_ATTEMPTS_STATE";
-const GRANDCHILD: &str = "TEST_RUN_ATTEMPTS_GRANDCHILD";
+pub(super) const STATE: &str = "TEST_RUN_ATTEMPTS_STATE";
+pub(super) const GRANDCHILD: &str = "TEST_RUN_ATTEMPTS_GRANDCHILD";
 const NAME: &str = "TEST_RUN_ATTEMPTS_NAME";
 /// The longest sleep of a role that hangs.
 const HANG: Duration = Duration::from_secs(60);
@@ -82,7 +82,7 @@ fn row_named(name: &str) -> &'static Object {
 
 /// `wrapper` returns the `sh` script for `<state>/kestrike`. The role claims the token the shell
 /// writes. The shell exports the last component of `$0` as the role's `NAME`.
-fn wrapper(state: &Path) -> String {
+pub(super) fn wrapper(state: &Path) -> String {
     let exe = std::env::current_exe().expect("the test executable is known");
     format!(
         "#!/bin/sh\nulimit -c 0\n{STARTS}={}\n{STATE}={}\n{NAME}=\"${{0##*/}}\"\nexport {STARTS} \

@@ -169,3 +169,71 @@ fn the_checkout_s_qemu_and_sweep_entries_hold_the_guest_case_and_the_weak_memory
         "{kernels:?}"
     );
 }
+
+fn long_run(inventory: &Value) -> super::LaneRun {
+    let lane = test_lanes(inventory)
+        .into_iter()
+        .find(|(name, _)| **name == "long-run")
+        .map(|(_, lane)| lane)
+        .expect("the long-run lane");
+    let all = samples(inventory).expect("every row has sample lines");
+    super::lane_run(&top(), inventory, lane, &all, None).expect("the sample run is built")
+}
+
+fn required_tests(inventory: &mut Value) -> &mut Vec<Value> {
+    let mut value = inventory;
+    for key in ["ordinary", "kestrike", "required", "sim_worker", "tests"] {
+        value = match value {
+            Value::Object(object) => object.get_mut(key).expect("the entry stands"),
+            other => panic!("{other:?} is no object"),
+        };
+    }
+    match value {
+        Value::Array(items) => items,
+        other => panic!("{other:?} is no list"),
+    }
+}
+
+#[test]
+fn a_required_test_with_no_utf_8_spelling_stands_in_the_sample_listing() {
+    for surrogate in [None, Some(0xdcff)] {
+        let mut inventory = declared();
+        let tests = required_tests(&mut inventory);
+        let Value::String(first) = &tests[0] else {
+            panic!("a test name");
+        };
+        let codes = first.code_points().chain(surrogate);
+        let named = Text::from_code_points(codes).expect("code points of a text");
+        tests[0] = Value::String(named.clone());
+        let listed = long_run(&inventory).listed;
+        assert_eq!(
+            listed.iter().filter(|name| **name == named).count(),
+            1,
+            "{surrogate:?}: {listed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_name_listed_twice_stands_once_in_the_sample_listing_at_its_first_place() {
+    let plain = long_run(&declared());
+    let ignored = plain
+        .ignored
+        .first()
+        .expect("the lane's target has ignores")
+        .clone();
+    assert_eq!(
+        plain.listed.iter().filter(|name| **name == ignored).count(),
+        1
+    );
+    let mut inventory = declared();
+    required_tests(&mut inventory).insert(0, Value::String(ignored.clone()));
+    let listed = long_run(&inventory).listed;
+    assert_eq!(
+        listed.iter().filter(|name| **name == ignored).count(),
+        1,
+        "{listed:?}"
+    );
+    assert_eq!(listed[0], ignored);
+    assert_eq!(listed.len(), plain.listed.len());
+}
