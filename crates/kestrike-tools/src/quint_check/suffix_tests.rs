@@ -537,3 +537,54 @@ fn a_model_served_in_pipe_packets_is_read_whole() {
     assert_eq!(texts[0].1.len(), model.len());
     assert_eq!(texts[0].1.as_bytes(), model);
 }
+
+#[test]
+fn a_temporal_case_passes_an_empty_invariant_on_and_refuses_an_unset_one() {
+    let mut f = declaration("stray".into());
+    f.temporal = Some("live".into());
+    assert_eq!(
+        argv(&Case::try_from(f.clone()).unwrap())
+            .unwrap_err()
+            .to_string(),
+        "stray: a suffix command other than a typecheck needs an invariant"
+    );
+    f.invariant = Some(String::new());
+    assert_eq!(
+        argv(&Case::try_from(f).unwrap()).unwrap(),
+        [
+            "quint",
+            "verify",
+            "case.qnt",
+            "--main",
+            "suffixCase",
+            "--server-endpoint",
+            "127.0.0.1:9999",
+            "--backend",
+            "tlc",
+            "--tlc-config",
+            "/evidence/tlc.json",
+            "--invariant",
+            "",
+        ]
+    );
+}
+
+#[test]
+fn a_source_through_a_link_and_its_parent_reads_the_model_the_file_system_reaches() {
+    let scratch = Scratch::new("quint-suffix-link");
+    fs::create_dir_all(scratch.0.join("real/sub")).unwrap();
+    std::os::unix::fs::symlink("real/sub", scratch.0.join("a")).unwrap();
+    for (place, model) in [
+        ("suffix.qnt", "module suffix { val folded = 1 }\n"),
+        ("real/suffix.qnt", "module suffix { val reached = 2 }\n"),
+    ] {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(scratch.0.join(place))
+            .unwrap();
+        file.write_all(model.as_bytes()).unwrap();
+    }
+    let texts = inputs(&generated()[1], &scratch.0.join("a/..")).unwrap();
+    assert_eq!(texts[0].1, "module suffix { val reached = 2 }\n");
+}
