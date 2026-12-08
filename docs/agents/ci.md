@@ -728,12 +728,15 @@ when the step's test selection or the nightly pin changes.
   `DIR`, a refusal of the receipt's inputs, a refused write of `report.json`)
   leaves `DIR` as it stood, and one behind it (a refused write of
   `receipt.json`, a sum of executions past 4,300 digits) leaves the new
-  `report.json` beside the earlier `receipt.json`. On Linux the tool catches
+  `report.json` beside the `receipt.json` that stood before it, where one
+  stood. On Linux the tool catches
   SIGXFSZ ahead of every command; where installing that handler fails, it
   writes one line and exits 2, or 120 where that write returns an error, and
   that line's write past the soft file size limit can end the process by the
   signal. A write of a standard stream that returns an error exits 120; off
-  Linux a write past the soft file size limit ends the process by SIGXFSZ.
+  Linux SIGXFSZ keeps the action the process started with, so a write past
+  the soft file size limit ends the process by the signal where that action
+  is the default one.
   The launcher's own failures exit 127. `identity` and `judge` are served on Linux alone.
   `scripts/judge-genmc.py` holds no command: `scripts/verify-receipts.py` and
   `scripts/judge-kani.py` load it for the functions they call.

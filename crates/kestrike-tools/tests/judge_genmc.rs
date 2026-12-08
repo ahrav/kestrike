@@ -117,6 +117,11 @@ fn help_past_the_file_size_limit_exits_120_and_within_it_exits_0() {
         "{}",
         String::from_utf8_lossy(&piped.stderr)
     );
+    assert!(
+        piped.stdout.starts_with(b"usage: judge-genmc [-h] "),
+        "{}",
+        String::from_utf8_lossy(&piped.stdout)
+    );
     let length = u64::try_from(piped.stdout.len()).expect("the help's length fits a u64");
     soft_file_size_at_least(SIZE + length);
     let scratch = Scratch::new("judge");
