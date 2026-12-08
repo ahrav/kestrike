@@ -5,6 +5,12 @@ pub const NAME: &str = "judge-rc11";
 
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
+    use std::os::fd::AsFd;
+
+    if let Err(error) = crate::stream::catch_file_size_signal() {
+        let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
+        return crate::stream::emit(std::io::stderr().as_fd(), &line).map_or(120, |()| 2);
+    }
     crate::rc11::command::run(top, args)
 }
 

@@ -10,13 +10,14 @@ use std::path::{Path, PathBuf};
 use super::EXPECTED;
 use super::identity::identity;
 use super::judgment::Failure;
+use super::judgment::{member_path, read_json};
 use super::report::{Derived, derive};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::environ::Environ;
-use crate::genmc::refusal::{Error, member, read_json};
+use crate::genmc::refusal::{Error, member};
 use crate::hit_gate::write_receipt;
-use crate::json::{self, Value};
-use crate::paths::{join, pure_os};
+use crate::json::{self, Object, Value};
+use crate::paths::pure_os;
 use crate::python::{hexdigest, iterated, truthy};
 use crate::scan_barriers::git_revision;
 use crate::stream::Unbuffered;
@@ -24,15 +25,15 @@ use crate::text::Text;
 
 const TOOL: &str = "judge-rc11";
 const STREAM_FAILED: u8 = 120;
-const WORDS: [&str; 3] = ["options", "identity", "judge"];
+const WORDS: [&str; 4] = ["options", "identity", "judge", "derive"];
 
 const HELP: &str = concat!(
     "usage: judge-rc11 [-h] [--herd7 HERD7] [--libdir LIBDIR]\n",
     "                  [--evidence EVIDENCE] [--revision REVISION]\n",
-    "                  {options,identity,judge}\n\n",
+    "                  {options,identity,judge,derive}\n\n",
     "Pin the herd7 RC11 installation and judge litmus outcomes.\n\n",
     "positional arguments:\n",
-    "  {options,identity,judge}\n\n",
+    "  {options,identity,judge,derive}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --herd7 HERD7\n",
@@ -85,10 +86,12 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 
 /// `command` returns 0 with the help or the command's output on `out`, the reader's code with a usage
 /// fault on `err`, 2 with the message of a refusal or a failed read on `err`, and 1 with one message
-/// on `err` for an error the script ends on with a traceback, each message ending in one line feed.
-/// `judge` returns the report's code, 0 to 3, with a nonempty reason on `err`. `identity` starts
-/// herd7 with `environ`, and `judge` starts Git with it where `--revision` is empty. A failed write to
-/// either stream returns 120.
+/// on `err` for a declaration without `model`, a link loop at a recorded litmus path, and a declared
+/// option that holds a lone surrogate, each message ending in one line feed. `judge` returns the
+/// report's code, 0 to 3, with a nonempty reason on `err`; `derive` returns 0 with one line that holds
+/// the report and the receipt. `identity` starts herd7 with `environ`, and `judge` starts Git with it
+/// where `--revision` is empty or `--`, and refuses the start where the process ignores SIGCHLD. A
+/// failed write to either stream returns 120.
 pub(crate) fn command(
     top: &Path,
     args: &[OsString],
@@ -126,7 +129,7 @@ pub(crate) fn command(
                 Err(error) => refused(err, 1, &error.to_string()),
             }
         }
-        _ => judge(
+        b"judge" => judge(
             top,
             given("--evidence"),
             given("--revision"),
@@ -134,6 +137,15 @@ pub(crate) fn command(
             out,
             err,
         ),
+        b"derive" => derived(
+            top,
+            given("--evidence"),
+            given("--revision"),
+            environ,
+            out,
+            err,
+        ),
+        _ => unreachable!("parse refuses a word outside WORDS"),
     }
 }
 
@@ -170,6 +182,9 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     }
     if word == "identity" && !(set("--herd7") && set("--libdir")) {
         return reader.refuse("identity needs --herd7 and --libdir".to_owned());
+    }
+    if word == "derive" && !set("--revision") {
+        return reader.refuse("derive needs --revision".to_owned());
     }
     Parsed::Run(values)
 }
@@ -222,7 +237,7 @@ fn stored(spelled: Option<&OsStr>) -> Value {
 /// `options` gives each member of the declaration's `options` on a line, as Python's iteration gives
 /// the members: a string's characters, and an object's keys.
 fn options(top: &Path) -> Result<Vec<u8>, Error> {
-    let expected = read_json(&top.join(EXPECTED))?;
+    let expected = read_json(&mut super::reads::Reads::new(), &top.join(EXPECTED))?;
     let options = member(&expected, "options")?;
     let listed = iterated(options)
         .ok_or_else(|| Error::Type("the declared options are no list".to_owned()))?;
@@ -246,13 +261,8 @@ fn options(top: &Path) -> Result<Vec<u8>, Error> {
     Ok(lines)
 }
 
-fn joined(directory: &OsStr, name: &str) -> PathBuf {
-    let path = pure_os(&join(directory.as_bytes(), name.as_bytes()));
-    PathBuf::from(OsString::from(OsStr::from_bytes(&path)))
-}
-
 /// `judge` judges `evidence` on the lane's host at `revision`, or at the commit Git names for `HEAD`
-/// under `top` when `revision` is empty, writes `report.json` and then `receipt.json` under
+/// under `top` where `revision` is empty or `--`, writes `report.json` and then `receipt.json` under
 /// `evidence`, the receipt binding the written report's digest, and prints the report on one line
 /// with sorted keys.
 fn judge(
@@ -263,7 +273,7 @@ fn judge(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let revision = if revision.is_empty() {
+    let revision = if !truthy(&stored(Some(revision))) {
         match git_revision(top, environ) {
             Ok(revision) => revision.map(Text::from),
             Err(refusal) => return refused(err, 2, &refusal.to_string()),
@@ -271,9 +281,7 @@ fn judge(
     } else {
         Some(Text::from_os(revision))
     };
-    let directory = PathBuf::from(OsString::from(OsStr::from_bytes(&pure_os(
-        evidence.as_bytes(),
-    ))));
+    let directory = pure_directory(evidence);
     let Derived {
         code,
         reason,
@@ -286,20 +294,23 @@ fn judge(
     };
     let mut text = json::indented_by_nonfinite(&report, 2);
     text.push('\n');
-    if let Err(refusal) = write_receipt(&joined(evidence, "report.json"), &text) {
+    if let Err(refusal) = write_receipt(&member_path(&directory, "report.json"), &text) {
         return refused(err, 2, &refusal.to_string());
     }
-    if let Value::Object(receipt) = &mut receipt
-        && let Some(Value::Object(inputs)) = receipt.get_mut("inputs")
-    {
-        inputs.insert(
-            "report.json",
-            Value::String(hexdigest(text.as_bytes()).into()),
-        );
-    }
+    let Value::Object(fields) = &mut receipt else {
+        unreachable!("derive builds the receipt as an object");
+    };
+    let Some(Value::Object(inputs)) = fields.get_mut("inputs") else {
+        unreachable!("derive builds the receipt's inputs as an object");
+    };
+    inputs.insert(
+        "report.json",
+        Value::String(hexdigest(text.as_bytes()).into()),
+    );
     let mut written_receipt = json::indented_by_nonfinite(&receipt, 2);
     written_receipt.push('\n');
-    if let Err(refusal) = write_receipt(&joined(evidence, "receipt.json"), &written_receipt) {
+    if let Err(refusal) = write_receipt(&member_path(&directory, "receipt.json"), &written_receipt)
+    {
         return refused(err, 2, &refusal.to_string());
     }
     let mut line = json::line_sorted(&report);
@@ -310,6 +321,43 @@ fn judge(
         _ => code,
     };
     if shown == 0 { code } else { STREAM_FAILED }
+}
+
+fn pure_directory(evidence: &OsStr) -> PathBuf {
+    PathBuf::from(OsString::from(OsStr::from_bytes(&pure_os(
+        evidence.as_bytes(),
+    ))))
+}
+
+fn derived(
+    top: &Path,
+    evidence: &OsStr,
+    revision: &OsStr,
+    environ: &Environ,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let revision = Text::from_os(revision);
+    match derive(
+        top,
+        &pure_directory(evidence),
+        Some(&revision),
+        false,
+        environ,
+    ) {
+        Ok(Derived {
+            report, receipt, ..
+        }) => {
+            let mut both = Object::new();
+            both.insert("report", report);
+            both.insert("receipt", receipt);
+            let mut line = json::line_sorted(&Value::Object(both));
+            line.push('\n');
+            printed(out, err, line.as_bytes())
+        }
+        Err(failure @ Failure::Crash(_)) => refused(err, 1, &failure.to_string()),
+        Err(failure) => refused(err, 2, &failure.to_string()),
+    }
 }
 
 fn written(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {

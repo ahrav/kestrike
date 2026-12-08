@@ -8,8 +8,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::identity::litmus_names;
-use super::judgment::{Failure, Judged, judge, read_json};
-use super::reads::{Reads, os_words};
+use super::judgment::{Failure, Judged, judge, member_path, read_json};
+use super::reads::{Reads, exists, listing};
 use super::{EXPECTED, LITMUS};
 use crate::environ::Environ;
 use crate::genmc::refusal::Code;
@@ -30,6 +30,9 @@ const ASSUMPTIONS: [&str; 2] = [
 
 const CI: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"];
 
+/// One judgment's report and receipt. The receipt's `inputs` bind the `report.json` that stood in the
+/// evidence directory at the judgment; the `judge` command updates `inputs` with the written report's
+/// digest.
 pub struct Derived {
     pub code: u8,
     pub reason: Option<String>,
@@ -68,13 +71,23 @@ pub fn derive(
     host: bool,
     environ: &Environ,
 ) -> Result<Derived, Failure> {
-    let mut reads = Reads::new();
+    derive_reading(top, evidence, revision, host, environ, &mut Reads::new())
+}
+
+fn derive_reading(
+    top: &Path,
+    evidence: &Path,
+    revision: Option<&Text>,
+    host: bool,
+    environ: &Environ,
+    reads: &mut Reads,
+) -> Result<Derived, Failure> {
     let mut expected = None;
-    let judged = read_json(&mut reads, &top.join(EXPECTED))
+    let judged = read_json(reads, &top.join(EXPECTED))
         .map_err(Failure::from)
         .and_then(|declared| {
             let declared = expected.insert(declared);
-            judge(top, evidence, declared, host, &mut reads)
+            judge(top, evidence, declared, host, reads)
         });
     let (code, reason, completion, results) = match judged {
         Ok(results) => (0, None, "completed", results),
@@ -108,7 +121,7 @@ pub fn derive(
     let receipt = receipt(
         top,
         evidence,
-        &mut reads,
+        reads,
         Record {
             revision,
             completion,
@@ -146,19 +159,28 @@ fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Fail
         .into_iter()
         .map(|name| name.as_bytes().to_vec())
         .collect();
-    let mut runs: Vec<Vec<u8>> = std::fs::read_dir(evidence)
+    let mut runs: Vec<Vec<u8>> = listing(evidence)
+        .map_err(Failure::Os)?
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.file_name().as_bytes().to_vec())
+        .map(|name| name.as_bytes().to_vec())
         .filter(|name| name.starts_with(b"herd-"))
         .collect();
+    let probe = member_path(evidence, "herd-");
+    runs.extend(
+        reads
+            .held()
+            .filter(|path| path.parent() == probe.parent())
+            .filter_map(|path| path.file_name())
+            .map(|name| name.as_bytes().to_vec())
+            .filter(|name| name.starts_with(b"herd-")),
+    );
     runs.sort();
+    runs.dedup();
     names.extend(runs);
     let mut digests = Object::new();
     for name in names {
-        let path = evidence.join(OsStr::from_bytes(&name));
-        if crate::genmc::is_file(&path).map_err(Failure::Os)? {
+        let path = member_path(evidence, &String::from_utf8_lossy(&name));
+        if reads.holds(&path) || crate::genmc::is_file(&path).map_err(Failure::Os)? {
             let digest = digest(reads, &path)?;
             digests.insert(Text::from_os(OsStr::from_bytes(&name)), string(&digest));
         }
@@ -185,9 +207,7 @@ fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Fail
 }
 
 fn digest(reads: &mut Reads, path: &Path) -> Result<String, Failure> {
-    reads
-        .digest(path)
-        .map_err(|error| Failure::Os(os_words(&error, path)))
+    reads.digest(path).map_err(Failure::Os)
 }
 
 /// `receipt` encodes `record` in the receipt verifier's import form. Its provenance is `pins.txt`
@@ -201,11 +221,9 @@ fn receipt(
 ) -> Result<Value, Failure> {
     let credited = record.code == 0;
     let inputs = inputs(top, evidence, reads)?;
-    let pins = evidence.join("pins.txt");
-    let provenance: Vec<Value> = if pins.exists() {
-        let bytes = reads
-            .bytes(&pins)
-            .map_err(|error| Failure::Os(os_words(&error, &pins)))?;
+    let pins = member_path(evidence, "pins.txt");
+    let provenance: Vec<Value> = if reads.holds(&pins) || exists(&pins).map_err(Failure::Os)? {
+        let bytes = reads.bytes(&pins).map_err(Failure::Os)?;
         Text::from(String::from_utf8_lossy(bytes).as_ref())
             .strip()
             .splitlines()

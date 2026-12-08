@@ -68,7 +68,6 @@ fn a_result_outside_its_declaration_is_refused_with_its_code_and_completion() {
     };
     let sometimes = |run: &Herd<'_>| herd(SOMETIMES, sc, run);
     let never = |run: &Herd<'_>| herd(NEVER, nc, run);
-    assert_eq!(outcome(SOMETIMES, &sometimes(&ok), 0), Ok(()));
     let judged =
         judge_test(SOMETIMES, &s, &sometimes(&ok), &Integer::from(0u64)).expect("credited");
     assert_eq!(
@@ -118,6 +117,34 @@ fn a_result_outside_its_declaration_is_refused_with_its_code_and_completion() {
         let (code, words, _) = outcome(name, &text, 0).expect_err(reason);
         assert_eq!((code, words), (Code::Mismatch, format!("{name} {reason}")));
     }
+    let looped = never(&Herd {
+        verdict: "Loop No",
+        ..no
+    });
+    assert_eq!(
+        outcome(NEVER, &looped, 0),
+        Err((
+            Code::Incomplete,
+            format!("{NEVER} reports Loop No: the unrolling bound cut the exploration"),
+            "exhausted"
+        ))
+    );
+    let unobserved: String = sometimes(&ok)
+        .lines()
+        .filter(|line| !line.starts_with("Observation"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(
+        outcome(SOMETIMES, &unobserved, 0).map_err(|(code, words, _)| (code, words)),
+        Err((
+            Code::ToolFailure,
+            format!("{SOMETIMES} prints 0 Observation lines")
+        ))
+    );
+    let long = "a".repeat(1 << 20);
+    let refused = judge_test(&long, &s, &sometimes(&ok), &Integer::from(0u64))
+        .expect_err("another name's output is refused");
+    assert!(refused.to_string().ends_with("prints 0 Test lines"));
     let twice = sometimes(&ok).replace("States 4\n", "States 4\nStates 4\n");
     assert_eq!(
         outcome(SOMETIMES, &twice, 0).map_err(|(_, words, _)| words),

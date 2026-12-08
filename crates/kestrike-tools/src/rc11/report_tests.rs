@@ -20,9 +20,7 @@ fn derived(top: &Top, environ: &Environ) -> Derived {
         .unwrap_or_else(|failure| panic!("the judgment derives: {failure}"))
 }
 
-fn string(text: &str) -> Value {
-    Value::String(text.into())
-}
+use super::string;
 
 #[test]
 fn a_credited_run_s_receipt_binds_every_input_and_executes_every_test() {
@@ -64,28 +62,44 @@ fn a_credited_run_s_receipt_binds_every_input_and_executes_every_test() {
         assert!(inputs.get(key).is_some(), "{key}");
     }
     assert_eq!(inputs.len(), 2 + 3 * count + 4 + count);
-    let executed = member(&receipt, &["executed"]);
-    assert!(matches!(executed, Value::Array(names) if names.len() == count));
+    let mut names: Vec<Value> = tests(&declaration())
+        .iter()
+        .map(|(name, _)| Value::String(name.clone()))
+        .collect();
+    names.sort_by_key(crate::json::text);
+    assert_eq!(member(&receipt, &["executed"]), &Value::Array(names));
+    assert_eq!(
+        member(&receipt, &["selection", "credited"]),
+        &Value::Bool(true)
+    );
+    assert_eq!(member(&receipt, &["selection", "reason"]), &Value::Null);
 }
 
 #[test]
 fn a_refused_run_s_receipt_credits_nothing_and_names_its_completion() {
     let top = Top::new("rc11-refused");
     type Edit<'e> = &'e dyn Fn(&str, String) -> String;
-    let rows: [(Edit<'_>, u8, &str); 3] = [
+    let rows: [(Edit<'_>, u8, &str, &str); 3] = [
         (
             &|_, text| text.replace("Hash=0123abcd", ""),
             2,
             "tool failure",
+            "C0-cutoff-production-pin-first prints 0 Hash lines",
         ),
         (
             &|_, text| text.replace("\nOk\n", "\nLoop Ok\n"),
             3,
             "exhausted",
+            "C1-cutoff-read-first reports Loop Ok: the unrolling bound cut the exploration",
         ),
-        (&|_, text| text.replace("\nNo\n", "\nOk\n"), 1, "completed"),
+        (
+            &|_, text| text.replace("\nNo\n", "\nOk\n"),
+            1,
+            "completed",
+            "C0-cutoff-production-pin-first Never needs No with zero positives over a nonempty domain, not Ok 0 3",
+        ),
     ];
-    for (edit, wanted, completion) in rows {
+    for (edit, wanted, completion, words) in rows {
         top.evidence_for(edit);
         let Derived {
             code,
@@ -98,6 +112,9 @@ fn a_refused_run_s_receipt_credits_nothing_and_names_its_completion() {
             member(&report, &["reason"]),
             &string(reason.as_deref().expect("a reason"))
         );
+        assert_eq!(reason.as_deref(), Some(words));
+        assert_eq!(member(&receipt, &["detail"]), &string(words));
+        assert_eq!(member(&receipt, &["selection", "reason"]), &string(words));
         assert_eq!(member(&report, &["tests"]), &Value::Object(Object::new()));
         assert_eq!(member(&receipt, &["completion"]), &string(completion));
         assert_eq!(
@@ -269,4 +286,85 @@ fn a_declaration_with_a_non_finite_option_gets_a_report_and_a_receipt() {
     let receipt =
         fs::read_to_string(top.evidence.join("receipt.json")).expect("the receipt stands");
     assert!(receipt.contains("\"options\": [\n      NaN,"), "{receipt}");
+}
+
+#[test]
+fn derive_binds_the_bytes_its_own_judgment_read() {
+    let top = Top::new("rc11-derive-reads");
+    top.evidence_for(&|_, text| text);
+    let path = top.evidence.join("herd-L1-both-fences.txt");
+    let pins = top.evidence.join("pins.txt");
+    let (judged, pinned) = (
+        fs::read(&path).expect("reads"),
+        fs::read(&pins).expect("reads"),
+    );
+    let mut reads = crate::rc11::reads::Reads::new();
+    let revision = Text::from("0".repeat(40));
+    super::derive_reading(
+        &top.path,
+        &top.evidence,
+        Some(&revision),
+        true,
+        &Environ::new(),
+        &mut reads,
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
+    fs::write(&path, b"changed").expect("writes");
+    fs::write(&pins, b"- changed\n").expect("writes");
+    let Derived { receipt, code, .. } = super::derive_reading(
+        &top.path,
+        &top.evidence,
+        Some(&revision),
+        true,
+        &Environ::new(),
+        &mut reads,
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
+    assert_eq!(code, 0);
+    assert_eq!(
+        member(&receipt, &["inputs", "herd-L1-both-fences.txt"]),
+        &string(&hexdigest(&judged))
+    );
+    assert_eq!(
+        member(&receipt, &["inputs", "pins.txt"]),
+        &string(&hexdigest(&pinned))
+    );
+    assert_eq!(
+        member(&receipt, &["tool", "provenance"]),
+        &Value::Array(vec![string(
+            std::str::from_utf8(&pinned).expect("UTF-8").trim_end()
+        )])
+    );
+}
+
+#[test]
+fn a_link_at_an_evidence_name_is_refused_with_the_file_s_name() {
+    let top = Top::new("rc11-links");
+    top.evidence_for(&|_, text| text);
+    let identity = top.evidence.join("identity.json");
+    let inside = top.evidence.join("identity-target.json");
+    fs::rename(&identity, &inside).expect("moves");
+    std::os::unix::fs::symlink(&inside, &identity).expect("links");
+    let Derived { code, reason, .. } = derived(&top, &Environ::new());
+    assert_eq!(
+        (code, reason),
+        (
+            2,
+            Some(format!("{} is a symbolic link", identity.display()))
+        )
+    );
+    fs::remove_file(&identity).expect("removes");
+    fs::rename(&inside, &identity).expect("moves");
+    let run = top.evidence.join("herd-L1-both-fences.exit");
+    let outside = top.path.join("exit-elsewhere");
+    fs::rename(&run, &outside).expect("moves");
+    std::os::unix::fs::symlink(&outside, &run).expect("links");
+    let Derived { code, reason, .. } = derived(&top, &Environ::new());
+    assert_eq!(
+        (code, reason),
+        (2, Some(format!("{} is a symbolic link", run.display())))
+    );
+    fs::remove_file(&run).expect("removes");
+    fs::rename(&outside, &run).expect("moves");
+    assert_eq!(derived(&top, &Environ::new()).code, 0);
 }

@@ -8,7 +8,6 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
-use std::io;
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -17,12 +16,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::reads::{Reads, os_words};
+use super::judgment::read_json;
+use super::reads::{Reads, exists, listing, os_words};
 use super::{EXPECTED, LITMUS};
 use crate::classes::SPACE;
 use crate::environ::Environ;
 use crate::genmc::is_file;
-use crate::genmc::refusal::{Error, member, read_json, tool_failure};
+use crate::genmc::refusal::{Error, member, text, tool_failure};
 use crate::hit_gate::write_receipt;
 use crate::json::{self, Object, Value};
 use crate::paths::{join, pure_os};
@@ -56,7 +56,7 @@ pub fn identity(
     evidence: &OsStr,
     environ: &Environ,
 ) -> Result<Vec<u8>, Error> {
-    let expected = read_json(&top.join(EXPECTED))?;
+    let expected = read_json(&mut Reads::new(), &top.join(EXPECTED))?;
     if crate::environ::get(environ, "HERDLIB").is_some_and(|set| !set.is_empty()) {
         return Err(tool_failure(
             "HERDLIB is set, so herd7 could load a model file outside its library directory"
@@ -64,19 +64,19 @@ pub fn identity(
         ));
     }
     let version = version(herd7, environ)?;
-    let binary = Reads::new()
-        .digest(Path::new(herd7))
-        .map_err(|error| Error::Os(os_words(&error, Path::new(herd7))))?;
-    let Value::String(model) = member(&expected, "model")? else {
-        return Err(Error::Type("the declared model is no string".to_owned()));
-    };
+    let binary = Reads::new().digest(Path::new(herd7)).map_err(Error::Os)?;
+    let model = text(member(&expected, "model")?, "the declared model")?;
     let closure = closure(Path::new(libdir), model)?;
     let tests = litmus_digests(top, &mut Reads::new())?;
-    let shadowing: Vec<Value> = closure
-        .iter()
-        .filter(|(name, _)| name.to_os().is_some_and(|name| Path::new(&name).exists()))
-        .map(|(name, _)| Value::String(name.clone()))
-        .collect();
+    let mut shadowing: Vec<Value> = Vec::new();
+    for (name, _) in closure.iter() {
+        let Some(os) = name.to_os() else {
+            continue;
+        };
+        if exists(&pure(b"", os.as_bytes())).map_err(Error::Os)? {
+            shadowing.push(Value::String(name.clone()));
+        }
+    }
     if !shadowing.is_empty() {
         return Err(tool_failure(format!(
             "the working directory holds closure files {}, which herd7 would load first",
@@ -85,12 +85,12 @@ pub fn identity(
     }
     let mut named = Object::new();
     named.insert("path", Value::String(Text::from_os(herd7)));
-    named.insert("sha256", Value::String(binary.into()));
+    named.insert("sha256", Value::String(binary.as_str().into()));
     let mut record = Object::new();
-    record.insert("version", Value::String(version));
+    record.insert("version", Value::String(version.clone()));
     record.insert("binary", Value::Object(named));
     record.insert("libdir", Value::String(Text::from_os(libdir)));
-    record.insert("closure", Value::Object(closure));
+    record.insert("closure", Value::Object(closure.clone()));
     record.insert("tests", Value::Object(tests));
     let record = Value::Object(record);
     DirBuilder::new()
@@ -101,7 +101,8 @@ pub fn identity(
     let mut text = json::indented(&record).expect("an identity record holds no float");
     text.push('\n');
     write(&written, &text)?;
-    write(&pure(evidence.as_bytes(), b"pins.txt"), &pins(&record)?)?;
+    let pinned = pins(&version, &binary, &Text::from_os(libdir), &closure)?;
+    write(&pure(evidence.as_bytes(), b"pins.txt"), &pinned)?;
     let mut line = Object::new();
     line.insert(
         "identity",
@@ -172,19 +173,20 @@ pub fn closure(libdir: &Path, model: &Text) -> Result<Object, Error> {
         if found.iter().any(|(held, _)| *held == name) {
             continue;
         }
-        let os = name
+        let path = name
             .to_os()
-            .ok_or_else(|| Error::Value(format!("the name {} has no bytes", name.repr())))?;
-        let path = libdir.join(os);
-        if !is_file(&path).map_err(Error::Os)? {
+            .map(|os| pure(libdir.as_os_str().as_bytes(), os.as_bytes()));
+        let held = match &path {
+            Some(path) => is_file(path).map_err(Error::Os)?,
+            None => false,
+        };
+        let (Some(path), true) = (path, held) else {
             return Err(tool_failure(format!(
                 "the model closure names {name}, absent from {}",
                 Text::from_os(libdir.as_os_str())
             )));
-        }
-        let bytes = reads
-            .bytes(&path)
-            .map_err(|error| Error::Os(os_words(&error, &path)))?;
+        };
+        let bytes = reads.bytes(&path).map_err(Error::Os)?;
         let text = newlines(String::from_utf8_lossy(bytes).into_owned());
         let digest = crate::python::hexdigest(bytes);
         pending.extend(
@@ -220,9 +222,7 @@ pub fn litmus_digests(top: &Path, reads: &mut Reads) -> Result<Object, Error> {
             stem
         };
         let path = directory.join(&name);
-        let digest = reads
-            .digest(&path)
-            .map_err(|error| Error::Os(os_words(&error, &path)))?;
+        let digest = reads.digest(&path).map_err(Error::Os)?;
         digests.insert(
             Text::from_os(OsStr::from_bytes(stem)),
             Value::String(digest.into()),
@@ -239,55 +239,41 @@ pub fn litmus_digests(top: &Path, reads: &mut Reads) -> Result<Object, Error> {
 ///
 /// `litmus_names` returns [`Error::Os`] for any other failed listing.
 pub fn litmus_names(directory: &Path) -> Result<Vec<OsString>, Error> {
-    let listing = match std::fs::read_dir(directory) {
-        Ok(listing) => listing,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound
-                    | io::ErrorKind::PermissionDenied
-                    | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(Vec::new());
-        }
-        Err(error) => return Err(Error::Os(os_words(&error, directory))),
-    };
-    let mut names = Vec::new();
-    for entry in listing {
-        let name = entry.map_err(Error::Os)?.file_name();
-        if name.as_bytes().ends_with(b".litmus") {
-            names.push(name);
-        }
-    }
-    names.sort();
+    let mut names = listing(directory).map_err(Error::Os)?;
+    names.retain(|name| name.as_bytes().ends_with(b".litmus"));
     Ok(names)
 }
 
-/// `pins` is the text of `pins.txt` for `record`: the herd7 version with the executable's digest, the
-/// library directory, and one line for each closure file, each line ending in a line feed.
+/// `pins` is the text of `pins.txt`: the herd7 `version` with the executable's digest `binary`, the
+/// library directory `libdir`, and one line for each member of `closure`, each line ending in a line
+/// feed.
 ///
 /// # Errors
 ///
-/// `pins` returns the errors of [`member`].
-fn pins(record: &Value) -> Result<String, Error> {
-    let binary = member(record, "binary")?;
-    let mut lines = vec![
-        format!(
-            "- herd7 {}; sha256 {}",
-            str_of(member(record, "version")?),
-            str_of(member(binary, "sha256")?)
-        ),
-        format!("- library {}", str_of(member(record, "libdir")?)),
-    ];
-    if let Value::Object(closure) = member(record, "closure")? {
-        for (name, digest) in closure.iter() {
-            lines.push(format!("- {name} sha256 {}", str_of(digest)));
-        }
+/// `pins` returns [`Error::Value`] where a line holds a lone surrogate, which UTF-8 cannot encode.
+fn pins(version: &Text, binary: &str, libdir: &Text, closure: &Object) -> Result<String, Error> {
+    let mut pinned = crate::text::text!(
+        "- herd7 ",
+        version,
+        "; sha256 ",
+        binary,
+        "\n- library ",
+        libdir,
+        "\n"
+    );
+    for (name, digest) in closure.iter() {
+        pinned.push_text(&crate::text::text!(
+            "- ",
+            name,
+            " sha256 ",
+            str_of(digest),
+            "\n"
+        ));
     }
-    let mut text = lines.join("\n");
-    text.push('\n');
-    Ok(text)
+    pinned
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Value("the pins text holds a lone surrogate".to_owned()))
 }
 
 /// `check_identity` holds the identity `record` to `expected` and to the litmus digests of the

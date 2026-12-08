@@ -1,7 +1,9 @@
 //! [`Reads`] caches the first successful read of each path, so the digest a receipt records and the
-//! text a judgment checks come from the same bytes.
+//! text a judgment checks come from the same bytes. [`exists`] and [`listing`] answer a lookup and a
+//! directory listing as Python's `Path.exists` and `Path.glob` answer them.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -24,10 +26,11 @@ impl Reads {
     ///
     /// # Errors
     ///
-    /// `bytes` propagates open and read errors and reads again on the next call for `path`.
+    /// `bytes` returns the error of the open or the read in the words of [`os_words`], and reads again
+    /// on the next call for `path`.
     pub fn bytes(&mut self, path: &Path) -> io::Result<&[u8]> {
         if !self.files.contains_key(path) {
-            let read = std::fs::read(path)?;
+            let read = std::fs::read(path).map_err(|error| os_words(&error, path))?;
             self.files.insert(path.to_path_buf(), read);
         }
         Ok(&self.files[path])
@@ -40,6 +43,15 @@ impl Reads {
     /// `digest` returns the errors of [`Reads::bytes`].
     pub fn digest(&mut self, path: &Path) -> io::Result<String> {
         self.bytes(path).map(hexdigest)
+    }
+
+    /// `holds` tells whether a read of `path` has succeeded.
+    pub fn holds(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+
+    pub fn held(&self) -> impl Iterator<Item = &Path> {
+        self.files.keys().map(PathBuf::as_path)
     }
 }
 
@@ -56,4 +68,59 @@ pub fn os_words(error: &io::Error, path: &Path) -> io::Error {
         None => error.to_string(),
     };
     io::Error::new(error.kind(), words)
+}
+
+/// `exists` follows links and gives `false` where the lookup fails with `ENOENT`, `ENOTDIR`, `EBADF`
+/// or `ELOOP`, the failures Python's `Path.exists` reads as absent, and for an `InvalidInput` error.
+///
+/// # Errors
+///
+/// `exists` formats the remaining errors with [`os_words`].
+pub fn exists(path: &Path) -> io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+            ) || error.kind() == io::ErrorKind::InvalidInput =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(os_words(&error, path)),
+    }
+}
+
+/// `listing` gives the names of the entries of `directory` in byte order. A failed open of kind
+/// `NotFound`, `NotADirectory` or `PermissionDenied` yields an empty list, as Python's `Path.glob`
+/// yields no path there.
+///
+/// # Errors
+///
+/// `listing` formats any other failed open, and a failed read of an entry, with [`os_words`].
+pub fn listing(directory: &Path) -> io::Result<Vec<OsString>> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::NotADirectory
+                    | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(os_words(&error, directory)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        names.push(
+            entry
+                .map_err(|error| os_words(&error, directory))?
+                .file_name(),
+        );
+    }
+    names.sort();
+    Ok(names)
 }

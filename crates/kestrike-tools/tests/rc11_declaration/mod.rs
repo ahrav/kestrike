@@ -3,13 +3,15 @@
 //! each witness and control shares with its production test, and each variant's dropped fences. Each
 //! case reads the checkout it is built from as its input.
 
+#![cfg(target_os = "linux")]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::json::{Object, Value, parse};
 use kestrike_tools::rc11::reader::{Program, dropped, fence_lines, program};
-use kestrike_tools::rc11::relation::{read_litmus, relation_defects};
+use kestrike_tools::rc11::relation::read_litmus;
 use kestrike_tools::rc11::{EXPECTED, LITMUS};
 
 const CUTOFF: [&str; 4] = [
@@ -177,6 +179,7 @@ fn sibling_drift(texts: &Texts) -> Vec<&'static str> {
     {
         drift.push(S2);
     }
+    assert_eq!(f0.threads.len(), 2, "F0 holds a producer and an observer");
     let mut fenced = f0.clone();
     let observer = &mut fenced.threads[1];
     assert_eq!(
@@ -224,41 +227,57 @@ fn the_declaration_matches_the_committed_litmus_files() {
         object(&expected).get("herd7"),
         Some(&Value::String("7.58".into()))
     );
-    let never = [
-        "L1-both-fences",
-        "L4-intermediary-fence-hb-before-scan-fence",
-        "L6-production-seqcst-accesses",
-        "L7-mixed-seqcst-rmw-vs-fenced",
-        "G0-grace-production-seqcst",
-        G1,
-        G4,
-        G5,
-        "G8-claim-production-seqcst",
-        G10,
-        G11,
-        G12,
-        "G14-composite-claim-fence-dropped",
-        CUTOFF[0],
-        TERMINAL[0],
-        "T3-terminal-removal-terminator-fence-dropped",
-        S0,
-        S2,
-        F0,
-        F3,
-    ];
+    let wanted: BTreeMap<String, String> = [
+        ("L0-no-fences", "Sometimes"),
+        ("L1-both-fences", "Never"),
+        ("L2a-park-fence-dropped", "Sometimes"),
+        ("L2b-scan-fence-dropped", "Sometimes"),
+        ("L3-intermediary-fence-unordered", "Sometimes"),
+        ("L4-intermediary-fence-hb-before-scan-fence", "Never"),
+        ("L5-scan-fence-hb-before-intermediary-fence", "Sometimes"),
+        ("L6-production-seqcst-accesses", "Never"),
+        ("L7-mixed-seqcst-rmw-vs-fenced", "Never"),
+        ("G0-grace-production-seqcst", "Never"),
+        ("G1-grace-all-fences", "Never"),
+        ("G2-grace-pin-fence-dropped", "Sometimes"),
+        ("G3-grace-reader-fence-alone", "Sometimes"),
+        ("G4-grace-retire-fence-dropped", "Never"),
+        ("G5-grace-certify-fence-dropped", "Never"),
+        ("G6-grace-bump-relaxed", "Sometimes"),
+        ("G7-grace-start-relaxed", "Sometimes"),
+        ("G8-claim-production-seqcst", "Never"),
+        ("G9-claim-misencoded", "Sometimes"),
+        ("G10-composite-all-fences", "Never"),
+        ("G11-composite-retire-fence-dropped", "Never"),
+        ("G12-composite-certify-fence-dropped", "Never"),
+        ("G13-composite-reader-fences-alone", "Sometimes"),
+        ("G14-composite-claim-fence-dropped", "Never"),
+        ("G15-composite-pin-fence-dropped", "Sometimes"),
+        ("C0-cutoff-production-pin-first", "Never"),
+        ("C1-cutoff-read-first", "Sometimes"),
+        ("C2-cutoff-admitted-reachable", "Sometimes"),
+        ("C3-cutoff-refused-reachable", "Sometimes"),
+        ("T0-terminal-removal-own-fence", "Never"),
+        ("T1-terminal-removal-fence-dropped", "Sometimes"),
+        ("T2-terminal-removal-observed", "Sometimes"),
+        ("T3-terminal-removal-terminator-fence-dropped", "Never"),
+        ("S0-sequence-bracket-committed", "Never"),
+        ("S1-sequence-bracket-committed-fence-dropped", "Sometimes"),
+        ("S2-sequence-bracket-open", "Never"),
+        ("S3-sequence-bracket-open-fence-dropped", "Sometimes"),
+        ("F0-fill-terminal-production", "Never"),
+        ("F1-fill-terminal-release-dropped", "Sometimes"),
+        ("F2-fill-terminal-acquire-dropped", "Sometimes"),
+        ("F3-fill-terminal-acquire-fence", "Never"),
+    ]
+    .into_iter()
+    .map(|(name, outcome)| (name.to_owned(), outcome.to_owned()))
+    .collect();
     let outcomes: BTreeMap<String, String> = tests(&expected)
         .into_iter()
         .map(|(name, declared)| (name, string(declared, "outcome").expect("outcome")))
         .collect();
-    assert_eq!(outcomes.len(), 41);
-    for (name, outcome) in &outcomes {
-        let wanted = if never.contains(&name.as_str()) {
-            "Never"
-        } else {
-            "Sometimes"
-        };
-        assert_eq!(outcome, wanted, "{name}");
-    }
+    assert_eq!(outcomes, wanted);
     for (name, declared) in tests(&expected) {
         assert!(
             text(&name).contains(&string(declared, "condition").expect("a condition")),
@@ -495,10 +514,6 @@ fn every_variant_names_its_base_and_the_committed_relations_hold() {
         })
         .collect();
     assert_eq!(drops, wanted_drops);
-    let defects = relation_defects(&expected, &mut |name| {
-        read_litmus(&top(), name).map_err(|error| error.to_string())
-    });
-    assert_eq!(defects, Vec::<String>::new());
 }
 
 #[test]

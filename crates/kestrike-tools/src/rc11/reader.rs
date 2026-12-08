@@ -14,6 +14,7 @@ use crate::text::{Text, is_space, strip_str, words};
 /// A fence as its thread's name and its statement position, counted from 1, in that thread's body.
 pub type Fence = (String, usize);
 
+/// A program's initial state, threads and condition, each line compacted by [`compact`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub state: String,
@@ -21,6 +22,7 @@ pub struct Program {
     pub condition: String,
 }
 
+/// A thread's name (`Pn`), its compacted header line and its compacted statement lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
     pub name: String,

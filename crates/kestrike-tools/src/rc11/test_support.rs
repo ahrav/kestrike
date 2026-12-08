@@ -118,7 +118,7 @@ impl Top {
         .expect("writes");
         for (name, declared) in tests(&expected).iter() {
             let name = name.to_str().expect("ASCII");
-            let text = edit(name, output(name, declared, None, None));
+            let text = edit(name, output(name, declared));
             fs::write(self.evidence.join(format!("herd-{name}.txt")), text).expect("writes");
             fs::write(self.evidence.join(format!("herd-{name}.exit")), "0\n").expect("writes");
             let argv = self.argv(name, &expected);
@@ -142,19 +142,13 @@ impl Top {
     }
 }
 
-/// `output` formats one declared test's herd7 7.58 output. For outcome `Sometimes`, `verdict`
-/// defaults to `Ok` and `positive` to 1; otherwise they default to `No` and 0. The negative count is
-/// always 3.
-pub(crate) fn output(
-    name: &str,
-    declared: &Value,
-    verdict: Option<&str>,
-    positive: Option<u64>,
-) -> String {
+/// `output` formats one declared test's herd7 7.58 output: for outcome `Sometimes` the verdict `Ok` and
+/// one positive, otherwise `No` and none, and always 3 negatives.
+fn output(name: &str, declared: &Value) -> String {
     let sometimes = field(declared, "outcome") == "Sometimes";
-    let positive = positive.unwrap_or(u64::from(sometimes));
-    let verdict = verdict.unwrap_or(if sometimes { "Ok" } else { "No" });
-    let observation = if positive > 0 { "Sometimes" } else { "Never" };
+    let positive = u64::from(sometimes);
+    let verdict = if sometimes { "Ok" } else { "No" };
+    let observation = if sometimes { "Sometimes" } else { "Never" };
     let condition = field(declared, "condition");
     [
         format!("Test {name} Allowed"),

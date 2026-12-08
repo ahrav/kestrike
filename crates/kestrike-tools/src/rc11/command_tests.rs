@@ -28,7 +28,7 @@ fn options_prints_the_declared_options_and_a_usage_fault_exits_2() {
     for (args, words) in [
         (
             &["bogus"][..],
-            "argument command: invalid choice: 'bogus' (choose from 'options', 'identity', 'judge')",
+            "argument command: invalid choice: 'bogus' (choose from 'options', 'identity', 'judge', 'derive')",
         ),
         (&[][..], "the following arguments are required: command"),
         (&["judge"][..], "judge needs --evidence"),
@@ -41,6 +41,22 @@ fn options_prints_the_declared_options_and_a_usage_fault_exits_2() {
             "identity needs --herd7 and --libdir",
         ),
         (&["judge", "--evidence="][..], "judge needs --evidence"),
+        (
+            &["derive", "--evidence", "e"][..],
+            "derive needs --revision",
+        ),
+        (
+            &["derive", "--revision", "r"][..],
+            "derive needs --evidence",
+        ),
+        (
+            &["bogus", "-h"][..],
+            "argument command: invalid choice: 'bogus' (choose from 'options', 'identity', 'judge', 'derive')",
+        ),
+        (
+            &["--evidence", "e", "bogus"][..],
+            "argument command: invalid choice: 'bogus' (choose from 'options', 'identity', 'judge', 'derive')",
+        ),
     ] {
         let (code, out, err) = ran(&checkout(), args, &none);
         assert_eq!((code, out.as_str()), (2, ""), "{err}");
@@ -137,6 +153,7 @@ fn an_input_the_receipt_cannot_read_or_a_report_the_judge_cannot_write_exits_2()
         .evidence
         .join("herd-C0-cutoff-production-pin-first.argv");
     fs::set_permissions(&argv, fs::Permissions::from_mode(0o0)).expect("sets");
+    // SAFETY: `geteuid` takes no argument, reads no memory of the caller and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
         eprintln!("the unreadable command record is readable to root; that arm is left out");
     } else {
@@ -160,7 +177,7 @@ fn an_input_the_receipt_cannot_read_or_a_report_the_judge_cannot_write_exits_2()
 }
 
 #[test]
-fn identity_follows_includes_and_records_each_digest_and_refuses_a_set_herdlib() {
+fn identity_follows_includes_and_records_each_digest() {
     let top = Top::new("rc11-identity");
     let libdir = top.evidence.join("lib");
     fs::create_dir(&libdir).expect("makes");
@@ -217,11 +234,6 @@ fn identity_follows_includes_and_records_each_digest_and_refuses_a_set_herdlib()
     assert!(pins.starts_with(&format!(
         "- herd7 7.58, Rev: exported; sha256 {digest}\n- library {lib_text}\n"
     )));
-    let mut herdlib = environ.clone();
-    herdlib.push(("HERDLIB".into(), lib_text.clone().into()));
-    let (code, _, err) = ran(&top.path, &args, &herdlib);
-    assert_eq!(code, 2);
-    assert!(err.contains("HERDLIB is set"), "{err}");
     fs::remove_file(libdir.join("cross.cat")).expect("removes");
     let (code, _, err) = ran(&top.path, &args, &environ);
     assert_eq!(
@@ -278,4 +290,122 @@ fn a_set_herdlib_is_refused_before_herd7_starts_and_an_empty_one_is_read_as_unse
         "started\n"
     );
     assert!(written.join("identity.json").exists());
+}
+
+struct Broken;
+
+impl std::io::Write for Broken {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn judge_and_derive_end_with_the_script_s_exits_on_each_kind_of_input() {
+    let top = Top::new("rc11-command-ends-2");
+    top.evidence_for(&|name, text| {
+        if name == "L1-both-fences" {
+            text.replace("\nNo\n", "\nOk\n")
+        } else {
+            text
+        }
+    });
+    let evidence = top.evidence.display().to_string();
+    let none = Environ::new();
+    let (code, out, _) = ran(
+        &top.path,
+        &["judge", "--evidence", &evidence, "--revision=--"],
+        &none,
+    );
+    assert_eq!((code, out.is_empty()), (1, false));
+    let receipt = fs::read_to_string(top.evidence.join("receipt.json")).expect("reads");
+    assert!(receipt.contains("\"revision\": null"), "{receipt}");
+    let args: Vec<std::ffi::OsString> = [
+        "judge",
+        "--evidence",
+        &evidence,
+        "--revision",
+        &"0".repeat(40),
+    ]
+    .iter()
+    .map(Into::into)
+    .collect();
+    let mut err = Vec::new();
+    let code = command(&top.path, &args, &none, &mut Broken, &mut err);
+    let err = String::from_utf8(err).expect("UTF-8");
+    assert_eq!(code, 120);
+    assert!(err.ends_with("judge-rc11: L1-both-fences Never needs No with zero positives over a nonempty domain, not Ok 0 3\n"), "{err}");
+    let (code, out, err) = ran(
+        &top.path,
+        &["derive", "--evidence", &evidence, "--revision", "r"],
+        &none,
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(
+        out.starts_with("{\"receipt\": {") && out.contains("\"report\": {\"code\": 1,"),
+        "{out}"
+    );
+    top.evidence_for(&|_, text| text);
+    let linked = top.evidence.join("checkout");
+    std::os::unix::fs::symlink(&top.path, &linked).expect("links");
+    let moved = |to: &std::path::Path| {
+        for entry in fs::read_dir(&top.evidence).expect("lists") {
+            let path = entry.expect("lists").path();
+            if path.extension().is_some_and(|kind| kind == "argv") {
+                let text = fs::read_to_string(&path).expect("reads");
+                let held = text.replace(&top.path.display().to_string(), &to.display().to_string());
+                fs::write(&path, held).expect("writes");
+            }
+        }
+    };
+    moved(&linked);
+    let (code, _, err) = ran(
+        &top.path,
+        &["judge", "--evidence", &evidence, "--revision", "r"],
+        &none,
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    fs::remove_file(&linked).expect("removes");
+    std::os::unix::fs::symlink(&linked, &linked).expect("links");
+    fs::remove_file(top.evidence.join("report.json")).expect("removes");
+    let (code, out, err) = ran(
+        &top.path,
+        &["judge", "--evidence", &evidence, "--revision", "r"],
+        &none,
+    );
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.starts_with("judge-rc11: symlink loop from "), "{err}");
+    assert!(!top.evidence.join("report.json").exists());
+}
+
+#[test]
+fn identity_without_a_declared_model_exits_1() {
+    let top = Top::new("rc11-no-model");
+    let declared = fs::read_to_string(top.path.join(crate::rc11::EXPECTED)).expect("reads");
+    fs::write(
+        top.path.join(crate::rc11::EXPECTED),
+        declared.replacen("\"model\"", "\"unused\"", 1),
+    )
+    .expect("writes");
+    let herd = top.evidence.join("herd7");
+    crate::fixtures::tests::script(&herd, "#!/bin/sh\necho '7.58, Rev: exported'\n");
+    let (herd, out) = (
+        herd.display().to_string(),
+        top.evidence.join("identity").display().to_string(),
+    );
+    let args = [
+        "identity",
+        "--herd7",
+        &herd,
+        "--libdir",
+        "/nonexistent",
+        "--evidence",
+        &out,
+    ];
+    let (code, _, err) = ran(&top.path, &args, &Environ::new());
+    assert_eq!((code, err.as_str()), (1, "judge-rc11: 'model'\n"));
 }

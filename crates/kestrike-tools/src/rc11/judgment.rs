@@ -9,20 +9,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::LITMUS;
 use super::identity::{check_identity, litmus_digests};
-use super::reads::{Reads, os_words};
+use super::reads::{Reads, exists, listing};
 use super::relation::relation_defects;
-use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, member, parse_json, single};
+use crate::genmc::refusal::{
+    Code, Error, INTERRUPTED, Refusal, lines, member, openable, parse_json, single, strings, texts,
+};
 use crate::json::{Integer, Object, Value};
-use crate::paths::{parts, resolve};
-use crate::python::{DIGIT, WORD, ascii_digits, decimal, equal, int, iterated, repr};
+use crate::paths::{join, parts, pure_os, resolve};
+use crate::python::{DIGIT, WORD, ascii_digits, decimal, equal, int, repr};
 use crate::text::{Text, newlines};
 
+/// A credited test's outcome and the witness and state counts herd7 printed for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Judged {
     pub outcome: String,
@@ -93,6 +98,22 @@ fn refused(code: Code, reason: String) -> Failure {
     Failure::Refused(Refusal::new(code, reason))
 }
 
+static ONE_WORD: LazyLock<Regex> = LazyLock::new(|| anchored(&format!("({}+)", *WORD)));
+static STATES: LazyLock<Regex> = LazyLock::new(|| anchored(&format!("States ({}+)", *DIGIT)));
+static VERDICT: LazyLock<Regex> = LazyLock::new(|| anchored("(Loop )?(Ok|No)"));
+static WITNESSES: LazyLock<Regex> = LazyLock::new(|| anchored("Witnesses"));
+static COUNTS: LazyLock<Regex> =
+    LazyLock::new(|| anchored(&format!("Positive: ({0}+) Negative: ({0}+)", *DIGIT)));
+static CONDITION: LazyLock<Regex> = LazyLock::new(|| anchored("Condition (.+)"));
+static OBSERVED: LazyLock<Regex> =
+    LazyLock::new(|| anchored(&format!("({}+) ({1}+) ({1}+)", *WORD, *DIGIT)));
+const INVALID_LITERAL: &str = "invalid literal for int() with base 10: ";
+static HASH: LazyLock<Regex> = LazyLock::new(|| anchored("Hash=[0-9a-f]+"));
+
+fn anchored(pattern: &str) -> Regex {
+    Regex::new(&format!(r"\A(?:{pattern})\z")).expect("a valid pattern")
+}
+
 /// A recorded command's graph directory and the path components ahead of the committed litmus path.
 type Root = (String, Vec<String>);
 
@@ -129,57 +150,41 @@ pub fn check_command(
     let options = member(expected, "options")?;
     let count = crate::python::len(options)
         .ok_or_else(|| Error::Type("the declared options have no length".to_owned()))?;
-    let litmus = ["verification", "rc11", "litmus"]
-        .into_iter()
+    let litmus: Vec<String> = LITMUS
+        .split('/')
         .map(str::to_owned)
         .chain([format!("{name}.litmus")])
-        .collect::<Vec<_>>();
+        .collect();
     let tail = argv.get(1 + count..).unwrap_or_default();
-    let words = |items: &[String]| {
-        Value::Array(
-            items
-                .iter()
-                .map(|item| Value::String(item.as_str().into()))
-                .collect(),
-        )
-    };
-    let held = argv.len() >= 2
-        && Value::String(argv[0].as_str().into()) == *member(member(record, "binary")?, "path")?
-        && argv
-            .get(1..1 + count)
-            .is_some_and(|given| equal(&words(given), options))
-        && tail.len() == 5
-        && tail[..3] == ["-show", "prop", "-o"];
-    let given = tail.get(4).map_or("", String::as_str);
-    let held = held
-        && if host {
-            if given.contains('\0') {
-                return Err(Failure::Malformed(
-                    "ValueError('embedded null byte')".to_owned(),
-                ));
-            }
-            let committed = top.join(LITMUS).join(format!("{name}.litmus"));
-            resolved(Path::new(given))? == resolved(&committed)?
-        } else {
-            let parts = path_parts(given);
-            parts.len() >= litmus.len() && parts[parts.len() - litmus.len()..] == litmus[..]
-        };
-    if !held {
-        let joined = iterated(options)
-            .ok_or_else(|| Error::Type("the declared options are no list".to_owned()))?
-            .iter()
-            .map(|option| match option {
-                Value::String(option) => Ok(option.clone()),
-                _ => Err(Error::Type("a declared option is no string".to_owned())),
-            })
-            .collect::<Result<Vec<Text>, Error>>()?;
-        return Err(tool_failure(format!(
+    let refused = || match texts(options, "a declared option") {
+        Ok(joined) => tool_failure(format!(
             "{name} ran {}, not herd7 {} -show prop -o DIR {name}.litmus",
-            repr(&words(argv)),
+            repr(&strings(argv)),
             Text::join(" ", &joined)
-        )));
+        )),
+        Err(error) => Failure::from(error),
+    };
+    if argv.len() < 2
+        || Value::String(argv[0].as_str().into()) != *member(member(record, "binary")?, "path")?
+        || !argv
+            .get(1..1 + count)
+            .is_some_and(|given| equal(&strings(given), options))
+        || tail.len() != 5
+        || tail[..3] != ["-show", "prop", "-o"]
+    {
+        return Err(refused());
     }
+    let given = tail[4].as_str();
     let parts = path_parts(given);
+    let committed = if host {
+        let committed = top.join(LITMUS).join(format!("{name}.litmus"));
+        resolved(openable(Path::new(given))?)? == resolved(&committed)?
+    } else {
+        parts.len() >= litmus.len() && parts[parts.len() - litmus.len()..] == litmus[..]
+    };
+    if !committed {
+        return Err(refused());
+    }
     Ok((
         tail[3].clone(),
         parts[..parts.len().saturating_sub(litmus.len())].to_vec(),
@@ -187,7 +192,19 @@ pub fn check_command(
 }
 
 fn resolved(path: &Path) -> Result<std::path::PathBuf, Failure> {
-    resolve(path).map_err(|error| Failure::Crash(error.to_string()))
+    resolve(path).map_err(|error| {
+        let words = error.to_string();
+        if error.raw_os_error().is_some() {
+            Failure::Os(error)
+        } else if words.starts_with("links nest more than") {
+            Failure::Malformed(format!(
+                "RecursionError({})",
+                Text::from(words.as_str()).repr()
+            ))
+        } else {
+            Failure::Crash(words)
+        }
+    })
 }
 
 /// `judge_test` checks one test's herd7 output `text` and exit status `exit` against `declared`.
@@ -218,15 +235,9 @@ pub fn judge_test(
     if *exit != Integer::from(0u64) {
         return Err(tool_failure(format!("{name} exited {exit}")));
     }
-    let lines: Vec<String> = Text::from(text)
-        .splitlines()
+    let lines: Vec<String> = lines(text)
         .iter()
-        .map(|line| {
-            line.strip()
-                .to_str()
-                .expect("a line of a str is UTF-8")
-                .to_owned()
-        })
+        .map(|line| crate::text::strip_str(line).to_owned())
         .filter(|line| !line.is_empty())
         .collect();
     if let Some(warning) = lines.iter().find(|line| line.starts_with("Warning")) {
@@ -235,44 +246,44 @@ pub fn judge_test(
             format!("{name} warns {}", Text::from(warning.as_str()).repr()),
         ));
     }
-    let escaped = regex::escape(name);
-    let (word, digit) = (&*WORD, &*DIGIT);
-    let line = |pattern: String, what: &str| -> Result<Vec<String>, Failure> {
-        let pattern = Regex::new(&format!(r"\A(?:{pattern})\z")).expect("a valid pattern");
-        let found = single(&lines, &pattern, name, what)?;
+    let groups = |pattern: &Regex, what: &str, from: &[String]| -> Result<Vec<String>, Failure> {
+        let found = single(from, pattern, name, what)?;
         Ok(found
             .iter()
             .map(|group| group.map_or(String::new(), |group| group.as_str().to_owned()))
             .collect())
     };
-    let header = line(format!("Test {escaped} ({word}+)"), "Test")?;
-    let states = count(&line(format!("States ({digit}+)"), "States")?[1])?;
-    let verdict = line("(Loop )?(Ok|No)".to_owned(), "verdict")?;
-    line("Witnesses".to_owned(), "Witnesses")?;
-    let witnesses = line(
-        format!("Positive: ({digit}+) Negative: ({digit}+)"),
-        "witness count",
-    )?;
+    let behind = |prefix: String| -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
+            .collect()
+    };
+    let header = groups(&ONE_WORD, "Test", &behind(format!("Test {name} ")))?;
+    let states = count(&groups(&STATES, "States", &lines)?[1])?;
+    let verdict = groups(&VERDICT, "verdict", &lines)?;
+    groups(&WITNESSES, "Witnesses", &lines)?;
+    let witnesses = groups(&COUNTS, "witness count", &lines)?;
     let (positive, negative) = (count(&witnesses[1])?, count(&witnesses[2])?);
-    let condition = line("Condition (.+)".to_owned(), "Condition")?;
-    let observation = line(
-        format!("Observation {escaped} ({word}+) ({digit}+) ({digit}+)"),
+    let condition = groups(&CONDITION, "Condition", &lines)?;
+    let observation = groups(
+        &OBSERVED,
         "Observation",
+        &behind(format!("Observation {name} ")),
     )?;
-    line("Hash=[0-9a-f]+".to_owned(), "Hash")?;
-    let verdict_word = &verdict[2];
-    if !verdict[1].is_empty() {
+    groups(&HASH, "Hash", &lines)?;
+    let (looped, verdict_word) = (&verdict[1], &verdict[2]);
+    if !looped.is_empty() {
         return Err(refused(
             Code::Incomplete,
             format!("{name} reports Loop {verdict_word}: the unrolling bound cut the exploration"),
         ));
     }
-    let declared_text = |key| match member(declared, key) {
-        Ok(Value::String(text)) => Ok(text.clone()),
-        Ok(_) => Err(Failure::from(Error::Type(format!(
-            "the declared {key} is no string"
-        )))),
-        Err(error) => Err(Failure::from(error)),
+    let declared_text = |key: &str| -> Result<Text, Failure> {
+        Ok(
+            crate::genmc::refusal::text(member(declared, key)?, &format!("the declared {key}"))?
+                .clone(),
+        )
     };
     let header_word = &header[1];
     let declared_header = declared_text("header")?;
@@ -290,8 +301,11 @@ pub fn judge_test(
             declared_condition.repr()
         )));
     }
-    let outcome = observation[1].clone();
-    if (count(&observation[2])?, count(&observation[3])?) != (positive.clone(), negative.clone()) {
+    let (outcome, observed_positive, observed_negative) =
+        (observation[1].clone(), &observation[2], &observation[3]);
+    if (count(observed_positive)?, count(observed_negative)?)
+        != (positive.clone(), negative.clone())
+    {
         return Err(tool_failure(format!(
             "{name} observation counts differ from its witnesses"
         )));
@@ -353,9 +367,7 @@ pub fn read_json(reads: &mut Reads, path: &Path) -> Result<Value, Error> {
             format!("unreadable {}: {words}", Text::from_os(path.as_os_str())),
         ))
     };
-    let bytes = reads
-        .bytes(path)
-        .map_err(|error| unreadable(&os_words(&error, path)))?;
+    let bytes = reads.bytes(path).map_err(|error| unreadable(&error))?;
     let text = decoded(bytes).map_err(|error| unreadable(&error))?;
     match parse_json(&text) {
         Err(Error::Value(words)) => Err(unreadable(&words)),
@@ -371,7 +383,10 @@ pub fn read_json(reads: &mut Reads, path: &Path) -> Result<Value, Error> {
 /// # Errors
 ///
 /// `judge` returns a tool failure whose reason starts with `relation defect: ` where the relation
-/// rules report defects.
+/// rules report defects, a tool failure that names a link at `identity.json` or at a `herd-*` name
+/// and one where `read_json` cannot read `identity.json`, [`Failure::Os`] for a failed lookup, listing
+/// or run-file read, [`Failure::Malformed`] for evidence of another shape, and [`Failure::Crash`] for a
+/// recorded path whose resolution meets a link loop.
 pub fn judge(
     top: &Path,
     evidence: &Path,
@@ -381,9 +396,7 @@ pub fn judge(
 ) -> Result<BTreeMap<String, Judged>, Failure> {
     let defects = relation_defects(expected, &mut |name| {
         let path = top.join(LITMUS).join(format!("{name}.litmus"));
-        let bytes = reads
-            .bytes(&path)
-            .map_err(|error| os_words(&error, &path).to_string())?;
+        let bytes = reads.bytes(&path).map_err(|error| error.to_string())?;
         decoded(bytes).map_err(|error| error.to_string())
     });
     if !defects.is_empty() {
@@ -392,22 +405,24 @@ pub fn judge(
             defects.join("; ")
         )));
     }
-    let record = read_json(reads, &evidence.join("identity.json"))?;
+    let identity = member_path(evidence, "identity.json");
+    unlinked(&identity)?;
+    let record = read_json(reads, &identity)?;
     check_identity(expected, &record, &mut || litmus_digests(top, reads))?;
     let Value::Object(tests) = member(expected, "tests")? else {
         unreachable!("relation_defects refuses tests that are no object");
     };
     let mut outputs: BTreeSet<Text> = BTreeSet::new();
-    for entry in std::fs::read_dir(evidence).into_iter().flatten().flatten() {
-        let name = entry.file_name();
+    for name in listing(evidence).map_err(Failure::Os)? {
+        if name.as_encoded_bytes().starts_with(b"herd-") {
+            unlinked(&member_path(evidence, &name.to_string_lossy()))?;
+        }
         let name = name.as_encoded_bytes();
         if let Some(stem) = name
             .strip_prefix(b"herd-")
             .and_then(|rest| rest.strip_suffix(b".txt"))
         {
-            outputs.insert(Text::from_os(
-                <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(stem),
-            ));
+            outputs.insert(Text::from_os(std::ffi::OsStr::from_bytes(stem)));
         }
     }
     let extra: Vec<Value> = outputs
@@ -434,9 +449,10 @@ pub fn judge(
     let mut results = BTreeMap::new();
     let mut roots = BTreeSet::new();
     for (name, declared) in names {
-        let file = |kind: &str| evidence.join(format!("herd-{name}.{kind}"));
+        let file = |kind: &str| member_path(evidence, &format!("herd-{name}.{kind}"));
         let (text_path, exit_path, argv_path) = (file("txt"), file("exit"), file("argv"));
-        if !text_path.exists() || !exit_path.exists() || !argv_path.exists() {
+        let found = |path: &Path| exists(path).map_err(Failure::Os);
+        if !found(&text_path)? || !found(&exit_path)? || !found(&argv_path)? {
             return Err(tool_failure(format!("{name} has no recorded run")));
         }
         let argv = text_lines(reads, &argv_path)?;
@@ -447,19 +463,7 @@ pub fn judge(
             )));
         }
         let exit = read_bytes(reads, &exit_path)?;
-        let exit = decoded(exit)
-            .map_err(|error| error.to_string())
-            .and_then(|exit| {
-                let stripped = crate::text::strip_str(&exit);
-                int(&Value::String(ascii_digits(stripped).into())).map_err(|error| {
-                    let refused = "invalid literal for int() with base 10: ";
-                    if error.starts_with(refused) {
-                        format!("{refused}{}", Text::from(stripped).repr())
-                    } else {
-                        error
-                    }
-                })
-            })
+        let exit = exit_code(exit)
             .map_err(|error| tool_failure(format!("{name} records no exit code: {error}")))?;
         let output = read_bytes(reads, &text_path)?;
         let output = newlines(String::from_utf8_lossy(output).into_owned());
@@ -469,19 +473,39 @@ pub fn judge(
 }
 
 fn read_bytes<'r>(reads: &'r mut Reads, path: &Path) -> Result<&'r [u8], Failure> {
-    reads
-        .bytes(path)
-        .map_err(|error| Failure::Os(os_words(&error, path)))
+    reads.bytes(path).map_err(Failure::Os)
+}
+
+pub(super) fn member_path(directory: &Path, name: &str) -> std::path::PathBuf {
+    let joined = pure_os(&join(directory.as_os_str().as_bytes(), name.as_bytes()));
+    std::path::PathBuf::from(std::ffi::OsString::from_vec(joined))
+}
+
+fn unlinked(path: &Path) -> Result<(), Failure> {
+    match std::fs::symlink_metadata(path) {
+        Ok(status) if status.file_type().is_symlink() => Err(tool_failure(format!(
+            "{} is a symbolic link",
+            Text::from_os(path.as_os_str())
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn exit_code(bytes: &[u8]) -> Result<Integer, String> {
+    let text = decoded(bytes).map_err(|error| error.to_string())?;
+    let stripped = crate::text::strip_str(&text);
+    int(&Value::String(ascii_digits(stripped).into())).map_err(|error| {
+        if error.starts_with(INVALID_LITERAL) {
+            format!("{INVALID_LITERAL}{}", Text::from(stripped).repr())
+        } else {
+            error
+        }
+    })
 }
 
 /// `text_lines` splits the UTF-8 text at `path` as Python's `str.splitlines` splits it.
 fn text_lines(reads: &mut Reads, path: &Path) -> Result<Vec<String>, Failure> {
-    let text = decoded(read_bytes(reads, path)?)?;
-    Ok(Text::from(text.as_str())
-        .splitlines()
-        .iter()
-        .map(|line| line.to_str().expect("a line of a str is UTF-8").to_owned())
-        .collect())
+    Ok(lines(&decoded(read_bytes(reads, path)?)?))
 }
 
 #[cfg(test)]
