@@ -11,6 +11,7 @@ pub enum Class {
     TypeError,
     StopIteration,
     AttributeError,
+    OverflowError,
 }
 
 /// A refusal can quote or carry raw operand text, including a lone surrogate. A raised error has a library-authored statement.

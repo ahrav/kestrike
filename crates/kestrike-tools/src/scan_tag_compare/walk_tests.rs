@@ -136,6 +136,18 @@ fn a_forward_jump_to_an_earlier_row_is_refused() {
 }
 
 #[test]
+fn a_list_count_below_the_signed_64_bit_minimum_raises_overflow_error() {
+    let listing = Text::from(" 0:\tmov\tv0.1180591620717411303424b, v1.16b\n 4:\tret\n");
+    assert_eq!(
+        judge_extent("aarch64", &listing, &Rc::from(Vec::new())).err(),
+        Some(End::Raised {
+            class: super::Class::OverflowError,
+            statement: "cannot fit 'int' into an index-sized integer".into(),
+        })
+    );
+}
+
+#[test]
 fn a_register_write_past_the_longest_list_is_refused() {
     let mut machine = super::machine::Machine::new("aarch64", Rc::from(Vec::new()));
     let longest = super::machine::LONGEST as usize;
