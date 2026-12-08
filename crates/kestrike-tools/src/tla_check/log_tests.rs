@@ -264,3 +264,23 @@ fn locations_order_by_module_then_by_each_number_s_value() {
     found.sort();
     assert_eq!(found, ordered);
 }
+
+/// For a CRLF log of 20,000 value lines, the block spans line 1 through the end of the log, and the
+/// reader strips each CRLF terminator while it asks for fewer bytes than three times the log's length.
+#[test]
+fn the_block_reader_holds_a_cr_lf_log_s_lines_once() {
+    let value = "/\\ media = <<[l |-> 1, g |-> 1], [l |-> 0, g |-> 0]>>\n";
+    let step = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n";
+    let log = format!(
+        "{}\nState 1: <Initial predicate>\n{step}{}",
+        super::TRACE_HEADINGS[0],
+        value.repeat(20_000)
+    )
+    .replace('\n', "\r\n");
+    let ((lines, start, end), bytes) = crate::heap::asked(|| super::counterexample(&log));
+    assert_eq!(
+        (start, end, lines[1], lines[lines.len() - 2]),
+        (1, 20_004, "State 1: <Initial predicate>", value.trim_end_matches('\n'))
+    );
+    assert!(bytes < 3 * log.len(), "{bytes} bytes asked for a log of {}", log.len());
+}
