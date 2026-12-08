@@ -39,7 +39,7 @@ pub struct Model {
 /// [`Trace::stepping`] and the fields of [`Trace::closing`] belong to the trace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    /// Quint's standard output is discarded, and a seeded trace passes no `--step`. `#meta` becomes Quint's
+    /// `#meta` becomes Quint's
     /// `format` followed by the record `model_sha256`, `seed`, `steps`, the trace's own fields and, for a
     /// directed trace, `recipe`. A trace whose `#meta` holds no `format` is refused.
     Format,
@@ -49,8 +49,7 @@ pub enum Style {
     /// fields and `model_sha256`. Quint's own `#meta` is never read; a trace without one gains `#meta` as its
     /// last key.
     Record,
-    /// As under [`Style::Format`], the writer discards Quint's standard output and passes no `--step` for a
-    /// seeded trace. `#meta` becomes Quint's `format` followed by the record of [`Style::Record`]: `recipe`
+    /// `#meta` becomes Quint's `format` followed by the record of [`Style::Record`]: `recipe`
     /// (empty for a seeded trace), `seed`, `steps`, the trace's own fields and `model_sha256`. The writer
     /// refuses a trace whose `#meta` holds no `format`.
     FormatRecord,
