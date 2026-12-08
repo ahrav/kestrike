@@ -7,8 +7,9 @@
 //! head's `top` as one commit. For each row it applies the changes, runs the tool, and compares
 //! the exit status, both streams and every entry that differs from the state ahead of the run. A
 //! row of seam `library` runs [`command`] with the row's recorded clock readings. A row of seam
-//! `command` starts this test executable again as [`command_role`], which runs the tool's root
-//! through the tools table.
+//! `command` starts `bash scripts/tool.sh judge-kani` in the case's checkout, whose
+//! `scripts/tool.sh` [`Case::with_launcher`] wrote: it starts [`BUILT`], the binary that the
+//! launcher of the crate's checkout built, with the case's checkout as its top.
 //!
 //! [`Places::expanded`] gives the marks `{base}`, `{top}`, `{revision}` and `{sha256 bN}` their
 //! values in the scratch directory, and [`fits`] matches the clock marks of a `command` row.
@@ -19,7 +20,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -32,7 +33,8 @@ use crate::kani::judge::judge_sources;
 use crate::kani::run::Clock;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::restart::{Start, bounded, runs_its_own_rows, started_again};
+use crate::restart::bounded;
+use crate::tools::judge_kani::NAME;
 
 const COMMIT: &str = "db18ff4326c17afd40a04306a15c3aaf24d5a175";
 const SCRIPT: &str = "646590eec03f521ef7f496dc1bf937ece955fc7b";
@@ -472,7 +474,80 @@ impl Case {
             _scratch: scratch,
         }
     }
+
+    /// `with_launcher` creates `scripts/tool.sh` in the case's checkout as an untracked file that
+    /// starts [`BUILT`] with the checkout path first, followed by the caller's arguments, so the
+    /// tool judges the case's checkout.
+    fn with_launcher(self) -> Self {
+        let path = Path::new(&self.places.top).join(LAUNCHER);
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path.parent().expect("the launcher has a parent"))
+            .expect("the launcher's directory is made");
+        let binary = BUILT.to_str().expect("the built binary's path is UTF-8");
+        let text = format!(
+            "#!/usr/bin/env bash\nexec {} {} \"$@\"\n",
+            quoted(binary),
+            quoted(&self.places.top)
+        );
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&path)
+            .expect("the launcher is created");
+        file.write_all(text.as_bytes())
+            .expect("the launcher is written");
+        self
+    }
 }
+
+const LAUNCHER: &str = "scripts/tool.sh";
+
+/// The timeout covers the entire launcher invocation, including the build.
+const BUILT_WITHIN: Duration = Duration::from_secs(1800);
+
+/// `quoted` writes `word` as one word of a shell command.
+fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// `BUILT` holds the path of the binary built by the launcher of the crate's checkout. Its first
+/// use starts `bash scripts/tool.sh judge-kani -h` in that checkout, which builds the binary
+/// under `target/tools` from the checkout's sources, and takes the one
+/// `<host>/debug/kestrike-tools` there.
+///
+/// # Panics
+///
+/// Initialization panics if the launcher fails or the build directory holds no such binary or
+/// more than one.
+static BUILT: LazyLock<PathBuf> = LazyLock::new(|| {
+    let checkout = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .expect("the crate's checkout resolves");
+    let mut launcher = Command::new("bash");
+    launcher
+        .arg(checkout.join(LAUNCHER))
+        .args([NAME, "-h"])
+        .current_dir(&checkout);
+    let output = bounded(launcher, BUILT_WITHIN);
+    assert!(
+        output.status.success(),
+        "the checkout's launcher ended with {}: {}",
+        output.status,
+        shown(&output.stderr)
+    );
+    let built: Vec<PathBuf> = fs::read_dir(checkout.join("target/tools"))
+        .expect("the launcher's build directory lists")
+        .map(|entry| entry.expect("the launcher's build directory lists").path())
+        .map(|host| host.join("debug/kestrike-tools"))
+        .filter(|binary| binary.is_file())
+        .collect();
+    match built.as_slice() {
+        [binary] => binary.clone(),
+        other => panic!("the launcher's build directory holds the binaries {other:?}"),
+    }
+});
 
 /// `Readings` hands the tool a row's recorded clock readings in order and returns an error for a
 /// reading past the recorded ones.
@@ -572,77 +647,28 @@ fn ran_in_the_library(row: &Object, places: &Places) -> Checked<Ended> {
     })
 }
 
-const STARTED: &str = "KANI_REPLAY_STARTED";
-const START_INPUT: &str = "KANI_REPLAY_INPUT";
-const COMMAND_CASE: &str = "the_tool_started_by_its_command_line_gives_each_recorded_result";
-
-/// `command_role` reads the checkout's top and the tool's arguments, each ended by a NUL, from
-/// `words` in the directory [`START_INPUT`] names, makes `out` and `err` there the process's
-/// standard output and standard error, runs the tool's root through the tools table and ends the
-/// process with the root's status.
-fn command_role() -> ! {
-    let place = PathBuf::from(std::env::var_os(START_INPUT).expect("the role names its input"));
-    let words = fs::read(place.join("words")).expect("the role's words read");
-    let mut words: Vec<OsString> = words
-        .split(|&byte| byte == 0)
-        .map(|word| OsString::from_vec(word.to_vec()))
-        .collect();
-    assert_eq!(
-        words.pop(),
-        Some(OsString::new()),
-        "each word ends with a NUL"
-    );
-    for (name, descriptor) in [("out", libc::STDOUT_FILENO), ("err", libc::STDERR_FILENO)] {
-        let file = OpenOptions::new()
-            .append(true)
-            .open(place.join(name))
-            .expect("the stream's file opens");
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
-        // SAFETY: `fd` is open for the life of `file`; `dup2` makes `descriptor` a copy of it.
-        assert_eq!(unsafe { libc::dup2(fd, descriptor) }, descriptor);
-    }
-    let entry = crate::tools::entry(crate::tools::judge_kani::NAME).expect("the tool is listed");
-    let code = entry(Path::new(&words[0]), &words[1..]);
-    // SAFETY: `libc::_exit` accepts any `i32` status.
-    unsafe { libc::_exit(i32::from(code)) }
-}
-
-/// `ran_at_the_command_line` starts this test executable again as [`command_role`] with the
-/// checkout as its working directory and returns the child's status and the bytes it wrote to
-/// its two streams.
+/// `ran_at_the_command_line` starts `bash <top>/scripts/tool.sh judge-kani` with the row's words
+/// in the row's working directory, with the caller's environment and an empty standard input,
+/// and returns the child's status and the bytes of its two streams.
 fn ran_at_the_command_line(row: &Object, places: &Places) -> Checked<Ended> {
-    let scratch = Scratch::new("kani-replay-start");
-    let mut given = places.top.clone().into_bytes();
-    given.push(0);
-    for word in words(row, places)? {
-        given.extend_from_slice(word.as_bytes());
-        given.push(0);
+    if !text(member(row, "stdin")?)?.is_empty() {
+        return Err("the row records bytes of standard input".to_owned());
     }
-    fs::write(scratch.0.join("words"), given).expect("the words are written");
-    for name in ["out", "err"] {
-        fs::File::create_new(scratch.0.join(name)).expect("the stream's file is made");
-    }
-    let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
-    let mut started = Command::new(std::env::current_exe().expect("the test executable"));
+    let mut started = Command::new("bash");
     started
-        .args([
-            &format!("{module}::{COMMAND_CASE}"),
-            "--exact",
-            "--test-threads=1",
-        ])
-        .current_dir(&places.top)
-        .env(START_INPUT, &scratch.0);
-    let start = Start::of(&mut started, STARTED);
+        .arg(Path::new(&places.top).join(LAUNCHER))
+        .arg(NAME)
+        .args(words(row, places)?)
+        .current_dir(places.expanded(text(member(row, "cwd")?)?)?);
     let output = bounded(started, Duration::from_secs(120));
-    start.expect_taken();
     let exit = output
         .status
         .code()
         .ok_or_else(|| format!("the tool ended by a signal: {}", output.status))?;
     Ok(Ended {
         exit: u32::try_from(exit).map_err(|error| format!("the exit status {exit}: {error}"))?,
-        stdout: fs::read(scratch.0.join("out")).expect("the output reads"),
-        stderr: fs::read(scratch.0.join("err")).expect("the errors read"),
+        stdout: output.stdout,
+        stderr: output.stderr,
     })
 }
 
@@ -1135,12 +1161,20 @@ fn case_rows(case: &str) -> Vec<&'static Object> {
 
 /// `replayed` runs `rows` in order in one new scratch directory and returns their count. It
 /// returns an error for an empty list, for a row whose name differs from `{case}/{n}`, where
-/// `n` is its one-based position, or for the first row that [`row_replayed`] rejects.
+/// `n` is its one-based position, or for the first row that [`row_replayed`] rejects. If any row
+/// has the seam `command`, [`Case::with_launcher`] creates the launcher in that directory's
+/// checkout ahead of the first row.
 fn replayed(case: &str, rows: &[&Object]) -> Checked<Tally> {
     if rows.is_empty() {
         return Err(format!("the document holds no row of {case}"));
     }
-    let held = Case::new();
+    let launched =
+        |row: &&Object| row.get("seam").and_then(|seam| text(seam).ok()) == Some("command");
+    let held = if rows.iter().any(launched) {
+        Case::new().with_launcher()
+    } else {
+        Case::new()
+    };
     let mut taken: BTreeMap<u8, usize> = BTreeMap::new();
     for (at, row) in rows.iter().enumerate() {
         let name = text(member(row, "name")?)?;
@@ -1170,9 +1204,6 @@ const COMMAND_CASES: [Listed; 9] = [
 
 #[test]
 fn the_tool_started_by_its_command_line_gives_each_recorded_result() {
-    if started_again(STARTED).is_some() {
-        command_role();
-    }
     let found: Vec<(&str, Checked<Tally>)> = COMMAND_CASES
         .iter()
         .map(|(case, _, _)| (*case, replayed(case, &case_rows(case))))
@@ -1184,15 +1215,26 @@ fn the_tool_started_by_its_command_line_gives_each_recorded_result() {
     assert_eq!(found, listed);
 }
 
+/// A row of seam `command` whose recorded exit status or standard output is another row's fails
+/// the replay at that row with the status or the line the started tool gave.
 #[test]
-fn the_command_role_runs_only_with_the_token_of_its_start() {
-    let starts = COMMAND_CASES.iter().map(|(_, count, _)| count).sum();
-    runs_its_own_rows(
-        module_path!(),
-        COMMAND_CASE,
-        STARTED,
-        &[START_INPUT],
-        starts,
+fn a_command_row_whose_recorded_result_is_altered_fails_the_replay() {
+    let case = "command_cases";
+    let rows = case_rows(case);
+    let (printed, refused) = (rows[0], rows[1]);
+    assert_eq!(text(member(printed, "seam").unwrap()), Ok("command"));
+    assert_eq!(count(member(printed, "exit").unwrap()), Ok(0));
+    let exit = with(printed, &[("exit", member(refused, "exit").unwrap())]);
+    let error = refusal(replayed(case, &[&exit, refused]));
+    assert!(
+        error.starts_with(&format!("{case}/1: the exit status is 0, recorded 2")),
+        "{error}"
+    );
+    let stdout = with(printed, &[("stdout", member(refused, "stdout").unwrap())]);
+    let error = refusal(replayed(case, &[&stdout, refused]));
+    assert!(
+        error.starts_with(&format!("{case}/1: standard output: line 1 is")),
+        "{error}"
     );
 }
 

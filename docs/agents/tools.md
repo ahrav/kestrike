@@ -750,10 +750,13 @@ judge reads each evidence file once, refuses a link at an evidence name and a fi
 reads a FIFO as no regular file.
 
 The cases of `crates/kestrike-tools/src/kani/replay_tests.rs` hold the tool, through its library entry
-and through its root as the binary starts it, to the rows of
+and through `bash scripts/tool.sh judge-kani` started in a checkout the cases make, to the rows of
 `crates/kestrike-tools/src/kani/replay_recorded.json`, which a recorder kept outside the tree wrote from
 the starts of the judge's Python file at the commit and blob the document's head names, with the
 recorder's SHA-256 as `recorder`, its method as `method` and each mark of a recorded text under `marks`.
+The made checkout's `scripts/tool.sh` starts the binary that the launcher built on the crate's own
+checkout: the cases start `bash scripts/tool.sh judge-kani -h` there once ahead of the rows, so the
+crate's test run needs the pinned toolchain and writes that checkout's `target/tools`.
 
 ## The bounded start
 
