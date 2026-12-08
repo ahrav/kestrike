@@ -29,31 +29,40 @@ fn step_text(job: &str, lane: &str) -> Result<String, String> {
         let Some(value) = line[indent..].strip_prefix("run: ") else {
             continue;
         };
-        let step = if value.starts_with(['|', '>']) {
-            let mut body: Vec<&str> = lines[index + 1..]
-                .iter()
-                .map(String::as_str)
-                .take_while(|below| below.trim().is_empty() || indentation(below) > indent)
-                .collect();
-            while body.last().is_some_and(|last| last.trim().is_empty()) {
-                body.pop();
-            }
-            let words: Vec<&str> = body.iter().map(|part| part.trim()).collect();
-            let first = body.first().map_or(0, |first| indentation(first));
-            let sound = if value != ">-" {
-                Err("the run block is no `>-` block")
-            } else if words.iter().any(|part| part.is_empty()) {
-                Err("a blank line stands inside the run block")
-            } else if body.iter().any(|part| indentation(part) != first) {
-                Err("a continuation line is indented other than the block's first line")
-            } else {
-                Ok(())
-            };
-            let words: Vec<&str> = words.into_iter().filter(|part| !part.is_empty()).collect();
-            (words.join(" "), sound)
+        let mut body: Vec<&str> = lines[index + 1..]
+            .iter()
+            .map(String::as_str)
+            .take_while(|below| below.trim().is_empty() || indentation(below) > indent)
+            .collect();
+        while body.last().is_some_and(|last| last.trim().is_empty()) {
+            body.pop();
+        }
+        let words: Vec<&str> = body.iter().map(|part| part.trim()).collect();
+        let first = body.first().map_or(0, |first| indentation(first));
+        let block = value.starts_with(['|', '>']);
+        let sound = if !block && !body.is_empty() {
+            Err("the run value continues on a deeper line")
+        } else if block && value != ">-" {
+            Err("the run block is no `>-` block")
+        } else if words.iter().any(|part| part.is_empty()) {
+            Err("a blank line stands inside the run block")
+        } else if body.iter().any(|part| indentation(part) != first) {
+            Err("a continuation line is indented other than the block's first line")
+        } else if body.iter().any(|part| {
+            part.trim_start_matches(' ')
+                .starts_with(char::is_whitespace)
+        }) {
+            Err("a content line opens with whitespace behind the block's spaces")
         } else {
-            (value.to_owned(), Ok(()))
+            Ok(())
         };
+        let own = (!block).then_some(value);
+        let words: Vec<&str> = own
+            .into_iter()
+            .chain(words)
+            .filter(|part| !part.is_empty())
+            .collect();
+        let step = (words.join(" "), sound);
         if workflow::lane_calls(&step.0).any(|called| called == lane) {
             found.push(step);
         }
@@ -99,6 +108,30 @@ fn a_fis_run_block_with_a_blank_line_or_an_uneven_continuation_is_refused() {
         (
             &[open, first, &second[1..]],
             "a continuation line is indented other than the block's first line",
+        ),
+        (
+            &[open, first, "          \tbash scripts/rust-lane.sh fis"],
+            "a content line opens with whitespace behind the block's spaces",
+        ),
+        (
+            &[open, first, "          \u{a0}bash scripts/rust-lane.sh fis"],
+            "a content line opens with whitespace behind the block's spaces",
+        ),
+        (
+            &["        run: exec timeout --kill-after=900s 225m", second],
+            "the run value continues on a deeper line",
+        ),
+        (
+            &[
+                "        run: exec timeout --kill-after=900s 225m",
+                "",
+                "         bash scripts/rust-lane.sh fis",
+            ],
+            "the run value continues on a deeper line",
+        ),
+        (
+            &[&format!("        run: {folded}"), "         true"],
+            "the run value continues on a deeper line",
         ),
         (
             &["        run: |", first, second],
