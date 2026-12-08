@@ -806,6 +806,33 @@ fn a_bound_the_sample_lines_miss_leaves_its_lane_and_row_uncredited() {
 }
 
 #[test]
+fn a_control_sequence_in_a_cohort_member_reaches_the_judge_as_a_lane_run_reads_it() {
+    for planted in ["", "\x1b[1m"] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            let row = lane_row(inventory, "campaigns", "history-cohorts");
+            match at_mut(row, &["members"]) {
+                Value::Array(members) => {
+                    members[0] = Value::String(Text::from(format!("c1{planted}").as_str()));
+                }
+                other => panic!("{other:?} is no list"),
+            }
+        });
+        let found = rule(&scratch, super::super::samples::sampled_runs);
+        let refused = "the sample run of the qualified lane campaigns is not credited: ";
+        match planted {
+            "" => assert_eq!(found, Vec::<String>::new()),
+            _ => assert!(
+                found
+                    .first()
+                    .is_some_and(|first| first.starts_with(refused)),
+                "{found:?}"
+            ),
+        }
+    }
+}
+
+#[test]
 fn a_torn_row_record_whose_tests_hold_more_than_the_case_is_a_problem() {
     let scratch = Top::new();
     assert_eq!(rule(&scratch, super::torn_row_record), Vec::<String>::new());

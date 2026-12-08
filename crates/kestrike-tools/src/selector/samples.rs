@@ -18,6 +18,7 @@ use super::check::{Loaded, at, names, string};
 use super::command::{
     Args, STREAM_FAILED, answered, load_declared, stopped, verdict_of_declared, written,
 };
+use super::input::normalized;
 use super::{Error, Refusal, TOOL_FAILURE, libtest_lane, selection_of};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::json::{self, Object, Value};
@@ -628,13 +629,11 @@ pub(super) fn sampled_runs(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 listing(&sample.ignored, header),
             ),
             (PathBuf::from("run.txt"), run),
-        ];
+        ]
+        .map(|(path, text)| (path, normalized(text)));
         let inputs = |path: &Path| -> Result<Text, Error> {
-            let found = texts
-                .iter()
-                .find(|(held, _)| held == path)
-                .map(|(_, text)| text.as_str());
-            Ok(Text::from(found.unwrap_or_default()))
+            let found = texts.iter().find(|(held, _)| held == path);
+            Ok(found.map(|(_, text)| text.clone()).unwrap_or_default())
         };
         let args = Args {
             command: Text::from("run"),
