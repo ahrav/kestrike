@@ -715,13 +715,10 @@ fn every_recorded_document_names_the_blob_of_the_script() {
 
 pub(super) const EARLIER_BLOB: &str = "7997036c0b6744b36bc84054f818203bc8f183a7";
 
-pub(super) const EARLIER: [&str; 6] = [
+pub(super) const EARLIER: [&str; 3] = [
     "identity_recorded.json",
-    "installation_recorded.json",
     "models_recorded.json",
-    "registry_recorded.json",
     "result_kinds_recorded.json",
-    "result_recorded.json",
 ];
 
 pub(super) fn script_blob<'a>(name: &OsStr, tree: &'a str) -> &'a str {
