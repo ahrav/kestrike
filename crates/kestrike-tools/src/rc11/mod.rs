@@ -21,4 +21,6 @@ pub const EXPECTED: &str = "verification/rc11/expected.json";
 pub const LITMUS: &str = "verification/rc11/litmus";
 
 #[cfg(test)]
+mod replay_tests;
+#[cfg(test)]
 mod test_support;
