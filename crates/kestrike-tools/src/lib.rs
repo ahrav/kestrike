@@ -66,6 +66,8 @@ pub mod python;
 pub mod qualified_envelope;
 pub mod quint_check;
 #[cfg(target_os = "linux")]
+pub mod rc11;
+#[cfg(target_os = "linux")]
 pub mod readiness;
 #[cfg(target_os = "linux")]
 pub mod recovery_packages;

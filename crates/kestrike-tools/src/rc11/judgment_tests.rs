@@ -1,0 +1,425 @@
+use std::fs;
+
+use super::{Failure, check_command, judge, judge_test};
+use crate::genmc::refusal::Code;
+use crate::json::{Integer, Value};
+use crate::rc11::reads::Reads;
+use crate::rc11::test_support::{Top, declaration, field, tests};
+
+const SOMETIMES: &str = "L2a-park-fence-dropped";
+const NEVER: &str = "L1-both-fences";
+
+struct Herd<'a> {
+    header: &'a str,
+    verdict: &'a str,
+    states: &'a str,
+    positive: u64,
+    negative: u64,
+}
+
+fn herd(name: &str, condition: &str, run: &Herd<'_>) -> String {
+    let (positive, negative) = (run.positive, run.negative);
+    let observation = match (positive > 0, negative > 0) {
+        (true, true) => "Sometimes",
+        (false, _) => "Never",
+        (true, false) => "Always",
+    };
+    format!(
+        "Test {name} {}\nStates {}\n0:r0=0; 1:r0=0;\n{}\nWitnesses\nPositive: {positive} Negative: {negative}\n\
+         Condition {condition}\nObservation {name} {observation} {positive} {negative}\nTime {name} 0.00\nHash=0123abcd\n",
+        run.header, run.states, run.verdict
+    )
+}
+
+fn declared(name: &str) -> Value {
+    tests(&declaration())
+        .get(name)
+        .cloned()
+        .expect("the test is declared")
+}
+
+fn outcome(name: &str, text: &str, exit: u64) -> Result<(), (Code, String, &'static str)> {
+    match judge_test(name, &declared(name), text, &Integer::from(exit)) {
+        Ok(_) => Ok(()),
+        Err(Failure::Refused(refusal)) => Err((
+            refusal.code(),
+            refusal.reason().to_owned(),
+            refusal.completion(),
+        )),
+        Err(failure) => panic!("{failure}"),
+    }
+}
+
+#[test]
+fn a_result_outside_its_declaration_is_refused_with_its_code_and_completion() {
+    let (s, n) = (declared(SOMETIMES), declared(NEVER));
+    let (sc, nc) = (field(&s, "condition"), field(&n, "condition"));
+    let ok = Herd {
+        header: "Allowed",
+        verdict: "Ok",
+        states: "4",
+        positive: 1,
+        negative: 3,
+    };
+    let no = Herd {
+        verdict: "No",
+        positive: 0,
+        ..ok
+    };
+    let sometimes = |run: &Herd<'_>| herd(SOMETIMES, sc, run);
+    let never = |run: &Herd<'_>| herd(NEVER, nc, run);
+    assert_eq!(outcome(SOMETIMES, &sometimes(&ok), 0), Ok(()));
+    assert_eq!(outcome(NEVER, &never(&no), 0), Ok(()));
+    assert_eq!(
+        outcome(
+            SOMETIMES,
+            &sometimes(&ok).replace("States 4", "States \u{664}"),
+            0
+        ),
+        Ok(())
+    );
+    let rows: Vec<(&str, String, u64, Code, &str, &str)> = vec![
+        (
+            SOMETIMES,
+            sometimes(&Herd {
+                header: "Forbidden",
+                ..ok
+            }),
+            0,
+            Code::Mismatch,
+            "answers Forbidden",
+            "completed",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&no),
+            0,
+            Code::Mismatch,
+            "is Never, declared Sometimes",
+            "completed",
+        ),
+        (
+            NEVER,
+            never(&ok),
+            0,
+            Code::Mismatch,
+            "is Sometimes, declared Never",
+            "completed",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&Herd { negative: 0, ..ok }),
+            0,
+            Code::Mismatch,
+            "is Always, declared Sometimes",
+            "completed",
+        ),
+        (
+            NEVER,
+            never(&Herd { negative: 0, ..no }),
+            0,
+            Code::Mismatch,
+            "zero positives over a nonempty domain",
+            "completed",
+        ),
+        (
+            NEVER,
+            never(&Herd { states: "0", ..no }),
+            0,
+            Code::Mismatch,
+            "zero positives over a nonempty domain",
+            "completed",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&Herd {
+                verdict: "No",
+                ..ok
+            }),
+            0,
+            Code::Mismatch,
+            "Sometimes needs Ok",
+            "completed",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&Herd {
+                verdict: "Loop Ok",
+                ..ok
+            }),
+            0,
+            Code::Incomplete,
+            "reports Loop Ok",
+            "exhausted",
+        ),
+        (
+            SOMETIMES,
+            format!(
+                "Warning: File \"x.litmus\": unrolling limit exceeded.\n{}",
+                sometimes(&ok)
+            ),
+            0,
+            Code::Incomplete,
+            "warns 'Warning:",
+            "exhausted",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&Herd {
+                verdict: "Ok No",
+                ..ok
+            }),
+            0,
+            Code::ToolFailure,
+            "prints 0 verdict lines",
+            "tool failure",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&ok).repeat(2),
+            0,
+            Code::ToolFailure,
+            "prints 2 Test lines",
+            "tool failure",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&ok).replace("Hash=0123abcd", ""),
+            0,
+            Code::ToolFailure,
+            "prints 0 Hash lines",
+            "tool failure",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&ok).replace(sc, "exists (0:r0=1)"),
+            0,
+            Code::ToolFailure,
+            "checks 'exists (0:r0=1)'",
+            "tool failure",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&ok).replace(
+                &format!("{SOMETIMES} Sometimes 1 3"),
+                &format!("{SOMETIMES} Sometimes 2 3"),
+            ),
+            0,
+            Code::ToolFailure,
+            "observation counts differ from its witnesses",
+            "tool failure",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&ok),
+            2,
+            Code::ToolFailure,
+            "exited 2",
+            "tool failure",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&ok),
+            124,
+            Code::Incomplete,
+            "was interrupted (exit 124)",
+            "timeout",
+        ),
+        (
+            SOMETIMES,
+            sometimes(&ok),
+            143,
+            Code::Incomplete,
+            "was interrupted (exit 143)",
+            "timeout",
+        ),
+    ];
+    for (name, text, exit, code, reason, completion) in rows {
+        let (got, words, ended) = outcome(name, &text, exit).expect_err(reason);
+        assert_eq!((got, ended), (code, completion), "{words}");
+        assert!(
+            words.starts_with(&format!("{name} ")) && words.contains(reason),
+            "{words}"
+        );
+    }
+}
+
+fn judged(top: &Top, host: bool) -> Result<usize, String> {
+    let expected = crate::json::parse(
+        &fs::read_to_string(top.path.join(crate::rc11::EXPECTED)).expect("reads"),
+    )
+    .expect("parses");
+    judge(&top.path, &top.evidence, &expected, host, &mut Reads::new())
+        .map(|results| results.len())
+        .map_err(|failure| failure.to_string())
+}
+
+#[test]
+fn a_complete_matching_run_credits_every_declared_test_and_a_gap_in_it_is_refused() {
+    let top = Top::new("rc11-judge");
+    top.evidence_for(&|_, text| text);
+    assert_eq!(judged(&top, true), Ok(tests(&declaration()).len()));
+    let first = "C0-cutoff-production-pin-first";
+    fs::write(
+        top.evidence.join("herd-L8-extra.txt"),
+        "Test L8-extra Allowed\n",
+    )
+    .expect("writes");
+    assert_eq!(
+        judged(&top, true),
+        Err("outputs for undeclared tests ['L8-extra']".to_owned())
+    );
+    fs::remove_file(top.evidence.join("herd-L8-extra.txt")).expect("removes");
+    for kind in ["txt", "exit", "argv"] {
+        let path = top.evidence.join(format!("herd-{first}.{kind}"));
+        let held = fs::read(&path).expect("reads");
+        fs::remove_file(&path).expect("removes");
+        assert_eq!(
+            judged(&top, true),
+            Err(format!("{first} has no recorded run"))
+        );
+        fs::write(&path, held).expect("writes");
+    }
+    for (exit, words) in [
+        ("+7", Some(format!("{first} exited 7"))),
+        ("\u{667}", Some(format!("{first} exited 7"))),
+        (
+            "seven",
+            Some(format!(
+                "{first} records no exit code: invalid literal for int() with base 10: 'seven'"
+            )),
+        ),
+        (" 0 ", None),
+    ] {
+        fs::write(top.evidence.join(format!("herd-{first}.exit")), exit).expect("writes");
+        assert_eq!(judged(&top, true).err(), words, "{exit}");
+    }
+}
+
+#[test]
+fn the_identity_and_the_relation_rules_are_checked_before_any_run_is_read() {
+    let top = Top::new("rc11-order");
+    top.evidence_for(&|_, text| text);
+    let identity = top.evidence.join("identity.json");
+    let held = fs::read_to_string(&identity).expect("reads");
+    for (from, to, reason) in [
+        (
+            "7.58, Rev",
+            "7.57, Rev",
+            "herd7 reports '7.57, Rev: exported', declared 7.58",
+        ),
+        ("\"cos.cat\":\"", "\"cos.cat\":\"f", "the model closure "),
+    ] {
+        fs::write(&identity, held.replacen(from, to, 1)).expect("writes");
+        let refused = judged(&top, true).expect_err(reason);
+        assert!(refused.starts_with(reason), "{refused}");
+    }
+    fs::write(&identity, &held).expect("writes");
+    fs::write(
+        top.litmus("L1-both-fences"),
+        fs::read_to_string(top.litmus("L1-both-fences")).expect("reads") + "\n",
+    )
+    .expect("writes");
+    assert_eq!(
+        judged(&top, true),
+        Err("the litmus files changed since the identity was taken".to_owned())
+    );
+    let mut expected = declaration();
+    if let Value::Object(expected) = &mut expected
+        && let Some(Value::Object(tests)) = expected.get_mut("tests")
+        && let Some(Value::Object(test)) = tests.get_mut("G15-composite-pin-fence-dropped")
+    {
+        test.remove("drops_from");
+    }
+    top.write_declaration(&expected);
+    fs::remove_dir_all(&top.evidence).expect("removes");
+    assert_eq!(
+        judged(&top, true),
+        Err("relation defect: no variant of G10-composite-all-fences drops its P0 fence at statement 5 alone; \
+             G15-composite-pin-fence-dropped is G10-composite-all-fences with fence lines removed and names no drops_from"
+            .to_owned())
+    );
+}
+
+#[test]
+fn a_command_other_than_the_declared_one_is_refused_on_the_host_and_away_from_it() {
+    let top = Top::new("rc11-command");
+    let expected = declaration();
+    let record = crate::json::parse("{\"binary\": {\"path\": \"/bin/herd7\"}}").expect("parses");
+    let name = NEVER;
+    let litmus = top.litmus(name).display().to_string();
+    let base = ["/bin/herd7", "-model", "rc11.cat", "-speedcheck", "false"];
+    let display = ["-show", "prop", "-o", "/e/graphs"];
+    let argv = |parts: &[&[&str]]| {
+        parts
+            .concat()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let check = |argv: &[String], host: bool| {
+        check_command(&top.path, name, &expected, &record, argv, host)
+    };
+    let held = argv(&[&base, &display, &[&litmus]]);
+    assert_eq!(
+        check(&held, true).map_err(|failure| failure.to_string()),
+        Ok((
+            "/e/graphs".to_owned(),
+            super::path_parts(&top.path.display().to_string())
+        ))
+    );
+    let other = top.litmus("L0-no-fences").display().to_string();
+    for refused in [
+        argv(&[&base, &["-through", "invalid"], &display, &[&litmus]]),
+        argv(&[&base, &["-skipchecks", "sc"], &display, &[&litmus]]),
+        argv(&[
+            &["/bin/herd7", "-model", "sc.cat", "-speedcheck", "false"],
+            &display,
+            &[&litmus],
+        ]),
+        argv(&[&base, &display, &[&other]]),
+        argv(&[&base, &display, &["/elsewhere/L1-both-fences.litmus"]]),
+        argv(&[&["/usr/local/bin/herd7"], &base[1..], &display, &[&litmus]]),
+        argv(&[&["/bin/herd7"]]),
+    ] {
+        let words = check(&refused, true).expect_err("refused").to_string();
+        assert!(words.starts_with(&format!("{name} ran [")), "{words}");
+        assert!(words.ends_with(&format!(
+            "not herd7 -model rc11.cat -speedcheck false -show prop -o DIR {name}.litmus"
+        )));
+    }
+    let away = format!("/srv/another-checkout/verification/rc11/litmus/{name}.litmus");
+    let parts = ["/", "srv", "another-checkout"].map(str::to_owned).to_vec();
+    assert_eq!(
+        check(&argv(&[&base, &display, &[&away]]), false).map_err(|failure| failure.to_string()),
+        Ok(("/e/graphs".to_owned(), parts))
+    );
+    assert!(check(&argv(&[&base, &display, &[&away]]), true).is_err());
+    assert!(
+        check(
+            &argv(&[&base, &display, &["/srv/elsewhere/L1-both-fences.litmus"]]),
+            false
+        )
+        .is_err()
+    );
+    let run = Top::new("rc11-away");
+    run.evidence_for(&|_, text| text);
+    for entry in fs::read_dir(&run.evidence).expect("lists") {
+        let path = entry.expect("lists").path();
+        if path.extension().is_some_and(|kind| kind == "argv") {
+            let text = fs::read_to_string(&path).expect("reads");
+            let moved = text.replace(&run.path.display().to_string(), "/srv/another-checkout");
+            fs::write(&path, moved).expect("writes");
+        }
+    }
+    assert_eq!(judged(&run, false), Ok(tests(&declaration()).len()));
+    assert!(judged(&run, true).is_err());
+    let graphs = run.evidence.join(format!("herd-{NEVER}.argv"));
+    let text = fs::read_to_string(&graphs).expect("reads");
+    fs::write(&graphs, text.replace("/e/graphs", "/e/other-graphs")).expect("writes");
+    let refused = judged(&run, false).expect_err("refused");
+    assert!(
+        refused.ends_with("ran under another graph directory or checkout than the tests before it"),
+        "{refused}"
+    );
+}

@@ -1,0 +1,555 @@
+//! The cases check the committed rc11 declaration and litmus files for the declared outcomes and
+//! conditions, the reachability pairs of the grace, cutoff and terminal-removal shapes, the programs
+//! each witness and control shares with its production test, and each variant's dropped fences. Each
+//! case reads the checkout it is built from as its input.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kestrike_tools::json::{Object, Value, parse};
+use kestrike_tools::rc11::reader::{Program, dropped, fence_lines, program};
+use kestrike_tools::rc11::relation::{read_litmus, relation_defects};
+use kestrike_tools::rc11::{EXPECTED, LITMUS};
+
+const CUTOFF: [&str; 4] = [
+    "C0-cutoff-production-pin-first",
+    "C1-cutoff-read-first",
+    "C2-cutoff-admitted-reachable",
+    "C3-cutoff-refused-reachable",
+];
+const CUTOFF_ENTRANT: &str = "P0 (atomic_int* pin, atomic_int* closed) {";
+const TERMINAL: [&str; 3] = [
+    "T0-terminal-removal-own-fence",
+    "T1-terminal-removal-fence-dropped",
+    "T2-terminal-removal-observed",
+];
+const TERMINAL_FENCE: &str = "  atomic_thread_fence(memory_order_release);\n";
+const TERMINAL_HOLDER: &str = "P1 (atomic_int* handed, atomic_int* field) {";
+const SEQUENCE_COMMIT: &str = "atomic_store_explicit(seq,2,memory_order_seq_cst);";
+const L1: &str = "L1-both-fences";
+const G1: &str = "G1-grace-all-fences";
+const G3: &str = "G3-grace-reader-fence-alone";
+const G4: &str = "G4-grace-retire-fence-dropped";
+const G5: &str = "G5-grace-certify-fence-dropped";
+const G10: &str = "G10-composite-all-fences";
+const G11: &str = "G11-composite-retire-fence-dropped";
+const G12: &str = "G12-composite-certify-fence-dropped";
+const G13: &str = "G13-composite-reader-fences-alone";
+const S0: &str = "S0-sequence-bracket-committed";
+const S2: &str = "S2-sequence-bracket-open";
+const F0: &str = "F0-fill-terminal-production";
+const F3: &str = "F3-fill-terminal-acquire-fence";
+
+type Texts = BTreeMap<&'static str, String>;
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn declaration() -> Value {
+    parse(&fs::read_to_string(top().join(EXPECTED)).expect("the declaration reads"))
+        .expect("parses")
+}
+
+fn object(value: &Value) -> &Object {
+    match value {
+        Value::Object(object) => object,
+        _ => panic!("an object"),
+    }
+}
+
+fn tests(expected: &Value) -> Vec<(String, &Object)> {
+    object(object(expected).get("tests").expect("tests"))
+        .iter()
+        .map(|(name, declared)| (name.to_string(), object(declared)))
+        .collect()
+}
+
+fn string(declared: &Object, key: &str) -> Option<String> {
+    match declared.get(key) {
+        Some(Value::String(text)) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+fn field(expected: &Value, name: &str, key: &str) -> String {
+    let (_, declared) = tests(expected)
+        .into_iter()
+        .find(|(held, _)| held == name)
+        .expect("declared");
+    string(declared, key).expect("the field is a string")
+}
+
+fn text(name: &str) -> String {
+    read_litmus(&top(), name).expect("the litmus file reads")
+}
+
+fn texts(names: &[&'static str]) -> Texts {
+    names.iter().map(|name| (*name, text(name))).collect()
+}
+
+fn read(text: &str) -> Program {
+    program(text).unwrap_or_else(|error| panic!("the program reads: {error}"))
+}
+
+fn with(texts: &Texts, name: &'static str, planted: String) -> Texts {
+    assert_ne!(texts[name], planted, "{name}");
+    let mut changed = texts.clone();
+    changed.insert(name, planted);
+    changed
+}
+
+fn explored_lines(text: &str) -> Vec<String> {
+    let comments = regex::Regex::new(r"(?s)\(\*.*?\*\)").expect("a valid pattern");
+    let lines: Vec<String> = comments
+        .replace_all(text, "")
+        .lines()
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines
+        .into_iter()
+        .skip(1)
+        .filter(|line| !line.starts_with("exists"))
+        .collect()
+}
+
+fn cutoff_program_drift(texts: &Texts) -> Vec<&'static str> {
+    let production = explored_lines(&texts[CUTOFF[0]]);
+    let entrant = production
+        .iter()
+        .position(|line| line == CUTOFF_ENTRANT)
+        .expect("the entrant")
+        + 1;
+    let mut control = production.clone();
+    control.swap(entrant, entrant + 1);
+    let wanted = [
+        (CUTOFF[1], &control),
+        (CUTOFF[2], &production),
+        (CUTOFF[3], &production),
+    ];
+    wanted
+        .into_iter()
+        .filter(|(name, lines)| explored_lines(&texts[name]) != **lines)
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn terminal_program_drift(texts: &Texts) -> Vec<&'static str> {
+    let own = explored_lines(&texts[TERMINAL[0]]);
+    let holder = own
+        .iter()
+        .position(|line| line == TERMINAL_HOLDER)
+        .expect("the holder");
+    let fence = holder
+        + own[holder..]
+            .iter()
+            .position(|line| line == TERMINAL_FENCE.trim())
+            .expect("the fence");
+    let mut control = own.clone();
+    control.remove(fence);
+    let wanted = [(TERMINAL[1], &control), (TERMINAL[2], &own)];
+    wanted
+        .into_iter()
+        .filter(|(name, lines)| explored_lines(&texts[name]) != **lines)
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn sibling_drift(texts: &Texts) -> Vec<&'static str> {
+    let (s0, s2, f0, f3) = (
+        read(&texts[S0]),
+        read(&texts[S2]),
+        read(&texts[F0]),
+        read(&texts[F3]),
+    );
+    let mut drift = Vec::new();
+    let writer = &s0.threads[0];
+    let mut open = s0.clone();
+    open.threads[0].body.pop();
+    let commits = writer
+        .body
+        .iter()
+        .filter(|line| *line == SEQUENCE_COMMIT)
+        .count();
+    if commits != 1 || writer.body.last().map(String::as_str) != Some(SEQUENCE_COMMIT) || s2 != open
+    {
+        drift.push(S2);
+    }
+    let mut fenced = f0.clone();
+    let observer = &mut fenced.threads[1];
+    assert_eq!(
+        observer.body.len(),
+        2,
+        "the observer holds its state load and its terminal load"
+    );
+    let state = observer.body[0].replace("memory_order_acquire", "memory_order_relaxed");
+    let terminal = observer.body[1].clone();
+    observer.body = vec![
+        state,
+        "atomic_thread_fence(memory_order_acquire);".to_owned(),
+        terminal,
+    ];
+    if f3 != fenced {
+        drift.push(F3);
+    }
+    drift
+}
+
+#[test]
+fn the_declaration_matches_the_committed_litmus_files() {
+    let expected = declaration();
+    let mut stems: Vec<String> = fs::read_dir(top().join(LITMUS))
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("lists")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter_map(|name| name.strip_suffix(".litmus").map(str::to_owned))
+        .collect();
+    stems.sort();
+    let mut names: Vec<String> = tests(&expected).into_iter().map(|(name, _)| name).collect();
+    names.sort();
+    assert_eq!(names, stems);
+    let options = object(&expected).get("options").expect("options");
+    assert_eq!(
+        kestrike_tools::json::text(options),
+        r#"["-model","rc11.cat","-speedcheck","false"]"#
+    );
+    assert_eq!(
+        object(&expected).get("herd7"),
+        Some(&Value::String("7.58".into()))
+    );
+    let never = [
+        "L1-both-fences",
+        "L4-intermediary-fence-hb-before-scan-fence",
+        "L6-production-seqcst-accesses",
+        "L7-mixed-seqcst-rmw-vs-fenced",
+        "G0-grace-production-seqcst",
+        G1,
+        G4,
+        G5,
+        "G8-claim-production-seqcst",
+        G10,
+        G11,
+        G12,
+        "G14-composite-claim-fence-dropped",
+        CUTOFF[0],
+        TERMINAL[0],
+        "T3-terminal-removal-terminator-fence-dropped",
+        S0,
+        S2,
+        F0,
+        F3,
+    ];
+    let outcomes: BTreeMap<String, String> = tests(&expected)
+        .into_iter()
+        .map(|(name, declared)| (name, string(declared, "outcome").expect("outcome")))
+        .collect();
+    assert_eq!(outcomes.len(), 41);
+    for (name, outcome) in &outcomes {
+        let wanted = if never.contains(&name.as_str()) {
+            "Never"
+        } else {
+            "Sometimes"
+        };
+        assert_eq!(outcome, wanted, "{name}");
+    }
+    for (name, declared) in tests(&expected) {
+        assert!(
+            text(&name).contains(&string(declared, "condition").expect("a condition")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn every_grace_shape_reaches_its_condition_in_some_test() {
+    let expected = declaration();
+    let mut shapes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (name, declared) in tests(&expected)
+        .into_iter()
+        .filter(|(name, _)| name.starts_with('G'))
+    {
+        let condition = string(declared, "condition").expect("a condition");
+        shapes
+            .entry(condition)
+            .or_default()
+            .insert(string(declared, "outcome").expect(&name));
+    }
+    assert_eq!(shapes.len(), 3);
+    for outcomes in shapes.values() {
+        assert_eq!(
+            outcomes.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["Never", "Sometimes"]
+        );
+    }
+}
+
+#[test]
+fn the_cutoff_shape_pairs_its_production_and_control_and_reaches_both_entries() {
+    let expected = declaration();
+    assert_eq!(
+        field(&expected, CUTOFF[0], "condition"),
+        field(&expected, CUTOFF[1], "condition")
+    );
+    let outcomes: BTreeSet<String> = CUTOFF
+        .iter()
+        .map(|name| field(&expected, name, "outcome"))
+        .collect();
+    assert_eq!(
+        outcomes.into_iter().collect::<Vec<_>>(),
+        ["Never", "Sometimes"]
+    );
+    assert_eq!(
+        field(&expected, CUTOFF[2], "condition"),
+        "exists (0:r0=0 /\\ 2:r0=1 /\\ 2:r1=1)"
+    );
+    assert_eq!(field(&expected, CUTOFF[3], "condition"), "exists (0:r0=1)");
+}
+
+#[test]
+fn the_cutoff_witnesses_and_control_run_the_production_program() {
+    let committed = texts(&CUTOFF);
+    assert_eq!(cutoff_program_drift(&committed), Vec::<&str>::new());
+    let pin = "atomic_store_explicit(pin, 1, memory_order_seq_cst);";
+    let relaxed = pin.replace("seq_cst", "relaxed");
+    let witness = with(
+        &committed,
+        CUTOFF[2],
+        committed[CUTOFF[2]].replace(pin, &relaxed),
+    );
+    assert_eq!(cutoff_program_drift(&witness), [CUTOFF[2]]);
+    let unswapped = with(&committed, CUTOFF[1], committed[CUTOFF[0]].clone());
+    assert_eq!(cutoff_program_drift(&unswapped), [CUTOFF[1]]);
+    let production = with(
+        &committed,
+        CUTOFF[0],
+        committed[CUTOFF[0]].replace(pin, &relaxed),
+    );
+    assert_eq!(cutoff_program_drift(&production), &CUTOFF[1..]);
+}
+
+#[test]
+fn the_terminal_removal_shape_pairs_its_fenced_holder_and_control() {
+    let expected = declaration();
+    let condition = field(&expected, TERMINAL[0], "condition");
+    assert_eq!(condition, field(&expected, TERMINAL[1], "condition"));
+    let outcomes: Vec<String> = TERMINAL
+        .iter()
+        .map(|name| field(&expected, name, "outcome"))
+        .collect();
+    assert_eq!(outcomes, ["Never", "Sometimes", "Sometimes"]);
+    assert_eq!(
+        field(&expected, TERMINAL[2], "condition"),
+        condition.replace(" /\\ 2:r2=0", "")
+    );
+}
+
+#[test]
+fn the_terminal_witness_and_control_run_the_fenced_program() {
+    let committed = texts(&TERMINAL);
+    assert_eq!(terminal_program_drift(&committed), Vec::<&str>::new());
+    let own = &committed[TERMINAL[0]];
+    let mutations = [
+        own.replace("{ seq = 0;", "{ seq = 2;"),
+        own.replacen(
+            &format!("memory_order_seq_cst);\n{TERMINAL_FENCE}"),
+            "memory_order_seq_cst);\n",
+            1,
+        ),
+        own.replace(
+            "int r2 = atomic_load_explicit(seq, memory_order_seq_cst);\n",
+            "",
+        ),
+    ];
+    for mutated in mutations {
+        assert_eq!(
+            terminal_program_drift(&with(&committed, TERMINAL[0], mutated)),
+            &TERMINAL[1..]
+        );
+    }
+    let fenced = committed[TERMINAL[1]].replace(
+        "memory_order_acquire);\n",
+        &format!("memory_order_acquire);\n{TERMINAL_FENCE}"),
+    );
+    assert_eq!(
+        terminal_program_drift(&with(&committed, TERMINAL[1], fenced)),
+        [TERMINAL[1]]
+    );
+    let unfenced = committed[TERMINAL[2]].replace(
+        &format!("memory_order_acquire);\n{TERMINAL_FENCE}"),
+        "memory_order_acquire);\n",
+    );
+    assert_eq!(
+        terminal_program_drift(&with(&committed, TERMINAL[2], unfenced)),
+        [TERMINAL[2]]
+    );
+}
+
+#[test]
+fn every_variant_names_its_base_and_the_committed_relations_hold() {
+    let expected = declaration();
+    let bases: BTreeMap<String, String> = tests(&expected)
+        .into_iter()
+        .filter_map(|(name, declared)| Some((name, string(declared, "drops_from")?)))
+        .collect();
+    let wanted_bases: BTreeMap<String, String> = [
+        ("L0-no-fences", L1),
+        ("L2a-park-fence-dropped", L1),
+        ("L2b-scan-fence-dropped", L1),
+        ("G2-grace-pin-fence-dropped", G1),
+        (G3, G1),
+        (G4, G1),
+        (G5, G1),
+        (G11, G10),
+        (G12, G10),
+        (G13, G10),
+        ("G14-composite-claim-fence-dropped", G10),
+        ("G15-composite-pin-fence-dropped", G10),
+        (TERMINAL[1], TERMINAL[0]),
+        ("T3-terminal-removal-terminator-fence-dropped", TERMINAL[0]),
+        ("S1-sequence-bracket-committed-fence-dropped", S0),
+        ("S3-sequence-bracket-open-fence-dropped", S2),
+        ("F2-fill-terminal-acquire-dropped", F3),
+    ]
+    .into_iter()
+    .map(|(name, base)| (name.to_owned(), base.to_owned()))
+    .collect();
+    assert_eq!(bases, wanted_bases);
+    let joints: BTreeMap<String, String> = tests(&expected)
+        .into_iter()
+        .filter_map(|(name, declared)| Some((name, string(declared, "joint")?)))
+        .collect();
+    let wanted_joints: BTreeMap<String, String> = [(G4, G3), (G5, G3), (G11, G13), (G12, G13)]
+        .into_iter()
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .collect();
+    assert_eq!(joints, wanted_joints);
+    let fences: BTreeMap<String, usize> = tests(&expected)
+        .into_iter()
+        .filter(|(_, declared)| declared.get("base").is_some())
+        .map(|(name, _)| {
+            let count = fence_lines(&read(&text(&name))).len();
+            (name, count)
+        })
+        .collect();
+    let wanted_fences: BTreeMap<String, usize> = [
+        (L1, 2),
+        (G1, 3),
+        (G10, 4),
+        (TERMINAL[0], 2),
+        (S0, 1),
+        (S2, 1),
+        (F3, 1),
+    ]
+    .into_iter()
+    .map(|(name, count)| (name.to_owned(), count))
+    .collect();
+    assert_eq!(fences, wanted_fences);
+    let at = |pairs: &[(&str, usize)]| {
+        pairs
+            .iter()
+            .map(|(thread, at)| ((*thread).to_owned(), *at))
+            .collect::<BTreeSet<_>>()
+    };
+    let wanted_drops: BTreeMap<String, BTreeSet<(String, usize)>> = [
+        ("L0-no-fences", at(&[("P0", 2), ("P1", 2)])),
+        ("L2a-park-fence-dropped", at(&[("P0", 2)])),
+        ("L2b-scan-fence-dropped", at(&[("P1", 2)])),
+        ("G2-grace-pin-fence-dropped", at(&[("P0", 2)])),
+        (G3, at(&[("P1", 2), ("P2", 2)])),
+        (G4, at(&[("P1", 2)])),
+        (G5, at(&[("P2", 2)])),
+        (G11, at(&[("P1", 2)])),
+        (G12, at(&[("P2", 2)])),
+        (G13, at(&[("P1", 2), ("P2", 2)])),
+        ("G14-composite-claim-fence-dropped", at(&[("P0", 2)])),
+        ("G15-composite-pin-fence-dropped", at(&[("P0", 5)])),
+        (TERMINAL[1], at(&[("P1", 2)])),
+        (
+            "T3-terminal-removal-terminator-fence-dropped",
+            at(&[("P0", 2)]),
+        ),
+        (
+            "S1-sequence-bracket-committed-fence-dropped",
+            at(&[("P0", 2)]),
+        ),
+        ("S3-sequence-bracket-open-fence-dropped", at(&[("P0", 2)])),
+        ("F2-fill-terminal-acquire-dropped", at(&[("P1", 2)])),
+    ]
+    .into_iter()
+    .map(|(name, drops)| (name.to_owned(), drops))
+    .collect();
+    let drops: BTreeMap<String, BTreeSet<(String, usize)>> = bases
+        .iter()
+        .map(|(name, base)| {
+            (
+                name.clone(),
+                dropped(&read(&text(base)), &read(&text(name))).expect(name),
+            )
+        })
+        .collect();
+    assert_eq!(drops, wanted_drops);
+    let defects = relation_defects(&expected, &mut |name| {
+        read_litmus(&top(), name).map_err(|error| error.to_string())
+    });
+    assert_eq!(defects, Vec::<String>::new());
+}
+
+#[test]
+fn the_open_bracket_and_the_fenced_observer_keep_their_siblings_programs() {
+    let committed = texts(&[S0, S2, F0, F3]);
+    assert_eq!(sibling_drift(&committed), Vec::<&str>::new());
+    let reader = "  int r1 = atomic_load_explicit(field, memory_order_seq_cst);";
+    let producer = "  atomic_store_explicit(terminal, 2, memory_order_relaxed);";
+    let field = "  atomic_store_explicit(field, 2, memory_order_relaxed);\n";
+    let commit = "  atomic_store_explicit(seq, 2, memory_order_seq_cst);\n";
+    let fence = "  atomic_thread_fence(memory_order_acquire);\n";
+    let terminal = "  int r1 = atomic_load_explicit(terminal, memory_order_relaxed);\n";
+    let stored = format!("{field}{commit}");
+    for (needle, name) in [
+        (reader, S2),
+        (producer, F3),
+        (stored.as_str(), S0),
+        (fence, F3),
+        (terminal, F3),
+    ] {
+        assert_eq!(committed[name].matches(needle).count(), 1, "{needle}");
+    }
+    let extra =
+        format!("{terminal}  int r2 = atomic_load_explicit(state, memory_order_relaxed);\n");
+    let plants = [
+        (
+            S2,
+            committed[S2].replace(reader, &reader.replace("seq_cst", "acquire")),
+        ),
+        (S2, committed[S0].clone()),
+        (
+            S0,
+            committed[S0].replace(&stored, &format!("{commit}{field}")),
+        ),
+        (S0, committed[S2].clone()),
+        (
+            S0,
+            committed[S0].replace(commit, &format!("{commit}{commit}")),
+        ),
+        (
+            F3,
+            committed[F3].replace(producer, &producer.replace("relaxed", "release")),
+        ),
+        (
+            F3,
+            committed[F3].replace(fence, &fence.replace("acquire", "seq_cst")),
+        ),
+        (F3, committed[F3].replace(terminal, &extra)),
+    ];
+    for (name, planted) in plants {
+        let wanted = if name == S0 { S2 } else { name };
+        assert_eq!(sibling_drift(&with(&committed, name, planted)), [wanted]);
+    }
+}
