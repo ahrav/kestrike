@@ -1,6 +1,8 @@
 //! This module exports the Quint judge's readers and installation checks only on Linux.
 
 #[cfg(target_os = "linux")]
+mod cases;
+#[cfg(target_os = "linux")]
 mod installation;
 #[cfg(target_os = "linux")]
 mod readers;
@@ -8,6 +10,8 @@ mod readers;
 mod result;
 mod run;
 
+#[cfg(all(test, target_os = "linux"))]
+mod cases_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod installation_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -17,6 +21,8 @@ mod result_tests;
 #[cfg(test)]
 mod run_tests;
 
+#[cfg(target_os = "linux")]
+pub use cases::{Reads, RunPaths, run_checks};
 #[cfg(target_os = "linux")]
 pub use installation::{check_identity, trees};
 #[cfg(target_os = "linux")]

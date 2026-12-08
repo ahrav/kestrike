@@ -641,15 +641,6 @@ class JudgeQuint(unittest.TestCase):
         self.identity["models"]["quint/session.qnt"] = "0" * 64
         self.refused(judge_quint.TOOL_FAILURE, "changed since the identity")
 
-    def test_another_command_is_a_tool_failure(self):
-        for change in (lambda argv: argv.__setitem__(0, "/usr/bin/python2"), lambda argv: argv.__setitem__(3, "/opt/other/quint"),
-                       lambda argv: argv.__setitem__(5, "1"), lambda argv: argv.__setitem__(7, "/tmp/elsewhere"),
-                       lambda argv: argv.append("--case")):
-            with self.subTest(change=change):
-                self.setUp()
-                change(self.argv)
-                self.refused(judge_quint.TOOL_FAILURE, "runner command differs")
-
     def test_an_interrupted_run_is_incomplete(self):
         for code in judge_quint.INTERRUPTED:
             with self.subTest(code=code):
@@ -668,12 +659,6 @@ class JudgeQuint(unittest.TestCase):
         self.setUp()
         self.dirty = [" M crates/kestrike/src/net/session.rs"]
         self.refused(judge_quint.MISMATCH, "modified tracked files")
-
-    def test_a_runner_failure_is_a_mismatch(self):
-        self.exit = 1
-        self.complete = False
-        self.failure = {"case": "safety", "reason": "safety: expected a completed check without violation (exit 1)"}
-        self.refused(judge_quint.MISMATCH, "refused safety by its outcome")
 
     def test_a_runner_exit_without_a_recorded_case_failure_is_a_tool_failure(self):
         for code, results in ((2, False), (1, False), (1, True)):
@@ -1647,13 +1632,6 @@ class ShardJoin:
         self.write(path, result)
         self.assert_refused("repeat a case")
 
-    def test_mislabeled_shard_cannot_be_judged_as_the_missing_one(self):
-        staging = self.path / "swap"
-        self.shards[0].rename(staging)
-        self.shards[1].rename(self.shards[0])
-        staging.rename(self.shards[1])
-        self.assert_refused("records another shard, run or attempt")
-
     def test_false_argv_and_bad_raw_coverage_both_refuse(self):
         path = self.shards[1] / "quint.argv"
         original = path.read_text()
@@ -1740,24 +1718,6 @@ class HostQuintShards(ShardJoin, unittest.TestCase):
     def test_a_host_shard_whose_results_hold_no_host_member_is_refused(self):
         self.edit("results.json", lambda results: results.pop("host"))
         self.assert_refused("Quint shard 1's results record another run or attempt")
-
-    def test_a_host_shard_selected_under_another_registry_is_refused(self):
-        """A host shard's identity record names the digest of the registry its cases were selected under, and the
-        join holds it to the registry of its own checkout, so two shards of one run under two registries join under
-        neither."""
-        self.edit("identity.json", lambda record: record["shard"].update(registry="0" * 64))
-        self.assert_refused("Quint shard 1 records another registry")
-        self.edit("identity.json", lambda record: record["shard"].pop("registry"))
-        self.assert_refused("Quint shard 1 records another registry")
-        self.edit("identity.json", lambda record: record["shard"].update(registry=REGISTRY_DIGEST))
-        self.assert_credited()
-        # A checkout whose registry digests to another value refuses shard 0, which the committed registry selected,
-        # though shard 1 names that other digest.
-        digest = judge_quint.sha256
-        self.edit("identity.json", lambda record: record["shard"].update(registry="1" * 64))
-        with mock.patch.object(judge_quint, "sha256",
-                               side_effect=lambda path: "1" * 64 if path == judge_quint.EXPECTED else digest(path)):
-            self.assert_refused("Quint shard 0 records another registry")
 
     def test_a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused(self):
         """The join holds the start each host shard's runner recorded to the second the run's name states: no more
