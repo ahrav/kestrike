@@ -333,14 +333,34 @@ fn outcomes_prints_each_case_s_expected_word_beside_its_two_properties() {
                 .unwrap_or_else(|| panic!("no case {name}")),
         )
     };
-    assert_eq!(
-        line("simulation"),
-        r#"{"expected": "ok", "invariant": "safety", "temporal": null}"#
-    );
-    assert_eq!(
-        line("typecheck"),
-        r#"{"expected": "ok", "invariant": null, "temporal": null}"#
-    );
+    for (name, wanted) in [
+        (
+            "simulation",
+            r#"{"expected": "ok", "invariant": "safety", "temporal": null}"#,
+        ),
+        (
+            "typecheck",
+            r#"{"expected": "ok", "invariant": null, "temporal": null}"#,
+        ),
+        (
+            "allowance-run-mass-invalidation",
+            r#"{"expected": "ok", "invariant": "runSafety", "temporal": null}"#,
+        ),
+        (
+            "allowance-mutant-ChargeCountsRetired",
+            r#"{"expected": "violation", "invariant": "ChargeCountsRetired", "temporal": null}"#,
+        ),
+        (
+            "detect-declared-progress",
+            r#"{"expected": "ok", "invariant": null, "temporal": "declaredProgress"}"#,
+        ),
+        (
+            "broken-progress",
+            r#"{"expected": "violation", "invariant": null, "temporal": "progress"}"#,
+        ),
+    ] {
+        assert_eq!(line(name), wanted, "{name}");
+    }
     let mut words = BTreeSet::new();
     for (name, case) in printed.iter() {
         let Value::Object(case) = case else {
