@@ -232,25 +232,15 @@ fn count(summary: &str, line: &str) -> usize {
     summary.lines().filter(|found| *found == line).count()
 }
 
-/// `git_in` sets `runner` on the command ahead of [`scrubbed`], which runs only where `scrub` holds, and
-/// points both Git configuration paths at `/dev/null`.
+/// `git_in` removes every inherited `GIT_` name with [`scrubbed`] and then sets `runner`, so the names
+/// in `runner` reach Git; both Git configuration paths point at `/dev/null`.
 #[track_caller]
-fn git_in(
-    lane: &Lane,
-    cwd: &Path,
-    words: &[&str],
-    runner: &[(&str, &Path)],
-    scrub: bool,
-) -> String {
+fn git_in(lane: &Lane, cwd: &Path, words: &[&str], runner: &[(&str, &Path)]) -> String {
     let mut command = lane.command("git");
+    command.args(words).current_dir(cwd);
+    scrubbed(&mut command);
     command
-        .args(words)
-        .current_dir(cwd)
-        .envs(runner.iter().copied());
-    if scrub {
-        scrubbed(&mut command);
-    }
-    command
+        .envs(runner.iter().copied())
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null");
     let step = lane.run(command);
@@ -260,47 +250,59 @@ fn git_in(
 
 #[test]
 fn a_scratch_checkout_leaves_the_runner_s_repository_as_it_stands() {
-    let lane = Lane::new();
-    let other = lane.path("runner's repository");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&other)
-        .expect("the directory is made");
-    write(&other.join("kept"), "kept\n");
-    let author = [
-        "-c",
-        "user.name=case",
-        "-c",
-        "user.email=case@example.invalid",
-    ];
-    for words in [
-        &["init", "-q"][..],
-        &["add", "kept"][..],
-        &[&author[..], &["commit", "-q", "-m", "kept"]].concat()[..],
-    ] {
-        git_in(&lane, &other, words, &[], true);
+    for stale in [false, true] {
+        let lane = Lane::new();
+        let other = lane.path("runner's repository");
+        let elsewhere = lane.path("stale work tree");
+        for directory in [&other, &elsewhere] {
+            DirBuilder::new()
+                .mode(0o700)
+                .create(directory)
+                .expect("the directory is made");
+        }
+        write(&other.join("kept"), "kept\n");
+        write(&elsewhere.join("stale"), "stale\n");
+        let author = [
+            "-c",
+            "user.name=case",
+            "-c",
+            "user.email=case@example.invalid",
+        ];
+        for words in [
+            &["init", "-q"][..],
+            &["add", "kept"][..],
+            &[&author[..], &["commit", "-q", "-m", "kept"]].concat()[..],
+        ] {
+            git_in(&lane, &other, words, &[]);
+        }
+        let state = || {
+            let head = git_in(&lane, &other, &["symbolic-ref", "HEAD"], &[]);
+            let tip = git_in(&lane, &other, &["rev-parse", "HEAD"], &[]);
+            let index = fs::read(other.join(".git/index")).expect("the index reads");
+            (head, tip, index)
+        };
+        let before = state();
+        let (git_dir, index) = (other.join(".git"), other.join(".git/index"));
+        let mut runner = vec![
+            ("GIT_DIR", git_dir.as_path()),
+            ("GIT_INDEX_FILE", index.as_path()),
+        ];
+        if stale {
+            runner.push(("GIT_WORK_TREE", elsewhere.as_path()));
+        }
+        let root = committed_checkout_under(&lane, &[], &runner);
+        assert_eq!(state(), before, "stale work tree: {stale}");
+        assert_ne!(revision(&lane, &root), before.1.trim());
+        let own = fs::read(root.join(".git/index")).expect("the checkout's index reads");
+        git_in(&lane, &root, &["add", "-A"], &runner);
+        let after = state();
+        assert_ne!(
+            after.2, before.2,
+            "the control arm's add reaches the runner's index; stale work tree: {stale}"
+        );
+        assert_eq!((&after.0, &after.1), (&before.0, &before.1));
+        assert_eq!(fs::read(root.join(".git/index")).expect("it reads"), own);
     }
-    let state = || {
-        let head = git_in(&lane, &other, &["symbolic-ref", "HEAD"], &[], true);
-        let tip = git_in(&lane, &other, &["rev-parse", "HEAD"], &[], true);
-        let index = fs::read(other.join(".git/index")).expect("the index reads");
-        (head, tip, index)
-    };
-    let before = state();
-    let (git_dir, index) = (other.join(".git"), other.join(".git/index"));
-    let runner = [
-        ("GIT_DIR", git_dir.as_path()),
-        ("GIT_INDEX_FILE", index.as_path()),
-    ];
-    let root = committed_checkout_under(&lane, &[], &runner);
-    assert_eq!(state(), before);
-    assert_ne!(revision(&lane, &root), before.1.trim());
-    git_in(&lane, &root, &["add", "-A"], &runner, false);
-    assert_ne!(
-        state().2,
-        before.2,
-        "the control arm's add reaches the runner's index"
-    );
 }
 
 /// A credited Quint report prints the replay case's traces and actions and the progress case's
