@@ -170,7 +170,8 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// under the limit of the `Sources`, counted on [`std::time::Instant`] from the spawn's return to the
 /// end of both streams and the exit; `pin` runs in the calling process alone. `judge` starts those
 /// children too, the registry's child of the Python command under the same limit, the tool
-/// `verify-receipts` of this process's image under [`LANE_TIMEOUT`], and Git's children of the checkout's commit and state and the
+/// `verify-receipts` of this process's image under [`LANE_TIMEOUT`], and Git's children of the
+/// checkout's commit and state and the
 /// rerun's child with no bound. Where `--output` names a path, `judge` writes its receipt there, and
 /// the caller trusts each directory on that path. The caller also trusts
 /// the record that `--record` names and each directory on the path it resolves to, and keeps every

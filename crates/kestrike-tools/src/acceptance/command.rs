@@ -119,8 +119,8 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// Quint manifest of the checkout at `top`, and a lane's `judge_sha256` names the verifier that ran
 /// since the child runs the image whose build holds the digests. The caller also trusts the
 /// acceptance record, the inputs file, each path the inputs file names, each path a campaign so
-/// named names, the receipts and samples files that a
-/// hit gate campaign names, the comparison receipt and the evidence files that a sizing inputs file
+/// named names, the receipts and samples files that a hit gate campaign names,
+/// the comparison receipt and the evidence files that a sizing inputs file
 /// names and each directory that holds a receipt so named, which the judges read with the caller's
 /// authority, and the parent directory of `judge`'s `--output` path and each directory above it, since
 /// [`hit_gate::write_receipt`] resolves that path by name at each step. The caller ensures that `run`
@@ -173,7 +173,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// for `judge`, the inputs file, under `top` or the paths `args` names, and runs the command over
 /// `sources`. After all reads and checks, `command` calls `written` once for text destined for `out`.
 /// `judge` writes its receipt to `out` when `--output` is absent, empty or `--`, and to the named
-/// path otherwise, and starts `image` as each lane's verifier.
+/// path otherwise. `judge` starts `image` as the verifier at most once per lane and only when the
+/// lane's paths and pins pass its checks.
 ///
 /// `command` returns 0 for help, for `check`'s text and for a receipt whose `accepted` is the boolean
 /// `true`, 1 for any other receipt, 2 for a usage error or refusal reported on `err`, and 120 if a
