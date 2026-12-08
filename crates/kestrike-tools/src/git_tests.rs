@@ -1637,6 +1637,7 @@ fn collected_reads_both_streams_past_a_pipe_s_capacity_and_reaps_the_child() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_failed_pipe_read_kills_the_child_and_returns_the_read_s_error() {
     let mut child = Command::new("/bin/sleep")
         .arg("30")
