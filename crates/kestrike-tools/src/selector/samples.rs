@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::check::{Loaded, at, names, string};
-use super::command::{Args, STREAM_FAILED, answered, load_declared, stopped, verdict, written};
-use super::{Error, Pattern, Refusal, TOOL_FAILURE, libtest_lane, selection_of};
+use super::command::{
+    Args, STREAM_FAILED, answered, load_declared, stopped, verdict_of_declared, written,
+};
+use super::{Error, Refusal, TOOL_FAILURE, libtest_lane, selection_of};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::json::{self, Object, Value};
 use crate::text::{Text, text};
@@ -109,7 +111,7 @@ fn lane_document(
         .map(|(_, lane)| lane)
         .ok_or_else(|| {
             refused(text!(
-                "the qualified cfg needs --module naming a test lane; ",
+                "--lane needs a test lane; ",
                 name.repr(),
                 " is not one"
             ))
@@ -161,16 +163,18 @@ fn row_id(row: &Value) -> String {
 }
 
 fn stored(id: &str) -> Option<Vec<Text>> {
-    match at(&SAMPLES, &["rows", id]) {
-        Some(Value::Array(lines)) => Some(
-            lines
-                .iter()
-                .filter_map(|line| match line {
-                    Value::String(line) => Some(line.clone()),
-                    _ => None,
-                })
-                .collect(),
-        ),
+    stored_in(&SAMPLES, id)
+}
+
+fn stored_in(document: &Value, id: &str) -> Option<Vec<Text>> {
+    match at(document, &["rows", id]) {
+        Some(Value::Array(lines)) if !lines.is_empty() => lines
+            .iter()
+            .map(|line| match line {
+                Value::String(line) => Some(line.clone()),
+                _ => None,
+            })
+            .collect(),
         _ => None,
     }
 }
@@ -290,7 +294,11 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
     for key in &keys {
         let name = scenario_name(key);
         let count = reach(key)?;
-        reached += count;
+        reached = reached.checked_add(count).ok_or_else(|| {
+            refused(Text::from(
+                "the fleet scenarios reach more situations than a count holds",
+            ))
+        })?;
         let shown = count.to_string();
         let outcome = match outcome_of(&name) {
             Some(entry) => {
@@ -461,48 +469,10 @@ pub(super) fn sampled_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     Ok(problems)
 }
 
-fn patterns(row: &Value) -> Vec<Text> {
-    let mut found = Vec::new();
-    if let Some(Value::String(bound)) = at(row, &["bound"]) {
-        found.push(bound.clone());
-    }
-    found.extend(text_list(at(row, &["witnesses"])));
-    if let Some(Value::String(member)) = at(row, &["member"]) {
-        found.push(member.clone());
-    }
-    found
-}
-
-/// `owner` is the row that prints `line`: the first whose sample lines hold it, else the first whose bound,
-/// witness or member pattern finds it.
-fn owner<'a>(rows: &'a [(Value, Vec<Text>)], line: &Text) -> Result<Option<&'a Value>, Error> {
-    if let Some((row, _)) = rows.iter().find(|(_, lines)| lines.contains(line)) {
-        return Ok(Some(row));
-    }
-    let Some(line) = line.to_str() else {
-        return Ok(None);
-    };
-    for (row, _) in rows {
-        for pattern in patterns(row) {
-            let compiled = pattern.to_str().map(Pattern::compile);
-            let Some(Ok(pattern)) = compiled else {
-                return Err(Error::Fault(text!(
-                    "the pattern ",
-                    pattern.repr(),
-                    " of the row ",
-                    row_id(row).as_str(),
-                    " does not compile"
-                )));
-            };
-            let found = pattern
-                .search(line)
-                .map_err(|error| Error::Fault(Text::from(error.to_string())))?;
-            if found.is_some() {
-                return Ok(Some(row));
-            }
-        }
-    }
-    Ok(None)
+fn owner<'a>(rows: &'a [(Value, Vec<Text>)], line: &Text) -> Option<&'a Value> {
+    rows.iter()
+        .find(|(_, lines)| lines.contains(line))
+        .map(|(row, _)| row)
 }
 
 fn placed(
@@ -515,7 +485,7 @@ fn placed(
         ran.iter().map(|name| (name.clone(), Vec::new())).collect();
     let mut first = Vec::new();
     for line in lines {
-        let tests = owner(rows, line)?
+        let tests = owner(rows, line)
             .map(|row| text_list(at(row, &["tests"])))
             .unwrap_or_default();
         match tests
@@ -655,9 +625,11 @@ pub(super) fn sampled_runs(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             exit: Some(0u64.into()),
             today: Text::from("2026-01-01"),
         };
-        let (report, state) = verdict(loaded.top, &args, &inputs);
-        if !matches!(at(&report, &["code"]), Some(Value::Integer(code)) if code.to_string() == "0")
-        {
+        let declared = Some((&loaded.declared, &loaded.registry));
+        let (report, _) = verdict_of_declared(loaded.top, declared, &args, &inputs);
+        let credited =
+            matches!(at(&report, &["code"]), Some(Value::Integer(code)) if code.to_string() == "0");
+        if !credited {
             let reason = integer_text(at(&report, &["reason"]));
             problems.push(text!(
                 "the sample run of the qualified lane ",
@@ -666,7 +638,26 @@ pub(super) fn sampled_runs(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 reason
             ));
         }
-        for row in &state.rows {
+        let reported: &[Value] = match at(&report, &["rows"]) {
+            Some(Value::Array(rows)) => rows,
+            _ => &[],
+        };
+        let ids: Vec<String> = reported.iter().map(row_id).collect();
+        let declared_ids: Vec<String> = lane_rows(lane).iter().map(row_id).collect();
+        if credited && ids != declared_ids {
+            problems.push(text!(
+                "the sample run of the qualified lane ",
+                lane_name,
+                " reports the rows ",
+                crate::python::repr(&Value::Array(
+                    ids.iter()
+                        .map(|id| Value::String(Text::from(id.as_str())))
+                        .collect()
+                )),
+                ", not its declared rows"
+            ));
+        }
+        for row in reported {
             if !matches!(at(row, &["credited"]), Some(Value::Bool(true))) {
                 let id = row_id(row);
                 problems.push(text!(

@@ -95,3 +95,48 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
         crate::selector::judge_fleet_scenarios(row, &lines).expect("the judge reads the row");
     assert_eq!(judged, Vec::<Text>::new());
 }
+
+#[test]
+fn an_empty_or_mixed_sample_list_is_no_sample_list() {
+    let document = crate::json::parse(
+        r#"{"rows": {"empty": [], "mixed": ["a line", 7], "whole": ["a line"]}}"#,
+    )
+    .expect("JSON");
+    assert_eq!(super::stored_in(&document, "empty"), None);
+    assert_eq!(super::stored_in(&document, "mixed"), None);
+    assert_eq!(super::stored_in(&document, "absent"), None);
+    assert_eq!(
+        super::stored_in(&document, "whole"),
+        Some(vec![Text::from("a line")])
+    );
+}
+
+#[test]
+fn fleet_situations_past_a_count_are_refused() {
+    let row = crate::json::parse(
+        r#"{"id": "fleet-scenarios", "members": ["a root 1", "b root 1"],
+            "judged": [{"scenarios": ["a", "b"], "situations": 18446744073709551615, "verdicts": []}]}"#,
+    )
+    .expect("JSON");
+    let refused = scenario_lines(&row).expect_err("the total passes a count");
+    assert_eq!(
+        refused.to_string(),
+        "the fleet scenarios reach more situations than a count holds"
+    );
+}
+
+#[test]
+fn samples_of_a_lane_that_is_no_test_lane_names_the_option() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let args: Vec<std::ffi::OsString> = ["samples", "--lane", "nowhere"]
+        .iter()
+        .map(Into::into)
+        .collect();
+    let code = crate::selector::serve(&top(), &args, &mut out, &mut err);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    assert_eq!(
+        String::from_utf8(err).expect("UTF-8"),
+        "select-tests: --lane needs a test lane; 'nowhere' is not one\n"
+    );
+}
