@@ -163,7 +163,8 @@ fn a_checker_lane_whose_lock_changed_ends_ahead_of_its_judgment() {
 
 /// The control isolates the lock change as the reason the checker lane stops before judgment. With
 /// the lock as it stood, the judge runs, writes `receipt.json` and refuses the stand-in library's
-/// closure with code 2, which the lane records in `exit.txt` and `failure.txt`.
+/// closure with code 2. The lane records that code in `exit.txt` and the refusal message in
+/// `failure.txt`.
 #[test]
 fn a_checker_lane_whose_lock_stays_reaches_its_judgment() {
     let lane = Lane::new();
