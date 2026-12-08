@@ -348,6 +348,23 @@ fn an_unparsable_day_is_a_fault_of_the_judgment() {
     );
 }
 
+#[test]
+fn a_day_outside_the_calendar_is_a_fault_in_python_s_words() {
+    for (day, words) in [
+        ("2020-13-01", "month must be in 1..12"),
+        ("2020-00-10", "month must be in 1..12"),
+        ("2020-02-30", "day is out of range for month"),
+        ("2021-02-29", "day is out of range for month"),
+        ("2020-01-00", "day is out of range for month"),
+        ("0000-01-01", "year 0 is out of range"),
+        ("2020-1a-01", "Invalid isoformat string: '2020-1a-01'"),
+    ] {
+        let found = super::day_of(&crate::text::Text::from(day)).expect_err(day);
+        assert_eq!(found.to_string(), format!("ValueError: {words}"), "{day}");
+    }
+    assert!(super::day_of(&crate::text::Text::from("2020-02-29")).is_ok());
+}
+
 /// A writer whose every write fails.
 struct Failing;
 

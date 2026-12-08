@@ -11,12 +11,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use super::command::{
-    CATALOG, INVENTORY, REGISTRY, STREAM_FAILED, answered, load_declared, local_day,
+    CATALOG, INVENTORY, REGISTRY, STREAM_FAILED, answered, day_of, load_declared, local_day,
     parse_judged_args, stopped, summaries_value, verdict, written,
 };
-use super::{
-    Day, Error, libtest_lane, load_inventory, parse_summaries, policy_gaps, read, read_stream,
-};
+use super::{Error, libtest_lane, load_inventory, parse_summaries, policy_gaps, read, read_stream};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any};
 use crate::json::{self, Object, Value};
 use crate::text::Text;
@@ -140,12 +138,7 @@ fn registry(top: &Path, values: &Values) -> Result<Value, Error> {
         Some(day) => Text::from_os(day),
         None => local_day(),
     };
-    let day = today.to_str().and_then(Day::parse).ok_or_else(|| {
-        let shown = today.repr();
-        Error::Fault(Text::from(format!(
-            "ValueError: Invalid isoformat string: {shown}"
-        )))
-    })?;
+    let day = day_of(&today)?;
     let (_, registry) = load_declared(top)?;
     let mut rows = Vec::new();
     let mut gaps = Vec::new();

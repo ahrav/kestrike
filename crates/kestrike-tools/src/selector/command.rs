@@ -223,8 +223,7 @@ pub(super) fn local_day() -> Text {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut tm).is_null() {
-            tm.tm_year = 70;
-            tm.tm_mday = 1;
+            return Text::from("the local day is unknown");
         }
         tm
     };
@@ -264,6 +263,48 @@ fn module_repr(module: Option<&Text>) -> String {
 
 fn fault(words: &str) -> Reported {
     Reported::from(Error::Fault(Text::from(words)))
+}
+
+/// `day_of` parses `--today` as `YYYY-MM-DD`. On failure it returns `Error::Fault` with a Python-style
+/// `ValueError` message for malformed input, year 0, a month outside `1..=12`, or a day below 1 or past
+/// the month's last.
+pub(super) fn day_of(today: &Text) -> Result<Day, Error> {
+    let invalid = || {
+        Error::Fault(text!(
+            "ValueError: Invalid isoformat string: ",
+            today.repr()
+        ))
+    };
+    let text = today.to_str().ok_or_else(invalid)?;
+    if let Some(day) = Day::parse(text) {
+        return Ok(day);
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return Err(invalid());
+    }
+    let number = |digits: &[u8]| {
+        digits.iter().try_fold(0u16, |sum, &digit| {
+            digit
+                .is_ascii_digit()
+                .then(|| sum * 10 + u16::from(digit - b'0'))
+        })
+    };
+    let (Some(year), Some(month), Some(_)) = (
+        number(&bytes[0..4]),
+        number(&bytes[5..7]),
+        number(&bytes[8..10]),
+    ) else {
+        return Err(invalid());
+    };
+    let words = if year == 0 {
+        "year 0 is out of range"
+    } else if !(1..=12).contains(&month) {
+        "month must be in 1..12"
+    } else {
+        "day is out of range for month"
+    };
+    Err(Error::Fault(text!("ValueError: ", words)))
 }
 
 /// `registry_cfgs` returns the registry cfgs whose rows declare the ignores of `cfg`, in the order the
@@ -335,12 +376,7 @@ pub(super) fn judge(
         );
         return Err(refused(TOOL_FAILURE, reason));
     }
-    let today = args.today.to_str().and_then(Day::parse).ok_or_else(|| {
-        fault(&format!(
-            "ValueError: Invalid isoformat string: {}",
-            args.today.repr()
-        ))
-    })?;
+    let today = day_of(&args.today)?;
     state.gaps = judge_registry(&registry, &registry_cfgs(cfg), module, &ignored, today)?;
     let (report, identities) = judge_listings(args, &inventory, &listing, &ignored)?;
     if args.command != "run" {
