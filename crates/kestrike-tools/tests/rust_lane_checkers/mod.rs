@@ -1,9 +1,12 @@
 //! The cases of the checker lanes of `scripts/rust-lane.sh`: `tlc`, `genmc`, `kani`, `kani-compare`
-//! and `rc11`. Each case builds a [`Lane`] and starts the lane script from the checkout's top or
-//! from a fixture tree under the `Lane`'s scratch directory, with stand-ins in that directory ahead of
-//! the host's `PATH`. The lane script starts the host's `python3` for its judges and its inline
-//! programs; the stand-ins are shell files. The `Lane` lives to the case's last assertion, so its drop
-//! runs behind every read and sends `SIGKILL` to each process its scans find carrying its marker.
+//! and `rc11`. Each case but one builds a [`Lane`] and starts the lane script from the checkout's top
+//! or from a fixture tree under the `Lane`'s scratch directory, with stand-ins in that directory
+//! ahead of the host's `PATH`; the Kani deadline case runs the script's `seconds_of` alone under
+//! `bash -c`. The lane script starts `python3` for its judges and its inline programs: the host's,
+//! or in the TLC and lock cases a stand-in that answers the judge commands and starts the host's for
+//! the rest. The GenMC case list also starts the host's `python3` for the judge's list of cases. The
+//! `Lane` lives to the case's last assertion, so its drop runs behind every read and sends `SIGKILL`
+//! to each process its scans find carrying its marker.
 
 #![cfg(target_os = "linux")]
 
@@ -16,14 +19,17 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::shell;
 use kestrike_tools::text::Text;
 
+use crate::fis_support::absent;
 use crate::pre_push_checks::push::{Run, top};
 use crate::rust_lane::Lane;
 use crate::rust_lane_workflows::workflow::{
@@ -93,7 +99,11 @@ fn checkout(relative: &str) -> PathBuf {
 }
 
 fn exists(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok()
+    !absent(path)
+}
+
+fn quoted(path: &Path) -> String {
+    shell::join([&Text::from(path.display().to_string())]).to_string()
 }
 
 fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
@@ -147,8 +157,9 @@ fn run_file(lane: &Lane, text: &str) -> PathBuf {
     run
 }
 
-/// `names` returns the UTF-8 entry names in `directory` that start with `prefix` and end with
-/// `suffix`, in sorted order, and an empty vector when `fs::read_dir` reports `NotFound`.
+/// `names` returns the entry names in `directory` that start with `prefix` and end with `suffix`, in
+/// sorted order, and an empty vector when `fs::read_dir` reports `NotFound`. It panics on a matching
+/// name that is no UTF-8.
 fn names(directory: &Path, prefix: &str, suffix: &str) -> Vec<String> {
     let listing = match fs::read_dir(directory) {
         Ok(listing) => listing,
@@ -157,8 +168,14 @@ fn names(directory: &Path, prefix: &str, suffix: &str) -> Vec<String> {
     };
     let mut found: Vec<String> = listing
         .map(|entry| entry.expect("the entry is listed").file_name())
-        .filter_map(|name| name.into_string().ok())
-        .filter(|name| name.starts_with(prefix) && name.ends_with(suffix))
+        .filter(|name| {
+            let bytes = name.as_bytes();
+            bytes.starts_with(prefix.as_bytes()) && bytes.ends_with(suffix.as_bytes())
+        })
+        .map(|name| {
+            name.into_string()
+                .unwrap_or_else(|name| panic!("{}: {name:?} is no UTF-8", directory.display()))
+        })
         .collect();
     found.sort();
     found

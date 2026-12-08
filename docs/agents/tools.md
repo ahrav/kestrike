@@ -265,8 +265,10 @@ cases fail at their limit of 120 seconds.
 The cases of `crates/kestrike-tools/tests/rust_lane/` and of the entries `rust_lane_*` beside it run
 `scripts/rust-lane.sh` over stand-ins. The lane script starts the `python3` of the host's `PATH` for its
 inline programs, so a case that reaches one fails on a host without the interpreter; the cases start no
-interpreter themselves beyond the inventory helper the next sentence names, and the port of the lane
-script deletes this use.
+interpreter themselves beyond the inventory helper the next sentence names and the start of
+`scripts/judge-genmc.py cases --profile pr` by the GenMC case list of
+`crates/kestrike-tools/tests/rust_lane_checkers/genmc.rs`, and the port of the lane script deletes
+this use.
 The lane script's Rust cases in `crates/kestrike-tools/tests/rust_lane_summary.rs` and
 `crates/kestrike-tools/tests/rust_lane_tsan.rs` that take the declared
 inventory read it through the `-I -B` helper of the `suite_with_selection` cases, and the port of

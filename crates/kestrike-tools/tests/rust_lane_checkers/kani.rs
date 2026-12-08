@@ -1,3 +1,6 @@
+//! The Kani and `kani-compare` lane cases use a stand-in Kani install under the `Lane`'s home and a
+//! stand-in `cargo`.
+
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -6,17 +9,16 @@ use std::process::Command;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::shell;
-use kestrike_tools::text::Text;
 
 use super::{
     SCRIPT, borrowed, checkout, cleared, commands, count, env_dump, exists, items, made, member,
-    names, object, parsed, read_file, run_file, string, text, written,
+    names, object, parsed, quoted, read_file, run_file, string, text, written,
 };
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
 use crate::rust_lane::Lane;
 use crate::rust_lane::cancel::cancel;
+use crate::rust_lane_text::function;
 
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -93,10 +95,6 @@ fn cancelled_kani_step_leaves_no_process() {
         Value::Object(Object::new()),
         "the lane recorded the cargo configuration"
     );
-}
-
-fn quoted(path: &Path) -> String {
-    shell::join([&Text::from(path.display().to_string())]).to_string()
 }
 
 /// The bundle's `rust-toolchain-version` stands before `cargo kani setup` installs and links the
@@ -194,10 +192,7 @@ fn a_cold_kani_provision_builds_cargo_kani_without_ambient_overrides() {
 #[test]
 fn a_kani_deadline_is_a_positive_base_10_count() {
     let script = read_file(&checkout(SCRIPT));
-    let (_, rest) = script
-        .split_once("\nseconds_of() {")
-        .expect("the lane script defines seconds_of");
-    let body = rest.split_once("\n}\n").map_or(rest, |(body, _)| body);
+    let body = function(&script, "seconds_of");
     let rows: [(&str, Option<&str>); 14] = [
         ("45", Some("45")),
         ("6s", Some("6")),
@@ -316,6 +311,7 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
     let mut base = borrowed(&toolchain);
     base.extend([
         ("RUNNER_TEMP", lane.dir().as_os_str()),
+        ("GIT_CEILING_DIRECTORIES", lane.dir().as_os_str()),
         ("STUB_RUN", run.as_os_str()),
         ("STUB_LISTING", listing.as_os_str()),
     ]);
@@ -566,8 +562,9 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
     );
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(
-        !step.stderr.contains("survived clearing"),
-        "{}",
+        !step.stderr.contains("survived clearing") && !step.stdout.contains("survived clearing"),
+        "{}{}",
+        step.stdout,
         step.stderr
     );
     let received = env_dump(&dump);

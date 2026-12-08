@@ -1,20 +1,22 @@
+//! The rc11 lane cases use a stand-in `herd7`. The checker lanes' lock case and its control run the
+//! rc11 lane in a fixture tree.
+
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{
-    SCRIPT, checkout, commands, exists, lane_run, made, member, names, parsed, read_file, written,
+    SCRIPT, checkout, commands, exists, lane_run, made, member, names, parsed, quoted, read_file,
+    written,
 };
 use kestrike_tools::json::Value;
 
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::executable;
 use crate::rust_lane::cancel::cancel;
+use crate::rust_lane::lock::LOCK_REASON;
 use crate::rust_lane::{Lane, led_by};
-
-const LOCK_REASON: &str =
-    "Cargo.lock changed during the lane; a command resolved the workspace without --locked";
 
 /// `herd_library` makes the library directory a stand-in `herd7 -libdir` names.
 fn herd_library(lane: &Lane) -> PathBuf {
@@ -120,7 +122,7 @@ fn checker_lane(lane: &Lane, resolve: &str) -> (Run, PathBuf) {
                 "    printf '{{\"reason\": \"stub\"}}\\n' > \"$STUB_EVIDENCE/report.json\"; exit 0 ;;\n",
                 "esac\nexec {} \"$@\"\n",
             ),
-            which("python3").display()
+            quoted(&which("python3"))
         ),
     );
     executable(

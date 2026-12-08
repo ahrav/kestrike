@@ -24,7 +24,7 @@
 
 pub(crate) mod cancel;
 mod group_number;
-mod lock;
+pub(crate) mod lock;
 mod records;
 mod support;
 

@@ -1,6 +1,6 @@
-//! [`cancel`] runs a lane's workflow step under the runner's shell and stops it as the Actions runner
-//! does on a cancellation: one `SIGINT` to the step's shell once the step's long command has recorded
-//! its process id.
+//! [`cancel`] runs a lane's workflow step under the runner's shell and sends it the first signal of
+//! the Actions runner's cancellation: one `SIGINT` to the step's shell once the step's long command
+//! has recorded its process id.
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::Lane;
+use crate::pre_push_checks::push::signal;
 use crate::restart::waitable;
 use crate::rust_lane_deadline::{await_untracked, tracked};
 
@@ -21,25 +22,51 @@ const HANG: Duration = Duration::from_secs(120);
 
 const LOOK: Duration = Duration::from_millis(50);
 
-/// The step's shell. While the case holds it unreaped its id names it alone, so its drop sends it
-/// `SIGKILL` by that id and reaps it.
+/// The child the case starts as the step's shell. `exec` keeps the child's id, so in the checker
+/// steps, whose text ends in `exec timeout`, the id names `timeout`, which relays `SIGINT` to the
+/// lane's Bash and exits with its status. The case keeps the child unreaped, so the id names it alone.
 struct Step(Child);
 
 impl Drop for Step {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        // A panic raised while the thread already unwinds aborts the test process.
+        if let Err(reason) = stopped(&mut self.0)
+            && !thread::panicking()
+        {
+            panic!("the step's shell is not stopped: {reason}");
+        }
     }
+}
+
+fn stopped(shell: &mut Child) -> Result<(), String> {
+    let poll = |shell: &mut Child| shell.try_wait().map_err(|error| format!("poll: {error}"));
+    if poll(shell)?.is_some() {
+        return Ok(());
+    }
+    shell.kill().map_err(|error| format!("SIGKILL: {error}"))?;
+    let sent = Instant::now();
+    while poll(shell)?.is_none() {
+        if sent.elapsed() > HANG {
+            return Err(format!("unreaped {HANG:?} behind SIGKILL"));
+        }
+        thread::sleep(LOOK);
+    }
+    Ok(())
 }
 
 /// `cancel` writes `step`, the `run:` text of `name`'s workflow step, to `step.sh` in `lane`'s
 /// scratch directory and starts `bash --noprofile --norc -eo pipefail` on that file from `cwd`, with
 /// the lane's environment, `MODULE=credit_model` and `env` over it, as the leader of a session of its
-/// own with `SIGINT` at its default and stdin, stdout and stderr on the null device. Once `STUB_PIDS`
-/// holds a process id it sends the shell `SIGINT` and waits for the shell's exit, which must be 143,
-/// the stop handler's. Each id in `STUB_PIDS` must stand in `STUB_PIDS.stopped` too: a long command
-/// records there the `TERM` it handles, and one that left by `KILL` alone records nothing. `cancel`
-/// returns the processes that still carry the lane's marker once [`await_untracked`] returns.
+/// own with stdin, stdout and stderr on the null device. The child resets `SIGINT` to its default,
+/// since a test run started in the background of a shell without job control inherits it ignored.
+/// Once `STUB_PIDS` holds a process id, `cancel` sends the child `SIGINT`, the first signal of the
+/// runner's cancellation, and waits for the child's exit, which must be 143, the stop handler's.
+///
+/// The step's stand-ins for long commands append their id to `STUB_PIDS` as they start and, from a
+/// `TERM` trap, to `STUB_PIDS.stopped`. Each id in `STUB_PIDS` must stand in `STUB_PIDS.stopped`
+/// too: a command that left by `KILL` alone records nothing there, and the exit and the scan for
+/// survivors read the same for both. `cancel` returns the processes that still carry the lane's
+/// marker once [`await_untracked`] returns.
 ///
 /// # Panics
 ///
@@ -78,6 +105,7 @@ pub(crate) fn cancel(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    lane.owned(&command);
     // SAFETY: between fork and exec the child calls `setsid` and `signal`, both async-signal-safe,
     // and reads errno through `last_os_error` on their failure.
     unsafe {
@@ -105,15 +133,8 @@ pub(crate) fn cancel(
         );
         thread::sleep(LOOK);
     }
-    let id = libc::pid_t::try_from(shell.0.id()).expect("a process id fits pid_t");
-    // SAFETY: `kill` takes two integers by value. The shell is held unreaped, so `id` names it.
-    let sent = unsafe { libc::kill(id, libc::SIGINT) };
-    assert_eq!(
-        sent,
-        0,
-        "the {name} step's shell is sent SIGINT: {}",
-        io::Error::last_os_error()
-    );
+    // `shell` is unreaped until `exited` reaps it, so its id still names the step's shell.
+    signal(shell.0.id(), libc::SIGINT);
     let stopped_at = Instant::now();
     let status = loop {
         if let Some(status) = exited(&mut shell, name) {

@@ -1,9 +1,14 @@
+//! Each GenMC case runs the lane from the checkout's top with a cached toolchain under its `Lane`'s
+//! home and holds [`Packages`] meanwhile, since the lane writes under the checkout's
+//! `verification/genmc/packages`.
+
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::LazyLock;
+use std::thread;
 use std::time::Duration;
 
 use kestrike_tools::classes::SPACE;
@@ -27,40 +32,63 @@ const NIGHTLY: &str = "nightly-2026-07-27";
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The lane relinks `genmc-std` and makes a directory `run-<case>` for each case it runs in the
-/// checkout's `verification/genmc/packages`, which every case of this file shares, so each case
-/// holds `PACKAGES` while it runs the lane there.
-static PACKAGES: Mutex<()> = Mutex::new(());
-
+/// checkout's `verification/genmc/packages`, which every case of this file shares. [`Packages`]
+/// holds an exclusive `flock` on that directory: locks of separate opens conflict, so the cases
+/// take turns across the threads and the test processes of one checkout.
 struct Packages {
     link: PathBuf,
     original: Option<PathBuf>,
-    _held: MutexGuard<'static, ()>,
+    _lock: File,
 }
 
+/// `packages` panics where the directory cannot be opened or locked, where `genmc-std` stands as
+/// anything other than a symbolic link, and where its lookup fails with an error other than
+/// `NotFound`.
 fn packages() -> Packages {
-    let held = PACKAGES.lock().unwrap_or_else(PoisonError::into_inner);
-    let link = checkout(&format!("{PACKAGE}/genmc-std"));
-    let original = fs::read_link(&link).ok();
+    let directory = checkout(PACKAGE);
+    let lock = File::open(&directory)
+        .and_then(|file| file.lock().map(|()| file))
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    let link = directory.join("genmc-std");
+    let original = match fs::symlink_metadata(&link) {
+        Ok(entry) if entry.file_type().is_symlink() => {
+            Some(fs::read_link(&link).unwrap_or_else(|error| panic!("{}: {error}", link.display())))
+        }
+        Ok(_) => panic!("{} stands and is no symbolic link", link.display()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{}: {error}", link.display()),
+    };
     Packages {
         link,
         original,
-        _held: held,
+        _lock: lock,
     }
 }
 
 impl Drop for Packages {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.link);
-        if let Some(original) = &self.original {
-            let _ = symlink(original, &self.link);
+        let restored = match fs::remove_file(&self.link) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => match &self.original {
+                Some(original) => symlink(original, &self.link),
+                None => Ok(()),
+            },
+        };
+        // A panic raised while the thread already unwinds aborts the test process.
+        if let Err(error) = restored
+            && !thread::panicking()
+        {
+            panic!("{} is not restored: {error}", self.link.display());
         }
     }
 }
 
 /// A cached toolchain in the form `verification/genmc/provision.sh` writes, under the `Lane`'s home
-/// directory, with the environment each lane of the case starts in.
+/// directory, with the environment each lane of the case starts in. `packages` drops behind
+/// `lane`, so the `Lane` stops its marked processes before the link is restored and the lock freed.
 struct Toolchain {
     lane: Lane,
+    _packages: Packages,
     env: Vec<(&'static str, OsString)>,
     upstream: String,
     binary: PathBuf,
@@ -184,6 +212,7 @@ fn genmc_toolchain(key: &str) -> Toolchain {
     ];
     Toolchain {
         lane,
+        _packages: packages(),
         env,
         upstream,
         binary,
@@ -194,7 +223,6 @@ fn genmc_toolchain(key: &str) -> Toolchain {
 #[test]
 fn cancelled_genmc_step_leaves_no_process() {
     let chain = genmc_toolchain(&key());
-    let held = packages();
     let left = cancel(
         &chain.lane,
         "genmc",
@@ -202,7 +230,6 @@ fn cancelled_genmc_step_leaves_no_process() {
         top(),
         &borrowed(&chain.env),
     );
-    drop(held);
     assert_eq!(left, Vec::new());
     assert_eq!(chain.lane.read("evidence/exit.txt"), "143\n");
     let pins = chain.lane.read("evidence/pins.txt");
@@ -225,11 +252,20 @@ fn a_cache_keyed_without_patch_names_is_provisioned_afresh() {
             .extend(fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())));
     }
     let chain = genmc_toolchain(&hexdigest(&contents)[..16]);
+    executable(
+        &chain.lane.bin().join("llvm-config-22"),
+        "#!/usr/bin/env bash\necho 'the stand-in llvm-config-22 ran' >&2\nexit 1\n",
+    );
     let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
-    let held = packages();
     let step = chain.run(&["genmc", "pr"], &[("STUB_RUN", run.as_os_str())]);
-    drop(held);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert!(
+        chain
+            .lane
+            .read("evidence/provision.txt")
+            .contains("the stand-in llvm-config-22 ran"),
+        "the missed key reached the recipe's first probe"
+    );
     assert!(
         chain
             .lane
@@ -251,9 +287,7 @@ fn a_narrower_genmc_profile_leaves_no_output_of_a_wider_one() {
         written(&evidence.join(name), "stale\n");
     }
     let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
-    let held = packages();
     chain.run(&["genmc", "pr"], &[("STUB_RUN", run.as_os_str())]);
-    drop(held);
     assert_eq!(names(&evidence, "genmc-grace2-", ""), Vec::<String>::new());
     assert!(
         !chain
@@ -277,7 +311,6 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
     let evidence = chain.lane.path("evidence");
     let run = run_file(&chain.lane, "    Checking genmc-kernels v0.0.0\n");
     let stub: (&str, &OsStr) = ("STUB_RUN", run.as_os_str());
-    let _held = packages();
     let listed = chain.run(&["genmc", "pr", "sb_sc", "join-production"], &[stub]);
     assert_eq!(listed.code, Some(0), "{}", listed.stderr);
     assert_eq!(
@@ -364,7 +397,7 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
     }
     let full = chain.lane.path("full");
     chain.run(&["genmc", "pr"], &[stub, ("EVIDENCE", full.as_os_str())]);
-    let mut cases = Command::new(which("python3"));
+    let mut cases = chain.lane.command(which("python3"));
     cases
         .args(["scripts/judge-genmc.py", "cases", "--profile", "pr"])
         .current_dir(top());
@@ -445,9 +478,7 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
         ("STUB_RUN", run.as_os_str()),
         ("STUB_ENV_DUMP", dump.as_os_str()),
     ]);
-    let held = packages();
     let step = chain.run(&["genmc", "pr"], &env);
-    drop(held);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(
         chain

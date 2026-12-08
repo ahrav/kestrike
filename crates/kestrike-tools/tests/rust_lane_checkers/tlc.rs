@@ -12,7 +12,7 @@ use std::time::Duration;
 use kestrike_tools::classes::NONSPACE;
 use regex::Regex;
 
-use super::{checkout, lane_run, made, member, parsed, read_file, string, written};
+use super::{checkout, lane_run, made, member, parsed, quoted, read_file, string, written};
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::executable;
 use crate::rust_lane::Lane;
@@ -29,7 +29,7 @@ struct Tlc {
 }
 
 fn tool(name: &str) -> String {
-    which(name).display().to_string()
+    quoted(&which(name))
 }
 
 /// `tlc_lane` runs the lane with an identity of `identity` seconds, the shell text `run` in place of
@@ -139,6 +139,14 @@ fn tlc_spent(tlc: &Tlc) -> i64 {
     (lane - run).min(timed - tlc.began)
 }
 
+/// `timed` returns a shell text that waits until `STUB_LIMITS` holds the timer's limit and then runs
+/// the host's `sleep` for `seconds`, so the lane's timer has started before the model's run ends.
+/// The lane run's own bound of 60 seconds ends a wait that never sees the limit.
+fn timed(seconds: u32) -> String {
+    let sleep = tool("sleep");
+    format!("until [ -s \"$STUB_LIMITS\" ]; do {sleep} 0.01; done; exec {sleep} {seconds}")
+}
+
 /// `waiting` returns a shell text that polls `STUB_LIMITS` up to 500 times and exits 0 even if the
 /// file stays empty.
 fn waiting() -> String {
@@ -185,7 +193,7 @@ fn the_tlc_run_deadline_is_what_the_tool_check_and_identity_left() {
 /// exceeds `mtime(tlc.exit) - mtime(tlc.argv)` by at most one second, the precision of whole seconds.
 #[test]
 fn the_tlc_run_states_the_seconds_it_took_beside_the_limit_it_ran_under() {
-    let tlc = tlc_lane(4, &format!("exec {} 3", tool("sleep")), 0);
+    let tlc = tlc_lane(4, &timed(3), 0);
     assert_eq!(tlc.limits.len(), 1, "{:?}", tlc.limits);
     let [_, identity, _, lane] = tlc_seconds(&tlc.step);
     let lines = took_lines(&tlc.step);
@@ -224,7 +232,7 @@ fn the_tlc_run_states_the_seconds_it_took_beside_the_limit_it_ran_under() {
 #[test]
 fn the_tlc_lane_states_its_seconds_from_its_start_to_the_end_of_its_judgment_beside_its_allowance()
 {
-    let tlc = tlc_lane(2, &format!("exec {} 1", tool("sleep")), 3);
+    let tlc = tlc_lane(2, &timed(1), 3);
     tlc_seconds(&tlc.step);
     let lines = took_lines(&tlc.step);
     let found = Regex::new(r"\Atlc-lane took (\d+) s of its (\d+)s allowance\z")

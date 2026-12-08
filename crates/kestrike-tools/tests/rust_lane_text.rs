@@ -114,7 +114,7 @@ fn total(values: &[i128]) -> i128 {
 /// # Panics
 ///
 /// `function` panics with `name` when `script` holds no `\n<name>() {`.
-fn function<'s>(script: &'s str, name: &str) -> &'s str {
+pub(crate) fn function<'s>(script: &'s str, name: &str) -> &'s str {
     let (_, rest) = script
         .split_once(&format!("\n{name}() {{"))
         .unwrap_or_else(|| panic!("{LANE_SCRIPT} defines no function {name} at column 0"));
@@ -141,6 +141,12 @@ fn second(budgets: &[i128], job: &str) -> i128 {
     })
 }
 
+/// `measured_run` is the count of seconds in the line `<LANE>_MEASURED_SECONDS=<digits>` of
+/// `script` that a run of comment lines precedes.
+///
+/// # Panics
+///
+/// `measured_run` panics where `script` holds no such line.
 pub(crate) fn measured_run(script: &str, lane: &str) -> i128 {
     int(&measure(script, lane)[2])
 }
@@ -159,6 +165,13 @@ fn measure<'h>(script: &'h str, lane: &str) -> Captures<'h> {
     )
 }
 
+/// `tlc_allowance` is the TLC lane's allowance in seconds: the factor of the line
+/// `allowance=$((<factor> * TLC_MEASURED_SECONDS))` of `script` times [`measured_run`] of `TLC`.
+///
+/// # Panics
+///
+/// `tlc_allowance` panics where `script` holds no such line ahead of the run's `limit` and
+/// `deadline` lines, and where the product leaves `i128`.
 pub(crate) fn tlc_allowance(script: &str) -> i128 {
     let factor = int(&matched(
         r#"\n  allowance=\$\(\((\d+) \* TLC_MEASURED_SECONDS\)\)\n  limit=\$\(\(allowance - began\)\)s\n  deadline "\$limit" "\$\{argv\[@\]\}" > "\$EVIDENCE/tlc\.txt""#,
