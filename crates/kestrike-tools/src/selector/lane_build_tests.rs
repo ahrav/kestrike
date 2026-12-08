@@ -1223,8 +1223,10 @@ fn every_required_witness_names_a_source_test() {
             let mut pending = vec![path.clone()];
             while let Some(directory) = pending.pop() {
                 for entry in fs::read_dir(&directory).expect("the directory lists") {
-                    let entry = entry.expect("an entry").path();
-                    if entry.is_dir() {
+                    let entry = entry.expect("an entry");
+                    let kind = entry.file_type().expect("the entry's type reads");
+                    let entry = entry.path();
+                    if kind.is_dir() {
                         pending.push(entry);
                     } else if entry.extension().is_some_and(|extension| extension == "rs") {
                         found.push(entry);

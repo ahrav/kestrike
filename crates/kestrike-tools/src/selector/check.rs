@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::command::{CATALOG, INVENTORY, STREAM_FAILED, TOOL, answered, load_declared, written};
+use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
 use super::{Error, READ_BYTES, Registry, cited_tests};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
@@ -121,13 +121,13 @@ fn problem_of(error: &Error) -> Text {
 }
 
 fn load(top: &Path) -> Result<Loaded<'_>, Error> {
-    let (declared, registry) = load_declared(top)?;
+    let loaded = load_documents(top)?;
     Ok(Loaded {
         top,
-        declared,
-        registry,
-        committed: document(&top.join(INVENTORY))?,
-        catalog: document(&top.join(CATALOG))?,
+        declared: loaded.declared,
+        registry: loaded.registry,
+        committed: loaded.committed,
+        catalog: loaded.catalog,
     })
 }
 
@@ -192,10 +192,17 @@ pub(super) fn string(value: &Value) -> Option<String> {
     }
 }
 
-/// `shown` is a registry key's text, or its `repr` where it holds a lone surrogate: a quoted form that
-/// differs from every source name, so a rule reports the row.
+/// `shown` is a registry key's text, or, where it holds a lone surrogate, its `repr` less the two quotes:
+/// each surrogate stands as a `\u` escape, so a `::` segment that holds one differs from every source
+/// name.
 fn shown(text: &Text) -> String {
-    text.to_str().map_or_else(|| text.repr(), str::to_owned)
+    text.to_str().map_or_else(
+        || {
+            let quoted = text.repr();
+            quoted[1..quoted.len() - 1].to_owned()
+        },
+        str::to_owned,
+    )
 }
 
 fn rows<'a>(loaded: &'a Loaded) -> Vec<(String, String, String, &'a Value)> {
@@ -442,9 +449,13 @@ fn miri_classes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         }
         let id = shown(&row.key().id);
         let cause = row.object().get("cause").cloned();
-        match row_field(loaded, "ordinary", "kestrike", &id, "class") {
+        let twin = |field: &str| {
+            let id = row.key().id.to_str()?;
+            row_field(loaded, "ordinary", "kestrike", id, field)
+        };
+        match twin("class") {
             Some(class) => {
-                let ordinary_cause = row_field(loaded, "ordinary", "kestrike", &id, "cause");
+                let ordinary_cause = twin("cause");
                 if Some(Value::String(Text::from(row.class()))) != Some(class)
                     || cause != ordinary_cause
                 {

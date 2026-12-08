@@ -16,7 +16,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use super::inventory::declared_with_registry;
+use super::inventory::{Documents, declared_with_registry};
 use super::{
     CREDITED, Day, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Identities, Listing, Registry,
     Reported, Summary, TOOL_FAILURE, ZERO_SELECTION, check_scoped_filter, judge_asan, judge_loom,
@@ -320,6 +320,10 @@ fn registry_cfgs(cfg: &str) -> Vec<&str> {
 }
 
 pub(super) fn load_declared(top: &Path) -> Result<(Value, Registry), Error> {
+    load_documents(top).map(|loaded| (loaded.declared, loaded.registry))
+}
+
+pub(super) fn load_documents(top: &Path) -> Result<Documents, Error> {
     declared_with_registry(
         &top.join(INVENTORY),
         &top.join(REGISTRY),
