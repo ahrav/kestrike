@@ -1827,18 +1827,14 @@ fn the_owning_judges_are_the_build_s_judges_but_readiness() {
         assert_eq!(key, tool, "{module}");
     }
     assert_eq!(OWNING.judges[0], (ACCEPTANCE, "acceptance"));
-    assert_eq!(OWNING.judges[2], (HIT_GATE, "hit_gate"));
+    assert_eq!(OWNING.judges[3], (HIT_GATE, "hit_gate"));
+    for module in acceptance::LANE_JUDGES {
+        assert!(modules.contains(&module), "{module}");
+    }
     for script in OWNING.scripts {
         assert!(top().join("scripts").join(script).is_file(), "{script}");
     }
-    assert_eq!(
-        OWNING.scripts,
-        [
-            "verify-receipts.py",
-            "hardware-lane.py",
-            "reproduce-test.py"
-        ]
-    );
+    assert_eq!(OWNING.scripts, ["hardware-lane.py", "reproduce-test.py"]);
     assert_eq!(OWNING.tool, gameday_judge::NAME);
 }
 
@@ -1937,9 +1933,8 @@ fn a_top_that_does_not_resolve_is_refused_ahead_of_the_parse() {
     assert!(out.starts_with(b"usage: readiness [-h]"));
 }
 
-/// `TWIN_SCRIPTS` holds the three owning scripts and the six scripts whose judges are build modules.
-const TWIN_SCRIPTS: [&str; 9] = [
-    "verify-receipts.py",
+/// `TWIN_SCRIPTS` holds the two owning scripts and the six scripts whose judges are build modules.
+const TWIN_SCRIPTS: [&str; 8] = [
     "hardware-lane.py",
     "reproduce-test.py",
     "acceptance.py",
@@ -3356,7 +3351,8 @@ fn the_receipt_names_the_judge_and_its_owning_judges() {
     }
     owning.insert(OWNING.tool, Value::Null);
     let held = object_of(member(&receipt, "owning_judges_sha256"));
-    assert_eq!(held.len(), 11);
+    assert_eq!(held.len(), 12);
+    assert!(held.get("verify-receipts.py").is_none());
     for (key, digest) in owning.iter() {
         assert_eq!(member(held, &key.to_string()), digest, "{key}");
     }

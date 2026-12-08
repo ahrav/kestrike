@@ -417,7 +417,22 @@ fn a_change_of_a_record_s_target_root_or_of_its_table_makes_its_plant_due() {
 #[test]
 fn a_change_that_touches_no_plant_with_a_target_reads_as_it_did() {
     let checkout = Checkout::new(MANIFEST, "failover_unit");
-    let rows: [Row; 4] = [
+    let rows: [Row; 7] = [
+        (
+            "the helper scripts/reproduce-test.py",
+            |checkout| write(&checkout.path("scripts/reproduce-test.py"), "# a helper\n"),
+            not_due(),
+        ),
+        (
+            "the selector scripts/select-tests.py",
+            |checkout| write(&checkout.path("scripts/select-tests.py"), "# a selector\n"),
+            not_due(),
+        ),
+        (
+            "a file of the runner",
+            |checkout| write(&checkout.path(RUN), "\n"),
+            whole_store(&[RUN]),
+        ),
         ("the library's root", library, not_due()),
         ("a file outside the crate", note, not_due()),
         (
@@ -1175,13 +1190,11 @@ fn named(plants: &[(&str, &str)]) -> Vec<String> {
     lines
 }
 
-const RUNNER: [&str; 6] = [
+const RUNNER: [&str; 4] = [
     "crates/kestrike-tools/src/plants/proof.rs",
     "crates/kestrike-tools/src/plants_tests.rs",
     "crates/kestrike-tools/src/tools/plant_runner/mod.rs",
     "crates/kestrike-tools/tests/plant_runner/proofs.rs",
-    "scripts/reproduce-test.py",
-    "scripts/select-tests.py",
 ];
 const MISSED_PATCH: &str = "verification/plants/r02-missed/plant.patch";
 const MISSED_RECORD: &str = "verification/plants/r02-missed/plant.json";
@@ -1197,7 +1210,7 @@ fn a_change_makes_the_whole_store_due_or_the_plants_it_reaches_or_none() {
     let both = format!("{SERVE}, verification/plants/r01-caught/note");
     let rows: [Row; 17] = [
         (
-            "the runner, the scripts it loads and its cases",
+            "the runner and its cases",
             |checkout| touched(checkout, &RUNNER),
             whole_store(&RUNNER),
         ),

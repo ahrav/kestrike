@@ -70,7 +70,9 @@ fn aggregated(
 }
 
 /// `commanded` returns the report of [`aggregated`], or the crash document of the fault that
-/// ended it, with nothing on standard error.
+/// ended it, with nothing on standard error. A fault of the class `Refusal`, the selector's
+/// refusal of the inventory, registry or catalog, ends the command with exit 1, nothing on
+/// standard output and the line `select_tests.Refusal: <reason>` on standard error.
 fn commanded(
     top: &Path,
     lanes: &Path,
@@ -79,8 +81,13 @@ fn commanded(
     summary: Option<&OsStr>,
     children: &mut dyn Children,
 ) -> Output {
-    aggregated(top, lanes, event, expected, summary, children)
-        .unwrap_or_else(|fault| Output::crashed(COMMAND, fault.to_string()))
+    aggregated(top, lanes, event, expected, summary, children).unwrap_or_else(|fault| {
+        if fault.class() == "Refusal" {
+            Output::diagnostic(1, format!("select_tests.{fault}\n"))
+        } else {
+            Output::crashed(COMMAND, fault.to_string())
+        }
+    })
 }
 
 /// `aggregate_command` runs the command for the checkout at `top` with the parsed `values`,

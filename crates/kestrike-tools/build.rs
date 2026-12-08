@@ -90,8 +90,9 @@ fn write_lists() -> Result<(), String> {
 }
 
 /// The judges in ascending order of their names' bytes, which is the order of `OUT_DIR/judges.rs`.
-const JUDGES: [&str; 8] = [
+const JUDGES: [&str; 10] = [
     "acceptance",
+    "control_text",
     "hardware_lane",
     "hit_gate",
     "measurement_frame",
@@ -99,6 +100,7 @@ const JUDGES: [&str; 8] = [
     "recovery_packages",
     "selector",
     "sizing_worksheet",
+    "verify_receipts",
 ];
 
 /// Files that test code alone reads, named `*.rs` or `*.json`, for which `test_named` is false.
@@ -112,7 +114,10 @@ const TEST_ONLY: &[&str] = &[
 
 /// Production files that the name rule of `judges` leaves out: `test_named` holds for the name, or the
 /// name ends in neither `.rs` nor `.json`.
-const PRODUCTION: &[&str] = &["src/readiness/folds_recorded.json"];
+const PRODUCTION: &[&str] = &[
+    "src/readiness/folds_recorded.json",
+    "src/verify_receipts/world_tests.rs",
+];
 
 fn test_named(name: &[u8]) -> bool {
     [b"_tests.rs".as_slice(), b"_support.rs", b"_recorded.json"]

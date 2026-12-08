@@ -7,10 +7,10 @@ use std::io;
 use std::path::Path;
 
 use super::shared::{Crash, Unread, system};
-use crate::host_stop_controller::os_error_class;
 use crate::json::{Text, Value};
 use crate::ownership::PathError;
 use crate::python;
+use crate::python::os_error_class;
 use crate::text::text;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

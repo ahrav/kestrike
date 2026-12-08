@@ -70,6 +70,8 @@ mod shared;
 mod source;
 #[cfg(target_os = "linux")]
 mod starts;
+#[cfg(target_os = "linux")]
+mod terminations;
 mod values;
 mod views;
 mod witnesses;
@@ -156,6 +158,8 @@ pub use world_tests::rule_texts;
 #[cfg(all(test, target_os = "linux"))]
 mod catalog_tests;
 #[cfg(all(test, target_os = "linux"))]
+mod census_tests;
+#[cfg(all(test, target_os = "linux"))]
 mod checker_inputs_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod checker_tests;
@@ -201,6 +205,8 @@ mod recorded_tests;
 mod register_tests;
 #[cfg(test)]
 mod regression_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod replay_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]

@@ -55,3 +55,39 @@ fn the_supervisor_s_refusal_to_start_itself_is_a_crash_with_its_reason() {
         "bounded-start was stopped: the tool bounded-start would start itself"
     );
 }
+
+/// `started` runs the built binary as `tool` with `words` in the checkout and returns its exit,
+/// standard output and standard error.
+fn started(tool: &str, words: &[&str]) -> (Option<i32>, String, String) {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ran = std::process::Command::new(BINARY)
+        .arg(&top)
+        .arg(tool)
+        .args(words)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the binary starts");
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the output is UTF-8");
+    (ran.status.code(), text(ran.stdout), text(ran.stderr))
+}
+
+/// `verify-receipts` refuses the aggregate's child word `read-artifact` as a word outside its
+/// five commands, and `verify-receipts-child` serves the same words with the child's one
+/// document on standard output.
+#[test]
+fn the_aggregate_s_child_words_start_under_the_child_tool_alone() {
+    let scratch =
+        std::env::temp_dir().join(format!("verify-receipts-child-{}", std::process::id()));
+    let missing = scratch.join("absent-lane");
+    let missing = missing.to_str().expect("the scratch path is UTF-8");
+    let words = ["read-artifact", missing, "r1"];
+    let (code, out, err) = started("verify-receipts", &words);
+    assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+    assert!(
+        err.ends_with("error: argument command: invalid choice: 'read-artifact' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')\n"),
+        "{err}"
+    );
+    let (_, out, err) = started("verify-receipts-child", &words);
+    assert_eq!(out.lines().count(), 1, "{out}{err}");
+    assert!(out.starts_with('{'), "{out}{err}");
+}

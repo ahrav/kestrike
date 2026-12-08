@@ -5,13 +5,14 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use super::starts::{Limit, SLACK, Starts};
 use crate::paths::tests::Scratch;
 
 const BRIEF: Limit = Limit::new(NonZeroU32::new(5).unwrap(), 1 << 10);
 
-fn stand_in(scratch: &Scratch, body: &str) -> Starts {
+pub(super) fn stand_in(scratch: &Scratch, body: &str) -> Starts {
     let script = scratch.0.join("supervisor");
     fs::write(&script, body).expect("the script is written");
     Starts::of(Path::new("/bin/sh"), &script)
@@ -131,6 +132,32 @@ fn a_supervisor_that_outlives_the_limit_and_the_slack_is_killed_and_reaped() {
     let recorded = fs::read_to_string(scratch.0.join("supervisor.pid")).expect("the id");
     let process = Path::new("/proc").join(recorded.trim());
     assert!(recorded.trim().parse::<u32>().is_ok() && !process.exists());
+}
+
+/// At the end of the wait the start closes the supervisor's standard input and waits for the
+/// supervisor's exit. This supervisor writes `closed` once `cat` reads that end, so the file
+/// shows that the close reached a running supervisor, and the start returns at the supervisor's
+/// exit, inside the [`SLACK`] it would wait before a SIGKILL.
+#[test]
+fn a_supervisor_past_the_slack_gets_the_close_of_its_standard_input_before_any_kill() {
+    let scratch = Scratch::new("starts-close");
+    let starts = stand_in(&scratch, "cat > /dev/null; echo closed > \"$0.closed\"\n");
+    let second = Limit::new(NonZeroU32::new(1).unwrap(), 1 << 10);
+    let began = Instant::now();
+    assert_eq!(
+        refusal(&starts, second),
+        format!(
+            "judge-x derive ran past its 1 s and its supervisor past {} s more",
+            SLACK.as_secs()
+        )
+    );
+    let took = began.elapsed();
+    assert!(
+        took < Duration::from_secs(1) + SLACK + SLACK / 2,
+        "{took:?}"
+    );
+    let closed = fs::read_to_string(scratch.0.join("supervisor.closed")).expect("the file");
+    assert_eq!(closed, "closed\n");
 }
 
 #[test]

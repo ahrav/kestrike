@@ -362,7 +362,10 @@ fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<
     if holds_check(reads, local, Check::SelectTests)? {
         checks.push(Check::SelectTests);
     }
-    checks.extend([Check::Admit, Check::Reconcile]);
+    if holds_check(reads, local, Check::Admit)? {
+        checks.push(Check::Admit);
+    }
+    checks.push(Check::Reconcile);
     if registry || holds_check(reads, local, Check::Links)? {
         checks.push(Check::Links);
     }
@@ -402,6 +405,7 @@ fn based_checks(
     let selected = ignore_changed || any(selection_input);
     let held = Held {
         select_tests: selected && holds_check(reads, local, Check::SelectTests)?,
+        admit: selected && holds_check(reads, local, Check::Admit)?,
         judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
         replay: chaos_change(paths) && holds_check(reads, local, Check::Replay)?,
         gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,

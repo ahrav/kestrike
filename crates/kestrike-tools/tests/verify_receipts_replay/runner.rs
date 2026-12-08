@@ -1,0 +1,785 @@
+//! A replay runs the rows of one recorded document through a [`Seam`] and compares each run with
+//! the row's record: the exit status, the refusal's identity, both streams, and the entries of
+//! the work directory the run made, changed or removed. [`replayed`] refuses a document with
+//! another provenance, a listed row that is absent, a row with an incomplete result and a
+//! document that lists no row, before it runs a row. Each row runs on a checkout and a work
+//! directory written from the document under one scratch directory.
+
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use super::json::{self, Object, Value};
+
+/// The way a replay starts the verifier.
+pub(super) trait Seam {
+    /// `scratch` makes a directory for one row and returns it with the value whose drop removes
+    /// it.
+    fn scratch(&self) -> (PathBuf, Box<dyn Any>);
+
+    /// `run` runs the verifier with `args` for the checkout at `top` under the variables of
+    /// `environ`, and returns its exit status, its standard output and its standard error.
+    fn run(
+        &self,
+        top: &Path,
+        args: &[OsString],
+        environ: &[(OsString, OsString)],
+    ) -> (u8, Vec<u8>, Vec<u8>);
+}
+
+/// The Git blob of the script every recorded file names.
+pub(super) const SCRIPT: &str = "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64";
+pub(super) const PYTHON: &str = "3.9.25";
+/// The search path of every recorded run of the script.
+const SEARCH: &str = "/usr/bin:/bin";
+/// The identity of the one commit a row's `base` files make, so its id is the recorded one.
+const AUTHOR: [(&str, &str); 8] = [
+    ("GIT_AUTHOR_NAME", "replay"),
+    ("GIT_AUTHOR_EMAIL", "replay@example.invalid"),
+    ("GIT_COMMITTER_NAME", "replay"),
+    ("GIT_COMMITTER_EMAIL", "replay@example.invalid"),
+    ("GIT_AUTHOR_DATE", "2026-12-08T00:00:00Z"),
+    ("GIT_COMMITTER_DATE", "2026-12-08T00:00:00Z"),
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_SYSTEM", "/dev/null"),
+];
+
+pub(super) fn document(text: &str) -> Value {
+    json::parse(text).expect("a recorded file is JSON")
+}
+
+fn members<'a>(value: &'a Value, what: &str) -> Result<&'a Object, String> {
+    match value {
+        Value::Object(members) => Ok(members),
+        _ => Err(format!("missing output: {what} is no object")),
+    }
+}
+
+fn member<'a>(holder: &'a Object, name: &str, what: &str) -> Result<&'a Value, String> {
+    holder
+        .get(name)
+        .ok_or_else(|| format!("missing output: {what} holds no {name}"))
+}
+
+fn text<'a>(value: &'a Value, what: &str) -> Result<&'a str, String> {
+    match value {
+        Value::String(text) => text
+            .to_str()
+            .ok_or_else(|| format!("missing output: {what} holds a surrogate")),
+        _ => Err(format!("missing output: {what} is no text")),
+    }
+}
+
+fn byte(value: &Value, what: &str) -> Result<u8, String> {
+    match value {
+        Value::Integer(number) => number.to_string().parse().ok(),
+        _ => None,
+    }
+    .ok_or_else(|| format!("missing output: {what} holds a value that is no byte"))
+}
+
+/// The two directories of one row's run. A recorded text names them `{top}` and `{work}`.
+struct Places {
+    top: PathBuf,
+    work: PathBuf,
+}
+
+impl Places {
+    fn placed(&self, text: &str) -> String {
+        let path = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
+        text.replace("{top}", &path(&self.top))
+            .replace("{work}", &path(&self.work))
+    }
+
+    fn bytes(&self, value: &Value, what: &str) -> Result<Vec<u8>, String> {
+        match value {
+            Value::Array(bytes) => bytes.iter().map(|value| byte(value, what)).collect(),
+            other => Ok(self.placed(text(other, what)?).into_bytes()),
+        }
+    }
+}
+
+/// One entry of a planted or written tree: a file's bytes, a symbolic link's target, an empty
+/// directory, or an entry of another type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    File(Vec<u8>),
+    Link(PathBuf),
+    Directory,
+    Special,
+}
+
+/// The entries under one directory by their path below it. An empty directory's name ends in `/`.
+type Tree = BTreeMap<String, Entry>;
+
+/// `plant` writes each member of `files` below `root`: a text or an array of bytes as a file, an
+/// object as the symbolic link to its `link`, a name that ends in `/` as a directory, and `null`
+/// as the removal of the entry. A name stays below `root`: it holds no `..` and no root.
+fn plant(root: &Path, files: &Object) -> Result<(), String> {
+    for (name, value) in files.iter() {
+        let name = name.to_str().ok_or("a planted name holds a surrogate")?;
+        let inside = Path::new(name)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !inside {
+            return Err(format!("{name} names a place outside its directory"));
+        }
+        let path = root.join(name);
+        let failed = |error: std::io::Error| format!("{name} cannot be planted: {error}");
+        if matches!(value, Value::Null) {
+            match fs::symlink_metadata(&path) {
+                Ok(status) if status.is_dir() => fs::remove_dir_all(&path).map_err(failed)?,
+                Ok(_) => fs::remove_file(&path).map_err(failed)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(failed(error)),
+            }
+            continue;
+        }
+        if name.ends_with('/') {
+            fs::create_dir_all(&path).map_err(failed)?;
+            continue;
+        }
+        fs::create_dir_all(path.parent().expect("a planted path has a parent")).map_err(failed)?;
+        match value {
+            Value::Object(link) => {
+                symlink(text(member(link, "link", name)?, name)?, &path).map_err(failed)?;
+            }
+            Value::Array(bytes) => {
+                let bytes: Vec<u8> = bytes
+                    .iter()
+                    .map(|value| byte(value, name))
+                    .collect::<Result<_, _>>()?;
+                fs::write(&path, bytes).map_err(failed)?;
+            }
+            other => fs::write(&path, text(other, name)?).map_err(failed)?,
+        }
+    }
+    Ok(())
+}
+
+/// `snapshot` reads every entry below `root` but the repository directory `.git` at its top.
+fn snapshot(root: &Path) -> Tree {
+    fn walk(root: &Path, at: &Path, tree: &mut Tree) {
+        let below = |path: &Path| {
+            let name = path
+                .strip_prefix(root)
+                .expect("an entry lies below the root");
+            name.to_str().expect("an entry's name is UTF-8").to_owned()
+        };
+        let mut empty = true;
+        for entry in fs::read_dir(at).expect("a scratch directory lists") {
+            let entry = entry.expect("a scratch directory lists");
+            let (path, kind) = (
+                entry.path(),
+                entry.file_type().expect("an entry has a type"),
+            );
+            empty = false;
+            let found = if kind.is_symlink() {
+                Entry::Link(fs::read_link(&path).expect("a link reads"))
+            } else if kind.is_dir() {
+                if at != root || entry.file_name() != ".git" {
+                    walk(root, &path, tree);
+                }
+                continue;
+            } else if kind.is_file() {
+                Entry::File(fs::read(&path).expect("a file reads"))
+            } else {
+                Entry::Special
+            };
+            tree.insert(below(&path), found);
+        }
+        if empty && at != root {
+            tree.insert(below(at) + "/", Entry::Directory);
+        }
+    }
+    let mut tree = Tree::new();
+    walk(root, root, &mut tree);
+    tree
+}
+
+/// `committed` makes `top` a repository whose one commit holds the files that stand in it, on the
+/// branch `replay` and under the name `origin/main`.
+fn committed(top: &Path) -> Result<(), String> {
+    for words in [
+        &["init", "-q", "-b", "replay"][..],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "the base"],
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    ] {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(top).args(words).envs(AUTHOR);
+        for place in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+        ] {
+            git.env_remove(place);
+        }
+        let run = git
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
+        if !run.status.success() {
+            let said = String::from_utf8_lossy(&run.stderr);
+            return Err(format!(
+                "git {} ended with {}: {said}",
+                words[0], run.status
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What one run left: its exit status, its two streams, each entry of the work directory it made
+/// or changed, and each it removed.
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    code: u8,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    written: Tree,
+    removed: Vec<String>,
+}
+
+/// `recorded` reads one recorded result, which must hold its `code`, `stdout`, `stderr` and
+/// `written` members.
+fn recorded(result: &Value, places: &Places, what: &str) -> Result<Outcome, String> {
+    let result = members(result, what)?;
+    let mut written = Tree::new();
+    for (name, value) in members(member(result, "written", what)?, what)?.iter() {
+        let name = name.to_str().ok_or("a written name holds a surrogate")?;
+        let entry = match value {
+            _ if name.ends_with('/') => Entry::Directory,
+            Value::Object(link) => {
+                Entry::Link(PathBuf::from(text(member(link, "link", what)?, what)?))
+            }
+            other => Entry::File(places.bytes(other, what)?),
+        };
+        written.insert(name.to_owned(), entry);
+    }
+    let removed = match result.get("removed") {
+        Some(Value::Array(names)) => names
+            .iter()
+            .map(|name| text(name, what).map(str::to_owned))
+            .collect::<Result<_, _>>()?,
+        Some(_) => {
+            return Err(format!(
+                "missing output: {what} lists its removed entries in no array"
+            ));
+        }
+        None => Vec::new(),
+    };
+    Ok(Outcome {
+        code: byte(member(result, "code", what)?, what)?,
+        stdout: places.bytes(member(result, "stdout", what)?, what)?,
+        stderr: places.bytes(member(result, "stderr", what)?, what)?,
+        written,
+        removed,
+    })
+}
+
+/// `expected` is the result a run of `row` must equal: the script's, or the tool's of a `stated`
+/// difference. A stated difference names itself, differs from the script's result, and keeps
+/// every nonzero exit of the script nonzero.
+fn expected(row: &Object, places: &Places, name: &str) -> Result<Outcome, String> {
+    let script = recorded(member(row, "script", name)?, places, name)?;
+    let Some(stated) = row.get("stated") else {
+        return Ok(script);
+    };
+    let stated = members(stated, name)?;
+    if text(member(stated, "difference", name)?, name)?.is_empty() {
+        return Err(format!("missing output: {name} names no difference"));
+    }
+    let tool = recorded(member(stated, "tool", name)?, places, name)?;
+    if tool == script {
+        return Err(format!(
+            "{name} states a difference between two equal results"
+        ));
+    }
+    if script.code != 0 && tool.code == 0 {
+        return Err(format!(
+            "{name} states a difference that turns a refusal into a pass"
+        ));
+    }
+    Ok(tool)
+}
+
+/// `identity` is what a report on standard output says of its verdict: its code, whether it
+/// credits, each refusal's code and record in order, and the class of its crash. A standard
+/// output that is no report with a `refusals` array has none.
+fn identity(stdout: &[u8]) -> Option<String> {
+    let Value::Object(report) = json::parse(std::str::from_utf8(stdout).ok()?).ok()? else {
+        return None;
+    };
+    let Value::Array(refusals) = report.get("refusals")? else {
+        return None;
+    };
+    let shown = |holder: &Object, name: &str| {
+        holder
+            .get(name)
+            .map_or_else(|| "absent".to_owned(), json::line)
+    };
+    let refusals: Vec<String> = refusals
+        .iter()
+        .map(|refusal| match refusal {
+            Value::Object(refusal) => {
+                format!("{} of {}", shown(refusal, "code"), shown(refusal, "record"))
+            }
+            other => json::line(other),
+        })
+        .collect();
+    let crash = match report.get("crash") {
+        Some(Value::String(crash)) => crash
+            .to_str()
+            .and_then(|crash| crash.split(':').next())
+            .map(str::to_owned),
+        _ => None,
+    };
+    Some(format!(
+        "code {}, credited {}, refusals [{}], crash {crash:?}",
+        shown(&report, "code"),
+        shown(&report, "credited"),
+        refusals.join("; ")
+    ))
+}
+
+/// `differing` names the first part in which `ran` differs from `recorded`, in the order exit
+/// status, refusal identity, standard output, standard error, written entries, removed entries.
+fn differing(name: &str, ran: &Outcome, recorded: &Outcome) -> Result<(), String> {
+    let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    if ran.code != recorded.code {
+        return Err(format!(
+            "{name}: the exit status is {}, recorded {}; standard error {:?}",
+            ran.code,
+            recorded.code,
+            shown(&ran.stderr)
+        ));
+    }
+    let (found, held) = (identity(&ran.stdout), identity(&recorded.stdout));
+    if found != held {
+        return Err(format!(
+            "{name}: the refusal's identity is {found:?}, recorded {held:?}"
+        ));
+    }
+    for (stream, ran, recorded) in [
+        ("output", &ran.stdout, &recorded.stdout),
+        ("error", &ran.stderr, &recorded.stderr),
+    ] {
+        if ran != recorded {
+            return Err(format!(
+                "{name}: the standard {stream} is {:?}, recorded {:?}",
+                shown(ran),
+                shown(recorded)
+            ));
+        }
+    }
+    if ran.written != recorded.written {
+        let names = |tree: &Tree| tree.keys().cloned().collect::<Vec<_>>();
+        let changed: Vec<&String> = ran
+            .written
+            .iter()
+            .filter(|(name, entry)| recorded.written.get(*name) != Some(entry))
+            .map(|(name, _)| name)
+            .collect();
+        return Err(format!(
+            "{name}: the run wrote {:?}, recorded {:?}; other bytes in {changed:?}",
+            names(&ran.written),
+            names(&recorded.written)
+        ));
+    }
+    if ran.removed != recorded.removed {
+        return Err(format!(
+            "{name}: the run removed {:?}, recorded {:?}",
+            ran.removed, recorded.removed
+        ));
+    }
+    Ok(())
+}
+
+fn planted(root: &Path, holder: &Object, name: &str, what: &str) -> Result<(), String> {
+    match holder.get(name) {
+        Some(files) => plant(root, members(files, what)?),
+        None => Ok(()),
+    }
+}
+
+/// `ran` writes the document's checkout with the row's `files` over it, the row's `work` beside
+/// it, and runs the row's `args` through the seam under the row's `env`, `PATH` as [`SEARCH`]
+/// and the row's `results` as `RESULTS`. A row with a `base` member first commits the checkout
+/// with the `base` files over it and then writes the checkout's files again, so a `base` file
+/// that replaced a file of the checkout stands in that commit alone. A run that changes the
+/// checkout triggers an error.
+fn ran(
+    seam: &dyn Seam,
+    checkout: &Object,
+    row: &Object,
+    name: &str,
+) -> Result<(Outcome, Outcome), String> {
+    let (scratch, _removed) = seam.scratch();
+    let places = Places {
+        top: scratch.join("checkout"),
+        work: scratch.join("work"),
+    };
+    for directory in [&places.top, &places.work] {
+        fs::create_dir(directory)
+            .map_err(|error| format!("{name}: no scratch directory: {error}"))?;
+    }
+    plant(&places.top, checkout)?;
+    if row.get("base").is_some() {
+        planted(&places.top, row, "base", name)?;
+        committed(&places.top)?;
+        plant(&places.top, checkout)?;
+    }
+    planted(&places.top, row, "files", name)?;
+    planted(&places.work, row, "work", name)?;
+    let (held, before) = (snapshot(&places.top), snapshot(&places.work));
+    let mut environ: Vec<(OsString, OsString)> = vec![("PATH".into(), SEARCH.into())];
+    if let Some(env) = row.get("env") {
+        for (variable, value) in members(env, name)?.iter() {
+            let variable = variable
+                .to_str()
+                .ok_or("a variable's name holds a surrogate")?;
+            environ.push((variable.into(), places.placed(text(value, name)?).into()));
+        }
+    }
+    if let Some(results) = row.get("results") {
+        let results = match results {
+            Value::Array(bytes) => bytes
+                .iter()
+                .map(|value| byte(value, name))
+                .collect::<Result<_, _>>()?,
+            other => text(other, name)?.as_bytes().to_vec(),
+        };
+        environ.push(("RESULTS".into(), OsString::from_vec(results)));
+    }
+    let Value::Array(args) = member(row, "args", name)? else {
+        return Err(format!("missing output: {name} holds its args in no array"));
+    };
+    let args: Vec<OsString> = args
+        .iter()
+        .map(|arg| text(arg, name).map(|arg| places.placed(arg).into()))
+        .collect::<Result<_, _>>()?;
+    let (code, stdout, stderr) = seam.run(&places.top, &args, &environ);
+    let after = snapshot(&places.work);
+    if snapshot(&places.top) != held {
+        return Err(format!("{name}: the run changed the checkout"));
+    }
+    let outcome = Outcome {
+        code,
+        stdout,
+        stderr,
+        written: after
+            .iter()
+            .filter(|(entry, found)| before.get(*entry) != Some(found))
+            .map(|(entry, found)| (entry.clone(), found.clone()))
+            .collect(),
+        removed: before
+            .keys()
+            .filter(|entry| !after.contains_key(*entry))
+            .cloned()
+            .collect(),
+    };
+    Ok((outcome, expected(row, &places, name)?))
+}
+
+/// `replayed` runs each row that `document` lists for `command` and returns their count.
+///
+/// # Errors
+///
+/// Before any run, `replayed` refuses a document whose header names another command, script blob
+/// or interpreter (`wrong provenance`), that lists no row (`no case`), that lists a row it does
+/// not hold (`missing row`) or holds one it does not list, and a row whose recorded result lacks
+/// a member (`missing output`). A row whose files cannot be written, or whose run changes the
+/// checkout, ends the replay at that row. After the runs `replayed` returns one line for each
+/// row whose run differs from its record.
+pub(super) fn replayed(seam: &dyn Seam, command: &str, document: &Value) -> Result<usize, String> {
+    let document = members(document, "the document")?;
+    let header = members(member(document, "recorded", "the document")?, "the header")?;
+    for (name, pinned) in [("command", command), ("script", SCRIPT), ("python", PYTHON)] {
+        let found = header.get(name).map(json::line).unwrap_or_default();
+        if found != format!("\"{pinned}\"") {
+            return Err(format!(
+                "wrong provenance: {name} is {found}, not {pinned:?}"
+            ));
+        }
+    }
+    let checkout = members(
+        member(document, "checkout", "the document")?,
+        "the checkout",
+    )?;
+    let (Value::Array(listed), Value::Array(rows)) = (
+        member(header, "rows", "the header")?,
+        member(document, "rows", "the document")?,
+    ) else {
+        return Err("missing output: the rows stand in no array".into());
+    };
+    if listed.is_empty() {
+        return Err("no case: the document lists no row".into());
+    }
+    let mut held = BTreeMap::new();
+    for row in rows {
+        let row = members(row, "a row")?;
+        let name = text(member(row, "name", "a row")?, "a row's name")?;
+        if held.insert(name, row).is_some() {
+            return Err(format!("the row {name} stands twice"));
+        }
+    }
+    let mut names = BTreeSet::new();
+    for name in listed {
+        let name = text(name, "a listed name")?;
+        if !held.contains_key(name) {
+            return Err(format!("missing row: {name}"));
+        }
+        if !names.insert(name) {
+            return Err(format!("the row {name} is listed twice"));
+        }
+    }
+    if let Some(unlisted) = held.keys().find(|name| !names.contains(*name)) {
+        return Err(format!("the row {unlisted} is not listed"));
+    }
+    let nowhere = Places {
+        top: PathBuf::from("{top}"),
+        work: PathBuf::from("{work}"),
+    };
+    for (name, row) in &held {
+        expected(row, &nowhere, name)?;
+    }
+    let mut differences = Vec::new();
+    for (name, row) in &held {
+        let (outcome, recorded) = ran(seam, checkout, row, name)?;
+        if let Err(difference) = differing(name, &outcome, &recorded) {
+            differences.push(difference);
+        }
+    }
+    if differences.is_empty() {
+        Ok(held.len())
+    } else {
+        Err(differences.join("\n"))
+    }
+}
+
+/// `single` is `document` with the row `name` alone, listed alone, after `edit` changed the
+/// result its run must equal.
+fn single(document: &Value, name: &str, edit: impl FnOnce(&mut Object)) -> Value {
+    let Value::Object(mut document) = document.clone() else {
+        panic!("a recorded file holds an object");
+    };
+    let Some(Value::Array(rows)) = document.get("rows") else {
+        panic!("a recorded file holds its rows");
+    };
+    let mut row = rows
+        .iter()
+        .find(|row| matches!(row, Value::Object(row) if row.get("name") == Some(&Value::String(name.into()))))
+        .unwrap_or_else(|| panic!("the recorded file holds the row {name}"))
+        .clone();
+    let Value::Object(held) = &mut row else {
+        panic!("a row is an object");
+    };
+    let result = match held.get_mut("stated") {
+        Some(Value::Object(stated)) => stated.get_mut("tool"),
+        _ => held.get_mut("script"),
+    };
+    let Some(Value::Object(result)) = result else {
+        panic!("the row {name} holds its result");
+    };
+    edit(result);
+    document.insert("rows", Value::Array(vec![row]));
+    let Some(Value::Object(header)) = document.get_mut("recorded") else {
+        panic!("a recorded file holds its header");
+    };
+    header.insert("rows", Value::Array(vec![Value::String(name.into())]));
+    Value::Object(document)
+}
+
+/// `control` is the replay's negative control on the refusing row `name`: the row passes as
+/// recorded, a recorded exit status of 0 fails it at the exit status, and a recorded report
+/// with its refusals removed, or its crash where it holds no refusal, fails it at the refusal's
+/// identity.
+pub(super) fn control(seam: &dyn Seam, command: &str, recorded: &str, name: &str) {
+    let recorded = document(recorded);
+    assert_eq!(
+        replayed(seam, command, &single(&recorded, name, |_| {})),
+        Ok(1)
+    );
+    let passing = single(&recorded, name, |result| {
+        assert_ne!(
+            result.get("code"),
+            Some(&Value::Integer(0u64.into())),
+            "{name} refuses"
+        );
+        result.insert("code", Value::Integer(0u64.into()));
+    });
+    let failure = replayed(seam, command, &passing).unwrap_err();
+    assert!(
+        failure.starts_with(&format!("{name}: the exit status is ")),
+        "{failure}"
+    );
+    let emptied = single(&recorded, name, |result| {
+        let Some(Value::String(stdout)) = result.get("stdout") else {
+            panic!("{name} holds its standard output");
+        };
+        let report = json::parse(stdout.to_str().expect("the report is UTF-8"));
+        let Ok(Value::Object(mut report)) = report else {
+            panic!("{name} prints a report");
+        };
+        if matches!(report.get("refusals"), Some(Value::Array(refusals)) if !refusals.is_empty()) {
+            report.insert("refusals", Value::Array(Vec::new()));
+        } else {
+            report
+                .remove("crash")
+                .unwrap_or_else(|| panic!("{name} holds a refusal or a crash"));
+        }
+        let stdout = json::line_sorted(&Value::Object(report)) + "\n";
+        result.insert("stdout", Value::String(stdout.into()));
+    });
+    let failure = replayed(seam, command, &emptied).unwrap_err();
+    assert!(
+        failure.starts_with(&format!("{name}: the refusal's identity is ")),
+        "{failure}"
+    );
+}
+
+/// `tampered` is the document `recorded` after `edit` changed it.
+fn tampered(recorded: &str, edit: impl FnOnce(&mut Object)) -> Value {
+    let Value::Object(mut document) = document(recorded) else {
+        panic!("a recorded file holds an object");
+    };
+    edit(&mut document);
+    Value::Object(document)
+}
+
+fn header(document: &mut Object) -> &mut Object {
+    match document.get_mut("recorded") {
+        Some(Value::Object(header)) => header,
+        _ => panic!("a recorded file holds its header"),
+    }
+}
+
+fn rows(document: &mut Object) -> &mut Vec<Value> {
+    match document.get_mut("rows") {
+        Some(Value::Array(rows)) => rows,
+        _ => panic!("a recorded file holds its rows"),
+    }
+}
+
+/// `refused_stated` is the first row of `document` that states a difference from a nonzero exit
+/// of the script.
+fn refused_stated(document: &mut Object) -> &mut Object {
+    let refuses = |row: &Object| {
+        let code = match row.get("script") {
+            Some(Value::Object(script)) => script.get("code").map(json::line),
+            _ => None,
+        };
+        row.get("stated").is_some() && code.is_some_and(|code| code != "0")
+    };
+    rows(document)
+        .iter_mut()
+        .find_map(|row| match row {
+            Value::Object(row) if refuses(row) => Some(row),
+            _ => None,
+        })
+        .expect("the document states a difference on a refusing row")
+}
+
+/// `refusing` holds that [`replayed`] refuses each form of `recorded`, a document of `command`,
+/// that it cannot vouch for: another script blob, interpreter or command, a listed row that is
+/// absent, a row that is not listed, a result without one of its four members, a stated
+/// difference between equal results or from a refusal to a pass, and no row.
+pub(super) fn refusing(seam: &dyn Seam, command: &str, recorded: &str) {
+    let tampered = |edit: &dyn Fn(&mut Object)| tampered(recorded, edit);
+    let Value::Object(mut first) = document(recorded) else {
+        panic!("a recorded file holds an object");
+    };
+    let first = match rows(&mut first).first() {
+        Some(Value::Object(row)) => json::line(row.get("name").expect("a row holds its name")),
+        _ => panic!("a recorded file holds a row"),
+    };
+    let first = first.trim_matches('"');
+    let refused = |document: Value| replayed(seam, command, &document).unwrap_err();
+    let blob = "0".repeat(40);
+    let other_script = tampered(&|document| {
+        header(document).insert("script", Value::String(blob.as_str().into()))
+    });
+    assert_eq!(
+        refused(other_script),
+        format!("wrong provenance: script is \"{blob}\", not {SCRIPT:?}")
+    );
+    let other_python =
+        tampered(&|document| header(document).insert("python", Value::String("3.12.1".into())));
+    assert_eq!(
+        refused(other_python),
+        format!("wrong provenance: python is \"3.12.1\", not {PYTHON:?}")
+    );
+    let unnamed = tampered(&|document| {
+        header(document).remove("script");
+    });
+    assert_eq!(
+        refused(unnamed),
+        format!("wrong provenance: script is , not {SCRIPT:?}")
+    );
+    assert_eq!(
+        replayed(seam, "another", &document(recorded)).unwrap_err(),
+        format!("wrong provenance: command is \"{command}\", not \"another\"")
+    );
+    let dropped = tampered(&|document| {
+        rows(document).pop();
+    });
+    assert!(refused(dropped).starts_with("missing row: "));
+    let unlisted = tampered(&|document| {
+        let mut extra = rows(document)[0].clone();
+        if let Value::Object(extra) = &mut extra {
+            extra.insert("name", Value::String("a row of no list".into()));
+        }
+        rows(document).push(extra);
+    });
+    assert_eq!(refused(unlisted), "the row a row of no list is not listed");
+    for output in ["code", "stdout", "stderr", "written"] {
+        let cut = tampered(&|document| {
+            let Some(Value::Object(row)) = rows(document).first_mut() else {
+                panic!("a row is an object");
+            };
+            let Some(Value::Object(script)) = row.get_mut("script") else {
+                panic!("a row holds the script's result");
+            };
+            script.remove(output).expect("the result holds each output");
+        });
+        assert!(
+            refused(cut).starts_with(&format!("missing output: {first} holds no {output}")),
+            "{output}"
+        );
+    }
+    let equal = tampered(&|document| {
+        let row = refused_stated(document);
+        let script = row
+            .get("script")
+            .expect("a row holds the script's result")
+            .clone();
+        let Some(Value::Object(stated)) = row.get_mut("stated") else {
+            panic!("a stated difference is an object");
+        };
+        stated.insert("tool", script);
+    });
+    assert!(refused(equal).ends_with(" states a difference between two equal results"));
+    let passing = tampered(&|document| {
+        let Some(Value::Object(stated)) = refused_stated(document).get_mut("stated") else {
+            panic!("a stated difference is an object");
+        };
+        let Some(Value::Object(tool)) = stated.get_mut("tool") else {
+            panic!("a stated difference holds the tool's result");
+        };
+        tool.insert("code", Value::Integer(0u64.into()));
+    });
+    assert!(refused(passing).ends_with(" states a difference that turns a refusal into a pass"));
+    let empty = tampered(&|document| {
+        rows(document).clear();
+        header(document).insert("rows", Value::Array(Vec::new()));
+    });
+    assert_eq!(refused(empty), "no case: the document lists no row");
+}

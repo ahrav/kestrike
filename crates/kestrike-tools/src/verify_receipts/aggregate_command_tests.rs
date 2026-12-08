@@ -183,3 +183,60 @@ fn an_artifact_s_name_that_is_no_utf_8_is_written_with_its_byte_escaped() {
         "{others}"
     );
 }
+
+/// `copied_top` makes a scratch checkout of the inventory, registry and catalog this crate's
+/// checkout commits, the inventory with its member `baseline` removed where `unbased`.
+fn copied_top(scratch: &Scratch, unbased: bool) -> PathBuf {
+    let top = scratch.0.join(if unbased { "unbased" } else { "based" });
+    for path in [
+        "scripts/test-inventory.json",
+        "scripts/test-registry.json",
+        "verification/obligations.json",
+    ] {
+        let target = top.join(path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let mut text = fs::read_to_string(checkout().join(path)).unwrap();
+        if unbased && path == "scripts/test-inventory.json" {
+            let Ok(Value::Object(mut inventory)) = json::parse(&text) else {
+                panic!("the inventory is an object");
+            };
+            assert!(inventory.remove("baseline").is_some());
+            text = json::line(&Value::Object(inventory));
+        }
+        fs::write(target, text).unwrap();
+    }
+    top
+}
+
+/// A selector refusal of the checkout's inventory ends the command with exit 1, nothing on
+/// standard output and the refusal's line on standard error. The control arm runs the same
+/// copies with the inventory's baseline kept, which the selector reads past to a document on
+/// standard output.
+#[test]
+fn a_refused_inventory_ends_the_command_with_exit_1_and_the_refusal_on_standard_error() {
+    let scratch = Scratch::new("aggregate-command");
+    let lanes = scratch.0.join("lanes");
+    fs::create_dir_all(&lanes).unwrap();
+    let [revision, run, attempt] = ["r1", "77", "2"].map(|text| Value::String(text.into()));
+    let expected = Expected {
+        revision: &revision,
+        run: &run,
+        attempt: &attempt,
+    };
+    let ran = |top: &Path| commanded(top, &lanes, "pull_request", expected, None, &mut Honest);
+    let refused = ran(&copied_top(&scratch, true));
+    assert_eq!((refused.code, refused.stdout.as_str()), (1, ""));
+    assert!(
+        refused.stderr.starts_with("select_tests.Refusal: ") && refused.stderr.ends_with('\n'),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(refused.stderr.lines().count(), 1, "{}", refused.stderr);
+    let control = ran(&copied_top(&scratch, false));
+    assert!(!control.stdout.is_empty(), "{}", control.stderr);
+    assert!(
+        !control.stderr.starts_with("select_tests."),
+        "{}",
+        control.stderr
+    );
+}

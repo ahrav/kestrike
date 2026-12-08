@@ -145,7 +145,7 @@ fn artifacts(lanes: &Path) -> Result<Vec<PathBuf>, Fault> {
     let mut found = Vec::new();
     for entry in listing {
         let path = entry.map_err(|error| Fault::system(&lanes, &error))?.path();
-        if std::fs::metadata(&path).is_ok_and(|status| status.is_dir()) {
+        if ownership::is_dir(&path)? {
             found.push(path);
         }
     }
@@ -163,6 +163,23 @@ fn limit_of(left: Duration) -> Option<Limit> {
     let seconds = seconds.min(u64::from(REJUDGE.seconds()));
     let seconds = NonZeroU32::new(u32::try_from(seconds).ok()?)?;
     Some(Limit::new(seconds, REJUDGE.bytes()))
+}
+
+/// `allowed` is a child's exact share of `left`, the aggregate's time left: the smaller of
+/// [`REJUDGE`]'s seconds and `left`.
+fn allowed(left: Duration) -> Duration {
+    left.min(Duration::from_secs(u64::from(REJUDGE.seconds())))
+}
+
+/// `late` is the reason of a child for `what` that ended past `allowed`, its share of the
+/// aggregate's time, with the share in seconds rounded half to even.
+fn late(what: &Text, allowed: Duration) -> Text {
+    text!(
+        what,
+        " ran past ",
+        format!("{:.0}", allowed.as_secs_f64()),
+        " s"
+    )
 }
 
 /// `ran_out` is the refusal's reason for work the aggregate reached with no time left.
@@ -277,12 +294,18 @@ pub fn aggregate(
     let mut refused: Vec<(Text, Text)> = Vec::new();
     for evidence in artifacts(lanes)? {
         let name = name_of(&evidence);
-        let Some(limit) = limit_of(ends.saturating_sub(children.elapsed())) else {
+        let left = ends.saturating_sub(children.elapsed());
+        let Some(limit) = limit_of(left) else {
             refused.push((name, ran_out("the artifact was read")));
             continue;
         };
+        let what = text!("reading ", name);
+        let began = children.elapsed();
         let read = match children.read(&evidence, limit) {
-            Ok(document) => Artifact::of(&text!("reading ", name), document),
+            _ if children.elapsed().saturating_sub(began) > allowed(left) => {
+                Artifact::Refused(late(&what, allowed(left)))
+            }
+            Ok(document) => Artifact::of(&what, document),
             Err(crash) => Artifact::Refused(crash.sentence().clone()),
         };
         let (receipt, mut codes) = match read {
@@ -443,11 +466,16 @@ fn rejudged(
     evidence: &Path,
 ) -> Vec<Text> {
     let unbound = || vec![Text::from("unbound-input")];
-    let Some(limit) = limit_of(ends.saturating_sub(children.elapsed())) else {
+    let left = ends.saturating_sub(children.elapsed());
+    let Some(limit) = limit_of(left) else {
         return unbound();
     };
-    children
-        .judge(receipt, evidence, limit)
+    let began = children.elapsed();
+    let judged = children.judge(receipt, evidence, limit);
+    if children.elapsed().saturating_sub(began) > allowed(left) {
+        return unbound();
+    }
+    judged
         .ok()
         .and_then(|refusals| codes_of(&refusals))
         .unwrap_or_else(unbound)
