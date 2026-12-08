@@ -6,6 +6,7 @@
 pub const RUN_TABLE: &[&str] = &[
     "coverage",
     "fill",
+    "mint",
     "prefix",
     "put",
 ];
