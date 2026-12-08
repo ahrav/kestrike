@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, DirBuilder};
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -58,15 +58,6 @@ const TOP_FILES: [&str; 8] = [
     "tlc.exit",
     "tlc.txt",
     "results.json",
-];
-/// The entries of the checkout a scratch top copies: the registry, the models, and the committed files
-/// a receipt binds.
-const TOP_ENTRIES: [&str; 5] = [
-    "verification/tlc/expected.json",
-    "tla",
-    "scripts/test-inventory.json",
-    "scripts/test-registry.json",
-    "verification/obligations.json",
 ];
 
 /// [`checkout`] reads the registry, the cases, the committed models and each case's retained inputs
@@ -313,7 +304,7 @@ fn result(checkout: &Checkout, case: &Case) -> (Value, BTreeMap<String, Vec<u8>>
 /// removes its tree.
 pub(crate) struct Fixture {
     root: PathBuf,
-    /// The top the tool starts on: the checkout's, or a scratch top of [`Fixture::scratch_top`].
+    /// The top the tool starts on.
     pub(crate) top: PathBuf,
     pub(crate) evidence: PathBuf,
     pub(crate) profile: String,
@@ -573,24 +564,6 @@ impl Fixture {
         file("results.json", json::line(&results).as_bytes());
     }
 
-    /// `scratch_top` copies [`TOP_ENTRIES`] of the checkout into a new top `<root>/<name>`, writes there
-    /// the registry that `change` makes of the checkout's, and returns the top's path.
-    pub(crate) fn scratch_top(&self, name: &str, change: impl FnOnce(&mut Value)) -> PathBuf {
-        let mut registry = checkout().registry.clone();
-        change(&mut registry);
-        self.scratch_top_text(name, &json::line(&registry))
-    }
-
-    /// `scratch_top_text` is [`Fixture::scratch_top`] with the registry file's text `registry`.
-    pub(crate) fn scratch_top_text(&self, name: &str, registry: &str) -> PathBuf {
-        let top = self.root.join(name);
-        for entry in TOP_ENTRIES {
-            copied(&checkout().top.join(entry), &top.join(entry));
-        }
-        fs::write(top.join(REGISTRY), registry).expect("the registry copy is written");
-        top
-    }
-
     /// `scratch` is the path `<root>/<name>`, which the fixture's drop removes with its root.
     pub(crate) fn scratch(&self, name: &str) -> PathBuf {
         self.root.join(name)
@@ -716,11 +689,6 @@ impl std::fmt::Display for Ran {
 /// `wait`, and panics.
 pub(crate) fn ran(command: &mut Command) -> Ran {
     finished(command, Stdio::piped())
-}
-
-/// `ran_into` is [`ran`] with standard output on `out`; the returned `stdout` is empty.
-pub(crate) fn ran_into(command: &mut Command, out: File) -> Ran {
-    finished(command, Stdio::from(out))
 }
 
 fn drained(stream: Option<impl Read + Send + 'static>) -> Option<JoinHandle<Vec<u8>>> {
@@ -858,8 +826,4 @@ pub(crate) fn object(members: Vec<(&str, Value)>) -> Value {
         object.insert(key, value);
     }
     Value::Object(object)
-}
-
-pub(crate) fn listed(items: &[&str]) -> String {
-    python::repr(&texts(items))
 }

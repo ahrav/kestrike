@@ -290,13 +290,18 @@ fn no_registered_case_holds_a_line_break_other_than_lf() {
     let source = top().join("tla");
     for (case, files) in retained_inputs() {
         for (file, data) in files {
-            assert_eq!(held(&data), [], "{case}: {file}");
+            assert_eq!(held(&data), Vec::<char>::new(), "{case}: {file}");
         }
     }
     for case in super::super::cases() {
         for name in [&case.base, &case.target] {
             let committed = String::from_utf8(fs::read(source.join(name)).unwrap()).unwrap();
-            assert_eq!(held(&committed), [], "{}: {name}", case.name);
+            assert_eq!(
+                held(&committed),
+                Vec::<char>::new(),
+                "{}: {name}",
+                case.name
+            );
         }
     }
     assert_eq!(
