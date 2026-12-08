@@ -122,6 +122,18 @@ fn a_recording_s_script_blobs_are_held_to_the_bytes_given_for_their_paths() {
         script_blobs_hold(&doc, &[("b.py", script)]),
         Err("recorded.blobs names no b.py".into())
     );
+    let second = b"import json\n";
+    let (first_id, second_id) = (blob_id::<sha1::Sha1>(script), blob_id::<sha1::Sha1>(second));
+    let two = format!(
+        r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{{"a.py":"{first_id}","b.py":"{second_id}"}}}}}}"#
+    );
+    let both: [(&str, &[u8]); 2] = [("a.py", script), ("b.py", second)];
+    assert_eq!(script_blobs_hold(&two, &both), Ok(()));
+    let moved: [(&str, &[u8]); 2] = [("a.py", script), ("b.py", script)];
+    assert_eq!(
+        script_blobs_hold(&two, &moved),
+        Err(format!("b.py is blob {first_id}, recorded {second_id}"))
+    );
 }
 
 pub(super) fn unmutated(case: &Case) -> Result<Case, Refusal> {
