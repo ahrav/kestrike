@@ -20,10 +20,11 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -33,7 +34,7 @@ use crate::kani::judge::judge_sources;
 use crate::kani::run::Clock;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::restart::bounded;
+use crate::restart::{bounded, passes_under, rerun, started_again};
 use crate::tools::judge_kani::NAME;
 
 const COMMIT: &str = "db18ff4326c17afd40a04306a15c3aaf24d5a175";
@@ -329,9 +330,41 @@ fn path_of(places: &Places, key: &str) -> PathBuf {
     Path::new(root).join(below)
 }
 
+/// `executable` creates the file at `path` with `bytes` and then sets `mode`. A writer child
+/// holds the file's one descriptor for writing and has exited when `executable` returns, so a
+/// child that another thread of the test process forks inherits no such descriptor and a later
+/// `execve` of the file avoids `ETXTBSY` from an inherited writer descriptor. `executable` calls
+/// `forked` after `write_all` returns and before `wait_with_output`.
+fn executable(path: &Path, bytes: &[u8], mode: u32, forked: &dyn Fn()) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "set -C; cat > \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the writer starts");
+    let sent = writer
+        .stdin
+        .take()
+        .expect("the writer's standard input is a pipe")
+        .write_all(bytes);
+    forked();
+    let output = writer.wait_with_output().expect("the writer is reaped");
+    assert!(
+        sent.is_ok() && output.status.success(),
+        "{} is not written: {sent:?}, {}: {}",
+        path.display(),
+        output.status,
+        shown(&output.stderr)
+    );
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+}
+
 /// `placed` applies a row's changes: it removes each entry recorded as null, a directory's
 /// entries before the directory, then makes each recorded entry, a directory before its entries.
-fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places) {
+/// It writes a file with an execute bit through [`executable`], with `forked`.
+fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places, forked: &dyn Fn()) {
     let present = |path: &Path| fs::symlink_metadata(path).ok();
     for (key, _) in edits.iter().rev().filter(|(_, entry)| entry.is_none()) {
         let path = path_of(places, key);
@@ -369,6 +402,9 @@ fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places) {
             }
             Entry::Link(target) => {
                 symlink(OsString::from_vec(target.clone()), &path).expect("the link is made");
+            }
+            Entry::File { mode, bytes } if mode & 0o111 != 0 => {
+                executable(&path, bytes, *mode, forked);
             }
             Entry::File { mode, bytes } => {
                 let mut file = OpenOptions::new()
@@ -411,7 +447,9 @@ fn git(top: &str, args: &[&str]) -> String {
 
 /// `Case` owns one case's scratch directory: `top`, a checkout that holds the head's `top` as
 /// one commit with the judge's hashed sources beside it as untracked files, and the path `base`,
-/// which the first row's changes make.
+/// which the first row's changes make. The scratch path holds ASCII letters, digits, spaces,
+/// `/`, `.`, `_` and `-` alone: each of them reads the same as a byte, inside a JSON string and
+/// inside a quoted path, the forms in which a recorded text holds a mark.
 struct Case {
     places: Places,
     _scratch: Scratch,
@@ -421,11 +459,11 @@ impl Case {
     fn new() -> Self {
         let scratch = Scratch::new("kani-replay");
         let root = scratch.0.to_str().expect("a UTF-8 scratch path").to_owned();
-        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte);
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b" /._-".contains(&byte);
         assert!(
             root.bytes().all(plain),
             "the scratch directory {root} holds a byte that a JSON text or a quoted path writes in \
-             another form; set TMPDIR to a path of ASCII letters, digits, '.', '_' and '-'"
+             another form; set TMPDIR to a path of ASCII letters, digits, spaces, '.', '_' and '-'"
         );
         let top = format!("{root}/top");
         let files =
@@ -1132,7 +1170,7 @@ fn row_replayed(row: &Object, places: &Places) -> Checked<Vec<u8>> {
             "the row was recorded from another blob than {SCRIPT}"
         ));
     }
-    placed(&entries(member(row, "edits")?, places)?, places);
+    placed(&entries(member(row, "edits")?, places)?, places, &|| ());
     if let Some(added) = row.get("add") {
         for path in list(added)? {
             git(&places.top, &["add", "--", text(path)?]);
@@ -1159,12 +1197,62 @@ fn case_rows(case: &str) -> Vec<&'static Object> {
         .collect()
 }
 
-/// `replayed` runs `rows` in order in one new scratch directory and returns their count. It
+/// `masked` runs `work` on a thread of its own. The thread takes a file system context of its
+/// own, which holds its umask, and sets that umask to `mask`, so `work` and each child it starts
+/// run under `mask` whatever the test process's umask is. A panic of `work` resumes on the
+/// caller.
+fn masked<T: Send>(mask: libc::mode_t, work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let run = || {
+            // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+            // its own umask.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+            assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+            // SAFETY: `umask` takes no pointer and sets the mask of this thread's context.
+            unsafe { libc::umask(mask) };
+            work()
+        };
+        let ended = scope.spawn(run).join();
+        ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+const ALONE: &str = "KANI_REPLAY_ALONE";
+
+/// `alone` returns true in the process that replays the case `name`. In the process the test
+/// run started, the parent clears inherited `GIT_*` variables from the child environment, sets
+/// `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1` there, reruns only `name` and
+/// returns false once that child has passed. The rows of both seams start Git in the child's
+/// environment.
+fn alone(name: &str) -> bool {
+    if started_again(ALONE).is_some() {
+        return true;
+    }
+    let mut again = Command::new(std::env::current_exe().expect("the test executable"));
+    for (variable, _) in std::env::vars_os() {
+        if variable.as_encoded_bytes().starts_with(b"GIT_") {
+            again.env_remove(variable);
+        }
+    }
+    again
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    rerun(again, module_path!(), name, ALONE);
+    false
+}
+
+/// `replayed` runs `rows` in order in one new scratch directory, under a umask of 022, and
+/// returns `(rows.len(), counts)`, where `counts` lists `(number, occurrences)` pairs in
+/// ascending order of the numbers returned by `row_replayed`. It
 /// returns an error for an empty list, for a row whose name differs from `{case}/{n}`, where
 /// `n` is its one-based position, or for the first row that [`row_replayed`] rejects. If any row
 /// has the seam `command`, [`Case::with_launcher`] creates the launcher in that directory's
 /// checkout ahead of the first row.
 fn replayed(case: &str, rows: &[&Object]) -> Checked<Tally> {
+    masked(0o022, || replayed_here(case, rows))
+}
+
+fn replayed_here(case: &str, rows: &[&Object]) -> Checked<Tally> {
     if rows.is_empty() {
         return Err(format!("the document holds no row of {case}"));
     }
@@ -1202,8 +1290,14 @@ const COMMAND_CASES: [Listed; 9] = [
     ("command_record", 10, &[]),
 ];
 
+const COMMAND_CASE: &str = "the_tool_started_by_its_command_line_gives_each_recorded_result";
+
 #[test]
 fn the_tool_started_by_its_command_line_gives_each_recorded_result() {
+    LazyLock::force(&BUILT);
+    if !alone(COMMAND_CASE) {
+        return;
+    }
     let found: Vec<(&str, Checked<Tally>)> = COMMAND_CASES
         .iter()
         .map(|(case, _, _)| (*case, replayed(case, &case_rows(case))))
@@ -1219,6 +1313,10 @@ fn the_tool_started_by_its_command_line_gives_each_recorded_result() {
 /// the replay at that row with the status or the line the started tool gave.
 #[test]
 fn a_command_row_whose_recorded_result_is_altered_fails_the_replay() {
+    LazyLock::force(&BUILT);
+    if !alone("a_command_row_whose_recorded_result_is_altered_fails_the_replay") {
+        return;
+    }
     let case = "command_cases";
     let rows = case_rows(case);
     let (printed, refused) = (rows[0], rows[1]);
@@ -1247,6 +1345,9 @@ macro_rules! replays {
         $(
             #[test]
             fn $name() {
+                if !alone(stringify!($name)) {
+                    return;
+                }
                 assert_eq!(replayed($case, &case_rows($case)), Ok(($count, vec![$(($number, $rows)),*])));
             }
         )*
@@ -1330,6 +1431,9 @@ fn refusal(replayed: Checked<Tally>) -> String {
 
 #[test]
 fn the_runner_refuses_no_rows_a_missing_row_a_missing_output_and_another_provenance() {
+    if !alone("the_runner_refuses_no_rows_a_missing_row_a_missing_output_and_another_provenance") {
+        return;
+    }
     let case = "test_cases_prints_each_profiles_harnesses_in_order";
     let rows = case_rows(case);
     assert_eq!(replayed(case, &rows), Ok((2, Vec::new())));
@@ -1357,6 +1461,9 @@ fn the_runner_refuses_no_rows_a_missing_row_a_missing_output_and_another_provena
 
 #[test]
 fn a_row_whose_recorded_verdict_is_altered_fails_the_replay() {
+    if !alone("a_row_whose_recorded_verdict_is_altered_fails_the_replay") {
+        return;
+    }
     let case = "boundary_an_identity_the_judgment_refuses";
     let rows = case_rows(case);
     let (refused, credited) = (rows[1], rows[5]);
@@ -1383,6 +1490,9 @@ fn a_row_whose_recorded_verdict_is_altered_fails_the_replay() {
 /// fails the replay at that row: the tool still refuses.
 #[test]
 fn a_row_whose_recorded_refusal_is_removed_fails_the_replay() {
+    if !alone("a_row_whose_recorded_refusal_is_removed_fails_the_replay") {
+        return;
+    }
     let case = "boundary_an_identity_the_judgment_refuses";
     let rows = case_rows(case);
     let (refused, credited) = (rows[1], rows[5]);
@@ -1397,4 +1507,114 @@ fn a_row_whose_recorded_refusal_is_removed_fails_the_replay() {
         error.starts_with(&format!("{case}/2: the exit status is 2, recorded 0")),
         "{error}"
     );
+}
+
+/// The tool writes its documents with the mode its umask leaves, and the rows record the modes
+/// of a umask of 022. A caller under a umask of 077 replays the same rows.
+#[test]
+fn the_rows_replay_under_a_caller_whose_umask_is_077() {
+    LazyLock::force(&BUILT);
+    if !alone("the_rows_replay_under_a_caller_whose_umask_is_077") {
+        return;
+    }
+    let cases: [Listed; 2] = [
+        ("test_complete_runs_credit_the_profile", 2, &[(4, 1)]),
+        ("command_judge", 5, &[(4, 4)]),
+    ];
+    for (case, count, taken) in cases {
+        let found = masked(0o077, || replayed(case, &case_rows(case)));
+        assert_eq!(found, Ok((count, taken.to_vec())), "{case}");
+    }
+}
+
+/// `holder` forks a child that closes `release_fd` and keeps the other inherited descriptors
+/// while waiting on `wait_fd`, as a child that another test thread forks keeps them until its
+/// `execve`. The child exits when the returned end of its pipe closes.
+fn holder() -> (libc::pid_t, io::PipeWriter) {
+    let (wait, release) = io::pipe().expect("the pipe is made");
+    let (wait_fd, release_fd) = (wait.as_raw_fd(), release.as_raw_fd());
+    // SAFETY: after `fork`, the child calls `close`, `read` and `_exit`, which are
+    // async-signal-safe, on its inherited descriptors and a byte of its own stack, and reads
+    // `errno` through `last_os_error`, which allocates nothing on this path.
+    let id = unsafe { libc::fork() };
+    if id == 0 {
+        // SAFETY: `close`, `read` and `_exit` are async-signal-safe; `_exit` bypasses the exit
+        // handlers the child inherited.
+        unsafe {
+            libc::close(release_fd);
+            let mut byte = 0u8;
+            while libc::read(wait_fd, (&raw mut byte).cast(), 1) < 0
+                && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+            {}
+            libc::_exit(0);
+        }
+    }
+    assert!(id > 0, "the holder forks: {}", io::Error::last_os_error());
+    (id, release)
+}
+
+#[test]
+fn an_executable_entry_starts_while_a_child_forked_during_its_write_lives() {
+    let scratch = Scratch::new("kani-replay-writer");
+    let root = scratch.0.to_str().expect("a UTF-8 scratch path");
+    let places = Places {
+        base: format!("{root}/base"),
+        top: format!("{root}/top"),
+        revision: String::new(),
+    };
+    let script = Entry::File {
+        mode: 0o755,
+        bytes: b"#!/bin/sh\nexit 7\n".to_vec(),
+    };
+    let edits = BTreeMap::from([
+        ("base".to_owned(), Some(Entry::Directory)),
+        ("base/stand-in".to_owned(), Some(script)),
+    ]);
+    let held = RefCell::new(Vec::new());
+    placed(&edits, &places, &|| held.borrow_mut().push(holder()));
+    let started = Command::new(format!("{root}/base/stand-in"))
+        .stdin(Stdio::null())
+        .status();
+    let held = held.take();
+    assert_eq!(held.len(), 1, "the entry's write forks one holder");
+    for (id, release) in held {
+        drop(release);
+        let mut status = 0;
+        // SAFETY: `waitpid` writes the status into a local of this frame; the holder is a child
+        // of this process that no other call reaps.
+        while unsafe { libc::waitpid(id, &mut status, 0) } != id {
+            let error = io::Error::last_os_error();
+            assert_eq!(error.raw_os_error(), Some(libc::EINTR), "{error}");
+        }
+    }
+    assert_eq!(started.map(|status| status.code()).ok(), Some(Some(7)));
+}
+
+/// A `GIT_DIR` in the test run's environment names another repository to each Git child that
+/// inherits it. [`alone`] removes `GIT_DIR` from the environment before rerunning each case.
+#[test]
+fn a_git_dir_of_the_runner_reaches_no_row() {
+    LazyLock::force(&BUILT);
+    for name in ["rows_of_complete_runs_credit_the_profile", COMMAND_CASE] {
+        passes_under(
+            module_path!(),
+            name,
+            &["GIT_DIR=/nonexistent/elsewhere.git"],
+        );
+    }
+}
+
+#[test]
+fn the_rows_replay_below_a_temporary_directory_whose_name_holds_a_space() {
+    LazyLock::force(&BUILT);
+    let scratch = Scratch::new("kani-replay-space");
+    let spaced = scratch.0.join("a b");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&spaced)
+        .expect("the directory is made");
+    let setting = format!("TMPDIR={}", spaced.display());
+    for name in ["rows_of_complete_runs_credit_the_profile", COMMAND_CASE] {
+        passes_under(module_path!(), name, &[&setting]);
+    }
 }
