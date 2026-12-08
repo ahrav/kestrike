@@ -59,7 +59,10 @@ pub fn int(value: &Value) -> Result<Integer, String> {
             return Err("int() takes a string or a number".to_owned());
         }
     };
-    let refused = || format!("invalid literal for int() with base 10: {}", text.repr());
+    let refused = || {
+        let quoted: String = text.repr().chars().take(200).collect();
+        format!("invalid literal for int() with base 10: {quoted}")
+    };
     let trimmed = text
         .to_str()
         .ok_or_else(refused)?

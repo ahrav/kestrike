@@ -273,6 +273,18 @@ fn int_refuses_a_surrogate_at_an_edge_and_a_string_of_spaces_naming_the_whole_te
 }
 
 #[test]
+fn int_quotes_at_most_200_code_points_of_the_refused_text_s_repr() {
+    let refused = |text: &str| int(&Value::String(Text::from(text))).unwrap_err();
+    let prefix = "invalid literal for int() with base 10: ";
+    let whole = "x".repeat(198);
+    assert_eq!(refused(&whole), format!("{prefix}'{whole}'"));
+    let cut = "x".repeat(199);
+    assert_eq!(refused(&cut), format!("{prefix}'{cut}"));
+    let wide = "\u{e9}".repeat(250);
+    assert_eq!(refused(&wide), format!("{prefix}'{}", "\u{e9}".repeat(199)));
+}
+
+#[test]
 fn repr_and_str_write_values_as_python_writes_the_loaded_objects() {
     let value = |text: &str| parse(text).expect("the value parses");
     #[rustfmt::skip]
