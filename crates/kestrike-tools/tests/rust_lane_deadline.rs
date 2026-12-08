@@ -214,8 +214,8 @@ fn started(command: &mut Command) -> HeldChild {
 }
 
 /// `adopting` makes the shell `command` starts the reaper of its orphaned descendants, so the
-/// shell reaps a member of a group whose leader it reaped and a probe of that group finds it
-/// empty once its last member has exited.
+/// shell reaps a member of a group whose leader it reaped and a scan of the process table finds
+/// the group empty once its last member has exited.
 fn adopting(command: &mut Command) {
     let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
     // SAFETY: between fork and exec the closure calls `prctl`, which is async-signal-safe, reads
@@ -465,7 +465,8 @@ fn a_stop_between_a_leader_s_reap_and_its_drain_kills_the_group_at_once() {
 
 /// `stop_group` sends the leader's group `TERM`, starts its grace timer and waits with `wait -n`
 /// for the leader or the grace timer to exit. If the shell reaps the leader after `TERM` but
-/// before that wait, `kill -0` takes the handler to the `KILL` at once. The `DEBUG` trap pauses
+/// before that wait, `stop_group` reads an empty record for the leader and goes past the wait.
+/// The `DEBUG` trap pauses
 /// the first `stop_group` command after the grace timer starts until the leader exits, then runs
 /// `eval :`. Once `kill -0` finds the leader reaped, `eval :` makes bash read a new command
 /// string, at which bash drops the leader's finished job from its table ahead of the handler's
@@ -758,34 +759,30 @@ fn signals(group: &[(i32, String)]) -> Vec<&str> {
     group.iter().map(|(_, signal)| signal.as_str()).collect()
 }
 
-/// When the limit passes, `deadline --drain` stops the batch's group with one `TERM` and one
-/// `KILL`, and the leader's reap ends the group's cleanup. When the leader exits first, the drain
-/// stops the remaining members and finishes when a probe finds the group empty. If the lane
-/// stops during the limit's stop, it sends the group a second `TERM` ahead of its `KILL`, and no
-/// call to a single id fails: the fired timer, which the shell has reaped, gets no signal.
+/// When the limit passes, `deadline --drain` sends the batch's group one `TERM` while the leader
+/// is alive; the leader is the group's only member, so that `TERM` is the only group call in the
+/// log. When the leader exits first and leaves a member that exits on `TERM`, the drain sends the
+/// group one `TERM`, the only group call in the log. If the lane stops during the limit's stop,
+/// the group receives a second `TERM`; the leader exits once the `sleep 2` of its trap has ended,
+/// which leaves the group empty, and the log records exactly two `TERM` calls. Every call to a
+/// single id succeeds: the fired timer, which the shell has reaped, gets no signal.
 #[test]
 fn each_arm_of_a_drained_deadline_cleans_the_group_once_and_sends_nothing_to_it_once_it_is_empty() {
     let lane = Lane::new();
     let (code, group, single) = deadline_kills(&lane, "1 bash -c 'sleep 60'", false);
     assert_eq!(
         (code, signals(&group)),
-        (Some(124), vec!["-TERM", "-KILL"]),
+        (Some(124), vec!["-TERM"]),
         "{group:?} {single:?}"
     );
     let member = "bash -c 'trap \"exit 0\" TERM; while :; do sleep 0.05; done'";
     let leader = format!("600 bash -c {}", quoted(&format!("{member} & sleep 0.3")));
     let (code, group, single) = deadline_kills(&lane, &leader, false);
     assert_eq!(code, Some(0), "{group:?} {single:?}");
-    let probed = [(0, "-0".to_owned()), (0, "-TERM".to_owned())];
-    assert_eq!(group[..group.len().min(2)], probed, "{group:?}");
-    let empty = group
-        .iter()
-        .position(|(status, signal)| signal == "-0" && *status != 0)
-        .unwrap_or_else(|| panic!("the drain never found the group empty: {group:?}"));
     assert_eq!(
-        group[empty + 1..],
-        [],
-        "the drain signalled a group it had found empty"
+        group,
+        [(0, "-TERM".to_owned())],
+        "the drain sends the group one TERM and nothing once it is empty"
     );
     // `deadline` sends the timer `TERM` and returns at once, so the scan can still list the timer
     // here; the timer's limit is longer than the wait.
@@ -796,16 +793,11 @@ fn each_arm_of_a_drained_deadline_cleans_the_group_once_and_sends_nothing_to_it_
         "a member of the drained group, or the timer, survived"
     );
     // The leader takes two seconds to exit on a `TERM`: the limit passes at one second, and the
-    // lane's stop comes once the limit's `TERM` is logged, so the group gets a second `TERM`
-    // ahead of its `KILL`.
+    // lane's stop comes once the limit's `TERM` is logged, so the group gets a second `TERM`.
     let slow = "1 bash -c \"trap 'sleep 2; exit 0' TERM; while :; do sleep 0.05; done\"";
     let (code, group, single) = deadline_kills(&lane, slow, true);
     assert_eq!(code, Some(143), "{group:?} {single:?}");
-    assert_eq!(
-        signals(&group),
-        ["-TERM", "-TERM", "-KILL"],
-        "{group:?} {single:?}"
-    );
+    assert_eq!(signals(&group), ["-TERM", "-TERM"], "{group:?} {single:?}");
     let failed: Vec<&String> = single
         .iter()
         .filter(|(status, _)| *status != 0)

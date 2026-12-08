@@ -1,3 +1,6 @@
+//! [`run`] checks a role before case supervision. A refusal's end event names the requested role
+//! even when the manifest has no matching entry.
+//!
 //! Each hardware case runs as a child of the caller's process. [`Lane::supervise`] guards the host
 //! with the custody sentinel and the group's marker, starts the case as the leader of a session of its
 //! own, records its readiness and its observations in the observer log, and returns why the case ended
@@ -26,10 +29,14 @@
 
 mod close;
 mod controller;
+mod entry;
+mod environment;
 mod held;
 mod lane;
+mod options;
 mod supervise;
 
 pub use controller::ask;
+pub use entry::{RoleHost, run};
 pub use lane::{Case, Error, Host, Lane, Role};
 pub use supervise::{Ended, Start, Supervised};
