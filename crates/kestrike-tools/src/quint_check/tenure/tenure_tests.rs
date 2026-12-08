@@ -481,8 +481,11 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
 
 #[test]
 fn cases_builds_from_the_rows_it_is_given() {
-    const MADE: &[Replacement] = &[("made old", "made new")];
-    let made = vec![("made old".to_owned(), "made new".to_owned())];
+    const MADE: &[Replacement] = &[("made old", "made new"), ("second old", "second new")];
+    let made: Vec<(String, String)> = MADE
+        .iter()
+        .map(|&(old, new)| (old.to_owned(), new.to_owned()))
+        .collect();
     let mut runs = RUNS.to_vec();
     let unregisters = |run: &&mut Run| run.0 == "midTenureResetUnregisters";
     runs.iter_mut().find(unregisters).unwrap().2 = "madeEnd";
@@ -498,13 +501,13 @@ fn cases_builds_from_the_rows_it_is_given() {
         let case = cases.iter().find(|c| c.fields().name == name);
         case.unwrap().fields().clone()
     };
-    for name in [
-        "tenure-run-reusedAttachmentKey",
-        "tenure-run-midTenureReset-drop-report-2",
-        "tenure-mutant-restart-drops-report-2",
+    for (name, supplied) in [
+        ("tenure-run-reusedAttachmentKey", &made[..]),
+        ("tenure-run-midTenureReset-drop-report-2", &made[..1]),
+        ("tenure-mutant-restart-drops-report-2", &made[..]),
     ] {
-        assert_eq!(named(&built, name).mutations, made, "{name}");
-        assert_ne!(named(&ALL, name).mutations, made, "{name}");
+        assert_eq!(named(&built, name).mutations, supplied, "{name}");
+        assert_ne!(named(&ALL, name).mutations, supplied, "{name}");
     }
     let keeps = "tenure-run-midTenureResetUnregisters-keeps-registration";
     assert!(named(&built, keeps).extra.ends_with(" implies (madeEnd)\n"));
