@@ -568,9 +568,11 @@ and `crates/kestrike-tools/tests/fixture_writers.rs` compares each trace a tool 
 one. For burst, escrow, gate, grace, lookup, marklog, reclaim, register, settle and watchdog, the family files under
 `crates/kestrike-tools/src/quint_check/` read the checked runs from `RECIPES` by position, and their cases compare
 each run's name and recipe with the rows recorded from the Python file, so a row moved in a root, or renamed so
-that its run's name changes, fails them. An edit of `quint/check.py` fails each registered family's cases, and an
-edit of `quint/<family>_check.py` fails that family's, until its `<family>_recorded.json` is recorded again with the
-recorder that the body of [pull request 2108](https://github.com/ahrav/kestrike/pull/2108) gives; an edit of
+that its run's name changes, fails them. An edit of `quint/check.py` fails the cases of each family whose `<family>_recorded.json` the row of
+`crates/kestrike-tools/src/quint_check/` lists as recorded again after a runner edit, and an edit of
+`quint/<family>_check.py` fails that family's, until its `<family>_recorded.json` is recorded again with the
+recorder that the body of [pull request 2108](https://github.com/ahrav/kestrike/pull/2108) gives; the session
+recording is made again with the session recorder that row names; an edit of
 `quint/<family>.qnt` alone needs no new `<family>_recorded.json`; where it changes the witness lines of grace, lookup, reclaim or
 register, the names recording is refreshed as the row of `crates/kestrike-tools/src/quint_check/` says.
 

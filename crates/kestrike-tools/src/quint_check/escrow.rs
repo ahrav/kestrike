@@ -92,11 +92,12 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let reserve = [("VOLUME", RESERVE_VOLUME)];
     let mut cases = vec![forms::typecheck(FAMILY_NAME)?, forms::safety(FAMILY_NAME)?];
     let reserved = [
-        cases[1].clone(),
-        forms::reach(FAMILY_NAME, "witnessPromiseShortByReserve")?,
+        cases[1].fields().clone(),
+        forms::reach(FAMILY_NAME, "witnessPromiseShortByReserve")?
+            .fields()
+            .clone(),
     ];
-    for case in reserved {
-        let mut f = case.fields().clone();
+    for mut f in reserved {
         f.name.push_str("-volume-315");
         f.settings.insert("VOLUME".into(), RESERVE_VOLUME.into());
         cases.push(Case::try_from(f)?);

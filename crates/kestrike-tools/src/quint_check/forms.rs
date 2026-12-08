@@ -224,7 +224,8 @@ pub(super) fn instance(
 
 /// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `<family>Case`.
 /// The model's CRLF and lone CR read as LF before the mutations apply, and `frame` receives the
-/// case's recipe, an empty slice for a case without one.
+/// case's recipe, an empty slice for a case without one. `bindings` stands as given between the
+/// parentheses of the model's import.
 ///
 /// # Errors
 ///
@@ -281,9 +282,12 @@ pub(super) fn bindings(constants: &[(&str, &str)], case: &Case) -> String {
     pairs.join(", ")
 }
 
-/// Each setting keeps the position of a name already present; the result passes [`Case`]'s
-/// validation again.
+/// An empty `settings` returns `case` as given. Otherwise each setting keeps the position of a name
+/// already present, and the result passes [`Case`]'s validation again.
 pub(super) fn settled(case: Case, settings: &[(&str, &str)]) -> Result<Case, Refusal> {
+    if settings.is_empty() {
+        return Ok(case);
+    }
     let mut f = case.fields().clone();
     for &(name, value) in settings {
         f.settings.insert(name.into(), value.into());
