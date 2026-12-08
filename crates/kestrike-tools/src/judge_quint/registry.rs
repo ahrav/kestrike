@@ -24,12 +24,12 @@ pub enum Pinned {
 
 /// The runner's cases in the runner's order, each name once: [`runner_cases`] alone builds one, so
 /// [`check_entries`] and [`shard_cases`] read cases whose names are unique.
-#[derive(Clone, Debug)]
-pub struct RunnerCases<'a>(Vec<&'a Case>);
+#[derive(Clone, Copy, Debug)]
+pub struct RunnerCases<'a>(&'a [Case]);
 
 impl<'a> RunnerCases<'a> {
-    pub fn as_slice(&self) -> &[&'a Case] {
-        &self.0
+    pub fn as_slice(&self) -> &'a [Case] {
+        self.0
     }
 }
 
@@ -55,6 +55,8 @@ fn repeated<'a>(names: impl IntoIterator<Item = &'a Text>) -> Vec<&'a Text> {
         .collect()
 }
 
+/// `outcome` maps `expected` to `ok` or `violation`. For `tlc`, `outcome` follows that word with one
+/// space and the invariant, or the temporal property where the invariant is absent or empty.
 /// A validated `tlc` case names one property, so the property text is never empty there.
 pub fn outcome(case: &Case) -> String {
     let fields = case.fields();
@@ -81,8 +83,8 @@ pub fn counted(case: &Case) -> bool {
 }
 
 /// `entry` writes `outcome` and then `distinct` where `distinct` is given and not `null`, copying
-/// the value as given; [`check_entries`] judges whether it is a positive integer on a [`counted`]
-/// case.
+/// the value as given. [`check_entries`] accepts a `distinct` only on a [`counted`] case, and only
+/// as a positive integer.
 pub fn entry(case: &Case, distinct: Option<&Value>) -> Object {
     let mut entry = Object::new();
     entry.insert("outcome", Value::String(Text::from(outcome(case))));
@@ -105,7 +107,7 @@ pub fn runner_cases(cases: &[Case]) -> Result<RunnerCases<'_>, Error> {
             listed(twice)
         )));
     }
-    Ok(RunnerCases(cases.iter().collect()))
+    Ok(RunnerCases(cases))
 }
 
 /// The registry's member `tests` in the two forms the rules read: a list of names, or an object whose
@@ -201,7 +203,7 @@ pub fn declared_cases<'a>(
         )));
     }
     let declared = declaration.names();
-    let runner: Vec<Text> = cases.0.iter().map(|case| name(case)).collect();
+    let runner: Vec<Text> = cases.0.iter().map(name).collect();
     let runner: BTreeSet<&Text> = runner.iter().collect();
     if declared != runner {
         return Err(tool_failure(format!(
@@ -230,8 +232,8 @@ pub fn check_entries(declared: Option<&Value>, cases: &RunnerCases<'_>) -> Resul
             "the registry declares no cases map".to_owned(),
         ));
     };
-    let runner: Vec<Text> = cases.0.iter().map(|case| name(case)).collect();
-    let runner: BTreeSet<&Text> = runner.iter().collect();
+    let keys: Vec<Text> = cases.0.iter().map(name).collect();
+    let runner: BTreeSet<&Text> = keys.iter().collect();
     let pins: BTreeMap<&Text, &Value> = declared.iter().map(|(name, pin)| (name, pin)).collect();
     let named: BTreeSet<&Text> = pins.keys().copied().collect();
     if named != runner {
@@ -241,9 +243,11 @@ pub fn check_entries(declared: Option<&Value>, cases: &RunnerCases<'_>) -> Resul
             listed(named.difference(&runner).copied())
         )));
     }
-    for case in &cases.0 {
+    for (case, key) in cases.0.iter().zip(&keys) {
         let name = &case.fields().name;
-        let entry = pins[&Text::from(name.as_str())];
+        let entry = *pins
+            .get(key)
+            .expect("the pins' names equal the runner's names");
         let Value::Object(pin) = entry else {
             return Err(tool_failure(format!(
                 "{name}: the registry entry {} is not a mapping",
@@ -329,7 +333,6 @@ pub fn shard_cases<'a>(cases: &RunnerCases<'a>, index: u64) -> Result<Vec<&'a Ca
     let mut selected: Vec<&Case> = cases
         .0
         .iter()
-        .copied()
         .filter(|case| {
             let digest = Sha256::digest(case.fields().name.as_bytes());
             u64::from(digest[digest.len() - 1] % SHARDS) == index
@@ -362,6 +365,9 @@ pub fn mark_blocked(outcomes: Object, registry: &Object) -> Result<Object, Error
             )));
         }
     };
+    if blocked.is_empty() {
+        return Ok(outcomes);
+    }
     let mut members: Vec<(Text, Value)> = outcomes.into_members().collect();
     for (name, gate) in blocked.iter() {
         let Some((_, outcome)) = members.iter_mut().find(|(key, _)| key == name) else {
