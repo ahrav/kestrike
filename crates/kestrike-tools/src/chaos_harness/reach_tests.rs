@@ -709,6 +709,19 @@ fn an_answer_that_cannot_be_written_is_exit_120_with_its_cause() {
     let code = probe("reach", &args, &stand.environ(&[]), &mut Closed, &mut err);
     assert_eq!(code, 120);
     assert_eq!(err, b"reach: cannot write the answer: BrokenPipeError\n");
+    let mut buffered = io::BufWriter::new(Closed);
+    let mut err = Vec::new();
+    let code = probe("reach", &args, &stand.environ(&[]), &mut buffered, &mut err);
+    assert_eq!(
+        code, 120,
+        "a writer that takes the bytes and fails at its flush"
+    );
+    assert_eq!(err, b"reach: cannot write the answer: BrokenPipeError\n");
+    let (_, pending) = buffered.into_parts();
+    assert!(
+        pending.is_ok_and(|answer| !answer.is_empty()),
+        "the buffer held the answer"
+    );
 }
 
 #[test]
