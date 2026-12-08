@@ -1,0 +1,1157 @@
+{
+  "recorded": {
+    "script": "tla/check.py",
+    "blob": "1521b2fd7e6c2be603b87d437dbb395de44a2742",
+    "inputs": {
+      "tla/Device.cfg": "8e5f5a0954ebadcd933d629edb696227d8545d52",
+      "tla/Device.tla": "11e193ac6c217c11c0f40800d01f2b33b4aaa81a",
+      "tla/DeviceMC.tla": "521c842148ee9e278098710f690bafe9863e9f8a",
+      "tla/Identity.cfg": "00d85d35901fa6f8683e956f12bfad719ad750c1",
+      "tla/Identity.tla": "762b59a5e0a599a23a711d342abd67c183e6ad60",
+      "tla/IdentityMC.tla": "229aa627baa7d0349b6807850f347c913ae3fceb",
+      "tla/Lifecycle.cfg": "67dc6cb7c17a60ba9f3cc0d381c2c5d53f5eb13f",
+      "tla/Lifecycle.tla": "878c2b2ad58065730b32920e070ae683cd723037",
+      "tla/LifecycleMC.tla": "beae76383667042410aa4184a0e96f36ad5d6700",
+      "tla/Recovery.cfg": "9a7bed251b63603064f302a529c921d6d6888262",
+      "tla/Recovery.tla": "802e391adb29c5ff1635f686702e0cfb99142a19",
+      "tla/RecoveryMC.tla": "944cbe0ad0b17bbb985848dd9787d8e8688786fd"
+    },
+    "python": "3.9.25",
+    "command": "\"\"\"Record the case runner in a clean checkout under Python 3.9.25 and C.UTF-8.\"\"\"\n\nimport contextlib\nimport dataclasses\nimport hashlib\nimport importlib.util\nimport io\nimport json\nimport locale\nimport os\nfrom pathlib import Path\nimport re\nimport shlex\nimport subprocess\nimport sys\nimport tempfile\n\n\ndef git(*args):\n    return subprocess.check_output([\"git\", *args], text=True).strip()\n\n\nassert sys.version_info[:3] == (3, 9, 25)\nassert locale.setlocale(locale.LC_ALL, \"C.UTF-8\") == \"C.UTF-8\"\nassert not git(\"status\", \"--porcelain=v1\")\nassert not git(\"rev-parse\", \"--show-prefix\")\nscript = Path(\"tla/check.py\").resolve()\nspec = importlib.util.spec_from_file_location(\"case_runner\", script)\nrunner = importlib.util.module_from_spec(spec)\nsys.modules[spec.name] = runner\nspec.loader.exec_module(runner)\nregistered = {case.name: case for case in runner.cases()}\nrows = []\ntrace = \"Error: The behavior up to this point is:\\nState 1: <Initial predicate>\\n\"\n\n\ndef add(name, replacements, after, code, *, sany=None, sany_code=0, files=None):\n    case = dataclasses.replace(registered[name], **replacements)\n    if files is not None:\n        case = runner.Case(**replacements)\n    say = sany if sany is not None else f\"Semantic processing of module {case.module}\\r\\n\"\n    log = case.expected + \"\\n\" + after\n    standin = \"#!/bin/sh\\ncase $5 in\\n  tla2sany.SANY) printf 'SANY args: %s\\\\n' \\\"$*\\\"; printf '%s' \" + shlex.quote(say)\n    standin += f\"; exit {sany_code} ;;\\n  tlc2.TLC) printf '%s' \" + shlex.quote(log) + f\"; exit {code} ;;\\n  *) exit 99 ;;\\nesac\\n\"\n    standin = standin.replace(\"\\x00\", \"'$(printf '\\\\377')'\")\n    with tempfile.TemporaryDirectory(prefix=\"tla-replay-\") as temp:\n        top = Path(temp)\n        output = top / \"out\"\n        output.mkdir()\n        java = top / \"java\"\n        java.write_text(standin, encoding=\"utf-8\")\n        java.chmod(0o700)\n        source = script.parent\n        if files is not None:\n            source = top / \"source\"\n            source.mkdir()\n            for file, text in files.items():\n                (source / file).write_text(text, encoding=\"utf-8\")\n        out = io.StringIO()\n        with contextlib.redirect_stdout(out), contextlib.ExitStack() as restore:\n            path = os.environ[\"PATH\"]\n            restore.callback(os.environ.__setitem__, \"PATH\", path)\n            os.environ[\"PATH\"] = temp + os.pathsep + path\n            try:\n                result = runner.run_case(case, source, output, Path(\"recording.jar\"), 1)\n                result[\"seconds\"] = None\n            except (ValueError, RuntimeError, OSError) as error:\n                sentence = str(error).replace(str(output), \"<output>\")\n                sentence = re.sub(r\"tlc\\.log is not UTF-8 \\([^\\n]*\\); see\", \"tlc.log is not UTF-8 (<decoder>); see\", sentence)\n                result = {\"class\": type(error).__name__, \"sentence\": sentence}\n        directory = output / case.name\n        held = {entry.name: hashlib.sha256(entry.read_bytes()).hexdigest() if entry.suffix == \".tla\" else entry.read_bytes().hex()\n                for entry in sorted(directory.iterdir())}\n        printed = re.sub(r\"(?m)(^PASS .*) \\([0-9.]+s\\)$\", r\"\\1 (<seconds>s)\", out.getvalue())\n    args = [name, replacements, standin, 1] if files is None else [None, dataclasses.asdict(case), standin, 1, files]\n    rows.append(dict(function=\"run_case\", arguments=args, returned=dict(result=result, stdout=printed, files=held)))\n\n\ndef step(number, body, model):\n    return f\"State {number}: <{body} line 1, col 1 to line 1, col 2 of module {model}>\\n\"\n\n\ndef declared(name, after, code=None, replacements=None):\n    case = registered[name]\n    add(name, replacements or {}, after, runner.exit_status(case.expected) if code is None else code)\n\n\nduplicate = \"duplicate-credit\"\ndeclared(duplicate, \"\", 255)\nfor failure in (\"Error: TLC threw an unexpected exception.\",\n                \"Error: Java ran out of memory.  Running Java with a larger memory allocation\",\n                \"Error: This was a Java StackOverflowError. It was probably the result\",\n                \"Error: Evaluating invariant TypeOK failed.\"):\n    declared(duplicate, failure + \"\\n\")\ndeclared(duplicate, trace + step(2, \"CBegin\", \"Lifecycle\"))\ndeclared(duplicate, trace + step(2, \"OData\", \"Lifecycle\"))\ndeclared(\"admit-over-share\", trace + step(2, 'Refuse(1,1,1,\"GET\")', \"Identity\"))\nlose = step(2, \"Lose(2)\", \"Device\")\ndecide = step(3, \"Decide(2)\", \"Device\")\nfor suffix in (\"\", lose + decide, lose + \"State 3: <Decide(2)>\\n\",\n               lose.rstrip(\"\\n\") + decide, lose + decide.replace(\"State 3\", \"Back to state 1\"),\n               lose, lose.replace(\"\\n\", \"\\r\\n\"), lose.replace(\"Lose(2)\", \"Lose(2\\x00)\")):\n    declared(\"DevNoRaceLoss\", trace + suffix)\ndeclared(\"admit-over-share\", \"\", replacements={\"expected\": \"Error: Invariant TypeOK is violated by the initial state:\"})\ndeclared(\"admit-over-share\", \"\", replacements={\"mutation\": (\"    \\\\/ CAttach\\n\", \"    \\\\/ CAttach \\\\/ Tick\\n\")})\n\nfiles = {\"Small.tla\": \"---- MODULE Small ----\\nSpec == TRUE\\nTypeOK == TRUE\\n====\\n\", \"Small.cfg\": \"SPECIFICATION Spec\\nINVARIANT TypeOK\\n\"}\nmade = dataclasses.asdict(runner.Case(\"made\", \"Small.cfg\", \"Small\", \"Small.tla\", (\"Act\",)))\ncovered = \"<Act line 1, col 1 to line 1, col 2 of module Small>: 1:1\\n2 states generated, 1 distinct states found, 0 states left on queue.\\n\"\nfor ref, after, code, sany, source in ((made, covered, 0, None, files), (made, \"\", 0, None, files),\n                                        (made, \"\", 0, \"*** Errors:\\n\", files),\n                                        (made, covered, 4, None, files),\n                                        (dict(made, mutation=(\"MISSING\", \"new\")), \"\", 0, None, files),\n                                        (made, \"\", 0, None, dict(files, **{\"Small.cfg\": \"SPECIFICATION Other\\n\"}))):\n    add(duplicate, ref, after, code, sany=sany, files=source)\nadd(duplicate, made, covered, 0, sany_code=5, files=files)\nadd(duplicate, dict(made, liveness=True), covered, 0, files=files)\ninputs = {path.as_posix(): git(\"hash-object\", path.as_posix()) for path in sorted(Path(\"tla\").iterdir()) if path.suffix in (\".tla\", \".cfg\")}\nhead = dict(script=\"tla/check.py\", blob=git(\"hash-object\", \"tla/check.py\"), inputs=inputs,\n            python=\"3.9.25\", command=Path(__file__).read_text(encoding=\"utf-8\"))\nprint(json.dumps(dict(recorded=head, rows=rows), indent=2))\n"
+  },
+  "rows": [
+    {
+      "function": "run_case",
+      "arguments": [
+        "duplicate-credit",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module LifecycleMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Invariant PublishedComplete is violated.\n'; exit 255 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "duplicate-credit: unexpected TLC outcome or exit 255; see <output>/duplicate-credit/tlc.log"
+        },
+        "stdout": "RUN  duplicate-credit\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "c596e9b7c0fcf257dd2fac8c005bff59d9023575014eb681cf6e89d8f3a01702",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a204f6e6520505554206f662074776f20667261676d656e747320696e746f206f6e65207061796c6f61642072616e676520706c757320746865206865616465722c20616e64206f6e650a5c2a20474554206f662074776f207265616420636f6d6d616e64732c2077697468206576657279206661756c7420746865206361736520656e61626c65732e0a434f4e5354414e54530a202020204672616773203d207b312c20327d0a2020202052616e676573203d207b302c20317d0a20202020436f766572203c2d204f6e6552616e67650a2020202057696e646f77203d20310a202020204368756e6b73203d20320a202020204168656164203d20310a20202020436f6e666c69637473203d2046414c53450a20202020537563636573736f72203d2046414c53450a202020204c6f7373203d2046414c53450a20202020457870697279203d2046414c53450a2020202057726974654661756c7473203d20545255450a2020202053746f7073203d2046414c53450a20202020556e70726f76656e203d2046414c53450a20202020446561646c696e6573203d20545255450a20202020476574203d2046414c53450a53504543494649434154494f4e20537065630a50524f504552545920436c6f736564497346696e616c0a494e56415249414e545320547970654f4b205075626c6973686564436f6d706c6574650a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204c6966656379636c654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204c6966656379636c654d430a",
+          "tlc.log": "4572726f723a20496e76617269616e74205075626c6973686564436f6d706c6574652069732076696f6c617465642e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "duplicate-credit",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module LifecycleMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Invariant PublishedComplete is violated.\nError: TLC threw an unexpected exception.\n'; exit 12 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "duplicate-credit: unexpected TLC outcome or exit 12; see <output>/duplicate-credit/tlc.log"
+        },
+        "stdout": "RUN  duplicate-credit\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "c596e9b7c0fcf257dd2fac8c005bff59d9023575014eb681cf6e89d8f3a01702",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a204f6e6520505554206f662074776f20667261676d656e747320696e746f206f6e65207061796c6f61642072616e676520706c757320746865206865616465722c20616e64206f6e650a5c2a20474554206f662074776f207265616420636f6d6d616e64732c2077697468206576657279206661756c7420746865206361736520656e61626c65732e0a434f4e5354414e54530a202020204672616773203d207b312c20327d0a2020202052616e676573203d207b302c20317d0a20202020436f766572203c2d204f6e6552616e67650a2020202057696e646f77203d20310a202020204368756e6b73203d20320a202020204168656164203d20310a20202020436f6e666c69637473203d2046414c53450a20202020537563636573736f72203d2046414c53450a202020204c6f7373203d2046414c53450a20202020457870697279203d2046414c53450a2020202057726974654661756c7473203d20545255450a2020202053746f7073203d2046414c53450a20202020556e70726f76656e203d2046414c53450a20202020446561646c696e6573203d20545255450a20202020476574203d2046414c53450a53504543494649434154494f4e20537065630a50524f504552545920436c6f736564497346696e616c0a494e56415249414e545320547970654f4b205075626c6973686564436f6d706c6574650a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204c6966656379636c654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204c6966656379636c654d430a",
+          "tlc.log": "4572726f723a20496e76617269616e74205075626c6973686564436f6d706c6574652069732076696f6c617465642e0a4572726f723a20544c4320746872657720616e20756e657870656374656420657863657074696f6e2e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "duplicate-credit",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module LifecycleMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Invariant PublishedComplete is violated.\nError: Java ran out of memory.  Running Java with a larger memory allocation\n'; exit 12 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "duplicate-credit: unexpected TLC outcome or exit 12; see <output>/duplicate-credit/tlc.log"
+        },
+        "stdout": "RUN  duplicate-credit\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "c596e9b7c0fcf257dd2fac8c005bff59d9023575014eb681cf6e89d8f3a01702",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a204f6e6520505554206f662074776f20667261676d656e747320696e746f206f6e65207061796c6f61642072616e676520706c757320746865206865616465722c20616e64206f6e650a5c2a20474554206f662074776f207265616420636f6d6d616e64732c2077697468206576657279206661756c7420746865206361736520656e61626c65732e0a434f4e5354414e54530a202020204672616773203d207b312c20327d0a2020202052616e676573203d207b302c20317d0a20202020436f766572203c2d204f6e6552616e67650a2020202057696e646f77203d20310a202020204368756e6b73203d20320a202020204168656164203d20310a20202020436f6e666c69637473203d2046414c53450a20202020537563636573736f72203d2046414c53450a202020204c6f7373203d2046414c53450a20202020457870697279203d2046414c53450a2020202057726974654661756c7473203d20545255450a2020202053746f7073203d2046414c53450a20202020556e70726f76656e203d2046414c53450a20202020446561646c696e6573203d20545255450a20202020476574203d2046414c53450a53504543494649434154494f4e20537065630a50524f504552545920436c6f736564497346696e616c0a494e56415249414e545320547970654f4b205075626c6973686564436f6d706c6574650a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204c6966656379636c654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204c6966656379636c654d430a",
+          "tlc.log": "4572726f723a20496e76617269616e74205075626c6973686564436f6d706c6574652069732076696f6c617465642e0a4572726f723a204a6176612072616e206f7574206f66206d656d6f72792e202052756e6e696e67204a61766120776974682061206c6172676572206d656d6f727920616c6c6f636174696f6e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "duplicate-credit",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module LifecycleMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Invariant PublishedComplete is violated.\nError: This was a Java StackOverflowError. It was probably the result\n'; exit 12 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "duplicate-credit: unexpected TLC outcome or exit 12; see <output>/duplicate-credit/tlc.log"
+        },
+        "stdout": "RUN  duplicate-credit\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "c596e9b7c0fcf257dd2fac8c005bff59d9023575014eb681cf6e89d8f3a01702",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a204f6e6520505554206f662074776f20667261676d656e747320696e746f206f6e65207061796c6f61642072616e676520706c757320746865206865616465722c20616e64206f6e650a5c2a20474554206f662074776f207265616420636f6d6d616e64732c2077697468206576657279206661756c7420746865206361736520656e61626c65732e0a434f4e5354414e54530a202020204672616773203d207b312c20327d0a2020202052616e676573203d207b302c20317d0a20202020436f766572203c2d204f6e6552616e67650a2020202057696e646f77203d20310a202020204368756e6b73203d20320a202020204168656164203d20310a20202020436f6e666c69637473203d2046414c53450a20202020537563636573736f72203d2046414c53450a202020204c6f7373203d2046414c53450a20202020457870697279203d2046414c53450a2020202057726974654661756c7473203d20545255450a2020202053746f7073203d2046414c53450a20202020556e70726f76656e203d2046414c53450a20202020446561646c696e6573203d20545255450a20202020476574203d2046414c53450a53504543494649434154494f4e20537065630a50524f504552545920436c6f736564497346696e616c0a494e56415249414e545320547970654f4b205075626c6973686564436f6d706c6574650a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204c6966656379636c654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204c6966656379636c654d430a",
+          "tlc.log": "4572726f723a20496e76617269616e74205075626c6973686564436f6d706c6574652069732076696f6c617465642e0a4572726f723a2054686973207761732061204a61766120537461636b4f766572666c6f774572726f722e204974207761732070726f6261626c792074686520726573756c740a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "duplicate-credit",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module LifecycleMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Invariant PublishedComplete is violated.\nError: Evaluating invariant TypeOK failed.\n'; exit 12 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "duplicate-credit: unexpected TLC outcome or exit 12; see <output>/duplicate-credit/tlc.log"
+        },
+        "stdout": "RUN  duplicate-credit\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "c596e9b7c0fcf257dd2fac8c005bff59d9023575014eb681cf6e89d8f3a01702",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a204f6e6520505554206f662074776f20667261676d656e747320696e746f206f6e65207061796c6f61642072616e676520706c757320746865206865616465722c20616e64206f6e650a5c2a20474554206f662074776f207265616420636f6d6d616e64732c2077697468206576657279206661756c7420746865206361736520656e61626c65732e0a434f4e5354414e54530a202020204672616773203d207b312c20327d0a2020202052616e676573203d207b302c20317d0a20202020436f766572203c2d204f6e6552616e67650a2020202057696e646f77203d20310a202020204368756e6b73203d20320a202020204168656164203d20310a20202020436f6e666c69637473203d2046414c53450a20202020537563636573736f72203d2046414c53450a202020204c6f7373203d2046414c53450a20202020457870697279203d2046414c53450a2020202057726974654661756c7473203d20545255450a2020202053746f7073203d2046414c53450a20202020556e70726f76656e203d2046414c53450a20202020446561646c696e6573203d20545255450a20202020476574203d2046414c53450a53504543494649434154494f4e20537065630a50524f504552545920436c6f736564497346696e616c0a494e56415249414e545320547970654f4b205075626c6973686564436f6d706c6574650a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204c6966656379636c654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204c6966656379636c654d430a",
+          "tlc.log": "4572726f723a20496e76617269616e74205075626c6973686564436f6d706c6574652069732076696f6c617465642e0a4572726f723a204576616c756174696e6720696e76617269616e7420547970654f4b206661696c65642e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "duplicate-credit",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module LifecycleMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Invariant PublishedComplete is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nState 2: <CBegin line 1, col 1 to line 1, col 2 of module Lifecycle>\n'; exit 12 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "duplicate-credit: the counterexample takes no step of ['OData']; see <output>/duplicate-credit/tlc.log"
+        },
+        "stdout": "RUN  duplicate-credit\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "c596e9b7c0fcf257dd2fac8c005bff59d9023575014eb681cf6e89d8f3a01702",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a204f6e6520505554206f662074776f20667261676d656e747320696e746f206f6e65207061796c6f61642072616e676520706c757320746865206865616465722c20616e64206f6e650a5c2a20474554206f662074776f207265616420636f6d6d616e64732c2077697468206576657279206661756c7420746865206361736520656e61626c65732e0a434f4e5354414e54530a202020204672616773203d207b312c20327d0a2020202052616e676573203d207b302c20317d0a20202020436f766572203c2d204f6e6552616e67650a2020202057696e646f77203d20310a202020204368756e6b73203d20320a202020204168656164203d20310a20202020436f6e666c69637473203d2046414c53450a20202020537563636573736f72203d2046414c53450a202020204c6f7373203d2046414c53450a20202020457870697279203d2046414c53450a2020202057726974654661756c7473203d20545255450a2020202053746f7073203d2046414c53450a20202020556e70726f76656e203d2046414c53450a20202020446561646c696e6573203d20545255450a20202020476574203d2046414c53450a53504543494649434154494f4e20537065630a50524f504552545920436c6f736564497346696e616c0a494e56415249414e545320547970654f4b205075626c6973686564436f6d706c6574650a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204c6966656379636c654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204c6966656379636c654d430a",
+          "tlc.log": "4572726f723a20496e76617269616e74205075626c6973686564436f6d706c6574652069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a537461746520323a203c43426567696e206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204c6966656379636c653e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "duplicate-credit",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module LifecycleMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Invariant PublishedComplete is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nState 2: <OData line 1, col 1 to line 1, col 2 of module Lifecycle>\n'; exit 12 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "case": "duplicate-credit",
+          "tier": "pr",
+          "expected": "Error: Invariant PublishedComplete is violated.",
+          "returncode": 12,
+          "coverage": [
+            "CBegin",
+            "CAuthority",
+            "CPrepare",
+            "CReady",
+            "CSupply",
+            "CSend",
+            "CNicReturn",
+            "CAck",
+            "CResult",
+            "CClose",
+            "OBegin",
+            "OPrepare",
+            "OData",
+            "OSubmit",
+            "OPublish",
+            "DTerminal",
+            "Done",
+            "CCancel",
+            "CExpire",
+            "CError",
+            "CAbandon",
+            "OFail",
+            "OTimeout",
+            "ODrain"
+          ],
+          "liveness": false,
+          "seconds": null,
+          "command": [
+            "java",
+            "-Xmx4g",
+            "-XX:+UseParallelGC",
+            "-cp",
+            "recording.jar",
+            "tlc2.TLC",
+            "-workers",
+            "1",
+            "-fp",
+            "0",
+            "-seed",
+            "1",
+            "-coverage",
+            "1",
+            "-config",
+            "model.cfg",
+            "LifecycleMC.tla"
+          ],
+          "states": null,
+          "inputs": {
+            "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+            "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+            "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+            "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+            "Lifecycle.tla": "c596e9b7c0fcf257dd2fac8c005bff59d9023575014eb681cf6e89d8f3a01702",
+            "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+            "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+            "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+            "model.cfg": "f901e652be9a2a10ac696fe1193e12bdc6a336846b65d1d7f6ccf884bff676d0"
+          },
+          "logs": {
+            "sany.log": "1c49d4a7982fd716169134895893a6c2c076c7d7e3008e9714eecc35afae92e7",
+            "tlc.log": "fc6ebdbe28f903945dc85e2060eb5652caad0b3f52fb165eb6f5c9f5278f89e0"
+          }
+        },
+        "stdout": "RUN  duplicate-credit\nPASS duplicate-credit (<seconds>s)\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "c596e9b7c0fcf257dd2fac8c005bff59d9023575014eb681cf6e89d8f3a01702",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a204f6e6520505554206f662074776f20667261676d656e747320696e746f206f6e65207061796c6f61642072616e676520706c757320746865206865616465722c20616e64206f6e650a5c2a20474554206f662074776f207265616420636f6d6d616e64732c2077697468206576657279206661756c7420746865206361736520656e61626c65732e0a434f4e5354414e54530a202020204672616773203d207b312c20327d0a2020202052616e676573203d207b302c20317d0a20202020436f766572203c2d204f6e6552616e67650a2020202057696e646f77203d20310a202020204368756e6b73203d20320a202020204168656164203d20310a20202020436f6e666c69637473203d2046414c53450a20202020537563636573736f72203d2046414c53450a202020204c6f7373203d2046414c53450a20202020457870697279203d2046414c53450a2020202057726974654661756c7473203d20545255450a2020202053746f7073203d2046414c53450a20202020556e70726f76656e203d2046414c53450a20202020446561646c696e6573203d20545255450a20202020476574203d2046414c53450a53504543494649434154494f4e20537065630a50524f504552545920436c6f736564497346696e616c0a494e56415249414e545320547970654f4b205075626c6973686564436f6d706c6574650a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204c6966656379636c654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204c6966656379636c654d430a",
+          "tlc.log": "4572726f723a20496e76617269616e74205075626c6973686564436f6d706c6574652069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a537461746520323a203c4f44617461206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204c6966656379636c653e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "admit-over-share",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module IdentityMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Invariant Capacity is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nState 2: <Refuse(1,1,1,\"GET\") line 1, col 1 to line 1, col 2 of module Identity>\n'; exit 12 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "case": "admit-over-share",
+          "tier": "pr",
+          "expected": "Error: Invariant Capacity is violated.",
+          "returncode": 12,
+          "coverage": [],
+          "liveness": false,
+          "seconds": null,
+          "command": [
+            "java",
+            "-Xmx4g",
+            "-XX:+UseParallelGC",
+            "-cp",
+            "recording.jar",
+            "tlc2.TLC",
+            "-workers",
+            "1",
+            "-fp",
+            "0",
+            "-seed",
+            "1",
+            "-coverage",
+            "1",
+            "-config",
+            "model.cfg",
+            "IdentityMC.tla"
+          ],
+          "states": null,
+          "inputs": {
+            "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+            "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+            "Identity.tla": "c5fed10c376750687f0f8894d0a6b04fdbdafd35acc4cdb5d90f9261c40ac8c9",
+            "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+            "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+            "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+            "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+            "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+            "model.cfg": "7920eadaed360a050df808376a64cc663cbdf1d2cf94acd8d7def9e1e8cba648"
+          },
+          "logs": {
+            "sany.log": "f5f50d0d19952ae0da145f7c4d717e7c092b26e69be5a16ba1d5d68449dd1b5c",
+            "tlc.log": "754f8fef15eb0b48c23c4bae9ddc2cb00e105db39d4c5fa5ad63e06b5f4b0018"
+          }
+        },
+        "stdout": "RUN  admit-over-share\nPASS admit-over-share (<seconds>s)\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "c5fed10c376750687f0f8894d0a6b04fdbdafd35acc4cdb5d90f9261c40ac8c9",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a204f6e6520706565722077697468206f6e65207769726520736c6f742c2067656e65726174696f6e7320757020746f20746865206c696d697420322c2074776f2073657373696f6e732c0a5c2a206120736861726520616e64207461626c65206f662074776f2077686f736520505554206361707320657175616c207468656d2c2074776f20626f61726420636f7265732c206f6e650a5c2a206c65617365207065722047455420616e6420726f77732074686174206c696e676572206f6e65207469636b3b2065616368206361736520776964656e73206f6e6520626f756e64206f720a5c2a20656e61626c6573206f6e65206661756c742e0a434f4e5354414e54530a2020202055706c6f6164203d20545255450a202020204d69736d61746368203d2046414c53450a202020205374616c6544617461203d2046414c53450a202020205065657273203d207b317d0a20202020536c6f7473203d207b312c20327d0a2020202047656e73203d207b312c20327d0a2020202045706f636873203d207b317d0a202020205368617265203d20310a202020205461626c65203d20320a20202020507574436170203d20320a2020202050656572507574436170203d20320a20202020436f726573203d207b317d0a202020204c6561736573203d20300a202020204c696e676572203d20300a53504543494649434154494f4e20537065630a494e56415249414e545320547970654f4b2043617061636974790a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204964656e746974794d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204964656e746974794d430a",
+          "tlc.log": "4572726f723a20496e76617269616e742043617061636974792069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a537461746520323a203c52656675736528312c312c312c224745542229206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204964656e746974793e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "DevNoRaceLoss",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module DeviceMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Action property DevNoRaceLoss is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n'; exit 13 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "DevNoRaceLoss: the counterexample does not end with a step of ['Lose']; see <output>/DevNoRaceLoss/tlc.log"
+        },
+        "stdout": "RUN  DevNoRaceLoss\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a2054776f206465766963657320756e646572206f6e65206e616d652c2067656e65726174696f6e73203020746f20322c20746872656520666f726d61742049447320616e642074776f0a5c2a2064656369646572732c20756e646572207468652070726f766964657227732073746174656d656e74207468617420746865207072656465636573736f722068617320656e6465642e0a434f4e5354414e54530a2020202044657669636573203d207b312c20327d0a2020202047656e73203d207b302c20312c20327d0a20202020496473203d207b312c20322c20337d0a202020204465636964657273203d207b312c20327d0a202020205072656465636573736f72456e646564203d20545255450a53504543494649434154494f4e20537065630a494e56415249414e545320547970654f4b205361666574790a50524f5045525459204465764e6f526163654c6f73730a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204465766963654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204465766963654d430a",
+          "tlc.log": "4572726f723a20416374696f6e2070726f7065727479204465764e6f526163654c6f73732069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "DevNoRaceLoss",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module DeviceMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Action property DevNoRaceLoss is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nState 2: <Lose(2) line 1, col 1 to line 1, col 2 of module Device>\nState 3: <Decide(2) line 1, col 1 to line 1, col 2 of module Device>\n'; exit 13 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "DevNoRaceLoss: the counterexample does not end with a step of ['Lose']; see <output>/DevNoRaceLoss/tlc.log"
+        },
+        "stdout": "RUN  DevNoRaceLoss\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a2054776f206465766963657320756e646572206f6e65206e616d652c2067656e65726174696f6e73203020746f20322c20746872656520666f726d61742049447320616e642074776f0a5c2a2064656369646572732c20756e646572207468652070726f766964657227732073746174656d656e74207468617420746865207072656465636573736f722068617320656e6465642e0a434f4e5354414e54530a2020202044657669636573203d207b312c20327d0a2020202047656e73203d207b302c20312c20327d0a20202020496473203d207b312c20322c20337d0a202020204465636964657273203d207b312c20327d0a202020205072656465636573736f72456e646564203d20545255450a53504543494649434154494f4e20537065630a494e56415249414e545320547970654f4b205361666574790a50524f5045525459204465764e6f526163654c6f73730a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204465766963654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204465766963654d430a",
+          "tlc.log": "4572726f723a20416374696f6e2070726f7065727479204465764e6f526163654c6f73732069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a537461746520323a203c4c6f7365283229206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204465766963653e0a537461746520333a203c446563696465283229206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204465766963653e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "DevNoRaceLoss",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module DeviceMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Action property DevNoRaceLoss is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nState 2: <Lose(2) line 1, col 1 to line 1, col 2 of module Device>\nState 3: <Decide(2)>\n'; exit 13 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "DevNoRaceLoss: the counterexample does not end with a step of ['Lose']; see <output>/DevNoRaceLoss/tlc.log"
+        },
+        "stdout": "RUN  DevNoRaceLoss\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a2054776f206465766963657320756e646572206f6e65206e616d652c2067656e65726174696f6e73203020746f20322c20746872656520666f726d61742049447320616e642074776f0a5c2a2064656369646572732c20756e646572207468652070726f766964657227732073746174656d656e74207468617420746865207072656465636573736f722068617320656e6465642e0a434f4e5354414e54530a2020202044657669636573203d207b312c20327d0a2020202047656e73203d207b302c20312c20327d0a20202020496473203d207b312c20322c20337d0a202020204465636964657273203d207b312c20327d0a202020205072656465636573736f72456e646564203d20545255450a53504543494649434154494f4e20537065630a494e56415249414e545320547970654f4b205361666574790a50524f5045525459204465764e6f526163654c6f73730a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204465766963654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204465766963654d430a",
+          "tlc.log": "4572726f723a20416374696f6e2070726f7065727479204465764e6f526163654c6f73732069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a537461746520323a203c4c6f7365283229206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204465766963653e0a537461746520333a203c4465636964652832293e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "DevNoRaceLoss",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module DeviceMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Action property DevNoRaceLoss is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nState 2: <Lose(2) line 1, col 1 to line 1, col 2 of module Device>State 3: <Decide(2) line 1, col 1 to line 1, col 2 of module Device>\n'; exit 13 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "DevNoRaceLoss: the counterexample does not end with a step of ['Lose']; see <output>/DevNoRaceLoss/tlc.log"
+        },
+        "stdout": "RUN  DevNoRaceLoss\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a2054776f206465766963657320756e646572206f6e65206e616d652c2067656e65726174696f6e73203020746f20322c20746872656520666f726d61742049447320616e642074776f0a5c2a2064656369646572732c20756e646572207468652070726f766964657227732073746174656d656e74207468617420746865207072656465636573736f722068617320656e6465642e0a434f4e5354414e54530a2020202044657669636573203d207b312c20327d0a2020202047656e73203d207b302c20312c20327d0a20202020496473203d207b312c20322c20337d0a202020204465636964657273203d207b312c20327d0a202020205072656465636573736f72456e646564203d20545255450a53504543494649434154494f4e20537065630a494e56415249414e545320547970654f4b205361666574790a50524f5045525459204465764e6f526163654c6f73730a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204465766963654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204465766963654d430a",
+          "tlc.log": "4572726f723a20416374696f6e2070726f7065727479204465764e6f526163654c6f73732069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a537461746520323a203c4c6f7365283229206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204465766963653e537461746520333a203c446563696465283229206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204465766963653e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "DevNoRaceLoss",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module DeviceMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Action property DevNoRaceLoss is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nState 2: <Lose(2) line 1, col 1 to line 1, col 2 of module Device>\nBack to state 1: <Decide(2) line 1, col 1 to line 1, col 2 of module Device>\n'; exit 13 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "DevNoRaceLoss: the counterexample does not end with a step of ['Lose']; see <output>/DevNoRaceLoss/tlc.log"
+        },
+        "stdout": "RUN  DevNoRaceLoss\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a2054776f206465766963657320756e646572206f6e65206e616d652c2067656e65726174696f6e73203020746f20322c20746872656520666f726d61742049447320616e642074776f0a5c2a2064656369646572732c20756e646572207468652070726f766964657227732073746174656d656e74207468617420746865207072656465636573736f722068617320656e6465642e0a434f4e5354414e54530a2020202044657669636573203d207b312c20327d0a2020202047656e73203d207b302c20312c20327d0a20202020496473203d207b312c20322c20337d0a202020204465636964657273203d207b312c20327d0a202020205072656465636573736f72456e646564203d20545255450a53504543494649434154494f4e20537065630a494e56415249414e545320547970654f4b205361666574790a50524f5045525459204465764e6f526163654c6f73730a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204465766963654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204465766963654d430a",
+          "tlc.log": "4572726f723a20416374696f6e2070726f7065727479204465764e6f526163654c6f73732069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a537461746520323a203c4c6f7365283229206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204465766963653e0a4261636b20746f20737461746520313a203c446563696465283229206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204465766963653e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "DevNoRaceLoss",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module DeviceMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Action property DevNoRaceLoss is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nState 2: <Lose(2) line 1, col 1 to line 1, col 2 of module Device>\n'; exit 13 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "case": "DevNoRaceLoss",
+          "tier": "pr",
+          "expected": "Error: Action property DevNoRaceLoss is violated.",
+          "returncode": 13,
+          "coverage": [],
+          "liveness": false,
+          "seconds": null,
+          "command": [
+            "java",
+            "-Xmx4g",
+            "-XX:+UseParallelGC",
+            "-cp",
+            "recording.jar",
+            "tlc2.TLC",
+            "-workers",
+            "1",
+            "-fp",
+            "0",
+            "-seed",
+            "1",
+            "-coverage",
+            "1",
+            "-config",
+            "model.cfg",
+            "DeviceMC.tla"
+          ],
+          "states": null,
+          "inputs": {
+            "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+            "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+            "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+            "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+            "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+            "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+            "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+            "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+            "model.cfg": "7f64d112e63ba3e8863955398330b2b16dba9158856a55be8d0d769b7d3b862a"
+          },
+          "logs": {
+            "sany.log": "d5c069658c8d76c11962d8170f01497732565fbe7cdd9af156cda7f3798fdc78",
+            "tlc.log": "1f841f6c74ccb3513b026227e1bfc634d797d62cfe4e125cf71ccb36640ff464"
+          }
+        },
+        "stdout": "RUN  DevNoRaceLoss\nPASS DevNoRaceLoss (<seconds>s)\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a2054776f206465766963657320756e646572206f6e65206e616d652c2067656e65726174696f6e73203020746f20322c20746872656520666f726d61742049447320616e642074776f0a5c2a2064656369646572732c20756e646572207468652070726f766964657227732073746174656d656e74207468617420746865207072656465636573736f722068617320656e6465642e0a434f4e5354414e54530a2020202044657669636573203d207b312c20327d0a2020202047656e73203d207b302c20312c20327d0a20202020496473203d207b312c20322c20337d0a202020204465636964657273203d207b312c20327d0a202020205072656465636573736f72456e646564203d20545255450a53504543494649434154494f4e20537065630a494e56415249414e545320547970654f4b205361666574790a50524f5045525459204465764e6f526163654c6f73730a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204465766963654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204465766963654d430a",
+          "tlc.log": "4572726f723a20416374696f6e2070726f7065727479204465764e6f526163654c6f73732069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a537461746520323a203c4c6f7365283229206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204465766963653e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "DevNoRaceLoss",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module DeviceMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Action property DevNoRaceLoss is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nState 2: <Lose(2) line 1, col 1 to line 1, col 2 of module Device>\r\n'; exit 13 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "case": "DevNoRaceLoss",
+          "tier": "pr",
+          "expected": "Error: Action property DevNoRaceLoss is violated.",
+          "returncode": 13,
+          "coverage": [],
+          "liveness": false,
+          "seconds": null,
+          "command": [
+            "java",
+            "-Xmx4g",
+            "-XX:+UseParallelGC",
+            "-cp",
+            "recording.jar",
+            "tlc2.TLC",
+            "-workers",
+            "1",
+            "-fp",
+            "0",
+            "-seed",
+            "1",
+            "-coverage",
+            "1",
+            "-config",
+            "model.cfg",
+            "DeviceMC.tla"
+          ],
+          "states": null,
+          "inputs": {
+            "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+            "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+            "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+            "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+            "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+            "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+            "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+            "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+            "model.cfg": "7f64d112e63ba3e8863955398330b2b16dba9158856a55be8d0d769b7d3b862a"
+          },
+          "logs": {
+            "sany.log": "d5c069658c8d76c11962d8170f01497732565fbe7cdd9af156cda7f3798fdc78",
+            "tlc.log": "830bee7c92f42acc4c1a8d40e346dee9ee050c1f2b4e3146ee5996a7f91ba1e6"
+          }
+        },
+        "stdout": "RUN  DevNoRaceLoss\nPASS DevNoRaceLoss (<seconds>s)\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a2054776f206465766963657320756e646572206f6e65206e616d652c2067656e65726174696f6e73203020746f20322c20746872656520666f726d61742049447320616e642074776f0a5c2a2064656369646572732c20756e646572207468652070726f766964657227732073746174656d656e74207468617420746865207072656465636573736f722068617320656e6465642e0a434f4e5354414e54530a2020202044657669636573203d207b312c20327d0a2020202047656e73203d207b302c20312c20327d0a20202020496473203d207b312c20322c20337d0a202020204465636964657273203d207b312c20327d0a202020205072656465636573736f72456e646564203d20545255450a53504543494649434154494f4e20537065630a494e56415249414e545320547970654f4b205361666574790a50524f5045525459204465764e6f526163654c6f73730a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204465766963654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204465766963654d430a",
+          "tlc.log": "4572726f723a20416374696f6e2070726f7065727479204465764e6f526163654c6f73732069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a537461746520323a203c4c6f7365283229206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204465766963653e0d0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "DevNoRaceLoss",
+        {},
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module DeviceMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Action property DevNoRaceLoss is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nState 2: <Lose(2'$(printf '\\377')') line 1, col 1 to line 1, col 2 of module Device>\n'; exit 13 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "DevNoRaceLoss: tlc.log is not UTF-8 (<decoder>); see <output>/DevNoRaceLoss/tlc.log"
+        },
+        "stdout": "RUN  DevNoRaceLoss\n",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "d870406806e1054d12f98d44d2704cdda244e157a7910951fe137febd3a3e98d",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010",
+          "model.cfg": "5c2a2054776f206465766963657320756e646572206f6e65206e616d652c2067656e65726174696f6e73203020746f20322c20746872656520666f726d61742049447320616e642074776f0a5c2a2064656369646572732c20756e646572207468652070726f766964657227732073746174656d656e74207468617420746865207072656465636573736f722068617320656e6465642e0a434f4e5354414e54530a2020202044657669636573203d207b312c20327d0a2020202047656e73203d207b302c20312c20327d0a20202020496473203d207b312c20322c20337d0a202020204465636964657273203d207b312c20327d0a202020205072656465636573736f72456e646564203d20545255450a53504543494649434154494f4e20537065630a494e56415249414e545320547970654f4b205361666574790a50524f5045525459204465764e6f526163654c6f73730a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e59204465766963654d432e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c65204465766963654d430a",
+          "tlc.log": "4572726f723a20416374696f6e2070726f7065727479204465764e6f526163654c6f73732069732076696f6c617465642e0a4572726f723a20546865206265686176696f7220757020746f207468697320706f696e742069733a0a537461746520313a203c496e697469616c207072656469636174653e0a537461746520323a203c4c6f73652832ff29206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c65204465766963653e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "admit-over-share",
+        {
+          "expected": "Error: Invariant TypeOK is violated by the initial state:"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module IdentityMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Invariant TypeOK is violated by the initial state:\n'; exit 12 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "ValueError",
+          "sentence": "admit-over-share: the kill rules read no violated property in the outcome 'Error: Invariant TypeOK is violated by the initial state:'"
+        },
+        "stdout": "",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "c5fed10c376750687f0f8894d0a6b04fdbdafd35acc4cdb5d90f9261c40ac8c9",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        "admit-over-share",
+        {
+          "mutation": [
+            "    \\/ CAttach\n",
+            "    \\/ CAttach \\/ Tick\n"
+          ]
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module IdentityMC\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Error: Invariant Capacity is violated.\n'; exit 12 ;;\n  *) exit 99 ;;\nesac\n",
+        1
+      ],
+      "returned": {
+        "result": {
+          "class": "ValueError",
+          "sentence": "admit-over-share: no action of Next reaches the definition the mutation edits"
+        },
+        "stdout": "",
+        "files": {
+          "Device.tla": "4991067f6494268cbc1041a40a5333376d930daf6625d73f266f6f18f52c3165",
+          "DeviceMC.tla": "40c28b22e5f1378bfe35cecaafead557d4d0d28062b284b078e2b25cf5c44c03",
+          "Identity.tla": "97523f2892d7e88a1b6b9f9058337d9e4406e4dee65150ca230b846292778db6",
+          "IdentityMC.tla": "043ab16bf538a03e6bb96d7a253130d9e5ade29f9fde95410ab2c6eee83d7d4b",
+          "Lifecycle.tla": "89b09b1883ae9948c857eefef4eb8c1b02c77f9efb2ba4cc5b6ffb00d56ce67e",
+          "LifecycleMC.tla": "c4c7bd74e10787c0bc66812495bb9442dc0b514cf9e722811a470ecb32118185",
+          "Recovery.tla": "2e664b1a3526d47d967aca21cb1a587beb016c419a798d68adccc056e9f5924e",
+          "RecoveryMC.tla": "6a9476c90af2d80e8bcd2bdf9a0ca0a21b4f02a187200c4e98096384844df010"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n<Act line 1, col 1 to line 1, col 2 of module Small>: 1:1\n2 states generated, 1 distinct states found, 0 states left on queue.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "case": "made",
+          "tier": "pr",
+          "expected": "Model checking completed. No error has been found.",
+          "returncode": 0,
+          "coverage": [
+            "Act"
+          ],
+          "liveness": false,
+          "seconds": null,
+          "command": [
+            "java",
+            "-Xmx4g",
+            "-XX:+UseParallelGC",
+            "-cp",
+            "recording.jar",
+            "tlc2.TLC",
+            "-workers",
+            "1",
+            "-fp",
+            "0",
+            "-seed",
+            "1",
+            "-coverage",
+            "1",
+            "-config",
+            "model.cfg",
+            "Small.tla"
+          ],
+          "states": [
+            "2",
+            "1"
+          ],
+          "inputs": {
+            "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+            "model.cfg": "d653a6add3e94b67cd6ccdc7e7473ab0a381df7931ecaf3c8760fad4bcabdc7d"
+          },
+          "logs": {
+            "sany.log": "28d7a39abb9cc3f915ce907f97bf77e0673b4f1b0e819dbe102ea2d1c9965e9b",
+            "tlc.log": "89bf7e7a04da0192cbf76b5d54fd3be9f7320ef25ef0dfcb266e79b80877ea5a"
+          }
+        },
+        "stdout": "RUN  made\nPASS made (<seconds>s)\n",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c6520536d616c6c0a",
+          "tlc.log": "4d6f64656c20636865636b696e6720636f6d706c657465642e204e6f206572726f7220686173206265656e20666f756e642e0a3c416374206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c6520536d616c6c3e3a20313a310a32207374617465732067656e6572617465642c20312064697374696e63742073746174657320666f756e642c203020737461746573206c656674206f6e2071756575652e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "made: no coverage for Act"
+        },
+        "stdout": "RUN  made\n",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c6520536d616c6c0a",
+          "tlc.log": "4d6f64656c20636865636b696e6720636f6d706c657465642e204e6f206572726f7220686173206265656e20666f756e642e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' '*** Errors:\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "made: SANY failed; see <output>/made/sany.log"
+        },
+        "stdout": "",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a2a2a2a204572726f72733a0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n<Act line 1, col 1 to line 1, col 2 of module Small>: 1:1\n2 states generated, 1 distinct states found, 0 states left on queue.\n'; exit 4 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "made: unexpected TLC outcome or exit 4; see <output>/made/tlc.log"
+        },
+        "stdout": "RUN  made\n",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c6520536d616c6c0a",
+          "tlc.log": "4d6f64656c20636865636b696e6720636f6d706c657465642e204e6f206572726f7220686173206265656e20666f756e642e0a3c416374206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c6520536d616c6c3e3a20313a310a32207374617465732067656e6572617465642c20312064697374696e63742073746174657320666f756e642c203020737461746573206c656674206f6e2071756575652e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": [
+            "MISSING",
+            "new"
+          ],
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "ValueError",
+          "sentence": "made: mutation target is not unique"
+        },
+        "stdout": "",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Other\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "ValueError",
+          "sentence": "made: the configuration selects ['SPECIFICATION Other'], not SPECIFICATION Spec alone"
+        },
+        "stdout": "",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 5 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n<Act line 1, col 1 to line 1, col 2 of module Small>: 1:1\n2 states generated, 1 distinct states found, 0 states left on queue.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "made: SANY failed; see <output>/made/sany.log"
+        },
+        "stdout": "",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c6520536d616c6c0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": true,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n<Act line 1, col 1 to line 1, col 2 of module Small>: 1:1\n2 states generated, 1 distinct states found, 0 states left on queue.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "case": "made",
+          "tier": "pr",
+          "expected": "Model checking completed. No error has been found.",
+          "returncode": 0,
+          "coverage": [
+            "Act"
+          ],
+          "liveness": true,
+          "seconds": null,
+          "command": [
+            "java",
+            "-Xmx4g",
+            "-XX:+UseParallelGC",
+            "-cp",
+            "recording.jar",
+            "tlc2.TLC",
+            "-workers",
+            "1",
+            "-fp",
+            "0",
+            "-seed",
+            "1",
+            "-coverage",
+            "1",
+            "-lncheck",
+            "final",
+            "-config",
+            "model.cfg",
+            "Small.tla"
+          ],
+          "states": [
+            "2",
+            "1"
+          ],
+          "inputs": {
+            "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+            "model.cfg": "d653a6add3e94b67cd6ccdc7e7473ab0a381df7931ecaf3c8760fad4bcabdc7d"
+          },
+          "logs": {
+            "sany.log": "28d7a39abb9cc3f915ce907f97bf77e0673b4f1b0e819dbe102ea2d1c9965e9b",
+            "tlc.log": "89bf7e7a04da0192cbf76b5d54fd3be9f7320ef25ef0dfcb266e79b80877ea5a"
+          }
+        },
+        "stdout": "RUN  made\nPASS made (<seconds>s)\n",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c6520536d616c6c0a",
+          "tlc.log": "4d6f64656c20636865636b696e6720636f6d706c657465642e204e6f206572726f7220686173206265656e20666f756e642e0a3c416374206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c6520536d616c6c3e3a20313a310a32207374617465732067656e6572617465642c20312064697374696e63742073746174657320666f756e642c203020737461746573206c656674206f6e2071756575652e0a"
+        }
+      }
+    }
+  ]
+}

@@ -237,12 +237,9 @@ fn unjudged(label: &Text, cited: &Text, half: Half, failed: Failed) -> Text {
             " cannot be masked: ",
             text
         ),
-        (
-            _,
-            Failed::Exit { class, text }
-            | Failed::Rendering { class, text }
-            | Failed::Reading { class, text },
-        ) => raised(&class, &text),
+        (_, Failed::Exit { class, text } | Failed::Rendering { class, text }) => {
+            raised(&class, &text)
+        }
         (half, Failed::Type { class }) => {
             let step = match half {
                 Half::Read => "code_text",

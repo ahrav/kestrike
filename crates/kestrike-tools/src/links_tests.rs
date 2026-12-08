@@ -16,7 +16,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 
-use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, start};
+use super::{ENDING, Failed, Failure, Half, Links, Source, Started, start};
 use crate::environ::Environ;
 use crate::host_stop::{Disk, Files};
 use crate::json::Value;
@@ -323,10 +323,6 @@ fn text(text: &str) -> Text {
     Text::from(text)
 }
 
-fn texts(items: &[&str]) -> Vec<Text> {
-    items.iter().copied().map(Text::from).collect()
-}
-
 fn raised(class: &str, error: &str) -> Failed {
     Failed::Exception {
         class: text(class),
@@ -444,35 +440,9 @@ fn varied(len: usize) -> String {
 fn each_request_is_answered_with_its_values() {
     let big = varied(3 << 20);
     let file =
-        format!("{{\"n\": 4, \"ok\": {{\"code\": \"{big}\", \"masked\": \"\\u00e9{big}\"}}}}\n");
-    let stand = Stand::new(
-        "links-values",
-        ANSWERS,
-        &[
-            LOADED,
-            "{\"n\": 1, \"ok\": {\"names\": [\"Init\", \"Next\"], \"next\": \"Init \\\\/ B\"}}\n",
-            "{\"n\": 2, \"ok\": [[\"Init\"], [], [\"B\", \"C\"]]}\n",
-            "{\"n\": 3, \"ok\": [null, [\"A\", \"B\"], null]}\n",
-            &file,
-            "{\"n\": 5, \"ok\": {\"names\": [], \"next\": null}}\n",
-        ],
-    );
+        format!("{{\"n\": 1, \"ok\": {{\"code\": \"{big}\", \"masked\": \"\\u00e9{big}\"}}}}\n");
+    let stand = Stand::new("links-values", ANSWERS, &[LOADED, &file]);
     let (mut links, pid, started) = stand.loaded();
-    assert_eq!(
-        links.definitions(&text("Next == \u{e9}")),
-        Ok(Ok(Definitions {
-            names: texts(&["Init", "Next"]),
-            next: Some(text("Init \\/ B")),
-        }))
-    );
-    assert_eq!(
-        links.identifiers(&texts(&["Init", "", "B C"])),
-        Ok(Ok(vec![texts(&["Init"]), Vec::new(), texts(&["B", "C"])]))
-    );
-    assert_eq!(
-        links.cases(&text("Lifecycle.tla")),
-        Ok(Ok(vec![None, Some(texts(&["A", "B"])), None]))
-    );
     let resolved = stand
         .scratch
         .0
@@ -488,31 +458,14 @@ fn each_request_is_answered_with_its_values() {
             },
         "the file's two texts differ from the answer"
     );
-    assert_eq!(
-        links.definitions(&text("Init == 1")),
-        Ok(Ok(Definitions {
-            names: Vec::new(),
-            next: None,
-        }))
-    );
     assert_eq!(links.close(), Ok(()));
     assert!(gone(&pid, &started), "the closed child is reaped");
-    let plain = [1, 2, 3, 5].map(|k| stand.read(&format!("request.{k}")));
-    assert_eq!(
-        plain,
-        [
-            "{\"n\": 1, \"ask\": \"definitions\", \"text\": \"Next == \\u00e9\"}\n",
-            "{\"n\": 2, \"ask\": \"identifiers\", \"texts\": [\"Init\", \"\", \"B C\"]}\n",
-            "{\"n\": 3, \"ask\": \"cases\", \"name\": \"Lifecycle.tla\"}\n",
-            "{\"n\": 5, \"ask\": \"definitions\", \"text\": \"Init == 1\"}\n",
-        ]
-    );
-    let sent = stand.read("request.4");
+    let sent = stand.read("request.1");
     assert!(sent.contains("a\\udcff\\u00e9\\\".rs\"}"), "{sent}");
     let path = crate::json::line(&Value::String(Text::from_os(resolved.as_os_str())));
     assert_eq!(
         sent,
-        format!("{{\"n\": 4, \"ask\": \"file\", \"cited\": \"src/a.rs\", \"resolved\": {path}}}\n")
+        format!("{{\"n\": 1, \"ask\": \"file\", \"cited\": \"src/a.rs\", \"resolved\": {path}}}\n")
     );
 }
 
@@ -521,28 +474,33 @@ fn each_request_is_answered_with_its_values() {
 #[test]
 fn a_request_longer_than_a_pipe_reaches_the_child_whole() {
     let body = "/bin/cat \"$d/0\"\n/usr/bin/head -n 1 > \"$d/request.1\" || exit 106\n/bin/cat \"$d/1\"\nexit 0\n";
-    let stand = Stand::new(
-        "links-long",
-        body,
-        &[LOADED, "{\"n\": 1, \"ok\": [null]}\n"],
-    );
+    let stand = Stand::new("links-long", body, &[LOADED, ONE_FILE]);
     let (mut links, ..) = stand.loaded();
     let long = varied(1 << 20);
-    assert_eq!(links.cases(&text(&long)), Ok(Ok(vec![None])));
+    assert_eq!(file(&mut links, &text(&long)), Ok(Ok(source())));
     assert_eq!(links.close(), Ok(()));
     assert!(
         stand.read("request.1")
-            == format!("{{\"n\": 1, \"ask\": \"cases\", \"name\": \"{long}\"}}\n"),
+            == format!(
+                "{{\"n\": 1, \"ask\": \"file\", \"cited\": \"{long}\", \"resolved\": \"a.rs\"}}\n"
+            ),
         "the long request reached the child changed"
     );
 }
 
-fn plain<T>(answer: Result<T, Failed>) -> Result<(), (Option<Half>, Failed)> {
-    answer.map(drop).map_err(|failed| (None, failed))
+fn file(links: &mut Links, cited: &Text) -> Result<Result<Source, (Half, Failed)>, Failure> {
+    links.file(cited, std::path::Path::new("a.rs"))
 }
 
-/// Each request accepts the failure kinds its step can produce. After an accepted failure, the child
-/// answers the next request.
+fn source() -> Source {
+    Source {
+        code: text("x"),
+        masked: text("y"),
+    }
+}
+
+const ONE_FILE: &str = "{\"n\": 1, \"ok\": {\"code\": \"x\", \"masked\": \"y\"}}\n";
+
 #[test]
 fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
     let named = |kind: &str| format!("{{\"kind\": \"{kind}\", \"class\": \"X\", \"text\": \"t\"}}");
@@ -569,71 +527,22 @@ fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
                 class: class.clone(),
             },
         ),
-        (named("reading"), Failed::Reading { class, text: error }),
     ];
-    let requests = [
-        ("definitions", None, [true, true, true, true, true]),
-        ("identifiers", None, [true, true, false, true, false]),
-        ("identifiers of no text", None, [false; 5]),
-        ("cases", None, [true, true, true, false, false]),
-        ("file", Some(Half::Read), [true, true, true, true, false]),
-        ("file", Some(Half::Mask), [true, true, true, true, false]),
-    ];
-    let next = "{\"n\": 2, \"ok\": []}\n";
-    for (request, half, takes) in requests {
-        for ((kind, failed), taken) in kinds.iter().zip(takes) {
-            let step = match half {
-                Some(Half::Read) => "\"step\": \"read\", ",
-                Some(Half::Mask) => "\"step\": \"mask\", ",
-                None => "",
-            };
-            let answer = format!("{{\"n\": 1, {step}\"failed\": {kind}}}\n");
-            let body = if taken { ANSWERS } else { ONE_THEN_STAY };
-            let stand = Stand::new("links-kinds", body, &[LOADED, &answer, next]);
+    for (step, half) in [("read", Half::Read), ("mask", Half::Mask)] {
+        for (kind, expected) in &kinds {
+            let answer = format!("{{\"n\": 1, \"step\": \"{step}\", \"failed\": {kind}}}\n");
+            let next = ONE_FILE.replacen("1", "2", 1);
+            let stand = Stand::new("links-kinds", ANSWERS, &[LOADED, &answer, &next]);
             let (mut links, pid, started) = stand.loaded();
-            let path = stand.scratch.0.join("root/a.rs");
-            let outcome = match request {
-                "definitions" => links.definitions(&text("x")).map(plain),
-                "identifiers" => links.identifiers(&texts(&["x"])).map(plain),
-                "identifiers of no text" => links.identifiers(&[]).map(plain),
-                "cases" => links.cases(&text("x")).map(plain),
-                _ => links.file(&text("a.rs"), &path).map(|answer| {
-                    answer
-                        .map(drop)
-                        .map_err(|(half, failed)| (Some(half), failed))
-                }),
-            };
-            if taken {
-                assert_eq!(outcome, Ok(Err((half, failed.clone()))), "{request} {kind}");
-                assert_eq!(
-                    links.cases(&text("x")),
-                    Ok(Ok(Vec::new())),
-                    "{request} {kind}: the child answers on"
-                );
-                assert_eq!(links.close(), Ok(()));
-            } else {
-                let refusal = Failure(text(&format!("{SHAPE}{KILLED}")));
-                assert_eq!(outcome, Err(refusal.clone()), "{request} {kind}");
-                assert_eq!(
-                    links.cases(&text("x")),
-                    Err(refusal),
-                    "{request} {kind}: the handle is spent"
-                );
-            }
-            assert!(
-                gone(&pid, &started),
-                "{request} {kind}: the child is reaped"
+            assert_eq!(
+                file(&mut links, &text("x")),
+                Ok(Err((half, expected.clone())))
             );
+            assert_eq!(file(&mut links, &text("x")), Ok(Ok(source())));
+            assert_eq!(links.close(), Ok(()));
+            assert!(gone(&pid, &started));
         }
     }
-    let stand = Stand::new(
-        "links-kinds",
-        ANSWERS,
-        &[LOADED, "{\"n\": 1, \"ok\": []}\n"],
-    );
-    let (mut links, ..) = stand.loaded();
-    assert_eq!(links.identifiers(&[]), Ok(Ok(Vec::new())));
-    assert_eq!(links.close(), Ok(()));
 }
 
 /// The variable that names the start of a case that [`alone`] runs again.
@@ -644,7 +553,6 @@ const ALONE: &str = "KESTRIKE_LINKS_ALONE_STARTED";
 const UNCLAIMED: &str = "KESTRIKE_LINKS_ALONE_UNCLAIMED";
 
 const FAILED_LOAD: &str = "a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start";
-const HOST_LOAD: &str = "the_host_s_python_runs_no_judge_behind_a_runner_that_raises_at_its_load";
 const HANGUP: &str = "a_hangup_with_nothing_queued_behind_the_exit_ends_the_answers";
 const INTERRUPTED: &str = "a_poll_interrupted_behind_the_exit_keeps_the_deadline_of_the_wait";
 const UNWAITED: &str = "an_exit_that_another_wait_took_is_reported_as_unread";
@@ -692,12 +600,10 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
     if started_again(ALONE).is_none() {
         return alone(FAILED_LOAD);
     }
-    let after =
-        "the load of tla/check.py raised: invalid syntax; `python3` exited 3 once its input closed";
+    let after = "the load of scripts/judge-verus.py raised: invalid syntax; `python3` exited 3 once its input closed";
     for (file, status, outcome) in [
-        ("tla/check.py", 0, None),
         ("scripts/judge-verus.py", 0, None),
-        ("tla/check.py", 3, Some(after)),
+        ("scripts/judge-verus.py", 3, Some(after)),
     ] {
         let answer = format!(
             "{{\"n\": 0, \"failed\": {{\"file\": \"{file}\", \"text\": \"invalid syntax\"}}}}\n"
@@ -719,7 +625,7 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
         }
         assert!(stand.left(), "the child is reaped");
     }
-    let answer = "{\"n\": 0, \"failed\": {\"file\": \"tla/check.py\", \"kind\": \"rendering\", \"class\": \"ValueError\", \"text\": \"bad str\"}}\n";
+    let answer = "{\"n\": 0, \"failed\": {\"file\": \"scripts/judge-verus.py\", \"kind\": \"rendering\", \"class\": \"ValueError\", \"text\": \"bad str\"}}\n";
     let stand = Stand::new("links-load", "/bin/cat \"$d/0\"\nexit 0\n", &[answer]);
     let Ok(Started::Unrendered {
         file,
@@ -731,7 +637,11 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
     };
     assert_eq!(
         (file, class, error),
-        ("tla/check.py", text("ValueError"), text("bad str"))
+        (
+            "scripts/judge-verus.py",
+            text("ValueError"),
+            text("bad str")
+        )
     );
     assert!(stand.left(), "the child is reaped");
     let answer = "{\"n\": 0, \"failed\": {\"file\": \"scripts/judge-verus.py\", \"kind\": \"rendering\", \"class\": \"ValueError\", \"text\": \"bad str\"}}\n";
@@ -752,7 +662,6 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
 fn the_cases_run_alone_make_their_starts_only_with_the_token_of_their_start() {
     for name in [
         FAILED_LOAD,
-        HOST_LOAD,
         HANGUP,
         INTERRUPTED,
         UNWAITED,
@@ -870,7 +779,7 @@ fn a_child_that_ends_on_its_own_gives_its_status() {
     let stand = Stand::new("links-exit-input", body, &[LOADED]);
     let (mut links, pid, started) = stand.loaded();
     let asked = Instant::now();
-    let Err(failure) = links.cases(&text(&varied(1 << 20))) else {
+    let Err(failure) = file(&mut links, &text(&varied(1 << 20))) else {
         panic!("the child ended");
     };
     assert!(own(&failure, "exited 6"), "{failure}");
@@ -963,7 +872,7 @@ fn a_child_whose_own_child_keeps_its_answers_readable_gives_its_status() {
     let (mut links, pid, started) = stand.loaded();
     let asked = Instant::now();
     assert_eq!(
-        links.cases(&text("x")),
+        file(&mut links, &text("x")),
         Err(Failure(text(&format!("{HELD} exited 7"))))
     );
     assert!(
@@ -1057,8 +966,7 @@ fn the_close_reports_answers_another_process_holds_open() {
 
 #[test]
 fn a_failed_load_under_a_holder_gives_the_file_the_error_and_the_held_exit() {
-    let answer =
-        "{\"n\": 0, \"failed\": {\"file\": \"tla/check.py\", \"text\": \"invalid syntax\"}}\n";
+    let answer = "{\"n\": 0, \"failed\": {\"file\": \"scripts/judge-verus.py\", \"text\": \"invalid syntax\"}}\n";
     let body = format!("{HOLD}/bin/cat \"$d/0\"\nexit 0\n");
     let stand = Stand::new("links-load-held", &body, &[answer]);
     let holder = Holder::new(&stand);
@@ -1066,7 +974,7 @@ fn a_failed_load_under_a_holder_gives_the_file_the_error_and_the_held_exit() {
     assert_eq!(
         stand.start().map(drop),
         Err(Failure(text(
-            "the load of tla/check.py raised: invalid syntax; `python3` exited 0 once its input \
+            "the load of scripts/judge-verus.py raised: invalid syntax; `python3` exited 0 once its input \
              closed while another process held its answers open"
         )))
     );
@@ -1190,7 +1098,7 @@ fn written_behind(polls: &[libc::c_long], hangs_up: bool) -> bool {
     FREED.store(false, Ordering::SeqCst);
     let mut unreaped = Unreaped::new(&pid, &started);
     let ((outcome, returned), written) = beside(
-        || (links.cases(&text("x")), Instant::now()),
+        || (file(&mut links, &text("x")), Instant::now()),
         move |asking| {
             let freed = Freed;
             let what = "the module reaps the child and waits for the answers' end";
@@ -1329,7 +1237,7 @@ fn a_poll_interrupted_behind_the_exit_keeps_the_deadline_of_the_wait() {
     let (mut links, pid, started) = claimed(&stand).loaded();
     let mut unreaped = Unreaped::new(&pid, &started);
     let ((outcome, returned), (seen, sent)) = beside(
-        || (links.cases(&text("x")), Instant::now()),
+        || (file(&mut links, &text("x")), Instant::now()),
         move |asking| {
             let mut sent = 0_usize;
             let deadline = Instant::now() + Duration::from_secs(20);
@@ -1400,11 +1308,11 @@ fn an_exit_that_another_wait_took_is_reported_as_unread() {
         let failure = |lead: &str| Failure(text(&format!("{lead}{unread}")));
         match arm {
             "request" => {
-                assert_eq!(links.cases(&text("x")), Err(failure("")));
-                assert_eq!(links.definitions(&text("x")), Err(failure("")));
+                assert_eq!(file(&mut links, &text("x")), Err(failure("")));
+                assert_eq!(file(&mut links, &text("x")), Err(failure("")));
             }
             "close" => assert_eq!(links.close(), Err(failure(""))),
-            _ => assert_eq!(links.cases(&pair), Err(failure(unwritten))),
+            _ => assert_eq!(file(&mut links, &pair), Err(failure(unwritten))),
         }
     }
 }
@@ -1418,7 +1326,7 @@ fn the_end_of_the_answers_closes_the_input_of_the_child() {
     let (mut links, pid, started) = stand.loaded();
     let asked = Instant::now();
     assert_eq!(
-        links.cases(&text("x")),
+        file(&mut links, &text("x")),
         Err(Failure(text(&format!("{CLOSED} and exited 9"))))
     );
     assert!(asked.elapsed() < ENDING, "the closed input ends the child");
@@ -1431,7 +1339,7 @@ fn the_end_of_the_answers_closes_the_input_of_the_child() {
 fn answers_closed_between_requests_or_cut_in_the_middle_give_the_status_of_the_child() {
     let between = "/bin/cat \"$d/0\"\nIFS= read -r request\n/bin/cat \"$d/1\"\nexit 5\n";
     let cut = "/bin/cat \"$d/0\"\nIFS= read -r request\n/bin/cat \"$d/1\"\nIFS= read -r request\n/bin/cat \"$d/2\"\nexit 0\n";
-    let one = "{\"n\": 1, \"ok\": [null]}\n";
+    let one = ONE_FILE;
     let cases: [(&str, &[&str], &str); 2] = [
         (between, &[LOADED, one], "exited 5"),
         (cut, &[LOADED, one, "{\"n\": 2, \"ok"], "exited 0"),
@@ -1439,13 +1347,13 @@ fn answers_closed_between_requests_or_cut_in_the_middle_give_the_status_of_the_c
     for (body, answers, ending) in cases {
         let stand = Stand::new("links-closed", body, answers);
         let (mut links, pid, started) = stand.loaded();
-        assert_eq!(links.cases(&text("x")), Ok(Ok(vec![None])));
-        let Err(sentence) = links.cases(&text("x")) else {
+        assert_eq!(file(&mut links, &text("x")), Ok(Ok(source())));
+        let Err(sentence) = file(&mut links, &text("x")) else {
             panic!("the child ended");
         };
         assert!(own(&sentence, ending), "{sentence}");
         assert!(gone(&pid, &started), "the child is reaped");
-        assert_eq!(links.definitions(&text("x")), Err(sentence.clone()));
+        assert_eq!(file(&mut links, &text("x")), Err(sentence.clone()));
         assert_eq!(links.close(), Err(sentence));
     }
 }
@@ -1466,7 +1374,7 @@ fn a_refused_answer_stops_and_reaps_the_child() {
         ('c', "{\"n\": 1}\n", SHAPE),
         ('c', "{\"n\": \"1\", \"ok\": []}\n", SHAPE),
         ('c', "{\"n\": 1, \"ok\": [], \"extra\": 1}\n", SHAPE),
-        ('c', "{\"n\": 1, \"ok\": [], \"step\": \"read\"}\n", SHAPE),
+        ('c', "{\"n\": 1, \"ok\": [], \"step\": \"bad\"}\n", SHAPE),
         (
             'c',
             "{\"n\": 1, \"ok\": [], \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
@@ -1499,33 +1407,9 @@ fn a_refused_answer_stops_and_reaps_the_child() {
             "{\"n\": 1, \"ok\": []}\n{\"n\": 2, \"ok\": []}\n",
             twice,
         ),
-        ('d', "{\"n\": 1, \"ok\": {\"names\": [\"A\"]}}\n", SHAPE),
-        (
-            'd',
-            "{\"n\": 1, \"ok\": {\"names\": [\"A\"], \"next\": null}}\n",
-            SHAPE,
-        ),
-        (
-            'd',
-            "{\"n\": 1, \"ok\": {\"names\": \"A\", \"next\": null}}\n",
-            SHAPE,
-        ),
-        (
-            'd',
-            "{\"n\": 1, \"ok\": {\"names\": [], \"next\": 1}}\n",
-            SHAPE,
-        ),
-        (
-            'd',
-            "{\"n\": 1, \"ok\": {\"names\": [], \"next\": null, \"more\": 1}}\n",
-            SHAPE,
-        ),
-        ('i', "{\"n\": 1, \"ok\": [[\"A\"]]}\n", SHAPE),
-        ('i', "{\"n\": 1, \"ok\": [[\"A\"], [], []]}\n", SHAPE),
-        ('i', "{\"n\": 1, \"ok\": [[\"A\", 1], []]}\n", SHAPE),
         (
             'c',
-            "{\"n\": 1, \"step\": \"read\", \"failed\": {\"kind\": \"exception\", \"class\": \"X\", \"text\": \"t\"}}\n",
+            "{\"n\": 1, \"step\": \"other\", \"failed\": {\"kind\": \"exception\", \"class\": \"X\", \"text\": \"t\"}}\n",
             SHAPE,
         ),
         ('c', "{\"n\": 2}\n", NUMBER),
@@ -1540,25 +1424,16 @@ fn a_refused_answer_stops_and_reaps_the_child() {
             ANSWERED_PAIR,
         ),
         (
-            'd',
-            "{\"n\": 1, \"failed\": {\"kind\": \"pair\"}}\n",
-            ANSWERED_PAIR,
-        ),
-        (
             'c',
             "{\"n\": 1, \"failed\": {\"kind\": \"pair\", \"class\": \"X\"}}\n",
             SHAPE,
         ),
     ];
-    for (request, answer, refusal) in rows {
+    for (_, answer, refusal) in rows {
         let stand = Stand::new("links-refused", ONE_THEN_STAY, &[LOADED, answer]);
         let (mut links, pid, started) = stand.loaded();
         let asked = Instant::now();
-        let outcome = match request {
-            'c' => links.cases(&text("x")).map(drop),
-            'd' => links.definitions(&text("x")).map(drop),
-            _ => links.identifiers(&texts(&["x", "y"])).map(drop),
-        };
+        let outcome = file(&mut links, &text("x"));
         let Err(failure) = outcome else {
             panic!("{answer:?} is refused");
         };
@@ -1621,16 +1496,11 @@ fn a_request_with_a_surrogate_pair_is_refused_unwritten() {
     let pair = Text::from_code_points([0x61, 0xd83d, 0xde00]).expect("code points");
     let refusal = "a request to `python3` holds a surrogate pair, which its JSON would read as one \
                    character, so nothing was written";
-    for request in ['d', 'i', 'c', 'f'] {
+    {
         let stand = Stand::new("links-pair", observed, &[LOADED]);
         let (mut links, pid, started) = stand.loaded();
         watched(&stand);
-        let outcome = match request {
-            'd' => links.definitions(&pair).map(drop),
-            'i' => links.identifiers(&[text("x"), pair.clone()]).map(drop),
-            'c' => links.cases(&pair).map(drop),
-            _ => links.file(&pair, &stand.scratch.0.join("a.rs")).map(drop),
-        };
+        let outcome = file(&mut links, &pair);
         let Err(failure) = outcome else {
             panic!("the pair is refused");
         };
@@ -1639,17 +1509,13 @@ fn a_request_with_a_surrogate_pair_is_refused_unwritten() {
         assert_eq!(seen(&stand), b"", "nothing was written");
     }
     let lone = Text::from_code_points([0xde00, 0x61, 0xd83d]).expect("code points");
-    let stand = Stand::new(
-        "links-lone",
-        observed,
-        &[LOADED, "{\"n\": 1, \"ok\": []}\n"],
-    );
+    let stand = Stand::new("links-lone", observed, &[LOADED, ONE_FILE]);
     let (mut links, ..) = stand.loaded();
-    assert_eq!(links.cases(&lone), Ok(Ok(Vec::new())));
+    assert_eq!(file(&mut links, &lone), Ok(Ok(source())));
     drop(links);
     assert_eq!(
         seen(&stand),
-        b"{\"n\": 1, \"ask\": \"cases\", \"name\": \"\\ude00a\\ud83d\"}\n"
+        b"{\"n\": 1, \"ask\": \"file\", \"cited\": \"\\ude00a\\ud83d\", \"resolved\": \"a.rs\"}\n"
     );
 }
 
@@ -1681,7 +1547,7 @@ fn a_request_the_child_does_not_take_stops_and_reaps_the_child() {
     for (body, refusal, waits) in [(closed, UNWRITTEN, true), (early, before, false)] {
         let stand = Stand::new("links-untaken", body, &[LOADED, "{\"n\": 1, \"ok\": []}\n"]);
         let (mut links, pid, started) = stand.loaded();
-        let (outcome, took) = timed(|| links.cases(&long));
+        let (outcome, took) = timed(|| file(&mut links, &long));
         assert_eq!(outcome, Err(Failure(text(&format!("{refusal}{KILLED}")))));
         assert_eq!(took >= ENDING, waits, "{refusal}");
         assert!(gone(&pid, &started), "the child is reaped");
@@ -1707,7 +1573,7 @@ fn an_answer_behind_a_failed_write_keeps_the_error_of_the_write_first() {
     let (mut links, pid, started) = claimed(&stand).loaded();
     let long = text(&varied(1 << 20));
     let ((outcome, took), ()) = beside(
-        || timed(|| links.cases(&long)),
+        || timed(|| file(&mut links, &long)),
         |asking| {
             let go = Go(&stand);
             write_failed(&stand, asking, polls);
@@ -1733,7 +1599,7 @@ fn a_child_that_closes_its_answers_and_stays_is_stopped_by_the_module() {
     let (mut links, pid, started) = stand.loaded();
     let asked = Instant::now();
     assert_eq!(
-        links.cases(&text("x")),
+        file(&mut links, &text("x")),
         Err(Failure(text(&format!(
             "{CLOSED} and still ran 5 s after{KILLED}"
         ))))
@@ -1757,7 +1623,7 @@ fn the_grace_after_a_failed_write_counts_from_the_write() {
     let (mut links, pid, started) = stand.loaded();
     let long = text(&varied(1 << 20));
     let ((outcome, elapsed), ()) = beside(
-        || timed(|| links.cases(&long)),
+        || timed(|| file(&mut links, &long)),
         |asking| {
             let go = Go(&stand);
             write_failed(&stand, asking, polls);
@@ -1921,7 +1787,7 @@ fn a_refusal_after_the_child_exited_sends_no_signal() {
     exits_unreaped(&pid);
     let pair = Text::from_code_points([0xd83d, 0xde00]).expect("code points");
     assert_eq!(
-        links.cases(&pair),
+        file(&mut links, &pair),
         Err(Failure(text(
             "a request to `python3` holds a surrogate pair, which its JSON would read as one \
              character, so nothing was written"
@@ -1942,7 +1808,7 @@ fn an_answer_queued_before_a_short_request_is_refused() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(
-        links.cases(&text("x")),
+        file(&mut links, &text("x")),
         Err(Failure(text(&format!(
             "`python3` answered before its request was whole{KILLED}"
         ))))
@@ -2453,15 +2319,6 @@ fn a_probe_that_says_stop_under_a_write_lease_ends_the_wait() {
 /// A registry whose one row cites the text file `docs/cited.txt`, which the check reads itself.
 const CITING: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "docs/cited.txt", "quote": "one"}]}]}"#;
 
-/// After `LOADED`, the replies give the definitions of a model `Next == A`, the identifiers of its one
-/// disjunct and of its body, and its cases.
-const CITED: [&str; 4] = [
-    LOADED,
-    "{\"n\": 1, \"ok\": {\"names\": [\"A\", \"Next\"], \"next\": \" A\"}}\n",
-    "{\"n\": 2, \"ok\": [[\"A\"], [\"A\"]]}\n",
-    "{\"n\": 3, \"ok\": [[\"A\"]]}\n",
-];
-
 /// The probe answers with the lease's state, so it says stop at the one ask that `check` makes while
 /// the cited file's lease is breaking. In the control the probe gives the lease up at that ask and
 /// returns `false`; `check` returns `Outcome::Refused(Vec::new())`.
@@ -2484,13 +2341,17 @@ const CITED: [&str; 4] = [
 fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
     const READINGS: [bool; 5] = [false, false, false, false, true];
     for (stopping, ahead) in [(true, false), (false, false), (true, true), (false, true)] {
-        let stand = Stand::new("links-lease-check", ANSWERS, &CITED);
+        let stand = Stand::new("links-lease-check", ANSWERS, &[LOADED]);
         let root = fs::canonicalize(stand.scratch.0.join("root")).expect("the root resolves");
         for dir in ["verification/models", "tla", "docs"] {
             fs::create_dir_all(root.join(dir)).expect("a directory of the tree is made");
         }
         fs::write(root.join("verification/models/links.json"), CITING).expect("written");
-        fs::write(root.join("tla/Lifecycle.tla"), "Next == A\n").expect("written");
+        fs::write(
+            root.join("tla/Lifecycle.tla"),
+            "---- MODULE Lifecycle ----\nA == TRUE\nNext == A\n====\n",
+        )
+        .expect("written");
         let cited = root.join("docs/cited.txt");
         let docs = fs::File::open(root.join("docs")).expect("the cited file's directory opens");
         let unnamed = Lease::unnamed(&root.join("docs"), "one\n");
@@ -2537,7 +2398,8 @@ fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
             }
             breaking && stopping
         };
-        let outcome = super::check(&root, &stand.env, null(), &mut stop);
+        let case = crate::tla_check::Case::new("lease", "M.cfg", "M.tla", "Lifecycle.tla", &["A"]);
+        let outcome = super::check(&root, &stand.env, null(), &[case], &mut stop);
         let expected = if stopping {
             super::Outcome::Stopped
         } else {
@@ -2706,14 +2568,7 @@ fn the_read_of_a_text_file_is_a_blocking_one() {
     assert!(nonblocking(&control), "the open sets the flag");
 }
 
-/// The judge of the cases under the host's interpreter: its first statement marks its start beside its
-/// file, it requires the runner to have finished loading, marks its own load, reads a cited file with a
-/// strict UTF-8 reader and returns that text unchanged from both `code_text` and `masked_literals`.
 const HOST_JUDGE: &str = "open(__file__ + '.started', 'w').close()\n\
-     import sys\n\
-     if not getattr(sys.modules['model_links_runner'], 'LOADED', False):\n\
-     \x20   raise RuntimeError('the runner is not loaded')\n\
-     open(__file__ + '.ran', 'w').close()\n\
      def source_text(path):\n\
      \x20   with open(path, encoding='utf-8') as file:\n\
      \x20       return file.read()\n\
@@ -2722,44 +2577,19 @@ const HOST_JUDGE: &str = "open(__file__ + '.started', 'w').close()\n\
      def masked_literals(code):\n\
      \x20   return code\n";
 
-/// `definitions` raises `RuntimeError` for `raise`; otherwise it returns entries for `Next` and `A`, with
-/// the body of `Next` naming `A`. `IDENTIFIER` matches a name that starts with a capital letter.
-/// `exit_status` returns 0 for the label `scratch` and 12 for every other label. `cases` yields three
-/// cases: `M.tla` under `scratch` covering `A` and `B`, `M.tla` under `completes`, and `Other.tla`
-/// under `scratch`. The runner sets `LOADED` as its last statement.
-const HOST_RUNNER: &str = "import re\n\
-     IDENTIFIER = re.compile(r'[A-Z][A-Za-z0-9_]*')\n\
-     def definitions(text):\n\
-     \x20   if text == 'raise':\n\
-     \x20       raise RuntimeError('the request as it stands')\n\
-     \x20   return {'Next': (0, 0, 'A'), 'A': (0, 0, '')}\n\
-     class Case:\n\
-     \x20   def __init__(self, target, expected, coverage):\n\
-     \x20       self.target, self.expected, self.coverage = target, expected, coverage\n\
-     def cases():\n\
-     \x20   yield Case('M.tla', 'scratch', ('A', 'B'))\n\
-     \x20   yield Case('M.tla', 'completes', ('C',))\n\
-     \x20   yield Case('Other.tla', 'scratch', ('D',))\n\
-     def exit_status(expected):\n\
-     \x20   return 0 if expected == 'scratch' else 12\n\
-     LOADED = True\n";
-
-/// A root whose question runs under the host's `python3`: `bin`, the whole `PATH`, holds a `python3`
-/// that changes into `here` and becomes `/usr/bin/python3`, and `root` holds the runner and the judge the
-/// case writes. `Host::new` panics unless `/usr/bin/python3` is a file.
 struct Host {
     scratch: Scratch,
     env: Environ,
 }
 
 impl Host {
-    fn new(label: &str, runner: &str) -> Self {
+    fn new(label: &str) -> Self {
         assert!(
             std::path::Path::new("/usr/bin/python3").is_file(),
             "the case runs the question under /usr/bin/python3, which this host lacks"
         );
         let scratch = Scratch::new(label);
-        for dir in ["bin", "here", "root", "root/tla", "root/scripts"] {
+        for dir in ["bin", "here", "root", "root/scripts"] {
             fs::create_dir(scratch.0.join(dir)).expect("a directory of the case is made");
         }
         let here = scratch.0.join("here");
@@ -2769,7 +2599,6 @@ impl Host {
             &scratch.0.join("bin/python3"),
             &format!("#!/bin/sh\ncd '{here}' && exec /usr/bin/python3 -S \"$@\"\n"),
         );
-        fs::write(scratch.0.join("root/tla/check.py"), runner).expect("the runner is written");
         fs::write(scratch.0.join("root/scripts/judge-verus.py"), HOST_JUDGE)
             .expect("the judge is written");
         let env = vec![("PATH".into(), single_path(&scratch.0.join("bin")))];
@@ -2785,34 +2614,12 @@ impl Host {
     }
 }
 
-/// Under `/usr/bin/python3`, one session loads the judge behind the whole runner, answers a request
-/// whose runner call raises as a failed step and goes on, reads a file whose name holds a byte outside
-/// UTF-8, and returns a read failure for invalid UTF-8 in a file's contents.
 #[test]
 fn the_host_s_python_runs_the_question_through_one_session() {
-    let host = Host::new("links-host-session", HOST_RUNNER);
+    let host = Host::new("links-host-session");
     let Ok(Started::Loaded(mut links)) = host.start() else {
-        panic!("the question loads the runner and then the judge");
+        panic!("the question loads the judge");
     };
-    assert_eq!(
-        links.definitions(&text("raise")),
-        Ok(Err(raised("RuntimeError", "the request as it stands")))
-    );
-    assert_eq!(
-        links.definitions(&text("Next == A")),
-        Ok(Ok(Definitions {
-            names: texts(&["Next", "A"]),
-            next: Some(text("A")),
-        }))
-    );
-    assert_eq!(
-        links.identifiers(&texts(&["A \\/ B_2 \\/ c", "9 + (c)"])),
-        Ok(Ok(vec![texts(&["A", "B_2"]), Vec::new()]))
-    );
-    assert_eq!(
-        links.cases(&text("M.tla")),
-        Ok(Ok(vec![Some(texts(&["A", "B"])), None, None]))
-    );
     let named = host.root().join(OsStr::from_bytes(b"a\xff.rs"));
     fs::write(&named, "fn a() {}\n").expect("the file is written");
     assert_eq!(
@@ -2830,151 +2637,4 @@ fn the_host_s_python_runs_the_question_through_one_session() {
         "{read:?}"
     );
     assert_eq!(links.close(), Ok(()));
-}
-
-/// `definitions` returns the entries `A`, `Next` and `B` in a `dict` subclass whose `__iter__`
-/// raises `StopIteration` for `stops`, gives two names of one hash whose comparison raises
-/// `LookupError` for `same`, and otherwise gives the keys last to first and raises on a second call.
-/// For `rehash` it returns an exact `dict` with a key whose second hash raises.
-/// `IDENTIFIER.findall` returns a `list` subclass whose `__iter__` raises `StopIteration` for
-/// `stops`, and gives an unhashable name and then raises `ValueError` for `late`; an exact `list` of
-/// the two names of one hash for `same`; and otherwise `B`, `A`, `B` in a `list` subclass whose
-/// `__iter__` raises on a second call. The runner sets `LOADED` as its last statement.
-const ITERATING_RUNNER: &str = "class Stops(dict):\n\
-     \x20   def __iter__(self):\n\
-     \x20       raise StopIteration\n\
-     class Backward(dict):\n\
-     \x20   def __iter__(self):\n\
-     \x20       assert not hasattr(self, 'read'), 'a second iteration'\n\
-     \x20       self.read = True\n\
-     \x20       return reversed(list(self.keys()))\n\
-     class Once(list):\n\
-     \x20   def __iter__(self):\n\
-     \x20       assert not hasattr(self, 'read'), 'a second iteration'\n\
-     \x20       self.read = True\n\
-     \x20       return list.__iter__(self)\n\
-     class Found(list):\n\
-     \x20   def __iter__(self):\n\
-     \x20       raise StopIteration\n\
-     class Late(list):\n\
-     \x20   def __iter__(self):\n\
-     \x20       yield []\n\
-     \x20       raise ValueError('behind the name')\n\
-     class Same(str):\n\
-     \x20   def __hash__(self):\n\
-     \x20       return 7\n\
-     \x20   def __eq__(self, other):\n\
-     \x20       raise LookupError('two names compared')\n\
-     class Colliding(dict):\n\
-     \x20   def __iter__(self):\n\
-     \x20       return iter([Same('a'), Same('b')])\n\
-     class Twice:\n\
-     \x20   def __hash__(self):\n\
-     \x20       assert not hasattr(self, 'hashed'), 'a second hash'\n\
-     \x20       self.hashed = True\n\
-     \x20       return 7\n\
-     class Pattern:\n\
-     \x20   def findall(self, text):\n\
-     \x20       if text == 'same':\n\
-     \x20           return [Same('a'), Same('b')]\n\
-     \x20       return {'stops': Found, 'late': Late}.get(text, Once)(['B', 'A', 'B'])\n\
-     IDENTIFIER = Pattern()\n\
-     def definitions(text):\n\
-     \x20   if text == 'rehash':\n\
-     \x20       return {'Next': (0, 0, 'A'), Twice(): (0, 0, '')}\n\
-     \x20   entries = {'A': (0, 0, ''), 'Next': (0, 0, 'A'), 'B': (0, 0, '')}\n\
-     \x20   return {'stops': Stops, 'same': Colliding}.get(text, Backward)(entries)\n\
-     LOADED = True\n";
-
-/// Under `/usr/bin/python3`, the question reads a result other than an exact `dict` in one
-/// iteration and adds each name to a set as the iterator yields it. The question reports
-/// `StopIteration` when `__iter__` on a `definitions` or `findall` result raises it, and
-/// `LookupError` when the set compares colliding names and their `__eq__` raises it. The answer
-/// preserves iteration order, including duplicate names. If a `findall` iterator yields an
-/// unhashable name and then raises, the question reports the `TypeError` because it hashes the name
-/// before advancing the iterator. The question uses an exact `dict`'s stored hashes, so it reports
-/// the `Twice` key as `Failed::Type { class: text("Twice") }`.
-#[test]
-fn the_host_s_python_answers_an_error_of_a_result_s_iteration_under_its_own_class() {
-    let host = Host::new("links-host-iterating", ITERATING_RUNNER);
-    let Ok(Started::Loaded(mut links)) = host.start() else {
-        panic!("the question loads the runner and then the judge");
-    };
-    let reading = |class: &str, error: &str| Failed::Reading {
-        class: text(class),
-        text: text(error),
-    };
-    assert_eq!(
-        links.definitions(&text("stops")),
-        Ok(Err(reading("StopIteration", "")))
-    );
-    assert_eq!(
-        links.definitions(&text("same")),
-        Ok(Err(reading("LookupError", "two names compared")))
-    );
-    assert_eq!(
-        links.definitions(&text("rehash")),
-        Ok(Err(Failed::Type {
-            class: text("Twice")
-        }))
-    );
-    assert_eq!(
-        links.definitions(&text("backward")),
-        Ok(Ok(Definitions {
-            names: texts(&["B", "Next", "A"]),
-            next: Some(text("A")),
-        }))
-    );
-    assert_eq!(
-        links.identifiers(&texts(&["once"])),
-        Ok(Ok(vec![texts(&["B", "A", "B"])]))
-    );
-    assert_eq!(
-        links.identifiers(&texts(&["stops"])),
-        Ok(Err(raised("StopIteration", "")))
-    );
-    assert_eq!(
-        links.identifiers(&texts(&["same"])),
-        Ok(Err(raised("LookupError", "two names compared")))
-    );
-    let hashed = links.identifiers(&texts(&["late"]));
-    assert!(
-        matches!(&hashed, Ok(Err(Failed::Exception { class, .. })) if *class == text("TypeError")),
-        "{hashed:?}"
-    );
-    assert_eq!(links.close(), Ok(()));
-}
-
-/// Under `/usr/bin/python3`, a start whose runner raises at its load answers with the runner's file and
-/// message. The judge runs only after the runner loads successfully.
-///
-/// The interpreter exits behind the failed load's answer, and the two starts run under [`alone`].
-#[test]
-fn the_host_s_python_runs_no_judge_behind_a_runner_that_raises_at_its_load() {
-    if started_again(ALONE).is_none() {
-        return alone(HOST_LOAD);
-    }
-    let host = Host::new("links-host-loaded", HOST_RUNNER);
-    let Ok(Started::Loaded(links)) = claimed(&host).start() else {
-        panic!("the question loads the runner and then the judge");
-    };
-    assert_eq!(links.close(), Ok(()));
-    for marker in ["started", "ran"] {
-        let marker = host.root().join(format!("scripts/judge-verus.py.{marker}"));
-        assert!(marker.exists(), "{}", marker.display());
-    }
-    let host = Host::new(
-        "links-host-refused",
-        "raise RuntimeError('the runner as it stands')\n",
-    );
-    match claimed(&host).start() {
-        Ok(Started::Refused { file, error }) => {
-            assert_eq!(
-                (file, error),
-                ("tla/check.py", text("the runner as it stands"))
-            );
-        }
-        other => panic!("the start answers with the runner's load: {other:?}"),
-    }
-    assert!(!host.root().join("scripts/judge-verus.py.started").exists());
 }

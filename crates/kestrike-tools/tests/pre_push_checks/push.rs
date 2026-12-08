@@ -66,16 +66,10 @@ pub const STUB: &str = "import os, sys\nname = os.path.basename(sys.argv[0])\nwi
 /// with one anchor in `crates/cited.rs`.
 pub const LINKS_REGISTRY: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "crates/cited.rs", "quote": "fn a("}]}]}"#;
 
-/// The answers that pass [`LINKS_REGISTRY`] over a model `Next == A` and a cited file `fn a() {}`: the
-/// load, the model's definitions, the identifiers of its one disjunct and of its body, its cases, and the
-/// cited file's two texts.
 #[cfg(target_os = "linux")]
 pub const LINKS_ANSWERS: &str = concat!(
     "{\"n\": 0, \"ok\": null}\n",
-    "{\"n\": 1, \"ok\": {\"names\": [\"A\", \"Next\"], \"next\": \" A\"}}\n",
-    "{\"n\": 2, \"ok\": [[\"A\"], [\"A\"]]}\n",
-    "{\"n\": 3, \"ok\": [[\"A\"]]}\n",
-    "{\"n\": 4, \"ok\": {\"code\": \"fn a() {}\\n\", \"masked\": \"fn a() {}\\n\"}}\n",
+    "{\"n\": 1, \"ok\": {\"code\": \"fn a() {}\\n\", \"masked\": \"fn a() {}\\n\"}}\n",
 );
 
 /// The longest wait for a file a stand-in writes and for a stopped process group to end.

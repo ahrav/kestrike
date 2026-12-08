@@ -30,10 +30,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use super::answer::{
-    Definitions, Failed, Half, Refused, Reply, Row, Source, fields, list, members, raised, reply,
-    string, strings,
-};
+use super::answer::{Failed, Half, Refused, Reply, Source, fields, members, raised, reply, string};
 use super::question::QUESTION;
 use crate::json::{Object, Value};
 use crate::process::POLL;
@@ -59,7 +56,6 @@ fn settled() -> Instant {
     now.checked_add(SETTLE).unwrap_or(now)
 }
 
-const RUNNER: &str = "tla/check.py";
 const JUDGE: &str = "scripts/judge-verus.py";
 const SHAPE: &str = "an answer of `python3` has another shape than its request reads";
 const NUMBER: &str = "an answer of `python3` has another number than its request's";
@@ -91,7 +87,7 @@ impl std::fmt::Display for Failure {
 pub enum Started {
     /// Both files loaded; the handle asks the child.
     Loaded(Links),
-    /// The load of `file`, `tla/check.py` or `scripts/judge-verus.py`, raised an `Exception` or a
+    /// The load raised an `Exception` or a
     /// `SystemExit`; `error` is that error's text, rendered as [`Failed`] states. The child has
     /// exited 0 and is reaped.
     Refused { file: &'static str, error: Text },
@@ -244,7 +240,7 @@ pub fn start(
 fn refused(failed: Object) -> Option<Started> {
     let file = |value: Value| {
         let file = string(value)?;
-        [RUNNER, JUDGE].into_iter().find(|name| file == *name)
+        (file == JUDGE).then_some(JUDGE)
     };
     if failed.len() == 2 {
         let [named, error] = fields(failed, ["file", "text"])?;
@@ -263,96 +259,6 @@ fn refused(failed: Object) -> Option<Started> {
 }
 
 impl Links {
-    /// `definitions` asks the runner's `definitions` for the model `text` and reads the runner's
-    /// `IDENTIFIER` in the same step; later [`Links::identifiers`] requests use that pattern where the
-    /// step gave a value, and no pattern after a step that failed.
-    ///
-    /// The question reads the entry, the body and the names of a result that holds `Next`. Python
-    /// raises `TypeError` when hashing an unhashable name, before the question checks its type.
-    ///
-    /// # Errors
-    ///
-    /// The child fails, as [`Failure`] states.
-    pub fn definitions(&mut self, text: &Text) -> Result<Result<Definitions, Failed>, Failure> {
-        let reply = self.ask("definitions", vec![("text", Value::String(text.clone()))])?;
-        self.answered(
-            reply,
-            |_| true,
-            |value| {
-                let [names, next] = members(value, ["names", "next"])?;
-                let next = match next {
-                    Value::Null => None,
-                    next => Some(string(next)?),
-                };
-                let names = strings(names)?;
-                (next.is_some() || names.is_empty()).then_some(Definitions { names, next })
-            },
-        )
-    }
-
-    /// `identifiers` gives, for each of `texts` in turn, the names that `findall` of the pattern of the
-    /// last [`Links::definitions`] finds in it; the first call that fails ends the request. With no
-    /// pattern, the question's `None`, `findall` raises `AttributeError`. An answer that holds another
-    /// count of lists than `texts` is refused.
-    ///
-    /// Python raises `TypeError` when hashing an unhashable `findall` item, before the question
-    /// checks its type.
-    ///
-    /// # Errors
-    ///
-    /// The child fails, as [`Failure`] states.
-    pub fn identifiers(
-        &mut self,
-        texts: &[Text],
-    ) -> Result<Result<Vec<Vec<Text>>, Failed>, Failure> {
-        let asked = texts.len();
-        let texts = texts.iter().cloned().map(Value::String).collect();
-        let reply = self.ask("identifiers", vec![("texts", Value::Array(texts))])?;
-        self.answered(
-            reply,
-            |failed| {
-                asked != 0
-                    && matches!(
-                        failed,
-                        Failed::Exception { .. } | Failed::Exit { .. } | Failed::Type { .. }
-                    )
-            },
-            |value| list(value, strings).filter(|lists| lists.len() == asked),
-        )
-    }
-
-    /// `cases` iterates the runner's `cases()` once and gives one row for each case, in order: the case's
-    /// `coverage` where its `target` equals `name` and `exit_status` of its `expected` equals 0, both by
-    /// Python's `==`, and `None` for every other case.
-    ///
-    /// The question answers the kind `type` for a `definitions` result that is no `Mapping`, a `Next`
-    /// entry that is no `tuple` or `list`, a body or a name that is no `str` and a `findall` result
-    /// that is no `list` of `str`, and raises a `TypeError` of its own for a coverage name that is no
-    /// `str`. Python raises `TypeError` when hashing an unhashable coverage name, before the
-    /// question checks its type.
-    ///
-    /// # Errors
-    ///
-    /// The child fails, as [`Failure`] states.
-    pub fn cases(&mut self, name: &Text) -> Result<Result<Vec<Row>, Failed>, Failure> {
-        let reply = self.ask("cases", vec![("name", Value::String(name.clone()))])?;
-        self.answered(
-            reply,
-            |failed| {
-                matches!(
-                    failed,
-                    Failed::Exception { .. } | Failed::Exit { .. } | Failed::Rendering { .. }
-                )
-            },
-            |value| {
-                list(value, |row| match row {
-                    Value::Null => Some(None),
-                    row => strings(row).map(Some),
-                })
-            },
-        )
-    }
-
     /// `file` asks the judge for `code_text(source_text(resolved), cited)` and then `masked_literals` of
     /// that text; a failed step names which of the two failed. The child opens the bytes of `resolved`.
     ///
@@ -384,9 +290,7 @@ impl Links {
                     Some("mask") => Some(Half::Mask),
                     _ => None,
                 };
-                let failed =
-                    raised(failed).filter(|failed| !matches!(failed, Failed::Reading { .. }));
-                half.zip(failed).map(Err)
+                half.zip(raised(failed)).map(Err)
             }
             Reply::Failed(_, None) => None,
         };
@@ -461,22 +365,6 @@ impl Links {
         let mut line = crate::json::line(&Value::Object(request));
         line.push('\n');
         self.exchange(line.as_bytes())
-    }
-
-    /// `answered` reads `reply` as a value of the shape `value` takes, or as a failed step without a
-    /// `step` member.
-    fn answered<T>(
-        &mut self,
-        reply: Reply,
-        takes: impl FnOnce(&Failed) -> bool,
-        value: impl FnOnce(Value) -> Option<T>,
-    ) -> Result<Result<T, Failed>, Failure> {
-        let answer = match reply {
-            Reply::Ok(read) => value(read).map(Ok),
-            Reply::Failed(failed, None) => raised(failed).filter(takes).map(Err),
-            Reply::Failed(_, Some(_)) => None,
-        };
-        answer.ok_or_else(|| self.spend(text!(SHAPE)))
     }
 
     /// `exchange` writes `request` whole and reads the answer to the request numbered `asked`.

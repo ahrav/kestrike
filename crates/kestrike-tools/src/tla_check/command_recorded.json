@@ -1,0 +1,363 @@
+{
+  "recorded": {
+    "script": "tla/check.py",
+    "blob": "1521b2fd7e6c2be603b87d437dbb395de44a2742",
+    "inputs": {},
+    "python": "3.9.25",
+    "command": "\"\"\"Record command runs under Python 3.9.25 and C.UTF-8 in a clean checkout.\"\"\"\n\nimport contextlib\nfrom datetime import datetime, timezone\nimport importlib.util\nimport io\nimport json\nimport locale\nimport os\nfrom pathlib import Path\nimport re\nimport shlex\nimport subprocess\nimport sys\nimport tempfile\nfrom types import SimpleNamespace\nfrom zipfile import ZipFile, ZipInfo\n\n\ndef git(*args):\n    return subprocess.check_output([\"git\", *args], text=True).strip()\n\n\nassert sys.version_info[:3] == (3, 9, 25)\nassert locale.setlocale(locale.LC_ALL, \"C.UTF-8\") == \"C.UTF-8\"\nassert not git(\"status\", \"--porcelain=v1\")\nassert not git(\"rev-parse\", \"--show-prefix\")\nscript = Path(\"tla/check.py\").resolve()\nsource_bytes = script.read_bytes()\nrows = []\nfiles = {\"Small.tla\": \"---- MODULE Small ----\\nSpec == TRUE\\nTypeOK == TRUE\\n====\\n\", \"Small.cfg\": \"SPECIFICATION Spec\\nINVARIANT TypeOK\\n\"}\nmanifest = \"Manifest-Version: 1.0\\r\\nTest: a\\x01\u00e9\\r\\n\"\njar_bytes = io.BytesIO()\nwith ZipFile(jar_bytes, \"w\") as archive:\n    archive.writestr(ZipInfo(\"META-INF/MANIFEST.MF\", (2026, 12, 7, 0, 0, 0)), manifest)\njar = jar_bytes.getvalue()\n\n\nclass FixedDate:\n    @staticmethod\n    def now(zone):\n        return datetime(2026, 12, 7, 13, 4, 5, 120, tzinfo=zone)\n\n\ndef add(arguments, *, broken=None):\n    sany = \"Semantic processing of module Small\\r\\n\"\n    result = \"Model checking completed. No error has been found.\\n\"\n    standin = \"#!/bin/sh\\ncase $1 in -version) printf 'Java \\\\001\u00e9\\\\r\\\\n'; exit 0;; esac\\n\"\n    standin += \"case $5 in\\n  tla2sany.SANY) printf '%s' \" + shlex.quote(sany)\n    standin += \";;\\n  tlc2.TLC) printf '%s' \" + shlex.quote(result)\n    standin += \";;\\n  *) exit 99;;\\nesac\\n\"\n    if broken == \"java\":\n        standin = standin.replace(\"exit 0\", \"exit 7\")\n    elif broken == \"case\":\n        standin = standin.replace(\"tlc2.TLC) \", \"tlc2.TLC) case $PWD in */later) printf '%s\\\\n' 'Error: TLC threw an unexpected exception.'; exit 4;; esac; \")\n    with tempfile.TemporaryDirectory(prefix=\"tla-command-record-\") as temp:\n        top = Path(temp)\n        tla = top / \"tla\"\n        tla.mkdir()\n        (tla / \"check.py\").write_bytes(source_bytes)\n        for name, text in files.items():\n            (tla / name).write_text(text, encoding=\"utf-8\")\n        spec = importlib.util.spec_from_file_location(\"command_runner\", tla / \"check.py\")\n        runner = importlib.util.module_from_spec(spec)\n        sys.modules[spec.name] = runner\n        spec.loader.exec_module(runner)\n        made = [runner.Case(name, \"Small.cfg\", \"Small\", \"Small.tla\", (), tier=tier)\n                for name, tier in ((\"first\", \"pr\"), (\"later\", \"scheduled\"), (\"last\", \"pr\"))]\n        runner.cases = lambda: iter(made)\n        runner.datetime = FixedDate\n        runner.time = SimpleNamespace(monotonic=lambda: 10.0)\n        output = top / \"output\"\n        jar_file = top / \"tlc.jar\"\n        if broken != \"missing\":\n            jar_file.write_bytes(b\"no zip\" if broken == \"jar\" else jar)\n        java = top / \"java\"\n        java.write_text(standin, encoding=\"utf-8\")\n        java.chmod(0o700)\n        if broken == \"output\":\n            output.mkdir()\n        argv = [\"tla-check\", \"--jar\", str(jar_file), \"--output\", str(output), *arguments]\n        out, err = io.StringIO(), io.StringIO()\n        previous = os.environ[\"PATH\"]\n        os.environ[\"PATH\"] = temp + os.pathsep + previous\n        sys.argv = argv\n        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):\n            try:\n                exit_code = runner.main() or 0\n            except SystemExit as error:\n                exit_code = error.code\n            except Exception as error:\n                exit_code = 1\n                print(f\"{type(error).__name__}: {error}\", file=sys.stderr)\n        os.environ[\"PATH\"] = previous\n        hold = sorted(p.name for p in output.iterdir()) if output.is_dir() else None\n        result_file = output / \"results.json\"\n        retained = result_file.read_text(encoding=\"utf-8\").replace(temp, \"<top>\") if result_file.exists() else None\n        printed = re.sub(r\"(?m)(^PASS .*) \\([0-9.]+s\\)$\", r\"\\1 (<seconds>s)\", out.getvalue())\n        returned = dict(exit=exit_code, stdout=printed.replace(temp, \"<top>\"), stderr=err.getvalue().replace(temp, \"<top>\"),\n                        entries=hold, results=retained)\n        if exit_code == 1:\n            returned[\"diagnostic\"] = broken or (\"empty-help\" if \"-h=\" in arguments else \"attached-dashes\")\n        args = [arguments, standin, files, jar_file.read_bytes().hex() if jar_file.exists() else None, broken == \"output\"]\n    rows.append(dict(function=\"command\", arguments=args, returned=returned))\n\n\nfor args in ([], [\"--case\", \"last\", \"--case=first\", \"--case\", \"last\", \"--tier\", \"pr\", \"--work=2\"],\n             [\"--case\", \"later\", \"--tier=pr\"], [\"--workers\", \"0\"], [\"--workers\", \"-\"],\n             [\"--tier\", \"nightly\"], [\"--case\", \"unknown\"], [\"--not-an-option\"], [\"-h=\"], [\"--jar=--\"]):\n    add(args)\nfor fault in (\"missing\", \"output\", \"jar\", \"java\", \"case\"):\n    add([], broken=fault)\nhead = dict(script=\"tla/check.py\", blob=git(\"hash-object\", \"tla/check.py\"), inputs={}, python=\"3.9.25\",\n            command=Path(__file__).read_text(encoding=\"utf-8\"))\nprint(json.dumps(dict(recorded=head, rows=rows), indent=2))\n"
+  },
+  "rows": [
+    {
+      "function": "command",
+      "arguments": [
+        [],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 0,
+        "stdout": "Evidence: <top>/output\nRUN  first\nPASS first (<seconds>s)\nRUN  later\nPASS later (<seconds>s)\nRUN  last\nPASS last (<seconds>s)\nAll 3 expected outcomes verified.\n",
+        "stderr": "",
+        "entries": [
+          "first",
+          "last",
+          "later",
+          "results.json"
+        ],
+        "results": "{\n  \"date\": \"2026-12-07T13:04:05.000120+00:00\",\n  \"jar_sha256\": \"def6c454f8d52c043f3e843a90b66bdbf31af0c1e92db6152ee1b10f0a992179\",\n  \"jar_manifest\": \"Manifest-Version: 1.0\\r\\nTest: a\\u0001\\u00e9\\r\\n\",\n  \"runtime\": \"Java \\u0001\\u00e9\\n\",\n  \"results\": [\n    {\n      \"case\": \"first\",\n      \"tier\": \"pr\",\n      \"expected\": \"Model checking completed. No error has been found.\",\n      \"returncode\": 0,\n      \"coverage\": [],\n      \"liveness\": false,\n      \"seconds\": 0.0,\n      \"command\": [\n        \"java\",\n        \"-Xmx4g\",\n        \"-XX:+UseParallelGC\",\n        \"-cp\",\n        \"<top>/tlc.jar\",\n        \"tlc2.TLC\",\n        \"-workers\",\n        \"8\",\n        \"-fp\",\n        \"0\",\n        \"-seed\",\n        \"1\",\n        \"-coverage\",\n        \"1\",\n        \"-config\",\n        \"model.cfg\",\n        \"Small.tla\"\n      ],\n      \"states\": null,\n      \"inputs\": {\n        \"Small.tla\": \"e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517\",\n        \"model.cfg\": \"d653a6add3e94b67cd6ccdc7e7473ab0a381df7931ecaf3c8760fad4bcabdc7d\"\n      },\n      \"logs\": {\n        \"sany.log\": \"ca4bb2d9991d4db84750c3d626ee1c871da7e930218bceb19def0b707ee0f082\",\n        \"tlc.log\": \"cf39c38cff90354c7754a05ebd257525a7a2e358c425cead8d5bf0f386010eed\"\n      }\n    },\n    {\n      \"case\": \"later\",\n      \"tier\": \"scheduled\",\n      \"expected\": \"Model checking completed. No error has been found.\",\n      \"returncode\": 0,\n      \"coverage\": [],\n      \"liveness\": false,\n      \"seconds\": 0.0,\n      \"command\": [\n        \"java\",\n        \"-Xmx4g\",\n        \"-XX:+UseParallelGC\",\n        \"-cp\",\n        \"<top>/tlc.jar\",\n        \"tlc2.TLC\",\n        \"-workers\",\n        \"8\",\n        \"-fp\",\n        \"0\",\n        \"-seed\",\n        \"1\",\n        \"-coverage\",\n        \"1\",\n        \"-config\",\n        \"model.cfg\",\n        \"Small.tla\"\n      ],\n      \"states\": null,\n      \"inputs\": {\n        \"Small.tla\": \"e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517\",\n        \"model.cfg\": \"d653a6add3e94b67cd6ccdc7e7473ab0a381df7931ecaf3c8760fad4bcabdc7d\"\n      },\n      \"logs\": {\n        \"sany.log\": \"ca4bb2d9991d4db84750c3d626ee1c871da7e930218bceb19def0b707ee0f082\",\n        \"tlc.log\": \"cf39c38cff90354c7754a05ebd257525a7a2e358c425cead8d5bf0f386010eed\"\n      }\n    },\n    {\n      \"case\": \"last\",\n      \"tier\": \"pr\",\n      \"expected\": \"Model checking completed. No error has been found.\",\n      \"returncode\": 0,\n      \"coverage\": [],\n      \"liveness\": false,\n      \"seconds\": 0.0,\n      \"command\": [\n        \"java\",\n        \"-Xmx4g\",\n        \"-XX:+UseParallelGC\",\n        \"-cp\",\n        \"<top>/tlc.jar\",\n        \"tlc2.TLC\",\n        \"-workers\",\n        \"8\",\n        \"-fp\",\n        \"0\",\n        \"-seed\",\n        \"1\",\n        \"-coverage\",\n        \"1\",\n        \"-config\",\n        \"model.cfg\",\n        \"Small.tla\"\n      ],\n      \"states\": null,\n      \"inputs\": {\n        \"Small.tla\": \"e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517\",\n        \"model.cfg\": \"d653a6add3e94b67cd6ccdc7e7473ab0a381df7931ecaf3c8760fad4bcabdc7d\"\n      },\n      \"logs\": {\n        \"sany.log\": \"ca4bb2d9991d4db84750c3d626ee1c871da7e930218bceb19def0b707ee0f082\",\n        \"tlc.log\": \"cf39c38cff90354c7754a05ebd257525a7a2e358c425cead8d5bf0f386010eed\"\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [
+          "--case",
+          "last",
+          "--case=first",
+          "--case",
+          "last",
+          "--tier",
+          "pr",
+          "--work=2"
+        ],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 0,
+        "stdout": "Evidence: <top>/output\nRUN  first\nPASS first (<seconds>s)\nRUN  last\nPASS last (<seconds>s)\nAll 2 expected outcomes verified.\n",
+        "stderr": "",
+        "entries": [
+          "first",
+          "last",
+          "results.json"
+        ],
+        "results": "{\n  \"date\": \"2026-12-07T13:04:05.000120+00:00\",\n  \"jar_sha256\": \"def6c454f8d52c043f3e843a90b66bdbf31af0c1e92db6152ee1b10f0a992179\",\n  \"jar_manifest\": \"Manifest-Version: 1.0\\r\\nTest: a\\u0001\\u00e9\\r\\n\",\n  \"runtime\": \"Java \\u0001\\u00e9\\n\",\n  \"results\": [\n    {\n      \"case\": \"first\",\n      \"tier\": \"pr\",\n      \"expected\": \"Model checking completed. No error has been found.\",\n      \"returncode\": 0,\n      \"coverage\": [],\n      \"liveness\": false,\n      \"seconds\": 0.0,\n      \"command\": [\n        \"java\",\n        \"-Xmx4g\",\n        \"-XX:+UseParallelGC\",\n        \"-cp\",\n        \"<top>/tlc.jar\",\n        \"tlc2.TLC\",\n        \"-workers\",\n        \"2\",\n        \"-fp\",\n        \"0\",\n        \"-seed\",\n        \"1\",\n        \"-coverage\",\n        \"1\",\n        \"-config\",\n        \"model.cfg\",\n        \"Small.tla\"\n      ],\n      \"states\": null,\n      \"inputs\": {\n        \"Small.tla\": \"e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517\",\n        \"model.cfg\": \"d653a6add3e94b67cd6ccdc7e7473ab0a381df7931ecaf3c8760fad4bcabdc7d\"\n      },\n      \"logs\": {\n        \"sany.log\": \"ca4bb2d9991d4db84750c3d626ee1c871da7e930218bceb19def0b707ee0f082\",\n        \"tlc.log\": \"cf39c38cff90354c7754a05ebd257525a7a2e358c425cead8d5bf0f386010eed\"\n      }\n    },\n    {\n      \"case\": \"last\",\n      \"tier\": \"pr\",\n      \"expected\": \"Model checking completed. No error has been found.\",\n      \"returncode\": 0,\n      \"coverage\": [],\n      \"liveness\": false,\n      \"seconds\": 0.0,\n      \"command\": [\n        \"java\",\n        \"-Xmx4g\",\n        \"-XX:+UseParallelGC\",\n        \"-cp\",\n        \"<top>/tlc.jar\",\n        \"tlc2.TLC\",\n        \"-workers\",\n        \"2\",\n        \"-fp\",\n        \"0\",\n        \"-seed\",\n        \"1\",\n        \"-coverage\",\n        \"1\",\n        \"-config\",\n        \"model.cfg\",\n        \"Small.tla\"\n      ],\n      \"states\": null,\n      \"inputs\": {\n        \"Small.tla\": \"e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517\",\n        \"model.cfg\": \"d653a6add3e94b67cd6ccdc7e7473ab0a381df7931ecaf3c8760fad4bcabdc7d\"\n      },\n      \"logs\": {\n        \"sany.log\": \"ca4bb2d9991d4db84750c3d626ee1c871da7e930218bceb19def0b707ee0f082\",\n        \"tlc.log\": \"cf39c38cff90354c7754a05ebd257525a7a2e358c425cead8d5bf0f386010eed\"\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [
+          "--case",
+          "later",
+          "--tier=pr"
+        ],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 0,
+        "stdout": "Evidence: <top>/output\nAll 0 expected outcomes verified.\n",
+        "stderr": "",
+        "entries": [
+          "results.json"
+        ],
+        "results": "{\n  \"date\": \"2026-12-07T13:04:05.000120+00:00\",\n  \"jar_sha256\": \"def6c454f8d52c043f3e843a90b66bdbf31af0c1e92db6152ee1b10f0a992179\",\n  \"jar_manifest\": \"Manifest-Version: 1.0\\r\\nTest: a\\u0001\\u00e9\\r\\n\",\n  \"runtime\": \"Java \\u0001\\u00e9\\n\",\n  \"results\": []\n}\n"
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [
+          "--workers",
+          "0"
+        ],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "usage: tla-check [-h] [--jar JAR] [--workers WORKERS] [--case SELECTED]\n                 [--tier {pr,scheduled}] [--output OUTPUT]\ntla-check: error: --workers must be positive\n",
+        "entries": null,
+        "results": null
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [
+          "--workers",
+          "-"
+        ],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "usage: tla-check [-h] [--jar JAR] [--workers WORKERS] [--case SELECTED]\n                 [--tier {pr,scheduled}] [--output OUTPUT]\ntla-check: error: argument --workers: invalid int value: '-'\n",
+        "entries": null,
+        "results": null
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [
+          "--tier",
+          "nightly"
+        ],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "usage: tla-check [-h] [--jar JAR] [--workers WORKERS] [--case SELECTED]\n                 [--tier {pr,scheduled}] [--output OUTPUT]\ntla-check: error: argument --tier: invalid choice: 'nightly' (choose from 'pr', 'scheduled')\n",
+        "entries": null,
+        "results": null
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [
+          "--case",
+          "unknown"
+        ],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "usage: tla-check [-h] [--jar JAR] [--workers WORKERS] [--case SELECTED]\n                 [--tier {pr,scheduled}] [--output OUTPUT]\ntla-check: error: unknown cases: ['unknown']\n",
+        "entries": null,
+        "results": null
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [
+          "--not-an-option"
+        ],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "usage: tla-check [-h] [--jar JAR] [--workers WORKERS] [--case SELECTED]\n                 [--tier {pr,scheduled}] [--output OUTPUT]\ntla-check: error: unrecognized arguments: --not-an-option\n",
+        "entries": null,
+        "results": null
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [
+          "-h="
+        ],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "IndexError: string index out of range\n",
+        "entries": null,
+        "results": null,
+        "diagnostic": "empty-help"
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [
+          "--jar=--"
+        ],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "AttributeError: 'list' object has no attribute 'is_file'\n",
+        "entries": null,
+        "results": null,
+        "diagnostic": "attached-dashes"
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        null,
+        false
+      ],
+      "returned": {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "usage: tla-check [-h] [--jar JAR] [--workers WORKERS] [--case SELECTED]\n                 [--tier {pr,scheduled}] [--output OUTPUT]\ntla-check: error: provide --jar or TLA_TOOLS_JAR pointing to tla2tools.jar\n",
+        "entries": null,
+        "results": null
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        true
+      ],
+      "returned": {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "FileExistsError: [Errno 17] File exists: '<top>/output'\n",
+        "entries": [],
+        "results": null,
+        "diagnostic": "output"
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "6e6f207a6970",
+        false
+      ],
+      "returned": {
+        "exit": 1,
+        "stdout": "Evidence: <top>/output\n",
+        "stderr": "BadZipFile: File is not a zip file\n",
+        "entries": [],
+        "results": null,
+        "diagnostic": "jar"
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 7;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 1,
+        "stdout": "Evidence: <top>/output\n",
+        "stderr": "CalledProcessError: Command '['java', '-version']' returned non-zero exit status 7.\n",
+        "entries": [],
+        "results": null,
+        "diagnostic": "java"
+      }
+    },
+    {
+      "function": "command",
+      "arguments": [
+        [],
+        "#!/bin/sh\ncase $1 in -version) printf 'Java \\001\u00e9\\r\\n'; exit 0;; esac\ncase $5 in\n  tla2sany.SANY) printf '%s' 'Semantic processing of module Small\r\n';;\n  tlc2.TLC) case $PWD in */later) printf '%s\\n' 'Error: TLC threw an unexpected exception.'; exit 4;; esac; printf '%s' 'Model checking completed. No error has been found.\n';;\n  *) exit 99;;\nesac\n",
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        },
+        "504b03041400000000000000875d5278b4472300000023000000140000004d4554412d494e462f4d414e49464553542e4d464d616e69666573742d56657273696f6e3a20312e300d0a546573743a206101c3a90d0a504b010214031400000000000000875d5278b44723000000230000001400000000000000000000008001000000004d4554412d494e462f4d414e49464553542e4d46504b0506000000000100010042000000550000000000",
+        false
+      ],
+      "returned": {
+        "exit": 1,
+        "stdout": "Evidence: <top>/output\nRUN  first\nPASS first (<seconds>s)\nRUN  later\n",
+        "stderr": "RuntimeError: later: unexpected TLC outcome or exit 4; see <top>/output/later/tlc.log\n",
+        "entries": [
+          "first",
+          "later",
+          "results.json"
+        ],
+        "results": "{\n  \"date\": \"2026-12-07T13:04:05.000120+00:00\",\n  \"jar_sha256\": \"def6c454f8d52c043f3e843a90b66bdbf31af0c1e92db6152ee1b10f0a992179\",\n  \"jar_manifest\": \"Manifest-Version: 1.0\\r\\nTest: a\\u0001\\u00e9\\r\\n\",\n  \"runtime\": \"Java \\u0001\\u00e9\\n\",\n  \"results\": [\n    {\n      \"case\": \"first\",\n      \"tier\": \"pr\",\n      \"expected\": \"Model checking completed. No error has been found.\",\n      \"returncode\": 0,\n      \"coverage\": [],\n      \"liveness\": false,\n      \"seconds\": 0.0,\n      \"command\": [\n        \"java\",\n        \"-Xmx4g\",\n        \"-XX:+UseParallelGC\",\n        \"-cp\",\n        \"<top>/tlc.jar\",\n        \"tlc2.TLC\",\n        \"-workers\",\n        \"8\",\n        \"-fp\",\n        \"0\",\n        \"-seed\",\n        \"1\",\n        \"-coverage\",\n        \"1\",\n        \"-config\",\n        \"model.cfg\",\n        \"Small.tla\"\n      ],\n      \"states\": null,\n      \"inputs\": {\n        \"Small.tla\": \"e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517\",\n        \"model.cfg\": \"d653a6add3e94b67cd6ccdc7e7473ab0a381df7931ecaf3c8760fad4bcabdc7d\"\n      },\n      \"logs\": {\n        \"sany.log\": \"ca4bb2d9991d4db84750c3d626ee1c871da7e930218bceb19def0b707ee0f082\",\n        \"tlc.log\": \"cf39c38cff90354c7754a05ebd257525a7a2e358c425cead8d5bf0f386010eed\"\n      }\n    }\n  ]\n}\n",
+        "diagnostic": "case"
+      }
+    }
+  ]
+}

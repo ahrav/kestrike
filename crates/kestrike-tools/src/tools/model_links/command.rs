@@ -104,7 +104,9 @@ fn checked(root: &Path) -> u8 {
         Err(error) => return refused(&format!("standard error cannot be copied: {error}")),
     };
     let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let outcome = check(&root, &env, errors, &mut || INTERRUPT.recorded().is_some());
+    let outcome = check(&root, &env, errors, &crate::tla_check::cases(), &mut || {
+        INTERRUPT.recorded().is_some()
+    });
     let lines = match (INTERRUPT.recorded(), outcome) {
         (Some(signal), _) => return signalled(signal),
         (None, Outcome::Refused(lines)) if lines.is_empty() => {

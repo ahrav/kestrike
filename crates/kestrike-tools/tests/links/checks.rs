@@ -23,7 +23,6 @@ fn new_next_disjunct_without_a_row() {
         "Done == (Finished",
         "Fresh == UNCHANGED vars\nDone == (Finished",
     );
-    tree.model("fresh");
     tree.cases("runner-fresh", "Lifecycle.tla");
     tree.models("runner", &ALL[1..]);
     assert_eq!(
@@ -54,7 +53,6 @@ fn quantifier_bounds_and_strings_name_no_action() {
         "Done == (Finished",
         "Lim == {1}\nCap == 2\nAll == {1}\nDone == (Finished",
     );
-    tree.model("bounds");
     tree.cases("runner", "Lifecycle.tla");
     tree.models("runner", &ALL[1..]);
     assert_eq!(tree.check(), lines(&[]));
@@ -83,14 +81,13 @@ fn next_disjunct_that_names_no_definition() {
         ),
         ("\\/ \\E k \\in Credited : (k = k)", "'(k = k)'"),
     ];
-    for (at, (step, piece)) in steps.into_iter().enumerate() {
+    for (step, piece) in steps {
         let mut tree = Tree::new("disjunct");
         tree.edit(
             MODEL,
             "    \\/ Done\n\nSpec ==",
             &format!("    \\/ Done\n    {step}\n\nSpec =="),
         );
-        tree.model(&format!("disjunct-{at}"));
         tree.cases("runner", "Lifecycle.tla");
         tree.models("runner", &ALL[1..]);
         let refusal = format!(
@@ -109,7 +106,6 @@ fn quantifier_bound_that_never_ends() {
         "    \\/ Done\n\nSpec ==",
         "    \\/ Done\n    \\/ \\E k \\in {1\n\nSpec ==",
     );
-    tree.model("never-ends");
     tree.models("runner", &ALL[1..]);
     assert_eq!(
         tree.check(),
@@ -128,7 +124,6 @@ fn action_removed_from_next_keeps_its_definition() {
         "\\/ CExpire \\/ CAbandon \\/ CClose",
         "\\/ CExpire \\/ CClose",
     );
-    tree.model("removed");
     tree.cases("runner", "Lifecycle.tla");
     tree.models("runner", &ALL[1..]);
     assert_eq!(
@@ -299,7 +294,6 @@ fn model_outside_tla() {
 
 fn runner_case(label: &str, runner: &str, expected: &[&str]) {
     let mut tree = Tree::new(label);
-    tree.model("Lifecycle");
     tree.cases(runner, "Lifecycle.tla");
     tree.models(runner, &ALL[1..]);
     assert_eq!(tree.check(), lines(expected));
@@ -327,13 +321,19 @@ fn runner_coverage_that_names_no_action() {
 }
 
 #[test]
-fn a_coverage_name_that_is_no_text_ends_the_check_at_the_cases_line() {
-    let mut tree = Tree::new("number");
-    tree.model("Lifecycle");
-    tree.cases("runner-number", "Lifecycle.tla");
+fn a_case_with_no_exit_status_ends_the_check_at_the_cases_line() {
+    let mut tree = Tree::new("unknown-status");
+    let case = tree
+        .runner_cases
+        .iter_mut()
+        .find(|case| case.target == "Lifecycle.tla")
+        .expect("a lifecycle case");
+    case.expected = "unrecognized outcome".into();
     assert_eq!(
         tree.check(),
-        ended("tla/check.py cannot list its cases: a coverage name is a int")
+        ended(
+            "tla/check.py cannot list its cases: no exit status opens the outcome 'unrecognized outcome'"
+        )
     );
     tree.asked();
 }
@@ -518,7 +518,6 @@ fn literals_bounds_and_word_edges_of_next_read_as_their_rules_give() {
             "    \\/ (Done /\\ éUNCHANGED)\n\nSpec ==",
         ),
     );
-    tree.model("edges");
     tree.cases("runner", "Lifecycle.tla");
     tree.models("runner", &ALL[1..]);
     assert_eq!(tree.check(), lines(&[]));
@@ -533,7 +532,6 @@ fn an_action_named_only_in_a_disjunct_that_takes_a_step_stays_an_action() {
         "    \\/ Done\n\nSpec ==",
         "    \\/ (Done /\\ UNCHANGED <<c, o>>)\n\nSpec ==",
     );
-    tree.model("step-only");
     tree.cases("runner", "Lifecycle.tla");
     tree.models("runner", &ALL[1..]);
     assert_eq!(
@@ -553,7 +551,6 @@ fn a_disjunct_of_braces_alone_is_asked_and_names_no_definition() {
         "    \\/ Done\n\nSpec ==",
         "    \\/ Done\n    \\/ {}\n\nSpec ==",
     );
-    tree.model("braces");
     tree.cases("runner", "Lifecycle.tla");
     tree.models("runner", &ALL[1..]);
     assert_eq!(
@@ -604,7 +601,6 @@ fn refusals_of_one_model_come_in_the_order_of_its_rules_and_the_rows_follow() {
     tree.change_row("CClose", |rows, at| {
         rows.remove(at);
     });
-    tree.model("removed");
     tree.cases("runner-omits", "Lifecycle.tla");
     tree.models("runner", &ALL[1..]);
     assert_eq!(

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::Value;
 
 use super::{BINARY, PASS, REFUSED, check, command, os, refusing, run, text};
-use crate::links::support::{ALL, REGISTRY, Tree, object, string};
+use crate::links::support::{REGISTRY, Tree, object, string};
 use crate::pre_push_checks::file_size::started;
 use crate::pre_push_checks::push::executable;
 
@@ -22,9 +22,7 @@ const UNREADABLE: &str = "model-links: unreadable verification/models/links.json
 
 /// `passing` returns a tree whose stand-in answers every request in a passing check.
 fn passing(label: &str) -> Tree {
-    let mut tree = Tree::new(label);
-    tree.models("runner", &ALL);
-    tree
+    Tree::declared(label)
 }
 
 #[test]
@@ -39,9 +37,8 @@ fn a_pass_prints_its_line_on_standard_output_and_exits_0() {
 
 #[test]
 fn each_refusal_goes_to_standard_error_behind_the_prefix_and_exits_2() {
-    let mut tree = Tree::new("tool-refused");
+    let tree = Tree::declared("tool-refused");
     refusing(&tree);
-    tree.models("runner", &ALL);
     let output = check(&tree);
     assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "");
