@@ -11,12 +11,13 @@
 //! map equality ignores the order of entries, sequence equality keeps the order of members, and a map
 //! used as a key is a type fault.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::rc::Rc;
 
-use crate::json::{Integer, MAX_DEPTH, Value};
+use crate::json::{Integer, MAX_DEPTH, Object, Value};
 use crate::python;
-use crate::text::Text;
+use crate::text::{Text, text};
 
 /// The member of an ITF state that holds the loss model's state.
 pub const STATE: &str = "lossCase::loss::st";
@@ -39,15 +40,28 @@ enum Plain {
     Map(Rc<[(Plain, Plain)]>),
 }
 
-/// The class of a [`Refusal`], named for the Python exception that the same fault raises.
+/// Each [`Refusal`] category identifies a Python exception class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
-    Key,
-    Type,
-    Value,
-    Index,
-    Attribute,
-    Recursion,
+    KeyError,
+    TypeError,
+    ValueError,
+    IndexError,
+    AttributeError,
+    RecursionError,
+}
+
+impl Class {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::KeyError => "KeyError",
+            Self::TypeError => "TypeError",
+            Self::ValueError => "ValueError",
+            Self::IndexError => "IndexError",
+            Self::AttributeError => "AttributeError",
+            Self::RecursionError => "RecursionError",
+        }
+    }
 }
 
 /// `Refusal` records the [`Class`] and message of a fault that ends decoding or a walk.
@@ -82,74 +96,108 @@ fn plain(value: &Value) -> Result<Plain, Refusal> {
     decode(value, 0)
 }
 
+/// Single-member ITF objects tagged `#bigint` and `#map` decode as integers and maps, respectively.
 fn decode(value: &Value, depth: usize) -> Result<Plain, Refusal> {
-    if depth > MAX_DEPTH {
-        return refuse!(Recursion, "a value nested deeper than {MAX_DEPTH} levels");
+    match value {
+        Value::Object(_) | Value::Array(_) if depth >= MAX_DEPTH => too_deep(),
+        Value::Object(object) => object_of(object, depth),
+        Value::Array(items) => sequence(items.iter().map(Cow::Borrowed), depth),
+        _ => Ok(Plain::Atom(value.clone())),
     }
-    let object = match value {
-        Value::Object(object) => object,
-        Value::Array(items) => return sequence(items, depth),
-        _ => return Ok(Plain::Atom(value.clone())),
-    };
+}
+
+fn too_deep() -> Result<Plain, Refusal> {
+    refuse!(
+        RecursionError,
+        "a value nested deeper than {MAX_DEPTH} levels"
+    )
+}
+
+fn object_of(object: &Object, depth: usize) -> Result<Plain, Refusal> {
     let mut members = object.iter();
     if let (Some((key, held)), None) = (members.next(), members.next()) {
         if *key == "#bigint" {
-            return match (held, python::int(held)) {
-                (Value::Array(_) | Value::Object(_) | Value::Null, _) => {
-                    refuse!(Type, "int() of a {}", python::type_name(held))
-                }
-                (_, Ok(integer)) => Ok(Plain::Atom(Value::Integer(integer))),
-                (_, Err(words)) => refuse!(Value, "{words}"),
-            };
+            return integer(held);
         }
         if *key == "#map" {
-            let mut map = Vec::new();
-            for pair in members_of(held)?.iter() {
-                let pair = members_of(pair)?;
-                let [key, member] = &*pair else {
-                    return refuse!(Value, "a pair of a map holds {} members", pair.len());
-                };
-                let key = decode(key, depth + 1)?;
-                let member = decode(member, depth + 1)?;
-                insert(&mut map, key, member)?;
-            }
-            return Ok(Plain::Map(map.into()));
+            return map_of(held, depth);
         }
         if *key == "#set" || *key == "#tup" {
-            return sequence(&members_of(held)?, depth);
+            return sequence(each(held)?, depth);
         }
     }
-    let members = object.iter().map(|(key, held)| {
-        Ok((
-            Plain::Atom(Value::String(key.clone())),
-            decode(held, depth + 1)?,
+    let mut map = Vec::with_capacity(object.len());
+    for (key, held) in object.iter() {
+        let member = decode(held, depth + 1)?;
+        map.push((Plain::Atom(Value::String(key.clone())), member));
+    }
+    Ok(Plain::Map(map.into()))
+}
+
+fn integer(held: &Value) -> Result<Plain, Refusal> {
+    match (held, python::int(held)) {
+        (Value::Array(_) | Value::Object(_) | Value::Null, _) => {
+            refuse!(TypeError, "int() of a {}", python::type_name(held))
+        }
+        (_, Ok(integer)) => Ok(Plain::Atom(Value::Integer(integer))),
+        (_, Err(words)) => refuse!(ValueError, "{words}"),
+    }
+}
+
+fn map_of(held: &Value, depth: usize) -> Result<Plain, Refusal> {
+    let mut map = Vec::new();
+    for pair in each(held)? {
+        let mut members = each(&pair)?;
+        let (Some(key), Some(member), None) = (members.next(), members.next(), members.next())
+        else {
+            return refuse!(ValueError, "a pair of a map holds other than two members");
+        };
+        let key = decode(&key, depth + 1)?;
+        let member = decode(&member, depth + 1)?;
+        insert(&mut map, key, member)?;
+    }
+    Ok(Plain::Map(map.into()))
+}
+
+fn sequence<'a>(
+    items: impl Iterator<Item = Cow<'a, Value>>,
+    depth: usize,
+) -> Result<Plain, Refusal> {
+    let mut decoded = Vec::new();
+    for item in items {
+        decoded.push(decode(&item, depth + 1)?);
+    }
+    Ok(Plain::Seq(decoded.into()))
+}
+
+fn each(value: &Value) -> Result<Box<dyn Iterator<Item = Cow<'_, Value>> + '_>, Refusal> {
+    let text = |code| {
+        Cow::Owned(Value::String(
+            Text::from_code_points([code]).expect("a code point of a text"),
         ))
-    });
-    Ok(Plain::Map(members.collect::<Result<Vec<_>, _>>()?.into()))
-}
-
-fn sequence(items: &[Value], depth: usize) -> Result<Plain, Refusal> {
-    let items = items.iter().map(|item| decode(item, depth + 1));
-    Ok(Plain::Seq(items.collect::<Result<Vec<_>, _>>()?.into()))
-}
-
-fn members_of(value: &Value) -> Result<std::borrow::Cow<'_, [Value]>, Refusal> {
-    python::iterated(value).map_or_else(
-        || refuse!(Type, "a {} holds no members", python::type_name(value)),
-        Ok,
-    )
+    };
+    Ok(match value {
+        Value::Array(items) => Box::new(items.iter().map(Cow::Borrowed)),
+        Value::Object(object) => Box::new(
+            object
+                .iter()
+                .map(|(key, _)| Cow::Owned(Value::String(key.clone()))),
+        ),
+        Value::String(held) => Box::new(held.code_points().map(text)),
+        _ => return refuse!(TypeError, "a {} holds no members", python::type_name(value)),
+    })
 }
 
 fn find<T>(entries: &[(Plain, T)], key: &Plain) -> Result<Option<usize>, Refusal> {
     if !key.hashable() {
-        return refuse!(Type, "a {} is unhashable", key.kind());
+        return refuse!(TypeError, "a {} is unhashable", key.kind());
     }
-    Ok(entries.iter().position(|(held, _)| held.equal(key, true)))
+    Ok(entries.iter().position(|(held, _)| held.same(key)))
 }
 
 fn insert<T>(entries: &mut Vec<(Plain, T)>, key: Plain, value: T) -> Result<(), Refusal> {
     match find(entries, &key)? {
-        Some(at) => entries[at].1 = value,
+        Some(slot) => entries[slot].1 = value,
         None => entries.push((key, value)),
     }
     Ok(())
@@ -172,18 +220,29 @@ impl Plain {
         }
     }
 
-    fn equal(&self, other: &Self, member: bool) -> bool {
+    fn equal(&self, other: &Self) -> bool {
+        self.alike(other, false)
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.alike(other, true)
+    }
+
+    fn alike(&self, other: &Self, member: bool) -> bool {
         match (self, other) {
             (Self::Atom(left), Self::Atom(right)) if member => python::same(left, right),
             (Self::Atom(left), Self::Atom(right)) => python::equal(left, right),
             (Self::Seq(left), Self::Seq(right)) => {
                 left.len() == right.len()
-                    && left.iter().zip(right.iter()).all(|(l, r)| l.equal(r, true))
+                    && left
+                        .iter()
+                        .zip(right.iter())
+                        .all(|(one, two)| one.same(two))
             }
             (Self::Map(left), Self::Map(right)) => {
                 left.len() == right.len()
                     && left.iter().all(|(key, held)| match find(right, key) {
-                        Ok(Some(at)) => held.equal(&right[at].1, true),
+                        Ok(Some(slot)) => held.same(&right[slot].1),
                         _ => false,
                     })
             }
@@ -194,8 +253,8 @@ impl Plain {
     fn at(&self, key: &Self) -> Result<Self, Refusal> {
         match self {
             Self::Map(entries) => match find(entries, key)? {
-                Some(at) => Ok(entries[at].1.clone()),
-                None => refuse!(Key, "no key {}", key.repr()),
+                Some(slot) => Ok(entries[slot].1.clone()),
+                None => refuse!(KeyError, "no key {}", key.repr()),
             },
             Self::Seq(items) => Ok(items[index(key, items.len(), self)?].clone()),
             Self::Atom(Value::String(text)) => {
@@ -205,7 +264,7 @@ impl Plain {
                     code.expect("a code point of the text"),
                 )))
             }
-            Self::Atom(_) => refuse!(Type, "a {} takes no key", self.kind()),
+            Self::Atom(_) => refuse!(TypeError, "a {} takes no key", self.kind()),
         }
     }
 
@@ -218,10 +277,10 @@ impl Plain {
     }
 
     fn equals(&self, number: u64) -> bool {
-        self.equal(&Self::Atom(Value::Integer(Integer::from(number))), false)
+        self.equal(&Self::Atom(Value::Integer(Integer::from(number))))
     }
 
-    fn plus(&self, count: u64) -> Result<Self, Refusal> {
+    fn plus(&self, count: u64) -> Result<Version, Refusal> {
         let whole = Integer::from(count);
         let sum = match self {
             Self::Atom(Value::Integer(integer)) => Integer::sum([integer, &whole]),
@@ -229,14 +288,17 @@ impl Plain {
                 Integer::sum([&Integer::from(u64::from(*flag)), &whole])
             }
             Self::Atom(Value::Float(float)) => {
-                return Ok(Self::Atom(Value::Float(float + count as f64)));
+                return Ok(Version::Sum(Self::Atom(Value::Float(float + count as f64))));
             }
-            _ => return refuse!(Type, "a {} and an int have no sum", self.kind()),
+            _ => return refuse!(TypeError, "a {} and an int have no sum", self.kind()),
         };
-        sum.map_or_else(
-            || refuse!(Value, "a sum past the digits an integer holds"),
-            |sum| Ok(Self::Atom(Value::Integer(sum))),
-        )
+        Ok(match (sum, self) {
+            (Some(sum), _) => Version::Sum(Self::Atom(Value::Integer(sum))),
+            (None, Self::Atom(Value::Integer(base))) => Version::Past(base.clone(), count),
+            (None, _) => {
+                unreachable!("a boolean and a count sum within the digits an integer holds")
+            }
+        })
     }
 
     fn positive(&self) -> Result<bool, Refusal> {
@@ -246,7 +308,7 @@ impl Plain {
             _ => None,
         };
         above.map_or_else(
-            || refuse!(Type, "a {} has no order against 0", self.kind()),
+            || refuse!(TypeError, "a {} has no order against 0", self.kind()),
             Ok,
         )
     }
@@ -280,7 +342,7 @@ fn index(key: &Plain, len: usize, of: &Plain) -> Result<usize, Refusal> {
         Plain::Atom(Value::Bool(flag)) => u8::from(*flag).to_string(),
         _ => {
             return refuse!(
-                Type,
+                TypeError,
                 "a {} takes an int index, not a {}",
                 of.kind(),
                 key.kind()
@@ -297,13 +359,15 @@ fn index(key: &Plain, len: usize, of: &Plain) -> Result<usize, Refusal> {
     {
         Some(at) => Ok(at),
         None => refuse!(
-            Index,
+            IndexError,
             "the index {digits} is outside a {} of {len}",
             of.kind()
         ),
     }
 }
 
+/// `states` must contain one complete trace in trace order. `Ok(None)` means every step fell outside
+/// the rule set.
 pub fn left_out(states: &[Value]) -> Result<Option<Text>, Refusal> {
     let states = states.iter().map(plain).collect::<Result<Vec<_>, _>>()?;
     let (mut attached, mut named, mut settled) = (Vec::new(), Vec::new(), Vec::new());
@@ -333,23 +397,21 @@ pub fn left_out(states: &[Value]) -> Result<Option<Text>, Refusal> {
         }
         if pc.is(&["retire"]) {
             let version = version(&pre, &shard, &settled)?;
-            let earlier = find(&named, &p)?.map(|at| &named[at].1);
-            if !earlier.is_some_and(|earlier| version.equal(earlier, false)) {
-                return said(
-                    at,
-                    &[("a shard write precedes the settling write of process ", &p)],
-                    "",
-                );
+            let earlier = find(&named, &p)?.map(|slot| &named[slot].1);
+            if !earlier.is_some_and(|earlier| version.equal(earlier)) {
+                let writes = "a shard write precedes the settling write of process ";
+                return Ok(Some(text!("state ", at, ": ", writes, p.str())));
             }
         }
         if pre
             .get("shards")?
             .at(&shard)?
             .get("spare")?
-            .equal(&before.get("vol")?, false)
+            .equal(&before.get("vol")?)
         {
             let clears = " clears the spare it retired";
-            return said(at, &[("the settling write of process ", &p)], clears);
+            let settling = "the settling write of process ";
+            return Ok(Some(text!("state ", at, ": ", settling, p.str(), clears)));
         }
         if let Some(reason) = flip_reason(&states, at, &p, &shard)? {
             return Ok(Some(reason));
@@ -360,29 +422,19 @@ pub fn left_out(states: &[Value]) -> Result<Option<Text>, Refusal> {
     Ok(None)
 }
 
-fn version(pre: &Plain, shard: &Plain, settled: &[(Plain, u64)]) -> Result<Plain, Refusal> {
+fn version(pre: &Plain, shard: &Plain, settled: &[(Plain, u64)]) -> Result<Version, Refusal> {
     let ver = pre.get("shards")?.at(shard)?.get("ver")?;
     ver.plus(count(settled, shard)?)
 }
 
 fn count(settled: &[(Plain, u64)], shard: &Plain) -> Result<u64, Refusal> {
-    Ok(find(settled, shard)?.map_or(0, |at| settled[at].1))
-}
-
-fn said(at: usize, parts: &[(&str, &Plain)], tail: &str) -> Result<Option<Text>, Refusal> {
-    let mut text = Text::from(format!("state {at}: "));
-    for (words, value) in parts {
-        text.push_str(words);
-        text.push_text(&value.str());
-    }
-    text.push_str(tail);
-    Ok(Some(text))
+    Ok(find(settled, shard)?.map_or(0, |slot| settled[slot].1))
 }
 
 fn items(procs: &Plain) -> Result<&[(Plain, Plain)], Refusal> {
     match procs {
         Plain::Map(entries) => Ok(entries),
-        _ => refuse!(Attribute, "a {} holds no items", procs.kind()),
+        _ => refuse!(AttributeError, "a {} holds no items", procs.kind()),
     }
 }
 
@@ -401,7 +453,8 @@ fn attach_reason(
         ev.get("res")?,
     );
     let before = pre.get("procs")?.at(&p)?;
-    let creates = |at: &str, ends: &str| op.is(&["create"]) && pc.is(&[at]) && res.is(&[ends]);
+    let creates =
+        |stage: &str, ends: &str| op.is(&["create"]) && pc.is(&[stage]) && res.is(&[ends]);
     let attach = if act.is(&["begin", "typed"]) && op.is(&["flip"]) {
         post.get("procs")?.at(&p)?.get("vol")?
     } else if act.is(&["write"]) && creates("record", "record") {
@@ -426,34 +479,63 @@ fn attach_reason(
     attached.push((attach.clone(), ()));
     let procs = pre.get("procs")?;
     for (q, proc) in items(&procs)? {
-        let volume = ("the attach of volume ", &attach);
-        if !q.equal(&p, false)
+        let volume = ("state ", at, ": the attach of volume ", attach.str());
+        if !q.equal(&p)
             && proc.get("op")?.is(&["abandon"])
-            && proc.get("vol")?.equal(&attach, false)
+            && proc.get("vol")?.equal(&attach)
             && proc.get("pc")?.is(&["named", "retire"])
             && commits(states, at, q, Owed::Retirement)?
         {
-            return said(
-                at,
-                &[volume, (" precedes the retirement write of process ", q)],
-                "",
-            );
+            let precedes = " precedes the retirement write of process ";
+            return Ok(Some(text!(
+                volume.0,
+                volume.1,
+                volume.2,
+                volume.3,
+                precedes,
+                q.str()
+            )));
         }
-        if proc.get("shard")?.equal(&attach, false)
+        if proc.get("shard")?.equal(&attach)
             && proc.get("dver")?.positive()?
             && commits(states, at, q, Owed::Naming)?
         {
-            return said(
-                at,
-                &[volume, (" precedes the naming write of process ", q)],
-                "",
-            );
+            let precedes = " precedes the naming write of process ";
+            return Ok(Some(text!(
+                volume.0,
+                volume.1,
+                volume.2,
+                volume.3,
+                precedes,
+                q.str()
+            )));
         }
     }
     Ok(None)
 }
 
-#[derive(Clone, Copy)]
+enum Version {
+    Sum(Plain),
+    Past(Integer, u64),
+}
+
+impl Version {
+    fn equal(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Sum(one), Self::Sum(two)) => one.equal(two),
+            (Self::Past(one, m), Self::Past(two, n)) => {
+                let (low, high, gap) = if m >= n {
+                    (one, two, m - n)
+                } else {
+                    (two, one, n - m)
+                };
+                Integer::sum([low, &Integer::from(gap)]).is_some_and(|sum| sum == *high)
+            }
+            _ => false,
+        }
+    }
+}
+
 enum Owed {
     Retirement,
     Naming,
@@ -467,19 +549,16 @@ fn commits(states: &[Plain], at: usize, q: &Plain, owed: Owed) -> Result<bool, R
     for index in at + 1..states.len() {
         let (before, after) = (states[index - 1].get(STATE)?, states[index].get(STATE)?);
         let ev = after.get("ev")?;
-        if ev.get("proc")?.equal(q, false)
-            && ev.get("pc")?.is(&[pc])
-            && ev.get("act")?.is(&["write"])
-        {
-            return Ok(!ev.get("res")?.is(&["condition"]));
-        }
-        if ev.get("proc")?.equal(q, false)
-            && ev.get("pc")?.is(&[pc])
-            && ev.get("act")?.is(&["unknown"])
-        {
-            let vol = before.get("procs")?.at(q)?.get(member)?;
-            let now = after.get("vrecs")?.at(&vol)?;
-            return Ok(!now.equal(&before.get("vrecs")?.at(&vol)?, false));
+        if ev.get("proc")?.equal(q) && ev.get("pc")?.is(&[pc]) {
+            let act = ev.get("act")?;
+            if act.is(&["write"]) {
+                return Ok(!ev.get("res")?.is(&["condition"]));
+            }
+            if act.is(&["unknown"]) {
+                let vol = before.get("procs")?.at(q)?.get(member)?;
+                let now = after.get("vrecs")?.at(&vol)?;
+                return Ok(!now.equal(&before.get("vrecs")?.at(&vol)?));
+            }
         }
         if !after.get("procs")?.at(q)?.get("op")?.is(&[op]) {
             return Ok(false);
@@ -506,11 +585,15 @@ fn provision_reason(
             .get("state")?
             .equals(PROVISIONED)
     {
-        return said(
+        let read = "a provision read of volume ";
+        return Ok(Some(text!(
+            "state ",
             at,
-            &[("a provision read of volume ", &vol)],
-            ", whose attach is written",
-        );
+            ": ",
+            read,
+            vol.str(),
+            ", whose attach is written"
+        )));
     }
     Ok(None)
 }
@@ -540,31 +623,34 @@ fn flip_reason(
 ) -> Result<Option<Text>, Refusal> {
     let procs = states[at - 1].get(STATE)?.get("procs")?;
     for (q, proc) in items(&procs)? {
-        if q.equal(p, false)
+        if q.equal(p)
             || !proc.get("op")?.is(&["flip"])
-            || !proc.get("shard")?.equal(shard, false)
+            || !proc.get("shard")?.equal(shard)
             || proc.get("pc")?.is(&["shard", "reread"])
         {
             continue;
         }
         for later in &states[at + 1..] {
-            let (after, writes) = (later.get(STATE)?, ["write", "unknown"]);
-            let mine = after.get("ev")?.get("proc")?.equal(q, false);
-            if mine
-                && after.get("ev")?.get("act")?.is(&writes)
-                && after.get("ev")?.get("pc")?.is(&["spare", "flip"])
-            {
-                let settling = ("the settling write of process ", p);
-                return said(
-                    at,
-                    &[settling, (" precedes a shard write of process ", q)],
-                    "",
-                );
+            let after = later.get(STATE)?;
+            let ev = after.get("ev")?;
+            let mut rereads = false;
+            if ev.get("proc")?.equal(q) {
+                let (act, pc) = (ev.get("act")?, ev.get("pc")?);
+                if act.is(&["write", "unknown"]) && pc.is(&["spare", "flip"]) {
+                    let settling = "the settling write of process ";
+                    let writes = " precedes a shard write of process ";
+                    return Ok(Some(text!(
+                        "state ",
+                        at,
+                        ": ",
+                        settling,
+                        p.str(),
+                        writes,
+                        q.str()
+                    )));
+                }
+                rereads = act.is(&["read"]) && pc.is(&["reread"]);
             }
-            let rereads = mine && {
-                let (act, pc) = (after.get("ev")?.get("act")?, after.get("ev")?.get("pc")?);
-                act.is(&["read"]) && pc.is(&["reread"])
-            };
             if rereads || !after.get("procs")?.at(q)?.get("op")?.is(&["flip"]) {
                 break;
             }

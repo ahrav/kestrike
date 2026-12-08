@@ -5,7 +5,8 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::{Class, Refusal, STATE, left_out, plain};
-use crate::json::{self, Object, Value};
+use crate::json::{self, Integer, MAX_DEPTH, Object, Value};
+use crate::paths::tests::on_main_thread_stack;
 use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
@@ -71,16 +72,20 @@ fn group(name: &str) -> impl Iterator<Item = &'static Object> {
     items(at(members(&RECORDED), name)).iter().map(members)
 }
 
+const CLASSES: [Class; 6] = [
+    Class::KeyError,
+    Class::TypeError,
+    Class::ValueError,
+    Class::IndexError,
+    Class::AttributeError,
+    Class::RecursionError,
+];
+
 fn class(name: &str) -> Class {
-    match name {
-        "KeyError" => Class::Key,
-        "TypeError" => Class::Type,
-        "ValueError" => Class::Value,
-        "IndexError" => Class::Index,
-        "AttributeError" => Class::Attribute,
-        "RecursionError" => Class::Recursion,
-        other => panic!("one of the six classes the writer catches, not {other}"),
-    }
+    CLASSES
+        .into_iter()
+        .find(|class| class.name() == name)
+        .unwrap_or_else(|| panic!("one of the six classes the writer catches, not {name}"))
 }
 
 fn row(name: &str) -> &'static Object {
@@ -168,7 +173,7 @@ fn each_recorded_value_reads_as_the_script_reads_it() {
             )),
         }
     }
-    assert_eq!(group("plain").count(), 72);
+    assert_eq!(group("plain").count(), 73);
     let stated = [
         r##"{"#bigint": "\u0663"}"##,
         r##"{"#bigint": Infinity}"##,
@@ -176,22 +181,31 @@ fn each_recorded_value_reads_as_the_script_reads_it() {
     ];
     let stated: Vec<_> = stated
         .iter()
-        .map(|value| (value.to_string(), Err(Class::Value)))
+        .map(|value| (value.to_string(), Err(Class::ValueError)))
         .collect();
     assert_eq!(differs, stated);
 }
 
 #[test]
 fn each_recorded_history_beside_the_case_gets_its_recorded_sentence() {
-    let mut forms = [0; 6];
+    let (mut forms, mut differs) = ([0; 6], Vec::new());
     for row in group("rows").filter(|row| row.get("result").is_some()) {
         let got = left_out(items(at(row, "states")));
-        assert!(agrees(row, &got), "{}: {got:?}", utf8(at(row, "name")));
+        if !agrees(row, &got) {
+            differs.push((utf8(at(row, "name")), got.clone()));
+        }
         if let Value::String(sentence) = at(row, "result") {
             forms[sentence_form(sentence).expect("one of the six sentences")] += 1;
         }
     }
     assert!(forms.iter().all(|&count| count > 0), "{forms:?}");
+    let unassigned =
+        "state 2: the attach of volume 3 precedes the retirement write of process (1, '\u{378}')";
+    let stated = vec![(
+        "a process keyed by a tuple of an unassigned code point is named so",
+        Ok(Some(Text::from(unassigned))),
+    )];
+    assert_eq!(differs, stated);
 }
 
 #[test]
@@ -203,11 +217,11 @@ fn each_recorded_refusal_holds_its_class_in_the_script_s_order() {
         classes.push(class(utf8(at(row, "raises"))));
     }
     for class in [
-        Class::Key,
-        Class::Type,
-        Class::Value,
-        Class::Index,
-        Class::Attribute,
+        Class::KeyError,
+        Class::TypeError,
+        Class::ValueError,
+        Class::IndexError,
+        Class::AttributeError,
     ] {
         assert!(classes.contains(&class), "{class:?}");
     }
@@ -215,28 +229,57 @@ fn each_recorded_refusal_holds_its_class_in_the_script_s_order() {
 
 #[test]
 fn a_value_nested_past_the_reader_s_depth_refuses_as_a_recursion() {
-    for row in group("deep") {
-        let depth = match at(row, "depth") {
-            Value::Integer(depth) => depth.to_string().parse().expect("a depth"),
-            other => panic!("a recorded depth, not {other:?}"),
+    on_main_thread_stack(|| {
+        for row in group("deep") {
+            assert_eq!(at(row, "depth"), &Value::Integer(Integer::from(5000u64)));
+            assert_eq!(class(utf8(at(row, "raises"))), Class::RecursionError);
+            let got = match row.get("states") {
+                None => plain(&nested(5000)).map(|_| None),
+                Some(states) => {
+                    let mut states = items(states).to_vec();
+                    let Some(Value::Object(state)) = members_mut(&mut states[1]).get_mut(STATE)
+                    else {
+                        panic!("a recorded loss state");
+                    };
+                    state.insert("deep", nested(5000));
+                    left_out(&states)
+                }
+            };
+            assert_eq!(
+                got.map_err(|refusal| refusal.class()),
+                Err(Class::RecursionError)
+            );
+        }
+    });
+}
+
+#[test]
+fn a_thousand_nested_containers_read_and_one_more_refuses() {
+    let reads = std::thread::Builder::new().stack_size(2 << 20).spawn(|| {
+        let scalar = |depth: usize| {
+            (0..depth).fold(Value::Integer(Integer::from(7u64)), |inner, _| {
+                Value::Array(vec![inner])
+            })
         };
-        assert_eq!(class(utf8(at(row, "raises"))), Class::Recursion);
-        let got = match row.get("states") {
-            None => plain(&nested(depth)).map(|_| None),
-            Some(states) => {
-                let mut states = items(states).to_vec();
-                let Some(Value::Object(state)) = members_mut(&mut states[1]).get_mut(STATE) else {
-                    panic!("a recorded loss state");
-                };
-                state.insert("deep", nested(depth));
-                left_out(&states)
-            }
-        };
-        assert_eq!(
-            got.map_err(|refusal| refusal.class()),
-            Err(Class::Recursion)
-        );
-    }
+        for (containers, value) in [
+            (MAX_DEPTH, nested(MAX_DEPTH - 1)),
+            (MAX_DEPTH, scalar(MAX_DEPTH)),
+            (MAX_DEPTH + 1, nested(MAX_DEPTH)),
+            (MAX_DEPTH + 1, scalar(MAX_DEPTH + 1)),
+        ] {
+            let got = plain(&value).map(|_| ()).map_err(|refusal| refusal.class());
+            let expected = if containers > MAX_DEPTH {
+                Err(Class::RecursionError)
+            } else {
+                Ok(())
+            };
+            assert_eq!(got, expected, "{containers} containers");
+        }
+    });
+    reads
+        .expect("a thread starts")
+        .join()
+        .expect("the reads end");
 }
 
 fn members_mut(value: &mut Value) -> &mut Object {
@@ -251,27 +294,27 @@ fn each_class_of_refusal_carries_the_module_s_words() {
     let named = [
         (
             "a state without the loss member",
-            Class::Key,
+            Class::KeyError,
             "no key 'lossCase::loss::st'",
         ),
         (
             "an acting process that is a map",
-            Class::Type,
+            Class::TypeError,
             "a dict is unhashable",
         ),
         (
             "a malformed later state comes ahead of a reason",
-            Class::Value,
+            Class::ValueError,
             "invalid literal for int() with base 10: 'x'",
         ),
         (
             "a process index past the processes",
-            Class::Index,
+            Class::IndexError,
             "the index 7 is outside a tuple of 3",
         ),
         (
             "processes as a sequence give no items",
-            Class::Attribute,
+            Class::AttributeError,
             "a tuple holds no items",
         ),
     ];
@@ -285,11 +328,13 @@ fn each_class_of_refusal_carries_the_module_s_words() {
             "{name}"
         );
     }
-    let refusal = plain(&nested(5000)).expect_err("a refusal");
-    assert_eq!(
-        refusal.to_string(),
-        "a value nested deeper than 1000 levels"
-    );
+    on_main_thread_stack(|| {
+        let refusal = plain(&nested(5000)).expect_err("a refusal");
+        assert_eq!(
+            refusal.to_string(),
+            "a value nested deeper than 1000 levels"
+        );
+    });
 }
 
 #[test]
@@ -309,5 +354,18 @@ fn the_recorded_document_names_the_blob_of_the_tree_s_loss_writer() {
         .iter()
         .map(|name| group(name).count())
         .collect();
-    assert_eq!(counts, [33, 85, 2, 72, 118]);
+    assert_eq!(counts, [33, 124, 2, 73, 118]);
+}
+
+#[test]
+fn a_map_of_a_long_text_refuses_at_its_first_pair() {
+    let long = Value::String(Text::from("a".repeat(1 << 20)));
+    for value in [Value::Array(vec![long.clone()]), long] {
+        let mut object = Object::new();
+        object.insert("#map", value);
+        let got = plain(&Value::Object(object))
+            .map(|_| ())
+            .map_err(|refusal| refusal.class());
+        assert_eq!(got, Err(Class::ValueError));
+    }
 }
