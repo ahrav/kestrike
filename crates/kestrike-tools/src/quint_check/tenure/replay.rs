@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::{RECLAIM_INIT, arm, r_cas, r_takeover};
-use crate::fixtures::case;
+use crate::fixtures::{self, case};
 use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::quint_check::{Declaration, Refusal, Trace};
@@ -53,8 +53,16 @@ fn words<'a>(name: &str, recipe: &[&'a str]) -> Result<BTreeSet<&'a str>, Refusa
         .collect()
 }
 
-fn recipe(name: &str, root: &str, parts: &[&[&str]]) -> Result<Trace, Refusal> {
+#[derive(Debug)]
+struct Recipe<'a> {
+    name: &'static str,
+    root: &'static str,
+    actions: Vec<&'a str>,
+}
+
+fn recipe<'a>(name: &'static str, root: &'static str, parts: &[&[&'a str]]) -> Result<Recipe<'a>, Refusal> {
     let actions = parts.concat();
+    if actions.is_empty() { return Err(Refusal(format!("{name}: the recipe is empty"))); }
     let outside: Vec<_> = words(name, &actions)?
         .into_iter()
         .filter(|word| !ACTIONS.contains(word))
@@ -66,15 +74,28 @@ fn recipe(name: &str, root: &str, parts: &[&[&str]]) -> Result<Trace, Refusal> {
             "{name}: the recipe names {outside}, which the replay maps to no Rust call"
         )));
     }
-    let mut metadata = Object::new();
-    metadata.insert("root", Value::String(root.into()));
-    metadata.insert("seed", Value::String(format!("{SEED:#x}").into()));
-    metadata.insert(
-        "recipe",
-        Value::Array(actions.iter().map(|&a| Value::String(a.into())).collect()),
-    );
-    metadata.insert("steps", Value::Integer(Integer::from(actions.len())));
-    Trace::new(name, "tenure.qnt", metadata)
+    Ok(Recipe { name, root, actions })
+}
+
+impl Recipe<'_> {
+    fn binding(self) -> Result<Trace, Refusal> {
+        let mut metadata = Object::new();
+        metadata.insert("root", Value::String(self.root.into()));
+        metadata.insert("seed", Value::String(format!("{SEED:#x}").into()));
+        metadata.insert("recipe", Value::Array(self.actions.iter().map(|&action| Value::String(action.into())).collect()));
+        metadata.insert("steps", Value::Integer(Integer::from(self.actions.len())));
+        Trace::new(self.name, "tenure.qnt", metadata)
+    }
+
+    fn frame(&self) -> String {
+        let root = if self.root == "fresh" { "  action caseInit = init\n" } else { RECLAIM_INIT };
+        case::tenure(&self.actions.len().to_string(), root, &self.actions)
+    }
+
+    fn writer(self) -> fixtures::Trace {
+        let frame = self.frame();
+        fixtures::Trace::directed(self.name.into(), SEED, self.actions.into_iter().map(str::to_owned).collect(), frame, vec![("root", Value::String(self.root.into()))])
+    }
 }
 
 fn restart_through_reply(p: u64) -> [String; 6] {
@@ -89,7 +110,7 @@ fn restart_through_reply(p: u64) -> [String; 6] {
 }
 
 #[rustfmt::skip]
-pub fn replay_declaration() -> Result<Declaration, Refusal> {
+fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>, Refusal> {
     let cas = r_cas("h2", 2);
     let cas: Vec<_> = cas.iter().map(String::as_str).collect();
     let taken = r_takeover("h2", 2);
@@ -134,37 +155,15 @@ pub fn replay_declaration() -> Result<Declaration, Refusal> {
         recipe("restart_wins_the_race", "serving", &[&withdrawn, &race, &["decideOf(2)", "decideOf(3)", "reply(2)", "reply(3)"], &pass2]),
         recipe("takeover_wins_the_race", "serving", &[&withdrawn, &race, &["decideOf(3)", "decideOf(2)", "reply(2)", "reply(3)"], &win3]),
     ];
-    Declaration::new(DIRECTORY, "tenure", rows.into_iter().collect::<Result<_, _>>()?)
+    rows.into_iter().map(|row| make(row?)).collect()
 }
 
-pub(crate) fn as_text(value: &Value) -> Option<&str> {
-    match value {
-        Value::String(text) => text.to_str(),
-        _ => None,
-    }
+pub fn replay_declaration() -> Result<Declaration, Refusal> {
+    Declaration::new(DIRECTORY, "tenure", project(|recipe| recipe.binding())?)
 }
 
-pub fn replay_case_text(trace: &Trace) -> Result<String, Refusal> {
-    let root = match trace.metadata().get("root").and_then(as_text) {
-        Some("fresh") => "  action caseInit = init\n",
-        Some("serving") => RECLAIM_INIT,
-        _ => {
-            return Err(Refusal(format!(
-                "{}: the trace names no tenure root",
-                trace.name()
-            )));
-        }
-    };
-    let Some(Value::Array(actions)) = trace.metadata().get("recipe") else {
-        return Err(Refusal(format!(
-            "{}: the trace names no tenure recipe",
-            trace.name()
-        )));
-    };
-    let recipe: Option<Vec<_>> = actions.iter().map(as_text).collect();
-    let recipe =
-        recipe.ok_or_else(|| Refusal(format!("{}: a recipe action must be text", trace.name())))?;
-    Ok(case::tenure(&trace.steps().to_string(), root, &recipe))
+pub(crate) fn fixture_traces() -> Result<Vec<fixtures::Trace>, String> {
+    project(|recipe| Ok(recipe.writer())).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

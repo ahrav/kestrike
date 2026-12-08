@@ -1,31 +1,45 @@
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
 use std::io::Write;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use kestrike_tools::json::{self, Integer, Object, Value};
+use kestrike_tools::temp_dir::make_temp_dir;
+
+use crate::scratch_support::scratch_root;
 
 const TOP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORDED: &str = include_str!("../src/quint_check/tenure/writer_recorded.json");
 const TRACES: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
 
-struct Scratch(PathBuf);
+struct Scratch(PathBuf, (u64, u64));
 
 impl Scratch {
     fn new() -> Self {
-        let name =
-            std::env::temp_dir().join(format!("tenure-writer-replay.{}", std::process::id()));
-        DirBuilder::new().mode(0o700).create(&name).unwrap();
-        Self(name.canonicalize().unwrap())
+        let parent = scratch_root().canonicalize().unwrap();
+        assert!(
+            kestrike_tools::ownership::shared_directories(&parent)
+                .unwrap()
+                .is_empty()
+        );
+        let path = make_temp_dir("tenure-writer-replay-", &parent).unwrap();
+        let status = path.symlink_metadata().unwrap();
+        Self(path, (status.dev(), status.ino()))
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        if self
+            .0
+            .symlink_metadata()
+            .is_ok_and(|status| status.is_dir() && (status.dev(), status.ino()) == self.1)
+        {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }
 
@@ -92,6 +106,11 @@ fn read_corpus(document: &str) -> Object {
         ),
     ] {
         assert_eq!(word(blobs, path), id);
+        match fs::read(Path::new(TOP).join(path)) {
+            Ok(bytes) => assert_eq!(kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&bytes), id, "{path}"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => panic!("{path}: {error}"),
+        }
     }
     let model = fs::read(Path::new(TOP).join("quint/tenure.qnt")).unwrap();
     assert_eq!(
@@ -141,7 +160,7 @@ printf '%s\n' "$name" >> "$replies/calls"
 printf 'discarded stdout\n'
 cp "$replies/$name.raw" quint.itf.json
 "#;
-fn replay(data: &Object, scratch: &Path) -> Result<(), String> {
+fn replay(data: &Object, scratch: &Path, synthetic: bool) -> Result<(), String> {
     DirBuilder::new().mode(0o700).create(scratch).unwrap();
     let replies = scratch.join("replies");
     fs::create_dir(&replies).unwrap();
@@ -159,13 +178,25 @@ fn replay(data: &Object, scratch: &Path) -> Result<(), String> {
             .collect();
         fs::write(replies.join(format!("{name}.argv")), args).unwrap();
         fs::write(replies.join(format!("{name}.case")), word(row, "case")).unwrap();
-        let bytes = fs::read_to_string(committed.join(format!("{name}.itf.json"))).unwrap();
-        let Value::Object(mut data) = json::parse_unique(&bytes).unwrap() else {
-            panic!("trace is no object")
+        let (mut data, format) = if synthetic {
+            let metadata = object(field(row, "meta"));
+            let count = array(field(metadata, "recipe")).len() + 1;
+            let mut state = Object::new();
+            state.insert("name", Value::String(name.into()));
+            let mut data = Object::new();
+            data.insert("#meta", Value::Null);
+            data.insert("states", Value::Array(vec![Value::Object(state); count]));
+            (data, Value::String("ITF".into()))
+        } else {
+            let bytes = fs::read_to_string(committed.join(format!("{name}.itf.json"))).unwrap();
+            let Value::Object(data) = json::parse_unique(&bytes).unwrap() else {
+                panic!("trace is no object")
+            };
+            let format = field(object(field(&data, "#meta")), "format").clone();
+            (data, format)
         };
         let mut meta = Object::new();
-        let meta_record = object(field(&data, "#meta"));
-        meta.insert("format", field(meta_record, "format").clone());
+        meta.insert("format", format);
         meta.insert("timestamp", Value::Integer(Integer::from(12u64)));
         data.insert("#meta", Value::Object(meta));
         fs::write(
@@ -175,6 +206,9 @@ fn replay(data: &Object, scratch: &Path) -> Result<(), String> {
         .unwrap();
     }
     let output = scratch.join("out");
+    if synthetic {
+        fs::create_dir(&output).unwrap();
+    }
     let args = ["--jobs", "1", "--timeout", "0"];
     assert!(fs::read_dir(&replies).unwrap().count() == 3 * 22);
     let result = run(&quint, &output, &args);
@@ -191,10 +225,15 @@ fn replay(data: &Object, scratch: &Path) -> Result<(), String> {
     let model = fs::read(Path::new(TOP).join("quint/tenure.qnt")).unwrap();
     for (name, row) in traces {
         let leaf = format!("{name}.itf.json");
-        assert_eq!(
-            fs::read(output.join(&leaf)).unwrap(),
-            fs::read(committed.join(&leaf)).unwrap()
-        );
+        let bytes = fs::read(output.join(&leaf)).unwrap();
+        if synthetic {
+            let digest = kestrike_tools::measure::sha256::hex(&bytes);
+            if digest != word(row, "sha256") {
+                return Err(format!("{name}: output digest differs"));
+            }
+        } else {
+            assert_eq!(bytes, fs::read(committed.join(&leaf)).unwrap());
+        }
         assert_eq!(
             fs::read(output.join(name).join("tenure.qnt")).unwrap(),
             model
@@ -218,6 +257,9 @@ fn replay(data: &Object, scratch: &Path) -> Result<(), String> {
         .filter(|row| row.get("entry").is_some())
     {
         let kind = word(row, "entry");
+        if !matches!(kind, "file" | "directory" | "link") {
+            return Err(format!("unknown recorded entry {kind}"));
+        }
         let denied = scratch.join(kind);
         fs::create_dir(&denied).unwrap();
         let entry = denied.join("entry");
@@ -227,7 +269,12 @@ fn replay(data: &Object, scratch: &Path) -> Result<(), String> {
             "link" => std::os::unix::fs::symlink("absent", &entry).unwrap(),
             _ => panic!("unknown recorded entry {kind}"),
         }
-        let refused = run(&quint, &denied, &args);
+        let spelling = if kind == "file" {
+            denied.join("missing/..")
+        } else {
+            denied.clone()
+        };
+        let refused = run(&quint, &spelling, &args);
         check_exit(exits, "nonempty", &refused)?;
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
@@ -251,7 +298,7 @@ fn check_exit(exits: &Object, key: &str, result: &Output) -> Result<(), String> 
         .code()
         .and_then(|code| u64::try_from(code).ok())
         .map(|code| Value::Integer(Integer::from(code)));
-    if code.as_ref() != exits.get(key) || !result.stdout.is_empty() {
+    if code.is_none() || code.as_ref() != exits.get(key) || !result.stdout.is_empty() {
         return Err(format!("{key}: unexpected exit or stdout: {result:?}"));
     }
     Ok(())
@@ -260,12 +307,36 @@ fn check_exit(exits: &Object, key: &str, result: &Output) -> Result<(), String> 
 #[test]
 fn tenure_writer_replays_the_frozen_command_and_refusals() {
     let scratch = Scratch::new();
-    replay(&read_corpus(RECORDED), &scratch.0.join("recorded")).unwrap();
+    let data = read_corpus(RECORDED);
+    replay(&data, &scratch.0.join("recorded"), true).unwrap();
+    replay(&data, &scratch.0.join("committed"), false).unwrap();
+    let digest = word(object(&array(field(&data, "rows"))[0]), "sha256");
+    let bad_bytes = RECORDED.replacen(digest, &"0".repeat(64), 1);
+    assert!(
+        replay(&read_corpus(&bad_bytes), &scratch.0.join("bad-bytes"), true)
+            .unwrap_err()
+            .ends_with("output digest differs")
+    );
     let changed = RECORDED.replace("\"nonempty\": 1", "\"nonempty\": 0");
     assert_ne!(changed, RECORDED);
     assert!(
-        replay(&read_corpus(&changed), &scratch.0.join("control"))
+        replay(&read_corpus(&changed), &scratch.0.join("control"), true)
             .unwrap_err()
             .starts_with("nonempty:")
     );
+}
+
+#[test]
+fn scratch_cleanup_preserves_a_replacement_directory() {
+    let scratch = Scratch::new();
+    let moved = scratch.0.with_extension("moved");
+    fs::rename(&scratch.0, &moved).unwrap();
+    fs::create_dir(&scratch.0).unwrap();
+    let replacement = scratch.0.clone();
+    let sentinel = replacement.join("sentinel");
+    fs::write(&sentinel, b"kept").unwrap();
+    drop(scratch);
+    assert_eq!(fs::read(sentinel).unwrap(), b"kept");
+    fs::remove_dir_all(replacement).unwrap();
+    fs::remove_dir_all(moved).unwrap();
 }

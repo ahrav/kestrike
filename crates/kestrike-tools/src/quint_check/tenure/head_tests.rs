@@ -103,6 +103,14 @@ fn the_recordings_name_the_historical_family_blobs() {
     recorded_tests::rows(tables, "runs").unwrap();
     recorded_tests::rows(cases, "reclaim").unwrap();
     let sources = source_blobs();
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (path, expected) in &sources {
+        match std::fs::read(top.join(path)) {
+            Ok(bytes) => assert_eq!(crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes), *expected, "{path}"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => panic!("{path}: {error}"),
+        }
+    }
     for (file, document) in [
         ("head_recorded.json", DOCUMENT),
         ("runs_recorded.json", runs),

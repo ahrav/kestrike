@@ -22,4 +22,5 @@ pub use head::*;
 pub use reclaim::*;
 pub use reclaim_cases::*;
 pub use reclaim_tables::*;
+pub use replay::replay_declaration;
 pub use runs::*;

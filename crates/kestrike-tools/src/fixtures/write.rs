@@ -16,8 +16,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::args::{self, Parsed};
+use super::args;
 use super::{case, quint};
+use crate::args::Parsed;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::python;
@@ -217,15 +218,9 @@ pub fn write(
     traces: &[Trace],
     rewrite: Rewrite,
 ) -> u8 {
-    let options = match args::parse(model.tool, model.about, args) {
-        Parsed::Run(options) => options,
-        Parsed::Help(text) => {
-            return match catch_file_size_signal().and_then(|()| emit(io::stdout().as_fd(), &text)) {
-                Ok(()) => 0,
-                Err(error) => fail(model, &format!("standard output: {error}"), 120),
-            };
-        }
-        Parsed::Refused { code, text } => return report(&text, code),
+    let options = match options(model, args::parse(model.tool, model.about, args)) {
+        Ok(options) => options,
+        Err(code) => return code,
     };
     let outcome = paths::resolve(Path::new(&options.output))
         .map_err(|error| format!("--output: {error}"))
@@ -233,6 +228,19 @@ pub fn write(
     match outcome {
         Ok(()) => 0,
         Err(message) => fail(model, &message, 1),
+    }
+}
+
+pub(super) fn options<T>(model: &Model, parsed: crate::args::Parsed<T>) -> Result<T, u8> {
+    match parsed {
+        Parsed::Run(options) => Ok(options),
+        Parsed::Help(text) => Err(
+            match catch_file_size_signal().and_then(|()| emit(io::stdout().as_fd(), &text)) {
+                Ok(()) => 0,
+                Err(error) => fail(model, &format!("standard output: {error}"), 120),
+            },
+        ),
+        Parsed::Refused { code, text } => Err(report(&text, code)),
     }
 }
 

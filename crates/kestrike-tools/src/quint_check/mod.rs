@@ -73,4 +73,5 @@ pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
+pub(crate) use traces::LIMIT as FIXTURE_LIMIT;
 pub use traces::{Declaration, Trace, Traces, verify_fixtures};
