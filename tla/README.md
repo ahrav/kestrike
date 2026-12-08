@@ -131,7 +131,7 @@ After a lane run, print the entries of its cases with
 
 ```sh
 GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr
-python3 scripts/judge-tlc.py pins --evidence evidence
+bash scripts/tool.sh judge-tlc pins --evidence evidence
 ```
 
 `pins` reads the evidence directory a `scripts/rust-lane.sh tlc` run wrote, at
@@ -445,7 +445,7 @@ without abandonment (`Releases`), and `unproven-stop` (`Drains`).
 Every case is in the `pr` tier, so `--tier pr` and `--tier scheduled` run the
 same cases. Each TLC obligation record names the `pr` module.
 `scripts/rust-lane.sh tlc pr|scheduled` runs a profile under the JDK and jar
-pinned in `verification/tlc/expected.json`, and `scripts/judge-tlc.py` credits
+pinned in `verification/tlc/expected.json`, and the tool `judge-tlc` credits
 it when the installed JDK tree, the jar, the models and each case's generated
 configuration match that declaration and the run meets the
 [registry and kill rules](#registry-counts-and-kill-rules), among them each

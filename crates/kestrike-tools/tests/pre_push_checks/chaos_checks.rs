@@ -341,7 +341,6 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     fx.git(&["checkout", "-q", "--detach", &tip]);
     let mut parent = tip;
     for input in [
-        "scripts/judge-tlc.py",
         "tla/Device.cfg",
         "tla/Device.tla",
         "tla/DeviceMC.tla",

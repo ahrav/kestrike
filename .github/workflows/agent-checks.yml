@@ -71,7 +71,6 @@ jobs:
           bash scripts/tool.sh weaken-orderings check
           python3 scripts/test-judge-verus.py
           python3 scripts/test-judge-kani.py
-          python3 scripts/test-judge-tlc.py
           python3 scripts/test-judge-quint.py
           python3 scripts/test-scan-barriers.py
           python3 scripts/test-scan-tag-compare.py
@@ -1280,6 +1279,13 @@ jobs:
           pattern: >-
             evidence-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: lanes
+      - name: Pinned toolchain and the judge-tlc build
+        if: >-
+          always() && (github.event_name == 'schedule' ||
+          github.event_name == 'workflow_dispatch')
+        run: |
+          rustup toolchain install "$STABLE" --profile minimal
+          bash scripts/tool.sh judge-tlc -h > /dev/null
       - name: Every selected lane credited its declared domain
         if: >-
           always() && (github.event_name != 'pull_request' ||

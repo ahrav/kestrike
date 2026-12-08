@@ -398,12 +398,10 @@ const TLA_CHECK_OWN: [&str; 2] = [
     "crates/kestrike-tools/src/tla_check/",
 ];
 
-/// The files of the tree the cases of both modules read: the judge script and the runner script, whose
-/// blob ids the recorded documents name and the cases compare with the tree's, the four base
-/// configurations, the eight models named by the definitions recording, and the checker's declaration
-/// of its cases.
-const TLA_CHECK_READS: [&str; 15] = [
-    "scripts/judge-tlc.py",
+/// `TLA_CHECK_READS` holds the runner script, whose blob id the runner module's recorded documents name,
+/// the four base configurations, the eight models named by the definitions recording, and the checker's
+/// declaration of its cases.
+const TLA_CHECK_READS: [&str; 14] = [
     "tla/check.py",
     "tla/Device.cfg",
     "tla/Device.tla",

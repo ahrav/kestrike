@@ -1234,7 +1234,7 @@ fn every_recorded_document_names_the_blob_of_the_script() {
         .collect();
     names.sort();
     assert!(names.contains(&OsString::from(NAME)), "{names:?}");
-    for script in ["scripts/judge-tlc.py", "tla/check.py"] {
+    for script in ["scripts/judge-tlc.py"] {
         let bytes = match fs::read(checkout().join(script)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
