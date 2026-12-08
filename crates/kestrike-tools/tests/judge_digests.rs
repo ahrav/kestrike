@@ -116,7 +116,7 @@ fn production(
 
 /// `production_from` walks the module tree whose root file is `root` through `read` and returns each
 /// walked file and each `include_str!` or `include_bytes!` target. When `generated` is true, the walk
-/// skips an `include!` of `concat!(env!("OUT_DIR"), ..)`, passes over a `mod` item with a body, and
+/// skips the `include!` of `OUT_DIR/judges.rs` in `src/judges.rs`, passes over a `mod` item with a body, and
 /// takes a `mod` under a `cfg` that `Walk::gates_tests` does not hold for as production.
 fn production_from(
     root: String,
@@ -554,6 +554,13 @@ impl<'a> Walk<'a> {
                 self.bracket(holder) == Some(Bracket::Parenthesis)
                     && place >= 1
                     && self.is(around[place - 1], "pub")
+                    && match self.inside(holder) {
+                        [scope] => ["crate", "self", "super"]
+                            .iter()
+                            .any(|word| self.is(*scope, word)),
+                        [first, ..] => self.is(*first, "in"),
+                        [] => false,
+                    }
             });
             if visibility {
                 continue;
@@ -725,19 +732,23 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// `output_path` holds for the tokens `concat!(env!("OUT_DIR"), ..)`.
+    /// `output_path` holds in `src/judges.rs` for the tokens
+    /// `concat!(env!("OUT_DIR"), "/judges.rs")`.
     fn output_path(&self, argument: &[usize]) -> bool {
         let [concat, bang, parts] = argument else {
             return false;
         };
-        let [env, mark, name, ..] = self.inside(*parts) else {
+        let [env, mark, name, comma, file] = self.inside(*parts) else {
             return false;
         };
-        self.named(*concat, "concat")
+        self.file == "src/judges.rs"
+            && self.named(*concat, "concat")
             && self.is(*bang, "!")
             && self.named(*env, "env")
             && self.is(*mark, "!")
             && matches!(self.inside(*name), [name] if self.string(*name) == Some("OUT_DIR"))
+            && self.is(*comma, ",")
+            && self.string(*file) == Some("/judges.rs")
     }
 
     fn path(&self, brackets: usize) -> Option<&'a str> {
@@ -2540,6 +2551,92 @@ fn the_frozen_paths_cover_each_hashed_file_of_the_chaos_judges() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
+/// The crate's root and the package's manifest stand outside the chaos judges' digests. This case holds
+/// what they could change for a reached module: the file its declaration names, and the files Cargo
+/// takes as the library's root, the binary's root and the build script.
+#[test]
+fn the_crate_root_and_the_manifest_bind_each_reached_module_to_its_own_file() {
+    let reached = chaos_reach(&checkout, &chaos_tools()).unwrap_or_else(|fault| panic!("{fault}"));
+    let modules: BTreeSet<&str> = reached
+        .iter()
+        .filter_map(|file| file.strip_prefix("src/"))
+        .filter_map(|below| below.split('/').next())
+        .map(|first| first.strip_suffix(".rs").unwrap_or(first))
+        .filter(|module| !["lib", "main"].contains(module))
+        .collect();
+    assert!(
+        modules.contains("json") && modules.contains("chaos_judges"),
+        "{modules:?}"
+    );
+    let text = String::from_utf8(checkout("src/lib.rs").expect("the crate's root is a file"))
+        .expect("the crate's root is UTF-8");
+    let tokens = rust_tokens::read(&text).expect("the crate's root lexes");
+    let walk = Walk::new("src/lib.rs", false, &text, &tokens);
+    let top = walk.siblings.get(&None).cloned().unwrap_or_default();
+    let (mut found, mut declared, mut attributes) = (Vec::new(), BTreeSet::new(), Vec::new());
+    let mut at = 0;
+    while at < top.len() {
+        let index = top[at];
+        if walk.outer(&top, at) {
+            attributes.push(top[at + 1]);
+            at += 2;
+            continue;
+        }
+        let name = top.get(at + 1).map_or("", |&name| walk.spelled(name));
+        if walk.is(index, "mod") && modules.contains(name) {
+            let line = walk.line(index);
+            declared.insert(name);
+            if !top.get(at + 2).is_some_and(|&end| walk.is(end, ";")) {
+                found.push(format!(
+                    "src/lib.rs:{line}: the reached module {name} is declared with a body or another form"
+                ));
+            }
+            for &brackets in &attributes {
+                let spelled: String = walk.spelled(brackets).split_whitespace().collect();
+                let bound = matches!(walk.attribute(brackets), Some("path" | "cfg" | "cfg_attr"));
+                if bound && spelled != "[cfg(target_os=\"linux\")]" {
+                    found.push(format!(
+                        "src/lib.rs:{line}: the reached module {name} is declared under {spelled}, which \
+                         the chaos judges' digests do not cover"
+                    ));
+                }
+            }
+        }
+        if walk.is(index, ";") || walk.bracket(index) == Some(Bracket::Brace) {
+            attributes.clear();
+        }
+        at += 1;
+    }
+    for module in modules.difference(&declared) {
+        found.push(format!(
+            "src/lib.rs: no declaration of the reached module {module}"
+        ));
+    }
+    let manifest = String::from_utf8(checkout("Cargo.toml").expect("the manifest is a file"))
+        .expect("the manifest is UTF-8");
+    let mut section = "";
+    for (number, line) in manifest.lines().enumerate() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line;
+            continue;
+        }
+        let key = line.split('=').next().unwrap_or_default().trim();
+        let bound = matches!(
+            (section, key),
+            ("[lib]" | "[[bin]]", "path") | ("[package]", "build")
+        ) || ["lib.path", "bin.path", "package.build"].contains(&key);
+        if bound {
+            found.push(format!(
+                "Cargo.toml:{}: {key} of {section} names a root file, which the chaos judges' digests \
+                 take at its default place",
+                number + 1
+            ));
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
 fn top() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -2571,6 +2668,12 @@ impl Scratch {
         let parent = crate::scratch_support::scratch_root()
             .canonicalize()
             .expect("the scratch root resolves");
+        let shared = kestrike_tools::ownership::shared_directories(&parent)
+            .expect("the scratch lineage reads");
+        assert!(
+            shared.is_empty(),
+            "{shared:?}: another user can write a directory above the scratch root"
+        );
         Self(
             kestrike_tools::temp_dir::make_temp_dir("judge-digests-", &parent)
                 .expect("the scratch directory is made"),
