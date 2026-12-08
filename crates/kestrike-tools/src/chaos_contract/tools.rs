@@ -36,6 +36,13 @@ pub fn judge_tool(tool: &Text) -> bool {
     library(tool) == Some("chaos_judges")
 }
 
+pub fn judge_tools() -> impl Iterator<Item = &'static str> {
+    LIBRARIES
+        .iter()
+        .filter(|(_, library)| *library == "chaos_judges")
+        .map(|(name, _)| *name)
+}
+
 /// `directory` is the library's directory as a path below the repository's top, with a trailing
 /// slash, as `frozen_paths` names a directory.
 pub fn directory(library: &str) -> Text {

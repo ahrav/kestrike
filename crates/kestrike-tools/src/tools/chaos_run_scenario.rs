@@ -17,17 +17,7 @@ mod harness {
     use crate::chaos_harness::{Judge, Start, run_scenario};
     use crate::process::ignore_file_size_signal;
     use crate::stream::emit;
-    use crate::{judges, tools};
-
-    /// The judge tools a ledger row's `judge` may name.
-    const JUDGES: [&str; 6] = [
-        tools::chaos_judge_figure::NAME,
-        tools::chaos_judge_invariant::NAME,
-        tools::chaos_judge_ordering_validity::NAME,
-        tools::chaos_judge_reach::NAME,
-        tools::chaos_judge_reach_validity::NAME,
-        tools::chaos_judge_validity::NAME,
-    ];
+    use crate::judges;
 
     /// `run` ignores SIGXFSZ, as the script's interpreter does, so a write past the soft file size
     /// limit fails with `EFBIG`. The harness starts each campaign command and each judge with the
@@ -49,8 +39,7 @@ mod harness {
         let program = OsString::from("/proc/self/exe");
         let library = |name: &str| judges::digest(name).expect("the build hashes the library");
         let judged = library("chaos_judges");
-        let judges: Vec<Judge<'_>> = JUDGES
-            .iter()
+        let judges: Vec<Judge<'_>> = crate::chaos_contract::tools::judge_tools()
             .map(|tool| Judge {
                 tool,
                 digest: judged,
