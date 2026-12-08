@@ -1,14 +1,15 @@
 use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use super::cases::{cases, family_cases};
 use super::family::{argv, inputs};
-use super::reduce::{Item, Items, Names, entries, items, mutated, prune};
+use super::reduce::{Item, Items, Names, entries, items, model, mutated, prune};
 use super::tables::{MutantRecipeRow, RecipeRow, RunRow};
 use crate::json::{self, Object, Value};
 use crate::measure::sha256::hex;
@@ -723,4 +724,46 @@ fn the_model_gate_reads_true_on_the_recorded_model_and_false_with_one_byte_chang
     let document = RECORDED.replacen(recorded.as_str(), &other, 1);
     assert!(model_gate(&document, &copy.0));
     assert!(!model_gate(&document, &source()));
+}
+
+fn fifo(label: &str) -> Scratch {
+    let root = Scratch::new(label);
+    let path = root.0.join("standbys.qnt");
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that lives across the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    root
+}
+
+fn read_within_bound(source: &Path) -> Result<String, String> {
+    let (sent, received) = std::sync::mpsc::channel();
+    let source = source.to_owned();
+    std::thread::spawn(move || sent.send(model(&source, "standbys.qnt")));
+    let found = received.recv_timeout(Duration::from_secs(30));
+    found
+        .expect("the reader returns within 30 seconds")
+        .map_err(|refusal| refusal.to_string())
+}
+
+#[test]
+fn the_model_reader_refuses_a_fifo_with_or_without_a_writer_and_reads_a_regular_file() {
+    let text = "module stray {}\n";
+    let regular = made_source("standbys-regular", text);
+    assert_eq!(read_within_bound(&regular.0), Ok(text.to_owned()));
+    let refused = |root: &Scratch| {
+        let path = root.0.join("standbys.qnt");
+        Err(format!("{}: not a regular file", path.display()))
+    };
+    let unwritten = fifo("standbys-fifo");
+    assert_eq!(read_within_bound(&unwritten.0), refused(&unwritten));
+    let written = fifo("standbys-fifo-written");
+    let mut writer = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(written.0.join("standbys.qnt"))
+        .unwrap();
+    writer.write_all(text.as_bytes()).unwrap();
+    assert_eq!(read_within_bound(&written.0), refused(&written));
+    drop(writer);
 }

@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::Read;
+use std::fs::OpenOptions;
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -292,11 +293,23 @@ pub(in crate::quint_check) fn model(source: &Path, file: &str) -> Result<String,
     let whole = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
     let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&whole)));
     let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut opened = File::open(&path).map_err(failed)?;
+    let mut opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&path)
+        .map_err(failed)?;
     let mut text = String::new();
-    let read = opened.read_to_string(&mut text);
+    let read = opened.metadata().and_then(|status| {
+        if !status.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        opened.read_to_string(&mut text).map(|_| ())
+    });
     crate::fixtures::close(opened).map_err(failed)?;
-    read.map(|_| newlines(text)).map_err(failed)
+    read.map(|()| newlines(text)).map_err(failed)
 }
 
 /// `instance` returns the whole mutated text for `Command::Typecheck` and `Command::Replay`, and otherwise the
