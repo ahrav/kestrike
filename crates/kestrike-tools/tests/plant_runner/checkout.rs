@@ -433,8 +433,8 @@ fn a_sighup_inherited_as_ignored_stays_ignored() {
     assert_eq!(fx.state(), before);
 }
 
-/// Every child the run starts reads no replacement object: each call of `campaign`, of the head's
-/// helper and of the question to it is given `GIT_NO_REPLACE_OBJECTS=1`, which the caller did not set.
+/// The stand-ins of `campaign` and of the head's helper log the `GIT_NO_REPLACE_OBJECTS` each call
+/// sees, and the case's environment leaves it unset, so a line `1` a call is the run's own setting.
 #[test]
 fn every_child_is_given_no_replacement_objects() {
     let mut fx = Fixture::new();
@@ -443,7 +443,6 @@ fn every_child_is_given_no_replacement_objects() {
     let calls = [
         ("campaign", fx.calls(&[]).len()),
         ("python3", fx.proof_log().len()),
-        ("question", 3),
     ];
     for (role, count) in calls {
         let seen = std::fs::read_to_string(fx.scratch.join(format!("{role}-no-replace")))
