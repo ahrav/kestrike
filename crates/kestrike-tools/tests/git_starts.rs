@@ -32,7 +32,7 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 32] = [
+const MAKERS: [(&str, &str); 35] = [
     // `started_by` is the body of `process::spawned`: it names each command by one candidate's
     // path, and by the bare program on the hook path. The second row is the command for a
     // target other than Linux.
@@ -40,6 +40,8 @@ const MAKERS: [(&str, &str); 32] = [
     ("src/git.rs", "prepared"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
+    ("src/chaos_harness/reach.rs", "run"),
+    ("src/chaos_harness/stopper.rs", "run"),
     ("src/chaos_replay/receipt.rs", "started"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/guest_binder/supervise.rs", "start"),
@@ -58,7 +60,8 @@ const MAKERS: [(&str, &str); 32] = [
     ("src/tools/weaken_orderings/runner.rs", "git"),
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
-    // own, or a fixed one.
+    // own, a fixed one, or the one the chaos harness's caller names for a judge tool.
+    ("src/chaos_harness/judging.rs", "started"),
     ("src/hardware_host/registry.rs", "registry_rows_under"),
     ("src/host_stop/launch.rs", "command"),
     (
