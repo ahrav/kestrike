@@ -5,12 +5,14 @@
 //! listing's tests against the rows, or an error: a refusal with its code and reason, or a fault with
 //! its sentence. `Pattern` compiles a test inventory row's pattern and searches one output line with it.
 //!
-//! [`read`] reads one file, and [`load_registry`] reads the registry's file through [`read`]. Each other
-//! function computes its result from its arguments alone.
+//! [`read`] reads one file, [`load_registry`] reads the registry's file through [`read`], and
+//! [`load_inventory`] reads the inventory's, the registry's and the catalog's files through [`read`].
+//! Each other function computes its result from its arguments alone.
 
 mod day;
 mod fleet_scenarios;
 mod input;
+mod inventory;
 mod lane;
 mod listing;
 mod pattern;
@@ -21,6 +23,10 @@ mod summaries;
 pub use day::Day;
 pub use fleet_scenarios::judge_fleet_scenarios;
 pub use input::{READ_BYTES, read};
+pub use inventory::{
+    FLEET_JUDGE_IDS, FUZZ_TARGETS, ISA_ARCHES, TEST_KINDS, check_inventory, cited_tests, declare,
+    load_inventory,
+};
 pub use lane::{members_of, selection_of, unbuilt};
 pub use listing::parse_listing;
 pub use pattern::{
