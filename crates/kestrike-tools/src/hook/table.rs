@@ -432,6 +432,14 @@ pub(super) fn tla_check_input(path: &str) -> bool {
     TLA_CHECK_READS.contains(&path)
 }
 
+/// `selection_input` holds for a path whose change selects the test selection and the receipt admission.
+pub(super) fn selection_input(path: &str) -> bool {
+    SELECTION_INPUTS.contains(&path)
+        || SELECTION_PATTERN.is_match(path)
+        || path.starts_with(INTAKE_PREFIX)
+        || path.starts_with(SELECTOR_PREFIX)
+}
+
 /// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`], a change to which runs the
 /// suite tool's cases at any tip.
 pub(super) fn suite_own(path: &str) -> bool {
@@ -493,6 +501,7 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
 /// `false` wherever none of its check's inputs changed, since the selection then asks nothing of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
+    pub select_tests: bool,
     pub judges: bool,
     pub replay: bool,
     pub gameday: bool,
@@ -504,6 +513,7 @@ pub struct Held {
 impl Default for Held {
     fn default() -> Self {
         Self {
+            select_tests: true,
             judges: true,
             replay: false,
             gameday: true,
@@ -538,15 +548,11 @@ pub fn checks_for<S: AsRef<str>>(
 ) -> Vec<Check> {
     let any = |test: &dyn Fn(&str) -> bool| paths.iter().any(|path| test(path.as_ref()));
     let mut checks = Vec::new();
-    if ignore_changed
-        || any(&|path| {
-            SELECTION_INPUTS.contains(&path)
-                || SELECTION_PATTERN.is_match(path)
-                || path.starts_with(INTAKE_PREFIX)
-                || path.starts_with(SELECTOR_PREFIX)
-        })
-    {
-        checks.extend([Check::SelectTests, Check::Admit]);
+    if ignore_changed || any(&selection_input) {
+        if held.select_tests {
+            checks.push(Check::SelectTests);
+        }
+        checks.push(Check::Admit);
     }
     let named = |members: Option<&Members>, path: &str| members.is_some_and(|set| set.holds(path));
     if (!paths.is_empty() && sources.is_none())
