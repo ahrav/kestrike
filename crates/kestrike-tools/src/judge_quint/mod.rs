@@ -6,6 +6,6 @@ mod registry;
 mod registry_tests;
 
 pub use registry::{
-    Pinned, blocked_cases, check_entries, counted, declared_cases, entry, mark_blocked, outcome,
-    runner_cases, shard_cases,
+    Pinned, RunnerCases, blocked_cases, check_entries, counted, declared_cases, entry,
+    mark_blocked, outcome, runner_cases, shard_cases,
 };

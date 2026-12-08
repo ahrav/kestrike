@@ -27,7 +27,9 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse(include_str!("registry_recorded.json")).expect("the recorded file is JSON")
 });
 
-/// The values of a row's member `from`, each replayed by the case of its name.
+/// The values of a row's member `from`, each replayed by one case: the case of its name for the first
+/// fourteen, `an_empty_gate_is_refused`, `the_shards_of_the_recorded_cases_are_the_scripts` and
+/// `each_composed_row_holds` for the last three.
 const SOURCES: [&str; 17] = [
     "the_registry_restates_every_runner_case_with_its_outcome_and_count",
     "the_declaration_lists_every_runner_case",
@@ -116,7 +118,8 @@ fn recorded_case(name: &str) -> Case {
 }
 
 /// Where `row` has no member `cases`, `cases` returns the recorded cases. Otherwise each text of the
-/// member names a recorded case, and each object names one, `like`, under another name.
+/// member names a recorded case, and each object names one, `like`, under the name `name` and with
+/// the members `expected` and `invariant` the object gives in place of the recorded ones.
 fn cases(row: &Value) -> Vec<Case> {
     match object(row).get("cases") {
         None => array(get(&RECORDED, "cases"))
@@ -131,6 +134,15 @@ fn cases(row: &Value) -> Vec<Case> {
                     let like = recorded_case(text(get(spec, "like")));
                     let mut fields = like.fields().clone();
                     text(get(spec, "name")).clone_into(&mut fields.name);
+                    if let Some(expected) = object(spec).get("expected") {
+                        fields.expected = match text(expected) {
+                            "ok" => Expected::Ok,
+                            _ => Expected::Violation,
+                        };
+                    }
+                    if let Some(invariant) = object(spec).get("invariant") {
+                        fields.invariant = optional(invariant);
+                    }
                     Case::try_from(fields).expect("a renamed case validates")
                 }
             })
@@ -192,29 +204,32 @@ fn index(row: &Value) -> u64 {
 fn call(row: &Value) -> Result<Value, Error> {
     let registry = registry(row);
     let cases = cases(row);
-    let named = |key| recorded_case(text(get(row, key)));
+    let named = |key| {
+        let wanted = text(get(row, key));
+        cases
+            .iter()
+            .find(|case| case.fields().name == wanted)
+            .unwrap_or_else(|| panic!("a case {wanted}"))
+    };
     Ok(match text(get(row, "function")) {
-        "outcome" => Value::String(Text::from(outcome(&named("case")))),
-        "counted" => Value::Bool(counted(&named("case"))),
-        "entry" => Value::Object(entry(&named("case"), object(row).get("distinct"))),
-        "runner_cases" => names(&runner_cases(&cases)?),
+        "outcome" => Value::String(Text::from(outcome(named("case")))),
+        "counted" => Value::Bool(counted(named("case"))),
+        "entry" => Value::Object(entry(named("case"), object(row).get("distinct"))),
+        "runner_cases" => names(runner_cases(&cases)?.as_slice()),
         "declared_cases" => {
             let pinned = match get(row, "pinned") {
                 Value::Bool(true) => Pinned::Checked,
                 Value::Bool(false) => Pinned::Unchecked,
                 other => panic!("a flag, not {other:?}"),
             };
-            names(&declared_cases(&registry, &cases, pinned)?)
+            names(declared_cases(&registry, &cases, pinned)?.as_slice())
         }
         "check_entries" => {
             check_entries(registry.get("cases"), &runner_cases(&cases)?)?;
             Value::Null
         }
         "blocked_cases" => Value::Object(blocked_cases(&registry)?),
-        "shard_cases" => {
-            let cases: Vec<&Case> = cases.iter().collect();
-            names(&shard_cases(&cases, index(row))?)
-        }
+        "shard_cases" => names(&shard_cases(&runner_cases(&cases)?, index(row))?),
         "mark_blocked" => {
             let outcomes = object(get(row, "outcomes")).clone();
             Value::Object(mark_blocked(outcomes, &registry)?)
@@ -356,6 +371,8 @@ fn the_shards_of_the_recorded_cases_are_the_scripts() {
     replay(SOURCES[15]);
 }
 
+/// The composed rows include `tests` objects, whose keys [`declared_cases`] and [`blocked_cases`]
+/// read as the declared names and whose counts above 1 [`declared_cases`] refuses as repeats.
 #[test]
 fn each_composed_row_holds() {
     replay(SOURCES[16]);
@@ -363,6 +380,7 @@ fn each_composed_row_holds() {
 
 /// Each row whose `difference` is `tests-type` reads a member `tests` that is a text, a number, a
 /// boolean, `null` or a list with a value that is no text, which the library reads as `Error::Type`
+/// with the type of a value other than a list, or with the first item of a list that is no text,
 /// whatever the script returned or raised.
 #[test]
 fn a_tests_member_of_another_type_is_a_type_error() {
@@ -373,12 +391,31 @@ fn a_tests_member_of_another_type_is_a_type_error() {
     assert!(differing.len() >= 10, "{}", differing.len());
     for row in differing {
         assert_eq!(text(get(row, "difference")), "tests-type");
-        assert!(
-            matches!(call(row), Err(Error::Type(_))),
-            "{}: {:?}",
-            json::line(row),
-            call(row)
-        );
+        let tests = array(get(row, "registry"))
+            .iter()
+            .map(array)
+            .find(|edit| text(&edit[0]) == "set" && array(&edit[1]).iter().map(text).eq(["tests"]))
+            .map(|edit| &edit[2])
+            .expect("the row sets tests");
+        let reason = match tests {
+            Value::Array(items) => format!(
+                "the declaration's tests hold {}, which is no name",
+                python::repr(
+                    items
+                        .iter()
+                        .find(|item| !matches!(item, Value::String(_)))
+                        .expect("an item that is no text")
+                )
+            ),
+            other => format!(
+                "the declaration's tests are of type {}, not a list of names",
+                python::type_name(other)
+            ),
+        };
+        match call(row) {
+            Err(Error::Type(found)) => assert_eq!(found, reason, "{}", json::line(row)),
+            found => panic!("{}: {found:?}", json::line(row)),
+        }
     }
 }
 
@@ -454,7 +491,24 @@ fn the_receipt_verifiers_statements_the_control_rows_run_through_are_the_recorde
         get(get(&RECORDED, "recorded"), "functions"),
         "scripts/verify-receipts.py",
     ));
-    assert!(pinned.get("control_text").is_some());
+    let names: BTreeSet<&str> = pinned
+        .iter()
+        .map(|(name, _)| name.to_str().expect("a UTF-8 name"))
+        .collect();
+    let wanted: BTreeSet<&str> = [
+        "ROOT",
+        "TAG_COMPARE",
+        "CHECKER_JOBS",
+        "CHECKER_JUDGES",
+        "load_script",
+        "judge_call",
+        "PASS_CASES",
+        "runner_cases",
+        "control_text",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(names, wanted);
     for (name, digest) in pinned.iter() {
         let name = name.to_str().expect("a UTF-8 name");
         let found = statements(&source, name);
@@ -467,7 +521,7 @@ fn the_receipt_verifiers_statements_the_control_rows_run_through_are_the_recorde
 fn tree_json(path: &str) -> Value {
     let content =
         fs::read_to_string(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
-    json::parse(&content).unwrap_or_else(|error| panic!("{path}: {error}"))
+    json::parse_unique(&content).unwrap_or_else(|error| panic!("{path}: {error:?}"))
 }
 
 /// Each control that an obligation record of the Quint job cites has one recorded row. The tree's
@@ -482,6 +536,7 @@ fn each_cited_control_entry_is_its_control_text() {
         .flat_map(|record| array(get(record, "controls")))
         .map(|control| text(get(control, "test")))
         .collect();
+    assert!(cited.contains("mutant-reuse-epoch"), "{cited:?}");
     let controls = array(get(&RECORDED, "controls"));
     let recorded: BTreeSet<&str> = controls
         .iter()
@@ -495,16 +550,18 @@ fn each_cited_control_entry_is_its_control_text() {
         let name = text(get(control, "test"));
         let stated = get(control, "control_text");
         assert_eq!(get(get(entries, name), "outcome"), stated, "{name}");
-        let built = case(get(control, "case"), name);
-        assert_eq!(outcome(&built), text(get(control, "outcome")), "{name}");
-        assert_eq!(outcome(&built), text(stated), "{name}");
+        let built = [case(get(control, "case"), name)];
+        let built = runner_cases(&built).expect("one case has a unique name");
+        let built_case = built.as_slice()[0];
+        assert_eq!(outcome(built_case), text(get(control, "outcome")), "{name}");
+        assert_eq!(outcome(built_case), text(stated), "{name}");
         let shard = match get(control, "shard") {
             Value::Integer(shard) => shard.to_string().parse().expect("a shard of u64"),
             other => panic!("a shard, not {other:?}"),
         };
-        let selected = shard_cases(&[&built], shard).expect("the recorded shard selects the case");
+        let selected = shard_cases(&built, shard).expect("the recorded shard selects the case");
         assert_eq!(selected.len(), 1, "{name}");
-        assert!(shard_cases(&[&built], 1 - shard).is_err(), "{name}");
+        assert!(shard_cases(&built, 1 - shard).is_err(), "{name}");
     }
 }
 
@@ -520,8 +577,8 @@ fn the_partition_covers_the_committed_declaration_including_blocked_cases() {
             Case::try_from(fields).expect("a typecheck case validates")
         })
         .collect();
-    let all: Vec<&Case> = built.iter().collect();
-    let shard = |index| -> BTreeSet<&str> {
+    let all = runner_cases(&built).expect("the declaration's names are unique");
+    let shard = |index| -> Vec<&str> {
         shard_cases(&all, index)
             .expect("each shard selects cases")
             .iter()
@@ -529,6 +586,10 @@ fn the_partition_covers_the_committed_declaration_including_blocked_cases() {
             .collect()
     };
     let (left, right) = (shard(0), shard(1));
+    assert_eq!(left.len() + right.len(), declared.len());
+    let (left, right): (BTreeSet<&str>, BTreeSet<&str>) =
+        (left.into_iter().collect(), right.into_iter().collect());
+    assert_eq!(left.len() + right.len(), declared.len());
     assert!(!left.is_empty() && !right.is_empty());
     assert!(left.is_disjoint(&right));
     let both: BTreeSet<&str> = left.union(&right).copied().collect();

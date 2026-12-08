@@ -1,13 +1,13 @@
 //! The Quint judge's rules on its registry, the object a caller read from
 //! `verification/quint/expected.json`, checked against the runner's cases, which the caller passes in
-//! the runner's order. A refusal is a tool failure; `Error::Key` and `Error::Type` are a member the
-//! registry lacks and a member of another JSON type than the rule reads.
+//! the runner's order. A refusal is a tool failure; `Error::Key` is a member the registry or the
+//! outcomes lack, and `Error::Type` a member of another JSON type than the rule reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
-use crate::genmc::refusal::{Code, Error, Refusal};
+use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::quint_check::{Case, Command, Expected};
@@ -22,8 +22,15 @@ pub enum Pinned {
     Unchecked,
 }
 
-fn refusal(reason: String) -> Error {
-    Error::Refusal(Refusal::new(Code::ToolFailure, reason))
+/// The runner's cases in the runner's order, each name once: [`runner_cases`] alone builds one, so
+/// [`check_entries`] and [`shard_cases`] read cases whose names are unique.
+#[derive(Clone, Debug)]
+pub struct RunnerCases<'a>(Vec<&'a Case>);
+
+impl<'a> RunnerCases<'a> {
+    pub fn as_slice(&self) -> &[&'a Case] {
+        &self.0
+    }
 }
 
 fn listed<'a>(names: impl IntoIterator<Item = &'a Text>) -> String {
@@ -67,11 +74,15 @@ pub fn outcome(case: &Case) -> String {
     format!("{expected} {property}")
 }
 
+/// `counted` holds for a passing `tlc` case, the one kind whose registry entry pins a count.
 pub fn counted(case: &Case) -> bool {
     let fields = case.fields();
     fields.command == Command::Tlc && fields.expected == Expected::Ok
 }
 
+/// `entry` writes `outcome` and then `distinct` where `distinct` is given and not `null`, copying
+/// the value as given; [`check_entries`] judges whether it is a positive integer on a [`counted`]
+/// case.
 pub fn entry(case: &Case, distinct: Option<&Value>) -> Object {
     let mut entry = Object::new();
     entry.insert("outcome", Value::String(Text::from(outcome(case))));
@@ -85,20 +96,21 @@ pub fn entry(case: &Case, distinct: Option<&Value>) -> Object {
 ///
 /// Where cases share a name, across families too, `runner_cases` returns a refusal that lists every
 /// repeated name.
-pub fn runner_cases(cases: &[Case]) -> Result<Vec<&Case>, Error> {
+pub fn runner_cases(cases: &[Case]) -> Result<RunnerCases<'_>, Error> {
     let names: Vec<Text> = cases.iter().map(name).collect();
     let twice = repeated(&names);
     if !twice.is_empty() {
-        return Err(refusal(format!(
+        return Err(tool_failure(format!(
             "the runner declares {} more than once",
             listed(twice)
         )));
     }
-    Ok(cases.iter().collect())
+    Ok(RunnerCases(cases.iter().collect()))
 }
 
 /// The registry's member `tests` in the two forms the rules read: a list of names, or an object whose
-/// keys are the names and whose values count them.
+/// keys are the names and whose values count them. A count no greater than 1 by Python's order names
+/// its key once.
 enum Declaration<'a> {
     Names(Vec<&'a Text>),
     Counts(&'a Object),
@@ -127,9 +139,9 @@ impl<'a> Declaration<'a> {
         }
     }
 
-    fn names(&self) -> Vec<&'a Text> {
+    fn names(&self) -> BTreeSet<&'a Text> {
         match self {
-            Self::Names(names) => names.clone(),
+            Self::Names(names) => names.iter().copied().collect(),
             Self::Counts(counts) => counts.iter().map(|(name, _)| name).collect(),
         }
     }
@@ -178,21 +190,21 @@ pub fn declared_cases<'a>(
     registry: &Object,
     cases: &'a [Case],
     pinned: Pinned,
-) -> Result<Vec<&'a Case>, Error> {
+) -> Result<RunnerCases<'a>, Error> {
     let cases = runner_cases(cases)?;
     let declaration = Declaration::read(registry)?;
     let twice = declaration.repeated()?;
     if !twice.is_empty() {
-        return Err(refusal(format!(
+        return Err(tool_failure(format!(
             "the declaration names {} more than once",
             listed(twice)
         )));
     }
-    let declared: BTreeSet<&Text> = declaration.names().into_iter().collect();
-    let runner: Vec<Text> = cases.iter().map(|case| name(case)).collect();
+    let declared = declaration.names();
+    let runner: Vec<Text> = cases.0.iter().map(|case| name(case)).collect();
     let runner: BTreeSet<&Text> = runner.iter().collect();
     if declared != runner {
-        return Err(refusal(format!(
+        return Err(tool_failure(format!(
             "the declaration names {} the runner lacks and omits {}",
             listed(declared.difference(&runner).copied()),
             listed(runner.difference(&declared).copied())
@@ -208,35 +220,40 @@ pub fn declared_cases<'a>(
 /// `check_entries` holds the `cases` map `declared` to the runner's `cases`: its names, then for each
 /// case in the runner's order the entry's form, its outcome by Python's equality, the presence of its
 /// count, its members and the count.
-pub fn check_entries(declared: Option<&Value>, cases: &[&Case]) -> Result<(), Error> {
+///
+/// # Errors
+///
+/// The first check that fails ends the call with its refusal.
+pub fn check_entries(declared: Option<&Value>, cases: &RunnerCases<'_>) -> Result<(), Error> {
     let Some(Value::Object(declared)) = declared else {
-        return Err(refusal("the registry declares no cases map".to_owned()));
+        return Err(tool_failure(
+            "the registry declares no cases map".to_owned(),
+        ));
     };
-    let runner: Vec<Text> = cases.iter().map(|case| name(case)).collect();
+    let runner: Vec<Text> = cases.0.iter().map(|case| name(case)).collect();
     let runner: BTreeSet<&Text> = runner.iter().collect();
-    let named: BTreeSet<&Text> = declared.iter().map(|(name, _)| name).collect();
+    let pins: BTreeMap<&Text, &Value> = declared.iter().map(|(name, pin)| (name, pin)).collect();
+    let named: BTreeSet<&Text> = pins.keys().copied().collect();
     if named != runner {
-        return Err(refusal(format!(
+        return Err(tool_failure(format!(
             "the registry's cases omit {} and add {}",
             listed(runner.difference(&named).copied()),
             listed(named.difference(&runner).copied())
         )));
     }
-    for case in cases {
+    for case in &cases.0 {
         let name = &case.fields().name;
-        let pin = declared
-            .get(name)
-            .expect("the map names each of the runner's cases");
-        let Value::Object(pin) = pin else {
-            return Err(refusal(format!(
+        let entry = pins[&Text::from(name.as_str())];
+        let Value::Object(pin) = entry else {
+            return Err(tool_failure(format!(
                 "{name}: the registry entry {} is not a mapping",
-                python::repr(pin)
+                python::repr(entry)
             )));
         };
         let stated = pin.get("outcome").unwrap_or(&Value::Null);
         let runner = Value::String(Text::from(outcome(case)));
         if !python::equal(stated, &runner) {
-            return Err(refusal(format!(
+            return Err(tool_failure(format!(
                 "{name}: the registry declares outcome {}, the runner {}",
                 python::repr(stated),
                 python::repr(&runner)
@@ -244,7 +261,7 @@ pub fn check_entries(declared: Option<&Value>, cases: &[&Case]) -> Result<(), Er
         }
         let distinct = pin.get("distinct");
         if distinct.is_some() != counted(case) {
-            return Err(refusal(if distinct.is_some() {
+            return Err(tool_failure(if distinct.is_some() {
                 format!(
                     "{name}: the registry pins a count on a case other than a passing TLC check"
                 )
@@ -256,15 +273,15 @@ pub fn check_entries(declared: Option<&Value>, cases: &[&Case]) -> Result<(), Er
             .iter()
             .any(|(member, _)| *member != "outcome" && *member != "distinct")
         {
-            return Err(refusal(format!(
+            return Err(tool_failure(format!(
                 "{name}: the registry entry {} holds fields other than its outcome and count",
-                python::repr(&Value::Object(pin.clone()))
+                python::repr(entry)
             )));
         }
         if let Some(distinct) = distinct
             && !matches!(distinct, Value::Integer(count) if *count > Integer::from(0u64))
         {
-            return Err(refusal(format!(
+            return Err(tool_failure(format!(
                 "{name}: the registry count {} is not a positive integer",
                 python::repr(distinct)
             )));
@@ -279,10 +296,11 @@ pub fn check_entries(declared: Option<&Value>, cases: &[&Case]) -> Result<(), Er
 /// # Errors
 ///
 /// `blocked_cases` returns a refusal unless `blocked`, where present, maps names that `tests` declares
-/// to nonempty texts. For a nonempty `blocked`, the errors of reading `tests` come before any gate's.
+/// to nonempty texts, `tests` read as names or as an object's keys. For a nonempty `blocked`, reading
+/// `tests` comes before any gate, and its `Error::Key` or `Error::Type` ends the call.
 pub fn blocked_cases(registry: &Object) -> Result<Object, Error> {
     let undeclared =
-        || refusal("the blocked mapping names an undeclared case or empty gate".to_owned());
+        || tool_failure("the blocked mapping names an undeclared case or empty gate".to_owned());
     let blocked = match registry.get("blocked") {
         None => return Ok(Object::new()),
         Some(Value::Object(blocked)) => blocked,
@@ -307,8 +325,9 @@ pub fn blocked_cases(registry: &Object) -> Result<Object, Error> {
 /// # Errors
 ///
 /// `shard_cases` returns a refusal when the shard selects no cases.
-pub fn shard_cases<'a>(cases: &[&'a Case], index: u64) -> Result<Vec<&'a Case>, Error> {
+pub fn shard_cases<'a>(cases: &RunnerCases<'a>, index: u64) -> Result<Vec<&'a Case>, Error> {
     let mut selected: Vec<&Case> = cases
+        .0
         .iter()
         .copied()
         .filter(|case| {
@@ -318,7 +337,9 @@ pub fn shard_cases<'a>(cases: &[&'a Case], index: u64) -> Result<Vec<&'a Case>, 
         .collect();
     selected.sort_by(|left, right| left.fields().name.cmp(&right.fields().name));
     if selected.is_empty() {
-        return Err(refusal(format!("Quint shard {index} selects no cases")));
+        return Err(tool_failure(format!(
+            "Quint shard {index} selects no cases"
+        )));
     }
     Ok(selected)
 }
