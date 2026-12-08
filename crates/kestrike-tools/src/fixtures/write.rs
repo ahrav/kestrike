@@ -223,8 +223,14 @@ pub(crate) fn generate(
         }
         clear(&file).map_err(at(&file))?;
         let args = arguments(model, trace, &Path::new("..").join(&leaf));
-        quint::run(quint, &args, &directory, model.style.stdout(), model.limit)
-            .map_err(|failure| format!("{}: {failure}", trace.name))?;
+        quint::run(
+            quint,
+            &args,
+            &directory,
+            || model.style.stdout(),
+            model.limit,
+        )
+        .map_err(|failure| format!("{}: {failure}", trace.name))?;
         let (mut data, mode) = read_trace(&file)?;
         let states = data
             .get("states")

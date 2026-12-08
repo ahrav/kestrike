@@ -66,7 +66,7 @@ fn the_limit_ends_a_sleeping_child_with_sigkill() {
         OsStr::new("sh"),
         &args,
         &scratch.0,
-        Stdio::null(),
+        Stdio::null,
         Duration::from_millis(300),
     );
     let elapsed = start.elapsed();
@@ -116,7 +116,7 @@ fn a_child_exit_status_reaches_the_caller() {
         OsStr::new("sh"),
         &args,
         &std::env::temp_dir(),
-        Stdio::null(),
+        Stdio::null,
         limit,
     );
     assert!(
@@ -127,10 +127,111 @@ fn a_child_exit_status_reaches_the_caller() {
         OsStr::new("/nonexistent/quint"),
         &[],
         &std::env::temp_dir(),
-        Stdio::null(),
+        Stdio::null,
         limit,
     );
     assert!(matches!(outcome, Err(Failure::Start(_))), "{outcome:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quint_refuses_an_executable_text_file_without_a_shebang() {
+    let scratch = Scratch::new("quint-format");
+    let quint = scratch.0.join("quint");
+    let marker = scratch.0.join("started");
+    let body = "printf '%s\\n' started > started\n";
+    script(&quint, body);
+    let call = || {
+        run(
+            OsStr::new("./quint"),
+            &[],
+            &scratch.0,
+            Stdio::null,
+            Duration::MAX,
+        )
+    };
+    let outcome = call();
+    assert!(
+        !marker.try_exists().expect("the marker can be checked"),
+        "the shell ran the text file: {outcome:?}"
+    );
+    assert!(
+        matches!(&outcome, Err(Failure::Start(error)) if error.raw_os_error() == Some(libc::ENOEXEC)),
+        "{outcome:?}"
+    );
+    script(&quint, &format!("#!/bin/sh\n{body}"));
+    call().expect("the interpreter named by the shebang starts");
+    assert_eq!(
+        fs::read(marker).expect("the child marked its start"),
+        b"started\n"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quint_refuses_auto_reaping_sigchld_before_spawn() {
+    use crate::restart::{rerun, started_again};
+
+    const START: &str = "KESTRIKE_QUINT_SIGCHLD_START";
+    const MODE: &str = "KESTRIKE_QUINT_SIGCHLD_MODE";
+    if let Some(directory) = started_again(START) {
+        let mode = std::env::var(MODE).expect("the parent gives a SIGCHLD mode");
+        let quint = directory.join("quint");
+        script(&quint, "#!/bin/sh\nprintf '%s\\n' started > started\n");
+        // SAFETY: this subprocess runs only this case. `sigaction` reads the local action;
+        // its zeroed mask is empty, and the handler is set to SIG_DFL or SIG_IGN.
+        let installed = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = libc::SIG_DFL;
+            if mode == "ignored" {
+                action.sa_sigaction = libc::SIG_IGN;
+            } else if mode == "nocldwait" {
+                action.sa_flags = libc::SA_NOCLDWAIT;
+            }
+            libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut())
+        };
+        assert_eq!(installed, 0, "the child test sets its own SIGCHLD action");
+        let outcome = run(
+            quint.as_os_str(),
+            &[],
+            &directory,
+            Stdio::null,
+            Duration::MAX,
+        );
+        let marker = directory.join("started");
+        let reason = match mode.as_str() {
+            "ignored" => crate::process::SIGCHLD_IGNORED,
+            "nocldwait" => crate::process::SIGCHLD_NOCLDWAIT,
+            "default" => {
+                outcome.expect("Quint starts and is reaped with the default action");
+                assert_eq!(
+                    fs::read(marker).expect("the child marked its start"),
+                    b"started\n"
+                );
+                return;
+            }
+            _ => panic!("unknown SIGCHLD mode: {mode}"),
+        };
+        assert!(
+            !marker.try_exists().expect("the marker can be checked"),
+            "Quint started under {mode}: {outcome:?}"
+        );
+        assert!(
+            matches!(&outcome, Err(Failure::Start(error)) if error.to_string() == reason),
+            "{mode}: {outcome:?}"
+        );
+        return;
+    }
+    for mode in ["default", "ignored", "nocldwait"] {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command.env(MODE, mode);
+        rerun(
+            command,
+            module_path!(),
+            "quint_refuses_auto_reaping_sigchld_before_spawn",
+            START,
+        );
+    }
 }
 
 #[test]

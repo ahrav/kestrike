@@ -1,10 +1,12 @@
-//! [`run`] starts one `quint run` with the standard library's `Command` and waits for it under a time limit.
+//! [`run`] starts one `quint run` and waits for it under a time limit.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+#[cfg(not(target_os = "linux"))]
+use std::process::Command;
+use std::process::{ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,20 +40,35 @@ impl fmt::Display for Failure {
     }
 }
 
-/// `run` gives the child `stdout` as its standard output; the child inherits standard input, standard error and
+/// `stdout` supplies the child's standard output. The child inherits standard input, standard error and
 /// the environment. The timer starts once `spawn` returns. A failed status read returns at once and sends the
 /// child no signal, since the child may already be reaped.
+///
+/// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
+/// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
 pub fn run(
     program: &OsStr,
     args: &[OsString],
     directory: &Path,
-    stdout: Stdio,
+    stdout: impl Fn() -> Stdio,
     limit: Duration,
 ) -> Result<(), Failure> {
+    #[cfg(target_os = "linux")]
+    let mut child = {
+        crate::process::refuse_ignored_sigchld()
+            .map_err(|reason| Failure::Start(io::Error::other(reason)))?;
+        let environ = std::env::vars_os().collect();
+        crate::process::spawned(program, &environ, &mut |command| {
+            command.args(args).current_dir(directory).stdout(stdout());
+            Ok(())
+        })
+        .map_err(Failure::Start)?
+    };
+    #[cfg(not(target_os = "linux"))]
     let mut child = Command::new(program)
         .args(args)
         .current_dir(directory)
-        .stdout(stdout)
+        .stdout(stdout())
         .spawn()
         .map_err(Failure::Start)?;
     let start = Instant::now();
