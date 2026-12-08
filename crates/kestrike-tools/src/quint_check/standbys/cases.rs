@@ -57,7 +57,8 @@ pub(super) fn cases(
     for (name, recipe, outcome, checks, instance) in runs {
         let name = format!("{FAMILY}-run-{name}");
         let len = recipe.len();
-        if checks.iter().any(|&(at, _)| !(1..=len).contains(&at)) {
+        let inside = |at: i64| usize::try_from(at).is_ok_and(|at| (1..=len).contains(&at));
+        if checks.iter().any(|&(at, _)| !inside(at)) {
             return Err(Refusal(format!(
                 "{name}: a check names a turn outside its recipe"
             )));

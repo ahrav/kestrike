@@ -117,11 +117,14 @@ fn made_runs(value: &Value) -> Vec<RunRow> {
             let [name, recipe, outcome, checks, at] = array(row) else {
                 panic!("a run row holds five parts: {row:?}")
             };
-            let checks: Vec<(usize, &'static str)> = array(checks)
+            let checks: Vec<(i64, &'static str)> = array(checks)
                 .iter()
-                .map(|check| (count(&array(check)[0]), leak(text(&array(check)[1]))))
+                .map(|check| {
+                    let turn = crate::python::repr(&array(check)[0]).parse().unwrap();
+                    (turn, leak(text(&array(check)[1])))
+                })
                 .collect();
-            let checks: &'static [(usize, &'static str)] = Box::leak(checks.into());
+            let checks: &'static [(i64, &'static str)] = Box::leak(checks.into());
             (
                 leak(text(name)),
                 texts(recipe),
@@ -197,7 +200,7 @@ fn the_standbys_cases_equal_their_rows() {
     let listed = DISPATCH.cases(&source()).unwrap();
     assert_eq!(listed, recorded);
     let made_rows = refusals("cases");
-    assert_eq!(made_rows.len(), 5);
+    assert_eq!(made_rows.len(), 6);
     for row in &made_rows {
         let runs = made(row, "runs", made_runs);
         let mutants = made(row, "mutants", made_mutants);

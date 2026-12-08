@@ -1,3 +1,6 @@
+//! `roots` supplies operation builders and recipe fragments for the standbys family, and `tables`
+//! uses those builders and fragments.
+
 mod cases;
 mod family;
 pub(super) mod reduce;

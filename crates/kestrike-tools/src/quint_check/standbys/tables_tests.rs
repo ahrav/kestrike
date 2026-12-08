@@ -7,8 +7,14 @@ use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("tables_recorded.json");
 
+fn family_blob() -> String {
+    blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"))
+}
+
 fn member(name: &str) -> Vec<Value> {
     let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
+    let family = [("quint/standbys_check.py".to_owned(), family_blob())];
+    assert_eq!(blobs(RECORDED).unwrap(), family);
     rows(RECORDED, &blob, name).unwrap()
 }
 
@@ -35,10 +41,8 @@ fn checks_value(checks: Checks) -> Value {
         checks
             .iter()
             .map(|(at, check)| {
-                Value::Array(vec![
-                    Value::Integer(Integer::from(*at as u64)),
-                    Value::String((*check).into()),
-                ])
+                let turn = Integer::from_digits(*at < 0, &at.unsigned_abs().to_string()).unwrap();
+                Value::Array(vec![Value::Integer(turn), Value::String((*check).into())])
             })
             .collect(),
     )
@@ -52,6 +56,7 @@ fn instance_value(instance: &Option<Settings>) -> Value {
     for (name, text) in instance.entries() {
         members.insert(name.as_str(), Value::String(text.as_str().into()));
     }
+    assert_eq!(members.len(), instance.entries().len(), "{instance:?}");
     Value::Object(members)
 }
 
@@ -71,10 +76,9 @@ fn hold(table: &str, rust: Vec<(&str, Vec<Value>)>) {
 
 #[test]
 fn the_recording_names_the_trees_family_module_by_its_blob() {
-    let family = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"));
     assert_eq!(
         blobs(RECORDED).unwrap(),
-        [("quint/standbys_check.py".to_owned(), family)]
+        [("quint/standbys_check.py".to_owned(), family_blob())]
     );
 }
 
