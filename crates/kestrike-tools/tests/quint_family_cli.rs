@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::Stdio;
+use std::path::{Component, Path};
+use std::process::{Command, Stdio};
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
@@ -18,11 +18,36 @@ use crate::restart::{executable, waitable};
 
 const FROZEN: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
 const RUNNER: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
-const REFUSALS: &[&str] = &[
-    "typecheck-error",
-    "child-nonzero",
-    "unordered-violation",
-    "short-search",
+
+/// The declared paths serve as exact keys in the recorded blob map.
+#[derive(Clone, Copy)]
+pub(crate) struct Sources<'a> {
+    pub(crate) module_path: &'a str,
+    pub(crate) module_blob: &'a str,
+    pub(crate) model_path: &'a str,
+    pub(crate) model_blob: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Refusal<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) exit: i32,
+    pub(crate) python_exception: Option<&'a str>,
+}
+
+const fn runtime_error(id: &str) -> Refusal<'_> {
+    Refusal {
+        id,
+        exit: 1,
+        python_exception: Some("RuntimeError"),
+    }
+}
+
+const REFUSALS: &[Refusal<'_>] = &[
+    runtime_error("typecheck-error"),
+    runtime_error("child-nonzero"),
+    runtime_error("unordered-violation"),
+    runtime_error("short-search"),
 ];
 
 fn object(value: &Value) -> &Object {
@@ -95,22 +120,26 @@ fn canonical(results: &str) -> String {
     json::text_sorted(&Value::Object(record))
 }
 
-fn authority(record: &Object, family: &str, source: &str, model: &str) -> bool {
+fn authority(record: &Object, sources: Sources<'_>) -> bool {
     let info = object(member(record, "recorded"));
     let blobs = object(member(info, "blobs"));
     text(member(info, "commit")) == FROZEN
         && text(member(info, "python")) == "3.9.25"
         && blobs.len() == 3
         && text(member(blobs, "quint/check.py")) == RUNNER
-        && text(member(blobs, &format!("quint/{family}_check.py"))) == source
-        && text(member(blobs, &format!("quint/{family}.qnt"))) == model
+        && blobs
+            .get(sources.module_path)
+            .is_some_and(|value| text(value) == sources.module_blob)
+        && blobs
+            .get(sources.model_path)
+            .is_some_and(|value| text(value) == sources.model_blob)
 }
 
-fn required_rows(record: &Object) -> bool {
+fn required_rows(record: &Object, refusals: &[Refusal<'_>]) -> bool {
     let ids: Vec<_> = names(record)
         .into_iter()
         .map(|name| format!("run-{name}"))
-        .chain(REFUSALS.iter().map(|id| (*id).to_owned()))
+        .chain(refusals.iter().map(|rule| rule.id.to_owned()))
         .collect();
     array(member(record, "rows"))
         .iter()
@@ -126,6 +155,13 @@ fn exclusive(path: &Path, data: &[u8]) {
         .unwrap()
         .write_all(data)
         .unwrap();
+}
+
+fn install_cargo(root: &Path, name: &str, script: &str, command: &mut Command) {
+    executable(&root.join("bin/cargo"), script);
+    command
+        .env("QUINT_REPLAY_ROOT", root)
+        .env("QUINT_REPLAY_CASE", name);
 }
 
 fn run(record: &Object, row: &Object, selected: &[&str]) -> Outcome {
@@ -161,8 +197,7 @@ fn run(record: &Object, row: &Object, selected: &[&str]) -> Outcome {
     for name in selected {
         cmd.args(["--case", name]);
     }
-    let child = cmd
-        .arg("--output")
+    cmd.arg("--output")
         .arg(root.join("out"))
         .current_dir(root)
         .env_clear()
@@ -171,10 +206,14 @@ fn run(record: &Object, row: &Object, selected: &[&str]) -> Outcome {
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("native CLI starts");
-    ended(child, root)
+        .stderr(Stdio::piped());
+    if let Some(cargo) = record.get("cargo").filter(|value| **value != Value::Null) {
+        let [name] = selected else {
+            panic!("one case selects the Cargo report")
+        };
+        install_cargo(root, name, text(cargo), &mut cmd);
+    }
+    ended(cmd.spawn().expect("native CLI starts"), root)
 }
 
 fn logged_endpoint(contents: &str) -> String {
@@ -250,24 +289,84 @@ fn comparison(row: &Object, found: &Outcome) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn refusal_matches(row: &Object, refusal: &Refusal<'_>) -> bool {
+    let exception = member(row, "python_exception");
+    let class_matches = match refusal.python_exception {
+        Some(wanted) => matches!(exception, Value::String(found) if found.to_str() == Some(wanted)),
+        None => exception == &Value::Null,
+    };
+    code(member(row, "code")) == refusal.exit
+        && class_matches
+        && match refusal.exit {
+            1 => true,
+            124 => refusal.python_exception.is_none() && text(member(row, "stderr")).is_empty(),
+            _ => false,
+        }
+}
+
 pub(crate) fn check(family: &str, count: usize, source: &str, model: &str, document: &str) {
+    check_with(
+        family,
+        count,
+        Sources {
+            module_path: &format!("quint/{family}_check.py"),
+            module_blob: source,
+            model_path: &format!("quint/{family}.qnt"),
+            model_blob: model,
+        },
+        REFUSALS,
+        document,
+    );
+}
+
+fn source_path(name: &str, extension: &str) -> bool {
+    let path = Path::new(name);
+    path.starts_with("quint")
+        && path.extension().is_some_and(|part| part == extension)
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+pub(crate) fn check_with(
+    family: &str,
+    count: usize,
+    sources: Sources<'_>,
+    refusals: &[Refusal<'_>],
+    document: &str,
+) {
+    assert!(source_path(sources.module_path, "py"));
+    assert!(source_path(sources.model_path, "qnt"));
+    let ids: BTreeSet<_> = refusals.iter().map(|rule| rule.id).collect();
+    assert!(!ids.is_empty() && ids.len() == refusals.len());
+    assert!(refusals.iter().all(|rule| !rule.id.is_empty()
+        && !rule.id.starts_with("run-")
+        && matches!(rule.exit, 1 | 124)
+        && rule.python_exception.is_none_or(|name| !name.is_empty())
+        && (rule.exit != 124 || rule.python_exception.is_none())));
     let parsed = json::parse_unique(document).expect("the family corpus has unique JSON keys");
     let record = object(&parsed);
     assert_eq!(text(member(record, "family")), family);
     assert!(
-        authority(record, family, source, model),
+        authority(record, sources),
         "the corpus names the frozen sources"
     );
-    assert!(required_rows(record), "every named CLI outcome is recorded");
+    assert!(
+        required_rows(record, refusals),
+        "every named CLI outcome is recorded"
+    );
     let mut missing = record.clone();
-    missing.insert("rows", Value::Array(vec![]));
-    assert!(!required_rows(&missing));
+    let Some(Value::Array(rows)) = missing.get_mut("rows") else {
+        unreachable!()
+    };
+    assert!(rows.pop().is_some());
+    assert!(!required_rows(&missing, refusals));
     let mut wrong = record.clone();
     let Some(Value::Object(info)) = wrong.get_mut("recorded") else {
         unreachable!()
     };
     info.insert("commit", Value::String("another commit".into()));
-    assert!(!authority(&wrong, family, source, model));
+    assert!(!authority(&wrong, sources));
     let rows = array(member(record, "rows"));
     let complete = names(record);
     let distinct: BTreeSet<_> = complete.iter().copied().collect();
@@ -298,8 +397,14 @@ pub(crate) fn check(family: &str, count: usize, source: &str, model: &str, docum
             assert_eq!(text(member(object(&results[0]), "case")), name);
         } else {
             assert!(results.is_empty());
-            assert_eq!(code(member(row, "code")), 1);
-            assert_eq!(text(member(row, "python_exception")), "RuntimeError");
+            let expected = refusals
+                .iter()
+                .find(|rule| rule.id == id)
+                .expect("a pinned refusal ID");
+            assert!(
+                refusal_matches(row, expected),
+                "{id}: recorded exit, stderr or exception differs from the pinned refusal"
+            );
         }
         let found = run(record, row, &selected);
         comparison(row, &found)
@@ -350,4 +455,112 @@ fn stand_in_family_requires_the_recorded_exit_streams_and_files() {
         comparison(object(&fixture), &found),
         Err("output entries or bytes")
     );
+}
+
+#[test]
+fn a_pinned_incomplete_row_requires_exit_124_and_empty_diagnostics() {
+    let expected = Refusal {
+        id: "incomplete",
+        exit: 124,
+        python_exception: None,
+    };
+    let fixture = json::parse_unique(
+        r#"{
+        "names":["join-replay"],
+        "rows":[{"id":"run-join-replay"},
+                {"id":"incomplete","code":124,"stderr":"","python_exception":null}]
+    }"#,
+    )
+    .unwrap();
+    let fixture = object(&fixture);
+    assert!(required_rows(fixture, &[expected]));
+    assert!(!required_rows(fixture, &[runtime_error("another refusal")]));
+    let mut row = object(&array(member(fixture, "rows"))[1]).clone();
+    assert!(refusal_matches(&row, &expected));
+    assert!(!refusal_matches(&row, &runtime_error(expected.id)));
+    row.insert("stderr", Value::String("an unexpected diagnostic".into()));
+    assert!(!refusal_matches(&row, &expected));
+    row.insert("stderr", Value::String("".into()));
+    row.insert("python_exception", Value::String("RuntimeError".into()));
+    assert!(!refusal_matches(&row, &expected));
+    let other =
+        json::parse_unique(r#"{"code":1,"stderr":"error","python_exception":"ValueError"}"#)
+            .unwrap();
+    assert!(refusal_matches(
+        object(&other),
+        &Refusal {
+            id: "value",
+            exit: 1,
+            python_exception: Some("ValueError")
+        }
+    ));
+}
+
+#[test]
+fn recorded_sources_use_the_declared_module_and_model_names() {
+    for (module, model) in [
+        ("quint/join_check.py", "quint/joins.qnt"),
+        ("quint/detect_route_check.py", "quint/detect.qnt"),
+    ] {
+        let fixture = json::parse_unique(&format!(
+            r#"{{"recorded":{{
+            "commit":"{FROZEN}","python":"3.9.25","blobs":{{
+              "quint/check.py":"{RUNNER}","{module}":"fixture","{model}":"model"
+            }}
+        }}}}"#
+        ))
+        .unwrap();
+        let sources = Sources {
+            module_path: module,
+            module_blob: "fixture",
+            model_path: model,
+            model_blob: "model",
+        };
+        assert!(authority(object(&fixture), sources));
+        assert!(!authority(
+            object(&fixture),
+            Sources {
+                model_path: "quint/join.qnt",
+                ..sources
+            }
+        ));
+        assert!(!authority(
+            object(&fixture),
+            Sources {
+                module_path: "quint/detect_check.py",
+                ..sources
+            }
+        ));
+    }
+}
+
+#[test]
+fn the_cargo_stand_in_reads_the_selected_report_from_another_working_directory() {
+    let dir = scratch("#!/bin/sh\nexit 2\n");
+    let root = &dir.0;
+    fs::create_dir(root.join("logs")).unwrap();
+    fs::create_dir(root.join("cwd")).unwrap();
+    exclusive(
+        &root.join("logs/keyops-replay.log"),
+        b"selected Cargo report\n",
+    );
+    exclusive(&root.join("logs/keyops-replay.exit"), b"3\n");
+    let script = "#!/bin/sh\nset -eu\nprintf 'arg=%s\\n' \"$@\"\nat=$QUINT_REPLAY_ROOT/logs/$QUINT_REPLAY_CASE\ncat \"$at.log\" >&2\nIFS= read -r result < \"$at.exit\"\nexit \"$result\"\n";
+    let mut cmd = Command::new("cargo");
+    let mut path = root.join("bin").into_os_string();
+    path.push(":/usr/bin:/bin");
+    cmd.args(["test", "--lib"])
+        .env_clear()
+        .env("PATH", path)
+        .current_dir(root.join("cwd"))
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    install_cargo(root, "keyops-replay", script, &mut cmd);
+    waitable().unwrap();
+    let found = ended(cmd.spawn().unwrap(), root);
+    assert_eq!(found.code, Some(3));
+    assert_eq!(found.out, "arg=test\narg=--lib\n");
+    assert_eq!(found.err, "selected Cargo report\n");
 }
