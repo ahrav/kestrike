@@ -565,15 +565,6 @@ fn software_jobs_use_only_dedicated_build_runner_roles() {
         controller,
     );
     assert_in("needs: workspace", controller);
-    let order = |mark: &str| {
-        controller
-            .find(mark)
-            .unwrap_or_else(|| panic!("FIS controller job is missing {mark:?}"))
-    };
-    assert!(
-        order("bash scripts/rust-lane.sh toolchains")
-            < order("test --locked -p kestrike-tools --test tools -- --ignored fis_controller::")
-    );
     assert_not_in("--ignored fis_controller::", jobs.get("lane-script"));
     assert_in("if: always()", jobs.get("rust-gate"));
     assert_in(
@@ -584,6 +575,9 @@ fn software_jobs_use_only_dedicated_build_runner_roles() {
     assert_in("RUST_TEST_THREADS: \"4\"", &text);
     controller_process_cases(controller);
 }
+
+const FIS_PROCESS_COMMAND: &str =
+    "test --locked -p kestrike-tools --test tools -- --ignored fis_controller::";
 
 fn controller_process_cases(controller: &str) {
     use crate::pre_push_checks::push::top;
@@ -607,9 +601,10 @@ fn controller_process_cases(controller: &str) {
         .sum();
     assert!(count > 0, "the FIS filter names ignored process cases");
 
-    let (_, tail) = controller
+    let (ahead, tail) = controller
         .split_once("\n      - name: FIS controller process cases\n")
         .expect("the FIS controller job has a process-cases step");
+    assert_in("bash scripts/rust-lane.sh toolchains", ahead);
     let step = before(tail, "\n      - ");
     let block = step
         .strip_prefix("        run: |\n")
@@ -618,39 +613,40 @@ fn controller_process_cases(controller: &str) {
                 .map(|(_, block)| block)
         })
         .expect("the process-cases step has a literal run block");
+    let first = block
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .expect("the literal block has commands");
+    let indentation = first.len() - first.trim_start_matches(' ').len();
+    assert!(
+        indentation > 8,
+        "run block contents indent deeper than the run key"
+    );
+    let prefix = &first[..indentation];
     let block_len: usize = block
         .split_inclusive('\n')
-        .take_while(|line| line.trim().is_empty() || line.starts_with("         "))
+        .take_while(|line| line.trim().is_empty() || line.starts_with(prefix))
         .map(str::len)
         .sum();
     let block = &block[..block_len];
-    assert!(
-        !block.trim().is_empty(),
-        "the process-cases run block has commands"
-    );
+    assert_in(FIS_PROCESS_COMMAND, block);
     #[cfg(target_os = "linux")]
-    run_controller_cases(block);
+    run_controller_cases(block, prefix);
 }
 
 #[cfg(target_os = "linux")]
-fn run_controller_cases(block: &str) {
+fn run_controller_cases(block: &str, prefix: &str) {
     use crate::restart::executable;
     use crate::rust_lane::{Lane, led_by};
     use std::{fs, os::unix::fs::DirBuilderExt, time::Duration};
-
-    let indentation = block
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start_matches(' ').len())
-        .min()
-        .expect("the literal block has commands");
     let script = block
         .lines()
         .map(|line| {
             if line.trim().is_empty() {
                 ""
             } else {
-                &line[indentation..]
+                line.strip_prefix(prefix)
+                    .expect("the literal block keeps its indentation")
             }
         })
         .collect::<Vec<_>>()
@@ -670,7 +666,7 @@ fn run_controller_cases(block: &str) {
         executable(
             &scratch.join("cargo"),
             &format!(
-                "#!/bin/sh\necho 'test result: ok. {passed} passed; 0 failed; 0 ignored;'\nexit {status}\n"
+                "#!/bin/sh\n[ \"$#\" -eq 10 ] && [ \"$*\" = '+0 {FIS_PROCESS_COMMAND}' ] || exit 98\necho 'test result: ok. {passed} passed; 0 failed; 0 ignored;'\nexit {status}\n"
             ),
         );
         let kept;
