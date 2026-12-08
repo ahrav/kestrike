@@ -79,20 +79,10 @@ pub fn raised(added: bool, held: Option<&[u8]>, before: Option<&[u8]>) -> Option
     }
 }
 
-/// `rise` reports why a change fails when the commit keeps the row file: the commit adds the
-/// file, Git counts more lines added than removed, or Git omits the line counts.
-fn rise(change: &Change) -> Option<&'static str> {
-    match (change.added, change.counts) {
-        (true, _) => Some("the commit adds the file"),
-        (false, None) => Some("no count shows that the commit adds no more lines than it removes"),
-        (false, Some((added, removed))) if added > removed => {
-            Some("the commit adds more lines than it removes")
-        }
-        (false, Some(_)) => None,
-    }
-}
+/// The fault text shared by [`frozen`] and [`fault`] for a change whose `added` is set.
+const ADDED: &str = "the commit adds the file";
 
-fn named(change: &Change, reason: &str) -> String {
+fn stated(change: &Change, reason: &str) -> String {
     let counted = match change.counts {
         Some((added, removed)) => format!("+{added} -{removed} lines"),
         None => "lines not counted, Git reads the file as binary".to_owned(),
@@ -100,16 +90,16 @@ fn named(change: &Change, reason: &str) -> String {
     format!("{}: {counted}: {reason}", shown(&change.path))
 }
 
-/// `frozen` uses `CHANGED` for an existing file outside the base's exceptions when Git counts
-/// at least as many removals as additions: an edit in place, lines removed, or a new mode.
+/// `frozen` uses `CHANGED` for every change whose `added` is unset: lines added, removed or
+/// changed in place, a file Git counts no lines for, and a new mode.
 pub const CHANGED: &str = "the commit changes the file, and only its deletion passes";
 
 /// `frozen` returns the diagnostic following the commit's id for a change of a Python path
-/// outside the base's exceptions: the path, the counted lines and the fault. The fault is the
-/// reason of [`rise`], and [`CHANGED`] for each change that [`rise`] passes. `frozen` applies
-/// the same rule to every `change.row` value.
+/// outside the base's exceptions: the path, the counted lines and the fault. The fault is that
+/// the commit adds the file where `change.added` is set, and [`CHANGED`] otherwise. `frozen`
+/// applies the same rule to every `change.row` value.
 pub fn frozen(change: &Change) -> String {
-    named(change, rise(change).unwrap_or(CHANGED))
+    stated(change, if change.added { ADDED } else { CHANGED })
 }
 
 /// `fault` checks a change of a Python path that the base's exceptions name. It returns `None`
@@ -119,7 +109,14 @@ pub fn frozen(change: &Change) -> String {
 /// fault where its count equals the file's and its `before` is `Before::Absent` or holds a
 /// lower count.
 pub fn fault(change: &Change) -> Option<String> {
-    let reason = rise(change)?;
+    let reason = match (change.added, change.counts) {
+        (true, _) => ADDED,
+        (false, None) => "no count shows that the commit adds no more lines than it removes",
+        (false, Some((added, removed))) if added > removed => {
+            "the commit adds more lines than it removes"
+        }
+        (false, Some(_)) => return None,
+    };
     let row = shown(&super::rows::row_path(&change.path));
     let denied = match &change.row {
         Row::Kept => String::new(),
@@ -167,5 +164,5 @@ pub fn fault(change: &Change) -> Option<String> {
             ),
         },
     };
-    Some(named(change, reason) + &denied)
+    Some(stated(change, reason) + &denied)
 }

@@ -39,9 +39,12 @@ fn failing() -> [(bool, Option<(u64, u64)>); 3] {
     [(true, Some((3, 0))), (false, Some((2, 1))), (false, None)]
 }
 
+/// Counts of a change that adds no more lines than it removes.
+const LEVEL: [(u64, u64); 5] = [(0, 0), (1, 1), (0, 5), (3, 4), (u64::MAX, u64::MAX)];
+
 #[test]
 fn a_change_that_adds_no_more_lines_than_it_removes_passes_under_any_row_file() {
-    for counts in [(0, 0), (1, 1), (0, 5), (3, 4), (u64::MAX, u64::MAX)] {
+    for counts in LEVEL {
         for row in [Row::Kept, Row::Irregular, set("7\n", 9), set("x", 9)] {
             assert_eq!(
                 fault(&change(false, Some(counts), row.clone())),
@@ -284,7 +287,7 @@ fn a_row_file_stands_under_the_rows_directory_at_the_python_path_with_lines_appe
 
 #[test]
 fn a_change_outside_the_exceptions_fails_where_the_same_change_passes_under_them() {
-    for (added, removed) in [(0, 0), (1, 1), (0, 5), (3, 4), (u64::MAX, u64::MAX)] {
+    for (added, removed) in LEVEL {
         let change = change(false, Some((added, removed)), Row::Kept);
         assert_eq!(
             frozen(&change),
@@ -295,12 +298,20 @@ fn a_change_outside_the_exceptions_fails_where_the_same_change_passes_under_them
 }
 
 #[test]
-fn a_change_outside_the_exceptions_that_adds_or_grows_the_file_is_named_by_that_fault() {
-    for (added, counts) in failing() {
-        let change = change(added, counts, Row::Kept);
-        assert_eq!(Some(frozen(&change)), fault(&change), "{added} {counts:?}");
-        assert!(!frozen(&change).contains(CHANGED), "{added} {counts:?}");
+fn a_change_outside_the_exceptions_is_named_as_an_added_file_or_as_a_changed_one() {
+    for counts in [Some((3, 0)), Some((0, 0)), None] {
+        let change = change(true, counts, Row::Kept);
+        assert_eq!(Some(frozen(&change)), fault(&change), "{counts:?}");
+        assert!(frozen(&change).ends_with(": the commit adds the file"));
     }
+    assert_eq!(
+        frozen(&change(false, Some((2, 1)), Row::Kept)),
+        format!("scripts/a.py: +2 -1 lines: {CHANGED}")
+    );
+    assert_eq!(
+        frozen(&change(false, None, Row::Kept)),
+        format!("scripts/a.py: lines not counted, Git reads the file as binary: {CHANGED}")
+    );
 }
 
 #[test]

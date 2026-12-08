@@ -42,15 +42,16 @@ const OPTIONS: [Opt; 3] = [
 fn help() -> String {
     format!(
         "{USAGE}\n\n\
-         Fail a range of commits in which a commit adds or changes a Python file, a row file is\n\
-         new or raised, a file gains a line that starts a Python interpreter, or a shell file is\n\
-         new.\n\n\
+         Fail a range of commits in which a commit adds or changes a Python file outside the\n\
+         exceptions, a Python file they name is new or grows, a row file is new or raised, a\n\
+         file gains a line that starts a Python interpreter, or a shell file is new.\n\n\
          The tool reads each commit on the first-parent line from BASE, not included, to HEAD,\n\
          included, and compares it with its first parent, with renames turned off. An exception\n\
          is a path that an entry of {EXCEPTIONS} names in the tree\n\
          of BASE. In a commit, a path whose name ends in .py and that is no exception fails\n\
          where the commit adds it or changes it, its mode alone included: the commit passes for\n\
-         it only where it deletes it, and a renamed file is a deleted path and an added one. A\n\
+         it only where it deletes it. A renamed file is a deleted path and an added one, each\n\
+         read under its own name. A\n\
          path whose name ends in .py and that is an exception fails where the commit adds it\n\
          or changes the type of its entry, as where a link becomes a regular file,\n\
          where the commit adds more lines to it than it removes, and where Git counts no lines\n\

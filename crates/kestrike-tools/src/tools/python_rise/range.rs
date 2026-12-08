@@ -403,13 +403,15 @@ fn judged(
             counts: *counts,
             row: Row::Kept,
         };
-        let text = match fault(&change) {
-            _ if !named.contains(path) => Some(frozen(&change) + &unnamed(path)),
-            Some(_) => fault(&Change {
+        let text = if !named.contains(path) {
+            Some(frozen(&change) + &unnamed(path))
+        } else if fault(&change).is_some() {
+            fault(&Change {
                 row: row(environ, changed, path, entry)?,
                 ..change
-            }),
-            None => None,
+            })
+        } else {
+            None
         };
         found.extend(text.map(|text| (path.clone(), text)));
     }
