@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::json::{self, Value};
@@ -115,6 +115,23 @@ impl Plants {
         parent.remove(&leaf).unwrap();
     }
 
+    pub(super) fn inside(&self, relative: &str) -> io::Result<PathBuf> {
+        let mut parts = Path::new(relative).components().peekable();
+        if parts.peek().is_none() || !parts.all(|part| matches!(part, Component::Normal(_))) {
+            return Err(io::Error::other(
+                "expected a path of normal components beneath the fixture",
+            ));
+        }
+        Ok(self.lane.path(relative))
+    }
+
+    pub(super) fn link(&self, at: &str, to: &str) -> io::Result<()> {
+        let (at, to) = (self.inside(at)?, self.inside(to)?);
+        let relative = at.strip_prefix(self.lane.dir()).map_err(io::Error::other)?;
+        let (parent, leaf) = self.lane.tree().parent(relative, true)?;
+        parent.symlink(&to, &leaf)
+    }
+
     pub(super) fn calls(&self) -> io::Result<String> {
         let bytes = self.lane.tree().owned_bytes(
             Path::new(CALLS),
@@ -203,13 +220,14 @@ impl Plants {
                 command.env_remove(key);
             }
         }
-        let evidence = settings
-            .evidence
-            .map_or_else(|| self.lane.path("evidence"), Path::to_path_buf);
-        assert!(
-            evidence.starts_with(self.lane.dir()),
-            "evidence is inside lane scratch"
-        );
+        let inside = |relative: &str| {
+            self.inside(relative)
+                .unwrap_or_else(|error| panic!("{relative}: {error}"))
+        };
+        let evidence = inside(settings.evidence.unwrap_or("evidence"));
+        let read_evidence = settings
+            .read_evidence
+            .map_or_else(|| evidence.clone(), inside);
         self.bind_role(&mut command);
         if let Some(case) = settings.role_case {
             command.env("STUB_TEST_CASE", case);
@@ -236,12 +254,15 @@ impl Plants {
                 .env("STUB_SCORE", json::text(score))
                 .env("STUB_SENTENCE", sentence.to_str().unwrap());
         }
+        if settings.own_summary {
+            command.env_remove("GITHUB_STEP_SUMMARY");
+        }
         let mut runner_temp = None;
         let tmp = self.lane.path("tmp");
         let mut tmpdir = Some(tmp.as_os_str());
         for &(name, value) in settings.env {
             assert!(
-                !matches!(name, "EVIDENCE") && !name.starts_with("STUB_"),
+                !matches!(name, "EVIDENCE" | "GITHUB_STEP_SUMMARY") && !name.starts_with("STUB_"),
                 "use the fixture settings for {name}"
             );
             match name {
@@ -272,7 +293,7 @@ impl Plants {
         };
         PlantRun {
             step,
-            read_evidence: settings.read_evidence.unwrap_or(&evidence).to_owned(),
+            read_evidence,
             evidence,
             plants: self,
         }
@@ -290,8 +311,9 @@ pub(super) struct Settings<'a> {
     pub(super) reason: &'a str,
     pub(super) judge_exit: u8,
     pub(super) role_case: Option<&'a str>,
-    pub(super) evidence: Option<&'a Path>,
-    pub(super) read_evidence: Option<&'a Path>,
+    pub(super) evidence: Option<&'a str>,
+    pub(super) read_evidence: Option<&'a str>,
+    pub(super) own_summary: bool,
     pub(super) env: &'a [(&'a str, Option<&'a OsStr>)],
 }
 

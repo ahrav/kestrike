@@ -182,7 +182,7 @@ fn the_plants_lane_credits_a_score_where_its_evidence_is_the_score_s_directory()
     let f = Plants::new(&store(), false);
     let place = f.root.join("target/plants");
     fs::create_dir_all(&place).unwrap();
-    symlink(&place, f.lane.path("evidence")).unwrap();
+    f.link("evidence", "root/target/plants").unwrap();
     let score = f.score(None);
     let run = f.run(Some(&score), Settings::default());
     run.expect(0);
@@ -291,11 +291,10 @@ fn the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_build_that_fails
 fn the_plants_lane_keeps_no_summary_of_an_earlier_run_where_the_summary_is_the_evidence_s_own() {
     let f = Plants::new(&store(), false);
     let score = f.score(None);
-    let env = [("GITHUB_STEP_SUMMARY", None)];
     f.run(
         Some(&score),
         Settings {
-            env: &env,
+            own_summary: true,
             ..Settings::default()
         },
     )
@@ -304,7 +303,7 @@ fn the_plants_lane_keeps_no_summary_of_an_earlier_run_where_the_summary_is_the_e
         Some(&score),
         Settings {
             build_exit: 101,
-            env: &env,
+            own_summary: true,
             ..Settings::default()
         },
     );
@@ -354,19 +353,50 @@ fn the_plants_lane_fails_at_the_runner_s_deadline_and_on_a_campaign_that_does_no
     assert!(!f.lane.path("argv").exists());
 }
 
-fn link_to_other_score(f: &Plants, link: &str) -> std::path::PathBuf {
-    let outside = f.lane.path("outside");
-    let kept = outside.join(if link == "target" {
-        "plants/score.json"
+fn link_to_other_score(f: &Plants, link: &str) -> String {
+    let kept = if link == "target" {
+        "outside/plants/score.json"
     } else {
-        "score.json"
-    });
-    let relative = kept.strip_prefix(f.lane.dir()).unwrap();
-    let (parent, leaf) = f.lane.tree().parent(relative, true).unwrap();
+        "outside/score.json"
+    };
+    let (parent, leaf) = f.lane.tree().parent(Path::new(kept), true).unwrap();
     parent.create(&leaf, b"kept\n").unwrap();
-    let (parent, name) = f.tree.parent(Path::new(link), true).unwrap();
-    parent.symlink(&outside, &name).unwrap();
-    kept
+    f.link(&format!("root/{link}"), "outside").unwrap();
+    kept.to_owned()
+}
+
+#[test]
+fn an_evidence_path_that_leaves_the_fixture_is_refused_before_the_lane_starts() {
+    let f = Plants::new(&store(), false);
+    let sibling = crate::rust_lane::Lane::new();
+    let name = sibling.dir().file_name().unwrap().to_str().unwrap();
+    let absolute = sibling.path("evidence");
+    for escape in [
+        &format!("../{name}/evidence"),
+        &format!("evidence/../../{name}/evidence"),
+        absolute.to_str().unwrap(),
+        "",
+    ] {
+        assert!(f.inside(escape).is_err(), "accepted {escape:?}");
+        for read in [false, true] {
+            let settings = Settings {
+                evidence: (!read).then_some(escape),
+                read_evidence: read.then_some(escape),
+                ..Settings::default()
+            };
+            let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                f.run(Some(&f.score(None)), settings).expect(0);
+            }));
+            assert!(started.is_err(), "the lane ran with {escape:?}");
+        }
+        assert!(!absolute.exists(), "{escape:?}");
+        assert!(!f.lane.path("evidence").exists(), "{escape:?}");
+        assert_eq!(f.calls().unwrap(), "", "{escape:?}");
+    }
+    assert_eq!(
+        f.inside("root/target/plants").unwrap(),
+        f.root.join("target/plants")
+    );
 }
 
 #[test]
@@ -375,12 +405,12 @@ fn the_plants_lane_removes_no_score_behind_a_linked_score_directory() {
         for named in [false, true] {
             let f = Plants::new(&store(), false);
             let kept = link_to_other_score(&f, link);
-            let evidence = named.then(|| f.root.join("target/plants"));
+            let behind = kept.strip_suffix("/score.json").unwrap();
             let run = f.run(
                 Some(&f.score(None)),
                 Settings {
-                    evidence: evidence.as_deref(),
-                    read_evidence: named.then(|| kept.parent().unwrap()),
+                    evidence: named.then_some("root/target/plants"),
+                    read_evidence: named.then_some(behind),
                     ..Settings::default()
                 },
             );
@@ -391,7 +421,7 @@ fn the_plants_lane_removes_no_score_behind_a_linked_score_directory() {
                     "{link} is a link; the score's directory must be a directory of the checkout\n"
                 )
             );
-            assert_eq!(f.lane.read_path(&kept), "kept\n");
+            assert_eq!(f.lane.read(&kept), "kept\n");
             assert!(!f.lane.path("argv").exists());
             assert_eq!(run.calls(), "");
         }
@@ -428,7 +458,7 @@ fn the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_link_it_refuses(
                 "{link} is a link; the score's directory must be a directory of the checkout\n"
             )
         );
-        assert_eq!(f.lane.read_path(&kept), "kept\n");
+        assert_eq!(f.lane.read(&kept), "kept\n");
         assert!(!f.lane.path("argv").exists());
     }
 }
@@ -715,14 +745,14 @@ fn the_score_writer_refuses_links_and_an_existing_score() {
             Some(link) => link_to_other_score(&f, link),
             None => {
                 f.write("target/plants/score.json", "kept\n");
-                f.root.join("target/plants/score.json")
+                "root/target/plants/score.json".to_owned()
             }
         };
         let mut cmd = plant_role(&f, "score");
         cmd.env("STUB_SCORE", "replacement");
         let run = f.lane.run(cmd);
         assert_eq!(run.code, Some(101), "{link:?}: {run:?}");
-        assert_eq!(f.lane.read_path(&kept), "kept\n");
+        assert_eq!(f.lane.read(&kept), "kept\n");
     }
 }
 
