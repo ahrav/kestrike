@@ -424,51 +424,55 @@ fn pair(result: &Value) -> (i32, String) {
     (number(&result[0]), string(&result[1]).to_owned())
 }
 
-/// `replay` runs each named row in a directory of its own and compares the sweep with the
-/// recording: the exit and the lines, the markers a row records, and the second sweep of a row
-/// that records one. `replay` requires the `.argv` files in `stand` to match the roles and
-/// arguments in `started` exactly.
 fn replay(names: &[&str]) {
     for row in rows(names) {
-        let name = string(field(&row, "name"));
         let place = Place::new();
         place.lay(&row);
-        let lock = object(&row).get("lock");
-        let _held = lock.map(|_| reserve_host(&place.at("custody")).unwrap().unwrap());
-        let (code, text) = place.swept(&row, &place.run(), place.heard(None));
-        let (markers, pids) = place.markers();
-        assert_eq!(
-            place.died(),
-            pids,
-            "{name}: each marker names its dead role's process"
-        );
-        let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
-        assert_eq!(got, pair(field(&row, "result")), "{name}");
-        let mut recorded: Vec<(String, Vec<String>)> = object(field(&row, "started"))
-            .iter()
-            .map(|(label, argv)| {
-                let argv = list(argv).iter().map(|word| string(word).to_owned());
-                (dotted(label.to_str().unwrap()), argv.collect())
-            })
+        replayed(&place, &row);
+    }
+}
+
+/// `replayed` sweeps the laid `row` in `place` and compares the sweep with the recording: the
+/// exit and the lines, the markers a row records, and the second sweep of a row that records
+/// one. `replayed` requires the `.argv` files in `stand` to match the roles and arguments in
+/// `started` exactly.
+fn replayed(place: &Place, row: &Value) {
+    let name = string(field(row, "name"));
+    let lock = object(row).get("lock");
+    let _held = lock.map(|_| reserve_host(&place.at("custody")).unwrap().unwrap());
+    let (code, text) = place.swept(row, &place.run(), place.heard(None));
+    let (markers, pids) = place.markers();
+    assert_eq!(
+        place.died(),
+        pids,
+        "{name}: each marker names its dead role's process"
+    );
+    let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
+    assert_eq!(got, pair(field(row, "result")), "{name}");
+    let mut recorded: Vec<(String, Vec<String>)> = object(field(row, "started"))
+        .iter()
+        .map(|(label, argv)| {
+            let argv = list(argv).iter().map(|word| string(word).to_owned());
+            (dotted(label.to_str().unwrap()), argv.collect())
+        })
+        .collect();
+    recorded.sort();
+    assert_eq!(place.started(&pids), recorded, "{name}");
+    for (label, _) in &recorded {
+        let held = fs::read_to_string(place.at("stand").join(format!("{label}.lock")));
+        assert_eq!(held.unwrap(), "1", "{name}: {label} holds the reservation");
+    }
+    if let Some(recorded) = object(row).get("markers") {
+        let recorded = object(recorded).iter();
+        let recorded: Vec<(String, String)> = recorded
+            .map(|(name, text)| (name.to_str().unwrap().to_owned(), string(text).to_owned()))
             .collect();
-        recorded.sort();
-        assert_eq!(place.started(&pids), recorded, "{name}");
-        for (label, _) in &recorded {
-            let held = fs::read_to_string(place.at("stand").join(format!("{label}.lock")));
-            assert_eq!(held.unwrap(), "1", "{name}: {label} holds the reservation");
-        }
-        if let Some(recorded) = object(&row).get("markers") {
-            let recorded = object(recorded).iter();
-            let recorded: Vec<(String, String)> = recorded
-                .map(|(name, text)| (name.to_str().unwrap().to_owned(), string(text).to_owned()))
-                .collect();
-            assert_eq!(markers, recorded, "{name}");
-        }
-        if let Some(again) = object(&row).get("again") {
-            let (code, text) = place.swept(&row, &place.run(), place.heard(None));
-            let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
-            assert_eq!(got, pair(again), "{name}, again");
-        }
+        assert_eq!(markers, recorded, "{name}");
+    }
+    if let Some(again) = object(row).get("again") {
+        let (code, text) = place.swept(row, &place.run(), place.heard(None));
+        let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
+        assert_eq!(got, pair(again), "{name}, again");
     }
 }
 
@@ -517,9 +521,14 @@ fn a_role_that_exits_4_stops_its_group_and_every_later_role() {
     replay(&["role-held"]);
 }
 
+/// The second sweep takes the reservation the first one closed. The case runs in a test process
+/// of its own to isolate the reservation descriptor from a parallel test's child between its
+/// fork and its exec.
 #[test]
 fn a_dead_supervisor_leaves_its_marker_which_holds_the_next_sweep() {
-    replay(&["supervisor-dead"]);
+    let row = &rows(&["supervisor-dead"])[0];
+    let name = "a_dead_supervisor_leaves_its_marker_which_holds_the_next_sweep";
+    in_child(name, row, |place| replayed(place, row));
 }
 
 #[test]
