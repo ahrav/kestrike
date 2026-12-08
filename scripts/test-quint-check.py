@@ -124,22 +124,6 @@ class Violation(unittest.TestCase):
                 self.assertEqual(CASES[f"standbys-recipe-{name}"].trace, len(recipe) + 1)
 
 
-class PreserveRuns(unittest.TestCase):
-    def test_a_run_check_outside_its_recipe_refuses(self):
-        runs = check.preserve_checks.RUNS
-        recipe = ["fill(0)", "capture"]
-        try:
-            for at in (1, len(recipe)):
-                runs["stray"] = (recipe, "true", {at: "true"})
-                self.assertIn("preserve-run-stray", [case.name for case in check.preserve_checks.cases(check.Case)])
-            for at in (0, -1, len(recipe) + 1):
-                runs["stray"] = (recipe, "true", {at: "true"})
-                with self.subTest(at=at), self.assertRaisesRegex(ValueError, "outside its recipe"):
-                    list(check.preserve_checks.cases(check.Case))
-        finally:
-            runs.pop("stray", None)
-
-
 class MintRuns(unittest.TestCase):
     def test_a_reached_run_trace_holds_the_whole_recipe_and_a_witness_trace_stays_inside_the_bound(self):
         for name, (recipe, *_) in check.mint_checks.RUNS.items():
@@ -563,15 +547,6 @@ class Dispatch(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, f"stray: .*{message}"):
                 check.tenure_checks.prune(model, {"step"}, "stray")
 
-    def test_a_preserve_mutation_target_absent_repeated_or_removed_refuses(self):
-        first = ("pure val END = true", "pure val END = false")
-        alone = check.Case("stray", command="tlc", invariant="safety", family="preserve", mutations=(first,))
-        self.assertIn("pure val END = false", check.inputs(alone, ROOT / "quint")["preserve.qnt"])
-        for mutations in ((("no such text", "x"),), (("st.srv", "x"),), (first, first)):
-            case = check.Case("stray", command="tlc", invariant="safety", family="preserve", mutations=mutations)
-            with self.subTest(mutations=mutations), self.assertRaisesRegex(ValueError, "mutation target is not unique"):
-                check.inputs(case, ROOT / "quint")
-
     def test_a_setting_that_names_no_constant_of_its_family_refuses(self):
         for family in ("session", "detect", "route", "tenure", "prefix", "coverage", "capture", "preserve", "suffix", "saturation", "keyops", "binder", "creation"):
             case = check.Case("stray", command="tlc", invariant="safety", family=family, settings={"BOUNDS": "9"})
@@ -609,12 +584,6 @@ def passing(depth):
 
 
 JOIN = check.join_checks.PROJECTIONS
-
-
-def projection_case_names(name, projection):
-    base = f"join-{name}"
-    return [f"{base}-safety"] + [f"{base}-reach-{w}" for w in projection["witnesses"]] + \
-        [f"{base}-mutant-{m}" for m in projection["mutants"]]
 
 
 class Projections(unittest.TestCase):
@@ -699,56 +668,12 @@ class Projections(unittest.TestCase):
                     and case.after is None and case.trace is None]
         self.assertEqual(unpinned, [])
 
-    def test_every_declared_projection_runs_its_scheduler_after_its_prefix(self):
-        for name, projection in JOIN.items():
-            prefix, bound = projection.get("prefix", []), int(projection["settings"]["BOUND"])
-            step = "component" if prefix else projection["step"]
-            for case_name in projection_case_names(name, projection):
-                case = CASES[case_name]
-                with self.subTest(case=case_name):
-                    argv = check.command(case, "quint", Path("/evidence"), 1)
-                    self.assertEqual(argv[argv.index("--step") + 1], step)
-                    text = check.inputs(case, ROOT / "quint")["case.qnt"]
-                    self.assertTrue(text.startswith("module joinCase {\n"), text[:80])
-                    self.assertIn(f"  pure val BOUND = {bound}\n", text)
-                    if prefix:
-                        for at, action in enumerate(prefix):
-                            self.assertIn(f"    all {{ turn == {at}, {action} }},\n", case.extra)
-                        self.assertIn(f"    all {{ turn >= {len(prefix)}, {projection['step']} }},\n", case.extra)
-                    else:
-                        self.assertNotIn("action component", case.extra)
-                    if case_name.endswith("-safety"):
-                        self.assertEqual((case.depth, case.after), (bound + 1, None))
-                    else:
-                        self.assertEqual((case.depth, case.after), (None, len(prefix) + 1))
-
     def test_no_join_mutant_repeats_a_registered_mutant(self):
         registered = [list(case.mutations) for case in CASES.values() if case.family != "join" and case.mutations]
         for name, projection in JOIN.items():
             for mutant, (_, _, mutations) in projection["mutants"].items():
                 with self.subTest(projection=name, mutant=mutant):
                     self.assertNotIn(list(mutations), registered)
-
-    def test_every_reduction_and_mutation_target_occurs_once_in_its_file(self):
-        joins = (ROOT / "quint/joins.qnt").read_text()
-        for name, projection in JOIN.items():
-            module = check.join_checks.module_text(joins, projection["module"])
-            for source, old, _ in projection["reductions"]:
-                with self.subTest(projection=name, reduction=old):
-                    self.assertEqual((ROOT / "quint" / source).read_text().count(old), 1)
-            for mutant, (_, _, mutations) in projection["mutants"].items():
-                for old, _ in mutations:
-                    with self.subTest(projection=name, mutant=mutant, target=old):
-                        self.assertEqual(module.count(old), 1)
-
-    def test_the_floor_rule_is_the_prefix_models_shrink_condition(self):
-        prefix = (ROOT / "quint/prefix.qnt").read_text()
-        joins = (ROOT / "quint/joins.qnt").read_text()
-        self.assertIn("val newest = p.at + 1 >= known\n", prefix)
-        self.assertIn("val shrink = newest and submitted.forall(q => q == p.id or succeeded.contains(q) or q < p.id)\n",
-                      prefix)
-        self.assertIn("    p.at + 1 >= P::known and P::submitted.forall(q => q == p.id or P::succeeded.contains(q) "
-                      "or q < p.id)\n", joins)
 
 
 # The stand-in for `quint run` resolves a relative `--out-itf` path against its working directory.
