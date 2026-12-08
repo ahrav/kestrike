@@ -573,7 +573,7 @@ fn software_jobs_use_only_dedicated_build_runner_roles() {
     assert_not_in("--ignored fis_controller::", jobs.get("lane-script"));
     assert_in("if: always()", jobs.get("rust-gate"));
     assert_in(
-        "python3 scripts/verify-receipts.py gate",
+        "bash scripts/tool.sh verify-receipts gate",
         jobs.get("rust-gate"),
     );
     assert_in("CARGO_BUILD_JOBS: \"4\"", &text);
@@ -726,7 +726,7 @@ fn each_qualified_job_spells_its_own_lane_in_every_step() {
             body,
         );
         assert_in(
-            &format!("verify-receipts.py credit --job {job} --evidence evidence"),
+            &format!("bash scripts/tool.sh verify-receipts credit --job {job} --evidence evidence"),
             body,
         );
         assert_in(&format!("evidence-{job}-${{{{ github.run_id"), body);

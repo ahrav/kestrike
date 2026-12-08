@@ -63,7 +63,8 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         .and_then(|bytes| {
             String::from_utf8(bytes)
                 .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
-        })?;
+        })
+        .map(crate::text::newlines)?;
     let missing = |name: &str| {
         Fault::new(
             "AttributeError",
@@ -278,7 +279,10 @@ fn request(values: &Values) -> Option<Asked> {
         Text::from_os(values.get("--job")?),
         values.get("--module").map(Text::from_os),
         PathBuf::from(values.get("--evidence")?),
-        values.get("--receipt").map(OsStr::to_owned),
+        values
+            .get("--receipt")
+            .filter(|receipt| !receipt.is_empty())
+            .map(OsStr::to_owned),
         values.flag("--read-only"),
     ))
 }

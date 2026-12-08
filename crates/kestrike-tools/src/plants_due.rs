@@ -53,8 +53,8 @@ fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-/// `store` returns plants from `verification/plants/` directories whose names are valid UTF-8 and
-/// start with a character other than `.`. Each directory must contain a `plant.json` that reads as
+/// `store` returns plants from `verification/plants/` directories whose names are valid UTF-8.
+/// Each directory must contain a `plant.json` that reads as
 /// a JSON object with a list `files` and a text `proof`, and the plants stand in the order of the
 /// directories' names. `store` skips unreadable records.
 fn store(top: &Path) -> Vec<Plant> {
@@ -63,7 +63,6 @@ fn store(top: &Path) -> Vec<Plant> {
         .flatten()
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.'))
         .collect();
     names.sort();
     let mut plants = Vec::new();
@@ -267,10 +266,14 @@ fn blobs(top: &Path, ids: &[String]) -> Result<Vec<Vec<u8>>, String> {
             .filter(|_| header.starts_with(id.as_str()))
             .ok_or_else(|| format!("git cat-file --batch answered {header:?} for {id}"))?;
         let body = rest
-            .get(end + 1..end + 1 + size)
+            .get(end + 1..)
+            .and_then(|body| body.get(..size))
             .ok_or("git cat-file --batch ended early")?;
         found.push(body.to_vec());
-        rest = rest.get(end + 2 + size..).unwrap_or_default();
+        rest = (end + 1)
+            .checked_add(size)
+            .and_then(|at| rest.get(at + 1..))
+            .unwrap_or_default();
     }
     Ok(found)
 }

@@ -1177,7 +1177,7 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
         "timeout-minutes: 50",
         "if: >-\n      github.event_name != 'pull_request' ||\n      github.event.pull_request.head.repo.full_name == github.repository",
         "- name: Summary\n        if: always()\n        run: bash scripts/rust-lane.sh summary rc11",
-        "- name: Obligation receipt and credit\n        if: always()\n        run: >-\n          python3 scripts/verify-receipts.py credit --job rc11\n          --receipt evidence/receipt.json --evidence evidence",
+        "- name: Obligation receipt and credit\n        if: always()\n        run: >-\n          bash scripts/tool.sh verify-receipts credit --job rc11\n          --receipt evidence/receipt.json --evidence evidence",
         "- name: Evidence\n        if: always()",
         "if-no-files-found: error",
     ] {

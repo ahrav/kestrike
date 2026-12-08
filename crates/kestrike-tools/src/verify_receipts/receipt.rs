@@ -546,6 +546,7 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
         None => None,
         Some(_) => match read_json(&report_path)? {
             Value::Object(report) => Some(report),
+            Value::Null => None,
             _ => {
                 return Err(Fault::new(
                     "Crash",

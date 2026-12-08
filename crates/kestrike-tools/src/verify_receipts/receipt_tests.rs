@@ -355,7 +355,7 @@ fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
         let fault = planted.receipt("campaigns").unwrap_err();
         assert!(fault.contains(name), "{name}: {fault}");
     }
-    for report in ["[]", "null", "3", r#""credited""#] {
+    for report in ["[]", "3", r#""credited""#] {
         let planted = Planted::new(&[("report.json", report)]);
         let fault = planted.receipt("campaigns").unwrap_err();
         assert!(
@@ -366,6 +366,15 @@ fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
     let planted = Planted::new(&[("report.json", "{")]);
     let fault = planted.receipt("campaigns").unwrap_err();
     assert!(fault.starts_with("Crash: unreadable "), "{fault}");
+}
+
+#[test]
+fn a_report_that_holds_null_is_no_report() {
+    let planted = Planted::new(&[("report.json", "null")]);
+    let receipt = planted.receipt("campaigns").unwrap();
+    assert_eq!(line(&receipt, &["completion"]), "\"skipped\"");
+    let absent = Planted::new(&[]).receipt("campaigns").unwrap();
+    assert_eq!(line(&absent, &["completion"]), "\"skipped\"");
 }
 
 #[test]
