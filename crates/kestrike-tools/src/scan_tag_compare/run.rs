@@ -448,7 +448,7 @@ pub(super) fn identity(
     let path = executable
         .to_os()
         .ok_or_else(|| refusal(text!("unreadable executable ", executable)))?;
-    let digest = sha256_file(Path::new(&path))?;
+    let digest = sha256_file(&pure(Path::new(&path)))?;
     let mut profile_env = Object::new();
     let mut names: Vec<&(OsString, OsString)> = environ
         .iter()
