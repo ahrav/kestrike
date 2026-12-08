@@ -748,13 +748,17 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 50
+    timeout-minutes: 60
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Pinned toolchains
+        run: >-
+          exec timeout --kill-after=60s 10m
+          bash scripts/rust-lane.sh toolchains
       - name: Verify provisioned herdtools7
         run: >-
           exec timeout --kill-after=60s 25m
@@ -1247,7 +1251,7 @@ jobs:
     if: always() && (github.event_name != 'pull_request' || !cancelled())
     needs: [comment-policy, lane-script, rust-format, preflight, workspace, rc11, barriers, campaigns, search, fuzz-smoke, long-run, search-nightly, verus, loom, miri, sweep, genmc, kani, tlc, quint, fuzz, asan, qemu, isa-x86-64, isa-aarch64, tag-compare-x86-64, tag-compare-aarch64]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       # A fork pull request checks nothing out and runs no lane, so the gate
       # fails here before any step reads the runner's workspace.
@@ -1262,6 +1266,13 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository)
         with:
           persist-credentials: false
+      - name: Pinned toolchains
+        if: >-
+          always() && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: >-
+          exec timeout --kill-after=60s 10m
+          bash scripts/rust-lane.sh toolchains
       - name: Every selected Rust lane succeeded
         if: >-
           github.event_name != 'pull_request' ||

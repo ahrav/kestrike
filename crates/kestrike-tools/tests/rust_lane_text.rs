@@ -1165,16 +1165,16 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
     let body = jobs.get("rc11");
     assert_eq!(
         lane_calls(body).collect::<Vec<_>>(),
-        ["herdtools", "rc11", "summary"]
+        ["toolchains", "herdtools", "rc11", "summary"]
     );
     let timeout = compiled(r"--kill-after=(\d+)s (\d+)m");
     let limits: Vec<_> = timeout
         .captures_iter(body)
         .map(|pair| (pair.get(1).unwrap().as_str(), pair.get(2).unwrap().as_str()))
         .collect();
-    assert_eq!(limits, [("60", "25"), ("60", "15")]);
+    assert_eq!(limits, [("60", "10"), ("60", "25"), ("60", "15")]);
     for mark in [
-        "timeout-minutes: 50",
+        "timeout-minutes: 60",
         "if: >-\n      github.event_name != 'pull_request' ||\n      github.event.pull_request.head.repo.full_name == github.repository",
         "- name: Summary\n        if: always()\n        run: bash scripts/rust-lane.sh summary rc11",
         "- name: Obligation receipt and credit\n        if: always()\n        run: >-\n          python3 scripts/verify-receipts.py credit --job rc11\n          --receipt evidence/receipt.json --evidence evidence",
