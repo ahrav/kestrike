@@ -702,8 +702,9 @@ script's list `CHAOS_FILES`: `build.rs`, `src/judges.rs`, `src/main.rs`, `src/to
 tool roots `src/tools/chaos_*.rs`, and each module file that those files and the four directories reach
 through a path led by `crate`, `super` or `self` or named by a `use`, taken transitively, with the
 `mod.rs` of each module above a reached one. At this writing the reached modules are `args`, `classes`,
-`decimal`, `environ`, `fixtures`, `gameday`, `git`, `hook`, `host_stop`, `host_stop_controller::fault`,
-`json`, `ownership`, `paths`, `plants::files`, `process`, `python`, `red_green::tree`, `rust_text`,
+`decimal`, `environ`, `fixtures`, `gameday`, `git`, `hit_gate::refusal`, `hook`, `host_stop` (ten of its
+files), `host_stop_controller::fault`, `json`, `natural`, `ownership`, `paths`, `plants::files`,
+`process`, `python`, `python_errors`, `red_green::tree`, `rust_text`,
 `stream`, `temp_dir` and `text`. The case
 `cargo test -p kestrike-tools --test tools -- judge_digests::the_chaos_judges_hash_what_the_chaos_tools_reach`
 derives the set from the sources and names each path that `CHAOS_FILES` lacks or holds beyond it, and
