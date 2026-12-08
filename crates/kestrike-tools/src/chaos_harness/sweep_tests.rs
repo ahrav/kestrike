@@ -2,16 +2,12 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::path::PathBuf;
-use std::process::Command;
 
 use super::*;
 use crate::chaos_harness::settings::Judged;
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
-use crate::restart::{rerun, started_again};
-
-const STARTED: &str = "KESTRIKE_CHAOS_SWEEP_STARTED";
 
 const CAMPAIGN: &str = r#"#!/bin/sh
 name=$1; [ "$name" = sim ] && name=listing
@@ -27,16 +23,8 @@ const STATUS: &str = r#"{"campaign": "run-1", "elapsed_s": 120.5, "runs_per_s": 
 const GROUP: &str =
     r#"group() { /usr/bin/mkdir -p "$1"; echo "$2" > "$1/cgroup.procs"; : > "$1/cgroup.kill"; }"#;
 
-/// `alone` returns true in the process that runs the case `name` alone, and starts that process
-/// otherwise. The case writes an executable and starts it in a process with one thread, to prevent
-/// a concurrent fork from inheriting a writable descriptor for the executable.
 fn alone(name: &str) -> bool {
-    if started_again(STARTED).is_some() {
-        return true;
-    }
-    let launcher = Command::new(std::env::current_exe().expect("the test executable"));
-    rerun(launcher, module_path!(), name, STARTED);
-    false
+    crate::chaos_harness::tests::alone(module_path!(), name)
 }
 
 struct Bench {
