@@ -105,9 +105,24 @@ fn inline_spans(code: &str) -> Vec<Range<usize>> {
     spans
 }
 
-pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'a>> {
-    let code = rust_text::code(source);
-    let spans = inline_spans(&code);
+/// The masked code of one scope text with the spans of its closed inline modules, which every
+/// name's lookup in that text shares.
+pub(super) struct Scan {
+    code: String,
+    spans: Vec<Range<usize>>,
+}
+
+impl Scan {
+    pub(super) fn new(source: &str) -> Self {
+        let code = rust_text::code(source);
+        let spans = inline_spans(&code);
+        Self { code, spans }
+    }
+}
+
+/// `scan` is the [`Scan`] of `source`.
+pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<Declaration<'a>> {
+    let Scan { code, spans } = scan;
     let enclosing = |offset| {
         spans
             .get(spans.partition_point(|s| s.end <= offset))
@@ -115,7 +130,7 @@ pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'
     };
     let mut result = Vec::new();
     let mut at = 0;
-    while let Some(c) = HEADER.captures_at(&code, at) {
+    while let Some(c) = HEADER.captures_at(code, at) {
         let header = c.get_match();
         let Some(rest) = after_name(&code[header.end()..], &source[header.end()..], name) else {
             let Some(line) = code[header.start()..].find('\n') else {
