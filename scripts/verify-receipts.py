@@ -336,7 +336,7 @@ the committed declaration: a saved report that refused stays refused, a saved
 positive report that differs from the judgment is `raw-scan-mismatch`, a
 missing or malformed `extents.json` is `unbound-input`, and so is a
 `receipt.json` other than the receipt derived from the evidence. `credit --job
-barriers` writes, judges and, with `--receipt R`, imports that receipt so.
+barriers` writes and judges that receipt; with `--receipt R` it judges R so.
 A checker lane's credit is judged again in this process by its judge with
 host false, as an imported checker receipt's is: the RC11, GenMC, Kani and
 TLC judges then check the toolchain identity from the record alone and take
@@ -3721,7 +3721,7 @@ SCAN_FIELDS = ("credited", "sha256", "sites", "machine")
 
 def judged_scan(evidence):
     """Return the scan fields the tool's `judge` derives from the lane's `extents.json` and the committed declaration, or None with the reason no judgment ran: an extents record that is missing, is no JSON or holds a malformed extent."""
-    _, document = scan_tool_document("scan-barriers", ["judge", "--extents", str(evidence / "extents.json")], accepted=(0, 1, 2))
+    _, document = scan_tool_document("scan-barriers", ["judge", f"--extents={evidence / 'extents.json'}"], accepted=(0, 1, 2))
     if not isinstance(document, dict) or "refused" in document:
         raise Crash(str(document["refused"] if isinstance(document, dict) else "scan-barriers judge printed no JSON object"))
     return (None, f"the lane holds no extents.json to judge its scan from: {document['unread']}" if "unread" in document else "extents.json is malformed: " + (f"{shape['class']}({shape['sentence']!r})" if "sentence" in shape else f"{shape['class']}: {shape['statement']}")) if "unread" in document or (shape := document.get("malformed")) else (document, None)
@@ -4110,13 +4110,13 @@ def aggregate(lanes, event, expected, inventory):
             entry.update(executions=receipt.get("executions"), executed=len(receipt.get("executed", [])),
                          artifact=entries[0][0].name)
         advisory = job in ADVISORY_JOBS and key in domains
-        if advisory:
-            entry["advisory"] = True
+        if advisory: entry["advisory"] = True
         complete &= reason is None or advisory
         lanes_out.append(entry)
     for job, reason in PENDING_JOBS.items():
         if not any(key[0] == job for key in found):
-            lanes_out.append({"lane": job, "complete": False, "pending": True, "reason": reason})
+            complete &= not (unsafe := [artifact for artifact in refused if artifact.startswith(f"evidence-{job}-")])
+            lanes_out.append({"lane": job, "complete": False, "reason": f"the lane's artifact {unsafe[0]} is left unread: {refused[unsafe[0]]}"} if unsafe else {"lane": job, "complete": False, "pending": True, "reason": reason})
     return complete, lanes_out, other
 
 

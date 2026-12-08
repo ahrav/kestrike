@@ -180,8 +180,8 @@ sys.exit(1 if failed else 0)
 STUB_LSE = ("previous=; for argument; do [ \"$previous $argument\" != '-C target-feature=+lse' ] || "
             "echo 'target_feature=\"lse\"'; previous=$argument; done")
 BARRIER_TOOL = r"""#!/usr/bin/env bash
-word=$2; printf '%s\n' "$*" >> "$STUB_TOOL.txt"; env > "$STUB_TOOL-$word.txt"; while [ $# -gt 0 ]; do case $1 in --output) output=$2 ;; --identity) identity=$2 ;; esac; shift; done
-case $word in limits) printf 'the first limit\nthe second limit\n' ;; select) printf '%s\n' "$STUB_EXE" ;; identity) printf '{"revision": "stand-in", "ci": {"GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "2"}}\n' > "$output" ;;
+word=$2; printf '%s\n' "$#" "$@" >> "$STUB_TOOL.txt"; env > "$STUB_TOOL-$word.txt"; while [ $# -gt 0 ]; do case $1 in --output) output=$2 ;; --identity) identity=$2 ;; esac; shift; done
+case $word in limits) printf 'the first limit\nthe second limit\n' ;; select) printf '%s\n' "$STUB_EXE" ;; identity) [ ! -L "${output%/*}" ] || { echo 'the stand-in refuses a symbolic link' >&2; exit 2; }; printf '{"revision": "stand-in", "ci": {"GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "2"}}\n' > "$output" ;;
   scan) printf '{"credited": false, "executable": "x", "identity": %s, "reason": "refused"}\n' "$(cat "$identity")" > "$output"; exit 2 ;; esac
 """
 
@@ -853,22 +853,30 @@ class LaneCancellation(unittest.TestCase):
                        "CPU variant\t: 0x1\nCPU part\t: 0xd40\nCPU revision\t: 1\n\n"
                        "processor\t: 1\nCPU implementer\t: 0x41\nCPU part\t: 0xd40\n")
     X86_CPUINFO = "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz\n"
-    ARTIFACT_PROFILE = {"opt_level": "1", "debuginfo": "line-tables-only", "debug_assertions": True,
-                        "overflow_checks": True, "test": True}
+
+    def handed(self, evidence, refused=False):
+        """The stand-in launcher's record beside `evidence` holds the lane's calls in order, each as its count of words and its words: `limits`, `select`, `identity` and, unless `refused`, `scan` of the executable `select` printed."""
+        calls = [["limits"], ["select", "--cargo-json", f"{evidence}/build.json"],
+                 ["identity", "--cargo-json", f"{evidence}/build.json", "--target-features", "neon,lse", "--pins", f"{evidence}/pins.txt", "--output", f"{evidence}/identity.json"],
+                 ["scan", "--executable", env_dump(evidence.parent / "tool-select.txt")["STUB_EXE"], "--output", f"{evidence}/report.json", "--demangler", str(self.dir / "bin" / "llvm-cxxfilt-22"),
+                  "--identity", f"{evidence}/identity.json", "--extents", f"{evidence}/extents.json"]][:3 if refused else 4]
+        self.assertEqual((evidence.parent / "tool.txt").read_text(), "".join(f"{word}\n" for call in calls for word in (len(call) + 1, "scan-barriers", *call)))
 
     def barriers_lane(self, cpuinfo, demangler="LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n", llvm="22.1.8",
                       named=None, linked=False, aliased=False):
         """Run `rust-lane.sh barriers` from a copy of the lane that reads `cpuinfo` and a pinned SPDK header, under
         stub native pins, an AArch64 `uname -m`, a stub `llvm-cxxfilt-22` reporting `demangler`, the `LLVM` pin
-        `llvm`, a build naming one stub test executable whose declared callers pass, and a stand-in launcher that
-        appends each call's words to `tool.txt` and its environment to `tool-<command>.txt` beside `root`, writes a
-        fixed `identity.json`, and at `scan` writes a refused report that embeds it and exits 2; return the step and
+        `llvm`, a stub cargo whose build prints one line, a stub test executable whose declared callers pass and
+        which the stand-in launcher's `select` names, and a stand-in launcher that
+        appends each call's count of words and its words to `tool.txt` and its environment to `tool-<command>.txt`
+        beside `root`, writes a fixed `identity.json` or exits 2 where that output's directory is a link, and at
+        `scan` writes a refused report that embeds it and exits 2; return the step and
         its evidence directory. The lane starts in `root`, beside the evidence directory, with `EVIDENCE` set to
         `named`, in which `{run}` stands for the name of the directory that holds both, or else to the evidence
         directory's absolute path; with `linked` the directory is a link to another. With `aliased` both lie one
         level down, in `actual`, and the lane starts in `alias`, a link to `root` beside `actual`, with `PWD` naming
         the link, so the name the shell keeps for its directory and the directory's physical path differ."""
-        run = Path(tempfile.mkdtemp(dir=self.dir))
+        run = Path(tempfile.mkdtemp(dir=self.dir)).resolve()
         home = run / "actual" if aliased else run
         root, evidence = home / "root", home / "evidence"
         (root / "scripts").mkdir(parents=True)
@@ -893,14 +901,7 @@ class LaneCancellation(unittest.TestCase):
         exe.write_text(f"#!/usr/bin/env bash\necho 'test result: ok. {callers} passed; 0 failed; 0 ignored; 0 measured; "
                        "900 filtered out; finished in 0.01s'\n")
         exe.chmod(0o755)
-        messages = [
-            {"reason": "compiler-artifact", "executable": None, "profile": dict(self.ARTIFACT_PROFILE, test=False),
-             "target": {"name": "kestrike", "kind": ["lib"]}},
-            {"reason": "compiler-artifact", "executable": str(exe), "profile": self.ARTIFACT_PROFILE,
-             "target": {"name": "kestrike", "kind": ["lib"]}},
-            {"reason": "build-finished", "success": True},
-        ]
-        (run / "build.json").write_text("".join(f"{json.dumps(message)}\n" for message in messages))
+        (run / "build.json").write_text('{"reason": "build-finished", "success": true}\n')
         stubs = {
             "uname": f'#!/usr/bin/env bash\n[ "$*" != -m ] || {{ echo aarch64; exit 0; }}\nexec {shutil.which("uname")} "$@"\n',
             "pkg-config": f"#!/usr/bin/env bash\ncase \" $* \" in\n  *' --variable=includedir libdpdk '*) echo {shlex.quote(str(run / 'include'))} ;;\n"
@@ -1003,7 +1004,7 @@ class LaneCancellation(unittest.TestCase):
                                  f"{step.stderr}\n{log}: {log.read_text() if log.exists() else sorted(evidence.rglob('*'))}")
                 self.assertIn("stray []", log.read_text(), "every untracked file the job wrote lies under the artifacts")
 
-    def test_the_barrier_identity_names_the_scanned_build_and_binds_its_revision(self):
+    def test_the_lane_hands_the_barrier_identity_the_build_it_scans_and_the_scan_that_identity(self):
         """The lane hands the tool's `identity` the build's flags, CI run, features, pins and output, and its `scan` the identity file the lane wrote."""
         step, evidence = self.barriers_lane(self.AARCH64_CPUINFO)
         self.assertEqual(step.returncode, 1, step.stderr)
@@ -1011,12 +1012,12 @@ class LaneCancellation(unittest.TestCase):
         tool = env_dump(evidence.parent / "tool-identity.txt")
         handed = {"CARGO_PROFILE_DEV_LTO": "false", "RUSTFLAGS": "-C symbol-mangling-version=v0 -C target-feature=+lse", "GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_JOB": "barriers"}
         self.assertEqual({key: tool.get(key) for key in handed}, handed)
-        # The library-test build, the stub cargo's last call, ran under the flags the identity records, and the
+        # The library-test build, the stub cargo's last call, ran under the flags the lane hands `identity`, and the
         # encoded variable the caller set, which would replace them, was cleared.
         build_env = env_dump(evidence.parent / "cargo-env.txt")
         self.assertEqual(build_env["RUSTFLAGS"], tool["RUSTFLAGS"])
         self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", build_env)
-        self.assertIn(f"scan-barriers identity --cargo-json {evidence}/build.json --target-features neon,lse --pins {evidence}/pins.txt --output {evidence}/identity.json", (evidence.parent / "tool.txt").read_text())
+        self.handed(evidence)
         self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"], json.loads((evidence / "identity.json").read_text()))
         summary = (evidence.parent / "summary.md").read_text()
         self.assertIn("- revision stand-in, run 4242 attempt 2; the scan gates rust-gate and credits no obligation record\n", summary)
@@ -1026,19 +1027,16 @@ class LaneCancellation(unittest.TestCase):
         a linked directory. The lane folds the leading step of `../evidence` against its starting directory, so it
         hands the tool both files beside `root`, and it folds each of two leading steps that a doubled slash parts,
         which names the same directory by way of the one above; the fold leaves a link at the directory's own name
-        in place, which the lane hands the tool as it stands. The step is folded where the kernel takes it, from the
+        in place, which the lane hands the tool as it stands, and the lane reports the refusal the stand-in's
+        `identity` gives there. The step is folded where the kernel takes it, from the
         starting directory's physical path: a lane started in a link to the checkout, which its shell keeps as the
         directory's name, hands paths beside the checkout and makes no directory beside the link."""
-        def handed(evidence):
-            words = (evidence.parent / "tool.txt").read_text()
-            for handed in (f" --output {evidence}/identity.json\n", f" --output {evidence}/report.json --demangler ", f" --identity {evidence}/identity.json --extents {evidence}/extents.json\n"):
-                self.assertIn(handed, words)
         for named in ("../evidence", "..//../{run}/evidence"):
             with self.subTest(named=named):
                 step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named)
                 self.assertEqual(step.returncode, 1, step.stderr)
                 self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-                handed(evidence)
+                self.handed(evidence)
         with self.subTest(start="a link to the checkout"):
             step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named="../evidence", aliased=True)
             beside_link = evidence.parent.parent
@@ -1048,13 +1046,15 @@ class LaneCancellation(unittest.TestCase):
             self.assertFalse((beside_link / "evidence").exists(),
                              "the lane took the parent of the link's name for the parent of its starting directory")
             self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-            handed(evidence)
+            self.handed(evidence)
         for named in (None, "../evidence"):
             with self.subTest(named=named):
                 step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named, linked=True)
                 self.assertEqual(step.returncode, 1, step.stderr)
                 self.assertTrue(evidence.is_symlink())
-                handed(evidence)
+                self.assertIn("the build identity was refused", (evidence / "failure.txt").read_text(), step.stderr)
+                self.assertIn("the stand-in refuses a symbolic link", (evidence / "identity.txt").read_text())
+                self.handed(evidence, refused=True)
 
     def test_the_barrier_scan_requires_the_pinned_demangler_before_building(self):
         version = "LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n"
@@ -1068,7 +1068,7 @@ class LaneCancellation(unittest.TestCase):
                 self.assertFalse((evidence / "build.json").exists())
         step, evidence = self.barriers_lane(self.AARCH64_CPUINFO)
         self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-        self.assertIn(f" --demangler {self.dir / 'bin' / 'llvm-cxxfilt-22'} ", (evidence.parent / "tool.txt").read_text())
+        self.handed(evidence)
 
     def test_the_lane_pins_name_the_aarch64_core_and_keep_the_x86_cache_key(self):
         import hashlib

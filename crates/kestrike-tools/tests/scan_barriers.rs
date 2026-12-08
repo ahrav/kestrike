@@ -247,7 +247,7 @@ fn judge_prints_the_recorded_document_for_each_recorded_extents_record() {
     let Value::Array(rows) = member(&recorded, "rows") else {
         panic!("the rows are a list")
     };
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
     let none: &[(&str, &str)] = &[];
     for row in rows {
         let scratch = Scratch::new();

@@ -3094,9 +3094,10 @@ def lane_receipt(job, module, evidence):
 JUDGED = {row["extents"] if isinstance(row["extents"], str) else json.dumps(row["extents"], sort_keys=True): (row["exit"], row["document"]) for row in read_json(ROOT / "scripts/scan-tool-fixtures/barrier-judgments.json")["rows"]}
 
 
-def recorded_judgment(_tool, words, accepted=()):
-    """The exit and document the tool `scan-barriers` printed for the extents record at the last word, from the recorded rows; a record no row holds is a `KeyError` that names it."""
-    text = Path(words[-1]).read_text() if Path(words[-1]).is_file() else "absent"
+def recorded_judgment(tool, words, accepted=(0,)):
+    """The exit and document the tool `scan-barriers` printed for the extents record its `judge --extents=FILE` names, from the recorded rows; a record no row holds is a `KeyError` that names it."""
+    assert (tool, words[0], words[1][:10], len(words), set(accepted)) == ("scan-barriers", "judge", "--extents=", 2, {0, 1, 2}), (tool, words, accepted)
+    text = Path(file).read_text() if Path(file := words[1][10:]).is_file() else "absent"
     return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
 
 
@@ -3105,9 +3106,7 @@ setattr(verify, "scan_tool_document", recorded_judgment)
 
 def barrier_extents(credited=True):
     """An extents record of every declared barrier site: each extent holds a `DMB ISH`, the first one a `NOP` in its place when `credited` is false."""
-    return {"machine": "aarch64", "sha256": "e" * 64, "sites": {
-        site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [], "words": ["0xd503201f", "0xd5033bbf" if credited or index else "0xd503201f"]}
-        for index, site in enumerate(read_json(verify.BARRIERS)["sites"])}}
+    return {"machine": "aarch64", "sha256": "e" * 64, "sites": {site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [], "words": ["0xd503201f", "0xd5033bbf" if credited or index else "0xd503201f"]} for index, site in enumerate(read_json(verify.BARRIERS)["sites"])}}
 
 
 def barrier_evidence(path, credited=True):
@@ -3117,7 +3116,7 @@ def barrier_evidence(path, credited=True):
     (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
     ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "barriers"}
     identity = {"revision": REVISION, "ci": dict(ci), "executable": "/build/kestrike-1", "sha256": extents["sha256"]}
-    report = {**recorded_judgment("scan-barriers", [path / "extents.json"])[1], "ci": dict(ci), "identity": identity, "executable": identity["executable"]}
+    report = {**recorded_judgment("scan-barriers", ["judge", f"--extents={path / 'extents.json'}"], accepted=(0, 1, 2))[1], "ci": dict(ci), "identity": identity, "executable": identity["executable"]}
     (path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     (path / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
     (path / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
@@ -3128,7 +3127,7 @@ def barrier_evidence(path, credited=True):
 
 
 class BarrierRejudge(unittest.TestCase):
-    """Credit of the barrier lane judges its bound extents record again with the tool `scan-barriers`' judgment and refuses a saved positive report that disagrees, on the direct path, the import path and aggregation."""
+    """Credit of the barrier lane compares its saved report with the document the tool `scan-barriers`' `judge` printed for its bound extents record, which these cases read from the recorded rows, and refuses a saved positive report that disagrees, on the direct path, the import path and aggregation."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-barriers-")
@@ -3150,8 +3149,7 @@ class BarrierRejudge(unittest.TestCase):
         return self.run_script("credit", "--job", "barriers", "--evidence", str(self.path), "--revision", REVISION, *extra)
 
     def aggregate(self):
-        with mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), \
-                mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
+        with mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
             _, entries, _ = verify.aggregate(self.lanes, "pull_request", expected(), INVENTORY)
         return next(entry for entry in entries if entry["lane"] == "barriers")
 
@@ -3175,10 +3173,8 @@ class BarrierRejudge(unittest.TestCase):
         """The lane scans only after the declared callers pass, so a caller run that exited nonzero, lacks a caller's
         ok line or is missing refuses the barrier lane on direct credit, import and aggregation."""
         callers = read_json(verify.BARRIERS)["callers"]
-        for name, damage in (("a nonzero exit", lambda path: (path / "exit.txt").write_text("101\n")),
-                             ("a caller that did not pass", lambda path: (path / "callers.txt").write_text(
-                                 (path / "callers.txt").read_text().replace(f"test {callers[0]} ... ok", f"test {callers[0]} ... FAILED"))),
-                             ("no callers' run", lambda path: (path / "callers.txt").unlink())):
+        for name, damage in (("a nonzero exit", lambda path: (path / "exit.txt").write_text("101\n")), ("no callers' run", lambda path: (path / "callers.txt").unlink()),
+                             ("a caller that did not pass", lambda path: (path / "callers.txt").write_text((path / "callers.txt").read_text().replace(f"test {callers[0]} ... ok", f"test {callers[0]} ... FAILED")))):
             with self.subTest(name):
                 shutil.rmtree(self.path, ignore_errors=True)
                 barrier_evidence(self.path)
@@ -3404,10 +3400,9 @@ class BarrierRejudge(unittest.TestCase):
         self.assertIn("exceeds 16 bytes", report["crash"])
 
     def test_a_missing_or_malformed_extents_record_is_unbound(self):
-        for name, damage in (("missing", lambda path: path.unlink()), ("not JSON", lambda path: path.write_text("{")),
-                             ("a word that is no hex", lambda path: path.write_text(json.dumps(
-                                 {**barrier_extents(), "sites": {site: {**extent, "words": ["x"]} for site, extent in barrier_extents()["sites"].items()}}))),
-                             ("a list", lambda path: path.write_text("[]"))):
+        for name, damage in (("missing", lambda path: path.unlink()), ("not JSON", lambda path: path.write_text("{")), ("a list", lambda path: path.write_text("[]")),
+                             ("another machine", lambda path: path.write_text(json.dumps({**barrier_extents(), "machine": "x86_64"}))),
+                             ("a word that is no hex", lambda path: path.write_text(json.dumps({**barrier_extents(), "sites": {site: {**extent, "words": ["x"]} for site, extent in barrier_extents()["sites"].items()}})))):
             with self.subTest(name):
                 shutil.rmtree(self.path, ignore_errors=True)
                 barrier_evidence(self.path)
@@ -3416,6 +3411,9 @@ class BarrierRejudge(unittest.TestCase):
                 self.assertEqual(code, verify.REFUSED, report)
                 self.assertIn("unbound-input", self.codes(report), report)
                 self.assertIn("unbound-input", self.aggregate()["reason"])
+        for reply, said in (((2, {"refused": "needs sites"}), "needs sites"), ((0, []), "no JSON object"), ((1, {"malformed": {"class": "E", "sentence": "it's"}}), None)):
+            with mock.patch.object(verify, "scan_tool_document", return_value=reply), self.assertRaisesRegex(verify.Crash, said) if said else contextlib.nullcontext():
+                self.assertEqual(verify.judged_scan(self.path), (None, 'extents.json is malformed: E("it\'s")'))
 
 
 class CheckerRejudge(unittest.TestCase):
@@ -4943,6 +4941,8 @@ class Aggregate(unittest.TestCase):
         complete, lanes, _ = self.verdict("schedule")
         self.assertFalse(complete)
         self.assertIn("which the schedule event does not select", lanes["barriers"]["reason"])
+        with mock.patch.object(verify, "scan_tool_document", side_effect=verify.Crash("no launcher")):
+            self.assertEqual([(complete, lanes["barriers"].get("pending"), "no launcher" in lanes["barriers"]["reason"]) for complete, lanes, _ in [self.verdict("schedule")]], [(False, None, True)])
 
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
