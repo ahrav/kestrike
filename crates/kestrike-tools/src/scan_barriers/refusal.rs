@@ -32,6 +32,7 @@ impl std::error::Error for Refusal {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     AttributeError,
+    IndexError,
     KeyError,
     RecursionError,
     TypeError,
@@ -42,6 +43,7 @@ impl Class {
     pub fn name(self) -> &'static str {
         match self {
             Self::AttributeError => "AttributeError",
+            Self::IndexError => "IndexError",
             Self::KeyError => "KeyError",
             Self::RecursionError => "RecursionError",
             Self::TypeError => "TypeError",

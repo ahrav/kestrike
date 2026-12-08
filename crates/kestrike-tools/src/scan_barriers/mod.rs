@@ -1,9 +1,13 @@
 //! The rules govern barrier scans of AArch64 executables. [`judge`] derives each site's verdict solely
 //! from the extents record and the declared sites. The rules read the declaration and the selected
-//! executable directly. Only [`git_revision`], also called by [`identity`], starts a child. A rule
-//! that fails returns a [`Refusal`], a [`Fault`] or, for [`judge`] and [`judge_site`], a [`Malformed`].
+//! executable directly. [`git_revision`], also called by [`identity`], and [`tool_version`] and
+//! [`demangle`], called by [`scan`], start children. A rule that fails returns a [`Refusal`], a
+//! [`Fault`] or, for [`judge`] and [`judge_site`], a [`Malformed`]. [`run`] serves the tool's commands
+//! over these rules.
 
 mod artifact;
+mod children;
+mod command;
 mod declaration;
 mod elf;
 mod extent;
@@ -15,11 +19,14 @@ mod refusal;
 mod revision;
 #[cfg(test)]
 mod rules_tests;
+mod scan;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod words;
 
 pub use artifact::{artifact, select};
+pub use children::{SUFFIXES, demangle, tool_version};
+pub use command::run;
 pub use declaration::{DECLARATION_REFUSAL, Site, declared, load_declaration};
 pub use elf::{
     EM_AARCH64, ET_DYN, ET_EXEC, Function, Header, SHF_EXECINSTR, SHT_PROGBITS, SHT_SYMTAB,
@@ -32,6 +39,7 @@ pub use judge::{
 };
 pub use refusal::{Class, End, Fault, Refusal};
 pub use revision::git_revision;
+pub use scan::{Scanned, scan, write_output};
 pub use words::{
     DMB_BASE, DMB_MASK, DMB_OPTIONS, Order, RELEASE, SUFFICIENT, call_offset, decode, sufficient,
     word_value,
