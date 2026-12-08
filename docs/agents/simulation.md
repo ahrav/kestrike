@@ -384,8 +384,8 @@ ancestors only you or root can write. Where `$TMPDIR` is unset or shared, as
 `/tmp` is, the bare command is rejected: pass `--work DIR` or set `TMPDIR` to
 such a directory. The runner runs on Linux alone and reads its umask from
 `/proc/thread-self/status`. It starts `python3`, the first on `PATH`, for
-each proof rerun and for each check of a rerun's verdict by the head's copy
-of `scripts/reproduce-test.py`. The runner sweeps each plant's archive
+each proof rerun of the head's copy of `scripts/reproduce-test.py`. The
+runner sweeps each plant's archive
 in a scratch worktree and writes `target/plants/score.json`, which reads
 "k of n plants at commit C". A run with `--plant` writes a score over the
 selected plants and names them in its `settings`. A swept miss is one
@@ -585,9 +585,10 @@ regression's own assertion: name that assertion from the planted attempt's
 output, since a fixture panic or an earlier guard also exits 1. The runner
 reruns that command at the scored head, on the head and on each plant that
 applies, before it builds the plant's archive. Both reruns use the head's
-copy of the helper, kept outside the tree a patch changes, and that copy's
-own check reads the verdict. A
-rerun counts when it exits 0 or 1, prints last the verdict of that exit,
+copy of the helper, kept outside the tree a patch changes, and the runner
+reads the verdict by its own texts. A
+rerun counts when it exits 0 or 1, the last line of its output opens with
+the verdict of that exit,
 `not reproduced` or `reproduced`, and leaves the run's `Cargo.lock` in the
 tree as it was. Any other ending on either the head or the plant leaves the
 plant with no verdict. So does an apply or a reset that fails in the proof's

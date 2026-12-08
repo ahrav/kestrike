@@ -723,6 +723,11 @@ fn the_guest_roles_run_only_behind_their_start_tokens() {
         ),
         (checks, "role_of_a_stopped_version", STOPPED_ROLE),
         (
+            "kestrike_tools::guest_binder::supervise_tests",
+            "supervision_row",
+            super::supervise_tests::ROLE,
+        ),
+        (
             checks,
             "a_version_child_stopped_by_its_trace_is_killed_and_reaped_in_its_role",
             TRACE_CASE_ROLE,
