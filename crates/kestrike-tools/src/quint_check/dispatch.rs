@@ -105,6 +105,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("gate", &super::gate::FAMILY),
     ("grace", &super::grace::FAMILY),
     ("identity", &super::identity::FAMILY),
+    ("keyops", &super::keyops::FAMILY),
     ("lookup", &super::lookup::FAMILY),
     ("loss", &super::loss::LOSS),
     ("marklog", &super::marklog::FAMILY),
