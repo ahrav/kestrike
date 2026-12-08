@@ -86,9 +86,11 @@ fn our_schedule(schedule: Schedule) -> (String, Vec<(String, String)>) {
 fn the_recording_names_the_tree_s_blobs() {
     let runs = include_str!("runs_recorded.json");
     let reclaim = include_str!("reclaim_recorded.json");
+    let tables = include_str!("reclaim_tables_recorded.json");
     recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "tables").unwrap();
     recorded_tests::rows(runs, &SCRIPT_BLOB, "values").unwrap();
     recorded_tests::rows(reclaim, &SCRIPT_BLOB, "values").unwrap();
+    recorded_tests::rows(tables, &SCRIPT_BLOB, "runs").unwrap();
     let tree = [
         (
             "quint/tenure_check.py".to_owned(),
@@ -99,7 +101,7 @@ fn the_recording_names_the_tree_s_blobs() {
             blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py")),
         ),
     ];
-    for document in [DOCUMENT, runs, reclaim] {
+    for document in [DOCUMENT, runs, reclaim, tables] {
         assert_eq!(recorded_tests::blobs(document).unwrap(), tree);
     }
 }
