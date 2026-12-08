@@ -1,0 +1,202 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+
+use crate::chaos_contract::{Arguments, Checker};
+use crate::json::{self, Text, Value};
+use crate::paths::tests::Scratch;
+
+fn checker(ledger: &str, root: Option<Text>) -> Checker {
+    let Value::Object(doc) = json::parse(ledger).expect("JSON") else {
+        panic!("an object");
+    };
+    let args = Arguments {
+        root,
+        ..Arguments::default()
+    };
+    Checker::new(doc, args)
+}
+
+fn findings(checker: &Checker) -> Vec<String> {
+    checker.findings().iter().map(Text::to_string).collect()
+}
+
+fn long_command() -> Value {
+    Value::String(Text::from(format!("{} b", "n".repeat(300)).as_str()))
+}
+
+#[test]
+fn judge_ends_the_check_where_the_status_call_fails_for_a_long_component() {
+    let mut checker = checker(r#"{"invariants": [{"id": "a"}]}"#, Some(Text::from("/")));
+    let refused = checker
+        .judge(Some(&Text::from("a")), &long_command())
+        .expect_err("a component of 300 bytes");
+    assert!(
+        refused.line().to_string().starts_with(
+            "validate_contract: the check itself failed and decided nothing: OSError: "
+        ),
+        "{}",
+        refused.line()
+    );
+}
+
+#[test]
+fn invariant_rows_stop_at_the_judge_refusal_of_a_row() {
+    let command = format!("{} b", "n".repeat(300));
+    let ledger = format!(
+        r#"{{"invariants": [{{"id": "a", "judge": "{command}"}}, {{"id": "b"}}],
+            "scenarios": [{{"id": "s", "invariants": ["a", "b"]}}]}}"#
+    );
+    let mut checker = checker(&ledger, Some(Text::from("/")));
+    checker
+        .invariant_rows()
+        .expect_err("a component of 300 bytes");
+    assert_eq!(
+        findings(&checker),
+        [
+            "a: missing-property: the invariant needs its text in the owner's words",
+            "a: bad-agreed: an invariant enters the ledger when the owner agreed to it",
+            "a: missing-source: property.source needs kind and ref: where the agreement is recorded",
+            "a: bad-kind: kind must be one of history, threshold, recovery, state",
+        ]
+    );
+}
+
+#[test]
+fn invariant_rows_add_each_finding_of_a_row_in_order() {
+    let ledger = r#"{"invariants": [
+        {"id": "a", "property": {"text": "t", "agreed": "owner", "source": {"kind": "k", "ref": "r"}},
+         "kind": "threshold", "judge": "j.py", "threshold": {"measured": "m"}, "oracle": "o",
+         "witness": {"check": "c", "expect": "e"},
+         "control": {"kind": "seeded-defect", "how": "h", "expect": "e", "scenario": "s"}},
+        {"id": "b"}],
+        "scenarios": [{"id": "s", "invariants": ["b"]}]}"#;
+    let mut checker = checker(ledger, None);
+    checker.invariant_rows().expect("no refusal");
+    assert_eq!(
+        findings(&checker),
+        [
+            "a: missing-threshold: a threshold or recovery invariant needs the owner's number and where it is measured",
+            "a: missing-control: a seeded-defect control names its defect, as the harness's switch spells it",
+            "a: unused-invariant: no scenario checks this invariant",
+            "b: missing-property: the invariant needs its text in the owner's words",
+            "b: bad-agreed: an invariant enters the ledger when the owner agreed to it",
+            "b: missing-source: property.source needs kind and ref: where the agreement is recorded",
+            "b: bad-kind: kind must be one of history, threshold, recovery, state",
+            "b: missing-judge: the row needs the command that decides it",
+            "b: missing-oracle: say where the expected result comes from, apart from the system under test",
+            "b: missing-witness: witness needs check and expect: what shows the check ran on real data",
+            "b: missing-control: control needs kind (seeded-defect or seeded-evidence), how, scenario and expect: a known-bad case this judge must report as broken",
+        ]
+    );
+}
+
+#[test]
+fn judge_tests_the_pure_form_of_the_script_under_the_root_through_links() {
+    let scratch = Scratch::new("chaos-contract-ledger");
+    let root = &scratch.0;
+    fs::write(root.join("judge.py"), b"").expect("a scratch file");
+    fs::create_dir(root.join("dir")).expect("a scratch directory");
+    symlink("judge.py", root.join("link")).expect("a link");
+    symlink("loop", root.join("loop")).expect("a link loop");
+    let surrogate = Text::from_code_points([0x61, 0xd800]).expect("a lone surrogate");
+    let mut checker = checker(
+        r#"{"invariants": [{"id": "a"}]}"#,
+        Some(Text::from(root.to_str().expect("a UTF-8 path"))),
+    );
+    let words = [
+        Text::from("judge.py"),
+        Text::from("judge.py/"),
+        Text::from("./judge.py/."),
+        Text::from("link"),
+        Text::from("missing/judge.py"),
+        Text::from("judge.py/below"),
+        Text::from("dir"),
+        Text::from("loop"),
+        Text::from("a\0b"),
+        surrogate.clone(),
+    ];
+    for word in words {
+        checker
+            .judge(None, &Value::String(word))
+            .expect("no refusal");
+    }
+    let missing: Vec<String> = [
+        Text::from("missing/judge.py"),
+        Text::from("judge.py/below"),
+        Text::from("dir"),
+        Text::from("loop"),
+        Text::from("a\0b"),
+        surrogate,
+    ]
+    .iter()
+    .map(|word| format!("ledger: missing-judge-script: {word} does not exist under --root"))
+    .collect();
+    assert_eq!(findings(&checker), missing);
+}
+
+#[test]
+fn judge_takes_a_root_no_file_name_encodes_as_naming_no_script() {
+    let root = Text::from_code_points([0x2f, 0xd800]).expect("a lone surrogate");
+    let mut checker = checker(r#"{"invariants": [{"id": "a"}]}"#, Some(root));
+    checker
+        .judge(None, &Value::String(Text::from("judge.py")))
+        .expect("no refusal");
+    assert_eq!(
+        findings(&checker),
+        ["ledger: missing-judge-script: judge.py does not exist under --root"]
+    );
+}
+
+#[test]
+fn shape_takes_an_id_with_one_final_line_feed_and_refuses_two() {
+    let mut checker = checker(
+        r#"{"schema": 1, "system": "s", "fences": [{"id": "a\n"}, {"id": "b\n\n"}],
+            "invariants": [{"id": "c"}], "scenarios": [{"id": "d"}]}"#,
+        None,
+    );
+    checker.shape();
+    assert_eq!(
+        findings(&checker),
+        ["b\n\n: bad-id: a fences id must be lowercase words joined by hyphens"]
+    );
+}
+
+#[test]
+fn shape_refuses_a_schema_of_true_and_an_id_in_two_sections() {
+    let mut checker = checker(
+        r#"{"schema": true, "system": "s", "fences": [{"id": "x"}],
+            "invariants": [{"id": "x"}], "scenarios": [{"id": "y"}]}"#,
+        None,
+    );
+    checker.shape();
+    assert_eq!(
+        findings(&checker),
+        [
+            "ledger: bad-schema: schema must be the integer 1",
+            "x: duplicate-id: the id is used by another row",
+        ]
+    );
+}
+
+#[test]
+fn fences_check_each_element_and_read_a_non_object_as_empty() {
+    let mut checker = checker(
+        r#"{"fences": [{"id": "f", "text": "t", "enforced_by": " ", "extra": 1,
+            "probe": {"command": "c", "expect": "e"}}, 5]}"#,
+        None,
+    );
+    checker.fences();
+    let fence = "a fence states what is out of reach and which boundary enforces it";
+    let probe = "a fence needs a probe: identity (a command that prints who the campaign runs as), \
+                 command (the forbidden action) and expect (text of its refusal)";
+    assert_eq!(
+        findings(&checker),
+        [
+            "f: unknown-field: fence field 'extra' is not part of the schema".to_owned(),
+            format!("f: missing-fence: {fence}"),
+            format!("f: missing-fence-probe: {probe}"),
+            format!("ledger: missing-fence: {fence}"),
+            format!("ledger: missing-fence-probe: {probe}"),
+        ]
+    );
+}

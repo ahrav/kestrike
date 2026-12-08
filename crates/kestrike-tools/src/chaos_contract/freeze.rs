@@ -1,0 +1,472 @@
+//! The checker compares the ledger with its freeze: the rows with a frozen ledger, and for a freeze
+//! commit, the frozen paths' files and the receipts' judge and harness files with that commit's blobs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
+
+use crate::chaos_contract::Checker;
+use crate::chaos_contract::project::yaml_list;
+use crate::chaos_contract::reads::{Refusal, git, load, memory, parsed};
+use crate::chaos_contract::values::{as_dict, as_list, get, inside, row_id, rows_by_id, under};
+use crate::chaos_judges::core::row_digest;
+use crate::environ::Environ;
+use crate::json::{self, Object, Text, Value};
+use crate::ownership;
+use crate::paths::pure_os;
+use crate::python::{equal, hexdigest, repr_3_9};
+use crate::text::text;
+
+fn system(error: ownership::PathError) -> Refusal {
+    Refusal::failed(text!("OSError: ", error.error().to_string()))
+}
+
+fn os(text: &Text) -> Result<OsString, Refusal> {
+    text.to_os().ok_or_else(|| {
+        Refusal::failed(Text::from(
+            "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
+        ))
+    })
+}
+
+/// `listed` reads one record of `ls-tree -z` as the path behind its first tab, its first word as the
+/// mode and its third word as the object id, words cut at Python's white space over the whole record.
+///
+/// # Errors
+///
+/// `IndexError` for a record of fewer than three words.
+fn listed(record: &Text) -> Result<(Text, Text, Text), Refusal> {
+    let words = record.split();
+    let (_, path) = record.partition(b'\t');
+    match words.as_slice() {
+        [mode, _, id, ..] => Ok((path, mode.clone(), id.clone())),
+        _ => Err(Refusal::failed(Text::from(
+            "IndexError: list index out of range",
+        ))),
+    }
+}
+
+fn walked(directory: &Path, relative: &[u8], found: &mut BTreeSet<Text>) -> Result<(), Refusal> {
+    let Ok(listing) = std::fs::read_dir(directory) else {
+        return Ok(());
+    };
+    let Ok(entries) = listing.collect::<Result<Vec<_>, _>>() else {
+        return Ok(());
+    };
+    let prefix = if relative == b"." {
+        Vec::new()
+    } else {
+        [relative, b"/"].concat()
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        let path = entry.path();
+        let inner = [prefix.as_slice(), entry.file_name().as_bytes()].concat();
+        let folder = entry.file_type().is_ok_and(|kind| {
+            kind.is_dir()
+                || (kind.is_symlink()
+                    && std::fs::metadata(&path).is_ok_and(|status| status.is_dir()))
+        });
+        if folder && !ownership::is_link(&path).map_err(system)? {
+            folders.push((path, inner));
+        } else {
+            found.insert(Text::from_os(OsStr::from_bytes(&inner)));
+        }
+    }
+    for (path, inner) in folders {
+        if !std::fs::symlink_metadata(&path).is_ok_and(|status| status.is_symlink()) {
+            walked(&path, &inner, found)?;
+        }
+    }
+    Ok(())
+}
+
+/// `Listed` holds the mode and the object id of one path of the freeze commit's tree listing.
+struct Listed {
+    mode: Text,
+    id: Text,
+}
+
+impl Checker {
+    /// `freeze` reads the baseline from the file `frozen` names when the argument is nonempty.
+    /// Otherwise it reads and parses the ledger at the freeze commit and then compares the frozen
+    /// paths with that commit, so a refusal of the ledger's read comes before every frozen-path
+    /// finding. It then compares the ledger's rows and exclusions with the baseline.
+    ///
+    /// # Errors
+    ///
+    /// `freeze` propagates refusals from baseline reads, Git, [`Checker::relative`], and the status
+    /// calls and reads of the frozen paths' comparison.
+    pub fn freeze(&mut self, environ: &Environ) -> Result<(), Refusal> {
+        let baseline = match self.args.frozen.clone().filter(|frozen| !frozen.is_empty()) {
+            Some(frozen) => load(&frozen)?.0,
+            None => self.baseline(environ)?,
+        };
+        for key in ["schema", "system"] {
+            if !equal(get(&baseline, key), get(&self.doc, key)) {
+                self.add(
+                    None,
+                    "frozen-ledger-changed",
+                    text!(key, " differs from the frozen ledger"),
+                );
+            }
+        }
+        for section in ["fences", "invariants", "scenarios"] {
+            let mut now: Vec<Option<(Text, Object)>> = rows_by_id(get(&self.doc, section))
+                .iter()
+                .cloned()
+                .map(Some)
+                .collect();
+            for raw in as_list(get(&baseline, section)) {
+                let old = as_dict(raw);
+                let ident = row_id(raw).cloned();
+                let key = ident.clone().unwrap_or_default();
+                let new = now
+                    .iter_mut()
+                    .find(|slot| slot.as_ref().is_some_and(|(name, _)| *name == key))
+                    .and_then(Option::take);
+                match new {
+                    None => {
+                        let detail = text!("the ", section, " row existed at the freeze");
+                        self.add(ident.as_ref(), "frozen-row-removed", detail);
+                    }
+                    Some((_, new)) if row_digest(old) != row_digest(&new) => {
+                        let detail = Text::from("a frozen row changes only in status");
+                        self.add(ident.as_ref(), "frozen-row-changed", detail);
+                    }
+                    Some(_) => {}
+                }
+            }
+            for (ident, row) in now.into_iter().flatten() {
+                if section != "scenarios" || row.get("parent").is_none() {
+                    let detail = text!(
+                        "a ",
+                        section,
+                        " row added after the freeze goes to the owner; only a derived scenario with a parent may be added"
+                    );
+                    self.add(Some(&ident), "unfrozen-row", detail);
+                }
+            }
+        }
+        let kept: Vec<String> = as_list(get(&self.doc, "excluded"))
+            .iter()
+            .map(json::line_sorted)
+            .collect();
+        for entry in as_list(get(&baseline, "excluded")) {
+            if !kept.contains(&json::line_sorted(entry)) {
+                let detail = text!(
+                    repr_3_9(get(as_dict(entry), "property")),
+                    " was listed at the freeze"
+                );
+                self.add(
+                    Some(&Text::from("excluded")),
+                    "frozen-exclusion-removed",
+                    detail,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn commit(&self) -> Text {
+        self.args
+            .freeze_commit
+            .clone()
+            .unwrap_or_else(|| Text::from("None"))
+    }
+
+    fn git_root(&self) -> Result<PathBuf, Refusal> {
+        self.root.clone().ok_or_else(|| {
+            Refusal::failed(Text::from(
+                "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
+            ))
+        })
+    }
+
+    /// # Errors
+    ///
+    /// `baseline` stops at the first refusal. In order, it checks for a missing root, a ledger or
+    /// project file outside the root, a commit Git does not name by the same full id, a ledger Git
+    /// cannot show, and a ledger blob that is no JSON.
+    fn baseline(&mut self, environ: &Environ) -> Result<Object, Refusal> {
+        if !self.args.root.as_ref().is_some_and(|root| !root.is_empty()) {
+            return Err(Refusal::fatal(Text::from("--freeze-commit needs --root")));
+        }
+        let absent = || {
+            Refusal::failed(Text::from(
+                "TypeError: expected str, bytes or os.PathLike object, not NoneType",
+            ))
+        };
+        let ledger = self.relative(self.args.ledger.as_ref().ok_or_else(absent)?)?;
+        let project = self.relative(self.args.project.as_ref().ok_or_else(absent)?)?;
+        if ledger.is_empty() || project.is_empty() {
+            return Err(Refusal::fatal(Text::from(
+                "--freeze-commit needs the ledger and the project file inside --root",
+            )));
+        }
+        let commit = self.commit();
+        let root = self.git_root()?;
+        let wanted = os(&text!(commit, "^{commit}"))?;
+        let words = [
+            OsStr::new("rev-parse"),
+            OsStr::new("--verify"),
+            OsStr::new("--end-of-options"),
+            wanted.as_os_str(),
+        ];
+        let (resolved, why) = match git(environ, &root, &words)? {
+            Ok(out) => (Text::from_os(OsStr::from_bytes(&out)).strip(), None),
+            Err(reason) => (Text::new(), Some(reason)),
+        };
+        if resolved != commit || why.is_some() {
+            let mut line = text!(commit, " is no commit of this repository");
+            if let Some(why) = why {
+                line = text!(line, ": ", why);
+            }
+            return Err(Refusal::fatal(line));
+        }
+        let shown = os(&text!(commit, ":./", ledger))?;
+        let Ok(blob) = git(environ, &root, &[OsStr::new("show"), shown.as_os_str()])? else {
+            return Err(Refusal::fatal(text!(
+                "cannot read ",
+                ledger,
+                " at ",
+                commit
+            )));
+        };
+        let baseline = match parsed(&blob).map_err(memory)? {
+            Ok(Value::Object(baseline)) => baseline,
+            Ok(_) => Object::new(),
+            Err(error) => {
+                return Err(Refusal::fatal(text!(
+                    ledger,
+                    " at ",
+                    commit,
+                    " is not JSON: ",
+                    error.class()
+                )));
+            }
+        };
+        self.frozen_paths(environ, &root, &ledger, &project)?;
+        Ok(baseline)
+    }
+
+    /// `frozen_paths` compares the files on disk under the freeze commit's frozen paths with the
+    /// commit's blobs and modes, passing over the ledger and each entry reached through a symbolic
+    /// link, and compares each judge and harness digest a usable run's receipt records with the
+    /// SHA-256 of the commit's blob at its path. It returns after the `no-frozen-paths` finding where
+    /// every path of the commit's project file lies outside the repository. [`Checker::baseline`]
+    /// calls it with `ledger` and `project` relative to `root` after it checks the commit's id.
+    ///
+    /// # Errors
+    ///
+    /// `frozen_paths` refuses a project file Git cannot show, a tab-containing listing record of
+    /// fewer than three words and a path no file name encodes, and propagates refusals from Git, a
+    /// status call and the reads of [`Files`].
+    ///
+    /// [`Files`]: crate::chaos_contract::Files
+    fn frozen_paths(
+        &mut self,
+        environ: &Environ,
+        root: &Path,
+        ledger: &Text,
+        project: &Text,
+    ) -> Result<(), Refusal> {
+        let commit = self.commit();
+        let shown = os(&text!(commit, ":./", project))?;
+        let Ok(blob) = git(environ, root, &[OsStr::new("show"), shown.as_os_str()])? else {
+            return Err(Refusal::fatal(text!(
+                "cannot read ",
+                project,
+                " at ",
+                commit
+            )));
+        };
+        let mut paths = Vec::new();
+        for entry in yaml_list(
+            &Text::from_os(OsStr::from_bytes(&blob)),
+            "frozen_paths",
+            None,
+        ) {
+            if inside(&Value::String(entry.clone())) {
+                paths.push(entry);
+            } else {
+                let detail = text!(
+                    project,
+                    " at ",
+                    commit,
+                    " lists a path outside the repository"
+                );
+                self.add(Some(&entry), "frozen-path-outside-root", detail);
+            }
+        }
+        if paths.is_empty() {
+            let detail = text!(project, " at ", commit, " lists no frozen path");
+            self.add(Some(&Text::from("project")), "no-frozen-paths", detail);
+            return Ok(());
+        }
+        let commit_os = os(&commit)?;
+        let entries: Vec<OsString> = paths.iter().map(os).collect::<Result<_, _>>()?;
+        let mut words = vec![
+            OsStr::new("ls-tree"),
+            OsStr::new("-r"),
+            OsStr::new("-z"),
+            commit_os.as_os_str(),
+            OsStr::new("--"),
+        ];
+        words.extend(entries.iter().map(OsString::as_os_str));
+        let listing = git(environ, root, &words)?.unwrap_or_default();
+        let mut blobs: BTreeMap<Text, Listed> = BTreeMap::new();
+        for record in listing.split(|&byte| byte == 0) {
+            let record = Text::from_os(OsStr::from_bytes(record));
+            if !record.contains(&Text::from("\t")) {
+                continue;
+            }
+            let (path, mode, id) = listed(&record)?;
+            blobs.insert(path, Listed { mode, id });
+        }
+        for entry in &paths {
+            if !blobs
+                .keys()
+                .any(|path| under(path, std::slice::from_ref(entry)))
+            {
+                let detail = text!(
+                    "the entry matches no file at ",
+                    commit,
+                    ", so it freezes nothing"
+                );
+                self.add(Some(entry), "frozen-path-empty", detail);
+            }
+        }
+        let mut every: BTreeSet<Text> = blobs.keys().cloned().collect();
+        let mut unread: Vec<Text> = Vec::new();
+        for (entry, encoded) in paths.iter().zip(&entries) {
+            let pure = pure_os(encoded.as_bytes());
+            let parts: Vec<&[u8]> = if pure == b"." {
+                Vec::new()
+            } else {
+                pure.split(|&byte| byte == b'/').collect()
+            };
+            let mut through = None;
+            for at in 1..parts.len() {
+                let above = parts[..at].join(&b'/');
+                if ownership::is_link(&root.join(OsStr::from_bytes(&above))).map_err(system)? {
+                    through = Some(Text::from_os(OsStr::from_bytes(&above)));
+                    break;
+                }
+            }
+            if let Some(through) = through {
+                let detail = text!(
+                    through,
+                    " is a symbolic link, so the entry is no longer the frozen tree"
+                );
+                self.add(Some(entry), "frozen-path-changed", detail);
+                unread.push(entry.clone());
+                continue;
+            }
+            let target = if pure == b"." {
+                root.to_path_buf()
+            } else {
+                root.join(OsStr::from_bytes(&pure))
+            };
+            let bytes = encoded.as_bytes();
+            let kept = &bytes[..bytes
+                .iter()
+                .rposition(|&byte| byte != b'/')
+                .map_or(0, |at| at + 1)];
+            let stripped = Text::from_os(OsStr::from_bytes(kept));
+            let link = ownership::is_link(&target).map_err(system)?;
+            if link && !blobs.contains_key(&stripped) {
+                let detail = text!(
+                    "the frozen directory is now a symbolic link, so it differs from ",
+                    commit
+                );
+                self.add(Some(&stripped), "frozen-path-changed", detail);
+                unread.push(entry.clone());
+                continue;
+            }
+            if link || ownership::is_file(&target).map_err(system)? {
+                every.insert(stripped);
+                continue;
+            }
+            walked(&target, &pure, &mut every)?;
+        }
+        for path in every {
+            if path == *ledger || under(&path, &unread) {
+                continue;
+            }
+            let file = root.join(os(&path)?);
+            let frozen = blobs.get(&path);
+            let like = frozen.map_or_else(Text::new, |frozen| frozen.id.clone());
+            let wanted = frozen.map_or_else(
+                || Text::from("absent at the freeze"),
+                |frozen| frozen.id.clone(),
+            );
+            let differs = Text::from(self.files.blob_id(&file, &like)?) != wanted
+                || Some(Text::from(self.files.tree_mode(&file)?))
+                    != frozen.map(|frozen| frozen.mode.clone());
+            if differs {
+                let detail = text!("the file differs from ", commit);
+                self.add(Some(&path), "frozen-path-changed", detail);
+            }
+        }
+        let mut digests: BTreeMap<Text, Value> = BTreeMap::new();
+        let mut unfrozen: BTreeSet<(Text, &str)> = BTreeSet::new();
+        let mut stale: Vec<(Text, Text)> = Vec::new();
+        for run in self.runs.iter().filter(|run| run.usable) {
+            for (stem, receipt) in run.receipts.iter() {
+                for kind in ["judge", "harness"] {
+                    for (path, digest) in as_dict(get(receipt, kind)).iter() {
+                        let Some(frozen) = blobs.get(path) else {
+                            unfrozen.insert((path.clone(), kind));
+                            continue;
+                        };
+                        let known = match digests.get(path) {
+                            Some(known) => known.clone(),
+                            None => {
+                                let id = os(&frozen.id)?;
+                                let words =
+                                    [OsStr::new("cat-file"), OsStr::new("blob"), id.as_os_str()];
+                                let known = match git(environ, root, &words)? {
+                                    Ok(data) => Value::String(Text::from(hexdigest(&data))),
+                                    Err(_) => Value::Null,
+                                };
+                                digests.insert(path.clone(), known.clone());
+                                known
+                            }
+                        };
+                        if !equal(&known, digest) {
+                            let detail = text!(
+                                stem,
+                                ": ",
+                                path,
+                                " differed from ",
+                                commit,
+                                " when it produced the receipt"
+                            );
+                            stale.push((run.id.clone(), detail));
+                        }
+                    }
+                }
+            }
+        }
+        for (id, detail) in stale {
+            self.add(Some(&id), "stale-receipt", detail);
+        }
+        for (path, kind) in unfrozen {
+            let detail = text!(
+                "a receipt names this file as its ",
+                kind,
+                " and ",
+                commit,
+                " froze no such file"
+            );
+            self.add(Some(&path), &format!("{kind}-not-frozen"), detail);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "freeze_tests.rs"]
+mod tests;

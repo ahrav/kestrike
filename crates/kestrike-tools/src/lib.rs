@@ -8,6 +8,8 @@ pub mod acceptance;
 pub mod args;
 #[cfg(target_os = "linux")]
 pub mod bounded_start;
+pub mod chaos_contract;
+pub mod chaos_judges;
 #[cfg(target_os = "linux")]
 pub mod chaos_replay;
 pub mod classes;

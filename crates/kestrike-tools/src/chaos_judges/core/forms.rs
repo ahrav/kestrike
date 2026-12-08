@@ -1,0 +1,293 @@
+//! The definitions the chaos judges and the contract validator share.
+
+use std::io::Write as _;
+use std::os::fd::AsFd as _;
+
+use crate::json::{self, Object, Text, UniqueError, Value};
+use crate::python::hexdigest;
+use crate::stream::Unbuffered;
+
+/// The exit of a judge: `Held` and `Broken` decide the row's check on complete evidence, `Invalid` is
+/// evidence that supports no verdict or a fault of the judge, and `Incomplete` is evidence the run left
+/// short.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Code {
+    Held = 0,
+    Broken = 1,
+    Invalid = 2,
+    Incomplete = 3,
+}
+
+pub const HELD: Code = Code::Held;
+pub const BROKEN: Code = Code::Broken;
+pub const INVALID: Code = Code::Invalid;
+pub const INCOMPLETE: Code = Code::Incomplete;
+
+/// The word of each code, at the index of its exit.
+pub const OUTCOMES: [&str; 4] = ["held", "broken", "invalid", "incomplete"];
+
+impl Code {
+    pub fn exit(self) -> u8 {
+        self as u8
+    }
+
+    pub fn word(self) -> &'static str {
+        OUTCOMES[usize::from(self.exit())]
+    }
+}
+
+/// Judges skip these status document members because their values depend on the wall clock.
+pub const WALL_CLOCK_KEYS: [&str; 4] = ["elapsed_s", "runs_per_s", "operations_per_s", "busy_us"];
+
+/// The most bytes one evidence file may hold.
+pub const EVIDENCE_BYTES: u64 = 1 << 28;
+/// The most bytes the ledger may hold.
+pub const LEDGER_BYTES: u64 = 1 << 24;
+/// The most bytes one judge source file may hold.
+pub const SOURCE_BYTES: u64 = 1 << 22;
+
+/// The deepest nesting of arrays and objects a read takes; [`nesting`] measures it.
+pub const NESTING: usize = 256;
+
+/// A decided exit and its detail line, by which a judge's function leaves before its own end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    code: Code,
+    detail: Text,
+}
+
+impl Verdict {
+    pub fn new(code: Code, detail: impl Into<Text>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    pub fn code(&self) -> Code {
+        self.code
+    }
+
+    pub fn detail(&self) -> &Text {
+        &self.detail
+    }
+}
+
+/// `nesting` counts the arrays and objects on the deepest path of `value`: 0 for a scalar, 1 for a flat
+/// array or object. It walks with a stack on the heap, so a value of any depth is measured.
+pub fn nesting(value: &Value) -> usize {
+    let mut deepest = 0;
+    let mut open = vec![(value, 1)];
+    while let Some((value, depth)) = open.pop() {
+        match value {
+            Value::Array(items) => open.extend(items.iter().map(|item| (item, depth + 1))),
+            Value::Object(object) => {
+                open.extend(object.iter().map(|(_, member)| (member, depth + 1)));
+            }
+            _ => continue,
+        }
+        deepest = deepest.max(depth);
+    }
+    deepest
+}
+
+/// `row_digest` is the SHA-256, in hexadecimal, of `row` without its top-level `status`, written with
+/// sorted names, `,` and `:` as separators and every code point above ASCII escaped. The writer's
+/// recursion depth follows the nesting depth of `row`; [`parse`] limits the values it returns to
+/// [`NESTING`] levels.
+pub fn row_digest(row: &Object) -> String {
+    hexdigest(json::text_sorted(&Value::Object(row.without("status"))).as_bytes())
+}
+
+/// `rule_digest` is the SHA-256 of the UTF-8 bytes of `text`, or `None` where `text` holds a lone
+/// surrogate, which has no UTF-8 form.
+pub fn rule_digest(text: &Text) -> Option<String> {
+    text.to_str().map(|text| hexdigest(text.as_bytes()))
+}
+
+/// `stamp` holds for a string of the form `2026-11-20T22:58:00Z`: twenty ASCII characters, a day of the
+/// Gregorian calendar in the years 1 to 9999, an hour up to 23, and a minute and a second up to 59.
+pub fn stamp(value: &Value) -> bool {
+    let Some(bytes) = (match value {
+        Value::String(text) => text.to_str().map(str::as_bytes),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let shaped = bytes.len() == 20
+        && bytes
+            .iter()
+            .zip(b"0000-00-00T00:00:00Z")
+            .all(|(&byte, &shape)| match shape {
+                b'0' => byte.is_ascii_digit(),
+                _ => byte == shape,
+            });
+    if !shaped {
+        return false;
+    }
+    let field = |at: usize, width: usize| {
+        bytes[at..at + width]
+            .iter()
+            .fold(0u32, |sum, &digit| sum * 10 + u32::from(digit - b'0'))
+    };
+    let (year, month, day) = (field(0, 4), field(5, 2), field(8, 2));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    year >= 1
+        && (1..=days).contains(&day)
+        && field(11, 2) <= 23
+        && field(14, 2) <= 59
+        && field(17, 2) <= 59
+}
+
+/// `same` compares the two values' texts with sorted names, so `1`, `1.0` and `true` differ, `0.0`
+/// differs from `-0.0`, and `NaN` equals `NaN`. The writer's recursion depth follows the nesting depth
+/// of each value; [`parse`] limits the values it returns to [`NESTING`] levels.
+pub fn same(left: &Value, right: &Value) -> bool {
+    json::line_sorted(left) == json::line_sorted(right)
+}
+
+/// A detail line writes [`ParseError::class`] before the words that `Display` gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParseError {
+    /// The offset marks the first invalid UTF-8 sequence.
+    Unicode(usize),
+    Syntax(json::Error),
+    /// An integer holds more than [`json::MAX_INTEGER_DIGITS`] digits.
+    Digits(json::Error),
+    /// The member's name stands twice in one object.
+    Repeated(Text),
+    /// The document nests past [`NESTING`] or past the reader's own limit.
+    Deep,
+}
+
+impl ParseError {
+    pub fn class(&self) -> &'static str {
+        match self {
+            Self::Unicode(_) => "UnicodeDecodeError",
+            Self::Syntax(_) => "JSONDecodeError",
+            Self::Repeated(_) | Self::Digits(_) | Self::Deep => "ValueError",
+        }
+    }
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unicode(at) => write!(f, "the bytes are no UTF-8 from offset {at}"),
+            Self::Syntax(error) | Self::Digits(error) => error.fmt(f),
+            Self::Repeated(name) => {
+                let shown = Text::from_code_points(name.code_points().take(80))
+                    .expect("the code points of a text");
+                write!(f, "the member {} stands twice in one object", shown.repr())
+            }
+            Self::Deep => f.write_str("the document nests deeper than the parser reads"),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// `parse` reads one JSON document from strict UTF-8 bytes. `NaN`, a scalar at the top and an escaped
+/// lone surrogate read.
+///
+/// # Errors
+///
+/// UTF-8 decoding runs first over the whole of `data`. The reader then reports the first of a syntax
+/// error, an integer past [`json::MAX_INTEGER_DIGITS`] digits, nesting past its own limit, or a member
+/// named twice in an object that has closed, in the order it meets them. The bound [`NESTING`] is
+/// checked last, on a document the reader took whole.
+pub fn parse(data: &[u8]) -> Result<Value, ParseError> {
+    let text =
+        std::str::from_utf8(data).map_err(|error| ParseError::Unicode(error.valid_up_to()))?;
+    let value = json::parse_unique(text).map_err(|error| match error {
+        UniqueError::Syntax(error) if error.reason() == json::DEPTH_REASON => ParseError::Deep,
+        UniqueError::Syntax(error) if error.reason() == json::DIGITS_REASON => {
+            ParseError::Digits(error)
+        }
+        UniqueError::Syntax(error) => ParseError::Syntax(error),
+        UniqueError::Repeated(name, _) => ParseError::Repeated(name),
+    })?;
+    if nesting(&value) > NESTING {
+        return Err(ParseError::Deep);
+    }
+    Ok(value)
+}
+
+/// `identity` reads a suspect key as its class, the text ahead of its first `: ` or the whole key, with
+/// an obligation code and a rule digest. A `violation` key whose rest is 88 lowercase hexadecimal digits
+/// opening `02` gives, for variant `01` or `02` in digits 3 and 4, the obligation in digits 5 and 6 and
+/// the digest in digits 15 to 78, and for variant `04` obligation 0 and no digest. Every other key gives
+/// neither.
+pub fn identity(key: &Text) -> (Text, Option<u32>, Option<String>) {
+    let codes: Vec<u32> = key.code_points().collect();
+    let at = codes.windows(2).position(|pair| pair == [0x3a, 0x20]);
+    let (class, rest) = match at {
+        Some(at) => (&codes[..at], &codes[at + 2..]),
+        None => (&codes[..], &codes[codes.len()..]),
+    };
+    let class = Text::from_code_points(class.iter().copied()).expect("the code points of a text");
+    let digits: Option<String> = rest
+        .iter()
+        .map(|&code| char::from_u32(code).filter(|c| matches!(c, '0'..='9' | 'a'..='f')))
+        .collect();
+    let Some(digits) = digits.filter(|digits| class == "violation" && digits.len() == 88) else {
+        return (class, None, None);
+    };
+    match (&digits[..2], &digits[2..4]) {
+        ("02", "01" | "02") => {
+            let obligation =
+                u32::from_str_radix(&digits[4..6], 16).expect("two hexadecimal digits");
+            (class, Some(obligation), Some(digits[14..78].to_owned()))
+        }
+        ("02", "04") => (class, Some(0), None),
+        _ => (class, None, None),
+    }
+}
+
+pub fn finite(value: &Value) -> bool {
+    match value {
+        Value::Integer(_) => true,
+        Value::Float(number) => number.is_finite(),
+        _ => false,
+    }
+}
+
+/// `without_wall_clock` copies `value` without the members named in [`WALL_CLOCK_KEYS`] at any depth,
+/// each object's other members in their order. Its recursion depth follows the nesting depth of
+/// `value`; [`parse`] limits the values it returns to [`NESTING`] levels.
+pub fn without_wall_clock(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let mut kept = Object::new();
+            for (name, member) in object.iter() {
+                if !WALL_CLOCK_KEYS.iter().any(|key| *name == *key) {
+                    kept.insert(name.clone(), without_wall_clock(member));
+                }
+            }
+            Value::Object(kept)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(without_wall_clock).collect()),
+        other => other.clone(),
+    }
+}
+
+/// `warn` writes `text` and a line feed to standard error in one `write(2)`, a lone surrogate as
+/// `\udXXX`. A failed or short write loses the rest of the line, and the caller goes on. A write past
+/// the soft file size limit raises `SIGXFSZ`, so a caller that goes on there first catches the signal
+/// with [`crate::stream::catch_file_size_signal`], ignores it, or blocks it with
+/// [`crate::stream::block_file_size_signal`].
+pub fn warn(text: &Text) {
+    let line = format!("{text}\n");
+    let _lost = Unbuffered(std::io::stderr().as_fd()).write(line.as_bytes());
+}
+
+#[cfg(test)]
+#[path = "forms_tests.rs"]
+mod tests;
