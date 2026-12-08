@@ -6,8 +6,9 @@
 use std::time::Duration;
 
 use super::fixture::{
-    APART, Fixture, PLANTS, extras, mode_bits, names_in, shown, text_of, wait_for,
+    APART, Fixture, PLANTS, Runner, extras, mode_bits, names_in, shown, text_of, wait_for, waited,
 };
+use super::standins::TRACES;
 use crate::pre_push_checks::file_size::started;
 use crate::scratch_support::{
     FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
@@ -276,22 +277,37 @@ fn a_signal_during_the_worktree_add_lets_the_add_finish_and_removes_the_worktree
     assert_eq!(fx.state(), before);
 }
 
-/// `signal_run` starts the tool on `name`, sends `first` once the stand-in is ready and `second` while
-/// the stand-in handles the first, releases the stand-in, and returns the tool's exit and error output.
-/// The stand-in must have been sent SIGTERM, and the checkout stays as it was with no score.
+/// `signal_run` starts the tool on `name` behind `prefix` and calls `at_ready` with `&runner` once the
+/// stand-in is ready. It sends `first` and returns the tool's exit code and standard error. When
+/// `second` is `None`, `signal_run` writes `release` before sending `first`, so the stand-in can exit as
+/// soon as it marks SIGTERM. When `second` is `Some`, `signal_run` sends `second` once the stand-in
+/// marks SIGTERM, waits 200 ms, checks that the tool is still running, and writes `release`. If the
+/// stand-in marks no SIGTERM within 30 s, `signal_run` writes `abort` to release the stand-in and
+/// panics after the tool exits. On success, `terminated` records SIGTERM, the checkout keeps its
+/// initial state, and the score file is absent.
 fn signal_run(
     fx: &mut Fixture,
     name: &str,
-    first: i32,
-    second: Option<i32>,
+    (first, second): (i32, Option<i32>),
     group: bool,
+    prefix: &[&str],
+    at_ready: impl FnOnce(&Runner),
 ) -> (i32, String) {
     fx.stock(&[name]);
     let before = fx.state();
-    let mut runner = fx.spawn(&[name], &[], group);
+    let release = fx.scratch.join("release");
+    if second.is_none() {
+        std::fs::write(&release, "").expect("released");
+    }
+    let mut runner = fx.spawn(&[name], prefix, group);
     wait_for(&fx.scratch.join("ready"), &mut runner.child);
+    at_ready(&runner);
     runner.signal(first, group);
-    wait_for(&fx.scratch.join("handling"), &mut runner.child);
+    if let Err(missing) = waited(&fx.scratch.join("handling"), &mut runner.child) {
+        std::fs::write(fx.scratch.join("abort"), "").expect("the stand-in is let go");
+        let ended = runner.finish();
+        panic!("{missing}; the tool then ended with {ended:?}");
+    }
     if let Some(second) = second {
         runner.signal(second, group);
         std::thread::sleep(Duration::from_millis(200));
@@ -299,8 +315,8 @@ fn signal_run(
             matches!(runner.child.try_wait(), Ok(None)),
             "the tool exited before the stand-in finished"
         );
+        std::fs::write(&release, "").expect("released");
     }
-    std::fs::write(fx.scratch.join("release"), "").expect("released");
     let ended = runner.finish();
     let terminated =
         std::fs::read_to_string(fx.scratch.join("terminated")).expect("the stand-in ended");
@@ -315,7 +331,7 @@ fn signal_run(
 }
 
 fn reset_markers(fx: &Fixture) {
-    for marker in ["ready", "handling", "release", "terminated"] {
+    for marker in ["ready", "handling", "release", "terminated", "abort"] {
         let _ = std::fs::remove_file(fx.scratch.join(marker));
     }
     let _ = std::fs::remove_dir_all(&fx.work);
@@ -331,7 +347,7 @@ fn a_signal_stops_the_sweep_and_removes_the_worktrees() {
         (libc::SIGTERM, libc::SIGINT),
     ] {
         reset_markers(&fx);
-        let (code, err) = signal_run(&mut fx, "p-hang", first, Some(second), false);
+        let (code, err) = signal_run(&mut fx, "p-hang", (first, Some(second)), false, &[], |_| {});
         assert_eq!(code, 128 + first, "{err}");
     }
 }
@@ -343,9 +359,10 @@ fn a_signal_during_the_build_removes_its_target_and_worktree() {
     let (code, err) = signal_run(
         &mut fx,
         "p-hangbuild",
-        libc::SIGTERM,
-        Some(libc::SIGHUP),
+        (libc::SIGTERM, Some(libc::SIGHUP)),
         false,
+        &[],
+        |_| {},
     );
     assert_eq!(code, 128 + libc::SIGTERM, "{err}");
     assert!(!fx.work.join("plants/p-hangbuild/target").exists());
@@ -357,7 +374,7 @@ fn a_signal_during_the_build_removes_its_target_and_worktree() {
 fn a_signal_during_confirm_or_a_seed_check_ends_the_run() {
     for name in ["p-hangconfirm", "p-hangseed"] {
         let mut fx = Fixture::new();
-        let (code, err) = signal_run(&mut fx, name, libc::SIGTERM, None, false);
+        let (code, err) = signal_run(&mut fx, name, (libc::SIGTERM, None), false, &[], |_| {});
         assert_eq!(code, 128 + libc::SIGTERM, "{name}: {err}");
     }
 }
@@ -367,10 +384,30 @@ fn a_signal_during_confirm_or_a_seed_check_ends_the_run() {
 #[test]
 fn a_signal_to_the_group_during_a_proof_rerun_reaches_the_proof_only_through_the_runner() {
     let mut fx = Fixture::new();
-    let (code, err) = signal_run(&mut fx, "p-hangproof", libc::SIGHUP, None, true);
+    let (code, err) = signal_run(
+        &mut fx,
+        "p-hangproof",
+        (libc::SIGHUP, None),
+        true,
+        &[],
+        |_| {},
+    );
     assert_eq!(code, 128 + libc::SIGHUP, "{err}");
     assert!(!fx.work.join("proof/target").exists());
     assert!(!fx.work.join("proof/tree").exists());
+    let out = std::fs::read_to_string(fx.work.join("proof/plant-p-hangproof.out"))
+        .expect("the rerun's log reads");
+    assert_eq!(out.trim_end(), "interruption: interrupted by signal 15");
+    let sessions: Vec<(String, String)> = fx
+        .proof_log()
+        .iter()
+        .map(|line| (text_of(&line[0]), text_of(&line[5])))
+        .collect();
+    assert_eq!(
+        sessions,
+        [("base", "true"), ("hangproof", "true")]
+            .map(|(mode, led)| (mode.to_owned(), led.to_owned()))
+    );
 }
 
 /// A tool started with SIGTERM blocked still takes it once its handlers stand: the handlers' install
@@ -406,6 +443,75 @@ fn a_sigterm_inherited_as_blocked_is_taken_once_the_handlers_stand() {
     assert_eq!(fx.state(), before);
 }
 
+fn ignored_by(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("the status reads");
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status names the ignored signals");
+    u64::from_str_radix(mask.trim(), 16).expect("a SigIgn mask is hexadecimal")
+}
+
+fn bit(signal: i32) -> u64 {
+    1 << (signal - 1)
+}
+
+/// A runner that inherits SIGTERM as ignored keeps that ignore and still stops a proof rerun: the
+/// rerun's tool starts with SIGTERM at its default action, so the SIGTERM the runner sends it on a
+/// SIGHUP reaches the tool, which stops the held test with SIGTERM.
+#[test]
+fn a_proof_rerun_takes_the_runner_s_sigterm_where_the_runner_inherited_it_as_ignored() {
+    let mut fx = Fixture::new();
+    let mut kept = None;
+    let (code, err) = signal_run(
+        &mut fx,
+        "p-hangproof",
+        (libc::SIGHUP, None),
+        false,
+        &["sh", "-c", "trap '' TERM; exec \"$@\"", "sh"],
+        |runner| kept = Some(ignored_by(runner.child.id()) & bit(libc::SIGTERM)),
+    );
+    assert_eq!(code, 128 + libc::SIGHUP, "{err}");
+    assert_eq!(
+        kept,
+        Some(bit(libc::SIGTERM)),
+        "the runner keeps its inherited ignore of SIGTERM"
+    );
+}
+
+/// Where the runner inherits SIGINT, SIGTERM and SIGHUP as ignored, each Cargo of a proof rerun starts
+/// with only SIGHUP ignored among the three. Each `campaign` command runs in the runner's session and
+/// keeps all three signals ignored.
+#[test]
+fn the_proof_rerun_alone_starts_with_sigint_and_sigterm_at_their_defaults() {
+    let mut fx = Fixture::new();
+    fx.stock(&["p-miss"]);
+    let (code, err) = fx
+        .spawn_with(
+            &["p-miss"],
+            &["sh", "-c", "trap '' INT TERM HUP; exec \"$@\"", "sh"],
+            false,
+            |command| {
+                command.env(TRACES, "1");
+            },
+        )
+        .finish();
+    assert_eq!(code, 0, "{err}");
+    let three = bit(libc::SIGINT) | bit(libc::SIGTERM) | bit(libc::SIGHUP);
+    let masks = |who: &str| -> Vec<u64> {
+        fx.lines("signal-masks")
+            .iter()
+            .filter_map(|line| line.strip_prefix(who)?.strip_prefix(' '))
+            .map(|mask| {
+                u64::from_str_radix(mask, 16).expect("a SigIgn mask is hexadecimal") & three
+            })
+            .collect()
+    };
+    assert_eq!(masks("cargo"), [bit(libc::SIGHUP); 2]);
+    let campaign = masks("campaign");
+    assert!(!campaign.is_empty(), "the plant reaches a campaign command");
+    assert!(campaign.iter().all(|mask| *mask == three), "{campaign:?}");
+}
 /// A SIGHUP the tool inherits as ignored stays ignored; a later SIGTERM ends the run.
 #[test]
 fn a_sighup_inherited_as_ignored_stays_ignored() {
@@ -433,8 +539,9 @@ fn a_sighup_inherited_as_ignored_stays_ignored() {
     assert_eq!(fx.state(), before);
 }
 
-/// The stand-ins of `campaign` and of the head's helper log the `GIT_NO_REPLACE_OBJECTS` each call
-/// sees, and the case's environment leaves it unset, so a line `1` a call is the run's own setting.
+/// The stand-ins of `campaign` and of each proof rerun's `cargo metadata` log the
+/// `GIT_NO_REPLACE_OBJECTS` each call sees, and the case's environment leaves it unset, so a line `1`
+/// a call is the run's own setting.
 #[test]
 fn every_child_is_given_no_replacement_objects() {
     let mut fx = Fixture::new();
@@ -442,7 +549,7 @@ fn every_child_is_given_no_replacement_objects() {
     assert_eq!(done.code, 0, "{}", done.stderr);
     let calls = [
         ("campaign", fx.calls(&[]).len()),
-        ("python3", fx.proof_log().len()),
+        ("cargo", fx.proof_log().len()),
     ];
     for (role, count) in calls {
         let seen = std::fs::read_to_string(fx.scratch.join(format!("{role}-no-replace")))
