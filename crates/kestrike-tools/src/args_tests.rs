@@ -319,14 +319,44 @@ fn a_repeated_name_is_refused() {
     table(&[HELP, value(&["--base"], any), value(&["--base"], any)]);
 }
 
+/// Python 3.9.25's `argparse` with `add_help=False`, the positional `runbook` and `--dry-run` gives
+/// these errors in priority order: it reports a missing `runbook` first; otherwise it reports `-h`
+/// and `--help` before `--` as unrecognized arguments. After `--`, `argparse` accepts either help
+/// name as `runbook`.
 #[test]
-#[should_panic(expected = "the table holds one help row")]
-fn a_table_without_a_help_row_is_refused() {
-    table(&[value(&["--base"], any)]);
+fn a_table_without_a_help_row_reads_the_help_names_as_unrecognized_arguments() {
+    const DRY: Opt = Opt {
+        names: &["--dry-run"],
+        kind: Kind::Flag,
+    };
+    let table = [POSITIONAL, DRY];
+    for (args, message) in [
+        (&["a", "-h"][..], "unrecognized arguments: -h"),
+        (&["-h", "a"], "unrecognized arguments: -h"),
+        (&["a", "--help"], "unrecognized arguments: --help"),
+        (&["a", "--dry-run", "-h"], "unrecognized arguments: -h"),
+        (&["a", "-h", "--help"], "unrecognized arguments: -h --help"),
+        (&["-h"], "the following arguments are required: runbook"),
+        (&["--help"], "the following arguments are required: runbook"),
+        (
+            &["--dry-run", "-h"],
+            "the following arguments are required: runbook",
+        ),
+    ] {
+        assert_eq!(positional(&table, args), refused(message), "{args:?}");
+    }
+    for (args, runbook) in [(&["--", "-h"][..], "-h"), (&["--", "--help"], "--help")] {
+        let parsed = positional(&table, args);
+        assert_eq!(
+            taken(&parsed, "runbook"),
+            Some(OsString::from(runbook)),
+            "{args:?}"
+        );
+    }
 }
 
 #[test]
-#[should_panic(expected = "the table holds one help row")]
+#[should_panic(expected = "the table holds at most one help row")]
 fn a_table_with_two_help_rows_is_refused() {
     table(&[
         HELP,
@@ -1159,7 +1189,30 @@ fn two_positional_rows_take_the_values_argparse_gives_them_in_the_tables_order()
             &["a", "--dry-run", "b", "--", "c"],
             "unrecognized arguments: c",
         ),
+        (&["a", "--", "--", "b"], "unrecognized arguments: b"),
+        (&["a", "--", "--", "--"], "unrecognized arguments: --"),
+        (&["--", "--"], "the following arguments are required: path"),
     ] {
         assert_eq!(positional(&table, args), refused(message), "{args:?}");
     }
+    // Python 3.9.25 gives the row `path` the empty list `[]` on each of these lines.
+    for (args, runbook) in [
+        (&["a", "--", "--"][..], "a"),
+        (&["--", "a", "--"], "a"),
+        (&["--", "--", "--"], "--"),
+        (&["--", "-h", "--"], "-h"),
+        (&["--dry-run", "a", "--", "--"], "a"),
+    ] {
+        let Parsed::Run(values) = positional(&table, args) else {
+            panic!("{args:?} is read");
+        };
+        assert_eq!(values.get("runbook"), Some(OsStr::new(runbook)), "{args:?}");
+        assert_eq!(values.all("path"), [OsString::new(); 0], "{args:?}");
+        assert_eq!(values.get("path"), None, "{args:?}");
+    }
+    // The first `--` ends option parsing; `path` takes the final `--` as its value.
+    let parsed = positional(&table, &["a", "--dry-run", "--", "--"]);
+    let values = (taken(&parsed, "runbook"), taken(&parsed, "path"));
+    let expected = (Some(OsString::from("a")), Some(OsString::from("--")));
+    assert_eq!(values, expected);
 }

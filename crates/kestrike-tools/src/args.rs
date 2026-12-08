@@ -75,7 +75,10 @@ pub enum Kind {
     /// A required argument that the command line gives by its position. Its row lists one name, which
     /// opens with a byte other than a dash and which [`Values::get`] looks the value up by. Each such
     /// row, in the table's order, takes the first leftover argument that reads as a value, and one
-    /// `--` directly before or behind that argument leaves the leftovers.
+    /// `--` directly before or behind that argument leaves the leftovers. A row that takes a `--`
+    /// which stands behind the `--` that ends the options, once that ending `--` has left the
+    /// leftovers, receives an empty list, matching Python 3.9's `argparse`: [`Values::all`] returns
+    /// an empty slice, and the row satisfies the positional requirement.
     Positional,
 }
 
@@ -90,8 +93,9 @@ pub struct Values(Vec<(&'static [&'static str], Vec<OsString>)>);
 
 impl Values {
     /// Returns the value the command line gave for the row that lists `name`, `None` when the command
-    /// line left the option out; any of a row's names selects it. A required option's value and a
-    /// [`Kind::Positional`] row's value are `Some`.
+    /// line left the option out; any of a row's names selects it. A required option's value is `Some`.
+    /// For a [`Kind::Positional`] row, `get` returns `None` if the row received an empty list and
+    /// `Some` otherwise.
     /// It is the last entry of [`Values::all`]: the last value for a [`Kind::Repeated`] or [`Kind::Many`]
     /// row, whose every value `all` returns, and the empty value for a [`Kind::Flag`] row that appeared,
     /// whose presence [`Values::flag`] tells.
@@ -198,14 +202,15 @@ impl<'t> Reader<'t> {
     /// `tool` and `usage` open each refusal of code 2, which writes `usage`, a newline, then
     /// `<tool>: error: <message>`; `help` is returned unchanged in [`Parsed::Help`]. With
     /// [`Prefixes::Select`], a unique prefix of a long name selects its row; an exact long name and the `-h`
-    /// cluster rules apply whatever `prefixes` says.
+    /// cluster rules apply whatever `prefixes` says. In a table without a `Kind::Help` row, `-h`
+    /// remains unrecognized, and `--help` follows the ordinary long-name rules.
     ///
     /// # Panics
     ///
     /// `new` panics on any violation of these requirements: each row lists at least one name; each option
     /// name starts with `-`, spans at least two bytes, differs from `--`, and occurs exactly once in the
     /// table; a `Kind::Positional` row lists one name, which is not empty, opens with no dash and occurs
-    /// once in the table; the table holds exactly one
+    /// once in the table; the table holds at most one
     /// `Kind::Help` row; `-h`, permitted on the help row alone, is the only short name.
     pub fn new(
         tool: &'t str,
@@ -250,7 +255,7 @@ impl<'t> Reader<'t> {
             .iter()
             .filter(|option| matches!(option.kind, Kind::Help))
             .collect();
-        assert!(helps.len() == 1, "the table holds one help row");
+        assert!(helps.len() <= 1, "the table holds at most one help row");
         for option in options {
             for name in option.names {
                 let short = !name.starts_with("--") && !matches!(option.kind, Kind::Positional);
@@ -299,8 +304,9 @@ impl<'t> Reader<'t> {
     /// `parse_known` reads `args` as [`Reader::parse`] does and returns the leftover arguments, in
     /// command-line order, beside the values. Each `Kind::Positional` row, in the table's order, takes
     /// the first leftover that reads as a value, and the `--` that ends the options leaves the
-    /// leftovers where it stands directly before or behind that value; an empty positional row joins
-    /// the refusal of the required options at its place in the table.
+    /// leftovers where it stands directly before or behind that value. A row that takes a `--` once
+    /// the ending `--` has left the leftovers receives an empty list. A row that no leftover fills
+    /// joins the refusal of the required options at its place in the table.
     pub fn parse_known(&self, args: &[OsString]) -> Parsed<(Values, Vec<OsString>)> {
         let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
         let mut kinds = Vec::with_capacity(args.len());
@@ -407,6 +413,7 @@ impl<'t> Reader<'t> {
             kept.push(value.to_owned());
         }
         let positional = |option: &Opt| matches!(option.kind, Kind::Positional);
+        let mut filled = vec![false; self.options.len()];
         for row in (0..self.options.len()).filter(|&row| positional(&self.options[row])) {
             let taken = extras
                 .iter()
@@ -415,21 +422,26 @@ impl<'t> Reader<'t> {
             let Some(taken) = taken else {
                 break;
             };
-            values[row].push(OsStr::from_bytes(args[taken]).to_owned());
             let beside = |at: usize| at + 1 == taken || taken + 1 == at;
-            extras.retain(|&at| at != taken && !(Some(at) == ended && beside(at)));
+            let ending = |at: usize| Some(at) == ended && beside(at);
+            // `argparse` strips the first `--` of the arguments a row takes: the ending `--` where it
+            // stands beside the value, and otherwise a value that is itself `--`.
+            if extras.iter().any(|&at| ending(at)) || args[taken] != b"--" {
+                values[row].push(OsStr::from_bytes(args[taken]).to_owned());
+            }
+            filled[row] = true;
+            extras.retain(|&at| at != taken && !ending(at));
         }
         let missing: Vec<String> = self
             .options
             .iter()
-            .zip(&values)
-            .filter(|(option, value)| {
-                matches!(
-                    option.kind,
-                    Kind::Value { required: true, .. }
-                        | Kind::Many { required: true, .. }
-                        | Kind::Positional
-                ) && value.is_empty()
+            .zip(values.iter().zip(&filled))
+            .filter(|(option, (value, filled))| match option.kind {
+                Kind::Value { required: true, .. } | Kind::Many { required: true, .. } => {
+                    value.is_empty()
+                }
+                Kind::Positional => !**filled,
+                _ => false,
             })
             .map(|(option, _)| option.name())
             .collect();

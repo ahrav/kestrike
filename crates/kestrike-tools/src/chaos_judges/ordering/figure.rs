@@ -27,7 +27,7 @@ use super::super::core::{
     BROKEN, Code, Evidence, Family, HELD, INCOMPLETE, INVALID, Section, Verdict, minimum, recorded,
     recorded_exit,
 };
-use super::bound::{Rounding, ceiling, floored, lower_bound, percent, written};
+use super::bound::{Rounding, ceiling, floored, lower_bound, percent, written, yardstick};
 use super::records::{self, NO_EFFECT, listed};
 
 const WITNESSED: &str = "each planted ordering control caught";
@@ -117,7 +117,7 @@ fn confidence_of(row: &Object) -> Result<f64, Verdict> {
 struct Line {
     control: String,
     depth: u64,
-    n: u64,
+    n: Count,
     k: Count,
     runs: u64,
     caught: u64,
@@ -144,7 +144,7 @@ impl Line {
         line.insert("control", text_of(&self.control));
         for (key, count) in [
             ("depth", self.depth.into()),
-            ("n", self.n.into()),
+            ("n", self.n.integer()),
             ("k", self.k.integer()),
             ("runs", self.runs.into()),
         ] {
@@ -263,8 +263,14 @@ fn measured(
     }
     let other = total(&others);
     let suspects = count(entry, "suspects", &what)?;
-    // A sum past the digits a detail prints lies above the runs, so the detail below would print it.
-    let other = other.printed()?;
+    // A sum past the digits Python converts lies above the runs, and the script's detail of the
+    // unaccounted runs raises this error while it writes the sum.
+    let Some(other) = other.exact() else {
+        return Err(fault(
+            "ValueError: Exceeds the limit (4300) for integer string conversion; use \
+             sys.set_int_max_str_digits() to increase the limit",
+        ));
+    };
     let accounted = match [&caught, &missed, &no_effect, other].map(Count::narrow) {
         [Some(caught), Some(missed), Some(no_effect), Some(other)] => {
             let ended = [caught, missed, no_effect, other];
@@ -295,17 +301,8 @@ fn measured(
         );
         return Err(Verdict::new(INVALID, text!(id, tail)));
     };
-    // A product up to 2^53 is a float exactly, so its reciprocal is rounded once.
-    let orders = n
-        .narrow()
-        .and_then(|n| (1..depth).try_fold(n, |orders, _| orders.checked_mul(k.narrow()?)));
-    let Some((n, orders)) = n.narrow().zip(orders.filter(|&orders| orders <= 1 << 53)) else {
-        let id = named(held(row, "id"));
-        let tail = format!(
-            ": threshold.{control}.n and k give more than 2^53 orders, past the yardstick's arithmetic"
-        );
-        return Err(Verdict::new(INVALID, text!(id, tail)));
-    };
+    let reciprocal = yardstick(&n.to_string(), &k.to_string(), depth)
+        .map_err(|_| fault("the allocator grants no memory for the yardstick's integers"))?;
     let sampled = runs > 0 && unaccounted == 0;
     let not_found = (sampled && caught == 0).then(|| {
         let (ceiling, percent) = (ceiling(confidence), percent(confidence));
@@ -334,7 +331,7 @@ fn measured(
         eligible,
         sampled,
         confidence: written(confidence, Rounding::Down),
-        yardstick: written(1.0 / orders as f64, Rounding::Nearest),
+        yardstick: written(reciprocal, Rounding::Nearest),
         not_found,
     })
 }
