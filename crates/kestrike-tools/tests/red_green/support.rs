@@ -64,6 +64,8 @@ pub const MAKE_TEMP: &str = "RED_GREEN_MAKE_TEMP";
 pub const SPAWN: &str = "RED_GREEN_SPAWN";
 /// The file to which the role's `signal` start appends the runner's process ID.
 pub const SPAWNED: &str = "RED_GREEN_SPAWNED";
+/// The program the role's legs start in the place of the built binary.
+pub const PROGRAM: &str = "RED_GREEN_PROGRAM";
 
 /// `RECORD` is shell text for a stand-in Git. It appends the call as one line to `git_calls` in the
 /// state directory: the subcommand and its operands joined by spaces, after the leading `-C DIR` and
@@ -76,7 +78,7 @@ pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// The checkout whose `scripts/` holds the real runner and selector.
+/// The checkout that holds this test executable's sources, the top a run is given by default.
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -85,9 +87,9 @@ pub fn root() -> PathBuf {
 }
 
 /// The role runs the tool in a process of its own: the file [`ARGS`] names holds the top and the tool's
-/// arguments, each ended by a NUL, and the variables [`UID`], [`RUN_NAME`], [`MADE`], [`MAKE_TEMP`] and
-/// [`SPAWN`] set its facts. The wrapper hands the caller's standard output over as descriptor 3 while
-/// libtest writes its own output to `/dev/null`.
+/// arguments, each ended by a NUL, and the variables [`UID`], [`RUN_NAME`], [`MADE`], [`MAKE_TEMP`],
+/// [`SPAWN`] and [`PROGRAM`] set its facts. The wrapper hands the caller's standard output over as
+/// descriptor 3 while libtest writes its own output to `/dev/null`.
 #[test]
 fn role() {
     if started_by_shell(ROLE).is_none() {
@@ -150,10 +152,12 @@ fn role() {
         }
         _ => command.spawn(),
     };
+    let program = std::env::var_os(PROGRAM).map_or_else(|| PathBuf::from(BINARY), PathBuf::from);
     let facts = Facts {
         uid,
         run_name: std::env::var_os(RUN_NAME),
         make_temp: &maker,
+        program: &program,
         spawn: &spawner,
         interrupt: &INTERRUPT,
     };
@@ -749,6 +753,12 @@ impl Fixture {
     /// output streams read by threads of their own.
     pub fn spawn_tool(&self, call: &Call) -> Running {
         self.launch(self.start_tool(call), &[], false)
+    }
+
+    /// `spawn` starts `call` in the role with an empty standard input and both output streams read by
+    /// threads of their own.
+    pub fn spawn(&self, call: &Call) -> Running {
+        self.launch(self.start(call), &[], false)
     }
 
     /// `spawn_tool_after` starts the command of [`Fixture::start_tool_after`] with an empty standard
