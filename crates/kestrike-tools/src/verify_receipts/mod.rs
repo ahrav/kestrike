@@ -15,7 +15,11 @@ mod checker;
 mod completion;
 mod contract;
 mod controls;
+#[cfg(target_os = "linux")]
+mod credit;
 mod entry;
+#[cfg(target_os = "linux")]
+mod envelope;
 mod evidence;
 mod fault;
 mod fuzz;
@@ -59,7 +63,16 @@ pub use contract::{
     names_record,
 };
 pub use controls::{control_gaps, control_runs};
+#[cfg(target_os = "linux")]
+pub use credit::{
+    CheckerAnswers, Lane, Refused, UnheldGap, Workspace, blocked_lines, credit, credited_modules,
+};
 pub use entry::{run, serve};
+#[cfg(target_os = "linux")]
+pub use envelope::{
+    basis_gaps, console_gaps, envelope_gaps, guest_gaps, lineage_gaps, namespace_ids,
+    qualification_gaps, required_controls,
+};
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
 pub use histories::history_names;
