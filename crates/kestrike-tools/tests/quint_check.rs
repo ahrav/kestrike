@@ -114,8 +114,10 @@ fn ended(mut child: Child, dir: &Path) -> Outcome {
             let pid = libc::pid_t::try_from(child.id()).expect("a process id");
             // SAFETY: `kill` takes two integers; `child` stands unreaped with this thread its one
             // waiter, so `-pid` names the group it leads.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
+            let killed = unsafe { libc::kill(-pid, libc::SIGKILL) };
+            let error = std::io::Error::last_os_error();
             let _ = child.wait();
+            assert_eq!(killed, 0, "the run's group takes SIGKILL: {error}");
             panic!("the run ends within {WITHIN:?}");
         }
         std::thread::sleep(Duration::from_millis(10));
