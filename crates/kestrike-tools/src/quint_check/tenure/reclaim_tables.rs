@@ -2,8 +2,9 @@
 
 use std::sync::LazyLock;
 
-use super::reclaim::position;
-use super::*;
+use super::head::{CONFIRMED, NAMED, TENURE_CHECK, arm};
+use super::reclaim::*;
+use super::runs::EMAX_FOUR;
 
 /// A run's name, its recipe, the end its last state must satisfy, and its model edits in order.
 pub type ReclaimRun = (
@@ -20,7 +21,6 @@ pub type ReclaimMutant = (
     Vec<(String, String)>,
 );
 
-/// The reclaim runs in the script's order.
 #[rustfmt::skip]
 pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
     ("fourthAttachTakesOver", [
@@ -318,7 +318,6 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
     ), processes(5)),
 ]);
 
-/// The reclaim mutants in the script's order.
 #[rustfmt::skip]
 pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
     ("reclaim-end-drops-pair", "EndOrder", ENDED_PREDECESSOR.clone(), vec![

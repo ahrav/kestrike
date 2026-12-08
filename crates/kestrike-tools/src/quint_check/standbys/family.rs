@@ -6,7 +6,7 @@ use super::reduce::{Names, instance, model};
 use super::roots::{CONSTANT_BINDINGS, CONSTANTS};
 use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
-use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, forms};
+use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, Traces, forms};
 
 pub(super) const REPLAY_TEST: &str =
     "failover::reconcile_tests::standbys_replay::generated_standbys_traces_replay";
@@ -19,7 +19,7 @@ pub(in crate::quint_check) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: true,
+    binds_traces: Traces::Pending,
 };
 
 pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {

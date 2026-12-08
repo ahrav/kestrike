@@ -8,7 +8,7 @@ use super::head::CONSTANTS;
 use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
 use crate::quint_check::standbys::reduce::{Names, instance, model};
-use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, forms};
+use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, Traces, forms};
 
 pub(super) const REPLAY_TEST: &str =
     "failover::tenure_replay_tests::generated_tenure_traces_replay";
@@ -22,7 +22,7 @@ pub(in crate::quint_check) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: true,
+    binds_traces: Traces::Pending,
 };
 
 pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {

@@ -134,8 +134,8 @@ pub(super) static RUNS: LazyLock<Vec<RunRow>> = LazyLock::new(|| vec![
     ("stormOwnerOfTwo", chain(&[&STORM_CLAIMED, &attach(0, 1, 3), &designate(0, 1, 3), &op(1, "reserve", 2, 4, 2)]),
         r#"ev.res == "full" and procs.get(1).ss == 0 and st.census.get(1).ver == 2 and listed(st.census.get(1)) == 2 and st.shards.get(1).standby == 3 and st.shards.get(3).standby == 1 and st.shards.get(2).standby == 0"#,
         &[(7, r#"ev.note == "movedFromOwner""#), (20, r#"ev.res == "designated""#)], Some(S3.clone())),
-    // The housekeeping release runs before the re-reservation: shard 2 takes the slot shard 1's
-    // takeover freed, and the cap refuses shard 1.
+    // The housekeeping release runs before the re-reservation: shard 2 takes a slot, and the cap
+    // refuses shard 1.
     ("slotTakenAfterTakeover", chain(&[&STORM_FREED, &reserve(1, 2, 4), &op(0, "reserve", 1, 3, 2)]),
         r#"ev.res == "full" and procs.get(0).ss == 0 and st.census.get(1).ver == 3 and st.census.get(1).slots.get(2).on and not(st.census.get(1).slots.get(1).on)"#,
         &[(7, r#"ev.res == "released""#), (11, r#"ev.note == "newEntry""#)], Some(S3.clone())),
@@ -266,8 +266,6 @@ pub(super) static MUTANTS: LazyLock<Vec<MutantRecipeRow>> = LazyLock::new(|| vec
         Some(S2H.clone())),
     ("pending-uncounted", "HostAttachmentsWithinLimit", chain(&[&CLAIMED, &reserve(1, 2, 3)]), PENDING_UNCOUNTED,
         Some(S2H.clone())),
-    // Reconciler 0 holds the census write of shard 1's reservation for host 3; an attachment
-    // outside the census takes a slot on host 3 before the held census write lands.
     ("occupy-during-held-reservation", "HostAttachmentsWithinLimit", chain(&[&LOST_1, &acts(&["takeover(1)"]),
         &op(0, "reserve", 1, 3, 2), &acts(&[r#"unknown(0, "hold")"#, "occupy(3)", "deliver"])]), &[OCCUPY_HELD],
         Some(S2H.clone())),

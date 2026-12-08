@@ -6,7 +6,7 @@ use crate::quint_check::case_tests::{
     array, count, fields, object, pairs, projection, settings, text, texts,
 };
 use crate::quint_check::recorded_tests::{blobs, rows};
-use crate::quint_check::{Case, Depth, Projection, Settings, projection_cases};
+use crate::quint_check::{Case, Depth, Mutant, Projection, Settings, projection_cases};
 use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("roots_recorded.json");
@@ -26,6 +26,7 @@ static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
             (text(row.get("name").unwrap()).into(), value)
         })
         .collect();
+    assert_eq!(tables.len(), 65);
     for (at, (name, _)) in tables.iter().enumerate() {
         assert!(
             tables[..at].iter().all(|(before, _)| before != name),
@@ -173,6 +174,24 @@ fn same(rust: &Projection, recorded: &Value) {
         text(object(raw).get("BOUND").unwrap())
     );
     assert_eq!(format!("{rust:?}"), format!("{:?}", projection(recorded)));
+    let mutants: Vec<Mutant> = object(object(recorded).get("mutants").unwrap())
+        .iter()
+        .map(|(name, mutant)| {
+            let [property, witness, changes] = array(mutant) else {
+                panic!("bad mutant: {mutant:?}")
+            };
+            Mutant {
+                name: name.to_str().unwrap().into(),
+                property: text(property).into(),
+                witness: text(witness).into(),
+                mutations: pairs(changes),
+            }
+        })
+        .collect();
+    assert_eq!(
+        format!("{:?}", rust.mutants),
+        format!("Mutants({mutants:?})")
+    );
 }
 
 fn hold_cases(cases: &[Case], recorded: &[Value]) {
@@ -193,6 +212,18 @@ fn hold_cases(cases: &[Case], recorded: &[Value]) {
 
 fn number(value: &Value) -> u32 {
     count(value).unwrap().to_string().parse().unwrap()
+}
+
+fn op_row(args: &[Value], value: &Value) -> Result<Vec<String>, String> {
+    let recorded = array(value).len();
+    let requests = number(&args[4]) as usize;
+    if recorded.checked_sub(1) != Some(requests) {
+        return Err(format!(
+            "op{args:?} records {recorded} actions for {requests} requests"
+        ));
+    }
+    let n = |at: usize| number(&args[at]);
+    Ok(op(n(0), text(&args[1]), n(2), n(3), requests))
 }
 
 fn builders(name: &str) -> Vec<Object> {
@@ -271,7 +302,7 @@ fn each_builder_gives_the_recorded_actions_for_every_argument_list_the_family_ca
             assert_eq!(args.len(), arity, "{builder}{args:?}");
             let n = |at: usize| number(&args[at]);
             let actions = match builder {
-                "op" => op(n(0), text(&args[1]), n(2), n(3), n(4) as usize),
+                "op" => op_row(args, row.get("value").unwrap()).unwrap(),
                 "reserve" => reserve(n(0), n(1), n(2)),
                 "designate" => designate(n(0), n(1), n(2)),
                 "release" => release(n(0), n(1)),
@@ -297,13 +328,8 @@ fn a_root_takes_six_steps_no_mutants_and_no_settings_where_none_is_given() {
         .map(|row| {
             let args = object(row.get("args").unwrap());
             let empty = array(args.get("prefix").unwrap()).is_empty();
-            ["mutants", "settings", "steps"]
-                .map(|key| args.get(key).is_some())
-                .into_iter()
-                .chain([empty])
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap()
+            let given = |key| args.get(key).is_some();
+            [given("mutants"), given("settings"), given("steps"), empty]
         })
         .collect();
     assert_eq!(
@@ -357,6 +383,7 @@ fn a_root_takes_six_steps_no_mutants_and_no_settings_where_none_is_given() {
         let instance = args.get("settings").map(settings);
         let steps = args.get("steps").map(|steps| number(steps) as usize);
         let prefix = texts(args.get("prefix").unwrap());
+        assert!(prefix.len() <= 2 && witnesses.len() <= 2 && mutants.len() <= 2);
         let made = root(prefix, &witnesses, &mutants, instance.as_ref(), steps);
         same(&made, row.get("value").unwrap());
         let cases = projection_cases("standbys", "made", &made).unwrap();
@@ -371,10 +398,7 @@ fn an_overlay_keeps_its_base_order_replaces_a_name_in_place_and_appends_a_new_on
     let [base, over] = array(rows[0].get("args").unwrap()) else {
         panic!("an overlay takes two maps")
     };
-    let over: Vec<(String, String)> = object(over)
-        .iter()
-        .map(|(name, value)| (name.to_str().unwrap().into(), text(value).into()))
-        .collect();
+    let over = entries(over);
     let over: Vec<(&str, &str)> = over.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let base = settings(base);
     let position = |name: &str| base.entries().iter().position(|(key, _)| key == name);
@@ -388,7 +412,7 @@ fn an_overlay_keeps_its_base_order_replaces_a_name_in_place_and_appends_a_new_on
         .collect();
     assert!(!replaced.is_empty() && !appended.is_empty(), "{over:?}");
     let made = overlay(&base, &over);
-    assert_eq!(made, settings(rows[0].get("value").unwrap()));
+    assert_eq!(made.entries(), entries(rows[0].get("value").unwrap()));
     assert_eq!(made.entries().len(), 3);
     for (at, name, text) in replaced {
         assert_ne!(base.entries()[at].1, text, "{name}");
@@ -432,13 +456,15 @@ fn the_roots_give_27_safety_74_reach_and_21_mutant_cases() {
 #[test]
 fn a_roots_bound_is_the_exact_sum_of_its_prefix_length_and_its_steps() {
     let made = root(vec!["crash(0)".into()], &[], &[], None, Some(usize::MAX));
-    let exact = (u128::from(u64::MAX) + 1).to_string();
-    assert_eq!(usize::BITS, 64);
-    assert_eq!(made.settings.bound(), exact);
+    let exact = usize::MAX as u128 + 1;
+    assert_eq!(made.settings.bound(), exact.to_string());
     assert_eq!(
         made.settings.settings().entries(),
-        [("BOUND".into(), exact)]
+        [("BOUND".into(), exact.to_string())]
     );
+    let cases = projection_cases("standbys", "wide", &made).unwrap();
+    let depth = cases[0].fields().depth.as_ref().unwrap();
+    assert_eq!(depth.as_str(), (exact + 1).to_string());
 }
 
 /// `op` panics with `capacity overflow` when the requested action list
@@ -447,4 +473,47 @@ fn a_roots_bound_is_the_exact_sum_of_its_prefix_length_and_its_steps() {
 #[should_panic(expected = "capacity overflow")]
 fn an_op_with_more_requests_than_a_list_can_hold_fails_on_its_capacity() {
     op(0, "reserve", 1, 2, usize::MAX);
+}
+
+#[test]
+fn a_root_replaces_a_bound_its_instance_holds_in_place() {
+    let instance = overlay(
+        &Settings::default(),
+        &[("CAP", "2"), ("BOUND", "1"), ("ROLES", "3")],
+    );
+    let made = root(
+        vec!["crash(0)".into()],
+        &["w"],
+        &[],
+        Some(&instance),
+        Some(4),
+    );
+    assert_eq!(
+        made.settings.settings().entries(),
+        [
+            ("CAP".into(), "2".into()),
+            ("BOUND".into(), "5".into()),
+            ("ROLES".into(), "3".into())
+        ]
+    );
+    assert_eq!(made.settings.bound(), "5");
+}
+
+#[test]
+fn an_op_row_whose_request_count_differs_from_its_actions_is_refused_before_op_runs() {
+    let args = |text| array(&crate::json::parse(text).unwrap()).to_vec();
+    let value = |text| crate::json::parse(text).unwrap();
+    let three = args(r#"[0, "reserve", 1, 2, 3]"#);
+    let short = value(r#"["begin(0, \"reserve\", 1, 2)", "request(0)"]"#);
+    assert_eq!(
+        op_row(&three, &short).unwrap_err(),
+        format!("op{three:?} records 2 actions for 3 requests")
+    );
+    assert_eq!(
+        op_row(&three, &value("[]")).unwrap_err(),
+        format!("op{three:?} records 0 actions for 3 requests")
+    );
+    let none = args(r#"[0, "reserve", 1, 2, 0]"#);
+    let begin = value(r#"["begin(0, \"reserve\", 1, 2)"]"#);
+    assert_eq!(op_row(&none, &begin).unwrap(), texts(&begin));
 }

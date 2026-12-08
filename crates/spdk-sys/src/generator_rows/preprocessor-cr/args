@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT_.*|PART_ONE)$
+sh
+-c
+cc -E -P -w -x c - | tr "\n" "\r"

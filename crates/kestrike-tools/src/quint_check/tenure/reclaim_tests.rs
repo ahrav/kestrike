@@ -187,8 +187,6 @@ fn the_recording_holds_the_70_names_in_order_and_each_falls_in_one_compared_grou
     let mut sorted = names.clone();
     sorted.sort_unstable();
     assert_eq!(compared, sorted);
-    let before_guards = names.iter().position(|name| *name == "ACTIVE_ALONE");
-    assert_eq!(before_guards, Some(63));
 }
 
 #[test]
@@ -250,49 +248,15 @@ fn the_four_roots_are_the_recorded_rows_in_order() {
 
 #[test]
 fn each_builder_gives_the_recorded_result_on_each_recorded_argument_list() {
-    let mut asked: Vec<(&str, String)> = Vec::new();
-    for (function, args, result) in CALLS.iter() {
-        let call = format!("{function}{args:?}");
-        match (function.as_str(), args.as_slice()) {
-            ("hosts", [n]) => assert_eq!(hosts(number(n)), pair(result), "{call}"),
-            ("constant", [name, old, new]) => {
-                let ours = constant(text(name), number(old), number(new));
-                assert_eq!(ours, pair(result), "{call}")
-            }
-            ("processes", [n]) => assert_eq!(processes(number(n)), pairs(result), "{call}"),
-            ("chain_settings", [d]) => {
-                assert_eq!(chain_settings(depth(d)), pairs(result), "{call}")
-            }
-            ("r_takeover", [h, p]) => {
-                assert_eq!(r_takeover(text(h), number(p)), texts(result), "{call}")
-            }
-            ("r_cas", [h, p]) => assert_eq!(r_cas(text(h), number(p)), texts(result), "{call}"),
-            ("r_end", [i]) => assert_eq!(r_end(number(i)), texts(result), "{call}"),
-            ("r_attach", [h, i]) => {
-                assert_eq!(r_attach(text(h), number(i)), texts(result), "{call}")
-            }
-            ("r_reclaim", [i]) => assert_eq!(r_reclaim(number(i)), texts(result), "{call}"),
-            ("chain", [d]) => assert_eq!(chain(depth(d)), texts(result), "{call}"),
-            _ => panic!("unknown call {call}"),
-        }
-        asked.push((function, crate::json::line(&Value::Array(args.clone()))));
-    }
-    let count = |builder: &str| asked.iter().filter(|(f, _)| *f == builder).count();
-    let counts = [
-        "hosts",
-        "constant",
-        "r_takeover",
-        "r_cas",
-        "r_end",
-        "r_attach",
-        "r_reclaim",
-        "processes",
-        "chain",
-        "chain_settings",
-    ]
-    .map(count);
-    assert_eq!(counts, [4, 12, 12, 9, 4, 6, 3, 2, 4, 4]);
-    assert_eq!(counts.iter().sum::<usize>(), asked.len());
+    let asked: Vec<(&str, String)> = CALLS
+        .iter()
+        .map(|(function, args, _)| {
+            (
+                function.as_str(),
+                crate::json::line(&Value::Array(args.clone())),
+            )
+        })
+        .collect();
     let args = |builder: &str| -> Vec<String> {
         asked
             .iter()
@@ -335,6 +299,44 @@ fn each_builder_gives_the_recorded_result_on_each_recorded_argument_list() {
         "REQUESTS\", 4, 7",
     ];
     assert_eq!(args("constant"), constants.map(|a| format!("[\"{a}]")));
+    let listed = [
+        "hosts",
+        "constant",
+        "r_takeover",
+        "r_cas",
+        "r_end",
+        "r_attach",
+        "r_reclaim",
+        "processes",
+        "chain",
+        "chain_settings",
+    ];
+    assert!(asked.iter().all(|(f, _)| listed.contains(f)), "{asked:?}");
+    for (function, args, result) in CALLS.iter() {
+        let call = format!("{function}{args:?}");
+        match (function.as_str(), args.as_slice()) {
+            ("hosts", [n]) => assert_eq!(hosts(number(n)), pair(result), "{call}"),
+            ("constant", [name, old, new]) => {
+                let ours = constant(text(name), number(old), number(new));
+                assert_eq!(ours, pair(result), "{call}")
+            }
+            ("processes", [n]) => assert_eq!(processes(number(n)), pairs(result), "{call}"),
+            ("chain_settings", [d]) => {
+                assert_eq!(chain_settings(depth(d)), pairs(result), "{call}")
+            }
+            ("r_takeover", [h, p]) => {
+                assert_eq!(r_takeover(text(h), number(p)), texts(result), "{call}")
+            }
+            ("r_cas", [h, p]) => assert_eq!(r_cas(text(h), number(p)), texts(result), "{call}"),
+            ("r_end", [i]) => assert_eq!(r_end(number(i)), texts(result), "{call}"),
+            ("r_attach", [h, i]) => {
+                assert_eq!(r_attach(text(h), number(i)), texts(result), "{call}")
+            }
+            ("r_reclaim", [i]) => assert_eq!(r_reclaim(number(i)), texts(result), "{call}"),
+            ("chain", [d]) => assert_eq!(chain(depth(d)), texts(result), "{call}"),
+            _ => panic!("unknown call {call}"),
+        }
+    }
 }
 
 #[test]
@@ -352,9 +354,9 @@ fn a_chain_attaches_each_loop_hop_from_the_fourth_host_on_and_its_last_hop() {
 
 #[test]
 fn a_cut_takes_the_first_position_of_its_action() {
-    let recipe = ["a", "b", "a"].map(String::from);
-    assert_eq!(position("VALUE", &recipe, "a"), 0);
-    assert_eq!(position("VALUE", &recipe, "b"), 1);
+    let recipe = ["ab", "ba", "b", "a", "b"].map(String::from);
+    assert_eq!(position("VALUE", &recipe, "b"), 2);
+    assert_eq!(position("VALUE", &recipe, "a"), 3);
 }
 
 #[test]

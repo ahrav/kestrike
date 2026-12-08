@@ -1,6 +1,7 @@
 //! The builders use caller-supplied tables to construct rooted lineage-arm cases and reclaim-schedule cases.
 //! A `Refusal` discards all cases accumulated by the builder.
 
+use crate::fixtures::case::turned;
 use crate::json::Integer;
 use crate::quint_check::{Case, CaseFields, Depth, Expected, Refusal};
 
@@ -18,13 +19,13 @@ pub fn prefixed(prefix: &[String], step: Option<&str>) -> String {
     if prefix.is_empty() {
         return format!("  action prefixed = {step}\n");
     }
-    let picks: String = prefix
-        .iter()
-        .enumerate()
-        .map(|(at, action)| format!("    all {{ turn == {at}, {action} }},\n"))
-        .collect();
+    let actions: Vec<&str> = prefix.iter().map(String::as_str).collect();
+    let picks = turned(Some(&actions));
+    let picks = picks
+        .strip_prefix("  action recipe = ")
+        .expect("turned opens with the action recipe");
+    let prefix_action = format!("  action prefix = {picks}");
     let after = prefix.len();
-    let prefix_action = format!("  action prefix = any {{\n{picks}  }}\n");
     format!(
         "{prefix_action}  action prefixed = any {{ prefix, all {{ turn >= {after}, {step} }} }}\n"
     )
@@ -55,7 +56,7 @@ fn searched(mut f: CaseFields, bound: usize, extra: String) -> CaseFields {
 }
 
 fn passing(mut f: CaseFields, bound: usize) -> Result<Case, Refusal> {
-    f.depth = Some(Depth::from(Integer::from(bound + 1)));
+    f.depth = Some(Depth::after(&Integer::from(bound)));
     Case::try_from(f)
 }
 
@@ -153,10 +154,8 @@ pub fn arm_root_cases(
     Ok(cases)
 }
 
-fn bounded(case: &str, prefix: usize, turns: usize) -> Result<usize, Refusal> {
-    let bound = prefix
-        .checked_add(turns)
-        .filter(|&bound| bound < usize::MAX);
+pub(super) fn bounded(case: &str, prefix: usize, turns: usize) -> Result<usize, Refusal> {
+    let bound = prefix.checked_add(turns);
     bound.ok_or_else(|| Refusal(format!("{case}: its bound overflows")))
 }
 
@@ -374,8 +373,8 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         ("takeoverChainDepthFive", 5, "three-rounds", 3),
         ("ownerLostTwiceThenStandbyLost", 4, "two-rounds", 2),
     ];
-    for (name, depth, control, rounds) in closures {
-        let at = format!("tenure-run-{name}-{control}");
+    for (name, depth, suffix, rounds) in closures {
+        let at = format!("tenure-run-{name}-{suffix}");
         let recipe = but_last(&run(runs, &at, name)?.1);
         let fold = (
             "1.to(REQUESTS).fold(".to_owned(),
@@ -422,10 +421,10 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
     ))?);
 
     let bounds = [
-        ("witnessFourthEntry", "takenOver", true),
-        ("witnessFourthAttach", "ended", false),
+        ("witnessFourthEntry", "takenOver", Some(NO_END)),
+        ("witnessFourthAttach", "ended", None),
     ];
-    for (witness, root_name, unended) in bounds {
+    for (witness, root_name, no_end) in bounds {
         let at = format!("tenure-reach-{witness}");
         let (_, prefix, turns) = root(roots, &at, root_name)?;
         let bound = bounded(&at, prefix.len(), *turns)?;
@@ -439,11 +438,11 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
             extra.clone(),
         );
         cases.push(beyond(f, prefix.len())?);
-        if unended {
+        if let Some(edit) = no_end {
             let f = declared(
                 "tenure-mutant-reclaim-no-end",
                 "unreached",
-                [FOUR.clone(), vec![pair(NO_END)]].concat(),
+                [FOUR.clone(), vec![pair(edit)]].concat(),
             );
             cases.push(passing(searched(f, bound, extra), bound)?);
         }
