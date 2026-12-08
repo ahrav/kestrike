@@ -763,20 +763,27 @@ fn each_lane_architecture_lists_every_required_control() {
                 reason(&report)
             );
             let controls = listed_names(required, &["tests"]);
-            let control = names
+            let unbuilt = listed_names(required, &["unbuilt", arch]);
+            let active: Vec<&String> = controls
                 .iter()
-                .find(|name| controls.contains(name))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "a listing of {} on {arch} holds no required control",
-                        root.target
-                    )
-                });
-            {
+                .filter(|control| {
+                    !unbuilt
+                        .iter()
+                        .any(|module| control.starts_with(&format!("{module}::")))
+                })
+                .collect();
+            for control in &active {
+                assert!(
+                    names.contains(control),
+                    "a listing of {} on {arch} omits the required control {control}",
+                    root.target
+                );
+            }
+            if let Some(control) = active.first() {
                 let renamed: Vec<String> = names
                     .iter()
                     .map(|name| {
-                        if name == control {
+                        if name == *control {
                             format!("{name}_renamed")
                         } else {
                             name.clone()
