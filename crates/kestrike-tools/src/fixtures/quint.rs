@@ -41,7 +41,8 @@ impl fmt::Display for Failure {
 }
 
 /// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
-/// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
+/// disposition or a handler and keeps `SA_NOCLDWAIT` clear. With no `limit`, the wait ends only at
+/// the child's exit.
 ///
 /// The Linux launcher skips a final `PATH` entry of at least `PATH_MAX` bytes.
 /// It uses a program name containing `/` as the executable path.
