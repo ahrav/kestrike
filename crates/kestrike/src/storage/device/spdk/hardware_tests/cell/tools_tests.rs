@@ -208,8 +208,13 @@ fn launched_alone(id: &str, said: &Path, clock: Clock<'_>) -> Result<(ExitStatus
     let mut launched = Command::new(std::env::current_exe().unwrap());
     launched
         .args(["--exact", id, "--test-threads=1"])
-        .env_remove(super::commands_tests::DIGEST_LAUNCH)
+        .env_remove("EXACT_CHILD")
         .stderr(File::create_new(said).unwrap());
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"KESTRIKE_CELL_CASE_") {
+            launched.env_remove(name);
+        }
+    }
     // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
     unsafe { launched.pre_exec(launcher_s_signals) };
     super::units::ran(id, launched, true, clock)
@@ -274,6 +279,49 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         let as_child = super::commands_tests::lines_of(&printed, super::commands_tests::ENDED);
         assert!(as_child.is_empty(), "{id}: run as its own child\n{printed}");
     }
+}
+
+#[test]
+fn the_case_launcher_scrubs_an_inherited_stalled_marker() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "the_case_launcher_scrubs_an_inherited_stalled_marker",
+    );
+    const MARKER: &str = "KESTRIKE_CELL_CASE_STALLED_MISMATCH";
+    const LIMIT_S: u64 = super::commands_tests::CHILD_LIMIT_S + 10;
+
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    if !crate::exact_child::is_child(CASE) {
+        let missing = scratch.path().join("absent");
+        let child =
+            crate::exact_child::ExactChild::spawn(CASE, &[(MARKER, missing.to_str().unwrap())])
+                .unwrap();
+        let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
+        assert!(crate::exact_child::credited(CASE, &outcome), "{outcome:?}");
+        return;
+    }
+
+    assert!(
+        std::env::var_os(MARKER).is_some(),
+        "launcher inherited {MARKER}"
+    );
+    crate::exact_child::report(&crate::exact_child::entered(CASE));
+    let said = scratch.path().join("stderr");
+    let mut clock = super::measure::clock_us;
+    let limit = clock()
+        .unwrap()
+        .checked_add((LIMIT_S - 5) * 1_000_000)
+        .unwrap();
+    let ran = launched_alone(STALLED_MISMATCH, &said, (&mut clock, limit));
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(
+        passed,
+        "{STALLED_MISMATCH}: {status}\n{printed}\n{}",
+        error_stream(&said)
+    );
+    assert!(super::commands_tests::lines_of(&printed, super::commands_tests::ENDED).is_empty());
 }
 
 #[test]
