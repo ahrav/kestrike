@@ -474,6 +474,24 @@ fn each_mutation_changes_the_instance() {
         let mutations = pairs(field(row, "mutations"));
         expect(row, mutated(model, &mutations, "stray"), |v| text(v).into());
     }
+    let model = "module stray {\n  const N: int\n  pure def used(): int = 1\n  val safety = used() > 0\n  \
+                 action init = true\n  action step = true\n}\n";
+    let source = made_source("standbys-second", model);
+    let chain = [
+        r#"["val safety = used() > 0", "val safety = used() > 1"]"#,
+        r#"["def used(): int = 1", "def used(): int = 5"]"#,
+        r#"["int = 5", "int = 6"]"#,
+    ];
+    let given = |edits: &[&str]| {
+        let fields = format!(r#"{{"mutations": [{}]}}"#, edits.join(", "));
+        let case = stray(&json::parse_unique(&fields).unwrap());
+        inputs(&case, &source.0).map(|texts| texts.len())
+    };
+    assert_eq!(given(&chain[..2]).unwrap(), 2);
+    assert_eq!(
+        given(&chain).unwrap_err().to_string(),
+        "stray: mutation 2 cannot be left out: a later mutation needs it"
+    );
 }
 
 fn os_texts(argv: &[OsString]) -> Vec<String> {

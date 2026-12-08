@@ -403,7 +403,10 @@ fn a_tenure_case_enters_by_its_own_names() {
 fn each_tenure_mutation_changes_the_instance() {
     let rows: Vec<Value> = refusals("inputs").into_iter().filter(mutates).collect();
     let made = |row: &&Value| matches!(field(row, "model"), Value::String(_));
-    assert_eq!((rows.len(), rows.iter().filter(made).count()), (20, 9));
+    assert_eq!((rows.len(), rows.iter().filter(made).count()), (21, 10));
+    let second = "stray: mutation 2 cannot be left out: a later mutation needs it";
+    let needed = |row: &&Value| text(field(row, "result")) == second;
+    assert_eq!(rows.iter().filter(made).filter(needed).count(), 1);
     for row in &rows {
         inputs_row("each_tenure_mutation_changes_the_instance", row);
     }
