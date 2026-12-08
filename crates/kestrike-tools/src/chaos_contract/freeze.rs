@@ -75,7 +75,9 @@ fn walked(directory: &Path, relative: &[u8], found: &mut BTreeSet<Text>) -> Resu
         }
     }
     for (path, inner) in folders {
-        walked(&path, &inner, found)?;
+        if !std::fs::symlink_metadata(&path).is_ok_and(|status| status.is_symlink()) {
+            walked(&path, &inner, found)?;
+        }
     }
     Ok(())
 }
@@ -216,7 +218,7 @@ impl Checker {
             Ok(out) => (Text::from_os(OsStr::from_bytes(&out)).strip(), None),
             Err(reason) => (Text::new(), Some(reason)),
         };
-        if resolved != commit {
+        if resolved != commit || why.is_some() {
             let mut line = text!(commit, " is no commit of this repository");
             if let Some(why) = why {
                 line = text!(line, ": ", why);

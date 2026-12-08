@@ -112,6 +112,9 @@ fn help_wins_over_an_exclusive_pair_only_ahead_of_its_second_option() {
         err.ends_with("error: argument --claim: not allowed with argument --check-claim\n"),
         "{err}"
     );
+    let (code, out, err) = ended(&["l.json", "--check-claim", "x", "-h", "--claim"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.starts_with("usage: validate_contract.py [-h]"), "{out}");
 }
 
 #[test]
