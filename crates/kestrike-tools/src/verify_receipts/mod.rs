@@ -4,6 +4,8 @@
 //! before submitting those inputs.
 
 mod arguments;
+#[cfg(target_os = "linux")]
+mod checker;
 mod completion;
 mod contract;
 mod controls;
@@ -27,12 +29,16 @@ mod rows;
 mod shapes;
 mod shared;
 mod source;
+#[cfg(target_os = "linux")]
+mod starts;
 mod values;
 mod views;
 mod witnesses;
 mod workspace;
 mod world_tests;
 
+#[cfg(target_os = "linux")]
+pub use checker::{CHECKERS, Checker, Derived, PROFILED, Run, TAG_COMPARE, derive_checker_receipt};
 pub use completion::Completion;
 pub use contract::{
     Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
@@ -62,11 +68,15 @@ pub use shared::{
     same_json,
 };
 pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
+#[cfg(target_os = "linux")]
+pub use starts::{Ended, Limit, REJUDGE, SLACK, Starts, Variable};
 pub use views::{Views, rust_views};
 pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, tree_targets, witness_sources};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 pub use world_tests::rule_texts;
 
+#[cfg(all(test, target_os = "linux"))]
+mod checker_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[cfg(test)]
 mod contract_tests;
@@ -106,6 +116,8 @@ mod shapes_tests;
 mod shared_tests;
 #[cfg(test)]
 mod source_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod starts_tests;
 #[cfg(test)]
 mod table_tests;
 #[cfg(test)]
