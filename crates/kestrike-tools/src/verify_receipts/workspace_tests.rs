@@ -204,7 +204,7 @@ fn a_job_outside_the_gate_or_short_of_its_structure_is_refused() {
     assert_eq!(judged(Some("59"), true, true), [short]);
     assert_eq!(judged(None, true, true), [short]);
     let upload = "job miri lacks an evidence upload with if: always() and if-no-files-found: error";
-    let credit = "job miri lacks a verify-receipts.py credit step under if: always()";
+    let credit = "job miri lacks a verify-receipts credit step under if: always()";
     assert_eq!(judged(Some("60"), false, true), [upload]);
     assert_eq!(judged(Some("60"), true, false), [credit]);
     assert_eq!(judged(None, false, false), [short, upload, credit]);
