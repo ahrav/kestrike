@@ -513,8 +513,9 @@ module path from the root of the proof's test target, through each `mod`
 declaration and each `#[path]` attribute, as the compiler looks a module up.
 A record without a `target` walks from the library's root of `kestrike`. A
 record with one walks from that target's root as Cargo names it. The command
-starts the tool `bash scripts/tool.sh plant-runner roots` in the checkout and,
-where the change touches the crate, in the merge base's tree, and the tool
+starts the tool `bash scripts/tool.sh plant-runner roots` at the checkout's
+top, for the checkout and, where the change touches the crate or a record
+names a `target`, for the merge base's tree, and the tool
 asks `cargo metadata --no-deps` for the crate's test targets;
 `bash scripts/tool.sh plant-runner roots --help` states the answer's form.
 Cargo therefore decides every spelling of the manifest: a `path` in each
@@ -528,8 +529,10 @@ leaves out keys of its table, `harness` among them, so the command takes a
 change of the file as a change of every target. The walk starts at a root
 that is a regular file of the tree and that the path Cargo names resolves to.
 Where the tool gives no answer for the checkout, every changed path makes
-each plant with a `target` due, and the plant's line names those paths:
-`STABLE` is unset or names a toolchain rustup does not hold, the launcher or
+each plant whose `target` is not null due, a `target` that is no string
+among them, and the plant's line names those paths:
+`STABLE` is unset or names a toolchain rustup does not hold, the launcher is
+absent or fails,
 Cargo cannot be started, the host is not Linux, where the tool exits 2, or
 Cargo refuses the checkout's manifest or the manifest of another member of
 the workspace. Every other state without a start leaves the target undecided,
@@ -546,18 +549,24 @@ and every change under `crates/kestrike/` then makes its plant due:
 A record with a `target` whose proof the walk reaches in neither tree is due
 for every such change too. A record whose `target` is null reads as a record
 without one; the runner refuses a record whose `target` is present and no
-string, null among them. The merge base's tree is the archive of
-`crates/kestrike` alone, in which the crate is its own workspace: a manifest
-that takes a key from the workspace's root, as `edition.workspace = true`
-does, is refused there, and a root outside the crate is absent there, so
-each leaves the target undecided for a change under the crate. The command
+string, null among them. The merge base's tree holds each regular file of the
+merge base's commit and, inside
+`crates/kestrike/src/` alone, each link. Cargo therefore answers for that
+tree as for a checkout of the merge base: a manifest that takes a key from
+the workspace's root, as `edition.workspace = true` does, finds that root
+there, a root outside the crate is a file of the tree, and a manifest of
+another member that Cargo refuses there leaves the target undecided. The command
 starts the tool at the checkout's top for both trees, and the tool gives
 Cargo the tree as `CARGO_HOME`. Cargo ends its search for a workspace root at
 its home, so a `Cargo.toml` above the checkout or above the temporary
-directory changes no answer. Cargo and rustup read their configuration and
+directory changes no answer. A manifest of the crate that names a directory
+above its tree in `package.workspace` sends Cargo there, and the tool gives no
+answer for that tree: it refuses an answer whose workspace root lies outside
+the tree. Cargo and rustup read their configuration and
 toolchain files from the checkout's top and the directories above it, as
 every Cargo call made there does, and none from the directories above the
-merge base's tree; Cargo reads a `config.toml` at a tree's top as its home's
+merge base's tree; Cargo reads a `config.toml`, or a `config` of the older
+name, at a tree's top as its home's
 configuration. The launcher builds the tools crate
 on a checkout's first call, which took 36 s on a host of 32 processors, and
 each later call starts the built tool. The plant's line says
@@ -578,7 +587,14 @@ a module on the proof's route under `#[cfg(any())]` or `#[cfg(false)]`, so
 that the walk no longer reaches the proof. Where the
 change touches that crate, the command also walks the merge base's tree:
 a removed proof file makes its plant due, and so does a changed declaration
-that moves the proof's module to another file or cuts it off. A file the
+that moves the proof's module to another file or cuts it off. Where a record
+names a `target`, the command walks the merge base's tree for every other
+change too, and compares the proof's file in the two trees for each record
+whose walk starts at its target's root in both: a proof's file outside the
+crate that the change removes makes its plant due, and so does a declaration
+outside the crate that the change cuts or points at another file. A change
+outside the crate makes no plant due by a target that is undecided or by a
+proof the walk reaches in neither tree. A file the
 proof draws on beside its own, such as a fixture another module holds, is
 selected only where `files` names it. One limit of the root's reading stays:
 a root that is a link, or lies behind one, and whose file lies outside
@@ -592,8 +608,10 @@ that starts at a target's root reads files of the tree, so a proof module
 outside the crate, behind a root outside it, is found; a walk from the
 library's roots reads files of the crate alone. The changed paths are read
 from Git as bytes, so a path with a carriage return in its name is matched as
-it stands. A launcher that cannot be started at all, or a reply of the tool
-at exit 0 that is no such object, ends the run with the lane's error line and
+it stands. A `bash` that cannot be started for the launcher, or a reply of the tool
+at exit 0 that is no JSON object with unique members whose values are each a
+list of a string and a Boolean, ends the run with the reason on standard
+error, the lane's error line and
 no verdict.
 
 Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
