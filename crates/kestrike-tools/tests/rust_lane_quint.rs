@@ -183,12 +183,14 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
         ("step", &["quint", "1"]),
         ("top", &["quint"]),
         ("tracked", &["quint", "1"]),
+        ("alias", &["quint"]),
     ] {
         let lane = Lane::new();
         let root = rooted(&lane, false);
         let held = match arm {
             "top" => root.clone(),
             "tracked" => root.join("held"),
+            "alias" => root.join("real/held"),
             _ => lane.path("held"),
         };
         earlier(&held);
@@ -208,6 +210,16 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
                 held.clone(),
                 format!("{lead} {} is the checkout's top\n", held.display()),
             ),
+            "alias" => {
+                git(&lane, &root, &["add", "real/held/quint.argv"]);
+                symlink("real", root.join("alias")).expect("the link is made");
+                let spelled = root.join("alias/held");
+                let reason = format!(
+                    "{lead} Git tracks real/held/quint.argv under {}\n",
+                    spelled.display()
+                );
+                (spelled, reason)
+            }
             _ => {
                 git(&lane, &root, &["add", "held/quint.argv"]);
                 let reason = format!(

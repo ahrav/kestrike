@@ -1980,7 +1980,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name changed hidden tracked
+  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked
   local -a argv identity=() artifact=()
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
@@ -1994,8 +1994,9 @@ quint() {
   [ ! -L "$EVIDENCE" ] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
   [[ /$EVIDENCE/ != */../* ]] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
   [ ! "$EVIDENCE" -ef . ] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
-  if [[ $(cd "$EVIDENCE" && pwd -P)/ == "$(pwd -P)"/* ]]; then
-    tracked=$(git ls-files -- "$EVIDENCE") || fail "git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
+  resolved=$(cd "$EVIDENCE" && pwd -P) || fail "EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+  if [[ $resolved/ == "$(pwd -P)"/* ]]; then
+    tracked=$(git ls-files -- "$resolved") || fail "git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
     [ -z "$tracked" ] || fail "a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
   fi
   if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
