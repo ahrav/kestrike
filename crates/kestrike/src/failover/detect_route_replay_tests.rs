@@ -587,10 +587,25 @@ impl ReplayScratch {
         ))
     }
 
-    /// Runs `quint/detect_route_check.py --family family --quint quint --output`
-    /// into a scratch directory named for the family.
     fn generate(family: &str) -> Self {
-        Self::run(family, "detect_route_check.py", &["--family", family])
+        Self::tool(family, "detect_route_fixtures", &["--family", family])
+    }
+
+    pub(in crate::failover) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
+        let scratch = Self::create(name);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let status = crate::bind::fixture::status_quiet(
+            std::process::Command::new("bash")
+                .arg(root.join("scripts/tool.sh"))
+                .arg(tool)
+                .args(args)
+                .args(["--quint", "quint"])
+                .arg("--output")
+                .arg(&scratch.0),
+        )
+        .unwrap();
+        assert!(status.success(), "trace generation completed");
+        scratch
     }
 
     /// Runs `quint/<script> <args> --quint quint --output` into a scratch
