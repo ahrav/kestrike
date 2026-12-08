@@ -3497,8 +3497,9 @@ tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The row of the TLC runner's and the TLC judge's library modules runs with
 `--lib` and names both modules' directories and the files their cases read
-from the tree; their cases start no test executable again, so it names neither
-directory of that helper. A case of
+from the tree. The runner command's signal cases start the library test
+executable again and use `crates/kestrike-tools/tests/process_support/`.
+The workspace test job covers changes to that helper. A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the
 runner's script and the inputs each recorded document of the runner's module
 names, adds the judge's script, the registry and the base of each declared
