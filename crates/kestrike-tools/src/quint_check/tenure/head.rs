@@ -111,11 +111,26 @@ pub const BIND_WITHOUT_EVENT: Replacement = (
     "not(retired.contains(rec.active)),\n    not(bound.contains((rec.active, h)))",
 );
 
+/// A model mutant holds at least one replacement; [`MUTANTS`] fails to compile on a row without one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ModelMutant {
-    pub name: &'static str,
-    pub invariant: &'static str,
-    pub replacements: &'static [Replacement],
+    name: &'static str,
+    invariant: &'static str,
+    replacements: &'static [Replacement],
+}
+
+impl ModelMutant {
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub const fn invariant(&self) -> &'static str {
+        self.invariant
+    }
+
+    pub const fn replacements(&self) -> &'static [Replacement] {
+        self.replacements
+    }
 }
 
 const fn mutant(
@@ -123,6 +138,10 @@ const fn mutant(
     invariant: &'static str,
     replacements: &'static [Replacement],
 ) -> ModelMutant {
+    assert!(
+        !replacements.is_empty(),
+        "a model mutant needs a replacement"
+    );
     ModelMutant {
         name,
         invariant,
@@ -291,6 +310,7 @@ pub const MUTANTS: [ModelMutant; 51] = [
     ]),
 ];
 
+/// Each listed invariant's own case steps under [`RESTART_STEP`].
 pub const RESTART_ONLY: [&str; 5] = [
     "RecordsBeforeDevice",
     "BumpAtOwnGeneration",
@@ -298,6 +318,7 @@ pub const RESTART_ONLY: [&str; 5] = [
     "NoWriteBeforeFB",
     "OwnBumpBeforeFB",
 ];
+/// Each listed invariant takes a restart case under [`RESTART_STEP`] beside its free case.
 pub const RESTART_ALSO: [&str; 1] = ["NoEpochReuse"];
 
 /// `step` names the action a case steps under; `settings` assigns its constants.
@@ -353,7 +374,7 @@ pub static TAKEOVER_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
 });
 
 fn with_mutants(named: &[&'static str], prefix: &str) -> Vec<&'static str> {
-    let mutants = MUTANTS.iter().map(|mutant| mutant.name);
+    let mutants = MUTANTS.iter().map(ModelMutant::name);
     named
         .iter()
         .copied()
@@ -373,50 +394,45 @@ pub fn schedule(name: &str) -> Option<Schedule> {
 }
 
 pub fn fresh_foreign_attach(stale: bool) -> Vec<String> {
-    [
-        "requestFlip",
-        "decideAny",
-        &format!("foreignAttach(\"v2\", {stale})"),
-        "foreignWrite(\"v2\")",
-        "freshRefuse(\"h2\")",
-        "spare(\"v3\", \"h3\")",
-        "requestFlip",
-        "decideAny",
-        "start(\"h3\")",
-        "decideAny",
-        "reply(3)",
+    vec![
+        "requestFlip".into(),
+        "decideAny".into(),
+        format!("foreignAttach(\"v2\", {stale})"),
+        "foreignWrite(\"v2\")".into(),
+        "freshRefuse(\"h2\")".into(),
+        "spare(\"v3\", \"h3\")".into(),
+        "requestFlip".into(),
+        "decideAny".into(),
+        "start(\"h3\")".into(),
+        "decideAny".into(),
+        "reply(3)".into(),
     ]
-    .map(String::from)
-    .into()
 }
 
 pub fn mid_tenure(event: &str, unregisters: bool) -> Vec<String> {
-    let tail: &[&str] = if unregisters {
-        &["restartPreempt(2, true)", "restartReport2(2)", "landQueued"]
-    } else {
-        &["restartPreempt(2, false)", "restartReport2(2)"]
-    };
-    let event = format!("midTenure(1, \"{event}\", true)");
-    [
-        "start(\"h1\")",
-        "decideAny",
-        "reply(1)",
-        "freshReport(1)",
-        &event,
-        "restartRecords(\"h1\")",
-        "land",
-        "restartReady(2)",
-        "restartReport1(2)",
-        "restartBump(2)",
-        "decideAny",
-        "reply(2)",
-    ]
-    .iter()
-    .chain(tail)
-    .map(|action| action.to_string())
-    .collect()
+    let mut actions = vec![
+        "start(\"h1\")".into(),
+        "decideAny".into(),
+        "reply(1)".into(),
+        "freshReport(1)".into(),
+        format!("midTenure(1, \"{event}\", true)"),
+        "restartRecords(\"h1\")".into(),
+        "land".into(),
+        "restartReady(2)".into(),
+        "restartReport1(2)".into(),
+        "restartBump(2)".into(),
+        "decideAny".into(),
+        "reply(2)".into(),
+        format!("restartPreempt(2, {unregisters})"),
+        "restartReport2(2)".into(),
+    ];
+    if unregisters {
+        actions.push("landQueued".into());
+    }
+    actions
 }
 
+/// The suffix of restart `p`'s lineage arm that follows its Report #1.
 pub fn arm(p: u64) -> Vec<String> {
     vec![
         format!("restartBump({p})"),

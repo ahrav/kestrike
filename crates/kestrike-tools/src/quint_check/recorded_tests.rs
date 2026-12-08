@@ -44,26 +44,26 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
     let Some(Value::Object(head)) = doc.get("recorded") else {
         return Err("missing recorded head".into());
     };
-    let blobs = match head.get("blobs") {
-        None => return Ok(Vec::new()),
-        Some(Value::Object(blobs)) => blobs,
-        Some(_) => return Err("recorded.blobs must be an object".into()),
+    let Some(member) = head.get("blobs") else {
+        return Ok(Vec::new());
     };
-    blobs
+    let Value::Object(member) = member else {
+        return Err("recorded.blobs must be an object".into());
+    };
+    member
         .iter()
-        .map(|(path, id)| {
+        .map(|(path, blob)| {
             let Some(path) = path.to_str().filter(|p| !p.trim().is_empty()) else {
-                return Err("recorded.blobs names a path that is no nonempty text".into());
+                return Err("recorded.blobs names a path that is not nonempty text".into());
             };
-            match id {
-                Value::String(text) => match text.to_str() {
-                    Some(s) if s.len() == 40 && crate::git::is_object_id(s) => {
-                        Ok((path.into(), s.into()))
-                    }
-                    _ => Err(format!("recorded.blobs.{path} must be a Git object id")),
-                },
-                _ => Err(format!("recorded.blobs.{path} must be a Git object id")),
+            if let Value::String(id) = blob
+                && let Some(id) = id.to_str()
+                && id.len() == 40
+                && crate::git::is_object_id(id)
+            {
+                return Ok((path.into(), id.into()));
             }
+            Err(format!("recorded.blobs.{path} must be a Git object id"))
         })
         .collect()
 }
@@ -100,11 +100,11 @@ fn blobs_name_each_recorded_path_with_its_object_id() {
     );
     assert_eq!(
         blobs(&make(&format!(r#","blobs":{{" ":"{ID}"}}"#))).unwrap_err(),
-        "recorded.blobs names a path that is no nonempty text"
+        "recorded.blobs names a path that is not nonempty text"
     );
     assert_eq!(
         blobs(&make(&format!(r#","blobs":{{"\ud800":"{ID}"}}"#))).unwrap_err(),
-        "recorded.blobs names a path that is no nonempty text"
+        "recorded.blobs names a path that is not nonempty text"
     );
     assert_eq!(blobs("[]").unwrap_err(), "the recording must be an object");
     for document in [r#"{"rows":[]}"#, r#"{"recorded":1}"#] {
