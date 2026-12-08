@@ -1,0 +1,230 @@
+use std::os::unix::fs::symlink;
+use std::time::Duration;
+
+use kestrike_tools::json::Value;
+use kestrike_tools::python::hexdigest;
+
+use crate::pre_push_checks::push::top;
+use crate::rust_lane::Lane;
+use crate::rust_lane::receipt::{credit, items, member, parsed, string};
+use crate::rust_lane::suite::{first, made};
+use crate::rust_lane_deadline::{cut, lane_script};
+use crate::rust_lane_hosts::new_file;
+
+fn workspace_credit(lane: &Lane, file: &str, bytes: Option<&[u8]>, about: &str) -> Vec<String> {
+    symlink(top().join("scripts"), lane.path("scripts")).expect("link the checkout's scripts");
+    new_file(&lane.path("evidence/exit.txt"), b"0\n");
+    new_file(&lane.path("evidence/report.json"), b"{\"code\": 0}\n");
+    let credited = credit(lane, lane.dir(), "workspace");
+    let receipt = parsed(&lane.read("evidence/receipt.json"));
+    assert_eq!(string(member(&receipt, "completion")), "completed");
+    let Value::Object(inputs) = member(&receipt, "inputs") else {
+        panic!("expected receipt input digests: {receipt:?}");
+    };
+    assert_eq!(
+        inputs.get(file).map(string),
+        bytes.map(hexdigest),
+        "the receipt binds the tested bytes of {file}"
+    );
+    items(member(&credited, "refusals"))
+        .iter()
+        .filter(|row| string(member(row, "code")) == "missing-result")
+        .map(|row| string(member(row, "reason")))
+        .filter(|reason| reason.contains(about))
+        .collect()
+}
+
+#[test]
+fn the_contract_step_fails_a_run_that_selects_no_case() {
+    let script = lane_script();
+    let guard = first(
+        "(?m)^  grep [^\n]*\"\\$EVIDENCE/contract\\.txt\".*\n.*\n",
+        &script,
+    );
+    let case = &first(r"(?m)^CONTRACT_CASE=(\S+)$", &script)[1];
+    let empty = "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out\n";
+    for (name, text, code) in [
+        ("no case", Some(empty.into()), 1),
+        ("failed", Some(format!("test {case} ... FAILED\n")), 1),
+        (
+            "a word behind the line",
+            Some(format!("test {case} ... ok (cached)\n")),
+            1,
+        ),
+        (
+            "a longer case name",
+            Some(format!("test outer::{case} ... ok\n")),
+            1,
+        ),
+        (
+            "carriage returns",
+            Some(format!("test {case} ... ok\r\n")),
+            1,
+        ),
+        ("no file", None, 1),
+        ("passed", Some(format!("test {case} ... ok\n")), 0),
+    ] {
+        let lane = Lane::new();
+        made(&lane.path("evidence"));
+        let data = text.as_deref().map(str::as_bytes);
+        if let Some(data) = data {
+            new_file(&lane.path("evidence/contract.txt"), data);
+        }
+        let mut bash = lane.command("bash");
+        bash.args([
+            "-c",
+            &format!(
+                "fail() {{ echo \"$1\" >&2; exit 1; }}\nCONTRACT_CASE={case}\n{}",
+                &guard[0]
+            ),
+        ]);
+        let ran = lane.run_within(bash, Duration::from_secs(30));
+        assert_eq!(ran.code, Some(code), "{name}: {ran:?}");
+        let refusals = workspace_credit(&lane, "contract.txt", data, "contract.txt");
+        let reason = format!(
+            "the protocol contract case {case} has no passing line in the contract.txt the receipt binds"
+        );
+        assert_eq!(
+            refusals,
+            if code == 0 { vec![] } else { vec![reason] },
+            "{name}"
+        );
+    }
+}
+
+fn row(process: &str, kib: i64) -> String {
+    format!("{process}\texit 0\t{kib}\n")
+}
+
+#[test]
+fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
+    let script = lane_script();
+    let bound = cut(&script, &["peak_bound"]);
+    let mib: i64 = first(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$", &script)[1]
+        .parse()
+        .expect("a count in MiB");
+    let processes = &first(r"(?m)^UNIT_TEST_PROCESSES=\([^()]+\)$", &script)[0];
+    let at = mib.checked_mul(1024).expect("the bound fits in KiB");
+    let over = at.checked_add(1).expect("one more KiB fits");
+    let half = at / 2;
+    let lib = |kib| row("kestrike-0a1b", kib);
+    let net = |kib| row("net_unit-6a7b", kib);
+    let failover = |kib| row("failover_unit-8c9d", kib);
+    let within = net(half) + &failover(half);
+    let other = row("sim_worker-4e5f", 1024);
+    let valid = lib(at) + &within;
+    let mut invalid = valid.clone().into_bytes();
+    invalid.extend_from_slice(b"\xff\xfe\texit 0\t1\n");
+    let records = [
+        (
+            "half the bound",
+            Some((lib(half) + &within).into_bytes()),
+            0,
+        ),
+        ("the bound", Some(valid.clone().into_bytes()), 0),
+        (
+            "one KiB over the bound",
+            Some((lib(over) + &within).into_bytes()),
+            1,
+        ),
+        (
+            "another process over the bound",
+            Some((valid.clone() + &row("kestrike_bind-2c3d", over)).into_bytes()),
+            0,
+        ),
+        (
+            "a second row of the library over the bound",
+            Some((valid.clone() + &row("kestrike-4e5f", over)).into_bytes()),
+            1,
+        ),
+        (
+            "net_unit at the bound",
+            Some((lib(half) + &net(at) + &failover(half)).into_bytes()),
+            0,
+        ),
+        (
+            "net_unit over the bound",
+            Some((lib(half) + &net(over) + &failover(half)).into_bytes()),
+            1,
+        ),
+        (
+            "failover_unit at the bound",
+            Some((lib(half) + &net(half) + &failover(at)).into_bytes()),
+            0,
+        ),
+        (
+            "failover_unit over the bound",
+            Some((lib(half) + &net(half) + &failover(over)).into_bytes()),
+            1,
+        ),
+        (
+            "no row of the library",
+            Some((within.clone() + &other).into_bytes()),
+            1,
+        ),
+        (
+            "no row of net_unit",
+            Some((lib(half) + &failover(half) + &other).into_bytes()),
+            1,
+        ),
+        (
+            "no row of failover_unit",
+            Some((lib(half) + &net(half) + &other).into_bytes()),
+            1,
+        ),
+        ("an empty record", Some(vec![]), 1),
+        (
+            "a row cut short",
+            Some((within.clone() + lib(at).trim_end_matches('\n')).into_bytes()),
+            1,
+        ),
+        ("a negative peak", Some((lib(-1) + &within).into_bytes()), 1),
+        (
+            "carriage returns",
+            Some(valid.replace('\n', "\r\n").into_bytes()),
+            1,
+        ),
+        ("bytes that are no UTF-8", Some(invalid), 1),
+        ("no file", None, 1),
+    ];
+    for (name, data, code) in records {
+        let lane = Lane::new();
+        made(&lane.path("evidence"));
+        if let Some(data) = &data {
+            new_file(&lane.path("evidence/peak-rss.txt"), data);
+        }
+        let mut bash = lane.command("bash");
+        bash.current_dir(top()).args(["-c", &format!(
+            "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"${{1#- }}\"; }}\nLIBRARY_PEAK_MIB={mib}\n{processes}\n{bound}\npeak_bound\n"
+        )]);
+        let judged = lane.run(bash);
+        assert_eq!(
+            (judged.code, judged.stderr.as_str()),
+            (Some(code), ""),
+            "{name}: {judged:?}"
+        );
+        let refusals = workspace_credit(
+            &lane,
+            "peak-rss.txt",
+            data.as_deref(),
+            "peak-rss.txt the receipt binds",
+        );
+        let mut reason = format!(
+            "the library's test process has no peak within its bound of {mib} MiB in the peak-rss.txt the receipt binds"
+        );
+        if code != 0 && data.is_some() {
+            let said = judged
+                .stdout
+                .trim_end_matches('\n')
+                .rsplit('\n')
+                .next()
+                .unwrap();
+            reason.push_str(&format!(": {said}"));
+        }
+        assert_eq!(
+            refusals,
+            if code == 0 { vec![] } else { vec![reason] },
+            "{name}"
+        );
+    }
+}

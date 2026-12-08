@@ -116,6 +116,7 @@ pub(crate) enum Act {
     /// Starts `sleep 600` in a session of its own that keeps the role's streams open.
     LeaveBehind,
     PrintVariable(String),
+    Peak(super::peak_attempt::PeakAttempt),
     /// Creates or truncates the path joined to the named variable's value and writes
     /// [`PLANTED_ROW`] there.
     WriteUnder(String, String),
@@ -162,6 +163,7 @@ impl Act {
             }
             Self::LeaveBehind => vec!["leave-behind".into()],
             Self::PrintVariable(name) => vec!["print-variable".into(), name.clone()],
+            Self::Peak(attempt) => vec!["peak".into(), attempt.name().into()],
             Self::WriteUnder(name, below) => {
                 vec!["write-under".into(), name.clone(), below.clone()]
             }
@@ -205,6 +207,7 @@ impl Act {
             ["mark-then-await", mark, go] => Self::MarkThenAwait(text(mark), text(go)),
             ["leave-behind"] => Self::LeaveBehind,
             ["print-variable", name] => Self::PrintVariable(text(name)),
+            ["peak", name] => Self::Peak(super::peak_attempt::PeakAttempt::named(name)),
             ["write-under", name, below] => Self::WriteUnder(text(name), text(below)),
             ["create-under", name, below] => Self::CreateUnder(text(name), text(below)),
             ["make-dirs", name, below, mode] => Self::MakeDirs(
@@ -287,6 +290,7 @@ fn done(act: &Act, tmp: &Path) -> Result<(), Failed> {
         }
         Act::LeaveBehind => left_behind()?,
         Act::PrintVariable(name) => println!("{}", variable(name)?.to_string_lossy()),
+        Act::Peak(attempt) => attempt.run(Path::new(&variable("EVIDENCE")?))?,
         Act::WriteUnder(name, below) => {
             File::create(PathBuf::from(variable(name)?).join(below))?
                 .write_all(PLANTED_ROW.as_bytes())?;

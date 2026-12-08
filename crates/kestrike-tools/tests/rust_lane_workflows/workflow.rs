@@ -252,6 +252,27 @@ pub fn run_values(text: &str) -> Vec<String> {
     values
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn receipt_credit(job: &str) -> String {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let mut steps = jobs.get(job).split("\n      - name: ");
+    let mut credits = steps
+        .by_ref()
+        .filter_map(|step| step.strip_prefix("Obligation receipt and credit\n"));
+    let body = credits
+        .next()
+        .unwrap_or_else(|| panic!("{job} has a credit step"));
+    assert!(credits.next().is_none(), "{job} has one credit step");
+    let [command]: [String; 1] = run_values(body)
+        .try_into()
+        .unwrap_or_else(|_| panic!("{job}'s credit step has one run command"));
+    assert!(
+        !matches!(command.as_str(), "" | "|" | "|-"),
+        "{job}: {body}"
+    );
+    command
+}
+
 pub fn lane_calls(text: &str) -> impl Iterator<Item = &str> {
     static LANE: LazyLock<Regex> =
         LazyLock::new(|| compiled(&format!(r"scripts/rust-lane\.sh ({NAME}+)")));

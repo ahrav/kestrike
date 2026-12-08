@@ -26,6 +26,8 @@ pub(crate) mod cancel;
 pub(crate) mod fixture;
 mod group_number;
 pub(crate) mod lock;
+pub(crate) mod peak_attempt;
+pub(crate) mod receipt;
 mod records;
 pub(crate) mod scan;
 pub(crate) mod suite;
