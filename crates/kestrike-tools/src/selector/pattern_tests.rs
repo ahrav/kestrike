@@ -868,6 +868,42 @@ fn the_runs_of_every_start_share_one_stack() {
     assert_eq!(asked(8), asked(800));
 }
 
+/// A search of `a|b` pushes a branch at each start of a line of misses. Its starts share one stack, so
+/// the bytes `search_within` asks beside the line's copy are the same on a line of 8 and of 800 code
+/// points.
+#[test]
+fn the_starts_of_a_search_share_one_stack() {
+    let pattern = Pattern::compile("a|b").expect("the pattern compiles");
+    let beside_the_copy = |length: usize| {
+        let line = "c".repeat(length);
+        let (_, copy) = crate::heap::asked(|| line.chars().collect::<Vec<char>>());
+        let (found, asked) = crate::heap::asked(|| pattern.search_within(&line, MAX_STEPS));
+        assert!(matches!(found, Ok((None, _))), "{found:?}");
+        asked - copy
+    };
+    assert_ne!(beside_the_copy(8), 0);
+    assert_eq!(beside_the_copy(8), beside_the_copy(800));
+}
+
+/// In `^(?:a|b)(?=c{8})` on `acccccccc`, the alternation's branch stands on the stack while the
+/// lookahead's run counts eight `c`. That run has no branch of its own, so its counter writes push no
+/// frame and the stack keeps the room it was given for the caller's one branch.
+#[test]
+fn a_lookahead_s_run_with_no_branch_of_its_own_pushes_no_frame() {
+    let pattern = Pattern::compile("^(?:a|b)(?=c{8})").expect("the pattern compiles");
+    let line: Vec<char> = "acccccccc".chars().collect();
+    let mut machine = machine(&pattern, &line);
+    machine.stack = Vec::with_capacity(1);
+    let room = machine.stack.capacity();
+    assert!(
+        room < 9,
+        "room for {room} frames holds the caller's branch and eight counter frames"
+    );
+    assert_eq!(machine.run(0, 0), Ok(Some(1)));
+    assert!(machine.stack.is_empty());
+    assert_eq!(machine.stack.capacity(), room);
+}
+
 #[test]
 fn two_frames_of_one_step_pass_the_push() {
     let pattern = Pattern::compile("a").expect("the pattern compiles");
