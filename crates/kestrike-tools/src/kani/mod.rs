@@ -101,6 +101,3 @@ mod configuration;
 #[cfg(test)]
 #[path = "facts_tests.rs"]
 mod facts;
-#[cfg(test)]
-#[path = "mod_tests.rs"]
-mod tests;

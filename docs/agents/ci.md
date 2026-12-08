@@ -2958,7 +2958,8 @@ require:
 - `python3 scripts/test-select-tests.py` and
   `python3 scripts/verify-receipts.py admit` for a change to the test inventory
   or registry, the selection and receipt scripts and their judges
-  (`scripts/judge-*.py`), the obligation catalog and
+  (`scripts/judge-*.py`, and the Kani judge's library under
+  `crates/kestrike-tools/src/kani/`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
   `verification/intake/`, the atomic census and its classifier, the TLC and
   Quint runners, the Verus inventory, `.github/workflows/agent-checks.yml`, or

@@ -22,9 +22,9 @@ use crate::genmc::refusal::{Error, lookup, member, tool_failure};
 use crate::hit_gate::write_receipt;
 use crate::install_digest::install_digest;
 use crate::json::{self, Object, Value};
-use crate::python::{hexdigest, repr, str_of};
 use crate::ownership::PathError;
 use crate::paths::pure_os;
+use crate::python::{hexdigest, repr, str_of};
 use crate::text::{Text, newlines, strip_str};
 
 /// `identity` takes `cargo-kani` from its caller and requires the other three under the bundle.
@@ -145,7 +145,10 @@ pub fn identity(
         &evidence.join("pins.txt"),
         &format!("{}\n", pin_lines(&record)?.join("\n")),
     )?;
-    let line = object([("identity", Value::String(Text::from_os(written.as_os_str())))]);
+    let line = object([(
+        "identity",
+        Value::String(Text::from_os(written.as_os_str())),
+    )]);
     Ok(format!("{}\n", json::line_sorted(&line)).into_bytes())
 }
 

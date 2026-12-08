@@ -115,9 +115,9 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
     }
 }
 
-/// A judge script or a checker's `expected.json` selects the test selection: a name part is word
-/// characters, outside ASCII too, or `-`, and the path may end in one line feed; the values are the
-/// interpreter's for the hook's pattern.
+/// A judge script, the Kani judge's library or a checker's `expected.json` selects the test
+/// selection: a name part is word characters, outside ASCII too, or `-`, and the path may end in
+/// one line feed; the values are the interpreter's for the hook's pattern.
 #[test]
 fn a_judge_script_change_runs_selection_checks() {
     let none = Members::default();

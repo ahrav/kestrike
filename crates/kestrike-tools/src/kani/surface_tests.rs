@@ -6,17 +6,39 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{check_inventory, check_kani_config, check_manifests, check_surface, compiled_sources};
+use super::{
+    check_inventory, check_kani_config, check_manifests, check_surface_in, compiled_sources_in,
+};
+use crate::environ::{Environ, give, set};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{Integer, Value, parse};
 use crate::kani::{Declaration, Harness};
+use crate::paths::tests::Scratch;
 use crate::text::Text;
 
 const PACKAGE: &str = "[package]\nname = \"x\"\n";
 
-fn scratch() -> PathBuf {
-    let parent = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
-    crate::temp_dir::make_temp_dir("kani-surface-tests-", &parent).expect("a scratch directory")
+struct Top(Scratch);
+
+impl std::ops::Deref for Top {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0.0
+    }
+}
+
+fn scratch() -> Top {
+    Top(Scratch::new("kani-surface-tests"))
+}
+
+fn isolated() -> Environ {
+    let mut environ: Environ = std::env::vars_os()
+        .filter(|(name, _)| !name.as_bytes().starts_with(b"GIT_"))
+        .collect();
+    set(&mut environ, "GIT_CONFIG_NOSYSTEM", "1".into());
+    set(&mut environ, "GIT_CONFIG_GLOBAL", "/dev/null".into());
+    environ
 }
 
 fn put(top: &Path, name: impl AsRef<Path>, bytes: &[u8]) {
@@ -37,12 +59,8 @@ fn put(top: &Path, name: impl AsRef<Path>, bytes: &[u8]) {
 
 fn git(top: &Path, args: &[&str]) {
     let mut command = Command::new("git");
-    command.arg("-C").arg(top).args(args);
-    for (name, _) in std::env::vars_os() {
-        if name.as_bytes().starts_with(b"GIT_") {
-            command.env_remove(name);
-        }
-    }
+    command.arg("-C").arg(top).args(args).env_clear();
+    give(&mut command, &isolated());
     let output = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -56,7 +74,7 @@ fn git(top: &Path, args: &[&str]) {
     );
 }
 
-fn manifests(workspace: &str) -> PathBuf {
+fn manifests(workspace: &str) -> Top {
     let top = scratch();
     put(&top, "Cargo.toml", workspace.as_bytes());
     put(&top, "crates/kestrike/Cargo.toml", PACKAGE.as_bytes());
@@ -64,7 +82,7 @@ fn manifests(workspace: &str) -> PathBuf {
     top
 }
 
-fn checkout(files: &[(&str, &str)]) -> PathBuf {
+fn checkout(files: &[(&str, &str)]) -> Top {
     let top = manifests(PACKAGE);
     for (name, text) in files {
         put(&top, name, text.as_bytes());
@@ -258,14 +276,17 @@ fn compiled_sources_lists_the_manifests_then_each_tracked_file_of_the_two_packag
     .iter()
     .map(|name| top.join(name))
     .collect();
-    assert_eq!(compiled_sources(&top).expect("the packages list"), expected);
+    assert_eq!(
+        compiled_sources_in(&top, &isolated()).expect("the packages list"),
+        expected
+    );
 }
 
 #[test]
 fn compiled_sources_refuses_a_git_that_fails_and_a_name_that_is_no_utf8() {
     let absent = scratch().join("absent");
     let shown = absent.display();
-    match compiled_sources(&absent) {
+    match compiled_sources_in(&absent, &isolated()) {
         Err(Error::Refusal(refusal)) => assert_eq!(
             refusal.reason(),
             format!(
@@ -283,7 +304,7 @@ fn compiled_sources_refuses_a_git_that_fails_and_a_name_that_is_no_utf8() {
         b"",
     );
     git(&top, &["add", "-A"]);
-    match compiled_sources(&top) {
+    match compiled_sources_in(&top, &isolated()) {
         Err(Error::Refusal(refusal)) => assert_eq!(
             refusal.reason(),
             "git ls-files lists a compiled path that is not UTF-8: invalid utf-8 sequence of 1 \
@@ -298,7 +319,7 @@ const SOURCE: &str = "crates/kestrike/src/lib.rs";
 #[track_caller]
 fn surface(text: &str, sources: &[&str]) -> Result<(), Error> {
     let top = checkout(&[(SOURCE, text)]);
-    check_surface(&top, &declared(sources, &[]))
+    check_surface_in(&top, &declared(sources, &[]), &isolated())
 }
 
 #[test]
@@ -459,10 +480,10 @@ fn a_file_without_kani_or_with_another_extension_skips_every_check() {
     let shebang = "#!/bin/sh\n";
     assert!(surface(shebang, &[]).is_ok());
     let top = checkout(&[("crates/spdk-sys/build.sh", "#!/bin/sh\n# kani\n")]);
-    assert!(check_surface(&top, &declared(&[], &[])).is_ok());
+    assert!(check_surface_in(&top, &declared(&[], &[]), &isolated()).is_ok());
     let top = checkout(&[("crates/spdk-sys/build.rs", "#!/bin/sh\n// kani\n")]);
     assert_eq!(
-        refused(check_surface(&top, &declared(&[], &[]))),
+        refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
         "crates/spdk-sys/build.rs:1 starts with a `#!` line other than `#![`, which rustc can \
          drop as a shebang while the comment lexer reads it as code"
     );

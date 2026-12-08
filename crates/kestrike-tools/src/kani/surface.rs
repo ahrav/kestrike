@@ -19,6 +19,7 @@ use super::declaration::Declaration;
 use super::evidence::Evidence;
 use super::{COMPILED, MANIFESTS};
 use crate::classes::{SPACE, WORD, captures_bounded, compiled, is_word};
+use crate::environ::Environ;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{self, Value};
 use crate::python::{iterated, repr, returncode, sorted, truthy, type_name};
@@ -71,10 +72,13 @@ static KANITOOL: LazyLock<Regex> = LazyLock::new(|| compiled("kanitool"));
 /// `compiled_sources` returns a tool failure if `git` fails to start, exits unsuccessfully, or
 /// lists a name that holds invalid UTF-8.
 pub fn compiled_sources(top: &Path) -> Result<Vec<PathBuf>, Error> {
+    compiled_sources_in(top, &std::env::vars_os().collect())
+}
+
+pub(crate) fn compiled_sources_in(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
     let base = std::path::absolute(top).map_err(|error| unlisted(&started(&error)))?;
     let roots: Vec<PathBuf> = COMPILED.iter().map(|root| base.join(root)).collect();
-    let environ = std::env::vars_os().collect();
-    let listed = crate::git::spawned(&environ, "git", |command| {
+    let listed = crate::git::spawned(environ, "git", |command| {
         command
             .arg("-C")
             .arg(top)
@@ -327,13 +331,21 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
     None
 }
 pub fn check_surface(top: &Path, expected: &Declaration) -> Result<(), Error> {
+    check_surface_in(top, expected, &std::env::vars_os().collect())
+}
+
+pub(crate) fn check_surface_in(
+    top: &Path,
+    expected: &Declaration,
+    environ: &Environ,
+) -> Result<(), Error> {
     let declared: Vec<PathBuf> = expected
         .sources
         .iter()
         .filter_map(Text::to_os)
         .map(|name| top.join(name))
         .collect();
-    for path in compiled_sources(top)? {
+    for path in compiled_sources_in(top, environ)? {
         if path.extension().is_none_or(|extension| extension != "rs") {
             continue;
         }

@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use super::compare::compare;
 use super::declaration::{band_sources, batches, declaration, evidence_files, profile_cases};
+use super::evidence::Evidence;
 use super::identity::{Host, identity};
 use super::judge::{committed, derive, malformed};
 use super::run::{Clock, HostClock, Record, git_revision, record_run};
@@ -234,7 +235,7 @@ pub(crate) fn command(
         Command::Inventory => {
             let evidence = evidence()?;
             let expected = declaration(top, true)?;
-            check_inventory(&expected, &read_json(&evidence.join("kani-list.json"))?)?;
+            check_inventory(&expected, &Evidence::new(&evidence).json("kani-list.json")?)?;
             Ok(Done::Exit(Vec::new(), 0))
         }
         Command::Record => record(top, &evidence()?, action.as_deref(), &spelled, clock),
@@ -345,7 +346,9 @@ fn committed_document(top: &Path) -> Result<Done, Fault> {
         .iter()
         .map(|path| super::judge::relative(top, path))
         .collect::<Result<_, _>>()?;
-    document(&Value::Array(paths.into_iter().map(Value::String).collect()))
+    document(&Value::Array(
+        paths.into_iter().map(Value::String).collect(),
+    ))
 }
 
 fn derive_document(
