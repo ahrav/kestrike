@@ -1,4 +1,4 @@
-//! A recorded member is usable only with the script blob the caller expects.
+//! Model blob lists and row arrays require a complete recording header. Rows also require the caller's script blob.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -10,26 +10,13 @@ use super::case_tests::{array, fields, object, text};
 use super::dispatch::DETECT_WITNESS_REPLAY;
 use super::names_tests;
 use super::{Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, Refusal, forms};
-use crate::json::{self, Integer, Object, Value};
+use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
-/// The recording's members with `recorded` taken out as `head`, and `recorded.blob`.
-struct Recording {
-    members: Object,
-    head: Object,
-    blob: String,
-}
-
-/// Returns the parsed recording once the head holds `commit` and `blob` as Git object ids and
-/// `python` and `command` as nonblank text, checked in that order.
-fn checked(document: &str) -> Result<Recording, String> {
-    let Value::Object(mut members) = json::parse_unique(document).map_err(|e| e.to_string())?
-    else {
-        return Err("the recording must be an object".into());
-    };
-    let Some(Value::Object(head)) = members.remove("recorded") else {
+fn checked_head(doc: &json::Object) -> Result<(&json::Object, &str), String> {
+    let Some(Value::Object(head)) = doc.get("recorded") else {
         return Err("missing recorded head".into());
     };
     let field = |key| {
@@ -40,61 +27,110 @@ fn checked(document: &str) -> Result<Recording, String> {
         }
         Err(format!("recorded.{key} must be nonempty text"))
     };
-    for key in ["commit", "blob"] {
+    let object_id = |key| {
         let id = field(key)?;
-        if id.len() != 40 || !crate::git::is_object_id(id) {
-            return Err(format!("recorded.{key} must be a Git object id"));
+        if id.len() == 40 && crate::git::is_object_id(id) {
+            Ok(id)
+        } else {
+            Err(format!("recorded.{key} must be a Git object id"))
         }
-    }
+    };
+    object_id("commit")?;
+    let blob = object_id("blob")?;
     field("python")?;
     field("command")?;
-    let blob = field("blob")?.to_owned();
-    Ok(Recording {
-        members,
-        head,
-        blob,
-    })
-}
-
-impl Recording {
-    fn rows(&mut self, blob: &str, member: &str) -> Result<Vec<Value>, String> {
-        if self.blob != blob {
-            return Err(format!("recorded.blob is {}, expected {blob}", self.blob));
-        }
-        match self.members.remove(member) {
-            Some(Value::Array(rows)) => Ok(rows),
-            _ => Err(format!("{member} must be a row array")),
-        }
-    }
-
-    fn blobs(&self) -> Result<Vec<(String, String)>, String> {
-        let Some(Value::Object(pairs)) = self.head.get("blobs") else {
-            return Err("recorded.blobs must be an object".into());
-        };
-        pairs
-            .iter()
-            .map(|(path, id)| {
-                let path = path
-                    .to_str()
-                    .filter(|p| !p.is_empty())
-                    .ok_or("a recorded.blobs path must be nonempty text")?;
-                match id {
-                    Value::String(id)
-                        if let Some(id) = id.to_str()
-                            && id.len() == 40
-                            && crate::git::is_object_id(id) =>
-                    {
-                        Ok((path.into(), id.into()))
-                    }
-                    _ => Err(format!("recorded.blobs {path} must be a Git object id")),
-                }
-            })
-            .collect()
-    }
+    Ok((head, blob))
 }
 
 pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value>, String> {
-    checked(document)?.rows(blob, member)
+    let Value::Object(mut doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
+        return Err("the recording must be an object".into());
+    };
+    let (_, found) = checked_head(&doc)?;
+    if found != blob {
+        return Err(format!("recorded.blob is {found}, expected {blob}"));
+    }
+    match doc.remove(member) {
+        Some(Value::Array(rows)) => Ok(rows),
+        _ => Err(format!("{member} must be a row array")),
+    }
+}
+
+pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
+    let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
+        return Err("the recording must be an object".into());
+    };
+    let (head, _) = checked_head(&doc)?;
+    let Some(Value::Object(blobs)) = head.get("blobs") else {
+        return Err("recorded.blobs must be an object".into());
+    };
+    blobs
+        .iter()
+        .map(|(name, id)| {
+            let path = name
+                .to_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("expected a nonempty blob path")?;
+            if let Value::String(id) = id
+                && let Some(id) = id.to_str()
+                && id.len() == 40
+                && crate::git::is_object_id(id)
+            {
+                Ok((path.to_owned(), id.to_owned()))
+            } else {
+                Err(format!(
+                    "recorded.blobs[{path}] must be a SHA-1 Git object id"
+                ))
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn recorded_blobs_pair_distinct_paths_with_full_lowercase_object_ids() {
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let doc = |map: &str| {
+        format!(
+            r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{map}}}}}"#
+        )
+    };
+    let map = format!(r#"{{"b":"{ID}","a":"{ID}"}}"#);
+    assert_eq!(
+        blobs(&doc(&map)).unwrap(),
+        [("b".into(), ID.into()), ("a".into(), ID.into())]
+    );
+    assert_eq!(
+        blobs(&doc(&map).replace("blobs", "other")).unwrap_err(),
+        "recorded.blobs must be an object"
+    );
+    assert!(blobs(&doc("[]")).is_err());
+    assert!(blobs(&doc(&map.replace(r#""b""#, r#""a""#))).is_err());
+    assert!(blobs(&doc(&map.replace(r#""b""#, r#""""#))).is_err());
+    assert!(blobs(&doc(r#"{"a":true}"#)).is_err());
+    for invalid in [
+        "a".repeat(39),
+        "0".repeat(64),
+        "A".repeat(40),
+        "g".repeat(40),
+    ] {
+        assert!(blobs(&doc(&map.replace(ID, &invalid))).is_err());
+    }
+}
+
+#[test]
+fn model_blob_lists_require_all_four_header_fields() {
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let doc = format!(
+        r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{{"model.qnt":"{ID}"}}}}}}"#
+    );
+    assert_eq!(blobs(&doc).unwrap(), [("model.qnt".into(), ID.into())]);
+    for key in ["commit", "blob", "python", "command"] {
+        let missing = doc.replace(&format!(r#""{key}":"#), r#""other":"#);
+        assert_eq!(
+            blobs(&missing).unwrap_err(),
+            format!("recorded.{key} must be nonempty text")
+        );
+    }
 }
 
 #[test]
@@ -155,52 +191,6 @@ fn rows_require_the_head_and_select_the_named_member() {
         refusal(&good.replace("[true]", "[],\"names\":[true]")),
         "repeated member names"
     );
-}
-
-/// Returns the pairs of `recorded.blobs` in document order, each a repository path and the Git
-/// blob id the recording read there.
-pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
-    checked(document)?.blobs()
-}
-
-#[test]
-fn blobs_require_a_checked_head_and_object_ids_in_document_order() {
-    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
-    let head = format!(r#""commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record""#);
-    let make = |pairs: &str| format!(r#"{{"recorded":{{{head},"blobs":{pairs}}}}}"#);
-    let good = make(&format!(r#"{{"b":"{ID}","a":"{ID}"}}"#));
-    let pairs = blobs(&good).unwrap();
-    assert_eq!(pairs, [("b".into(), ID.into()), ("a".into(), ID.into())]);
-    for key in ["commit", "blob", "python", "command"] {
-        assert_eq!(
-            blobs(&good.replace(key, "else")).unwrap_err(),
-            format!("recorded.{key} must be nonempty text")
-        );
-    }
-    assert_eq!(
-        blobs(&good.replacen(ID, "1", 1)).unwrap_err(),
-        "recorded.commit must be a Git object id"
-    );
-    assert_eq!(
-        blobs(&make("[]")).unwrap_err(),
-        "recorded.blobs must be an object"
-    );
-    assert_eq!(blobs("{}").unwrap_err(), "missing recorded head");
-    assert_eq!(
-        blobs(&make(&format!(r#"{{"":"{ID}"}}"#))).unwrap_err(),
-        "a recorded.blobs path must be nonempty text"
-    );
-    for id in [
-        r#""ABC""#.into(),
-        "1".into(),
-        format!(r#""{}""#, "g".repeat(40)),
-        format!(r#""{}""#, "a".repeat(64)),
-    ] {
-        assert_eq!(
-            blobs(&make(&format!(r#"{{"a":{id}}}"#))).unwrap_err(),
-            "recorded.blobs a must be a Git object id"
-        );
-    }
 }
 
 fn member<'v>(v: &'v Value, key: &str) -> Result<&'v Value, String> {
@@ -289,10 +279,9 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let source = top.join("quint");
     let read = |path: &str| fs::read(top.join(path)).map_err(|e| format!("{path}: {e}"));
     let blob = blob_id::<sha1::Sha1>(&read("quint/check.py")?);
-    let mut recording = checked(document)?;
-    let cases = recording.rows(&blob, "cases")?;
-    let inputs = recording.rows(&blob, "inputs")?;
-    let same = model_matches(&recording.blobs()?, name, read)?;
+    let cases = rows(document, &blob, "cases")?;
+    let inputs = rows(document, &blob, "inputs")?;
+    let same = model_matches(&blobs(document)?, name, read)?;
     let model = format!("{name}.qnt");
     let model_path = format!("quint/{model}");
     let reads = entry.module.witness_model.is_some();
@@ -718,11 +707,11 @@ fn a_drifted_model_passes_over_the_mutations_whose_targets_it_lacks() {
     let dir = Scratch::new("drifted-model");
     let quint = dir.0.join("quint");
     fs::create_dir(&quint).unwrap();
-    let models = MODEL_WITNESSES.map(|name| format!("{name}.qnt"));
-    for file in ["check.py", "burst_check.py"]
+    let models = DISPATCH
+        .0
         .iter()
-        .chain(models.each_ref().map(String::as_str).iter())
-    {
+        .filter_map(|(_, f)| f.module.witness_model);
+    for file in ["check.py", "burst_check.py"].into_iter().chain(models) {
         fs::copy(tree().join(file), quint.join(file)).unwrap();
     }
     let document = include_str!("burst_recorded.json");

@@ -105,6 +105,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("mempool", &super::mempool::FAMILY),
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
+    ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),
 ]);
