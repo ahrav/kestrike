@@ -15,7 +15,7 @@ use crate::json::{Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, text, texts};
-use crate::quint_check::recorded_tests::{blobs, rows, texts_hold, unmutated};
+use crate::quint_check::recorded_tests::{blobs, other_blob, rows, texts_hold, unmutated};
 use crate::quint_check::standbys::reduce::{Names, entries, prune};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
@@ -51,10 +51,10 @@ static TREE: LazyLock<String> =
     LazyLock::new(|| newlines(fs::read_to_string(source().join("tenure.qnt")).unwrap()));
 
 static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
-    let tree = blob_id::<sha1::Sha1>(&fs::read(source().join("tenure.qnt")).unwrap());
     let recorded = blobs(RECORDED).unwrap();
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
-    if *recorded != tree {
+    let other = other_blob(&source().join("tenure.qnt"), recorded);
+    if let Some(tree) = &other {
         let notice = format!("{MODEL} is blob {tree}, recorded {recorded}");
         writeln!(
             std::io::stderr(),
@@ -62,11 +62,11 @@ static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
         )
         .unwrap();
     }
-    *recorded == tree
+    other.is_none()
 });
 
-fn passed_over(case: &str, what: &str, row: &Value) -> bool {
-    if *RECORDED_MODEL {
+fn passes_over(same: bool, case: &str, what: &str, row: &Value) -> bool {
+    if same {
         return false;
     }
     let row = crate::python::repr(row);
@@ -76,6 +76,10 @@ fn passed_over(case: &str, what: &str, row: &Value) -> bool {
     )
     .unwrap();
     true
+}
+
+fn passed_over(case: &str, what: &str, row: &Value) -> bool {
+    passes_over(*RECORDED_MODEL, case, what, row)
 }
 
 fn field<'v>(row: &'v Value, key: &str) -> &'v Value {
@@ -304,16 +308,10 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         let [name, recorded] = array(row) else {
             panic!("an inputs row holds a name and its texts: {row:?}")
         };
-        let found = digests(&DISPATCH.inputs(named(text(name)), &source()).unwrap());
-        let recorded = pairs(recorded);
-        let files =
-            |pairs: &[(String, String)]| pairs.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-        assert_eq!(files(&found), files(&recorded), "{name:?}");
-        assert_eq!(found[1], recorded[1], "{name:?}");
         let label = "every_tenure_case_gives_its_recorded_argv_and_texts";
-        if !passed_over(label, "the tenure.qnt digest", row) {
-            assert_eq!(found[0], recorded[0], "{name:?}");
-        }
+        let same = !passed_over(label, "the tenure.qnt digest", row);
+        let case = named(text(name));
+        texts_hold(case, &pairs(recorded), &source(), "tenure.qnt", same).unwrap();
     }
     let replay = DISPATCH.inputs(named("tenure-replay"), &source());
     assert_eq!(
@@ -547,4 +545,62 @@ fn the_standbys_family_keeps_init_beside_a_case_s_own_initial_action() {
         texts[0].1.contains("  action init = true\n")
     };
     assert_eq!((kept("standbys"), kept("tenure")), (true, false));
+}
+
+const MADE: &str = "module stray {\n  const BOUND: int\n  pure def used(): int = 1\n  val safety = used() > 0\n  \
+                    action init = true\n  action step = true\n}\n";
+
+fn made_source(label: &str, model: &str) -> Scratch {
+    let root = Scratch::new(label);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.0.join("tenure.qnt"))
+        .unwrap();
+    file.write_all(model.as_bytes()).unwrap();
+    root
+}
+
+fn wrong(recorded: &[(String, String)], file: &str) -> Vec<(String, String)> {
+    let flipped = |digest: &str| {
+        let first = if digest.starts_with('0') { '1' } else { '0' };
+        format!("{first}{}", &digest[1..])
+    };
+    let pair = |(name, digest): &(String, String)| {
+        let digest = if name == file {
+            flipped(digest)
+        } else {
+            digest.clone()
+        };
+        (name.clone(), digest)
+    };
+    recorded.iter().map(pair).collect()
+}
+
+#[test]
+fn equal_model_blobs_hold_a_row_to_its_model_digest_and_other_blobs_pass_it_over() {
+    let mutations = r#"{"mutations": [["def used(): int = 1", "def used(): int = 2"]]}"#;
+    let case = stray(&crate::json::parse_unique(mutations).unwrap(), "tenure");
+    let source = made_source("tenure-blobs", MADE);
+    let file = source.0.join("tenure.qnt");
+    let recorded = blob_id::<sha1::Sha1>(MADE.as_bytes());
+    let another = blob_id::<sha1::Sha1>(b"module other {}\n");
+    assert_eq!(other_blob(&file, &recorded), None);
+    assert_eq!(other_blob(&file, &another), Some(recorded.clone()));
+    let row = digests(&DISPATCH.inputs(&case, &source.0).unwrap());
+    let wrong_model = wrong(&row, "tenure.qnt");
+    let same = other_blob(&file, &recorded).is_none();
+    assert_eq!(row_holds(&case, &row, &source.0, same), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong_model, &source.0, same),
+        Err("stray: tenure.qnt differs from its recorded digest".into())
+    );
+    let same = other_blob(&file, &another).is_none();
+    assert_eq!(row_holds(&case, &wrong_model, &source.0, same), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong(&row, "case.qnt"), &source.0, same),
+        Err("stray: case.qnt differs from its recorded digest".into())
+    );
+    let skipped = |same| passes_over(same, "control", "the digest", &Value::Null);
+    assert_eq!((skipped(true), skipped(false)), (false, true));
 }

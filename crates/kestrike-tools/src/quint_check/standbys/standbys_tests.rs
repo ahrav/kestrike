@@ -14,7 +14,7 @@ use crate::json::{self, Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, settings, text, texts};
-use crate::quint_check::recorded_tests::{blobs, rows, texts_hold, unmutated};
+use crate::quint_check::recorded_tests::{blobs, other_blob, rows, texts_hold, unmutated};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
 use crate::text::newlines;
@@ -35,24 +35,27 @@ static TREE: LazyLock<String> =
     LazyLock::new(|| newlines(fs::read_to_string(source().join("standbys.qnt")).unwrap()));
 
 static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
-    let tree = blob_id::<sha1::Sha1>(&fs::read(source().join("standbys.qnt")).unwrap());
     let recorded = blobs(RECORDED).unwrap();
-    let recorded = recorded.iter().find(|(path, _)| path == MODEL).unwrap();
-    if recorded.1 != tree {
+    let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
+    let other = other_blob(&source().join("standbys.qnt"), recorded);
+    if let Some(tree) = &other {
         eprintln!(
-            "{MODEL} is blob {tree}, recorded {}: the rows that read it are passed over",
-            recorded.1
+            "{MODEL} is blob {tree}, recorded {recorded}: the rows that read it are passed over"
         );
     }
-    recorded.1 == tree
+    other.is_none()
 });
 
-fn passed_over(case: &str, row: &Value) -> bool {
-    if *RECORDED_MODEL {
+fn passes_over(same: bool, case: &str, row: &Value) -> bool {
+    if same {
         return false;
     }
     eprintln!("{case}: passed over the row {}", crate::python::repr(row));
     true
+}
+
+fn passed_over(case: &str, row: &Value) -> bool {
+    passes_over(*RECORDED_MODEL, case, row)
 }
 
 fn field<'v>(row: &'v Value, key: &str) -> &'v Value {
@@ -625,4 +628,27 @@ fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_tex
                 .into()
         )
     );
+}
+
+#[test]
+fn equal_model_blobs_hold_a_row_to_its_model_digest_and_other_blobs_pass_it_over() {
+    let case = made_mutant();
+    let source = made_source("standbys-blobs", MADE);
+    let file = source.0.join("standbys.qnt");
+    let recorded = blob_id::<sha1::Sha1>(MADE.as_bytes());
+    let another = blob_id::<sha1::Sha1>(b"module other {}\n");
+    assert_eq!(other_blob(&file, &recorded), None);
+    assert_eq!(other_blob(&file, &another), Some(recorded.clone()));
+    let row = digests(&DISPATCH.inputs(&case, &source.0).unwrap());
+    let wrong = wrong(&row, "standbys.qnt");
+    let same = other_blob(&file, &recorded).is_none();
+    assert_eq!(row_holds(&case, &row, &source.0, same), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong, &source.0, same),
+        Err("stray: standbys.qnt differs from its recorded digest".into())
+    );
+    let same = other_blob(&file, &another).is_none();
+    assert_eq!(row_holds(&case, &wrong, &source.0, same), Ok(()));
+    let skipped = |same| passes_over(same, "control", &Value::Null);
+    assert_eq!((skipped(true), skipped(false)), (false, true));
 }

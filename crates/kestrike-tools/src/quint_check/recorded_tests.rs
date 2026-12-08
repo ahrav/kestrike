@@ -88,8 +88,9 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
-pub(super) fn has_blob(file: &Path, id: &str) -> bool {
-    blob_id::<sha1::Sha1>(&fs::read(file).unwrap()) == id
+pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
+    let found = blob_id::<sha1::Sha1>(&fs::read(file).unwrap());
+    (found != id).then_some(found)
 }
 
 pub(super) fn unmutated(case: &Case) -> Result<Case, Refusal> {
