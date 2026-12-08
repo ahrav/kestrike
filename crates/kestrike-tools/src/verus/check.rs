@@ -1,3 +1,7 @@
+//! [`check_identity`] compares an identity record with a declaration's pins in memory, so callers
+//! can judge records on every target.
+
+use crate::genmc::input;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{Object, Value};
 use crate::paths::root;
@@ -19,14 +23,14 @@ use super::declaration::check_declaration;
 /// where `expected` lacks a pin that a check reads, and [`Error::Type`] where `expected` or its
 /// `verus` is no object.
 pub fn check_identity(expected: &Value, record: &Value) -> Result<(), Error> {
-    let pinned = pins(expected)?;
+    let pinned = input::member(expected, "verus")?;
     let Value::Object(record) = record else {
         return Err(tool_failure(
             "the identity record must be a JSON object".to_owned(),
         ));
     };
     let member = |key: &str| record.get(key).unwrap_or(&Value::Null);
-    let install = pin(pinned, "install")?;
+    let install = input::member(pinned, "install")?;
     let held = |found: &Object| python::equal(found.get("sha256").unwrap_or(&Value::Null), install);
     if !matches!(member("install"), Value::Object(found) if held(found)) {
         return Err(tool_failure(format!(
@@ -35,7 +39,7 @@ pub fn check_identity(expected: &Value, record: &Value) -> Result<(), Error> {
         )));
     }
     for key in ["version", "commit", "toolchain", "platform"] {
-        let declared = pin(pinned, key)?;
+        let declared = input::member(pinned, key)?;
         if !python::equal(member(key), declared) {
             return Err(tool_failure(format!(
                 "verus {key} {}, declared {}",
@@ -44,7 +48,7 @@ pub fn check_identity(expected: &Value, record: &Value) -> Result<(), Error> {
             )));
         }
     }
-    let declared = python::str_of(pin(pinned, "z3")?);
+    let declared = python::str_of(input::member(pinned, "z3")?);
     let mut opening = Text::from("Z3 version ");
     opening.push_text(&declared);
     opening.push_str(" ");
@@ -82,37 +86,31 @@ pub fn check_identity(expected: &Value, record: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn pins(expected: &Value) -> Result<&Object, Error> {
-    let Value::Object(expected) = expected else {
-        return Err(Error::Type("the declaration is no object".to_owned()));
-    };
-    match expected.get("verus") {
-        Some(Value::Object(pins)) => Ok(pins),
-        Some(_) => Err(Error::Type("the declared verus is no object".to_owned())),
-        None => Err(Error::Key("'verus'".to_owned())),
-    }
-}
-
-pub(super) fn pin<'a>(pins: &'a Object, key: &str) -> Result<&'a Value, Error> {
-    pins.get(key)
-        .ok_or_else(|| Error::Key(Text::from(key).repr()))
-}
-
 /// `solver_beside` is Python's `str(Path(path).parent / "z3")`, read over the code points of a text
 /// that can hold a surrogate no file name spells.
 fn solver_beside(path: &Text) -> Text {
-    let mut names = vec![Text::new()];
+    let mut names = Vec::new();
+    let mut name = Text::new();
+    let kept = |name: Text, names: &mut Vec<Text>| {
+        if !name.is_empty() && name != "." {
+            names.push(name);
+        }
+    };
     for code in path.code_points() {
         if code == u32::from(b'/') {
-            names.push(Text::new());
-        } else if let Some(name) = names.last_mut() {
+            kept(std::mem::take(&mut name), &mut names);
+        } else {
             let _ = name.push_code_point(code);
         }
     }
-    names.retain(|name| !name.is_empty() && *name != ".");
+    kept(name, &mut names);
     names.pop();
     names.push(Text::from("z3"));
     let mut solver = Text::from(root(path.as_bytes()));
     solver.push_text(&Text::join("/", &names));
     solver
 }
+
+#[cfg(test)]
+#[path = "check_tests.rs"]
+pub(super) mod tests;

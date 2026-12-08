@@ -1388,7 +1388,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
 /// `script_blob` returns the blob id of the regular file `script` under `top`, read through the one
 /// descriptor it checks, or `None` where no entry stands at that name. A link, a dangling one included,
 /// and every entry other than a regular file are errors.
-fn script_blob(top: &Path, script: &str) -> Result<Option<String>, String> {
+pub(in crate::verus) fn script_blob(top: &Path, script: &str) -> Result<Option<String>, String> {
     let path = top.join(script);
     let opened = OpenOptions::new()
         .read(true)

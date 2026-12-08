@@ -78,7 +78,8 @@ fn usage(help: &str) -> &str {
 ///   nothing on standard error;
 /// - 2 with a usage fault, or with the one line `judge-verus: <words>` of a refused declaration, on
 ///   standard error, and for `identity` also with that line for a refused install or record, a
-///   system error and a `version.json` without `verus`;
+///   system error and a `version.json` without `verus`, and with `judge-verus: identity needs Linux`
+///   on a target other than Linux, behind the usage faults and ahead of every read;
 /// - 1 with one line `judge-verus: <statement>` on standard error for an [`Error`] of another class,
 ///   as for a declaration nested past the reader's bound;
 /// - 120 where a write to standard output returns an error or makes no progress, or a write to
@@ -92,6 +93,9 @@ fn usage(help: &str) -> &str {
 /// [`crate::stream::catch_file_size_signal`], and `run` returns 120; under SIGXFSZ's default action
 /// that write ends the process. Where a standard-stream descriptor is closed at the write, `run`
 /// discards the write and returns the command's exit.
+///
+/// Precondition for `identity`: while `run` runs, it is the one waiter of each child it starts, and
+/// the process may signal each such child.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let environ: Environ = std::env::vars_os().collect();
@@ -239,6 +243,8 @@ fn identify(
     }
 }
 
+/// `identify` off Linux writes `judge-verus: identity needs Linux` to `err` ahead of any file read
+/// and returns 2, or 120 where that write fails.
 #[cfg(not(target_os = "linux"))]
 fn identify(
     _top: &Path,
@@ -270,4 +276,4 @@ fn refused(err: &mut dyn Write, exit: u8, words: &str) -> u8 {
 
 #[cfg(test)]
 #[path = "command_tests.rs"]
-mod tests;
+pub(super) mod tests;

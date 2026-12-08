@@ -1,6 +1,7 @@
 //! [`run`] parses the Verus judge's arguments and runs its command over the declaration
 //! `verification/verus/expected.json` relative to the supplied top, and [`declaration`] defines the
-//! declaration's shape.
+//! declaration's shape. The `identity` module builds only on Linux; [`check_identity`] builds on
+//! every target.
 
 mod check;
 mod command;

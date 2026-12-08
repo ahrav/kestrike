@@ -9,10 +9,11 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::check::{check_identity, pin, pins};
+use super::check::check_identity;
 use super::declaration::{check_declaration, read_within};
 use crate::classes::{SPACE, compiled};
 use crate::environ::{self, Environ};
+use crate::genmc::input::member;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::hit_gate::write_receipt;
 use crate::install_digest::{DigestError, InstallDigest, install_digest};
@@ -36,6 +37,11 @@ static FIELD: LazyLock<Regex> =
 /// no `/`. After digesting the install, `identity` opens the two programs and `version.json` again by
 /// name, so the digest describes the files those opens find only while no other process changes the
 /// tree.
+///
+/// Precondition: the caller is each probe's one waiter until `identity` reaps it, and the process may
+/// signal each probe it starts. `captured` sends SIGKILL by the probe's process id where an output
+/// reader fails to start; the id names the probe while the caller holds it unreaped.
+/// [`refuse_ignored_sigchld`] checks the SIGCHLD disposition alone, ahead of the first start.
 ///
 /// # Errors
 ///
@@ -70,7 +76,7 @@ pub(crate) fn identity(
         "z3_path",
         solver.map_or(Value::Null, |path| Value::String(Text::from_os(path))),
     );
-    let declared = pin(pins(&expected)?, "install")?;
+    let declared = member(member(&expected, "verus")?, "install")?;
     if matches!(declared, Value::String(pin) if *pin == install.sha256()) {
         refuse_ignored_sigchld().map_err(tool_failure)?;
         let version = version_text(&program, environ)?;
@@ -212,7 +218,9 @@ fn digested(error: DigestError) -> Error {
     match error {
         DigestError::NameNotUtf8 { .. } => Error::Value(error.to_string()),
         DigestError::Entry(entry) => {
-            let path = entry.path().to_path_buf();
+            let path = PathBuf::from(OsStr::from_bytes(&pure_os(
+                entry.path().as_os_str().as_bytes(),
+            )));
             os_error(entry.into_error(), &path)
         }
         error => Error::Os(io::Error::other(error.to_string())),

@@ -8,7 +8,7 @@
    "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65"
   },
   "reference": "a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64",
-  "command": "import json, os, shutil, signal, subprocess, sys, tempfile\nimport importlib.util\n\n# The recorder runs at the checkout's top. It takes `scripts/judge-verus.py`, `scripts/judge-rc11.py` and\n# `scripts/hit-gate.py` from the blobs of COMMIT through `git --no-replace-objects`, writes them under a\n# fresh top of each row, places the row's install tree and evidence beside that top, and starts the script\n# with `-I -B`, the row's working directory and the row's variables alone. Each row stands in a root of\n# mode 0700, and the recorder writes `{root}` in place of the root's path.\nos.umask(0o022)\nCHECKOUT = os.path.realpath(\".\")\nCOMMIT = \"ae046691fcc2cc6f92bfa35e0c4aa0830c8c1bc8\"\nSCRIPTS = (\"scripts/judge-verus.py\", \"scripts/judge-rc11.py\", \"scripts/hit-gate.py\")\nDECLARATION = \"verification/verus/expected.json\"\nFILES = (\"identity.json\", \"pins.txt\")\n\n\ndef git(*args):\n    env = {key: value for key, value in os.environ.items() if not key.startswith(\"GIT_\")}\n    return subprocess.run([\"git\", \"--no-replace-objects\", \"-C\", CHECKOUT, *args], env=env, capture_output=True,\n                          check=True).stdout\n\n\nBLOBS = {name: git(\"rev-parse\", f\"{COMMIT}:{name}\").decode().strip() for name in SCRIPTS}\nTEXTS = {name: git(\"cat-file\", \"blob\", BLOBS[name]) for name in SCRIPTS}\nSCRATCH = os.path.realpath(tempfile.mkdtemp(prefix=\"judge-verus-identity-\"))\n\n\ndef content(spec):\n    \"\"\"The bytes of a file spec: a text or `{\"hex\": ...}`.\"\"\"\n    return spec.encode(\"utf-8\") if isinstance(spec, str) else bytes.fromhex(spec[\"hex\"])\n\n\ndef place(path, spec):\n    \"\"\"Writes `{\"text\"|\"hex\": ..., \"x\": bool}` at `path` with mode 0755 or 0644, or a link `{\"link\": target}`.\"\"\"\n    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)\n    if \"link\" in spec:\n        os.symlink(spec[\"link\"], path)\n        return\n    with open(path, \"xb\") as file:\n        file.write(content(spec[\"text\"] if \"text\" in spec else {\"hex\": spec[\"hex\"]}))\n    os.chmod(path, spec.get(\"mode\", 0o755 if spec.get(\"x\") else 0o644))\n\n\ndef shown(data, root):\n    data = data.replace(root.encode(), b\"{root}\")\n    try:\n        return data.decode(\"utf-8\")\n    except UnicodeDecodeError:\n        return {\"hex\": data.hex()}\n\n\ndef found(path, root):\n    \"\"\"What stands at `path`: null where nothing does, a link's target, or a regular file's bytes.\"\"\"\n    try:\n        status = os.lstat(path)\n    except FileNotFoundError:\n        return None\n    if os.path.islink(path):\n        return {\"link\": shown(os.fsencode(os.readlink(path)), root)}\n    if os.path.isdir(path):\n        return {\"directory\": sorted(os.listdir(path))}\n    with open(path, \"rb\") as file:\n        return {\"bytes\": shown(file.read(), root)}\n\n\ndef loaded(top):\n    spec = importlib.util.spec_from_file_location(\"judge_verus_loaded\", os.path.join(top, \"scripts/judge-verus.py\"))\n    module = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    return module\n\n\ndef top_at(root):\n    top = os.path.join(root, \"top\")\n    for name in SCRIPTS:\n        place(os.path.join(top, name), {\"hex\": TEXTS[name].hex()})\n    return top\n\n\nBASE = json.loads(git(\"cat-file\", \"blob\", f\"{COMMIT}:{DECLARATION}\"))\nPINNED = BASE[\"verus\"]\nDECLARED = {\"verus\": PINNED, \"command\": BASE[\"command\"], \"verified\": BASE[\"verified\"],\n            \"sources\": BASE[\"sources\"][:2], \"tests\": dict(list(BASE[\"tests\"].items())[:2])}\nMARK = 'echo {name} >> \"${{0%/*}}/../started\"\\n'\n\n\ndef verus_body(version=PINNED[\"version\"], platform=PINNED[\"platform\"], toolchain=PINNED[\"toolchain\"] + \" (overridden)\",\n               mark=\"verus\"):\n    return (\"#!/bin/sh\\n\" + MARK.format(name=mark)\n            + f\"printf 'Verus\\\\n  Version: %s\\\\n  Platform: %s\\\\n  Toolchain: %s\\\\n' {version} {platform} '{toolchain}'\\n\")\n\n\nREFERENCE = {\n    \"verus\": {\"text\": verus_body(), \"x\": True},\n    \"z3\": {\"text\": \"#!/bin/sh\\n\" + MARK.format(name=\"z3\") + f\"echo 'Z3 version {PINNED['z3']} - 64 bit'\\n\", \"x\": True},\n    **{name: {\"text\": f\"{name}\\n\"} for name in (\"rust_verify\", \"libvstd.rlib\", \"vstd.vir\", \"libverus_builtin_macros.so\")},\n    \"version.json\": {\"text\": json.dumps({\"verus\": {\"commit\": PINNED[\"commit\"]}})},\n}\nPIN_ROOT = tempfile.mkdtemp(prefix=\"pin-\", dir=SCRATCH)\nSCRIPT = loaded(top_at(PIN_ROOT))\n\n\ndef tree_of(edit):\n    tree = dict(REFERENCE)\n    for name, spec in edit.items():\n        if spec is None:\n            tree.pop(name)\n        else:\n            tree[name] = spec\n    return tree\n\n\ndef digest(tree):\n    install = tempfile.mkdtemp(prefix=\"digest-\", dir=SCRATCH)\n    for name, spec in tree.items():\n        place(os.path.join(install, name), spec)\n    return SCRIPT.install_digest(install)[\"sha256\"]\n\n\nREFERENCE_PIN = digest(REFERENCE)\n\n\ndef declaration(row, tree):\n    pins = {\"reference\": lambda: REFERENCE_PIN, \"own\": lambda: digest(tree), \"checkout\": lambda: PINNED[\"install\"]}[row.get(\"pin\", \"own\")]()\n    declared = {**DECLARED, \"verus\": {**PINNED, \"install\": pins}}\n    if \"text\" in row:\n        return row[\"text\"](declared)\n    if \"raw\" in row:\n        return json.dumps(row[\"raw\"](declared)) + \"\\n\"\n    return json.dumps({**declared, **row.get(\"declared\", {})}) + \"\\n\"\n\n\ndef filled(value, root):\n    if isinstance(value, str):\n        return os.fsencode(value.replace(\"{root}\", root))\n    return bytes.fromhex(value[\"hex\"]).replace(b\"{root}\", root.encode())\n\n\ndef one_run(row, root, top, env):\n    command = [sys.executable, \"-I\", \"-B\", os.path.join(top, \"scripts/judge-verus.py\"),\n               *(filled(arg, root) for arg in row[\"args\"])]\n    ignored = (lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN)) if row.get(\"sigchld\") == \"ignored\" else None\n    done = subprocess.run(command, cwd=os.path.join(root, row.get(\"cwd\", \"\")), env=env, stdin=subprocess.DEVNULL,\n                          capture_output=True, check=False, preexec_fn=ignored)\n    evidence = os.path.join(root, row.get(\"evidence\", \"evidence\"))\n    files = {}\n    for name in FILES:\n        try:\n            files[name] = found(os.path.join(evidence, name), root)\n        except NotADirectoryError:\n            files[name] = None\n    started = os.path.join(root, \"started\")\n    marks = open(started).read() if os.path.exists(started) else \"\"\n    return {\"exit\": done.returncode, \"stdout\": shown(done.stdout, root), \"stderr\": shown(done.stderr, root),\n            \"evidence\": found(evidence, root), **files, \"started\": marks}\n\n\ndef record(row):\n    root = tempfile.mkdtemp(prefix=\"row-\", dir=SCRATCH)\n    top = top_at(root)\n    tree = tree_of(row.get(\"edit\", {}))\n    expected = declaration(row, tree)\n    place(os.path.join(top, DECLARATION), {\"text\": expected})\n    for name, spec in tree.items():\n        place(os.path.join(root, \"install\", name), spec)\n    for name, spec in row.get(\"before\", {}).items():\n        place(os.path.join(root, name), spec)\n    env = {key: filled(value, root) for key, value in row.get(\"env\", {\"VERUS_Z3_PATH\": \"{root}/install/z3\"}).items()}\n    runs = [one_run(row, root, top, env) for _ in range(row.get(\"runs\", 1))]\n    out = {\"name\": row[\"name\"], \"expected\": expected, \"tree\": tree, \"args\": row[\"args\"],\n           \"env\": row.get(\"env\", {\"VERUS_Z3_PATH\": \"{root}/install/z3\"})}\n    for key in (\"cwd\", \"evidence\", \"before\", \"sigchld\", \"differs\"):\n        if key in row:\n            out[key] = row[key]\n    out[\"runs\"] = runs\n    shutil.rmtree(root)\n    return out\n\n\ndef checked(row):\n    expected = row.get(\"expected\", {**DECLARED, \"verus\": {**PINNED, \"install\": REFERENCE_PIN}})\n    try:\n        SCRIPT.check_identity(expected, row[\"record\"])\n        result = {\"admitted\": True}\n    except SCRIPT.Refusal as error:\n        result = {\"refused\": str(error), \"code\": error.code}\n    return {**row, \"expected\": expected, **result}\n\n\nARGS = [\"identity\", \"--verus\", \"{root}/install/verus\", \"--evidence\", \"{root}/evidence\"]\nNOT_UTF8 = {\"hex\": b\"{root}/install/z3\\xff\".hex()}\nCOMMAND = DECLARED[\"command\"]\n\n\ndef verus_says(text):\n    return {\"verus\": {\"text\": \"#!/bin/sh\\n\" + MARK.format(name=\"verus\") + text, \"x\": True}}\n\n\ndef z3_says(text):\n    return {\"z3\": {\"text\": \"#!/bin/sh\\n\" + MARK.format(name=\"z3\") + text, \"x\": True}}\n\n\ndef version_json(text):\n    return {\"version.json\": {\"text\": text}}\n\n\nROWS = [\n    {\"name\": \"identity-declared\", \"args\": ARGS},\n    {\"name\": \"identity-a-second-run\", \"args\": ARGS, \"runs\": 2},\n    {\"name\": \"identity-evidence-present\", \"args\": ARGS, \"before\": {\"evidence/kept\": {\"text\": \"kept\\n\"}}},\n    {\"name\": \"identity-evidence-nested-and-absent\", \"args\": [*ARGS[:4], \"{root}/a/b/evidence\"], \"evidence\": \"a/b/evidence\"},\n    {\"name\": \"identity-evidence-a-file\", \"args\": ARGS, \"before\": {\"evidence\": {\"text\": \"a file\\n\"}}, \"differs\": \"o\"},\n    {\"name\": \"identity-a-link-at-identity-json\", \"args\": ARGS,\n     \"before\": {\"evidence/identity.json\": {\"link\": \"{root}/elsewhere\"}}, \"differs\": \"l\"},\n    {\"name\": \"identity-a-link-at-pins-txt\", \"args\": ARGS,\n     \"before\": {\"evidence/pins.txt\": {\"link\": \"{root}/elsewhere\"}}, \"differs\": \"l\"},\n    {\"name\": \"identity-solver-path-elsewhere\", \"args\": ARGS, \"env\": {\"VERUS_Z3_PATH\": \"/elsewhere/z3\"}},\n    {\"name\": \"identity-solver-path-absent\", \"args\": ARGS, \"env\": {}},\n    {\"name\": \"identity-solver-path-not-utf8\", \"args\": ARGS, \"env\": {\"VERUS_Z3_PATH\": NOT_UTF8}, \"differs\": \"t\"},\n    {\"name\": \"identity-off-the-checkout-pin\", \"args\": ARGS, \"pin\": \"checkout\"},\n    {\"name\": \"identity-off-pin-one-file-changed\", \"args\": ARGS, \"pin\": \"reference\",\n     \"edit\": {\"rust_verify\": {\"text\": \"another verifier\\n\"}}},\n    {\"name\": \"identity-off-pin-an-executable-bit\", \"args\": ARGS, \"pin\": \"reference\",\n     \"edit\": {\"vstd.vir\": {\"text\": \"vstd.vir\\n\", \"x\": True}}},\n    {\"name\": \"identity-off-pin-names-nothing\", \"args\": [*ARGS[:2], \"{root}/absent/verus\", *ARGS[3:]], \"pin\": \"reference\"},\n    {\"name\": \"identity-relative-with-a-slash\", \"cwd\": \".\", \"args\": [\"identity\", \"--verus\", \"./install//verus\", \"--evidence\", \"evidence/\"]},\n    {\"name\": \"identity-relative-without-a-slash\", \"cwd\": \"install\", \"args\": [\"identity\", \"--verus\", \"verus\", \"--evidence\", \"{root}/evidence\"],\n     \"env\": {\"PATH\": \"{root}/install\", \"VERUS_Z3_PATH\": \"{root}/install/z3\"}},\n    {\"name\": \"identity-sigchld-ignored-on-the-pin\", \"args\": ARGS, \"sigchld\": \"ignored\", \"differs\": \"g\"},\n    {\"name\": \"identity-sigchld-ignored-off-the-pin\", \"args\": ARGS, \"sigchld\": \"ignored\", \"pin\": \"reference\",\n     \"edit\": {\"rust_verify\": {\"text\": \"another verifier\\n\"}}},\n    {\"name\": \"declaration-command-a-string\", \"args\": ARGS, \"declared\": {\"command\": \"--no-cheating\"}},\n    {\"name\": \"declaration-a-list\", \"args\": ARGS, \"raw\": lambda declared: [declared]},\n    {\"name\": \"declaration-sources-null\", \"args\": ARGS, \"declared\": {\"sources\": None}},\n    {\"name\": \"declaration-verified-zero\", \"args\": ARGS, \"declared\": {\"verified\": 0}},\n    {\"name\": \"declaration-command-a-lone-surrogate\", \"args\": ARGS,\n     \"declared\": {\"command\": [*COMMAND[:-1], \"--log-dir=\\ud800\", \"src/lib.rs\"]}},\n    {\"name\": \"declaration-verus-null\", \"args\": ARGS, \"declared\": {\"verus\": None}},\n    {\"name\": \"usage-no-option\", \"args\": [\"identity\"], \"differs\": \"u\"},\n    {\"name\": \"usage-verus-without-evidence\", \"args\": [\"identity\", \"--verus\", \"{root}/install/verus\"], \"differs\": \"u\"},\n    {\"name\": \"usage-evidence-empty\", \"args\": [\"identity\", \"--evidence\", \"\", \"--verus\", \"{root}/install/verus\"], \"differs\": \"u\"},\n    {\"name\": \"usage-evidence-without-verus\", \"args\": [\"identity\", \"--evidence\", \"{root}/evidence\"], \"differs\": \"u\"},\n    {\"name\": \"usage-verus-empty\", \"args\": [\"identity\", \"--evidence\", \"{root}/evidence\", \"--verus\", \"\"], \"differs\": \"u\"},\n    {\"name\": \"version-no-field\", \"args\": ARGS, \"edit\": verus_says(\"echo Verus\\n\")},\n    {\"name\": \"version-a-repeated-field\", \"args\": ARGS, \"edit\": verus_says(\n        f\"printf '  Version: 0.0\\\\n  Platform: elsewhere\\\\nVersion: {PINNED['version']}\\\\n Platform: {PINNED['platform']}\\\\n\"\n        f\"\\\\tToolchain: {PINNED['toolchain']}\\\\n'\\n\")},\n    {\"name\": \"version-crlf-line-ends\", \"args\": ARGS, \"edit\": verus_says(\n        f\"printf 'Verus\\\\r\\\\n  Version: {PINNED['version']}\\\\r\\\\n  Platform: {PINNED['platform']}\\\\r\\\\n\"\n        f\"  Toolchain: {PINNED['toolchain']} (overridden)\\\\r\\\\n'\\n\")},\n    {\"name\": \"version-a-toolchain-without-a-space\", \"args\": ARGS, \"edit\": {\"verus\": {\"text\": verus_body(toolchain=PINNED[\"toolchain\"]), \"x\": True}}},\n    {\"name\": \"version-drift\", \"args\": ARGS, \"edit\": {\"verus\": {\"text\": verus_body(version=\"0.0\"), \"x\": True}}},\n    {\"name\": \"version-cannot-start\", \"args\": ARGS, \"edit\": {\"verus\": {\"text\": verus_body()}}, \"differs\": \"o\"},\n    {\"name\": \"version-not-utf8\", \"args\": ARGS, \"edit\": verus_says(\"printf 'Verus\\\\n  Version: \\\\377\\\\n'\\n\"), \"differs\": \"t\"},\n    {\"name\": \"solver-cannot-start\", \"args\": ARGS, \"edit\": {\"z3\": None}, \"differs\": \"o\"},\n    {\"name\": \"solver-not-utf8\", \"args\": ARGS, \"edit\": z3_says(\"printf 'Z3 version \\\\377\\\\n'\\n\"), \"differs\": \"t\"},\n    {\"name\": \"solver-drift\", \"args\": ARGS, \"edit\": z3_says(\"echo 'Z3 version 4.8.0 - 64 bit'\\n\")},\n    {\"name\": \"solver-padded\", \"args\": ARGS, \"edit\": z3_says(f\"printf '\\\\n\\\\t Z3 version {PINNED['z3']} - 64 bit \\\\n\\\\n'\\n\")},\n    {\"name\": \"version-json-absent\", \"args\": ARGS, \"edit\": {\"version.json\": None}, \"differs\": \"w\"},\n    {\"name\": \"version-json-no-json\", \"args\": ARGS, \"edit\": version_json(\"{\"), \"differs\": \"w\"},\n    {\"name\": \"version-json-without-verus\", \"args\": ARGS, \"edit\": version_json('{\"commit\": \"x\"}')},\n    {\"name\": \"version-json-verus-no-object\", \"args\": ARGS, \"edit\": version_json('{\"verus\": \"x\"}'), \"differs\": \"t\"},\n    {\"name\": \"version-json-a-list\", \"args\": ARGS, \"edit\": version_json(\"[]\"), \"differs\": \"t\"},\n    {\"name\": \"version-json-without-commit\", \"args\": ARGS, \"edit\": version_json('{\"verus\": {}}')},\n    {\"name\": \"version-json-commit-a-number\", \"args\": ARGS, \"edit\": version_json('{\"verus\": {\"commit\": 5}}')},\n    {\"name\": \"version-stderr-not-utf8\", \"args\": ARGS, \"edit\": verus_says(\n        \"printf '\\\\377' >&2\\n\" + verus_body().split(\"\\n\", 2)[2]), \"differs\": \"t\"},\n    {\"name\": \"identity-solver-path-not-utf8-and-a-link-at-pins-txt\", \"args\": ARGS, \"env\": {\"VERUS_Z3_PATH\": NOT_UTF8},\n     \"before\": {\"evidence/pins.txt\": {\"link\": \"{root}/elsewhere\"}}, \"differs\": \"n\"},\n    {\"name\": \"identity-the-verifier-rewrites-version-json\", \"args\": ARGS, \"edit\": verus_says(\n        \"printf '{\\\"verus\\\": {\\\"commit\\\": \\\"%s\\\"}, \\\"rewritten\\\": true}' \" + PINNED[\"commit\"]\n        + \" > \\\"${0%/*}/version.json\\\"\\n\" + verus_body().split(\"\\n\", 2)[2])},\n    {\"name\": \"identity-solver-path-not-utf8-and-a-directory-at-pins-txt\", \"args\": ARGS, \"env\": {\"VERUS_Z3_PATH\": NOT_UTF8},\n     \"before\": {\"evidence/pins.txt/kept\": {\"text\": \"kept\\n\"}}, \"differs\": \"n\"},\n    *({\"name\": f\"version-json-nested-{levels}-levels\", \"args\": ARGS, \"edit\": version_json(\n        json.dumps({\"verus\": {\"commit\": PINNED[\"commit\"]}})[:-1] + ', \"x\": ' + \"[\" * (levels - 1) + \"]\" * (levels - 1) + \"}\"),\n       **({\"differs\": letter} if letter else {})} for levels, letter in ((256, None), (257, \"b\"), (995, \"t\"))),\n    *({\"name\": f\"declaration-nested-{levels}-levels\", \"args\": ARGS,\n       \"raw\": lambda declared, levels=levels: {**declared, \"x\": json.loads(\"[\" * (levels - 1) + \"]\" * (levels - 1))},\n       **({\"differs\": letter} if letter else {})} for levels, letter in ((256, None), (257, \"b\"))),\n    {\"name\": \"declaration-a-repeated-key-over-257-levels\", \"args\": ARGS, \"differs\": \"b\",\n     \"text\": lambda declared: json.dumps(declared)[:-1] + ', \"x\": ' + \"[\" * 256 + \"]\" * 256 + ', \"x\": null}\\n'},\n    {\"name\": \"version-json-a-repeated-key-over-257-levels\", \"args\": ARGS, \"differs\": \"b\", \"edit\": version_json(\n        json.dumps({\"verus\": {\"commit\": PINNED[\"commit\"]}})[:-1] + ', \"x\": ' + \"[\" * 256 + \"]\" * 256 + ', \"x\": null}')},\n    {\"name\": \"identity-a-bare-verus-searched-along-path\", \"cwd\": \"install\", \"args\": [\"identity\", \"--verus\", \"verus\", \"--evidence\", \"{root}/evidence\"],\n     \"env\": {\"PATH\": \"{root}/bin\", \"VERUS_Z3_PATH\": \"{root}/install/z3\"},\n     \"before\": {\"bin/verus\": {\"text\": verus_body(mark=\"path-verus\"), \"x\": True},\n                \"bin/z3\": {\"text\": \"#!/bin/sh\\n\" + MARK.format(name=\"path-z3\") + f\"echo 'Z3 version {PINNED['z3']} - 64 bit'\\n\", \"x\": True}}},\n    {\"name\": \"declaration-refused-beside-an-unreadable-install-file\", \"args\": ARGS, \"pin\": \"reference\",\n     \"declared\": {\"sources\": None}, \"edit\": {\"rust_verify\": {\"text\": \"rust_verify\\n\", \"mode\": 0}}},\n    {\"name\": \"identity-an-unreadable-install-file\", \"args\": ARGS, \"pin\": \"reference\",\n     \"edit\": {\"rust_verify\": {\"text\": \"rust_verify\\n\", \"mode\": 0}}, \"differs\": \"o\"},\n    {\"name\": \"version-and-solver-exit-nonzero\", \"args\": ARGS, \"edit\": {\n        \"verus\": {\"text\": verus_body() + \"exit 3\\n\", \"x\": True},\n        \"z3\": {\"text\": \"#!/bin/sh\\n\" + MARK.format(name=\"z3\") + f\"echo 'Z3 version {PINNED['z3']} - 64 bit'\\nexit 4\\n\", \"x\": True}}},\n    {\"name\": \"version-fields-behind-unicode-spaces\", \"args\": ARGS, \"edit\": verus_says(\n        f\"printf 'Verus\\\\n\\\\302\\\\240 Version: {PINNED['version']}\\\\n\\\\034Platform: {PINNED['platform']}\\\\n\"\n        f\"\\\\342\\\\200\\\\203Toolchain: {PINNED['toolchain']} (overridden)\\\\n'\\n\")},\n    {\"name\": \"version-text-on-standard-error\", \"args\": ARGS, \"edit\": verus_says(\n        \"printf '  Version: 0.0\\\\n' >&2\\n\" + verus_body().split(\"\\n\", 2)[2])},\n    {\"name\": \"version-json-commit-a-lone-surrogate\", \"args\": ARGS, \"edit\": version_json('{\"verus\": {\"commit\": \"\\\\udcff\"}}'),\n     \"differs\": \"t\"},\n    {\"name\": \"version-json-commit-a-lone-surrogate-and-a-link-at-pins-txt\", \"args\": ARGS,\n     \"edit\": version_json('{\"verus\": {\"commit\": \"\\\\udcff\"}}'), \"before\": {\"evidence/pins.txt\": {\"link\": \"{root}/elsewhere\"}},\n     \"differs\": \"n\"},\n    {\"name\": \"version-json-commit-a-list\", \"args\": ARGS, \"edit\": version_json('{\"verus\": {\"commit\": [1, \"a\", null]}}')},\n]\n\nRECORD = {\n    \"version\": PINNED[\"version\"], \"commit\": PINNED[\"commit\"], \"platform\": PINNED[\"platform\"],\n    \"toolchain\": PINNED[\"toolchain\"], \"z3\": f\"Z3 version {PINNED['z3']} - 64 bit\", \"z3_path\": \"/v/z3\",\n    \"binary\": {\"path\": \"/v/verus\"}, \"install\": {\"sha256\": REFERENCE_PIN, \"files\": 1},\n}\n\n\ndef changed(**members):\n    return {**RECORD, **members}\n\n\nNUMBERED = {**DECLARED, \"verus\": {**PINNED, \"install\": REFERENCE_PIN, \"version\": 1, \"commit\": 2.0}}\nCHECKS = [\n    {\"name\": \"record-declared\", \"record\": RECORD},\n    *({\"name\": f\"drift-{name}\", \"record\": changed(**{key: value})} for name, key, value in (\n        (\"version\", \"version\", \"0.0\"), (\"commit\", \"commit\", \"f\" * 40), (\"toolchain\", \"toolchain\", \"1.0.0\"),\n        (\"z3\", \"z3\", \"Z3 version 4.8.0 - 64 bit\"), (\"install\", \"install\", {\"sha256\": \"0\" * 64, \"files\": 1}),\n        (\"solver-path-elsewhere\", \"z3_path\", \"/elsewhere/z3\"), (\"solver-path-null\", \"z3_path\", None))),\n    *({\"name\": f\"binary-{name}\", \"record\": changed(binary=binary, z3_path=\"z3\")} for name, binary in (\n        (\"path-a-number\", {\"path\": 7}), (\"path-empty\", {\"path\": \"\"}), (\"no-path\", {}), (\"null\", None))),\n    {\"name\": \"binary-path-bare\", \"record\": changed(binary={\"path\": \"verus\"}, z3_path=\"z3\")},\n    {\"name\": \"binary-path-relative\", \"record\": changed(binary={\"path\": \"bin/verus\"}, z3_path=\"bin/z3\")},\n    {\"name\": \"record-a-list\", \"record\": []},\n    {\"name\": \"record-null\", \"record\": None},\n    {\"name\": \"install-no-object\", \"record\": changed(install=REFERENCE_PIN)},\n    {\"name\": \"install-absent\", \"record\": {key: value for key, value in RECORD.items() if key != \"install\"}},\n    {\"name\": \"install-without-sha256\", \"record\": changed(install={\"files\": 1})},\n    {\"name\": \"platform-drift\", \"record\": changed(platform=None)},\n    {\"name\": \"pin-equal-by-number\", \"expected\": NUMBERED, \"record\": changed(version=1.0, commit=2)},\n    {\"name\": \"pin-equal-to-a-boolean\", \"expected\": NUMBERED, \"record\": changed(version=True, commit=2)},\n    {\"name\": \"pin-a-number-and-its-text\", \"expected\": NUMBERED, \"record\": changed(version=\"1\")},\n    {\"name\": \"z3-a-number\", \"record\": changed(z3=4.16)},\n    {\"name\": \"z3-null\", \"record\": changed(z3=None)},\n    {\"name\": \"z3-without-the-space\", \"record\": changed(z3=f\"Z3 version {PINNED['z3']}\")},\n    {\"name\": \"z3-a-longer-release\", \"record\": changed(z3=f\"Z3 version {PINNED['z3']}.1 - 64 bit\")},\n    {\"name\": \"solver-path-at-the-root\", \"record\": changed(binary={\"path\": \"/verus\"}, z3_path=\"/z3\")},\n    {\"name\": \"solver-path-under-two-slashes\", \"record\": changed(binary={\"path\": \"//v/verus\"}, z3_path=\"//v/z3\")},\n    {\"name\": \"solver-path-spelled-twice\", \"record\": changed(binary={\"path\": \"/v//./verus\"}, z3_path=\"/v//z3\")},\n    {\"name\": \"solver-path-a-number\", \"record\": changed(z3_path=5)},\n    {\"name\": \"two-drifts-version-and-z3\", \"record\": changed(version=\"0.0\", z3=\"Z3 version 4.8.0 - 64 bit\")},\n    {\"name\": \"two-drifts-z3-and-an-empty-path\", \"record\": changed(z3=None, binary={\"path\": \"\"})},\n    {\"name\": \"two-drifts-a-relative-path-and-the-solver-path\", \"record\": changed(binary={\"path\": \"v/verus\"}, z3_path=\"/elsewhere/z3\")},\n    {\"name\": \"toolchain-repr\", \"record\": changed(toolchain=\"\u00e9\\n'\\\"\")},\n]\n\nDIFFERS = {\n    \"u\": \"the usage block names the program judge-verus and, between the braces, the words the entry holds; the prefix judge-verus.py: error: reads judge-verus: error:, and the reason behind it is copied byte for byte\",\n    \"o\": \"the words of an operating-system error, with the path behind them as the script names it: the row's entry member holds the entry's exit and streams\",\n    \"w\": \"the words behind the kept text unreadable <path>: are the crate's: the row's entry member holds the entry's exit and streams\",\n    \"t\": \"the script ends with a traceback and exit 1; the row's entry member holds the entry's one line judge-verus: <statement> and exit 1\",\n    \"l\": \"the writer's refusal names the path as Text::repr writes it where the script writes PosixPath('<path>'): the row's entry member holds the entry's exit and streams\",\n    \"n\": \"the two faults stand at once: a member of the pins' text outside UTF-8 (VERUS_Z3_PATH, or a commit holding a lone surrogate) and an entry at pins.txt that is no regular file; the script refuses the entry by the writer, exit 2, and the entry ends at the text ahead of the writer, with one line and exit 1: the row's entry member holds the entry's exit and streams\",\n    \"b\": \"the named bound of 256 levels: the declaration or version.json nests 257 levels or more, short of the interpreter's recursion limit; the script reads on and the entry refuses with one line and exit 1: the row's entry member holds the entry's exit, streams and files\",\n    \"g\": \"under an ignored SIGCHLD the entry ends ahead of its first start with the sentence of process::refuse_ignored_sigchld, exit 2, nothing written: the row's entry member holds the entry's exit, streams and files\",\n}\ndocument = {\n    \"recorded\": {\n        \"commit\": COMMIT, \"release\": sys.version.split()[0], \"scripts\": BLOBS, \"reference\": REFERENCE_PIN,\n        \"command\": open(__file__).read(), \"differs\": DIFFERS,\n    },\n    \"rows\": [record(row) for row in ROWS],\n    \"checks\": [checked(row) for row in CHECKS],\n}\nshutil.rmtree(SCRATCH)\nsys.stdout.write(json.dumps(document, indent=1) + \"\\n\")\n",
+  "command": "import json, os, shutil, signal, subprocess, sys, tempfile\nimport importlib.util\n\n# The recorder runs at the checkout's top. It takes `scripts/judge-verus.py`, `scripts/judge-rc11.py` and\n# `scripts/hit-gate.py` from the blobs of COMMIT through `git --no-replace-objects`, writes them under a\n# fresh top of each row, places the row's install tree and evidence beside that top, and starts the script\n# with `-I -B`, the row's working directory and the row's variables alone. Each row stands in a root of\n# mode 0700, and the recorder writes `{root}` in place of the root's path.\nos.umask(0o022)\nCHECKOUT = os.path.realpath(\".\")\nCOMMIT = \"ae046691fcc2cc6f92bfa35e0c4aa0830c8c1bc8\"\nSCRIPTS = (\"scripts/judge-verus.py\", \"scripts/judge-rc11.py\", \"scripts/hit-gate.py\")\nDECLARATION = \"verification/verus/expected.json\"\nFILES = (\"identity.json\", \"pins.txt\")\n\n\ndef git(*args):\n    env = {key: value for key, value in os.environ.items() if not key.startswith(\"GIT_\")}\n    return subprocess.run([\"git\", \"--no-replace-objects\", \"-C\", CHECKOUT, *args], env=env, capture_output=True,\n                          check=True).stdout\n\n\nBLOBS = {name: git(\"rev-parse\", f\"{COMMIT}:{name}\").decode().strip() for name in SCRIPTS}\nTEXTS = {name: git(\"cat-file\", \"blob\", BLOBS[name]) for name in SCRIPTS}\nSCRATCH = os.path.realpath(tempfile.mkdtemp(prefix=\"judge-verus-identity-\"))\n\n\ndef content(spec):\n    \"\"\"The bytes of a file spec: a text or `{\"hex\": ...}`.\"\"\"\n    return spec.encode(\"utf-8\") if isinstance(spec, str) else bytes.fromhex(spec[\"hex\"])\n\n\ndef place(path, spec):\n    \"\"\"Writes `{\"text\"|\"hex\": ..., \"x\": bool}` at `path` with mode 0755 or 0644, or a link `{\"link\": target}`.\"\"\"\n    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)\n    if \"link\" in spec:\n        os.symlink(spec[\"link\"], path)\n        return\n    with open(path, \"xb\") as file:\n        file.write(content(spec[\"text\"] if \"text\" in spec else {\"hex\": spec[\"hex\"]}))\n    os.chmod(path, spec.get(\"mode\", 0o755 if spec.get(\"x\") else 0o644))\n\n\ndef shown(data, root):\n    data = data.replace(root.encode(), b\"{root}\")\n    try:\n        return data.decode(\"utf-8\")\n    except UnicodeDecodeError:\n        return {\"hex\": data.hex()}\n\n\ndef found(path, root):\n    \"\"\"What stands at `path`: null where nothing does, a link's target, or a regular file's bytes.\"\"\"\n    try:\n        status = os.lstat(path)\n    except FileNotFoundError:\n        return None\n    if os.path.islink(path):\n        return {\"link\": shown(os.fsencode(os.readlink(path)), root)}\n    if os.path.isdir(path):\n        return {\"directory\": sorted(os.listdir(path))}\n    with open(path, \"rb\") as file:\n        return {\"bytes\": shown(file.read(), root)}\n\n\ndef loaded(top):\n    spec = importlib.util.spec_from_file_location(\"judge_verus_loaded\", os.path.join(top, \"scripts/judge-verus.py\"))\n    module = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    return module\n\n\ndef top_at(root):\n    top = os.path.join(root, \"top\")\n    for name in SCRIPTS:\n        place(os.path.join(top, name), {\"hex\": TEXTS[name].hex()})\n    return top\n\n\nBASE = json.loads(git(\"cat-file\", \"blob\", f\"{COMMIT}:{DECLARATION}\"))\nPINNED = BASE[\"verus\"]\nDECLARED = {\"verus\": PINNED, \"command\": BASE[\"command\"], \"verified\": BASE[\"verified\"],\n            \"sources\": BASE[\"sources\"][:2], \"tests\": dict(list(BASE[\"tests\"].items())[:2])}\nMARK = 'echo {name} >> \"${{0%/*}}/../started\"\\n'\n\n\ndef verus_body(version=PINNED[\"version\"], platform=PINNED[\"platform\"], toolchain=PINNED[\"toolchain\"] + \" (overridden)\",\n               mark=\"verus\"):\n    return (\"#!/bin/sh\\n\" + MARK.format(name=mark)\n            + f\"printf 'Verus\\\\n  Version: %s\\\\n  Platform: %s\\\\n  Toolchain: %s\\\\n' {version} {platform} '{toolchain}'\\n\")\n\n\nREFERENCE = {\n    \"verus\": {\"text\": verus_body(), \"x\": True},\n    \"z3\": {\"text\": \"#!/bin/sh\\n\" + MARK.format(name=\"z3\") + f\"echo 'Z3 version {PINNED['z3']} - 64 bit'\\n\", \"x\": True},\n    **{name: {\"text\": f\"{name}\\n\"} for name in (\"rust_verify\", \"libvstd.rlib\", \"vstd.vir\", \"libverus_builtin_macros.so\")},\n    \"version.json\": {\"text\": json.dumps({\"verus\": {\"commit\": PINNED[\"commit\"]}})},\n}\nPIN_ROOT = tempfile.mkdtemp(prefix=\"pin-\", dir=SCRATCH)\nSCRIPT = loaded(top_at(PIN_ROOT))\n\n\ndef tree_of(edit):\n    tree = dict(REFERENCE)\n    for name, spec in edit.items():\n        if spec is None:\n            tree.pop(name)\n        else:\n            tree[name] = spec\n    return tree\n\n\ndef digest(tree):\n    install = tempfile.mkdtemp(prefix=\"digest-\", dir=SCRATCH)\n    for name, spec in tree.items():\n        place(os.path.join(install, name), spec)\n    return SCRIPT.install_digest(install)[\"sha256\"]\n\n\nREFERENCE_PIN = digest(REFERENCE)\n\n\ndef declaration(row, tree):\n    pins = {\"reference\": lambda: REFERENCE_PIN, \"own\": lambda: digest(tree), \"checkout\": lambda: PINNED[\"install\"]}[row.get(\"pin\", \"own\")]()\n    declared = {**DECLARED, \"verus\": {**PINNED, \"install\": pins}}\n    if \"text\" in row:\n        return row[\"text\"](declared)\n    if \"raw\" in row:\n        return json.dumps(row[\"raw\"](declared)) + \"\\n\"\n    return json.dumps({**declared, **row.get(\"declared\", {})}) + \"\\n\"\n\n\ndef filled(value, root):\n    if isinstance(value, str):\n        return os.fsencode(value.replace(\"{root}\", root))\n    return bytes.fromhex(value[\"hex\"]).replace(b\"{root}\", root.encode())\n\n\ndef one_run(row, root, top, env):\n    command = [sys.executable, \"-I\", \"-B\", os.path.join(top, \"scripts/judge-verus.py\"),\n               *(filled(arg, root) for arg in row[\"args\"])]\n    ignored = (lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN)) if row.get(\"sigchld\") == \"ignored\" else None\n    done = subprocess.run(command, cwd=os.path.join(root, row.get(\"cwd\", \"\")), env=env, stdin=subprocess.DEVNULL,\n                          capture_output=True, check=False, preexec_fn=ignored)\n    evidence = os.path.join(root, row.get(\"evidence\", \"evidence\"))\n    files = {}\n    for name in FILES:\n        try:\n            files[name] = found(os.path.join(evidence, name), root)\n        except NotADirectoryError:\n            files[name] = None\n    started = os.path.join(root, \"started\")\n    marks = open(started).read() if os.path.exists(started) else \"\"\n    return {\"exit\": done.returncode, \"stdout\": shown(done.stdout, root), \"stderr\": shown(done.stderr, root),\n            \"evidence\": found(evidence, root), **files, \"started\": marks}\n\n\ndef record(row):\n    root = tempfile.mkdtemp(prefix=\"row-\", dir=SCRATCH)\n    top = top_at(root)\n    tree = tree_of(row.get(\"edit\", {}))\n    expected = declaration(row, tree)\n    place(os.path.join(top, DECLARATION), {\"text\": expected})\n    for name, spec in tree.items():\n        place(os.path.join(root, \"install\", name), spec)\n    for name, spec in row.get(\"before\", {}).items():\n        place(os.path.join(root, name), spec)\n    env = {key: filled(value, root) for key, value in row.get(\"env\", {\"VERUS_Z3_PATH\": \"{root}/install/z3\"}).items()}\n    runs = [one_run(row, root, top, env) for _ in range(row.get(\"runs\", 1))]\n    out = {\"name\": row[\"name\"], \"expected\": expected, \"tree\": tree, \"args\": row[\"args\"],\n           \"env\": row.get(\"env\", {\"VERUS_Z3_PATH\": \"{root}/install/z3\"})}\n    for key in (\"cwd\", \"evidence\", \"before\", \"sigchld\", \"differs\"):\n        if key in row:\n            out[key] = row[key]\n    out[\"runs\"] = runs\n    shutil.rmtree(root)\n    return out\n\n\ndef checked(row):\n    expected = row.get(\"expected\", {**DECLARED, \"verus\": {**PINNED, \"install\": REFERENCE_PIN}})\n    try:\n        SCRIPT.check_identity(expected, row[\"record\"])\n        result = {\"admitted\": True}\n    except SCRIPT.Refusal as error:\n        result = {\"refused\": str(error), \"code\": error.code}\n    return {**row, \"expected\": expected, **result}\n\n\nARGS = [\"identity\", \"--verus\", \"{root}/install/verus\", \"--evidence\", \"{root}/evidence\"]\nNOT_UTF8 = {\"hex\": b\"{root}/install/z3\\xff\".hex()}\nCOMMAND = DECLARED[\"command\"]\n\n\ndef verus_says(text):\n    return {\"verus\": {\"text\": \"#!/bin/sh\\n\" + MARK.format(name=\"verus\") + text, \"x\": True}}\n\n\ndef z3_says(text):\n    return {\"z3\": {\"text\": \"#!/bin/sh\\n\" + MARK.format(name=\"z3\") + text, \"x\": True}}\n\n\ndef version_json(text):\n    return {\"version.json\": {\"text\": text}}\n\n\nROWS = [\n    {\"name\": \"identity-declared\", \"args\": ARGS},\n    {\"name\": \"identity-a-second-run\", \"args\": ARGS, \"runs\": 2},\n    {\"name\": \"identity-evidence-present\", \"args\": ARGS, \"before\": {\"evidence/kept\": {\"text\": \"kept\\n\"}}},\n    {\"name\": \"identity-evidence-nested-and-absent\", \"args\": [*ARGS[:4], \"{root}/a/b/evidence\"], \"evidence\": \"a/b/evidence\"},\n    {\"name\": \"identity-evidence-a-file\", \"args\": ARGS, \"before\": {\"evidence\": {\"text\": \"a file\\n\"}}, \"differs\": \"o\"},\n    {\"name\": \"identity-a-link-at-identity-json\", \"args\": ARGS,\n     \"before\": {\"evidence/identity.json\": {\"link\": \"{root}/elsewhere\"}}, \"differs\": \"l\"},\n    {\"name\": \"identity-a-link-at-pins-txt\", \"args\": ARGS,\n     \"before\": {\"evidence/pins.txt\": {\"link\": \"{root}/elsewhere\"}}, \"differs\": \"l\"},\n    {\"name\": \"identity-solver-path-elsewhere\", \"args\": ARGS, \"env\": {\"VERUS_Z3_PATH\": \"/elsewhere/z3\"}},\n    {\"name\": \"identity-solver-path-absent\", \"args\": ARGS, \"env\": {}},\n    {\"name\": \"identity-solver-path-not-utf8\", \"args\": ARGS, \"env\": {\"VERUS_Z3_PATH\": NOT_UTF8}, \"differs\": \"t\"},\n    {\"name\": \"identity-off-the-checkout-pin\", \"args\": ARGS, \"pin\": \"checkout\"},\n    {\"name\": \"identity-off-pin-one-file-changed\", \"args\": ARGS, \"pin\": \"reference\",\n     \"edit\": {\"rust_verify\": {\"text\": \"another verifier\\n\"}}},\n    {\"name\": \"identity-off-pin-an-executable-bit\", \"args\": ARGS, \"pin\": \"reference\",\n     \"edit\": {\"vstd.vir\": {\"text\": \"vstd.vir\\n\", \"x\": True}}},\n    {\"name\": \"identity-off-pin-names-nothing\", \"args\": [*ARGS[:2], \"{root}/absent/verus\", *ARGS[3:]], \"pin\": \"reference\"},\n    {\"name\": \"identity-relative-with-a-slash\", \"cwd\": \".\", \"args\": [\"identity\", \"--verus\", \"./install//verus\", \"--evidence\", \"evidence/\"]},\n    {\"name\": \"identity-relative-without-a-slash\", \"cwd\": \"install\", \"args\": [\"identity\", \"--verus\", \"verus\", \"--evidence\", \"{root}/evidence\"],\n     \"env\": {\"PATH\": \"{root}/install\", \"VERUS_Z3_PATH\": \"{root}/install/z3\"}},\n    {\"name\": \"identity-sigchld-ignored-on-the-pin\", \"args\": ARGS, \"sigchld\": \"ignored\", \"differs\": \"g\"},\n    {\"name\": \"identity-sigchld-ignored-off-the-pin\", \"args\": ARGS, \"sigchld\": \"ignored\", \"pin\": \"reference\",\n     \"edit\": {\"rust_verify\": {\"text\": \"another verifier\\n\"}}},\n    {\"name\": \"declaration-command-a-string\", \"args\": ARGS, \"declared\": {\"command\": \"--no-cheating\"}},\n    {\"name\": \"declaration-a-list\", \"args\": ARGS, \"raw\": lambda declared: [declared]},\n    {\"name\": \"declaration-sources-null\", \"args\": ARGS, \"declared\": {\"sources\": None}},\n    {\"name\": \"declaration-verified-zero\", \"args\": ARGS, \"declared\": {\"verified\": 0}},\n    {\"name\": \"declaration-command-a-lone-surrogate\", \"args\": ARGS,\n     \"declared\": {\"command\": [*COMMAND[:-1], \"--log-dir=\\ud800\", \"src/lib.rs\"]}},\n    {\"name\": \"declaration-verus-null\", \"args\": ARGS, \"declared\": {\"verus\": None}},\n    {\"name\": \"usage-no-option\", \"args\": [\"identity\"], \"differs\": \"u\"},\n    {\"name\": \"usage-verus-without-evidence\", \"args\": [\"identity\", \"--verus\", \"{root}/install/verus\"], \"differs\": \"u\"},\n    {\"name\": \"usage-evidence-empty\", \"args\": [\"identity\", \"--evidence\", \"\", \"--verus\", \"{root}/install/verus\"], \"differs\": \"u\"},\n    {\"name\": \"usage-evidence-without-verus\", \"args\": [\"identity\", \"--evidence\", \"{root}/evidence\"], \"differs\": \"u\"},\n    {\"name\": \"usage-verus-empty\", \"args\": [\"identity\", \"--evidence\", \"{root}/evidence\", \"--verus\", \"\"], \"differs\": \"u\"},\n    {\"name\": \"version-no-field\", \"args\": ARGS, \"edit\": verus_says(\"echo Verus\\n\")},\n    {\"name\": \"version-a-repeated-field\", \"args\": ARGS, \"edit\": verus_says(\n        f\"printf '  Version: 0.0\\\\n  Platform: elsewhere\\\\nVersion: {PINNED['version']}\\\\n Platform: {PINNED['platform']}\\\\n\"\n        f\"\\\\tToolchain: {PINNED['toolchain']}\\\\n'\\n\")},\n    {\"name\": \"version-crlf-line-ends\", \"args\": ARGS, \"edit\": verus_says(\n        f\"printf 'Verus\\\\r\\\\n  Version: {PINNED['version']}\\\\r\\\\n  Platform: {PINNED['platform']}\\\\r\\\\n\"\n        f\"  Toolchain: {PINNED['toolchain']} (overridden)\\\\r\\\\n'\\n\")},\n    {\"name\": \"version-a-toolchain-without-a-space\", \"args\": ARGS, \"edit\": {\"verus\": {\"text\": verus_body(toolchain=PINNED[\"toolchain\"]), \"x\": True}}},\n    {\"name\": \"version-drift\", \"args\": ARGS, \"edit\": {\"verus\": {\"text\": verus_body(version=\"0.0\"), \"x\": True}}},\n    {\"name\": \"version-cannot-start\", \"args\": ARGS, \"edit\": {\"verus\": {\"text\": verus_body()}}, \"differs\": \"o\"},\n    {\"name\": \"version-not-utf8\", \"args\": ARGS, \"edit\": verus_says(\"printf 'Verus\\\\n  Version: \\\\377\\\\n'\\n\"), \"differs\": \"t\"},\n    {\"name\": \"solver-cannot-start\", \"args\": ARGS, \"edit\": {\"z3\": None}, \"differs\": \"o\"},\n    {\"name\": \"solver-not-utf8\", \"args\": ARGS, \"edit\": z3_says(\"printf 'Z3 version \\\\377\\\\n'\\n\"), \"differs\": \"t\"},\n    {\"name\": \"solver-drift\", \"args\": ARGS, \"edit\": z3_says(\"echo 'Z3 version 4.8.0 - 64 bit'\\n\")},\n    {\"name\": \"solver-padded\", \"args\": ARGS, \"edit\": z3_says(f\"printf '\\\\n\\\\t Z3 version {PINNED['z3']} - 64 bit \\\\n\\\\n'\\n\")},\n    {\"name\": \"version-json-absent\", \"args\": ARGS, \"edit\": {\"version.json\": None}, \"differs\": \"w\"},\n    {\"name\": \"version-json-no-json\", \"args\": ARGS, \"edit\": version_json(\"{\"), \"differs\": \"w\"},\n    {\"name\": \"version-json-without-verus\", \"args\": ARGS, \"edit\": version_json('{\"commit\": \"x\"}')},\n    {\"name\": \"version-json-verus-no-object\", \"args\": ARGS, \"edit\": version_json('{\"verus\": \"x\"}'), \"differs\": \"t\"},\n    {\"name\": \"version-json-a-list\", \"args\": ARGS, \"edit\": version_json(\"[]\"), \"differs\": \"t\"},\n    {\"name\": \"version-json-without-commit\", \"args\": ARGS, \"edit\": version_json('{\"verus\": {}}')},\n    {\"name\": \"version-json-commit-a-number\", \"args\": ARGS, \"edit\": version_json('{\"verus\": {\"commit\": 5}}')},\n    {\"name\": \"version-stderr-not-utf8\", \"args\": ARGS, \"edit\": verus_says(\n        \"printf '\\\\377' >&2\\n\" + verus_body().split(\"\\n\", 2)[2]), \"differs\": \"t\"},\n    {\"name\": \"identity-solver-path-not-utf8-and-a-link-at-pins-txt\", \"args\": ARGS, \"env\": {\"VERUS_Z3_PATH\": NOT_UTF8},\n     \"before\": {\"evidence/pins.txt\": {\"link\": \"{root}/elsewhere\"}}, \"differs\": \"n\"},\n    {\"name\": \"identity-the-verifier-rewrites-version-json\", \"args\": ARGS, \"edit\": verus_says(\n        \"printf '{\\\"verus\\\": {\\\"commit\\\": \\\"%s\\\"}, \\\"rewritten\\\": true}' \" + PINNED[\"commit\"]\n        + \" > \\\"${0%/*}/version.json\\\"\\n\" + verus_body().split(\"\\n\", 2)[2])},\n    {\"name\": \"identity-solver-path-not-utf8-and-a-directory-at-pins-txt\", \"args\": ARGS, \"env\": {\"VERUS_Z3_PATH\": NOT_UTF8},\n     \"before\": {\"evidence/pins.txt/kept\": {\"text\": \"kept\\n\"}}, \"differs\": \"n\"},\n    *({\"name\": f\"version-json-nested-{levels}-levels\", \"args\": ARGS, \"edit\": version_json(\n        json.dumps({\"verus\": {\"commit\": PINNED[\"commit\"]}})[:-1] + ', \"x\": ' + \"[\" * (levels - 1) + \"]\" * (levels - 1) + \"}\"),\n       **({\"differs\": letter} if letter else {})} for levels, letter in ((256, None), (257, \"b\"), (995, \"t\"))),\n    *({\"name\": f\"declaration-nested-{levels}-levels\", \"args\": ARGS,\n       \"raw\": lambda declared, levels=levels: {**declared, \"x\": json.loads(\"[\" * (levels - 1) + \"]\" * (levels - 1))},\n       **({\"differs\": letter} if letter else {})} for levels, letter in ((256, None), (257, \"b\"))),\n    {\"name\": \"declaration-a-repeated-key-over-257-levels\", \"args\": ARGS, \"differs\": \"b\",\n     \"text\": lambda declared: json.dumps(declared)[:-1] + ', \"x\": ' + \"[\" * 256 + \"]\" * 256 + ', \"x\": null}\\n'},\n    {\"name\": \"version-json-a-repeated-key-over-257-levels\", \"args\": ARGS, \"differs\": \"b\", \"edit\": version_json(\n        json.dumps({\"verus\": {\"commit\": PINNED[\"commit\"]}})[:-1] + ', \"x\": ' + \"[\" * 256 + \"]\" * 256 + ', \"x\": null}')},\n    {\"name\": \"identity-a-bare-verus-searched-along-path\", \"cwd\": \"install\", \"args\": [\"identity\", \"--verus\", \"verus\", \"--evidence\", \"{root}/evidence\"],\n     \"env\": {\"PATH\": \"{root}/bin\", \"VERUS_Z3_PATH\": \"{root}/install/z3\"},\n     \"before\": {\"bin/verus\": {\"text\": verus_body(mark=\"path-verus\"), \"x\": True},\n                \"bin/z3\": {\"text\": \"#!/bin/sh\\n\" + MARK.format(name=\"path-z3\") + f\"echo 'Z3 version {PINNED['z3']} - 64 bit'\\n\", \"x\": True}}},\n    {\"name\": \"declaration-refused-beside-an-unreadable-install-file\", \"args\": ARGS, \"pin\": \"reference\",\n     \"declared\": {\"sources\": None}, \"edit\": {\"rust_verify\": {\"text\": \"rust_verify\\n\", \"mode\": 0}}},\n    {\"name\": \"identity-an-unreadable-install-file\", \"args\": ARGS, \"pin\": \"reference\",\n     \"edit\": {\"rust_verify\": {\"text\": \"rust_verify\\n\", \"mode\": 0}}, \"differs\": \"o\"},\n    {\"name\": \"version-and-solver-exit-nonzero\", \"args\": ARGS, \"edit\": {\n        \"verus\": {\"text\": verus_body() + \"exit 3\\n\", \"x\": True},\n        \"z3\": {\"text\": \"#!/bin/sh\\n\" + MARK.format(name=\"z3\") + f\"echo 'Z3 version {PINNED['z3']} - 64 bit'\\nexit 4\\n\", \"x\": True}}},\n    {\"name\": \"version-fields-behind-unicode-spaces\", \"args\": ARGS, \"edit\": verus_says(\n        f\"printf 'Verus\\\\n\\\\302\\\\240 Version: {PINNED['version']}\\\\n\\\\034Platform: {PINNED['platform']}\\\\n\"\n        f\"\\\\342\\\\200\\\\203Toolchain: {PINNED['toolchain']} (overridden)\\\\n'\\n\")},\n    {\"name\": \"version-text-on-standard-error\", \"args\": ARGS, \"edit\": verus_says(\n        \"printf '  Version: 0.0\\\\n' >&2\\n\" + verus_body().split(\"\\n\", 2)[2])},\n    {\"name\": \"version-json-commit-a-lone-surrogate\", \"args\": ARGS, \"edit\": version_json('{\"verus\": {\"commit\": \"\\\\udcff\"}}'),\n     \"differs\": \"t\"},\n    {\"name\": \"version-json-commit-a-lone-surrogate-and-a-link-at-pins-txt\", \"args\": ARGS,\n     \"edit\": version_json('{\"verus\": {\"commit\": \"\\\\udcff\"}}'), \"before\": {\"evidence/pins.txt\": {\"link\": \"{root}/elsewhere\"}},\n     \"differs\": \"n\"},\n    {\"name\": \"version-json-commit-a-list\", \"args\": ARGS, \"edit\": version_json('{\"verus\": {\"commit\": [1, \"a\", null]}}')},\n    {\"name\": \"version-json-unclosed-past-the-recursion-limit\", \"args\": ARGS, \"edit\": version_json(\"[\" * 999),\n     \"differs\": \"r\"},\n    {\"name\": \"declaration-unclosed-past-the-recursion-limit\", \"args\": ARGS, \"text\": lambda declared: \"[\" * 999,\n     \"differs\": \"r\"},\n    {\"name\": \"identity-a-bare-verus-beside-an-unreadable-install-file\", \"cwd\": \"install\",\n     \"args\": [\"identity\", \"--verus\", \"verus\", \"--evidence\", \"{root}/evidence\"],\n     \"env\": {\"PATH\": \"{root}/install\", \"VERUS_Z3_PATH\": \"{root}/install/z3\"}, \"pin\": \"reference\",\n     \"edit\": {\"rust_verify\": {\"text\": \"rust_verify\\n\", \"mode\": 0}}, \"differs\": \"o\"},\n]\n\nRECORD = {\n    \"version\": PINNED[\"version\"], \"commit\": PINNED[\"commit\"], \"platform\": PINNED[\"platform\"],\n    \"toolchain\": PINNED[\"toolchain\"], \"z3\": f\"Z3 version {PINNED['z3']} - 64 bit\", \"z3_path\": \"/v/z3\",\n    \"binary\": {\"path\": \"/v/verus\"}, \"install\": {\"sha256\": REFERENCE_PIN, \"files\": 1},\n}\n\n\ndef changed(**members):\n    return {**RECORD, **members}\n\n\nNUMBERED = {**DECLARED, \"verus\": {**PINNED, \"install\": REFERENCE_PIN, \"version\": 1, \"commit\": 2.0}}\nCHECKS = [\n    {\"name\": \"record-declared\", \"record\": RECORD},\n    *({\"name\": f\"drift-{name}\", \"record\": changed(**{key: value})} for name, key, value in (\n        (\"version\", \"version\", \"0.0\"), (\"commit\", \"commit\", \"f\" * 40), (\"toolchain\", \"toolchain\", \"1.0.0\"),\n        (\"z3\", \"z3\", \"Z3 version 4.8.0 - 64 bit\"), (\"install\", \"install\", {\"sha256\": \"0\" * 64, \"files\": 1}),\n        (\"solver-path-elsewhere\", \"z3_path\", \"/elsewhere/z3\"), (\"solver-path-null\", \"z3_path\", None))),\n    *({\"name\": f\"binary-{name}\", \"record\": changed(binary=binary, z3_path=\"z3\")} for name, binary in (\n        (\"path-a-number\", {\"path\": 7}), (\"path-empty\", {\"path\": \"\"}), (\"no-path\", {}), (\"null\", None))),\n    {\"name\": \"binary-path-bare\", \"record\": changed(binary={\"path\": \"verus\"}, z3_path=\"z3\")},\n    {\"name\": \"binary-path-relative\", \"record\": changed(binary={\"path\": \"bin/verus\"}, z3_path=\"bin/z3\")},\n    {\"name\": \"record-a-list\", \"record\": []},\n    {\"name\": \"record-null\", \"record\": None},\n    {\"name\": \"install-no-object\", \"record\": changed(install=REFERENCE_PIN)},\n    {\"name\": \"install-absent\", \"record\": {key: value for key, value in RECORD.items() if key != \"install\"}},\n    {\"name\": \"install-without-sha256\", \"record\": changed(install={\"files\": 1})},\n    {\"name\": \"platform-drift\", \"record\": changed(platform=None)},\n    {\"name\": \"pin-equal-by-number\", \"expected\": NUMBERED, \"record\": changed(version=1.0, commit=2)},\n    {\"name\": \"pin-equal-to-a-boolean\", \"expected\": NUMBERED, \"record\": changed(version=True, commit=2)},\n    {\"name\": \"pin-a-number-and-its-text\", \"expected\": NUMBERED, \"record\": changed(version=\"1\")},\n    {\"name\": \"z3-a-number\", \"record\": changed(z3=4.16)},\n    {\"name\": \"z3-null\", \"record\": changed(z3=None)},\n    {\"name\": \"z3-without-the-space\", \"record\": changed(z3=f\"Z3 version {PINNED['z3']}\")},\n    {\"name\": \"z3-a-longer-release\", \"record\": changed(z3=f\"Z3 version {PINNED['z3']}.1 - 64 bit\")},\n    {\"name\": \"solver-path-at-the-root\", \"record\": changed(binary={\"path\": \"/verus\"}, z3_path=\"/z3\")},\n    {\"name\": \"solver-path-under-two-slashes\", \"record\": changed(binary={\"path\": \"//v/verus\"}, z3_path=\"//v/z3\")},\n    {\"name\": \"solver-path-spelled-twice\", \"record\": changed(binary={\"path\": \"/v//./verus\"}, z3_path=\"/v//z3\")},\n    {\"name\": \"solver-path-a-number\", \"record\": changed(z3_path=5)},\n    {\"name\": \"two-drifts-version-and-z3\", \"record\": changed(version=\"0.0\", z3=\"Z3 version 4.8.0 - 64 bit\")},\n    {\"name\": \"two-drifts-z3-and-an-empty-path\", \"record\": changed(z3=None, binary={\"path\": \"\"})},\n    {\"name\": \"two-drifts-a-relative-path-and-the-solver-path\", \"record\": changed(binary={\"path\": \"v/verus\"}, z3_path=\"/elsewhere/z3\")},\n    {\"name\": \"toolchain-repr\", \"record\": changed(toolchain=\"\u00e9\\n'\\\"\")},\n    {\"name\": \"two-drifts-commit-and-toolchain\", \"record\": changed(commit=\"f\" * 40, toolchain=\"1.0.0\")},\n    {\"name\": \"two-drifts-toolchain-and-platform\", \"record\": changed(toolchain=\"1.0.0\", platform=None)},\n    {\"name\": \"two-drifts-platform-and-z3\", \"record\": changed(platform=None, z3=\"Z3 version 4.8.0 - 64 bit\")},\n    {\"name\": \"verus-a-text-and-a-record-null\", \"expected\": {**DECLARED, \"verus\": \"x\"}, \"record\": None},\n    {\"name\": \"solver-path-under-many-slashes\",\n     \"record\": changed(binary={\"path\": \"/\" * 4096 + \"v\" + \"/\" * 4096 + \"./\" * 512 + \"verus\"}, z3_path=\"/v/z3\")},\n]\n\nDIFFERS = {\n    \"u\": \"the usage block names the program judge-verus and, between the braces, the words the entry holds; the prefix judge-verus.py: error: reads judge-verus: error:, and the reason behind it is copied byte for byte\",\n    \"o\": \"the words of an operating-system error, with the path behind them as the script names it: the row's entry member holds the entry's exit and streams\",\n    \"w\": \"the words behind the kept text unreadable <path>: are the crate's: the row's entry member holds the entry's exit and streams\",\n    \"t\": \"the script ends with a traceback and exit 1; the row's entry member holds the entry's one line judge-verus: <statement> and exit 1\",\n    \"l\": \"the writer's refusal names the path as Text::repr writes it where the script writes PosixPath('<path>'): the row's entry member holds the entry's exit and streams\",\n    \"n\": \"the two faults stand at once: a member of the pins' text outside UTF-8 (VERUS_Z3_PATH, or a commit holding a lone surrogate) and an entry at pins.txt that is no regular file; the script refuses the entry by the writer, exit 2, and the entry ends at the text ahead of the writer, with one line and exit 1: the row's entry member holds the entry's exit and streams\",\n    \"b\": \"the named bound of 256 levels: the declaration or version.json nests 257 levels or more, short of the interpreter's recursion limit; the script reads on and the entry refuses with one line and exit 1: the row's entry member holds the entry's exit, streams and files\",\n    \"g\": \"under an ignored SIGCHLD the entry ends ahead of its first start with the sentence of process::refuse_ignored_sigchld, exit 2, nothing written: the row's entry member holds the entry's exit, streams and files\",\n    \"r\": \"a document that opens arrays past the interpreter's recursion limit and never closes them: the script's recursion ends with a traceback and exit 1, and the entry reads a syntax fault and refuses with the one line unreadable <path>: <error>, exit 2: the row's entry member holds the entry's exit and streams\",\n}\ndocument = {\n    \"recorded\": {\n        \"commit\": COMMIT, \"release\": sys.version.split()[0], \"scripts\": BLOBS, \"reference\": REFERENCE_PIN,\n        \"command\": open(__file__).read(), \"differs\": DIFFERS,\n    },\n    \"rows\": [record(row) for row in ROWS],\n    \"checks\": [checked(row) for row in CHECKS],\n}\nshutil.rmtree(SCRATCH)\nsys.stdout.write(json.dumps(document, indent=1) + \"\\n\")\n",
   "differs": {
    "u": "the usage block names the program judge-verus and, between the braces, the words the entry holds; the prefix judge-verus.py: error: reads judge-verus: error:, and the reason behind it is copied byte for byte",
    "o": "the words of an operating-system error, with the path behind them as the script names it: the row's entry member holds the entry's exit and streams",
@@ -17,7 +17,8 @@
    "l": "the writer's refusal names the path as Text::repr writes it where the script writes PosixPath('<path>'): the row's entry member holds the entry's exit and streams",
    "n": "the two faults stand at once: a member of the pins' text outside UTF-8 (VERUS_Z3_PATH, or a commit holding a lone surrogate) and an entry at pins.txt that is no regular file; the script refuses the entry by the writer, exit 2, and the entry ends at the text ahead of the writer, with one line and exit 1: the row's entry member holds the entry's exit and streams",
    "b": "the named bound of 256 levels: the declaration or version.json nests 257 levels or more, short of the interpreter's recursion limit; the script reads on and the entry refuses with one line and exit 1: the row's entry member holds the entry's exit, streams and files",
-   "g": "under an ignored SIGCHLD the entry ends ahead of its first start with the sentence of process::refuse_ignored_sigchld, exit 2, nothing written: the row's entry member holds the entry's exit, streams and files"
+   "g": "under an ignored SIGCHLD the entry ends ahead of its first start with the sentence of process::refuse_ignored_sigchld, exit 2, nothing written: the row's entry member holds the entry's exit, streams and files",
+   "r": "a document that opens arrays past the interpreter's recursion limit and never closes them: the script's recursion ends with a traceback and exit 1, and the entry reads a syntax fault and refuses with the one line unreadable <path>: <error>, exit 2: the row's entry member holds the entry's exit and streams"
   }
  },
  "rows": [
@@ -4000,6 +4001,177 @@
      "started": "verus\nz3\n"
     }
    ]
+  },
+  {
+   "name": "version-json-unclosed-past-the-recursion-limit",
+   "expected": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"d0c2e5aadf8e43e60351d6a8d842711ea502e1401e75b2fa4bd40416790a48f1\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"--no-cheating\", \"src/lib.rs\"], \"verified\": 243, \"sources\": [\"crates/kestrike/src/failover/window.rs\", \"crates/kestrike/src/failover/route_merge.rs\"], \"tests\": {\"route_merge::merge_identity\": \"maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key\", \"arithmetic::extent_counts\": \"for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32\"}}\n",
+   "tree": {
+    "verus": {
+     "text": "#!/bin/sh\necho verus >> \"${0%/*}/../started\"\nprintf 'Verus\\n  Version: %s\\n  Platform: %s\\n  Toolchain: %s\\n' 0.2026.10.04.426d8b0 linux_x86_64 '1.98.1-x86_64-unknown-linux-gnu (overridden)'\n",
+     "x": true
+    },
+    "z3": {
+     "text": "#!/bin/sh\necho z3 >> \"${0%/*}/../started\"\necho 'Z3 version 4.16.0 - 64 bit'\n",
+     "x": true
+    },
+    "rust_verify": {
+     "text": "rust_verify\n"
+    },
+    "libvstd.rlib": {
+     "text": "libvstd.rlib\n"
+    },
+    "vstd.vir": {
+     "text": "vstd.vir\n"
+    },
+    "libverus_builtin_macros.so": {
+     "text": "libverus_builtin_macros.so\n"
+    },
+    "version.json": {
+     "text": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["
+    }
+   },
+   "args": [
+    "identity",
+    "--verus",
+    "{root}/install/verus",
+    "--evidence",
+    "{root}/evidence"
+   ],
+   "env": {
+    "VERUS_Z3_PATH": "{root}/install/z3"
+   },
+   "differs": "r",
+   "runs": [
+    {
+     "exit": 1,
+     "stdout": "",
+     "stderr": "Traceback (most recent call last):\n  File \"{root}/top/scripts/judge-verus.py\", line 642, in <module>\n    sys.exit(main())\n  File \"{root}/top/scripts/judge-verus.py\", line 630, in main\n    return identity(args)\n  File \"{root}/top/scripts/judge-verus.py\", line 265, in identity\n    commit=read_json(verus.parent / \"version.json\")[\"verus\"].get(\"commit\"),\n  File \"{root}/top/scripts/judge-rc11.py\", line 207, in read_json\n    return json.loads(Path(path).read_text(encoding=\"utf-8\"))\n  File \"/usr/lib64/python3.9/json/__init__.py\", line 346, in loads\n    return _default_decoder.decode(s)\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 337, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 353, in raw_decode\n    obj, end = self.scan_once(s, idx)\nRecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n",
+     "evidence": null,
+     "identity.json": null,
+     "pins.txt": null,
+     "started": "verus\nz3\n"
+    }
+   ],
+   "entry": {
+    "exit": 2,
+    "stdout": "",
+    "stderr": "judge-verus: unreadable {root}/install/version.json: expected a value at byte 999\n"
+   }
+  },
+  {
+   "name": "declaration-unclosed-past-the-recursion-limit",
+   "expected": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[",
+   "tree": {
+    "verus": {
+     "text": "#!/bin/sh\necho verus >> \"${0%/*}/../started\"\nprintf 'Verus\\n  Version: %s\\n  Platform: %s\\n  Toolchain: %s\\n' 0.2026.10.04.426d8b0 linux_x86_64 '1.98.1-x86_64-unknown-linux-gnu (overridden)'\n",
+     "x": true
+    },
+    "z3": {
+     "text": "#!/bin/sh\necho z3 >> \"${0%/*}/../started\"\necho 'Z3 version 4.16.0 - 64 bit'\n",
+     "x": true
+    },
+    "rust_verify": {
+     "text": "rust_verify\n"
+    },
+    "libvstd.rlib": {
+     "text": "libvstd.rlib\n"
+    },
+    "vstd.vir": {
+     "text": "vstd.vir\n"
+    },
+    "libverus_builtin_macros.so": {
+     "text": "libverus_builtin_macros.so\n"
+    },
+    "version.json": {
+     "text": "{\"verus\": {\"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\"}}"
+    }
+   },
+   "args": [
+    "identity",
+    "--verus",
+    "{root}/install/verus",
+    "--evidence",
+    "{root}/evidence"
+   ],
+   "env": {
+    "VERUS_Z3_PATH": "{root}/install/z3"
+   },
+   "differs": "r",
+   "runs": [
+    {
+     "exit": 1,
+     "stdout": "",
+     "stderr": "Traceback (most recent call last):\n  File \"{root}/top/scripts/judge-verus.py\", line 642, in <module>\n    sys.exit(main())\n  File \"{root}/top/scripts/judge-verus.py\", line 630, in main\n    return identity(args)\n  File \"{root}/top/scripts/judge-verus.py\", line 254, in identity\n    expected, verus = read_json(EXPECTED), Path(args.verus)\n  File \"{root}/top/scripts/judge-rc11.py\", line 207, in read_json\n    return json.loads(Path(path).read_text(encoding=\"utf-8\"))\n  File \"/usr/lib64/python3.9/json/__init__.py\", line 346, in loads\n    return _default_decoder.decode(s)\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 337, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 353, in raw_decode\n    obj, end = self.scan_once(s, idx)\nRecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n",
+     "evidence": null,
+     "identity.json": null,
+     "pins.txt": null,
+     "started": ""
+    }
+   ],
+   "entry": {
+    "exit": 2,
+    "stdout": "",
+    "stderr": "judge-verus: unreadable {root}/top/verification/verus/expected.json: expected a value at byte 999\n"
+   }
+  },
+  {
+   "name": "identity-a-bare-verus-beside-an-unreadable-install-file",
+   "expected": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"--no-cheating\", \"src/lib.rs\"], \"verified\": 243, \"sources\": [\"crates/kestrike/src/failover/window.rs\", \"crates/kestrike/src/failover/route_merge.rs\"], \"tests\": {\"route_merge::merge_identity\": \"maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key\", \"arithmetic::extent_counts\": \"for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32\"}}\n",
+   "tree": {
+    "verus": {
+     "text": "#!/bin/sh\necho verus >> \"${0%/*}/../started\"\nprintf 'Verus\\n  Version: %s\\n  Platform: %s\\n  Toolchain: %s\\n' 0.2026.10.04.426d8b0 linux_x86_64 '1.98.1-x86_64-unknown-linux-gnu (overridden)'\n",
+     "x": true
+    },
+    "z3": {
+     "text": "#!/bin/sh\necho z3 >> \"${0%/*}/../started\"\necho 'Z3 version 4.16.0 - 64 bit'\n",
+     "x": true
+    },
+    "rust_verify": {
+     "text": "rust_verify\n",
+     "mode": 0
+    },
+    "libvstd.rlib": {
+     "text": "libvstd.rlib\n"
+    },
+    "vstd.vir": {
+     "text": "vstd.vir\n"
+    },
+    "libverus_builtin_macros.so": {
+     "text": "libverus_builtin_macros.so\n"
+    },
+    "version.json": {
+     "text": "{\"verus\": {\"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\"}}"
+    }
+   },
+   "args": [
+    "identity",
+    "--verus",
+    "verus",
+    "--evidence",
+    "{root}/evidence"
+   ],
+   "env": {
+    "PATH": "{root}/install",
+    "VERUS_Z3_PATH": "{root}/install/z3"
+   },
+   "cwd": "install",
+   "differs": "o",
+   "runs": [
+    {
+     "exit": 2,
+     "stdout": "",
+     "stderr": "judge-verus: [Errno 13] Permission denied: 'rust_verify'\n",
+     "evidence": null,
+     "identity.json": null,
+     "pins.txt": null,
+     "started": ""
+    }
+   ],
+   "entry": {
+    "exit": 2,
+    "stdout": "",
+    "stderr": "judge-verus: Permission denied (os error 13): 'rust_verify'\n"
+   }
   }
  ],
  "checks": [
@@ -5882,6 +6054,255 @@
    },
    "refused": "verus toolchain '\u00e9\\n\\'\"', declared '1.98.1-x86_64-unknown-linux-gnu'",
    "code": 2
+  },
+  {
+   "name": "two-drifts-commit-and-toolchain",
+   "record": {
+    "version": "0.2026.10.04.426d8b0",
+    "commit": "ffffffffffffffffffffffffffffffffffffffff",
+    "platform": "linux_x86_64",
+    "toolchain": "1.0.0",
+    "z3": "Z3 version 4.16.0 - 64 bit",
+    "z3_path": "/v/z3",
+    "binary": {
+     "path": "/v/verus"
+    },
+    "install": {
+     "sha256": "a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64",
+     "files": 1
+    }
+   },
+   "expected": {
+    "verus": {
+     "version": "0.2026.10.04.426d8b0",
+     "commit": "426d8b01e7ffb910a36c15e1f870ff985bb61eef",
+     "platform": "linux_x86_64",
+     "toolchain": "1.98.1-x86_64-unknown-linux-gnu",
+     "z3": "4.16.0",
+     "archive": {
+      "url": "https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip",
+      "sha256": "624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0"
+     },
+     "install": "a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64"
+    },
+    "command": [
+     "verus",
+     "--crate-type=lib",
+     "--crate-name=kestrike_verus",
+     "--edition=2024",
+     "--compile",
+     "--emit=dep-info,link",
+     "--out-dir",
+     "target/verus",
+     "--no-cheating",
+     "src/lib.rs"
+    ],
+    "verified": 243,
+    "sources": [
+     "crates/kestrike/src/failover/window.rs",
+     "crates/kestrike/src/failover/route_merge.rs"
+    ],
+    "tests": {
+     "route_merge::merge_identity": "maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key",
+     "arithmetic::extent_counts": "for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32"
+    }
+   },
+   "refused": "verus commit 'ffffffffffffffffffffffffffffffffffffffff', declared '426d8b01e7ffb910a36c15e1f870ff985bb61eef'",
+   "code": 2
+  },
+  {
+   "name": "two-drifts-toolchain-and-platform",
+   "record": {
+    "version": "0.2026.10.04.426d8b0",
+    "commit": "426d8b01e7ffb910a36c15e1f870ff985bb61eef",
+    "platform": null,
+    "toolchain": "1.0.0",
+    "z3": "Z3 version 4.16.0 - 64 bit",
+    "z3_path": "/v/z3",
+    "binary": {
+     "path": "/v/verus"
+    },
+    "install": {
+     "sha256": "a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64",
+     "files": 1
+    }
+   },
+   "expected": {
+    "verus": {
+     "version": "0.2026.10.04.426d8b0",
+     "commit": "426d8b01e7ffb910a36c15e1f870ff985bb61eef",
+     "platform": "linux_x86_64",
+     "toolchain": "1.98.1-x86_64-unknown-linux-gnu",
+     "z3": "4.16.0",
+     "archive": {
+      "url": "https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip",
+      "sha256": "624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0"
+     },
+     "install": "a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64"
+    },
+    "command": [
+     "verus",
+     "--crate-type=lib",
+     "--crate-name=kestrike_verus",
+     "--edition=2024",
+     "--compile",
+     "--emit=dep-info,link",
+     "--out-dir",
+     "target/verus",
+     "--no-cheating",
+     "src/lib.rs"
+    ],
+    "verified": 243,
+    "sources": [
+     "crates/kestrike/src/failover/window.rs",
+     "crates/kestrike/src/failover/route_merge.rs"
+    ],
+    "tests": {
+     "route_merge::merge_identity": "maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key",
+     "arithmetic::extent_counts": "for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32"
+    }
+   },
+   "refused": "verus toolchain '1.0.0', declared '1.98.1-x86_64-unknown-linux-gnu'",
+   "code": 2
+  },
+  {
+   "name": "two-drifts-platform-and-z3",
+   "record": {
+    "version": "0.2026.10.04.426d8b0",
+    "commit": "426d8b01e7ffb910a36c15e1f870ff985bb61eef",
+    "platform": null,
+    "toolchain": "1.98.1-x86_64-unknown-linux-gnu",
+    "z3": "Z3 version 4.8.0 - 64 bit",
+    "z3_path": "/v/z3",
+    "binary": {
+     "path": "/v/verus"
+    },
+    "install": {
+     "sha256": "a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64",
+     "files": 1
+    }
+   },
+   "expected": {
+    "verus": {
+     "version": "0.2026.10.04.426d8b0",
+     "commit": "426d8b01e7ffb910a36c15e1f870ff985bb61eef",
+     "platform": "linux_x86_64",
+     "toolchain": "1.98.1-x86_64-unknown-linux-gnu",
+     "z3": "4.16.0",
+     "archive": {
+      "url": "https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip",
+      "sha256": "624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0"
+     },
+     "install": "a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64"
+    },
+    "command": [
+     "verus",
+     "--crate-type=lib",
+     "--crate-name=kestrike_verus",
+     "--edition=2024",
+     "--compile",
+     "--emit=dep-info,link",
+     "--out-dir",
+     "target/verus",
+     "--no-cheating",
+     "src/lib.rs"
+    ],
+    "verified": 243,
+    "sources": [
+     "crates/kestrike/src/failover/window.rs",
+     "crates/kestrike/src/failover/route_merge.rs"
+    ],
+    "tests": {
+     "route_merge::merge_identity": "maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key",
+     "arithmetic::extent_counts": "for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32"
+    }
+   },
+   "refused": "verus platform None, declared 'linux_x86_64'",
+   "code": 2
+  },
+  {
+   "name": "verus-a-text-and-a-record-null",
+   "expected": {
+    "verus": "x",
+    "command": [
+     "verus",
+     "--crate-type=lib",
+     "--crate-name=kestrike_verus",
+     "--edition=2024",
+     "--compile",
+     "--emit=dep-info,link",
+     "--out-dir",
+     "target/verus",
+     "--no-cheating",
+     "src/lib.rs"
+    ],
+    "verified": 243,
+    "sources": [
+     "crates/kestrike/src/failover/window.rs",
+     "crates/kestrike/src/failover/route_merge.rs"
+    ],
+    "tests": {
+     "route_merge::merge_identity": "maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key",
+     "arithmetic::extent_counts": "for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32"
+    }
+   },
+   "record": null,
+   "refused": "the identity record must be a JSON object",
+   "code": 2
+  },
+  {
+   "name": "solver-path-under-many-slashes",
+   "record": {
+    "version": "0.2026.10.04.426d8b0",
+    "commit": "426d8b01e7ffb910a36c15e1f870ff985bb61eef",
+    "platform": "linux_x86_64",
+    "toolchain": "1.98.1-x86_64-unknown-linux-gnu",
+    "z3": "Z3 version 4.16.0 - 64 bit",
+    "z3_path": "/v/z3",
+    "binary": {
+     "path": "////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////v////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././verus"
+    },
+    "install": {
+     "sha256": "a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64",
+     "files": 1
+    }
+   },
+   "expected": {
+    "verus": {
+     "version": "0.2026.10.04.426d8b0",
+     "commit": "426d8b01e7ffb910a36c15e1f870ff985bb61eef",
+     "platform": "linux_x86_64",
+     "toolchain": "1.98.1-x86_64-unknown-linux-gnu",
+     "z3": "4.16.0",
+     "archive": {
+      "url": "https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip",
+      "sha256": "624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0"
+     },
+     "install": "a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64"
+    },
+    "command": [
+     "verus",
+     "--crate-type=lib",
+     "--crate-name=kestrike_verus",
+     "--edition=2024",
+     "--compile",
+     "--emit=dep-info,link",
+     "--out-dir",
+     "target/verus",
+     "--no-cheating",
+     "src/lib.rs"
+    ],
+    "verified": 243,
+    "sources": [
+     "crates/kestrike/src/failover/window.rs",
+     "crates/kestrike/src/failover/route_merge.rs"
+    ],
+    "tests": {
+     "route_merge::merge_identity": "maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key",
+     "arithmetic::extent_counts": "for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32"
+    }
+   },
+   "admitted": true
   }
  ]
 }
