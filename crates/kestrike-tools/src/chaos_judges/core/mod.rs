@@ -1,4 +1,5 @@
-//! A read relative to an open directory goes through that descriptor's entry under `/proc/self/fd`.
+//! A read relative to an open directory, the evidence directory's listing and a receipt's creation use
+//! `read::entry_of`, the descriptor's entry under procfs, and fail if that entry is missing.
 
 pub mod evidence;
 #[cfg(test)]

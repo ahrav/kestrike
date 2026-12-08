@@ -148,7 +148,9 @@ impl From<io::Error> for Refused {
 /// # Errors
 ///
 /// `receipt_directory` returns `ValueError` with its sentence for a path through a link or outside a
-/// directory under `chaos/receipts/`, and `OSError` for a failed open.
+/// directory under `chaos/receipts/`, and `OSError` for a failed open. A component below
+/// `chaos/receipts` opens through the entry of the directory above it under `/proc/thread-self/fd`,
+/// so the open fails with `ENOENT` if that entry is missing.
 pub fn receipt_directory(top: &Path, path: &Text) -> Result<(File, OsString), Refused> {
     let linked = || Refused {
         class: "ValueError",
@@ -179,12 +181,23 @@ pub fn receipt_directory(top: &Path, path: &Text) -> Result<(File, OsString), Re
             words,
         });
     };
+    Ok((descended(&base, &below)?, OsString::from_vec(name)))
+}
+
+/// `descended` opens the directory `base` and then each component of `below` from the directory
+/// above it, through that descriptor's entry under `/proc/thread-self/fd`. Each open is for a
+/// directory and follows no link at its last name.
+///
+/// # Errors
+///
+/// `descended` propagates the first open error.
+fn descended(base: &Path, below: &Path) -> io::Result<File> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    let mut held = File::options().read(true).custom_flags(flags).open(&base)?;
-    for part in &below {
+    let mut held = File::options().read(true).custom_flags(flags).open(base)?;
+    for part in below {
         held = opened_under(held.as_fd(), Path::new(part), flags)?;
     }
-    Ok((held, OsString::from_vec(name)))
+    Ok(held)
 }
 
 #[cfg(test)]

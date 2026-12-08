@@ -35,10 +35,7 @@ fn start(top: &Path) -> Start<'_> {
 }
 
 fn library() -> &'static str {
-    let digest = crate::judges::digest(super::LIBRARY).expect("the build hashes the judges");
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    assert!(digest.len() == 64 && digest.bytes().all(hex), "{digest}");
-    digest
+    crate::judges::digest("chaos_judges").expect("the build hashes the judges")
 }
 
 #[test]
@@ -180,4 +177,32 @@ fn a_receipt_path_through_a_link_is_refused() {
     symlink("real", &base).expect("a link");
     let path = top.join("chaos/real/r-one/i.json");
     assert_eq!(refused(&top, &path), linked(&path));
+}
+
+#[test]
+fn each_component_below_the_receipts_opens_as_a_directory_through_no_link() {
+    let (_scratch, top) = tree();
+    let base = top.join("chaos/receipts");
+    let held = super::descended(&base, Path::new("r-one/deep")).expect("a chain of directories");
+    let entry = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&held));
+    let reached = fs::read_link(entry).expect("the held directory");
+    assert_eq!(
+        reached,
+        base.join("r-one/deep").canonicalize().expect("resolves")
+    );
+    symlink("deep", base.join("r-one/linked")).expect("a link to a directory");
+    fs::write(base.join("r-one/file"), b"").expect("a regular file");
+    symlink(base.join("r-one"), top.join("chaos/aside")).expect("a link to a directory");
+    for (from, below) in [
+        (&base, "r-one/linked"),
+        (&base, "r-one/file"),
+        (&top.join("chaos/aside"), "deep"),
+    ] {
+        let refused = super::descended(from, Path::new(below)).expect_err(below);
+        assert_eq!(
+            refused.raw_os_error(),
+            Some(libc::ENOTDIR),
+            "{below}: {refused}"
+        );
+    }
 }

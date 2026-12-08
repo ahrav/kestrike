@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd as _, AsRawFd as _};
+use std::os::fd::AsFd as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
@@ -17,6 +17,7 @@ use crate::paths::{join, normalize, pure_os, split};
 use crate::python::hexdigest;
 use crate::text::text;
 
+use super::read::entry_of;
 use super::values::{cut, fault};
 use super::{Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ReadError, Verdict, parse, read_regular};
 
@@ -60,7 +61,7 @@ fn refused(name: &str, error: &ReadError) -> Verdict {
 /// `listed` gives each entry's name with whether it is a regular file and whether it is a link, in code
 /// point order of the names.
 fn listed(directory: &File) -> io::Result<Vec<(Text, bool, bool)>> {
-    let through = format!("/proc/self/fd/{}", directory.as_raw_fd());
+    let through = entry_of(directory.as_fd());
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(through)? {
         let entry = entry?;

@@ -9,7 +9,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd as _;
+use std::os::fd::AsFd as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,7 @@ use crate::python;
 use crate::text::text;
 
 use super::evidence::Evidence;
+use super::read::entry_of;
 use super::receipt::{Judged, Start, receipt_directory, receipt_for, stamp_now};
 use super::values::{cut, fault, held, named, object, shown, string};
 use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, Verdict, parse, read_regular};
@@ -318,7 +319,7 @@ pub fn judge(
                 }
             }
             let text = json::indented_by_nonfinite(&Value::Object(receipt), 2);
-            let path = PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name);
+            let path = entry_of(folder.as_fd()).join(name);
             let mut file = File::options()
                 .write(true)
                 .create_new(true)

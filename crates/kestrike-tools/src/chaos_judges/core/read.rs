@@ -41,10 +41,15 @@ impl std::fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
-/// `opened_under` opens `name` for reading with `flags` through the entry of `directory` under
-/// `/proc/self/fd`. The kernel resolves that entry to the directory the descriptor holds, so the open
-/// reaches that directory after another entry takes its name. A relative `name` resolves under the
-/// directory and an absolute `name` from the root.
+/// `entry_of` gives the entry of `directory` under `/proc/thread-self/fd`. The kernel resolves that
+/// entry in the calling thread's descriptor table to the directory the descriptor holds, so a lookup
+/// through it reaches that directory after another entry takes its name.
+pub(super) fn entry_of(directory: BorrowedFd<'_>) -> PathBuf {
+    PathBuf::from(format!("/proc/thread-self/fd/{}", directory.as_raw_fd()))
+}
+
+/// `opened_under` opens `name` for reading with `flags`. A relative `name` resolves through the path
+/// returned by [`entry_of`]; an absolute `name` resolves from the root.
 ///
 /// # Errors
 ///
@@ -57,24 +62,26 @@ pub(super) fn opened_under(
     if name.as_os_str().is_empty() {
         return Err(io::Error::from_raw_os_error(libc::ENOENT));
     }
-    let entry = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
-    File::options()
-        .read(true)
-        .custom_flags(flags)
-        .open(entry.join(name))
+    let mut path = entry_of(directory);
+    path.push(name);
+    File::options().read(true).custom_flags(flags).open(path)
 }
 
-/// `read_regular` opens `path` once with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, through
-/// [`opened_under`] on `directory` where one is given, tests the kind on the open descriptor and reads
-/// at most `bound + 1` bytes, so the returned data holds at most `bound` bytes regardless of the
-/// reported file size.
+/// `read_regular` opens `path` once with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, tests the kind on the
+/// open descriptor and reads at most `bound + 1` bytes, so the returned data holds at most `bound`
+/// bytes regardless of the reported file size.
+///
+/// With `directory` and a nonempty relative `path`, the open uses the descriptor's entry under
+/// `/proc/thread-self/fd`. A relative `path` can leave the directory through `..` or an intermediate
+/// symlink; an absolute `path` resolves from the root.
 ///
 /// # Errors
 ///
 /// [`ReadError::Irregular`] for an opened entry that is no regular file, [`ReadError::Large`] for more
-/// bytes than `bound`, and [`ReadError::System`] for a failed open, status call or read. A failed close
-/// of the opened descriptor is a [`ReadError::System`] that takes the place of the status call's, the
-/// kind's or the read's error.
+/// bytes than `bound`, and [`ReadError::System`] for a failed open, status call or read. With
+/// `directory`, an empty `path` yields `ENOENT`. A nonempty relative `path` yields `ENOENT` if the
+/// descriptor's `/proc/thread-self/fd` entry is missing. A failed close of the opened descriptor is a
+/// [`ReadError::System`] that takes the place of the status call's, the kind's or the read's error.
 pub fn read_regular(
     directory: Option<BorrowedFd<'_>>,
     path: &Path,
