@@ -74,9 +74,6 @@ mod records_kani;
 mod records_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod restart;
-
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scratch;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

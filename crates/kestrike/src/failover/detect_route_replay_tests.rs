@@ -639,7 +639,7 @@ impl Drop for ReplayScratch {
 #[test]
 fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
     use crate::exact_child::{ExactChild, Outcome, is_child};
-    use crate::restart::{Start, started_again};
+    use restart::{Start, started_again};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::time::{Duration, Instant};
 
@@ -691,4 +691,6 @@ fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
     assert!(!out.exists(), "the scratch directory is removed on drop");
 }
 
+#[path = "../restart/mod.rs"]
+mod restart;
 mod witness;
