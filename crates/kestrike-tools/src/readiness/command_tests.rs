@@ -3437,7 +3437,10 @@ fn an_owning_file_key_behind_a_link_is_read_through_it() {
         &Value::Object(plain)
     ));
     let link_text = hexdigest(target.to_str().expect("UTF-8").as_bytes());
-    assert_ne!(member(&through, "reproduce-test.py"), &text_value(&link_text));
+    assert_ne!(
+        member(&through, "reproduce-test.py"),
+        &text_value(&link_text)
+    );
 }
 
 #[test]

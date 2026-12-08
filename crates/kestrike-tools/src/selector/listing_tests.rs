@@ -7,7 +7,6 @@
 
 use std::sync::LazyLock;
 
-
 use super::{line_at, parse_listing};
 use crate::heap;
 use crate::json::{self, Integer, Object, Value};
