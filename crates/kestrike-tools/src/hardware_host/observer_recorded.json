@@ -1,8 +1,19 @@
 {
  "recorded": {
-  "commit": "033fa111a82954826b4a099422c4ddcf5bfb6ce7",
-  "python": "3.9.25",
-  "command": "python3 -I -B recorder.py 033fa111a82954826b4a099422c4ddcf5bfb6ce7 <checkout> observer_recorded.json supervise_recorded.json"
+  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+  "interpreter": "3.9.25",
+  "machine": "aarch64",
+  "command": "python3 -I -B <recorder> 7592e8ab22ec6810fe3fce64e2ad1d23224842c1 crates/kestrike-tools/src/hardware_host/observer_recorded.json",
+  "blobs": {
+   "scripts/hardware-lane.py": "1e353d5d2597a7036225570dbe0c15c9662eb969",
+   "scripts/select-tests.py": "84629a5c5fe63e1706d18a49f043febe83d628e3",
+   "scripts/reproduce-test.py": "628a70ce01803ebde8059e9edd6e02b53981e88a"
+  },
+  "recorder": "# Run the observer_recorded.json recorder from the checkout root as\n#   python3 -I -B <this file> <commit> <document>\n# with <commit> a full commit name and <document> the document's path. It reads each row's `name`,\n# `log` and `fields` from the document, takes each loaded file from the commit's blobs through\n# git --no-replace-objects, loads the lane file from a scratch top, and writes the document again\n# with what Observer.append gives for each row.\n#\n# Each row writes its `log` as `e1.jsonl` in a scratch directory and appends one `observed` event\n# with `frontier` as the role `client` of the profile `host-pair`, with the fields `name`, `detail`\n# and `case` and then the row's own `fields`. The row records the returned event without its three\n# clock and host members as `result`, or the exception's class and message as `raises` and `text`,\n# and the text the append added behind the log as `appended`.\n#\n# The lane reads the clocks and the node name through the stand-ins below, so an appended line\n# holds MONOTONIC_NS, WALL and the placeholder `{host}` where the recording host's readings and\n# node name would stand.\nimport importlib.util, json, os, platform, shutil, subprocess, sys, tempfile\n\nCOMMIT, DOCUMENT = sys.argv[1], sys.argv[2]\nLOADED = [\"scripts/hardware-lane.py\", \"scripts/select-tests.py\", \"scripts/reproduce-test.py\"]\nMONOTONIC_NS, WALL = 1_000_000_007, 1_700_000_000.25\nVOLATILE = (\"monotonic_ns\", \"wall_diagnostic\", \"host\")\n\n\ndef git(*words):\n    return subprocess.run([\"git\", \"--no-replace-objects\", *words], capture_output=True, check=True).stdout\n\n\nif git(\"rev-parse\", \"--verify\", COMMIT + \"^{commit}\").decode().strip() != COMMIT:\n    raise SystemExit(\"the commit is given by its full name\")\nTOP = os.path.realpath(tempfile.mkdtemp(prefix=\"observer-recorder-\"))\nos.makedirs(os.path.join(TOP, \"scripts\"))\nfor path in LOADED:\n    with open(os.path.join(TOP, path), \"xb\") as out:\n        out.write(git(\"cat-file\", \"blob\", f\"{COMMIT}:{path}\"))\nspec = importlib.util.spec_from_file_location(\"lane\", os.path.join(TOP, \"scripts/hardware-lane.py\"))\nlane = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(lane)\n\n\nclass Clock:\n    monotonic = staticmethod(lambda: MONOTONIC_NS / 1e9)\n    monotonic_ns = staticmethod(lambda: MONOTONIC_NS)\n    time = staticmethod(lambda: WALL)\n\n    @staticmethod\n    def sleep(seconds):\n        raise SystemExit(\"a row's lock is free at the first attempt\")\n\n\nclass Node:\n    node = staticmethod(lambda: \"{host}\")\n\n\nlane.time, lane.platform = Clock, Node\n\nwith open(DOCUMENT, encoding=\"utf-8\") as source:\n    GIVEN = json.load(source)[\"frontier\"]\nfrontier = []\nfor given in GIVEN:\n    directory = os.path.realpath(tempfile.mkdtemp(prefix=\"observer-row-\", dir=TOP))\n    log = os.path.join(directory, \"e1.jsonl\")\n    with open(log, \"x\", encoding=\"utf-8\", newline=\"\") as out:\n        out.write(given[\"log\"])\n    observer = lane.Observer(directory, \"e1\", \"host-pair\", \"client\")\n    fields = {\"name\": \"n\", \"detail\": \"d\", \"case\": \"the::case\", **given[\"fields\"]}\n    row = {\"name\": given[\"name\"], \"log\": given[\"log\"], \"fields\": given[\"fields\"]}\n    try:\n        event = observer.append(\"observed\", frontier=True, **fields)\n        row.update(result={key: value for key, value in event.items() if key not in VOLATILE}, raises=None, text=None)\n    except Exception as error:\n        row.update(result=None, raises=type(error).__name__, text=str(error))\n    with open(log, encoding=\"utf-8\", newline=\"\") as written:\n        after = written.read()\n    if not after.startswith(given[\"log\"]):\n        raise SystemExit(f\"{given['name']}: the append changed the log's earlier text\")\n    row[\"appended\"] = after[len(given[\"log\"]):]\n    frontier.append(row)\n\nshutil.rmtree(TOP)\nwith open(__file__, encoding=\"utf-8\") as source:\n    RECORDER = source.read()\nrecorded = {\n    \"commit\": COMMIT,\n    \"interpreter\": \".\".join(map(str, sys.version_info[:3])),\n    \"machine\": platform.machine(),\n    \"command\": f\"python3 -I -B <recorder> {COMMIT} {DOCUMENT}\",\n    \"blobs\": {path: git(\"rev-parse\", \"--verify\", f\"{COMMIT}:{path}\").decode().strip() for path in LOADED},\n    \"recorder\": RECORDER,\n    \"in_source\": {\n        \"KEYED_ROLES\": \"the three rows whose earlier event holds a role that is a number, a boolean or null: the \"\n                       \"script makes the role a key of `after` and appends, and the tool refuses a role that is \"\n                       \"no text and writes nothing\",\n        \"fault\": \"the tool's error for each class and message of exception a row records: the script raises an \"\n                 \"interpreter exception there, and the tool names the event's absent member or its kind\",\n    },\n}\ntext = json.dumps({\"recorded\": recorded, \"frontier\": frontier}, indent=1, ensure_ascii=False) + \"\\n\"\nwith tempfile.NamedTemporaryFile(\"w\", encoding=\"utf-8\", dir=os.path.dirname(DOCUMENT) or \".\", delete=False) as out:\n    out.write(text)\nos.chmod(out.name, os.stat(DOCUMENT).st_mode & 0o7777)\nos.replace(out.name, DOCUMENT)\n",
+  "in_source": {
+   "KEYED_ROLES": "the three rows whose earlier event holds a role that is a number, a boolean or null: the script makes the role a key of `after` and appends, and the tool refuses a role that is no text and writes nothing",
+   "fault": "the tool's error for each class and message of exception a row records: the script raises an interpreter exception there, and the tool names the event's absent member or its kind"
+  }
  },
  "frontier": [
   {
@@ -19,7 +30,10 @@
     "detail": "d",
     "case": "the::case",
     "after": {}
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "one other role",
@@ -37,7 +51,10 @@
     "after": {
      "owner": 1
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"owner\": 1}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "two other roles",
@@ -56,7 +73,10 @@
      "owner": 1,
      "client-b": 2
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"client-b\": 2, \"owner\": 1}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 3, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "another profile",
@@ -74,7 +94,10 @@
     "after": {
      "owner": 2
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"owner\": 2}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 3, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "a role seen twice",
@@ -93,7 +116,10 @@
      "owner": 3,
      "client-b": 2
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"client-b\": 2, \"owner\": 3}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 4, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "the appender's own events",
@@ -111,7 +137,10 @@
     "after": {
      "owner": 2
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"owner\": 2}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 4, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "a caller's after among the fields",
@@ -133,7 +162,10 @@
     "after": {
      "owner": 1
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"owner\": 1}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "a text ordinal",
@@ -151,7 +183,10 @@
     "after": {
      "owner": "o9"
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"owner\": \"o9\"}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "blank and carriage-return lines",
@@ -170,28 +205,37 @@
      "owner": 1,
      "client-b": 2
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"client-b\": 2, \"owner\": 1}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 3, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "an earlier line that is no object",
    "log": "{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\"}\n[1]\n",
    "fields": {},
+   "result": null,
    "raises": "AttributeError",
-   "text": "'list' object has no attribute 'get'"
+   "text": "'list' object has no attribute 'get'",
+   "appended": ""
   },
   {
    "name": "an event of this profile with no role",
    "log": "{\"profile\": \"host-pair\", \"ordinal\": 1}\n",
    "fields": {},
+   "result": null,
    "raises": "KeyError",
-   "text": "'role'"
+   "text": "'role'",
+   "appended": ""
   },
   {
    "name": "another role's event with no ordinal",
    "log": "{\"profile\": \"host-pair\", \"role\": \"owner\"}\n",
    "fields": {},
+   "result": null,
    "raises": "KeyError",
-   "text": "'ordinal'"
+   "text": "'ordinal'",
+   "appended": ""
   },
   {
    "name": "the appender's own event with no ordinal",
@@ -207,7 +251,10 @@
     "detail": "d",
     "case": "the::case",
     "after": {}
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "another profile's event with no role",
@@ -223,7 +270,10 @@
     "detail": "d",
     "case": "the::case",
     "after": {}
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "an event with no profile",
@@ -239,14 +289,19 @@
     "detail": "d",
     "case": "the::case",
     "after": {}
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "a role that is a list",
    "log": "{\"profile\": \"host-pair\", \"role\": [\"owner\"], \"ordinal\": 1}\n",
    "fields": {},
+   "result": null,
    "raises": "TypeError",
-   "text": "unhashable type: 'list'"
+   "text": "unhashable type: 'list'",
+   "appended": ""
   },
   {
    "name": "a role that is a number",
@@ -264,14 +319,19 @@
     "after": {
      "7": 3
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"7\": 3}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "a role that is a number beside a text role",
    "log": "{\"profile\": \"host-pair\", \"role\": 7, \"ordinal\": 1}\n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
    "fields": {},
+   "result": null,
    "raises": "TypeError",
-   "text": "'<' not supported between instances of 'str' and 'int'"
+   "text": "'<' not supported between instances of 'str' and 'int'",
+   "appended": ""
   },
   {
    "name": "a role that is a boolean",
@@ -289,7 +349,10 @@
     "after": {
      "true": 1
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"true\": 1}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "a role that is null",
@@ -307,14 +370,19 @@
     "after": {
      "null": 1
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"null\": 1}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   },
   {
    "name": "a role that is an object",
    "log": "{\"profile\": \"host-pair\", \"role\": {\"r\": 1}, \"ordinal\": 1}\n",
    "fields": {},
+   "result": null,
    "raises": "TypeError",
-   "text": "unhashable type: 'dict'"
+   "text": "unhashable type: 'dict'",
+   "appended": ""
   },
   {
    "name": "another profile's event whose role is a list",
@@ -332,7 +400,10 @@
     "after": {
      "owner": 2
     }
-   }
+   },
+   "raises": null,
+   "text": null,
+   "appended": "{\"after\": {\"owner\": 2}, \"case\": \"the::case\", \"detail\": \"d\", \"episode\": \"e1\", \"host\": \"{host}\", \"kind\": \"observed\", \"monotonic_ns\": 1000000007, \"name\": \"n\", \"ordinal\": 3, \"profile\": \"host-pair\", \"role\": \"client\", \"wall_diagnostic\": 1700000000.25}\n"
   }
  ]
 }
