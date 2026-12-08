@@ -274,7 +274,7 @@ fn checked(row: &Object) -> Result<(), String> {
             let recorded = text(at(result, "words"));
             let reason = placed.shown(refusal.reason());
             let worded = match differs {
-                None => *recorded == Text::from(reason.as_str()),
+                None => *recorded == reason.as_str(),
                 Some("s") => recorded.to_str().is_none() && recorded.to_string() == reason,
                 letter => same_words(letter, &recorded.to_string(), &reason),
             };

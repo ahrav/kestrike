@@ -355,7 +355,7 @@ fn an_unreadable_command_record_exits_2_without_a_report() {
     let args = ["judge", "--evidence", "{evidence}", "--revision", "r"];
     let placed = placed(row("credit-complete-run"));
     let argv = placed.evidence().join("verus.argv");
-    fs::set_permissions(&argv, fs::Permissions::from_mode(0)).expect("the mode is set");
+    fs::set_permissions(&argv, fs::Permissions::from_mode(0o000)).expect("the mode is set");
     if fs::File::open(&argv).is_ok() {
         return;
     }
