@@ -825,7 +825,11 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
     let counting = Dispatch(table.leak());
     let dir = Scratch::new("detect-replay");
     for &(name, family) in DISPATCH.0 {
-        assert_eq!(family.binds_traces, name == "creation", "{name}");
+        assert_eq!(
+            family.binds_traces,
+            matches!(name, "creation" | "loss"),
+            "{name}"
+        );
     }
     for &name in EIGHT.iter().chain(&SEVEN) {
         let family = DISPATCH.family_checks(&forms::safety(name).unwrap());

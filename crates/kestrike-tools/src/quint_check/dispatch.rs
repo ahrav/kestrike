@@ -98,6 +98,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("grace", &super::grace::FAMILY),
     ("identity", &super::identity::FAMILY),
     ("lookup", &super::lookup::FAMILY),
+    ("loss", &super::loss::LOSS),
     ("parked", &super::parked::FAMILY),
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
