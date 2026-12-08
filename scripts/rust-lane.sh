@@ -567,13 +567,15 @@ judge() {
     > "$EVIDENCE/report.json"
 }
 
-# Sets RUNNER to the variable that names Cargo's target runner for the pinned stable's host target. A caller runs it
-# as a plain command: in a command substitution its `fail` would end the subshell alone, and the caller's ERR trap
-# would write its own line over the reason.
+# Sets RUNNER to the variable that names Cargo's target runner for the pinned stable's host target, and BUILT to the
+# checkout-relative path of the tools' binary that the launcher builds for that host. A caller runs
+# `runner_variable` as a plain command: in a command substitution its `fail` would end the subshell alone, and the
+# caller's ERR trap would write its own line over the reason.
 runner_variable() {
   local host
   host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
   [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
+  BUILT=target/tools/$host/debug/kestrike-tools
   host=${host^^}
   RUNNER=CARGO_TARGET_${host//-/_}_RUNNER
 }
@@ -582,8 +584,8 @@ runner_variable() {
 # EVIDENCE opens for a change and no name there changes, and says so in the summary, where this host's kernel offers
 # such a domain. A test process then opens no file under EVIDENCE for a change, and the standard output and error it
 # starts with are no file there: they are the pipe `judge` copies into run.txt, so a test process changes no line that
-# stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it among
-# them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
+# stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
+# the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
@@ -592,7 +594,7 @@ runner_variable() {
 # binaries run as the lane's own processes do, EVIDENCE theirs to write.
 suite_hold() {
   HELD=()
-  if deadline 30s python3 scripts/peak-rss.py holds "$EVIDENCE"; then
+  if deadline 30s bash scripts/tool.sh peak-rss holds "$EVIDENCE"; then
     HELD=(PEAK_RSS_HOLD="$EVIDENCE")
     [ -z "${HOME:-}" ] || mkdir -p -m 700 "$HOME/.tmp"
     [ -e target ] || [ -L target ] || mkdir target || [ -d target ]
@@ -656,7 +658,7 @@ unheld_case() {
 peak_bound() {
   local process verdict
   for process in "${UNIT_TEST_PROCESSES[@]}"; do
-    verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB") || fail "$verdict"
+    verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB") || fail "$verdict"
     summary "- $verdict"
   done
 }
@@ -671,7 +673,7 @@ peak_bound() {
 compiler_bound() {
   local name verdict
   for name in "$@"; do
-    if verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/$name-peak.txt" cargo "$COMPILER_PEAK_MIB" \
+    if verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/$name-peak.txt" cargo "$COMPILER_PEAK_MIB" \
       "the largest process of the $name step,"); then
       :
     elif [ "${CARGO_BUILD_JOBS:-}" = 2 ]; then
@@ -699,6 +701,11 @@ workspace() {
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
+  # The launcher builds the tools' binary in this step, so a failure of that build names the step `tool` and each
+  # later start of the tool finds the binary built. Exit 0 says that the tool was built, registered and started and
+  # that its child `true` ended with 0. On an aarch64 host of 32 CPUs at two Cargo jobs the cold build took 51 s,
+  # 52 s and 54 s, and the deadline holds twice that.
+  step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
   # `failover_unit` and the library's test target each compile Kestrike's whole module tree, and two of
@@ -729,7 +736,7 @@ workspace() {
   # 639 s and 618 s. Each build step's deadline holds twice its build and at most three times it, and the
   # deadlines of `check` and `clippy` hold above four times theirs. The lane's
   # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
-  # to 202.5 minutes, leaving 7.5 minutes in the workflow's 210-minute step.
+  # to 204.5 minutes, leaving 7.5 minutes in the workflow's 212-minute step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -741,7 +748,7 @@ workspace() {
   # during test execution, and the case of the tools crate that runs `weaken-orderings check` on the checkout
   # passes it as `--record`. Where the
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
-  built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
+  built=(bash scripts/tool.sh peak-rss run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
     "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
@@ -778,12 +785,16 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
   listings --cfg ordinary
   unheld_case
   suite_hold
-  # Cargo starts each test binary of the run through scripts/peak-rss.py, which records its peak resident memory
-  # in peak-rss.txt. The variable names the runner by its path from the checkout's root. Cargo splits the value at
-  # whitespace and then resolves a program path that holds a slash against its working directory, so the
-  # checkout's own path is no part of the value and may hold whitespace.
+  # Cargo starts each test binary of the run through the tool peak-rss, whose `run` records the binary's peak
+  # resident memory in peak-rss.txt. The launcher runs rustup, `rustc -vV` and a build under Cargo's lock on each
+  # call, so the runner setting names `$BUILT`, the path relative to the checkout's root where the step tool and
+  # the build steps left the tools' binary, and Cargo starts that binary directly at each test binary's start.
+  # Cargo splits the runner value at whitespace and then resolves a program path that holds a slash against its
+  # working directory, so `$BUILT` resolves even when the checkout path contains whitespace. A case of the suite
+  # that starts the launcher can build the binary again between two test binaries; Cargo runs one test binary at
+  # a time, so that build ends before Cargo starts the next one.
   runner_variable
-  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
+  RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
@@ -1790,7 +1801,7 @@ verus_install() {
 
 verus() {
   local url digest toolchain version prefix bin code=0 verdict=0 argv library refusal
-  refusal=$(python3 scripts/judge-verus.py command 2>&1 > "$EVIDENCE/verus.argv") \
+  refusal=$(bash scripts/tool.sh judge-verus command 2>&1 > "$EVIDENCE/verus.argv") \
     || fail "the Verus command declaration was refused${refusal:+: ${refusal##*$'\n'}}"
   mapfile -t argv < "$EVIDENCE/verus.argv"
   [ -n "${argv[0]:-}" ] || fail 'the Verus command declaration has no executable'
@@ -1801,11 +1812,12 @@ print(v["archive"]["url"], v["archive"]["sha256"], v["toolchain"], v["version"])
   bin=$prefix/verus-x86-linux
   [ -d "$prefix" ] || verus_install "$prefix" "$url" "$digest"
   step toolchain rustup toolchain install "$toolchain" --profile minimal
-  export PATH="$bin:$PATH" VERUS_Z3_PATH="$bin/z3"
-  if ! python3 scripts/judge-verus.py identity --verus "$bin/verus" --evidence "$EVIDENCE" > "$EVIDENCE/identity.txt" 2>&1; then
+  export VERUS_Z3_PATH="$bin/z3"
+  if ! bash scripts/tool.sh judge-verus identity --verus "$bin/verus" --evidence "$EVIDENCE" > "$EVIDENCE/identity.txt" 2>&1; then
     verus_install "$prefix" "$url" "$digest"
-    step identity python3 scripts/judge-verus.py identity --verus "$bin/verus" --evidence "$EVIDENCE"
+    step identity bash scripts/tool.sh judge-verus identity --verus "$bin/verus" --evidence "$EVIDENCE"
   fi
+  export PATH="$bin:$PATH"
   rm -rf verification/verus/target
   mkdir -p verification/verus/target/verus
   deadline 20m env -C verification/verus "${argv[@]}" > "$EVIDENCE/verus.txt" 2>&1 || code=$?
@@ -1834,7 +1846,7 @@ print(path.with_name(path.name[len("lib"):-len(".rmeta")] + ".d"))' "$EVIDENCE/c
   cat "$library" > "$EVIDENCE/cargo.d"
   step tree "${STABLE_CARGO[@]}" tree --locked -p kestrike -e normal,build --prefix none --target all
   lock_check
-  python3 scripts/judge-verus.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-verus judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the Verus judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -2206,12 +2218,12 @@ build_target_features() {
 
 # The AArch64 barrier scan: one library-test build under the workspace
 # profile with v0 symbol names, the barrier callers run by exact ID, then
-# scripts/scan-barriers.py checks each site in verification/barriers/expected.json
+# the tool scan-barriers checks each site in verification/barriers/expected.json
 # for sufficient fences in its linked function extent.
 barriers() {
   local exe code callers features
   summary "### Barrier scan limits"
-  python3 scripts/scan-barriers.py limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+  bash scripts/tool.sh scan-barriers limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = aarch64 ] || fail "the barrier scan needs a native AArch64 host, not $(uname -m)"
   demangler
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=false
@@ -2225,7 +2237,7 @@ barriers() {
   deadline 40m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the library-test build exited $code"; }
-  exe=$(python3 scripts/scan-barriers.py select --cargo-json "$EVIDENCE/build.json") \
+  exe=$(bash scripts/tool.sh scan-barriers select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
   mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
     verification/barriers/expected.json)
@@ -2235,12 +2247,12 @@ barriers() {
   grep -q "^test result: ok. ${#callers[@]} passed; 0 failed; 0 ignored;" "$EVIDENCE/callers.txt" \
     || fail "the barrier callers did not report ${#callers[@]} passed, 0 failed, 0 ignored"
   features=$(build_target_features)
-  python3 scripts/scan-barriers.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
+  bash scripts/tool.sh scan-barriers identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
   lock_check
   code=0
-  python3 scripts/scan-barriers.py scan --executable "$exe" --output "$EVIDENCE/report.json" \
+  bash scripts/tool.sh scan-barriers scan --executable "$exe" --output "$EVIDENCE/report.json" \
     --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
     2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
@@ -2267,14 +2279,14 @@ PY
 # The tag comparison inspection on lane $1's native host: one library-test
 # build with the release profile at LIBRARY_TEST_UNITS codegen units, without
 # LTO and with v0 symbol names, the declared callers run
-# by exact ID, then scripts/scan-tag-compare.py decodes each site of
+# by exact ID, then the tool scan-tag-compare decodes each site of
 # verification/tag-compare/expected.json with the pinned LLVM objdump and
 # judges its dependency on the two tags; the judgment writes the receipt the
 # credit step reads.
 tag_compare() {
   local lane=$1 arch=${1#tag-compare-} exe code callers features objdump version
   summary "### Tag comparison inspection limits"
-  python3 scripts/scan-tag-compare.py limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+  bash scripts/tool.sh scan-tag-compare limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = "${arch/x86-64/x86_64}" ] || fail "$lane inspects $arch code; this host is $(uname -m)"
   demangler
   objdump=$(command -v "llvm-objdump-${LLVM%%.*}") \
@@ -2293,7 +2305,7 @@ tag_compare() {
   deadline 50m "${STABLE_CARGO[@]}" test --locked --release -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the release library-test build exited $code"; }
-  exe=$(python3 scripts/scan-tag-compare.py select --cargo-json "$EVIDENCE/build.json") \
+  exe=$(bash scripts/tool.sh scan-tag-compare select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
   mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
     verification/tag-compare/expected.json)
@@ -2303,12 +2315,12 @@ tag_compare() {
   grep -q "^test result: ok. ${#callers[@]} passed; 0 failed; 0 ignored;" "$EVIDENCE/callers.txt" \
     || fail "the tag comparison callers did not report ${#callers[@]} passed, 0 failed, 0 ignored"
   features=$(build_target_features)
-  python3 scripts/scan-tag-compare.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
+  bash scripts/tool.sh scan-tag-compare identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
   lock_check
   code=0
-  python3 scripts/scan-tag-compare.py scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
+  bash scripts/tool.sh scan-tag-compare scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
     --demangler "$DEMANGLER" 2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the inspection exited $code before writing report.json; see scan.txt"
   python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'
@@ -2436,7 +2448,7 @@ quarantine() {
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir quarantine
   python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'
-import importlib.util, json, os, platform, shlex, subprocess, sys
+import importlib.util, json, os, platform, shlex, signal, subprocess, sys
 from datetime import date
 from pathlib import Path
 
@@ -2455,17 +2467,18 @@ def load(name, path):
     return module
 
 
-def recipe_args(recipe):
-    if recipe[:2] != ["python3", "scripts/reproduce-test.py"]:
+def recipe_key(recipe, env):
+    if recipe[:3] != ["bash", "scripts/tool.sh", "reproduce-test"]:
         return None
+    out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
     try:
-        return reproduce.parser().parse_args(recipe[2:])
-    except SystemExit:
+        key = json.loads(out.stdout) if out.returncode == 0 and not out.stderr and out.stdout[-2:] == "}\n" else 0
+    except ValueError:
         return None
+    return key if type(key) is dict and sorted(key) == ["id", "reported", "target"] and type(key["reported"]) is dict else None
 
 
 select = load("select_tests", "scripts/select-tests.py")
-reproduce = load("reproduce_test", "scripts/reproduce-test.py")
 try:
     registry = select.load_registry(select.REGISTRY, select.load_inventory(select.INVENTORY)["baseline"])
 except select.Refusal as refusal:
@@ -2506,21 +2519,20 @@ for row in rows:
     if recipe[:len(profile_prefix)] == profile_prefix:
         command = recipe[len(profile_prefix):]
         env = {**os.environ, **profile_env}
-    args = recipe_args(command)
-    if row["cfg"] != "ordinary" or args is None or reproduce.registry_key(args) != (row["target"], row["id"]):
-        say(f"- `{row['id']}`: not run; the recipe needs `python3 scripts/reproduce-test.py` with --package, "
+    if row["cfg"] != "ordinary" or (key := recipe_key(command, env)) is None or key["target"] != row["target"] or key["id"] != row["id"]:
+        say(f"- `{row['id']}`: not run; the recipe needs `bash scripts/tool.sh reproduce-test` with --package, "
             f"--attempts, --test {row['id']} and the --target that selects {row['target']} "
             "(`lib` for a crate's library tests), optionally preceded by exactly "
             f"`{shlex.join(profile_prefix)}`")
         red.append(f"{row['id']}: unusable recipe")
         continue
     say(f"- `{row['id']}`: running `{shlex.join(recipe)}`; a lane timeout leaves this as the last line")
-    argv = [sys.executable, *command[1:], "--artifacts", str(evidence / "reproduce"),
+    argv = [*command, "--artifacts", str(evidence / "reproduce"),
             "--run-id", run_id, "--lane", "quarantine"]
-    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False)
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False, preexec_fn=lambda: [signal.signal(number, signal.SIG_DFL) for number in (signal.SIGINT, signal.SIGTERM)])
     with (evidence / "reproduce.log").open("a") as log:
         log.write(result.stdout + result.stderr)
-    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ")]
+    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ") and result.returncode != 127]
     where = Path(found[0]).relative_to(evidence) if found else "no artifact"
     output = result.stdout.strip().splitlines()
     verdict = output[-1] if output else f"exit {result.returncode}"
@@ -2536,7 +2548,7 @@ for row in rows:
         say(f"- `{row['id']}`: executable `{Path(record['executable']['path']).name}` sha256 "
             f"`{record['executable']['sha256'][:16]}`, {len(tried)} of {record.get('attempts_requested')} "
             f"attempts, last `{last}`")
-    if not reproduce.reported(result.returncode, verdict):
+    if not verdict.startswith(str(key["reported"].get(str(result.returncode), "\0"))):
         red.append(f"{row['id']}: {verdict} (exit {result.returncode})")
 for item in red:
     print(f"::error::{item}")

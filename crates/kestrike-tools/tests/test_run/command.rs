@@ -284,12 +284,13 @@ fn signal_of(run: &Object) -> Option<i32> {
 }
 
 /// `refused_words` returns the argument error message when the last line of the recorded `stderr`
-/// starts with `reproduce-test.py: error: `, and `None` otherwise.
-fn refused_words(run: &Object) -> Option<String> {
+/// starts with `reproduce-test.py: error: `, read through `expected` with its markers expanded
+/// and its unlocked replacement pairs applied, and `None` otherwise.
+fn refused_words(run: &Object, expected: &Expected<'_>) -> Option<String> {
     let stderr = string(run.get("stderr"));
     let line = stderr.lines().last()?;
-    line.strip_prefix("reproduce-test.py: error: ")
-        .map(str::to_owned)
+    let words = line.strip_prefix("reproduce-test.py: error: ")?;
+    Some(expected.text(words, false))
 }
 
 /// `replayed` starts the tool for each run of `row` in one state, in order, and holds each start to
@@ -334,7 +335,7 @@ fn replayed(row: &Object) {
             .into_iter()
             .filter(|entry| !before.contains(entry))
             .collect();
-        if let Some(message) = refused_words(run) {
+        if let Some(message) = refused_words(run, &expected) {
             assert_eq!(ended.exit, 2, "{label}");
             assert_eq!(ended.stdout, "", "{label}");
             assert!(
@@ -711,24 +712,22 @@ fn locked_start(
     )
 }
 
-/// The test fails where the SHA-1 blob ID of the script or of its selector differs from the ID the
-/// document names. The test skips each file for which `fs::read` returns `NotFound`.
+/// The test fails where the SHA-1 blob ID of `scripts/select-tests.py` differs from the ID the
+/// document names, and passes where `fs::read` returns `NotFound`.
 #[test]
-fn the_document_names_the_blobs_of_the_script_and_its_selector_in_the_tree() {
+fn the_document_names_the_blob_of_its_selector_in_the_tree() {
+    let name = "scripts/select-tests.py";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(name);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
     let blobs = object(recorded().get("blobs"));
-    for name in ["scripts/reproduce-test.py", "scripts/select-tests.py"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(name);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("{}: {error}", path.display()),
-        };
-        assert_eq!(
-            string(blobs.get(name)),
-            kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
-            "{name}"
-        );
-    }
+    assert_eq!(
+        string(blobs.get(name)),
+        kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
+    );
 }

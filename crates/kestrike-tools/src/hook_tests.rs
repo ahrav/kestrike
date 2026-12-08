@@ -18,7 +18,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
     let expected: [&[&str]; 12] = [
         &["python3", "scripts/test-select-tests.py"],
         &["python3", "scripts/verify-receipts.py", "admit"],
-        &["python3", "scripts/judge-verus.py", "reconcile"],
+        &["bash", "scripts/tool.sh", "judge-verus", "reconcile"],
         &["bash", "scripts/tool.sh", "model-links", "check"],
         &[
             "cargo",
@@ -104,7 +104,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         assert_eq!(row.check as usize, at);
         assert_eq!(
             row.image,
-            matches!(row.check, Check::Links | Check::Replay),
+            matches!(row.check, Check::Reconcile | Check::Links | Check::Replay),
             "{:?}",
             row.check
         );
@@ -400,9 +400,6 @@ fn each_admission_input_runs_its_checks() {
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
         "scripts/verify-receipts.py",
-        "scripts/test-verify-receipts.py",
-        "scripts/run-receipt-selftests.py",
-        "scripts/scan-tag-compare.py",
         "scripts/classify-atomics.py",
         "verification/atomics/census.json",
         "quint/check.py",
