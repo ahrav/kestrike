@@ -66,12 +66,15 @@ fn digests(texts: &[(String, String)], expected: &[Value]) {
     }
 }
 
-fn declarations(expected: &[Value], actual: &[Case]) -> bool {
+fn held(expected: &[Value]) -> Vec<CaseFields> {
     expected
         .iter()
         .map(fields)
         .filter(|f| f.name != "endbind-replay")
-        .eq(actual.iter().map(|c| c.fields().clone()))
+        .collect()
+}
+fn declared(actual: &[Case]) -> Vec<CaseFields> {
+    actual.iter().map(|c| c.fields().clone()).collect()
 }
 
 #[test]
@@ -81,23 +84,16 @@ fn the_cases_are_the_recorded_rows_less_the_replay_in_order() {
     assert_eq!(text(get(&expected[1], "name")), "endbind-replay");
     let actual = cases().unwrap();
     assert_eq!(actual.len(), 60);
-    let held: Vec<_> = expected
-        .iter()
-        .map(fields)
-        .filter(|f| f.name != "endbind-replay")
-        .collect();
-    let declared: Vec<_> = actual.iter().map(|c| c.fields().clone()).collect();
-    assert_eq!(declared, held);
-    assert!(declarations(&expected, &actual));
+    assert_eq!(declared(&actual), held(&expected));
     let mut with_replay = actual.clone();
     with_replay.insert(1, Case::try_from(fields(&expected[1])).unwrap());
-    assert!(!declarations(&expected, &with_replay));
+    assert_ne!(declared(&with_replay), held(&expected));
     let mut changed = expected.clone();
     let Value::Object(row) = &mut changed[20] else {
         panic!("a case row")
     };
     row.insert("extra", Value::String("changed".into()));
-    assert!(!declarations(&changed, &actual));
+    assert_ne!(declared(&actual), held(&changed));
     let mut script = SCRIPT.to_vec();
     script.push(b'\n');
     assert!(
@@ -218,6 +214,8 @@ fn the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_reci
     verify_fixtures(&directory, &source(), declared.key(), declared.traces()).unwrap();
     let changed = Scratch::new("endbind-model");
     let mut model = fs::read(source().join(MODEL)).unwrap();
+    fs::write(changed.0.join(MODEL), &model).unwrap();
+    verify_fixtures(&directory, &changed.0, declared.key(), declared.traces()).unwrap();
     model.push(b'\n');
     fs::write(changed.0.join(MODEL), model).unwrap();
     assert_eq!(
@@ -408,7 +406,8 @@ fn the_recorded_head_names_the_history_commit_and_its_two_blobs_beside_the_tree_
     assert_eq!(blobs.len(), expected.len());
     for ((path, blob), (want, id)) in blobs.iter().zip(expected) {
         assert_eq!((path.as_str(), blob.as_str()), (want, id));
-        assert!(!top().join(path).exists(), "{path}");
+        let absent = fs::symlink_metadata(top().join(path)).unwrap_err();
+        assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{path}");
     }
     let tree: Vec<_> = recorded_tests::blobs(DOCUMENT)
         .unwrap()
