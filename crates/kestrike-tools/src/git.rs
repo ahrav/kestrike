@@ -544,7 +544,8 @@ pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
 ///
 /// # Errors
 ///
-/// A pipe cannot be made nonblocking, or a poll or a read fails.
+/// A pipe cannot be made nonblocking, a poll or a read fails, or a buffer cannot reserve room for the
+/// bytes read, which reports [`io::ErrorKind::OutOfMemory`].
 #[cfg(target_os = "linux")]
 fn drained_pipes(pipes: [File; 2]) -> io::Result<[Vec<u8>; 2]> {
     let mut pipes = pipes.map(Some);
@@ -552,7 +553,9 @@ fn drained_pipes(pipes: [File; 2]) -> io::Result<[Vec<u8>; 2]> {
         nonblocking(pipe.as_fd())?;
     }
     let mut held = [Vec::new(), Vec::new()];
-    let mut chunk = vec![0; 1 << 16];
+    let mut chunk = Vec::new();
+    reserved(&mut chunk, 1 << 16)?;
+    chunk.resize(1 << 16, 0);
     while pipes.iter().any(Option::is_some) {
         let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
             fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
@@ -568,7 +571,10 @@ fn drained_pipes(pipes: [File; 2]) -> io::Result<[Vec<u8>; 2]> {
             };
             match file.read(&mut chunk) {
                 Ok(0) => *pipe = None,
-                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Ok(count) => {
+                    reserved(bytes, count)?;
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -579,6 +585,13 @@ fn drained_pipes(pipes: [File; 2]) -> io::Result<[Vec<u8>; 2]> {
         }
     }
     Ok(held)
+}
+
+#[cfg(target_os = "linux")]
+fn reserved(bytes: &mut Vec<u8>, more: usize) -> io::Result<()> {
+    bytes
+        .try_reserve(more)
+        .map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))
 }
 
 /// `drained` reads the standard output and the standard error of `child`, started with both piped,
