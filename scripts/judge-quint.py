@@ -231,12 +231,12 @@ def resolved(path):
 def model_files():
     """Return the files a judgment binds: every `.qnt` model and `.py` script directly under `quint/`, and the
     manifests and every tracked file of the local packages the replay cases compile, as the Kani judge lists them."""
-    kani = load("judge_kani", ROOT / "scripts/judge-kani.py")
     try:
-        sources = kani.compiled_sources()
-    except kani.Refusal as error:
-        raise Refusal(TOOL_FAILURE, str(error)) from error
-    return [*sorted([*MODELS.glob("*.qnt"), *MODELS.glob("*.py")]), *sources]
+        names = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", str(ROOT / "crates/kestrike"), str(ROOT / "crates/spdk-sys")], capture_output=True, check=True).stdout.decode().split("\0")
+    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as error:
+        what = "lists a compiled path that is not UTF-8" if isinstance(error, UnicodeDecodeError) else "cannot list the compiled packages"
+        raise Refusal(TOOL_FAILURE, f"git ls-files {what}: {error}") from error
+    return [*sorted([*MODELS.glob("*.qnt"), *MODELS.glob("*.py")]), *(ROOT / name for name in ("Cargo.toml", "crates/kestrike/Cargo.toml", "crates/spdk-sys/Cargo.toml")), *sorted(ROOT / name for name in names if name)]
 
 
 def model_digests():
