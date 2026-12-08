@@ -146,6 +146,7 @@ fn rebuilt(error: &Error) -> Error {
         Error::Key(words) => Error::Key(words.clone()),
         Error::Type(words) => Error::Type(words.clone()),
         Error::Runtime(words) => Error::Runtime(words.clone()),
+        Error::Loop(words) => Error::Loop(words.clone()),
         Error::Index(words) => Error::Index(words.clone()),
     }
 }

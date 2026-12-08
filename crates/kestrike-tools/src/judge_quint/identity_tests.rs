@@ -300,7 +300,7 @@ fn raised(error: &Error) -> Value {
         ]),
         Error::Value(sentence) => class("ValueError", sentence),
         Error::Index(sentence) => class("IndexError", sentence),
-        Error::Runtime(sentence) => class("RuntimeError", sentence),
+        Error::Runtime(sentence) | Error::Loop(sentence) => class("RuntimeError", sentence),
         other => panic!("{other:?} is no class the identity raises"),
     }
 }

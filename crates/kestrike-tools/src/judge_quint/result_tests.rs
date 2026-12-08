@@ -387,7 +387,7 @@ fn class(error: &Error) -> &'static str {
     match error {
         Error::Refusal(_) => "Refusal",
         Error::Value(_) => "ValueError",
-        Error::Runtime(_) => "RuntimeError",
+        Error::Runtime(_) | Error::Loop(_) => "RuntimeError",
         Error::Os(_) => "OSError",
         Error::Key(_) => "KeyError",
         Error::Type(_) => "TypeError",

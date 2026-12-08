@@ -142,8 +142,7 @@ struct Installation {
 /// [`Error::Value`] `embedded null byte` for a NUL in a tool's path, in `paths.evidence` or where a
 /// path is resolved, and [`Error::Value`] for invalid UTF-8 in a stream or [`TAG_SOURCE`], a tree
 /// entry's name outside UTF-8 and pin lines that hold a lone surrogate, which UTF-8 cannot encode.
-/// It returns [`Error::Index`] for a path with fewer than two parents and [`Error::Runtime`] for a
-/// link loop at a resolved path.
+/// It returns [`Error::Index`] for a path with fewer than two parents.
 pub fn identity(
     top: &Path,
     paths: &Paths<'_>,
