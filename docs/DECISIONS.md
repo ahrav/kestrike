@@ -4102,4 +4102,101 @@ every figure of spend.
   exits 4 because a sweep stops its remaining roles on that status alone,
   and before the bound the lane never went on beside such a process: it
   stood in the wait until the job's kill and started nothing further.
+- 2026-12-08 00:20. Where the wait of `Lane.ask` of `scripts/hardware-lane.py` for a killed
+  controller passes `REAP_SECONDS` with a pipe still open, the lane reads the
+  holders of each open pipe from `/proc` by the pipe's inode ahead of closing
+  its ends, and names them: the record's `answer` and the custody line read
+  `held by process <pid> of process group <group>` for each holder, or
+  `held by a process the lane could not name` where the read finds none, and
+  the marker `controller-<episode>-<pid>.json` records `processes`, the start
+  time of each process the lane read, by process ID: the holders, and the
+  controller where it had not ended. The custody line ends `the host is left
+  for an operator`. `held_custody` releases nothing by the end of the recorded
+  processes. This entry corrects the entry of 2026-12-07 19:50
+  (`docs/decisions/2026-12-07-1950-the-60-s-of-a-hardware-lane-s-close-rest-on-bounded-waits-and-the-wait-for-a-killed-controller-is-one.md`)
+  in two sentences. It said that the `answer` states that the pipes were still
+  open; the `answer` now also states which processes held them. And it gave
+  `a process that left the controller's session` as the holder of the pipes
+  and as the reason the marker has no group; a member of the controller's
+  group that the SIGKILL has not ended yet holds the pipes the same way, and
+  the marker has no group because what a holder has started since is in no
+  group the lane knows. No wait moves. Reason: the lane's ends of the pipes
+  are the one handle that names their holders, and the close gave it up
+  unread, so the marker held the killed group's ID alone and its release
+  condition, that no process of that controller is left on the host, gave an
+  operator no process to start from. The recorded processes release nothing
+  because a holder may have started a process that holds no pipe, so their
+  end does not show that nothing of the controller is left.
+- 2026-12-08 00:35. Behind every window in which a controller gave `Lane.ask` of
+  `scripts/hardware-lane.py` no answer, the lane kills the controller's
+  group, as before, and then writes the marker with no group,
+  `controller-<episode>-<pid>.json`, whatever it reads of the killed
+  controller, and the role exits 4. Where the controller ended and its pipes
+  closed inside `REAP_SECONDS`, the record's `answer` and the custody line
+  say so, that the lane read no process of the controller, and that one that
+  left its session and released the pipes may still be at work, and the
+  marker records no process. The marker's release condition names the
+  controller's command with its verb: `no process that <command> started is
+  left on the host`. This entry corrects the entry of 2026-12-07 19:50
+  (`docs/decisions/2026-12-07-1950-the-60-s-of-a-hardware-lane-s-close-rest-on-bounded-waits-and-the-wait-for-a-killed-controller-is-one.md`),
+  which wrote the marker only for what outlived the bound, a controller that
+  had not ended or the holder of its pipes, and said that a process that left
+  the controller's session and released the pipes gets no marker, behind a
+  window with no answer as behind an answer, so that a controller must leave
+  none behind. That now holds behind an answer alone: a controller that
+  answered was not killed at its work, its answer is its word on what it
+  left, and the lane writes no marker behind it. Behind the relay of a
+  containment channel a window with no answer and a clean kill left the role
+  at exit 1; it now exits 4, and a sweep starts no further role. No wait
+  moves and `CLOSE_SECONDS` stays 60 s. Reason: a process leaves a process
+  group and a session by `setsid()` and a pipe by closing it, so the two
+  readings the lane has of a killed controller, its pipes and its reap, do
+  not hold every process the controller started, and a helper outside both
+  worked on the devices beside the roles a sweep started next. What does
+  hold every such process is a cgroup, a PID namespace or ancestry under a
+  subreaper, and the lane has none of them as it stands: a plain user gets a
+  cgroup only from a user service manager, which a runner's job need not
+  have, a PID namespace only inside a user namespace, where a controller's
+  `sudo` does not work, and a subreaper only as a process of its own between
+  the lane and each controller, since the lane as subreaper would keep each
+  dead orphan of a case as a zombie that reads as a live group. So the lane
+  does not decide by a reading that cannot see the process: the window with
+  no answer itself marks the host. The cost is one marker for an operator to
+  remove behind a controller that was killed cleanly; behind a `contain` of
+  a close the case's group is held and the role exits 4 in that case
+  already. The release condition names the command because the owner of the
+  controller knows what it starts, which is the one account of those
+  processes the host keeps.
+- 2026-12-08 00:36. The relay of a case's containment channel in `scripts/hardware-lane.py`
+  (`Lane.bridge`) starts no ask of the controller once `contain_or_hold` has
+  begun for the case: a request it reads from then on is recorded in the
+  case's `channel` with the answer `not relayed: the lane had begun to close
+  the case`. The relay's read of that beginning and the start of its
+  controller are one step under a lock (`Lane.ask`, `self.admitting`), which
+  `contain_or_hold` takes to begin, so a close that begins behind the read
+  waits for the start and no controller of the relay starts inside a close.
+  The comment over `CLOSE_SECONDS` and the script's header no
+  longer state the condition on the relay's request. This entry corrects the
+  entry of 2026-12-07 19:50
+  (`docs/decisions/2026-12-07-1950-the-60-s-of-a-hardware-lane-s-close-rest-on-bounded-waits-and-the-wait-for-a-killed-controller-is-one.md`),
+  which had the 60 s hold under two conditions, the second being that a
+  request on a case's containment channel reached its relay within 20 s of
+  the grace's end: the 60 s now hold under the first alone, the default
+  `--controller-seconds`. `CLOSE_SECONDS`, `role_seconds`, the pin of the
+  hardware job's kill-after in `scripts/test-rust-lane.py` and
+  `close_seconds` of `scripts/fis-controller.py` stand as they were. Reason:
+  the lane joins the relay behind the close, and the relay's one ask takes
+  the controller's window and `REAP_SECONDS`, 40 s, from whatever moment the
+  request arrives, so a request that arrived late in a close of 60 s had the
+  join stand up to 40 s past what `role_seconds` charges, and a bound's
+  holder that kills the supervisor there leaves the case group's custody
+  unknown. From the start of `contain_or_hold` the lane stops the case's
+  group and asks the controller itself, so a relayed request serves nothing
+  there, and an ask the relay started earlier ends within 40 s of that
+  start, inside the 60 s. A case that ends another way, by its own exit, its
+  kill point, a dump's wait or a lane error, ends within its grace and
+  `STOP_SECONDS`, so an ask the relay started ahead of that end is over
+  inside the grace and the 60 s that `role_seconds` charges. Charging the
+  join instead would add 40 s a case to a sweep's budget for a request the
+  lane has no use for.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->

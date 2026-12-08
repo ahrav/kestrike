@@ -42,22 +42,27 @@ member to end, inside the 20 s that the kill's two waits for the leader
 hold. Without one it leaves
 the group stopped, with its memory, for the operator. A controller that
 gives no answer within `--controller-seconds` is killed with its group, and
-the lane waits 10 s more for its pipes to close and for its reap. A helper
-that left the controller's session with the controller's pipes, or a
-controller that does not end, outlives that wait: the lane goes on with no
-acknowledgement, and the record's `answer` says what outlived the wait and
-what the controller had written. Either may still work on the devices and is
-no member of the case's group, so the lane writes a marker with no group for
-it under `--custody`, `controller-<episode>-<pid>.json` with the killed
-group's ID, which holds the host until an operator has ended that process
-and removes the marker or a reboot clears it, and the role exits 4; the line
-the next `sweep` prints for the marker names that process, not the case, as
-what to end first. Where that marker cannot be written the role fails and
-its custody line says to take the host offline. The lane reads what outlived
-the kill through the pipes and the reap alone: a process that left the
-controller's session and released the pipes is one it cannot see, behind a
-window with no answer as behind an answer, and gets no marker, so a
-controller must leave none behind. A member
+the lane waits 10 s more for its pipes to close and for its reap. It reads
+what outlived the kill through the pipes and the reap alone, and a process
+that left the controller's session and released the pipes shows in neither.
+So behind every window with no answer the lane goes on with no
+acknowledgement and writes a marker with no group under `--custody`,
+`controller-<episode>-<pid>.json` with the killed group's ID, whatever it
+read, and the role exits 4. The record's `answer` says what it read: that
+the controller ended and its pipes closed, or, past the 10 s, what outlived
+the wait, which processes held the pipes, read from `/proc` ahead of the
+close, and what the controller had written. A helper that left the
+controller's session with the controller's pipes, a controller that does not
+end, and a member of the controller's group that holds the pipes and that
+the kill has not ended yet each outlive that wait. The marker records each
+process the lane read with its start time, and its release condition names
+the controller's command: it holds the host until an operator has found
+that no process that command started is left and removes the marker, or a
+reboot clears it, and the line the next `sweep` prints for the marker names
+that condition, not the case's containment. Where the marker cannot be
+written the role fails and its custody line says to take the host offline.
+A controller that answered within its window gets no marker, so it must
+leave no process behind. A member
 of the case's group that still lives behind the 20 s of
 its kill takes no stop, so the lane leaves that group as it is and its
 record names the kill. Either way it writes the group's
@@ -238,9 +243,10 @@ observer lock waits, plus the role's end event. The close is charged the stop
 proof, the controller window and the longer of two ends: the kill's 20 s, or
 behind a window with no answer the 10 s for the killed controller's pipes and
 its reap and the stop proof `hold` repeats. That is 60 s in all, which is what
-the waits of its longest path can take at the default `--controller-seconds`
-where a containment channel's request reached its relay within 20 s of the
-grace's end.
+the waits of its longest path can take at the default `--controller-seconds`.
+The relay of a containment channel starts no ask once that close began, so
+the lane's join of the relay ends inside the same 60 s: a request that
+arrives behind the close's start is recorded and not relayed.
 A profile that does not run on a supported `--platform` row, because the row is
 unsupported or the profile's disposition there is not `runs`, is charged only
 its roles' end events, since each such role stops before its build; a role the
@@ -311,14 +317,16 @@ REAP_SECONDS = 10.0
 # pipes and its reap, and then the stop proof that `hold` repeats. Each of these waits ends at its bound whatever
 # the case's group or the controller does, so the sum rests on no process ending. It counts the waits alone: a
 # wait that polls may pass its end by one poll, and the lane's reads of `/proc` and its writes of markers and
-# records between the waits are not in it. It holds under two conditions. The lane runs with the default
-# `--controller-seconds`, as a sweep's lane does. And where the case has a containment channel, its request
-# reached the relay within twice `STOP_SECONDS` of the grace's end: the relay asks the controller once and the
-# lane joins it behind the close, so that ask's window and its `REAP_SECONDS` end inside the sum, and a member
-# that ran on and wrote its request later has the join outlast the sum by as much. The bounds on such a lane's
-# close charge the sum: `role_seconds` and the hardware job's kill-after. A lane with no controller asks no one,
-# so its close is the stop proof and the proof `hold` repeats, twice `STOP_SECONDS`; the FIS controller starts
-# its lane so, and its `close_seconds` charges that lane.
+# records between the waits are not in it. It holds where the lane runs with the default `--controller-seconds`,
+# as a sweep's lane does. The relay of a containment channel asks the controller once, and the lane joins it
+# behind the close, so the sum covers that ask too: the relay starts no ask once `contain_or_hold` began, since
+# its read of that beginning and its controller's start are one step that the beginning waits for, and one it
+# started earlier ends within the controller's window and `REAP_SECONDS` of that moment, which is less than the
+# sum. A case that ends another way (its own exit, its kill point, a dump's wait or a lane error) ends
+# within its grace and `STOP_SECONDS`, so the relay's ask ends inside the grace and the sum there as well. The
+# bounds on such a lane's close charge the sum: `role_seconds` and the hardware job's kill-after. A lane with no
+# controller asks no one, so its close is the stop proof and the proof `hold` repeats, twice `STOP_SECONDS`; the
+# FIS controller starts its lane so, and its `close_seconds` charges that lane.
 CLOSE_SECONDS = STOP_SECONDS + CONTROLLER_SECONDS + max(KILL_SECONDS, REAP_SECONDS + STOP_SECONDS)
 OBSERVER_SECONDS = 5.0
 # Where a held group's marker outlives the job, so the next sweep on this host refuses to start beside it.
@@ -612,6 +620,34 @@ def group_members(pgid, proc=Path("/proc")):
         if fields is not None and len(fields) >= 20 and int(fields[2]) == pgid and holds_memory(entry, fields):
             members[int(entry.name)] = int(fields[19])
     return members
+
+
+def pipe_holders(pipes, proc=Path("/proc")):
+    """Each process other than this one that holds memory and an end of one of the open `pipes`, by pid, with its
+    start time and its process group.
+
+    Both ends of a pipe are one inode, and `/proc/<pid>/fd` names it as `pipe:[<inode>]` for each descriptor a
+    process holds on it, so the read finds a holder wherever it went: in the group of the process that made the
+    pipe or in a session of its own. A process whose descriptors this account may not read is left out, and so
+    is one that ended during the read.
+    """
+    names = {f"pipe:[{os.fstat(pipe.fileno()).st_ino}]" for pipe in pipes}
+    holders = {}
+    for entry in proc.iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            descriptors = list((entry / "fd").iterdir())
+        except OSError:
+            continue
+        held = False
+        for descriptor in descriptors:
+            with contextlib.suppress(OSError):
+                held = held or os.readlink(descriptor) in names
+        fields = stat_fields(entry / "stat") if held else None
+        if fields is not None and len(fields) >= 20 and holds_memory(entry, fields):
+            holders[int(entry.name)] = (int(fields[19]), int(fields[2]))
+    return holders
 
 
 def members_hold_memory(recorded):
@@ -974,6 +1010,10 @@ class Lane:
         self.terminated = None
         self.held = []
         self.case_group = None
+        # Set once `contain_or_hold` begins for the running case; the relay of that case's channel reads it.
+        self.closing = threading.Event()
+        # Held for that set, and by `ask` from the relay's read of the event until its controller has started.
+        self.admitting = threading.Lock()
 
     @property
     def section(self):
@@ -1013,31 +1053,44 @@ class Lane:
         entry["acknowledged"] = code == 0 and answer == f"contained {case['id']}"
         return entry
 
-    def ask(self, verb, request):
+    def ask(self, verb, request, closing=None):
         """Runs the controller once with `verb` and the JSON request; returns its exit status and stdout, or
-        None and the reason it gave no answer. The controller runs in its own session, and behind a window
+        None and the reason it gave no answer. The relay of a case's channel passes the case's `closing`, and
+        its controller starts only while that event is not set: the read of the event and the controller's
+        start are one step under `self.admitting`, which `contain_or_hold` takes for its set of the event, so
+        a close that begins behind the read waits for the start and none begins between the two. An ask that
+        finds the event set starts no controller and returns None with `not relayed: the lane had begun to
+        close the case`. The controller runs in its own session, and behind a window
         with no answer the lane sends its whole group SIGKILL, so a helper that stayed in the controller's
         group takes the kill with it. The lane reads what outlived the kill through the controller's pipes
-        and its reap alone. A controller that does not end by it, and a process that left the group and holds
-        the controller's pipes, may keep working on the devices after the lane recorded no acknowledgement,
-        and the lane marks the host for either, as the next paragraph says. A process that left the
-        controller's session and released the pipes is outside that reading, behind a window with no answer
-        as behind an answer: the lane writes no marker for it, so a controller must leave none behind.
+        and its reap alone, and that reading does not hold every process the controller started: one that
+        left the controller's session and released the pipes is outside it, and may keep working on the
+        devices after the lane recorded no acknowledgement. So the reading decides nothing: behind every
+        window with no answer `leave_controller` marks the host, whatever the pipes and the reap say, and
+        the reason ends with that marker or with the failure of its write. A controller that answered was
+        not killed at its work, and its answer is its word on what it left: the lane writes no marker
+        behind an answer, so an answering controller must leave no process behind.
 
         Behind a window with no answer the lane waits `REAP_SECONDS` for the killed group to close the
         controller's pipes and for the controller's reap, and no longer: a helper that left the controller's
         session with the pipes holds them outside the group the SIGKILL reaches, and a controller in an
-        uninterruptible wait does not end. Past that bound the lane closes its ends of the pipes and goes on with no
-        acknowledgement, and the reason says what it read then: whether the controller had ended and with what
-        status, that its pipes were still open, and what it had written on its standard output so far. A
-        controller that closed its pipes and did not end leaves the lane no reading of what it wrote. What
-        outlived the bound is no member of a case's group, so `leave_controller` marks the host for it, and
-        the reason ends with that marker or with the failure of its write."""
-        try:
-            controller = subprocess.Popen([*shlex.split(self.args.controller), verb, json.dumps(request)],
-                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        except OSError as error:
-            return None, f"unavailable: {error}"
+        uninterruptible wait does not end. The reason says what the lane read by then. Where the pipes closed
+        and the controller ended, it says so and that the lane read no process of the controller. Past the
+        bound the lane closes its ends of the pipes, and the reason says whether the controller had ended and
+        with what status, that its pipes were still open and which processes held them, and what it had
+        written on its standard output so far. The lane reads the holders from `/proc` ahead of the close,
+        which gives up the one handle that names them: a holder may be a member of the controller's group
+        that the SIGKILL has not ended yet, or a process in a session of its own. A controller that closed
+        its pipes and did not end leaves the lane no reading of what it wrote."""
+        command = [*shlex.split(self.args.controller), verb]
+        with self.admitting:
+            if closing is not None and closing.is_set():
+                return None, "not relayed: the lane had begun to close the case"
+            try:
+                controller = subprocess.Popen([*command, json.dumps(request)], stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, start_new_session=True)
+            except OSError as error:
+                return None, f"unavailable: {error}"
         try:
             out, _ = controller.communicate(timeout=self.args.controller_seconds)
             return controller.returncode, out.decode(errors="replace")
@@ -1046,45 +1099,69 @@ class Lane:
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(controller.pid, signal.SIGKILL)
+        waited = None
         try:
             controller.communicate(timeout=REAP_SECONDS)
-            return None, silent
-        except subprocess.TimeoutExpired as waited:
-            ended = controller.poll()
-            held = [pipe for pipe in (controller.stdout, controller.stderr) if not pipe.closed]
-            # The pipes closed and the controller ended as the wait gave up.
-            if ended is not None and not held:
-                return None, silent
-            for pipe in held:
-                pipe.close()
-            left = f"{REAP_SECONDS} s after the SIGKILL of its process group {controller.pid} the controller "
-            left += ("had not ended and may still be at work" if ended is None else
-                     f"had ended with status {ended} and its pipes were still open: a process that left the group "
-                     f"holds them and may still be at work")
-            marked = self.leave_controller(request, controller.pid, left)
-            # A timeout of the wait for the pipes carries what was read of them; one of the reap alone does not.
+        except subprocess.TimeoutExpired as expired:
+            waited = expired
+        ended = controller.poll()
+        held = [pipe for pipe in (controller.stdout, controller.stderr) if not pipe.closed]
+        # The lane's ends are the one handle that names the holders, so they are read ahead of the close.
+        holders = pipe_holders(held) if held else {}
+        for pipe in held:
+            pipe.close()
+        processes = {pid: started for pid, (started, _) in holders.items()}
+        fields = stat_fields(Path("/proc") / str(controller.pid) / "stat") if ended is None else None
+        if fields is not None and len(fields) >= 20:
+            processes[controller.pid] = int(fields[19])
+        if ended is not None and not held:
+            # The pipes closed and the controller ended, inside the bound or as the wait gave up.
+            left = (f"within {REAP_SECONDS} s of the SIGKILL of its process group {controller.pid} the controller "
+                    f"had ended with status {ended} and its pipes had closed: the lane read no process of it, and "
+                    f"one that left its session and released the pipes may still be at work")
+        else:
+            left = (f"{REAP_SECONDS} s after the SIGKILL of its process group {controller.pid} the controller "
+                    f"{'had not ended' if ended is None else f'had ended with status {ended}'} and ")
             if held:
-                left += f"; it had written {(waited.output or b'').decode(errors='replace')!r}"
-            return None, f"{silent}; {left}; {marked}"
+                who = " and ".join(f"process {pid} of process group {group}"
+                                   for pid, (_, group) in sorted(holders.items()))
+                left += (f"its pipes were still open, held by {who or 'a process the lane could not name'}, which "
+                         f"may still be at work")
+            else:
+                left += "may still be at work"
+        marked = self.leave_controller(request, controller.pid, left, processes, shlex.join(command))
+        # A timeout of the wait for the pipes carries what was read of them; one of the reap alone does not.
+        if held:
+            left += f"; it had written {(waited.output or b'').decode(errors='replace')!r}"
+        return None, f"{silent}; {left}; {marked}"
 
-    def leave_controller(self, request, pgid, left):
-        """Reports custody of what outlived `REAP_SECONDS` behind the SIGKILL of the controller's group `pgid`: a
-        controller that had not ended, or a process that left the group and holds the controller's pipes. `left`
-        says which. Either may still work on the devices of the request's case, and neither is a member of the
-        case's group, whose marker goes with that group. So the host gets a marker with no group, as a kill
-        point's `killed-<episode>.json` is one: it holds the next sweep and the FIS campaign off the host until an
-        operator has ended that process and removes the marker, or a reboot clears it. Containing the case does
-        not end that process, so the marker records its own release condition, which `held_custody` prints in
-        place of the case's. The custody goes to
-        `self.held`, so the role exits 4 and its sweep starts no further role beside that process. A marker that
-        could not be written fails the role, and its custody line tells the operator that nothing guards the
-        host. Returns what became of the marker, for the answer the record keeps."""
-        custody = f"unknown: {left}; that process is left for an operator"
+    def leave_controller(self, request, pgid, left, processes, command):
+        """Reports custody of the host behind the SIGKILL of the group `pgid` of a controller that gave no
+        answer to `command` within its window. `left` says what the lane read of the controller
+        `REAP_SECONDS` behind the kill, and `processes` holds the start time of each process it read then, by
+        pid: a controller that had not ended, and each process that held the controller's pipes. The lane
+        cannot read every process the controller started, since one that left its session and released the
+        pipes shows in neither reading, so the host is marked behind every such window, also where the
+        controller ended and its pipes closed. What is left may still work on the devices of the request's
+        case and is no member of the case's group, whose marker goes with that group. So the host gets a
+        marker with no group, as a kill point's `killed-<episode>.json` is one: it holds the next sweep and
+        the FIS campaign off the host until an operator has found that no process the controller started is
+        left and removes the marker, or a reboot clears it. Containing the case does not end such a process,
+        so the marker records its own release condition, which `held_custody` prints in place of the case's,
+        and what an operator checks it by: the condition names the controller's command with its verb, whose
+        owner knows what it starts, and the marker holds the processes the lane read, where the operator
+        starts. Their end alone does not meet the condition, and `held_custody` releases nothing by it. The
+        custody goes to `self.held`, so the role exits 4 and its sweep starts no further role beside such a
+        process. A marker that could not be written fails the role, and its custody line tells the operator
+        that nothing guards the host. Returns what became of the marker, for the answer the record keeps."""
+        custody = f"unknown: {left}; the host is left for an operator"
         name = f"controller-{self.args.episode}-{pgid}"
         try:
             write_custody_marker(self.args.custody, name, pgid=None, episode=self.args.episode,
                                  profile=self.args.profile, role=self.args.role, case=request["case"],
-                                 custody=custody, release="no process of that controller is left on the host")
+                                 custody=custody,
+                                 release=f"no process that `{command}` started is left on the host",
+                                 processes={str(pid): started for pid, started in sorted(processes.items())})
             marked = f"the marker {name}.json holds the host for an operator"
         except OSError as error:
             marked = (f"its marker could not be written under {self.args.custody} ({error}), so take this host "
@@ -1095,10 +1172,14 @@ class Lane:
         self.held.append((None, custody))
         return marked
 
-    def bridge(self, case, endpoint, requests, acks, streams, exchanges, done):
+    def bridge(self, case, endpoint, requests, acks, streams, exchanges, done, closing):
         """Relays the channel's first frame, when it is a request naming `endpoint`, to the controller and
         acknowledges it once the controller reports it contained. A frame past FRAME bytes or a second frame ends
-        the relay with that frame recorded unrelayed, so the case is held at its close."""
+        the relay with that frame recorded unrelayed, so the case is held at its close. A request read once
+        `closing` is set is recorded and not relayed: `contain_or_hold` has begun, which stops the case's group
+        and asks the controller itself, and the lane joins this thread behind it. `ask` reads `closing` and
+        starts the controller in one step that the close's start waits for, so the relay's one controller
+        starts ahead of that moment or not at all, and the join waits for no ask that began inside the close."""
         pending = b""
         while True:
             stopping = done.is_set()
@@ -1132,7 +1213,7 @@ class Lane:
                     continue
                 request = {"episode": self.args.episode, "profile": self.args.profile, "role": self.args.role,
                            "case": case["id"], "endpoint": endpoint, "census": census}
-                code, out = self.ask("contain-endpoint", request)
+                code, out = self.ask("contain-endpoint", request, closing)
                 if code is None:
                     exchange["answer"] = out
                     continue
@@ -1446,7 +1527,13 @@ class Lane:
         unasked, and a member still alive behind the kill leaves the group with its marker, as it is: a killed
         process takes no stop. A member the kernel dumps does not delay the controller's question once each of
         its tasks sleeps for the dump: its memory goes when the dump ends, contained or not, and the `stopped`
-        line names it. The kill and the wait for its members share `KILL_SECONDS`."""
+        line names it. The kill and the wait for its members share `KILL_SECONDS`. The relay of the case's
+        containment channel starts no controller from here on: the set of `closing` waits, under
+        `self.admitting`, for a start the relay is at, so each controller of the relay started ahead of the
+        set, and its ask ends within the controller's window and `REAP_SECONDS` of this moment, inside
+        `CLOSE_SECONDS`."""
+        with self.admitting:
+            self.closing.set()
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGSTOP)
         running = stopped(process.pid, STOP_SECONDS)
@@ -1574,10 +1661,10 @@ class Lane:
                     ends.append(os.open(path, os.O_RDWR))
                     stack.callback(os.close, ends[-1])
                     env[name] = inputs[name] = str(path)
-                entry["channel"], done = [], threading.Event()
+                entry["channel"], done, self.closing = [], threading.Event(), threading.Event()
                 relay = threading.Thread(target=self.bridge, daemon=True,
                                          args=(case, inputs.get("KESTRIKE_MAPPINGS"), *ends, (stdout, stderr),
-                                               entry["channel"], done))
+                                               entry["channel"], done, self.closing))
                 relay.start()
                 stack.callback(relay.join)
                 stack.callback(done.set)
@@ -2192,9 +2279,10 @@ def held_custody(directory):
     marker is held, and so is a marker whose recorded boot is malformed. A marker with no group, left when a role's
     supervisor died by a signal, holds until an operator removes it after containing whatever that role's case left
     behind; a case that had started left its own group's marker too. A marker with no group that records a
-    `release` condition, as the marker of a controller that outlived its kill does, holds until an operator removes it
-    once that condition holds, and its line names the condition in place of the case's containment: the reader has no
-    process ID to check it by. A marker flagged `durable`, left for a hazard
+    `release` condition, as the marker of a controller the lane killed does, holds until an operator removes it
+    once that condition holds, and its line names the condition in place of the case's containment: the processes
+    such a marker records are those its writer could read, and their end does not show the condition, so the
+    reader releases nothing by it. A marker flagged `durable`, left for a hazard
     outside this host's processes, holds across boots until an operator removes it.
     """
     held, boot = [], boot_id()
