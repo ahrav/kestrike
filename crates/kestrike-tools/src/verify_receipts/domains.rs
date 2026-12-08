@@ -119,7 +119,8 @@ fn genmc_fault(error: &genmc::refusal::Error) -> Fault {
 /// with a target are the qualified test lanes, and `declared` is the inventory the selector
 /// loads from it.
 ///
-/// Every event selects [`FAST_LANES`], the RC11 lane with its declared tests as names, and each
+/// Every event selects [`FAST_LANES`], the RC11 lane with its declared tests as names, the
+/// barrier lane with its declared sites as names where the policy selects that job, and each
 /// selected qualified test lane with its selection as names and count. A heavy event also
 /// selects the Miri lane and the seed sweep, each Loom module less its ignored tests, the GenMC
 /// profile's cases, the Quint tests less the blocked ones, the QEMU lane, each heavy tag
