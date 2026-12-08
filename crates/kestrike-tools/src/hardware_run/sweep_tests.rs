@@ -1,0 +1,858 @@
+//! Each sweep runs in a scratch directory of its own with the test executable as its roles: the
+//! case `a_role_stands_in` plays the plan the directory `stand` holds for its profile and role.
+
+use super::*;
+use crate::hardware_host::Kernel;
+use crate::paths::tests::Scratch;
+use crate::restart::{rerun, started_again};
+use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+const DATA: &str = include_str!("sweep_recorded.json");
+const ROLE: &str = "hardware_run::sweep::tests::a_role_stands_in";
+const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+const LIMIT: Duration = Duration::from_secs(60);
+const TOKEN: &str = "KESTRIKE_TOOLS_SWEEP_SIGNALLED";
+const ROOT: &str = "KESTRIKE_TOOLS_SWEEP_ROOT";
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+fn parsed(text: &str) -> Value {
+    json::parse(text).unwrap()
+}
+fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+    object(value).get(key).unwrap()
+}
+fn list(value: &Value) -> &[Value] {
+    let Value::Array(items) = value else {
+        panic!("expected an array")
+    };
+    items
+}
+fn string(value: &Value) -> &str {
+    let Value::String(text) = value else {
+        panic!("expected a text")
+    };
+    text.to_str().unwrap()
+}
+fn number(value: &Value) -> i32 {
+    json::text(value).parse().unwrap()
+}
+fn words(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+fn dotted(label: &str) -> String {
+    label.replace('/', ".")
+}
+fn rows(names: &[&str]) -> Vec<Value> {
+    let data = parsed(DATA);
+    let found: Vec<Value> = list(field(&data, "sweeps"))
+        .iter()
+        .filter(|row| names.contains(&string(field(row, "name"))))
+        .cloned()
+        .collect();
+    assert_eq!(found.len(), names.len(), "each named row is recorded once");
+    found
+}
+
+/// Applies one recorded edit to an object of `manifest`: a path with a JSON text sets the member,
+/// and a path alone removes it.
+fn edit(manifest: &mut Value, edit: &Value) {
+    let (key, parents) = list(&list(edit)[0]).split_last().unwrap();
+    let mut at = manifest;
+    for parent in parents {
+        let Value::Object(holder) = at else {
+            panic!("the path leaves the objects")
+        };
+        at = holder.get_mut(string(parent)).unwrap();
+    }
+    let Value::Object(holder) = at else {
+        panic!("the path leaves the objects")
+    };
+    match list(edit).get(1) {
+        Some(value) => holder.insert(string(key), parsed(string(value))),
+        None => drop(holder.remove(string(key)).unwrap()),
+    }
+}
+
+/// When `row` contains `keep`, `manifest` retains only the listed profiles from the committed
+/// manifest. `manifest` applies the recorded `supported` edits if `row` contains that key, then
+/// applies the row's own edits.
+fn manifest(row: &Value) -> Value {
+    let data = parsed(DATA);
+    let mut manifest = parsed(&fs::read_to_string(hl::manifest_path(&top())).unwrap());
+    if let Some(keep) = object(row).get("keep") {
+        let Value::Object(top) = &mut manifest else {
+            panic!("the manifest is an object")
+        };
+        let Some(Value::Object(profiles)) = top.remove("profiles") else {
+            panic!("the manifest holds profiles")
+        };
+        let mut kept = Object::new();
+        for (name, profile) in profiles.into_members() {
+            if list(keep).iter().any(|keep| name == string(keep)) {
+                kept.insert(name, profile);
+            }
+        }
+        top.insert("profiles", Value::Object(kept));
+    }
+    let supported = object(row).get("supported").is_some();
+    let shared = if supported {
+        list(field(&data, "supported"))
+    } else {
+        &[]
+    };
+    let own = object(row).get("edits").map_or(&[][..], list);
+    for change in shared.iter().chain(own) {
+        edit(&mut manifest, change);
+    }
+    manifest
+}
+
+/// `TOLD` records the first SIGTERM or SIGINT the stand-in receives.
+static TOLD: Interrupt = Interrupt::new();
+
+fn awaited(path: &Path) {
+    let begun = Instant::now();
+    while !path.exists() && begun.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The stand-in follows `<stand>/<profile>.<role>.plan` and writes its arguments to `.argv` and,
+/// to `.lock`, the count of its descriptors that name `fis.lock` of its custody directory. With
+/// `term` it records SIGTERM and SIGINT, writes `.ready`, and later writes the line `signal <n>`
+/// for the first recorded signal, or `signal none` if the wait ends without a recorded signal. It
+/// waits for the `.ready` file of each role in `awaits` and the `.reported` file of each role in
+/// `after`. With `receipt` it writes that text to `.receipt` and names the file on standard
+/// error. It writes `says` to standard output, then raises `dies` if present. If execution
+/// continues, the role exits with `exit`, defaulting to 0.
+fn stand_in(stand: &Path, role: &[OsString]) -> ! {
+    let named = |at: usize| role[at].to_str().expect("a role's name is UTF-8");
+    let label = format!("{}.{}", named(1), named(3));
+    let at = |suffix: &str| stand.join(format!("{label}{suffix}"));
+    let plan = parsed(&fs::read_to_string(at(".plan")).expect("the role has a plan"));
+    let plan = object(&plan);
+    let argv = role.iter().map(|word| Value::String(Text::from_os(word)));
+    fs::write(at(".argv"), json::text(&Value::Array(argv.collect()))).unwrap();
+    let custody = role.iter().position(|word| word == "--custody").unwrap();
+    let lock = Path::new(&role[custody + 1]).join("fis.lock");
+    let open = fs::read_dir("/proc/self/fd").unwrap();
+    let held = open.filter(|entry| {
+        fs::read_link(entry.as_ref().unwrap().path()).is_ok_and(|target| target == lock)
+    });
+    fs::write(at(".lock"), held.count().to_string()).unwrap();
+    let term = plan.get("term").is_some();
+    if term {
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            // SAFETY: the action calls `Interrupt::record` alone, which is async-signal-safe.
+            unsafe { signal_hook::low_level::register(signal, move || TOLD.record(signal)) }
+                .unwrap();
+        }
+        fs::write(at(".ready"), "").unwrap();
+    }
+    for (key, suffix) in [("awaits", ".ready"), ("after", ".reported")] {
+        for other in plan.get(key).map_or(&[][..], list) {
+            awaited(&stand.join(dotted(string(other)) + suffix));
+        }
+    }
+    let mut out = io::stdout();
+    if term {
+        let begun = Instant::now();
+        while TOLD.recorded().is_none() && begun.elapsed() < LIMIT {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let took = TOLD
+            .recorded()
+            .map_or("none".to_owned(), |signal| signal.to_string());
+        writeln!(out, "signal {took}").unwrap();
+        out.flush().unwrap();
+    }
+    if let Some(receipt) = plan.get("receipt") {
+        fs::write(at(".receipt"), string(receipt)).unwrap();
+        eprintln!("receipt: {}", at(".receipt").display());
+    }
+    let says = plan.get("says").map_or("", string);
+    out.write_all(says.as_bytes()).unwrap();
+    out.flush().unwrap();
+    if let Some(signal) = plan.get("dies") {
+        fs::write(at(".pid"), std::process::id().to_string()).unwrap();
+        // SAFETY: `raise` takes one integer and sends the signal to the calling thread alone.
+        unsafe { libc::raise(number(signal)) };
+    }
+    std::process::exit(plan.get("exit").map_or(0, number));
+}
+
+/// The sweep passes the stand-in directory after `--`, followed by the role's own words, which
+/// begin with `--profile`. A run with other words passes at once.
+#[test]
+fn a_role_stands_in() {
+    let words: Vec<OsString> = std::env::args_os().collect();
+    let behind = words.iter().position(|word| word == "--");
+    if let Some([stand, role @ ..]) = behind.map(|at| &words[at + 1..])
+        && role.first().is_some_and(|word| word == "--profile")
+    {
+        stand_in(Path::new(stand), role);
+    }
+}
+
+/// `Heard` retains successful writes. When a write starts with `- <label> (episode `, `Heard`
+/// creates or truncates `stand/<dotted label>.reported`. `fails_at` selects the `write` call that
+/// returns `EPIPE`, counting calls from 0.
+struct Heard {
+    stand: PathBuf,
+    text: Vec<u8>,
+    lines: usize,
+    fails_at: Option<usize>,
+}
+
+impl Write for Heard {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let line = self.lines;
+        self.lines += 1;
+        if self.fails_at == Some(line) {
+            return Err(io::Error::from_raw_os_error(libc::EPIPE));
+        }
+        self.text.extend_from_slice(bytes);
+        let text = String::from_utf8_lossy(bytes);
+        if let Some((label, _)) = text
+            .strip_prefix("- ")
+            .and_then(|rest| rest.split_once(" (episode "))
+        {
+            fs::write(self.stand.join(dotted(label) + ".reported"), "").unwrap();
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One sweep's directory: `stand` for the roles' plans and records, `boot` with the boot
+/// identity [`BOOT`], and an empty `proc`.
+struct Place {
+    root: PathBuf,
+    _made: Option<Scratch>,
+}
+
+impl Place {
+    fn new() -> Self {
+        let made = Scratch::new("sweep");
+        let place = Self::at_root(made.0.clone(), Some(made));
+        fs::create_dir(place.at("stand")).unwrap();
+        fs::create_dir(place.at("proc")).unwrap();
+        fs::write(place.at("boot"), format!("{BOOT}\n")).unwrap();
+        place
+    }
+    fn at_root(root: PathBuf, made: Option<Scratch>) -> Self {
+        Self { root, _made: made }
+    }
+    fn at(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+    fn expand(&self, text: &str) -> String {
+        text.replace("{root}", self.root.to_str().unwrap())
+    }
+    /// `shown` writes the root as `{root}`, the boot identity as `{boot}` and each of `pids` as
+    /// `{pid}`, and drops the line the test harness writes ahead of a role's own output.
+    fn shown(&self, text: &str, pids: &[String]) -> String {
+        let mut shown = text
+            .replace(self.root.to_str().unwrap(), "{root}")
+            .replace(BOOT, "{boot}")
+            .replace("): running 1 test\n", "): ");
+        for pid in pids {
+            shown = shown.replace(pid, "{pid}");
+        }
+        shown
+    }
+    /// `lay` writes the manifest, creates directories and files, applies octal modes, and writes
+    /// role plans under `stand`.
+    fn lay(&self, row: &Value) {
+        fs::write(self.at("manifest"), json::text(&manifest(row))).unwrap();
+        let row = object(row);
+        for name in row.get("dirs").map_or(&[][..], list) {
+            fs::create_dir_all(self.at(string(name))).unwrap();
+        }
+        let members = |key: &str| row.get(key).map(object).into_iter().flat_map(Object::iter);
+        for (name, text) in members("files") {
+            let path = self.at(name.to_str().unwrap());
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, string(text)).unwrap();
+        }
+        for (name, mode) in members("modes") {
+            let mode = u32::from_str_radix(string(mode), 8).unwrap();
+            let path = self.at(name.to_str().unwrap());
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        for (label, plan) in members("roles") {
+            let name = dotted(label.to_str().unwrap()) + ".plan";
+            fs::write(self.at("stand").join(name), json::text(plan)).unwrap();
+        }
+    }
+    /// The words that start a stand-in role: the test executable with the one case [`ROLE`], then
+    /// `--` and the stand-in directory.
+    fn run(&self) -> Vec<OsString> {
+        let mut run = vec![std::env::current_exe().unwrap().into_os_string()];
+        run.extend(words(&[
+            "--exact",
+            ROLE,
+            "--test-threads=1",
+            "--nocapture",
+            "-q",
+            "--",
+        ]));
+        run.push(self.at("stand").into_os_string());
+        run
+    }
+    fn heard(&self, fails_at: Option<usize>) -> Heard {
+        Heard {
+            stand: self.at("stand"),
+            text: Vec::new(),
+            lines: 0,
+            fails_at,
+        }
+    }
+    fn words(&self, row: &Value) -> Vec<OsString> {
+        let args = list(field(row, "args")).iter();
+        args.map(|word| self.expand(string(word)).into()).collect()
+    }
+    fn environ(&self, row: &Value) -> Environ {
+        let named = object(field(row, "env")).iter();
+        named
+            .map(|(name, value)| (name.to_os().unwrap(), self.expand(string(value)).into()))
+            .collect()
+    }
+    /// `swept` runs the row's sweep in this process with `run` as the role's leading words and a
+    /// signal record of its own. When `row` contains `signal`, a thread records `signal.number`
+    /// once the named role's `.ready` file exists. `swept` returns the sweep result and
+    /// `heard.text` decoded as UTF-8.
+    fn swept(&self, row: &Value, run: &[OsString], mut heard: Heard) -> (io::Result<u8>, String) {
+        let environ = self.environ(row);
+        let Parsed::Run(args) = read(&top(), &self.words(row), &environ) else {
+            panic!("the row's words read as options")
+        };
+        let interrupt = Interrupt::new();
+        let code = self.with_host(|host| {
+            let sweep = Sweep {
+                args: &args,
+                environ: &environ,
+                run,
+                host,
+                interrupt: &interrupt,
+            };
+            thread::scope(|scope| {
+                if let Some(signal) = object(row).get("signal") {
+                    let ready = dotted(string(field(signal, "ready"))) + ".ready";
+                    let ready = self.at("stand").join(ready);
+                    let (number, interrupt) = (number(field(signal, "number")), &interrupt);
+                    scope.spawn(move || {
+                        awaited(&ready);
+                        interrupt.record(number);
+                    });
+                }
+                let identity = || (UNIX_EPOCH + Duration::new(7, 13), 41);
+                sweep.conduct(identity, || Ok(()), &mut heard)
+            })
+        });
+        (code, String::from_utf8(heard.text).unwrap())
+    }
+    /// `died` returns the process ids in the `.pid` files of `stand`, which each role with `dies`
+    /// writes ahead of its signal, in sorted order.
+    fn died(&self) -> Vec<String> {
+        let entries = fs::read_dir(self.at("stand")).unwrap();
+        let paths = entries.map(|entry| entry.unwrap().path());
+        let pids = paths.filter(|path| path.extension().is_some_and(|kind| kind == "pid"));
+        let mut pids: Vec<String> = pids.map(|path| fs::read_to_string(path).unwrap()).collect();
+        pids.sort();
+        pids
+    }
+    fn with_host<T>(&self, body: impl FnOnce(&RoleHost<'_>) -> T) -> T {
+        let kernel = Kernel::new(std::array::from_fn(|_| Text::new()), Text::new(), 0, [0, 0]);
+        let (proc_root, sys_root, boot) = (self.at("proc"), self.at("sys"), self.at("boot"));
+        body(&RoleHost {
+            proc_root: &proc_root,
+            sys_root: &sys_root,
+            kernel: &kernel,
+            boot: &boot,
+        })
+    }
+    /// `markers` returns `custody` marker names in sorted order, each paired with its text, and
+    /// the process IDs that the names `supervisor-<pid>.json` hold.
+    fn markers(&self) -> (Vec<(String, String)>, Vec<String>) {
+        let mut names: Vec<String> = fs::read_dir(self.at("custody"))
+            .map(|entries| {
+                let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+                names.filter(|name| name.ends_with(".json")).collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        let pid = |name: &String| {
+            Some(
+                name.strip_prefix("supervisor-")?
+                    .strip_suffix(".json")?
+                    .to_owned(),
+            )
+        };
+        let pids: Vec<String> = names.iter().filter_map(pid).collect();
+        let read = |name: &String| fs::read_to_string(self.at("custody").join(name)).unwrap();
+        let markers = names.iter();
+        let markers = markers.map(|name| (self.shown(name, &pids), self.shown(&read(name), &pids)));
+        (markers.collect(), pids)
+    }
+    /// `started` returns the arguments recorded in `stand`, grouped and sorted by dotted role
+    /// label.
+    fn started(&self, pids: &[String]) -> Vec<(String, Vec<String>)> {
+        let mut started = Vec::new();
+        for entry in fs::read_dir(self.at("stand")).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if let Some(label) = name.strip_suffix(".argv") {
+                let argv = parsed(&fs::read_to_string(self.at("stand").join(&name)).unwrap());
+                let argv = list(&argv)
+                    .iter()
+                    .map(|word| self.shown(string(word), pids));
+                started.push((label.to_owned(), argv.collect()));
+            }
+        }
+        started.sort();
+        started
+    }
+}
+
+fn pair(result: &Value) -> (i32, String) {
+    let result = list(result);
+    (number(&result[0]), string(&result[1]).to_owned())
+}
+
+/// `replay` runs each named row in a directory of its own and compares the sweep with the
+/// recording: the exit and the lines, the markers a row records, and the second sweep of a row
+/// that records one. `replay` requires the `.argv` files in `stand` to match the roles and
+/// arguments in `started` exactly.
+fn replay(names: &[&str]) {
+    for row in rows(names) {
+        let name = string(field(&row, "name"));
+        let place = Place::new();
+        place.lay(&row);
+        let lock = object(&row).get("lock");
+        let _held = lock.map(|_| reserve_host(&place.at("custody")).unwrap().unwrap());
+        let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+        let (markers, pids) = place.markers();
+        assert_eq!(
+            place.died(),
+            pids,
+            "{name}: each marker names its dead role's process"
+        );
+        let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
+        assert_eq!(got, pair(field(&row, "result")), "{name}");
+        let mut recorded: Vec<(String, Vec<String>)> = object(field(&row, "started"))
+            .iter()
+            .map(|(label, argv)| {
+                let argv = list(argv).iter().map(|word| string(word).to_owned());
+                (dotted(label.to_str().unwrap()), argv.collect())
+            })
+            .collect();
+        recorded.sort();
+        assert_eq!(place.started(&pids), recorded, "{name}");
+        for (label, _) in &recorded {
+            let held = fs::read_to_string(place.at("stand").join(format!("{label}.lock")));
+            assert_eq!(held.unwrap(), "1", "{name}: {label} holds the reservation");
+        }
+        if let Some(recorded) = object(&row).get("markers") {
+            let recorded = object(recorded).iter();
+            let recorded: Vec<(String, String)> = recorded
+                .map(|(name, text)| (name.to_str().unwrap().to_owned(), string(text).to_owned()))
+                .collect();
+            assert_eq!(markers, recorded, "{name}");
+        }
+        if let Some(again) = object(&row).get("again") {
+            let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+            let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
+            assert_eq!(got, pair(again), "{name}, again");
+        }
+    }
+}
+
+#[test]
+fn each_refusal_ahead_of_the_first_role_gives_its_recorded_line_and_exit() {
+    replay(&[
+        "platform-unnamed",
+        "platform-unknown",
+        "platform-ambient",
+        "manifest-malformed",
+        "role-file-relative",
+        "role-file-directory",
+        "role-file-line",
+        "roles-undeclared",
+        "roles-blank",
+        "custody-under-file",
+        "custody-read-only",
+        "role-file-lacks",
+        "budget-supported",
+        "budget-unsupported",
+        "episode-invalid",
+        "observer-log-stands",
+    ]);
+}
+
+#[test]
+fn a_reserved_host_and_a_held_marker_each_end_the_sweep_with_exit_4() {
+    replay(&["host-reserved", "custody-held"]);
+}
+
+/// In `groups-joined` the second and third profiles are both kept off the row, and the unrun
+/// line of the third stands ahead of the second's report. In `groups-apart` the third runs on the
+/// row, and its unrun line stands behind that report.
+#[test]
+fn consecutive_profiles_kept_off_the_row_start_as_one_group() {
+    replay(&["groups-joined", "groups-apart"]);
+}
+
+#[test]
+fn a_budget_the_roles_meet_admits_them_and_the_largest_exit_is_the_sweeps() {
+    replay(&["budget-met"]);
+}
+
+#[test]
+fn a_role_that_exits_4_stops_its_group_and_every_later_role() {
+    replay(&["role-held"]);
+}
+
+#[test]
+fn a_dead_supervisor_leaves_its_marker_which_holds_the_next_sweep() {
+    replay(&["supervisor-dead"]);
+}
+
+#[test]
+fn a_kill_role_whose_receipt_shows_no_kill_is_the_one_that_frees_the_host() {
+    replay(&[
+        "kill-sent",
+        "kill-withheld",
+        "kill-of-another-role",
+        "kill-receipt-unnamed",
+    ]);
+}
+
+#[test]
+fn a_recorded_signal_reaches_the_running_role_and_keeps_the_later_roles_unrun() {
+    replay(&["interrupted-by-term", "interrupted-by-int"]);
+}
+
+/// The recorded words of `words-named` read back through the role's own option reader with the
+/// values the sweep was given.
+#[test]
+fn a_role_starts_with_the_sweeps_words_behind_its_own() {
+    replay(&["words-named", "words-default"]);
+    let row = &rows(&["words-named"])[0];
+    let argv = list(field(field(row, "started"), "clockbound-host/host")).iter();
+    let argv: Vec<OsString> = argv.map(|word| string(word).into()).collect();
+    let Parsed::Run(role) = super::super::options::read(&top(), &argv, || unreachable!()) else {
+        panic!("the sweep's words read as a role's options")
+    };
+    assert_eq!(role.profile, "clockbound-host");
+    assert_eq!(role.role, "host");
+    assert_eq!(role.episode, "77-3-x86_64-nitro-ebs");
+    assert_eq!(role.cargo, "a cargo");
+    assert_eq!(role.observer, "{root}/obs");
+    assert_eq!(role.controller, Some(Text::from("ctl --flag")));
+    assert_eq!(role.environment, Some(PathBuf::from("{root}/env")));
+}
+
+/// A recorded `sent` is a boolean, or the name of the fault the recorded script ends in for a
+/// case or a case list of a kind that holds no members; `sent_kill` counts each such receipt as a
+/// kill.
+#[test]
+fn a_receipt_counts_as_a_kill_unless_each_of_its_cases_reads_without_one() {
+    let data = parsed(DATA);
+    let kills = list(field(&data, "kills"));
+    assert_eq!(kills.len(), 26);
+    let place = Place::new();
+    let receipt = place.at("receipt.json");
+    for row in kills {
+        let _ = fs::remove_file(&receipt);
+        if let Value::String(text) = field(row, "receipt") {
+            fs::write(&receipt, text.to_str().unwrap()).unwrap();
+        }
+        let output = string(field(row, "output")).replace("{receipt}", receipt.to_str().unwrap());
+        let recorded = !matches!(field(row, "sent"), Value::Bool(false));
+        let sent = sent_kill(&decoded(output.as_bytes()));
+        assert_eq!(sent, recorded, "{}", json::text(row));
+    }
+    let frees = |row: &&Value| matches!(field(row, "sent"), Value::Bool(false));
+    assert_eq!(kills.iter().filter(frees).count(), 7);
+}
+
+#[test]
+fn a_roles_seconds_are_the_recorded_sum_for_every_role_of_the_committed_manifest() {
+    let data = parsed(DATA);
+    let document = manifest(&parsed(r#"{"supported": true}"#));
+    let profiles = object(field(&document, "profiles"));
+    let recorded = list(field(&data, "seconds"));
+    assert_eq!(recorded.len(), 35);
+    for row in recorded {
+        let [profile, role, seconds] = list(row) else {
+            panic!("a row holds a profile, a role and its seconds")
+        };
+        let (profile, role) = (Text::from(string(profile)), Text::from(string(role)));
+        let roles = roles_of(profiles.get_text(&profile).unwrap());
+        let summed = role_seconds(&profile, roles, &role, roles.get_text(&role).unwrap());
+        assert_eq!(Some(summed), seconds_of(seconds), "{profile}/{role}");
+    }
+}
+
+#[test]
+fn a_roles_output_decodes_with_replacement_and_reads_each_return_as_a_line_feed() {
+    assert_eq!(decoded(b"a\xffb\r\nc\rd\n"), "a\u{fffd}b\nc\nd\n");
+}
+
+const CREDITS: &str =
+    "- a profile credits only through `judge` over every role's receipt; a sweep credits none\n";
+const FAILED: &str = "failed while its roles started or reported";
+
+/// A row over the committed manifest cut to `keep`, with `env` as the sweep's environment and
+/// `roles` as the stand-in plans; each argument is JSON text.
+fn local(env: &str, keep: &str, roles: &str) -> Value {
+    let args = r#"["--manifest", "{root}/manifest", "--custody", "{root}/custody",
+        "--artifacts", "{root}/artifacts", "--platform", "x86_64-nitro-ebs"]"#;
+    let row = format!(r#"{{"args": {args}, "env": {env}, "keep": {keep}, "roles": {roles}}}"#);
+    parsed(&row)
+}
+
+fn bind() -> String {
+    format!("{OPERATORS_BIND}\n")
+}
+
+#[test]
+fn a_manifest_that_cannot_be_read_is_refused_with_its_path() {
+    let place = Place::new();
+    let args = r#"{"args": ["--manifest", "{root}/absent", "--platform", "x"], "env": {}}"#;
+    let (code, text) = place.swept(&parsed(args), &place.run(), place.heard(None));
+    let line = "rejected input: the hardware manifest '{root}/absent' cannot be read: No such file \
+                or directory (os error 2)\n";
+    assert_eq!((code.unwrap(), place.shown(&text, &[]).as_str()), (2, line));
+}
+
+#[test]
+fn a_sweep_with_no_named_episode_names_one_for_its_process_and_the_wall_clock() {
+    let place = Place::new();
+    let row = local(
+        r#"{"KESTRIKE_HARDWARE_ROLES": "clockbound-host/host"}"#,
+        r#"["clockbound-host"]"#,
+        r#"{"clockbound-host/host": {"says": "host\n"}}"#,
+    );
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let line = "- clockbound-host/host (episode local-41-7000000013): host\n";
+    let lines = format!("{}{line}{CREDITS}", bind());
+    assert_eq!((code.unwrap(), place.shown(&text, &[])), (0, lines));
+}
+
+/// The program the sweep is given is absent, so the first start fails with no role started.
+#[test]
+fn a_start_that_fails_refuses_the_sweep_and_names_its_group() {
+    let place = Place::new();
+    let row = local(
+        r#"{"KESTRIKE_HARDWARE_ROLES": "ena-pair/owner", "KESTRIKE_EPISODE": "e1"}"#,
+        r#"["clockbound-host", "ena-pair"]"#,
+        r#"{"ena-pair/owner": {"says": "never\n"}}"#,
+    );
+    place.lay(&row);
+    let absent = [place.at("absent").into_os_string()];
+    let (code, text) = place.swept(&row, &absent, place.heard(None));
+    let lines = format!(
+        "{}- clockbound-host/host: unrun; this host is not provisioned for it\nrejected input: \
+         profile clockbound-host, ena-pair {FAILED} ([Errno 2] No such file or directory); its 0 \
+         started roles were stopped and collected\n",
+        bind()
+    );
+    assert_eq!((code.unwrap(), place.shown(&text, &[])), (2, lines));
+    assert_eq!(place.started(&[]), []);
+}
+
+/// The write of the owner's line fails while the client still runs. `client` is the client's
+/// plan, and the returned values are the exit, the lines and the markers.
+fn report_fails(client: &str) -> (u8, String, Vec<(String, String)>) {
+    let place = Place::new();
+    let roles = format!(
+        r#"{{"ena-pair/owner": {{"awaits": ["ena-pair/client"], "says": "owner\n"}},
+            "ena-pair/client": {client}}}"#
+    );
+    let row = local(
+        r#"{"KESTRIKE_HARDWARE_ROLES": "ena-pair/owner ena-pair/client", "KESTRIKE_EPISODE": "e1"}"#,
+        r#"["ena-pair"]"#,
+        &roles,
+    );
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(Some(1)));
+    let (markers, pids) = place.markers();
+    assert_eq!(
+        place.died(),
+        pids,
+        "each marker names its dead role's process"
+    );
+    (code.unwrap(), place.shown(&text, &pids), markers)
+}
+
+const CLIENT: &str = "- ena-pair/client (episode e1): signal 15\n";
+const STOPPED: &str = "([Errno 32] Broken pipe); its 2 started roles were stopped and collected";
+
+#[test]
+fn a_report_that_fails_stops_and_collects_the_roles_and_refuses_the_sweep() {
+    let lines = format!(
+        "{}{CLIENT}rejected input: profile ena-pair {FAILED} {STOPPED}\n",
+        bind()
+    );
+    assert_eq!(
+        report_fails(r#"{"term": true, "exit": 5}"#),
+        (2, lines, Vec::new())
+    );
+}
+
+#[test]
+fn a_report_that_fails_beside_a_role_that_exits_4_names_the_held_role() {
+    let lines = format!(
+        "{}{CLIENT}- profile ena-pair {FAILED} {STOPPED}; custody stays with ['ena-pair/client \
+         (custody held)']; contain the groups before releasing their memory\n",
+        bind()
+    );
+    assert_eq!(
+        report_fails(r#"{"term": true, "exit": 4}"#),
+        (4, lines, Vec::new())
+    );
+}
+
+#[test]
+fn a_report_that_fails_beside_a_dead_supervisor_marks_it_and_names_it() {
+    let custody = "unknown; its supervisor died by signal 9";
+    let lines = format!(
+        "{}{CLIENT}- profile ena-pair {FAILED} {STOPPED}; custody stays with ['ena-pair/client \
+         (custody {custody})']; contain the groups before releasing their memory\n",
+        bind()
+    );
+    let marker = format!(
+        "{{\"boot\": \"{{boot}}\", \"custody\": \"{custody}\", \"episode\": \"e1\", \"pgid\": null, \
+         \"profile\": \"ena-pair\", \"role\": \"client\", \"supervisor\": {{pid}}}}\n"
+    );
+    let markers = vec![("supervisor-{pid}.json".to_owned(), marker)];
+    assert_eq!(
+        report_fails(r#"{"term": true, "dies": 9}"#),
+        (4, lines, markers)
+    );
+}
+
+#[test]
+fn help_and_a_usage_fault_end_the_sweep_ahead_of_its_checks() {
+    let place = Place::new();
+    let call = |args: &[&str]| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code =
+            place.with_host(|host| sweep(&top(), &words(args), &[], host, &mut out, &mut err));
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (code.unwrap(), text(out), text(err))
+    };
+    let refused = |message: &str| {
+        (
+            2,
+            String::new(),
+            format!("{USAGE}\n{TOOL}: error: {message}\n"),
+        )
+    };
+    assert_eq!(call(&["-h"]), (0, HELP.to_owned(), String::new()));
+    let seconds = "argument --budget-seconds: ";
+    assert_eq!(
+        call(&["--budget-seconds", "soon"]),
+        refused(&format!("{seconds}invalid finite_seconds value: 'soon'"))
+    );
+    assert_eq!(
+        call(&["--budget-seconds", "inf"]),
+        refused(&format!(
+            "{seconds}'inf' is not a finite duration of zero or more seconds"
+        ))
+    );
+    assert_eq!(call(&["extra"]), refused("unrecognized arguments: extra"));
+}
+
+/// `in_child` lays `row` in a new place and runs the case `name` again in a test process of its
+/// own, whose environment holds the row's variables in place of the caller's sweep variables and
+/// names the place. That process claims the start and calls `body` with the place.
+fn in_child(name: &str, row: &Value, body: impl FnOnce(&Place)) {
+    if let (Some(_), Some(root)) = (started_again(TOKEN), std::env::var_os(ROOT)) {
+        body(&Place::at_root(PathBuf::from(root), None));
+        return;
+    }
+    let place = Place::new();
+    place.lay(row);
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    for ambient in ["ROLES", "OBSERVER", "CONTROLLER", "PLATFORM"] {
+        command.env_remove(format!("KESTRIKE_HARDWARE_{ambient}"));
+    }
+    for ambient in ["KESTRIKE_EPISODE", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"] {
+        command.env_remove(ambient);
+    }
+    command.envs(place.environ(row)).env(ROOT, &place.root);
+    rerun(command, module_path!(), name, TOKEN);
+}
+
+/// The public entry registers its own handlers: the test process sends itself SIGTERM once the
+/// role is ready, and the role reports the signal the sweep sent on.
+#[test]
+fn a_sigterm_sent_to_the_sweeps_process_reaches_its_running_role() {
+    let row = &rows(&["interrupted-by-term"])[0];
+    let name = "a_sigterm_sent_to_the_sweeps_process_reaches_its_running_role";
+    in_child(name, row, |place| {
+        let ready = place.at("stand").join("clockbound-host.host.ready");
+        let (mut heard, mut err) = (place.heard(None), Vec::new());
+        let (args, run) = (place.words(row), place.run());
+        let code = thread::scope(|scope| {
+            scope.spawn(|| {
+                awaited(&ready);
+                // SAFETY: `kill` takes two integers; the target is this process's own id.
+                assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
+            });
+            place.with_host(|host| sweep(&top(), &args, &run, host, &mut heard, &mut err))
+        });
+        let text = String::from_utf8(heard.text).unwrap();
+        let got = (i32::from(code.unwrap()), place.shown(&text, &[]));
+        assert_eq!(got, pair(field(row, "result")));
+        assert_eq!(err, b"");
+    });
+}
+
+/// The test process ignores SIGCHLD once the role has started, so the kernel reaps the role's
+/// supervisor at its exit and the sweep's wait fails. The sweep marks the role and returns 4.
+#[test]
+fn a_role_whose_exit_cannot_be_read_holds_the_host_under_its_marker() {
+    let row = local(
+        r#"{"KESTRIKE_HARDWARE_ROLES": "clockbound-host/host", "KESTRIKE_EPISODE": "e1"}"#,
+        r#"["clockbound-host"]"#,
+        r#"{"clockbound-host/host": {"awaits": ["go/now"], "says": "host\n"}}"#,
+    );
+    let name = "a_role_whose_exit_cannot_be_read_holds_the_host_under_its_marker";
+    in_child(name, &row, |place| {
+        let stand = place.at("stand");
+        let (code, text) = thread::scope(|scope| {
+            scope.spawn(|| {
+                awaited(&stand.join("clockbound-host.host.argv"));
+                // SAFETY: `signal` takes a signal number and a disposition constant and touches
+                // no memory of the caller.
+                unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+                fs::write(stand.join("go.now.ready"), "").unwrap();
+            });
+            place.swept(&row, &place.run(), place.heard(None))
+        });
+        let (markers, pids) = place.markers();
+        let unread =
+            "unknown; its supervisor's exit was not read: No child processes (os error 10)";
+        let lines = format!(
+            "{}- profile clockbound-host {FAILED} ([Errno 10] No child processes); its 1 started \
+             roles were stopped and collected; custody stays with [\"clockbound-host/host (custody \
+             {unread})\"]; contain the groups before releasing their memory\n",
+            bind()
+        );
+        assert_eq!((code.unwrap(), place.shown(&text, &pids)), (4, lines));
+        let marker = format!(
+            "{{\"boot\": \"{{boot}}\", \"custody\": \"{unread}\", \"episode\": \"e1\", \"pgid\": null, \
+             \"profile\": \"clockbound-host\", \"role\": \"host\", \"supervisor\": {{pid}}}}\n"
+        );
+        assert_eq!(markers, [("supervisor-{pid}.json".to_owned(), marker)]);
+    });
+}
