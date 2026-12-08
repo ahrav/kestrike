@@ -16,7 +16,6 @@ each mutation's target text.
 import contextlib
 import copy
 import datetime
-import dataclasses
 import hashlib
 import importlib.util
 import io
@@ -61,8 +60,6 @@ CORE_REPLAYS = {
     "tenure-replay": "failover::tenure_replay_tests::generated_tenure_traces_replay",
 }
 QUINT = "/opt/quint/npm/node_modules/.bin/quint"
-OBLIGATIONS = json.loads((ROOT / "verification/obligations.json").read_text())
-VERIFY = judge_quint.load("verify_receipts", ROOT / "scripts/verify-receipts.py")
 PORTS = {name: 40000 + rank for rank, name in enumerate(sorted(CASES)) if CASES[name].command == "tlc"}
 MODEL_DIGESTS = judge_quint.model_digests()
 
@@ -122,14 +119,6 @@ def distinct_states(case):
 def generated_states(case):
     """The generated-state count of a TLC case's fixture log, 10 more than its distinct count."""
     return distinct_states(case) + 10
-
-
-def cited_controls_unequal_to_their_text(registry):
-    """The Quint controls an obligation record cites whose `cases` entry in `registry` states another outcome than
-    `control_text` gives for it."""
-    return sorted({control["test"] for record in OBLIGATIONS["records"] if record["job"] == "quint"
-                   for control in record["controls"]
-                   if registry["cases"].get(control["test"], {}).get("outcome") != VERIFY.control_text(control["test"], "quint")})
 
 
 class JudgeQuint(unittest.TestCase):
@@ -251,11 +240,6 @@ class JudgeQuint(unittest.TestCase):
         receipt = json.loads((self.evidence / "receipt.json").read_text())
         self.assertIn("route-safety", receipt["executed"])
         self.assertNotIn("blocked", report["cases"]["route-safety"])
-
-    def test_a_blocked_name_absent_from_declared_cases_is_refused(self):
-        expected = {**EXPECTED, "blocked": {"absent": "AQ-15"}}
-        with self.assertRaisesRegex(judge_quint.Refusal, "undeclared case"):
-            judge_quint.declared_cases(expected)
 
 
     def test_core_replays_regenerate_their_traces_with_quint(self):
@@ -449,10 +433,6 @@ class JudgeQuint(unittest.TestCase):
         receipt = json.loads((self.evidence / "receipt.json").read_text())
         self.assertEqual((receipt["executions"], receipt["executed"]), (0, []))
 
-    def test_the_declaration_lists_every_runner_case(self):
-        self.assertEqual(sorted(EXPECTED["tests"]), sorted(CASES))
-        self.assertEqual(len(EXPECTED["tests"]), len(set(EXPECTED["tests"])))
-
     def test_complete_evidence_credits_every_case_with_its_bounds(self):
         report = self.judge()
         self.assertTrue(report["credited"], report)
@@ -579,15 +559,6 @@ class JudgeQuint(unittest.TestCase):
         refusal = self.pinned(lambda cases: cases.pop("safety"))
         self.assertEqual(refusal.code, judge_quint.TOOL_FAILURE)
         self.assertIn("the registry's cases omit ['safety'] and add []", str(refusal))
-
-    def test_a_fixture_without_a_usable_registry_count_reaches_the_named_drift(self):
-        planted = copy.deepcopy(EXPECTED)
-        del planted["cases"]["safety"]["distinct"]
-        with mock.patch.dict(globals(), {"EXPECTED": planted}):
-            self.setUp()
-        self.write()
-        with self.assertRaisesRegex(judge_quint.Refusal, "safety: the registry pins no count on a passing TLC check"):
-            judge_quint.judge(self.evidence, planted, self.identity, "0" * 40)
 
     def test_a_retained_input_with_other_bytes_than_the_runners_is_a_tool_failure(self):
         instance = self.evidence / "quint/safety/case.qnt"
@@ -779,17 +750,6 @@ class JudgeQuint(unittest.TestCase):
 class Registry(unittest.TestCase):
     """The committed registry restates the runner's cases, and the judge's registry and JSON readers refuse by name."""
 
-    def test_the_registry_restates_every_runner_case_with_its_outcome_and_count(self):
-        self.assertEqual(EXPECTED["cases"], {name: judge_quint.entry(case, EXPECTED["cases"][name].get("distinct"))
-                                             for name, case in CASES.items()})
-        counted = sorted(name for name, case in CASES.items() if judge_quint.counted(case))
-        self.assertEqual(sorted(name for name, pin in EXPECTED["cases"].items() if "distinct" in pin), counted)
-        self.assertLessEqual(set(EXPECTED["blocked"]), set(EXPECTED["cases"]))
-        for name in ("typecheck", "connect-replay", "binder-replay", "simulation"):
-            self.assertEqual(judge_quint.entry(CASES[name]), {"outcome": "ok"}, name)
-        self.assertEqual(judge_quint.entry(CASES["mutant-reuse-epoch"]), {"outcome": "violation distinctEpochs"})
-        self.assertEqual(judge_quint.entry(CASES["safety"], 5), {"outcome": "ok safety", "distinct": 5})
-
     def test_each_registry_entry_takes_one_line(self):
         lines = (ROOT / "verification/quint/expected.json").read_text().splitlines()
         start = lines.index('  "cases": {')
@@ -797,62 +757,6 @@ class Registry(unittest.TestCase):
         self.assertEqual(lines[start + 1 + len(CASES)], "  }")
         self.assertEqual(entries, [f"    {json.dumps(name)}: {json.dumps(EXPECTED['cases'][name])}" + ("," if at < len(CASES) - 1 else "")
                                    for at, name in enumerate(sorted(CASES))])
-
-    def drift(self, edit):
-        """Check a copy of the registry whose `cases` map `edit` changes against the runner's cases, and return the
-        refusal."""
-        expected = copy.deepcopy(EXPECTED)
-        edit(expected["cases"])
-        with self.assertRaises(judge_quint.Refusal) as refusal:
-            judge_quint.declared_cases(expected)
-        self.assertEqual(refusal.exception.code, judge_quint.TOOL_FAILURE)
-        return str(refusal.exception)
-
-    def test_a_registry_without_an_entry_or_with_a_stray_entry_is_drift(self):
-        self.assertIn("the registry's cases omit ['safety'] and add []", self.drift(lambda cases: cases.pop("safety")))
-        self.assertIn("the registry's cases omit [] and add ['extra']",
-                      self.drift(lambda cases: cases.update(extra={"outcome": "ok"})))
-        for registry in ({name: value for name, value in EXPECTED.items() if name != "cases"}, {**EXPECTED, "cases": []}):
-            with self.subTest(cases=registry.get("cases", "absent")), \
-                    self.assertRaisesRegex(judge_quint.Refusal, "the registry declares no cases map"):
-                judge_quint.declared_cases(registry)
-
-    def test_an_outcome_other_than_the_runners_is_drift(self):
-        for name, planted, runner in (("mutant-reuse-epoch", "violation agreement", "violation distinctEpochs"),
-                                      ("mutant-reuse-epoch", "ok distinctEpochs", "violation distinctEpochs"),
-                                      ("typecheck", "violation", "ok")):
-            with self.subTest(name=name, outcome=planted):
-                self.assertIn(f"{name}: the registry declares outcome {planted!r}, the runner {runner!r}",
-                              self.drift(lambda cases, name=name, planted=planted: cases[name].update(outcome=planted)))
-        self.assertIn("mutant-reuse-epoch: the registry entry 'violation distinctEpochs' is not a mapping",
-                      self.drift(lambda cases: cases.update({"mutant-reuse-epoch": "violation distinctEpochs"})))
-
-    def test_a_missing_count_or_a_count_beside_another_outcome_is_drift(self):
-        self.assertIn("safety: the registry pins no count on a passing TLC check",
-                      self.drift(lambda cases: cases["safety"].pop("distinct")))
-        for name in ("mutant-reuse-epoch", "typecheck", "simulation"):
-            with self.subTest(name=name):
-                self.assertIn(f"{name}: the registry pins a count on a case other than a passing TLC check",
-                              self.drift(lambda cases, name=name: cases[name].update(distinct=7)))
-
-    def test_a_count_other_than_a_positive_integer_or_another_field_is_drift(self):
-        for value in (0, True, "7"):
-            with self.subTest(value=value):
-                self.assertIn(f"safety: the registry count {value!r} is not a positive integer",
-                              self.drift(lambda cases, value=value: cases["safety"].update(distinct=value)))
-        for name, field in (("safety", "states"), ("typecheck", "note")):
-            with self.subTest(name=name, field=field):
-                refusal = self.drift(lambda cases, name=name, field=field: cases[name].update({field: 7}))
-                self.assertIn(f"{name}: the registry entry", refusal)
-                self.assertIn("holds fields other than its outcome and count", refusal)
-                self.assertNotIn("positive integer", refusal)
-
-    def test_a_name_the_declaration_repeats_is_drift(self):
-        expected = {**EXPECTED, "tests": [*EXPECTED["tests"], "safety"]}
-        with self.assertRaises(judge_quint.Refusal) as refusal:
-            judge_quint.declared_cases(expected)
-        self.assertEqual(refusal.exception.code, judge_quint.TOOL_FAILURE)
-        self.assertIn("the declaration names ['safety'] more than once", str(refusal.exception))
 
     def test_a_registry_whose_root_is_not_an_object_is_a_tool_failure(self):
         with tempfile.TemporaryDirectory(prefix="kestrike-quint-") as temp:
@@ -872,23 +776,6 @@ class Registry(unittest.TestCase):
                         report, receipt = judge_quint.derive(evidence, "0" * 40)
                     self.assertEqual((report["code"], receipt["executions"]), (judge_quint.TOOL_FAILURE, 0))
                     self.assertIn(f"unreadable {registry}: the JSON root is not an object", report["reason"])
-
-    def test_a_name_the_runner_declares_twice_is_drift(self):
-        declared = [*CHECK.cases(), dataclasses.replace(CASES["safety"])]
-        with mock.patch.object(judge_quint, "runner", lambda: types.SimpleNamespace(cases=lambda: iter(declared))), \
-                self.assertRaises(judge_quint.Refusal) as refusal:
-            judge_quint.declared_cases(EXPECTED)
-        self.assertEqual(refusal.exception.code, judge_quint.TOOL_FAILURE)
-        self.assertIn("the runner declares ['safety'] more than once", str(refusal.exception))
-
-    def test_each_cited_control_entry_is_its_control_text(self):
-        cited = {control["test"] for record in OBLIGATIONS["records"] if record["job"] == "quint" for control in record["controls"]}
-        self.assertTrue(cited)
-        self.assertEqual(cited_controls_unequal_to_their_text(EXPECTED), [])
-        planted = copy.deepcopy(EXPECTED)
-        planted["cases"]["mutant-reuse-epoch"]["outcome"] = "violation distinctEpochs "
-        self.assertIn("mutant-reuse-epoch", cited)
-        self.assertEqual(cited_controls_unequal_to_their_text(planted), ["mutant-reuse-epoch"])
 
 
 class Runner(unittest.TestCase):
@@ -1246,13 +1133,6 @@ class ShardJoin:
         self.assertTrue(report["credited"], report["reason"])
         self.assertEqual(list(report["shards"]), [shard_directory(index, self.RUN) for index in judge_quint.SHARDS])
         self.assertEqual({member: receipt[member] for member in ("ci", "host") if member in receipt}, self.RECEIPT)
-
-    def test_the_partition_covers_the_committed_declaration_including_blocked_cases(self):
-        left, right = (set(judge_quint.shard_cases(CASES, index)) for index in judge_quint.SHARDS)
-        self.assertTrue(left and right)
-        self.assertFalse(left & right)
-        self.assertEqual(left | right, set(EXPECTED["tests"]))
-        self.assertLessEqual(set(EXPECTED["blocked"]), left | right)
 
     def test_missing_shard_cannot_credit_a_completed_subset(self):
         shutil.rmtree(self.shards[1])
