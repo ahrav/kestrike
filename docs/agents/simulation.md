@@ -715,9 +715,10 @@ of the member expression;
 the catalog is kept by hand, so a
 scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
-situation in the situations line, and the count of the digest line, which
-`crates/kestrike-tools/src/selector/samples.rs` derives for the row's sample
-lines too. A new situation takes its name in `fleet_situations` of
+situation in the situations line, and the count of the digest line.
+`crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
+count line and situations line from the row, and holds the digest line's
+count as a literal that a writer changes with the witness. A new situation takes its name in `fleet_situations` of
 `crates/kestrike-tools/src/selector/samples.json`, and a hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of

@@ -2441,8 +2441,9 @@ try:
     rows = [row for row in document["rows"] if row["class"] == "flaky-quarantine"]
 except (TypeError, ValueError, KeyError):
     refusal = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[0].removeprefix("select-tests: ")
-    say("### Quarantine: red", f"- the registry was refused: {refusal}")
-    print(f"::error::the registry was refused: {refusal}")
+    kind = "the registry was refused" if listed.returncode == 2 and listed.stderr.startswith("select-tests: ") else "the selector did not start"
+    say("### Quarantine: red", f"- {kind}: {refusal}")
+    print(f"::error::{kind}: {refusal}")
     sys.exit(1)
 ordinary = {(row["target"], row["id"]) for row in rows if row["cfg"] == "ordinary"}
 twins = [row for row in rows if row["cfg"] != "ordinary" and (row["target"], row["id"]) in ordinary]
@@ -2901,8 +2902,12 @@ if lane == "quint":
     if pins.exists():
         print(pins.read_text().rstrip())
     sys.exit()
-inventory = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "inventory"],
-                                      capture_output=True, text=True, check=True).stdout)
+listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "inventory"], capture_output=True, text=True)
+if listed.returncode != 0:
+    reason = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[-1]
+    print(f"### {lane}: red\n- revision {revision}\n- reason: {failure or 'the declared inventory was not read: ' + reason}")
+    sys.exit(1)
+inventory = json.loads(listed.stdout)
 if lane in ("fuzz", "fuzz-smoke"):
     title = "Frame, campaign and parser fuzz" + (" smoke" if lane == "fuzz-smoke" else "")
     seconds = {row["target"]: row["seconds"] for row in inventory["qualified"][lane]["rows"]}

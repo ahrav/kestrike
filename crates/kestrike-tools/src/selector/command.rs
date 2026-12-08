@@ -16,12 +16,12 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+use super::inventory::{Documents, declared_with_registry};
 use super::{
     CREDITED, Day, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Identities, Listing, Registry,
     Reported, Summary, TOOL_FAILURE, ZERO_SELECTION, check_scoped_filter, judge_asan, judge_loom,
     judge_miri, judge_ordinary, judge_qualified, judge_registry, judge_rows, judge_run,
-    judge_scoped, judge_sweep, load_inventory, load_registry, loom_summaries, parse_listing,
-    parse_summaries, read,
+    judge_scoped, judge_sweep, loom_summaries, parse_listing, parse_summaries, read,
 };
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, integer_check};
 use crate::json::{self, Integer, Object, Value};
@@ -174,7 +174,7 @@ pub(super) struct Args {
     pub today: Text,
 }
 
-fn parse_args(args: &[OsString]) -> Parsed<Args> {
+pub(super) fn parse_args(args: &[OsString]) -> Parsed<Args> {
     let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, &OPTIONS);
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
@@ -218,7 +218,8 @@ fn parse_args(args: &[OsString]) -> Parsed<Args> {
 
 pub(super) fn local_day() -> Text {
     // SAFETY: `time` with a null pointer reads the clock alone. `localtime_r` reads `now` and writes the
-    // zeroed `tm`; both locals stay live through the call.
+    // zeroed `tm`; both locals stay live through the call. `localtime_r` may read `TZ` from the
+    // environment, so soundness rests on each writer of the environment keeping `set_var`'s contract.
     let tm = unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
@@ -319,18 +320,15 @@ fn registry_cfgs(cfg: &str) -> Vec<&str> {
 }
 
 pub(super) fn load_declared(top: &Path) -> Result<(Value, Registry), Error> {
-    let registry = top.join(REGISTRY);
-    let inventory = load_inventory(&top.join(INVENTORY), &registry, &top.join(CATALOG))?;
-    let baseline = match member(&inventory, "baseline") {
-        Some(Value::String(baseline)) => baseline.to_str().unwrap_or_default().to_owned(),
-        _ => {
-            return Err(Error::Fault(Text::from(
-                "the declared inventory holds no baseline",
-            )));
-        }
-    };
-    let rows = load_registry(&registry, &baseline)?;
-    Ok((inventory, rows))
+    load_documents(top).map(|loaded| (loaded.declared, loaded.registry))
+}
+
+pub(super) fn load_documents(top: &Path) -> Result<Documents, Error> {
+    declared_with_registry(
+        &top.join(INVENTORY),
+        &top.join(REGISTRY),
+        &top.join(CATALOG),
+    )
 }
 
 /// `judge` judges the listings that `args` names and, for `run`, the run, ending at the first refusal.
@@ -338,12 +336,20 @@ pub(super) fn load_declared(top: &Path) -> Result<(Value, Registry), Error> {
 /// only `run` reads `--output`, after the listing checks succeed.
 pub(super) fn judge(
     top: &Path,
+    declared: Option<(&Value, &Registry)>,
     args: &Args,
     state: &mut Judgment,
     inputs: &dyn Fn(&Path) -> Result<Text, Error>,
 ) -> Result<Object, Reported> {
-    let (inventory, registry) = load_declared(top)?;
-    let baseline = match member(&inventory, "baseline") {
+    let loaded;
+    let (inventory, registry) = match declared {
+        Some(pair) => pair,
+        None => {
+            loaded = load_declared(top)?;
+            (&loaded.0, &loaded.1)
+        }
+    };
+    let baseline = match member(inventory, "baseline") {
         Some(Value::String(baseline)) => baseline.clone(),
         _ => return Err(fault("the declared inventory holds no baseline")),
     };
@@ -352,7 +358,7 @@ pub(super) fn judge(
     let ignored = parse_listing(&inputs(&args.ignored)?, "--ignored")?;
     let cfg = args.cfg.to_str().unwrap_or_default();
     let module = args.module.as_ref();
-    let has = |entry: &str, name: Option<&Text>| match (member(&inventory, entry), name) {
+    let has = |entry: &str, name: Option<&Text>| match (member(inventory, entry), name) {
         (Some(Value::Object(object)), Some(name)) => object.get_text(name),
         _ => None,
     };
@@ -377,8 +383,8 @@ pub(super) fn judge(
         return Err(refused(TOOL_FAILURE, reason));
     }
     let today = day_of(&args.today)?;
-    state.gaps = judge_registry(&registry, &registry_cfgs(cfg), module, &ignored, today)?;
-    let (report, identities) = judge_listings(args, &inventory, &listing, &ignored)?;
+    state.gaps = judge_registry(registry, &registry_cfgs(cfg), module, &ignored, today)?;
+    let (report, identities) = judge_listings(args, inventory, &listing, &ignored)?;
     if args.command != "run" {
         return Ok(report);
     }
@@ -386,7 +392,7 @@ pub(super) fn judge(
     let output = inputs(args.output.as_deref().expect("a run has an output"));
     if cfg == "miri-sweep" {
         let seeds = match member(
-            member(&inventory, "miri_sweep").unwrap_or(&Value::Null),
+            member(inventory, "miri_sweep").unwrap_or(&Value::Null),
             "seeds",
         ) {
             Some(Value::Integer(seeds)) => seeds.clone(),
@@ -394,7 +400,7 @@ pub(super) fn judge(
         };
         return judge_sweep(&output?, &seeds, report, &identities, exit);
     }
-    judge_output(top, args, state, &inventory, &output?, report, &identities)
+    judge_output(top, args, state, inventory, &output?, report, &identities)
 }
 
 fn judge_listings(
@@ -442,7 +448,6 @@ fn judge_listings(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn judge_output(
     top: &Path,
     args: &Args,
@@ -605,8 +610,17 @@ pub(super) fn verdict(
     args: &Args,
     inputs: &dyn Fn(&Path) -> Result<Text, Error>,
 ) -> (Value, Judgment) {
+    verdict_of_declared(top, None, args, inputs)
+}
+
+pub(super) fn verdict_of_declared(
+    top: &Path,
+    declared: Option<(&Value, &Registry)>,
+    args: &Args,
+    inputs: &dyn Fn(&Path) -> Result<Text, Error>,
+) -> (Value, Judgment) {
     let mut state = Judgment::default();
-    let (code, reason, targets) = match judge(top, args, &mut state, inputs) {
+    let (code, reason, targets) = match judge(top, declared, args, &mut state, inputs) {
         Ok(report) => (CREDITED, None, report),
         Err(Reported {
             error: Error::Refused(refusal),
@@ -708,10 +722,6 @@ pub(super) fn summaries_value(summaries: &[(String, Summary)]) -> Value {
         object.insert(target.as_str(), summary_value(summary));
     }
     Value::Object(object)
-}
-
-pub(super) fn parse_judged_args(args: &[OsString]) -> Parsed<Args> {
-    parse_args(args)
 }
 
 #[cfg(test)]

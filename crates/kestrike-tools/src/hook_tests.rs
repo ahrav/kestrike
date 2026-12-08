@@ -451,6 +451,12 @@ fn each_admission_input_runs_its_checks() {
             selected(&[path], Some(&none), Some(&none)).starts_with(&both),
             "{path}"
         );
+        let unheld = Held {
+            suite: false,
+            ..Held::default()
+        };
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
+        assert!(checks.contains(&Check::Suite), "{path}: {checks:?}");
     }
     let beside = selected(
         &["crates/kestrike-tools/src/selector_tests.rs"],
@@ -458,6 +464,7 @@ fn each_admission_input_runs_its_checks() {
         Some(&none),
     );
     assert!(!beside.contains(&Check::SelectTests), "{beside:?}");
+    assert!(!beside.contains(&Check::Suite), "{beside:?}");
     let outside = selected(
         &["verification/intake-old/dsw-4.json"],
         Some(&none),

@@ -19,8 +19,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::command::{CATALOG, INVENTORY, STREAM_FAILED, TOOL, answered, load_declared, written};
-use super::{Error, Registry, cited_tests};
+use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
+use super::{Error, READ_BYTES, Registry, cited_tests};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
 use crate::json::{self, Value};
@@ -121,13 +121,13 @@ fn problem_of(error: &Error) -> Text {
 }
 
 fn load(top: &Path) -> Result<Loaded<'_>, Error> {
-    let (declared, registry) = load_declared(top)?;
+    let loaded = load_documents(top)?;
     Ok(Loaded {
         top,
-        declared,
-        registry,
-        committed: document(&top.join(INVENTORY))?,
-        catalog: document(&top.join(CATALOG))?,
+        declared: loaded.declared,
+        registry: loaded.registry,
+        committed: loaded.committed,
+        catalog: loaded.catalog,
     })
 }
 
@@ -140,9 +140,31 @@ pub(super) fn fault(words: String) -> Error {
     Error::Fault(Text::from(words))
 }
 
-/// `source` returns an `Error::Fault` that names `path` where the read or the UTF-8 decoding fails.
+/// `source` rejects a symbolic link in the final component of `path`. It reads the file once in
+/// Python-style text mode: `\r\n` and `\r` become `\n`. It returns an `Error::Fault` that names `path`
+/// where the open fails, the opened entry is no regular file, it holds more than `READ_BYTES` bytes or it
+/// is no UTF-8.
 pub(super) fn source(path: &Path) -> Result<String, Error> {
-    fs::read_to_string(path).map_err(|error| fault(format!("{}: {error}", path.display())))
+    let unread = |words: String| fault(format!("{}: {words}", path.display()));
+    let mut file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|error| unread(error.to_string()))?;
+    let status = file.metadata().map_err(|error| unread(error.to_string()))?;
+    if !status.is_file() {
+        return Err(unread("no regular file".to_owned()));
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(READ_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unread(error.to_string()))?;
+    if bytes.len() as u64 > READ_BYTES {
+        return Err(unread(format!("over {READ_BYTES} bytes")));
+    }
+    let text = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
+    Ok(crate::text::newlines(text))
 }
 
 /// `at` returns `Some(value)` for an empty `path` and `None` where a lookup meets a missing key or a
@@ -170,7 +192,20 @@ pub(super) fn string(value: &Value) -> Option<String> {
     }
 }
 
-fn rows<'a>(loaded: &'a Loaded) -> Vec<(&'a str, &'a str, &'a str, &'a Value)> {
+/// `shown` is a registry key's text, or, where it holds a lone surrogate, its `repr` less the two quotes:
+/// each surrogate stands as a `\u` escape, so a `::` segment that holds one differs from every source
+/// name.
+fn shown(text: &Text) -> String {
+    text.to_str().map_or_else(
+        || {
+            let quoted = text.repr();
+            quoted[1..quoted.len() - 1].to_owned()
+        },
+        str::to_owned,
+    )
+}
+
+fn rows<'a>(loaded: &'a Loaded) -> Vec<(String, String, String, &'a Value)> {
     loaded
         .registry
         .rows()
@@ -178,12 +213,7 @@ fn rows<'a>(loaded: &'a Loaded) -> Vec<(&'a str, &'a str, &'a str, &'a Value)> {
         .filter_map(|row| {
             let key = row.key();
             let cause = row.object().get("cause")?;
-            Some((
-                key.cfg.to_str()?,
-                key.target.to_str()?,
-                key.id.to_str()?,
-                cause,
-            ))
+            Some((shown(&key.cfg), shown(&key.target), shown(&key.id), cause))
         })
         .collect()
 }
@@ -280,23 +310,27 @@ fn excess(more: &Pairs, less: &Pairs) -> Vec<(String, Cause)> {
     found
 }
 
+/// `listed` returns the entries of `directory` with each entry's own type, a link read as a link.
+fn listed(directory: &Path) -> Result<Vec<(PathBuf, fs::FileType)>, Error> {
+    let unread = |error: std::io::Error| fault(format!("{}: {error}", directory.display()));
+    let mut found = Vec::new();
+    for entry in fs::read_dir(directory).map_err(unread)? {
+        let entry = entry.map_err(unread)?;
+        let kind = entry.file_type().map_err(unread)?;
+        found.push((entry.path(), kind));
+    }
+    Ok(found)
+}
+
 /// `sources` returns the `.rs` paths under `top/crates`, sorted, skipping each entry named `target`.
 fn sources(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut found = Vec::new();
     let mut pending = vec![top.join("crates")];
     while let Some(directory) = pending.pop() {
-        let entries = fs::read_dir(&directory)
-            .map_err(|error| fault(format!("{}: {error}", directory.display())))?;
-        for entry in entries {
-            let entry =
-                entry.map_err(|error| fault(format!("{}: {error}", directory.display())))?;
-            let path = entry.path();
-            if entry.file_name() == "target" {
+        for (path, kind) in listed(&directory)? {
+            if path.file_name().is_some_and(|name| name == "target") {
                 continue;
             }
-            let kind = entry
-                .file_type()
-                .map_err(|error| fault(format!("{}: {error}", path.display())))?;
             if kind.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
@@ -321,7 +355,12 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let (mut source_pairs, mut interpreted) = (Vec::new(), Vec::new());
     for path in sources(loaded.top)? {
         let text = source(&path)?;
-        source_pairs.extend(ignores(&IGNORE_ATTRIBUTE, &text));
+        if text.contains("#[ignore") {
+            source_pairs.extend(ignores(&IGNORE_ATTRIBUTE, &text));
+        }
+        if !text.contains("cfg_attr(") {
+            continue;
+        }
         let found = ignores(&MIRI_IGNORE_ATTRIBUTE, &text);
         if MIRI_IGNORE.find_iter(&text).count() != found.len() {
             let shown = path
@@ -364,7 +403,7 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     ] {
         let registered = counted(
             rows.iter()
-                .filter(|(row_cfg, ..)| cfgs.contains(row_cfg))
+                .filter(|(row_cfg, ..)| cfgs.contains(&row_cfg.as_str()))
                 .map(|(_, _, id, cause)| (last_segment(id), Cause::of(cause))),
         );
         for (name, cause) in excess(&registered, expected) {
@@ -408,17 +447,21 @@ fn miri_classes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         if row.key().cfg != "miri" {
             continue;
         }
-        let id = row.key().id.to_str().unwrap_or_default();
+        let id = shown(&row.key().id);
         let cause = row.object().get("cause").cloned();
-        match row_field(loaded, "ordinary", "kestrike", id, "class") {
+        let twin = |field: &str| {
+            let id = row.key().id.to_str()?;
+            row_field(loaded, "ordinary", "kestrike", id, field)
+        };
+        match twin("class") {
             Some(class) => {
-                let ordinary_cause = row_field(loaded, "ordinary", "kestrike", id, "cause");
+                let ordinary_cause = twin("cause");
                 if Some(Value::String(Text::from(row.class()))) != Some(class)
                     || cause != ordinary_cause
                 {
                     problems.push(text!(
                         "the miri row ",
-                        id,
+                        id.as_str(),
                         " takes another class or cause than its ordinary row"
                     ));
                 }
@@ -427,7 +470,7 @@ fn miri_classes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 let class = row.class();
                 problems.push(text!(
                     "the miri row ",
-                    id,
+                    id.as_str(),
                     " is ",
                     class,
                     ", not interpreter-exclusion or brittle-bound"
@@ -625,10 +668,10 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     Ok(problems)
 }
 
-fn records(loaded: &Loaded) -> Vec<Value> {
+fn records<'a>(loaded: &'a Loaded) -> &'a [Value] {
     match at(&loaded.catalog, &["records"]) {
-        Some(Value::Array(records)) => records.clone(),
-        _ => Vec::new(),
+        Some(Value::Array(records)) => records,
+        _ => &[],
     }
 }
 
@@ -636,39 +679,36 @@ fn torn_row_record(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let case = "cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11";
     let record = "warm-cycles-expose-no-entry-of-a-torn-row-unit";
     let mut problems = Vec::new();
+    let one = strings_value(&[case]);
     let rows = match at(&loaded.declared, &["qualified", "long-run", "rows"]) {
-        Some(Value::Array(rows)) => rows.clone(),
-        _ => Vec::new(),
+        Some(Value::Array(rows)) => rows.as_slice(),
+        _ => &[],
     };
     let row = rows
         .iter()
         .find(|row| at(row, &["id"]).and_then(string).as_deref() == Some("torn-row-units"));
-    if row.is_none_or(|row| names(row, &["tests"]) != [case]) {
+    if row.is_none_or(|row| !same(at(row, &["tests"]), &one)) {
         problems.push(text!(
             "the row torn-row-units of the lane long-run holds other tests than ",
             case
         ));
     }
-    let naming: Vec<(Option<String>, Option<String>, Vec<String>)> = records(loaded)
+    let naming: Vec<&Value> = records(loaded)
         .iter()
         .filter(|item| {
             names(item, &["tests"]).iter().any(|test| test == case)
                 || at(item, &["id"]).and_then(string).as_deref() == Some(record)
         })
-        .map(|item| {
-            (
-                at(item, &["id"]).and_then(string),
-                at(item, &["job"]).and_then(string),
-                names(item, &["tests"]),
-            )
-        })
         .collect();
-    let wanted = vec![(
-        Some(record.to_owned()),
-        Some("long-run".to_owned()),
-        vec![case.to_owned()],
-    )];
-    if naming != wanted {
+    let alone = match naming.as_slice() {
+        [item] => {
+            at(item, &["id"]).and_then(string).as_deref() == Some(record)
+                && at(item, &["job"]).and_then(string).as_deref() == Some("long-run")
+                && same(at(item, &["tests"]), &one)
+        }
+        _ => false,
+    };
+    if !alone {
         problems.push(text!(
             "the catalog's records that name ",
             case,
@@ -698,13 +738,8 @@ fn names_of(top: &Path, krate: &str) -> Result<BTreeSet<String>, Error> {
     let mut names = BTreeSet::new();
     let mut pending = vec![root.clone()];
     while let Some(directory) = pending.pop() {
-        let entries = fs::read_dir(&directory)
-            .map_err(|error| fault(format!("{}: {error}", directory.display())))?;
-        for entry in entries {
-            let path = entry
-                .map_err(|error| fault(format!("{}: {error}", directory.display())))?
-                .path();
-            if path.is_dir() {
+        for (path, kind) in listed(&directory)? {
+            if kind.is_dir() {
                 pending.push(path);
                 continue;
             }
@@ -828,8 +863,8 @@ fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
 }
 
 /// `regular_bytes` opens `path` once with `O_NOFOLLOW` and reads it whole where the opened entry is a
-/// regular file. It returns `Ok(None)` for `NotFound`, `ELOOP` or an opened entry that is no regular
-/// file, and `Err` for other I/O failures.
+/// regular file. It returns `Ok(None)` for `NotFound`, `ENOTDIR`, `ELOOP` or an opened entry that is no
+/// regular file, and `Err` for other I/O failures.
 fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     let unread = |error: std::io::Error| fault(format!("{}: {error}", path.display()));
     let opened = fs::File::options()
@@ -840,7 +875,7 @@ fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
         Ok(file) => file,
         Err(error)
             if error.kind() == std::io::ErrorKind::NotFound
-                || error.raw_os_error() == Some(libc::ELOOP) =>
+                || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) =>
         {
             return Ok(None);
         }
@@ -854,20 +889,29 @@ fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     Ok(Some(bytes))
 }
 
-fn measure_tick(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+/// `measure_tick` joins the two parts of `MEASURE_NAME` at runtime, so `holders` matches only files
+/// that contain the complete variable name.
+const MEASURE_NAME: [&str; 2] = ["KESTRIKE_MEASURE_", "INSTALL_RUN"];
+
+/// `holders` returns each tracked regular file under `top` whose bytes hold `name`.
+fn holders(top: &Path, name: &str) -> Result<BTreeSet<String>, Error> {
+    let finder = regex::bytes::Regex::new(&regex::escape(name))
+        .map_err(|error| fault(format!("{name}: {error}")))?;
     let mut found = BTreeSet::new();
-    for path in tracked(loaded.top)? {
-        let Some(bytes) = regular_bytes(&loaded.top.join(&path))? else {
+    for path in tracked(top)? {
+        let Some(bytes) = regular_bytes(&top.join(&path))? else {
             continue;
         };
-        if bytes
-            .windows(name.len())
-            .any(|window| window == name.as_bytes())
-        {
+        if finder.is_match(&bytes) {
             found.insert(path.to_string_lossy().into_owned());
         }
     }
+    Ok(found)
+}
+
+fn measure_tick(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let name = MEASURE_NAME.concat();
+    let found = holders(loaded.top, &name)?;
     let holding: Vec<String> = loaded
         .registry
         .rows()
@@ -917,6 +961,11 @@ fn worker_witnesses(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let text = source(&loaded.top.join("crates/kestrike/src/worker.rs"))?;
     let required = ["ordinary", "kestrike", "required", "sim_worker"];
     let mut problems = Vec::new();
+    if !matches!(at(&loaded.declared, &required), Some(Value::Object(_))) {
+        problems.push(Text::from(
+            "the ordinary kestrike entry requires no sim_worker witnesses",
+        ));
+    }
     for module in names(&loaded.declared, &[&required[..], &["modules"]].concat()) {
         if !text.contains(&format!("\"{module}::")) {
             problems.push(text!(
@@ -1274,13 +1323,8 @@ fn failover_files(directory: &Path) -> Result<Vec<String>, Error> {
     let mut own = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
     while let Some(at_directory) = pending.pop() {
-        let entries = fs::read_dir(&at_directory)
-            .map_err(|error| fault(format!("{}: {error}", at_directory.display())))?;
-        for entry in entries {
-            let path = entry
-                .map_err(|error| fault(format!("{}: {error}", at_directory.display())))?
-                .path();
-            if path.is_dir() {
+        for (path, kind) in listed(&at_directory)? {
+            if kind.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|extension| extension == "rs")
                 && path != directory.join("mod.rs")
@@ -1427,37 +1471,60 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     };
     let store = loaded.top.join("verification/plants");
     let mut records = Vec::new();
-    let entries =
-        fs::read_dir(&store).map_err(|error| fault(format!("{}: {error}", store.display())))?;
-    for entry in entries {
-        let path = entry
-            .map_err(|error| fault(format!("{}: {error}", store.display())))?
-            .path()
-            .join("plant.json");
-        if path.is_file() {
-            records.push(path);
+    let mut problems = Vec::new();
+    for (directory, _) in listed(&store)? {
+        let path = directory.join("plant.json");
+        match fs::metadata(&path) {
+            Ok(status) if status.is_file() => records.push(path),
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ENOTDIR) => {}
+            Err(error) => problems.push(text!(
+                "the plant record ",
+                path.display().to_string(),
+                " cannot be read: ",
+                error.to_string()
+            )),
         }
     }
     records.sort();
-    let mut problems = Vec::new();
     if records.is_empty() {
         problems.push(Text::from("verification/plants holds no plant record"));
+    }
+    if builds_in("net::put_tests::a_put") != Some("net_unit") {
+        problems.push(Text::from(
+            "net::put_tests builds in another target than net_unit by crates/kestrike/src/net/mod.rs",
+        ));
     }
     let (mut kinds, mut net) = (BTreeSet::new(), false);
     for path in &records {
         let plant = document(path)?;
-        let proof = at(&plant, &["proof"]).and_then(string).unwrap_or_default();
-        let target = at(&plant, &["target"]).and_then(string);
+        let name = path
+            .parent()
+            .and_then(Path::file_name)
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let (Value::Object(_), Some(proof)) = (&plant, at(&plant, &["proof"]).and_then(string))
+        else {
+            problems.push(text!("the plant ", name, " holds no proof"));
+            continue;
+        };
+        let target = match at(&plant, &["target"]) {
+            None | Some(Value::Null) => None,
+            Some(value) => match string(value) {
+                Some(target) => Some(target),
+                None => {
+                    problems.push(text!("the plant ", name, " names a target that is no text"));
+                    continue;
+                }
+            },
+        };
         let builds = builds_in(&proof);
         kinds.insert(builds);
         net |= proof.starts_with("net::");
         if target.as_deref() != builds {
-            let name = path
-                .parent()
-                .and_then(Path::file_name)
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
             problems.push(text!(
                 "the plant ",
                 name,

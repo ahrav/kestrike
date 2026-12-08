@@ -1215,6 +1215,21 @@ fn parsed(path: &Path, kind: &str) -> Result<Value, Error> {
 /// [`check_inventory`] gives, or its fault; an error of [`load_registry`]; an error of [`parsed`] for
 /// the catalog; and an error of [`declare`].
 pub fn load_inventory(inventory: &Path, registry: &Path, catalog: &Path) -> Result<Value, Error> {
+    declared_with_registry(inventory, registry, catalog).map(|loaded| loaded.declared)
+}
+
+pub(super) struct Documents {
+    pub declared: Value,
+    pub registry: Registry,
+    pub committed: Value,
+    pub catalog: Value,
+}
+
+pub(super) fn declared_with_registry(
+    inventory: &Path,
+    registry: &Path,
+    catalog: &Path,
+) -> Result<Documents, Error> {
     let document = parsed(inventory, "inventory")?;
     if let Some(problem) = check_inventory(&document)? {
         let words = text!("malformed inventory ", inventory, ": ", problem);
@@ -1230,7 +1245,12 @@ pub fn load_inventory(inventory: &Path, registry: &Path, catalog: &Path) -> Resu
     };
     let rows = load_registry(registry, baseline)?;
     let records = parsed(catalog, "catalog")?;
-    declare(&document, &rows, &records)
+    Ok(Documents {
+        declared: declare(&document, &rows, &records)?,
+        registry: rows,
+        committed: document,
+        catalog: records,
+    })
 }
 
 #[cfg(test)]

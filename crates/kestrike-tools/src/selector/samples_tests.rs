@@ -95,3 +95,77 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
         crate::selector::judge_fleet_scenarios(row, &lines).expect("the judge reads the row");
     assert_eq!(judged, Vec::<Text>::new());
 }
+
+#[test]
+fn an_empty_or_mixed_sample_list_is_no_sample_list() {
+    let document = crate::json::parse(
+        r#"{"rows": {"empty": [], "mixed": ["a line", 7], "whole": ["a line"]}}"#,
+    )
+    .expect("JSON");
+    assert_eq!(super::stored_in(&document, "empty"), None);
+    assert_eq!(super::stored_in(&document, "mixed"), None);
+    assert_eq!(super::stored_in(&document, "absent"), None);
+    assert_eq!(
+        super::stored_in(&document, "whole"),
+        Some(vec![Text::from("a line")])
+    );
+}
+
+#[test]
+fn fleet_situations_past_a_count_are_refused() {
+    let row = crate::json::parse(
+        r#"{"id": "fleet-scenarios", "members": ["a root 1", "b root 1"],
+            "judged": [{"scenarios": ["a", "b"], "situations": 18446744073709551615, "verdicts": []}]}"#,
+    )
+    .expect("JSON");
+    let refused = scenario_lines(&row).expect_err("the total passes a count");
+    assert_eq!(
+        refused.to_string(),
+        "the fleet scenarios reach more situations than a count holds"
+    );
+}
+
+#[test]
+fn samples_of_a_lane_that_is_no_test_lane_names_the_option() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let args: Vec<std::ffi::OsString> = ["samples", "--lane", "nowhere"]
+        .iter()
+        .map(Into::into)
+        .collect();
+    let code = crate::selector::serve(&top(), &args, &mut out, &mut err);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    assert_eq!(
+        String::from_utf8(err).expect("UTF-8"),
+        "select-tests: --lane needs a test lane; 'nowhere' is not one\n"
+    );
+}
+
+#[test]
+fn the_checkout_s_qemu_and_sweep_entries_hold_the_guest_case_and_the_weak_memory_kernels() {
+    let inventory = declared();
+    let qemu = super::at(&inventory, &["qemu"]).expect("the qemu entry");
+    assert_eq!(
+        (
+            super::at(qemu, &["crate"]).and_then(super::string),
+            super::at(qemu, &["target"]).and_then(super::string),
+        ),
+        (Some("kestrike".to_owned()), Some("kestrike".to_owned()))
+    );
+    assert_eq!(super::names(qemu, &["tests"]), [crate::guest_binder::TEST]);
+    let ignored = super::names(&inventory, &["ordinary", "kestrike", "ignored", "kestrike"]);
+    assert!(ignored.iter().any(|name| name == crate::guest_binder::TEST));
+    let sweep = super::at(&inventory, &["miri_sweep"]).expect("the sweep entry");
+    assert_eq!(
+        super::at(sweep, &["seeds"]).map(crate::json::line),
+        Some("64".to_owned())
+    );
+    let kernels = super::names(sweep, &["tests"]);
+    assert_eq!(kernels.len(), 3, "{kernels:?}");
+    assert!(
+        kernels
+            .iter()
+            .all(|kernel| kernel.starts_with("storage::weak_memory_tests::miri_weak_memory_")),
+        "{kernels:?}"
+    );
+}

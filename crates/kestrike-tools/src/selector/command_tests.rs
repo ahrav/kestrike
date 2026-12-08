@@ -196,6 +196,48 @@ fn an_argument_fault_writes_the_usage_and_exits_2() {
             ][..],
             "argument --exit: invalid int value: 'x'",
         ),
+        (
+            &[
+                "listing",
+                "--cfg",
+                "ordinary",
+                "--list",
+                "a",
+                "--ignored",
+                "b",
+                "--arch",
+                "riscv64",
+            ][..],
+            "argument --arch: invalid choice: 'riscv64' (choose from 'x86_64', 'aarch64')",
+        ),
+        (
+            &[
+                "listing",
+                "--cfg",
+                "ordinary",
+                "--list",
+                "a",
+                "--ignored",
+                "b",
+                "--inventory",
+                "x",
+            ][..],
+            "unrecognized arguments: --inventory x",
+        ),
+        (
+            &[
+                "listing",
+                "--cfg",
+                "ordinary",
+                "--list",
+                "a",
+                "--ignored",
+                "b",
+                "--registry",
+                "x",
+            ][..],
+            "unrecognized arguments: --registry x",
+        ),
     ] {
         let (code, out, err) = served(args);
         assert_eq!(code, 2, "{args:?}");
@@ -397,4 +439,73 @@ fn a_failed_write_of_the_report_exits_120() {
     assert_eq!(serve(&top(), &args, &mut Failing, &mut err), 120);
     let mut out = Vec::new();
     assert_eq!(serve(&top(), &words(&["-h"]), &mut Failing, &mut out), 120);
+}
+
+#[test]
+fn a_qualified_listing_of_a_lane_that_is_no_test_lane_is_refused() {
+    let loom = Loom::new();
+    for lane in ["fuzz-smoke", "absent"] {
+        let (code, report, err) = loom.judged(
+            "listing",
+            &[
+                "--cfg",
+                "qualified",
+                "--module",
+                lane,
+                "--today",
+                "2026-01-01",
+            ],
+        );
+        let reason =
+            format!("the qualified cfg needs --module naming a test lane; '{lane}' is not one");
+        assert_eq!(code, 2, "{lane}: {report:?}");
+        assert_eq!(
+            at(&report, &["reason"]),
+            &Value::String(reason.as_str().into())
+        );
+        assert!(
+            err.starts_with(&format!("select-tests: {reason}\n")),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn the_judged_document_of_a_credited_run_holds_the_summaries_of_its_output() {
+    let loom = Loom::new();
+    loom.write("run.txt", &loom.run_text(None));
+    let (list, ignored, output) = (
+        loom.path("list.txt"),
+        loom.path("ignored.txt"),
+        loom.path("run.txt"),
+    );
+    let (code, out, _) = served(&[
+        "judged",
+        "--cfg",
+        "loom",
+        "--module",
+        "credit_model",
+        "--list",
+        &list,
+        "--ignored",
+        &ignored,
+        "--output",
+        &output,
+        "--exit",
+        "0",
+        "--today",
+        "2026-01-01",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let judged = json::parse(out.trim_end()).expect("the document is JSON");
+    assert_eq!(
+        at(&judged, &["report", "verdict"]),
+        &Value::String("credited".into()),
+        "{out}"
+    );
+    let (code, summaries, _) = served(&["summaries", "--output", &output]);
+    assert_eq!(code, 0);
+    let summaries = json::parse(summaries.trim_end()).expect("the summaries are JSON");
+    assert!(!matches!(at(&judged, &["summaries"]), Value::Null), "{out}");
+    assert_eq!(at(&judged, &["summaries"]), &summaries);
 }

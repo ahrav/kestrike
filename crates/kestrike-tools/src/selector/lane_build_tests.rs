@@ -763,7 +763,16 @@ fn each_lane_architecture_lists_every_required_control() {
                 reason(&report)
             );
             let controls = listed_names(required, &["tests"]);
-            if let Some(control) = names.iter().find(|name| controls.contains(name)) {
+            let control = names
+                .iter()
+                .find(|name| controls.contains(name))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "a listing of {} on {arch} holds no required control",
+                        root.target
+                    )
+                });
+            {
                 let renamed: Vec<String> = names
                     .iter()
                     .map(|name| {
@@ -1048,7 +1057,11 @@ fn a_required_module_is_listed_by_a_test_its_sources_compile_on_the_architecture
             &[module],
         );
         let found = lane_listing(WITNESS_ROOT, directory, &declared, "aarch64").expect_err(module);
-        let (Fault::Value(words) | Fault::Lookup(words)) = &found;
+        let words = match (&found, module) {
+            (Fault::Lookup(words), "absent") => words,
+            (Fault::Value(words), "included" | "void") => words,
+            (other, _) => panic!("{module}: another kind of fault: {other:?}"),
+        };
         assert!(words.contains(fault), "{module}: {words}");
     }
     let ignored = ["hollow::only_x86".to_owned(), "mixed::plain".to_owned()];
@@ -1210,8 +1223,10 @@ fn every_required_witness_names_a_source_test() {
             let mut pending = vec![path.clone()];
             while let Some(directory) = pending.pop() {
                 for entry in fs::read_dir(&directory).expect("the directory lists") {
-                    let entry = entry.expect("an entry").path();
-                    if entry.is_dir() {
+                    let entry = entry.expect("an entry");
+                    let kind = entry.file_type().expect("the entry's type reads");
+                    let entry = entry.path();
+                    if kind.is_dir() {
                         pending.push(entry);
                     } else if entry.extension().is_some_and(|extension| extension == "rs") {
                         found.push(entry);

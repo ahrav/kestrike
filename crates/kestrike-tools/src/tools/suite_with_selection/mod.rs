@@ -22,8 +22,9 @@
 //!    tests a filter left out, and the judge takes no count but 0. A listing that ends nonzero is printed
 //!    on standard error.
 //! 4. The selector's `run --cfg ordinary --arch ARCH`, judged in this process, over the three files and
-//!    the suite's status, ARCH being what `uname -m` prints. The judge's report goes to standard output as
-//!    one line behind the suite's text, and its own lines go to standard error.
+//!    the suite's status, ARCH being what `uname -m` prints. Once the judgment returns, the tool writes
+//!    the judge's report to standard output as one line after the suite's text, and the judge's
+//!    diagnostic lines to standard error.
 //!
 //! Behind the judge's lines the tool writes one line on standard error that names the four statuses and
 //! the status they give, `exit N`. A status is a command's exit status, or 128 plus the number of the
@@ -32,7 +33,7 @@
 //! nonzero status where a listing failed or the judge refused or could not judge. The tool ends with N
 //! where it then removes its directory.
 //!
-//! The three files and the judge's two outputs stand in a directory that the tool makes under `TMPDIR`,
+//! The suite's file and the two listings (`run.txt`, `list.txt` and `ignored.txt`) stand in a directory that the tool makes under `TMPDIR`,
 //! or under `/tmp` where `TMPDIR` is unset or empty, and the tool removes the directory before it ends. A
 //! removal that fails ends the tool 1 behind a line that names the directory and the error. That line
 //! stands behind the line of the four statuses, which the tool wrote ahead of the removal, so a run
@@ -325,14 +326,8 @@ mod linux {
 
     /// Runs the suite, the listings and the judge with their files under `work`, and returns the tool's status.
     fn judged(top: &Path, work: &Path, arguments: &[OsString]) -> Result<i32, End> {
-        let [output, listing, ignored, report, lines] = [
-            "run.txt",
-            "list.txt",
-            "ignored.txt",
-            "report.json",
-            "judge.txt",
-        ]
-        .map(|name| work.join(name));
+        let [output, listing, ignored] =
+            ["run.txt", "list.txt", "ignored.txt"].map(|name| work.join(name));
         let cut = arguments
             .iter()
             .position(|argument| argument == "--")
@@ -382,16 +377,15 @@ mod linux {
                 statuses[0].to_string().into(),
             ]
             .into();
-            let (mut judged, mut said) = (made(&report)?, made(&lines)?);
+            let (mut judged, mut said) = (Vec::new(), Vec::new());
             statuses.push(i32::from(crate::selector::serve(
                 top,
                 &words,
                 &mut judged,
                 &mut said,
             )));
-        }
-        for (path, sink) in [(&report, OUT), (&lines, ERR)] {
-            copy(&mut opened(path)?, sink)?;
+            put(OUT, &judged)?;
+            put(ERR, &said)?;
         }
         let code = statuses
             .iter()
