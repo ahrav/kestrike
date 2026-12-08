@@ -10,7 +10,7 @@ use std::process::Command;
 
 use kestrike_tools::json::{self, Value};
 
-use super::repository::{claimed, host_path, write};
+use super::repository::{claimed, executable, host_path, write};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const CRATE: &str = "crates/kestrike";
@@ -52,6 +52,15 @@ struct Tree {
     top: PathBuf,
 }
 
+fn finished(command: &mut Command) -> (Option<i32>, String, String) {
+    let done = command.output().expect("the tool starts");
+    (
+        done.status.code(),
+        String::from_utf8_lossy(&done.stdout).into_owned(),
+        String::from_utf8_lossy(&done.stderr).into_owned(),
+    )
+}
+
 impl Drop for Tree {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.scratch);
@@ -62,11 +71,16 @@ impl Tree {
     /// `new` makes a tree whose crate holds `manifest`, a library root and the roots of the two
     /// targets [`MANIFEST`] names.
     fn new(manifest: &str) -> Self {
+        Self::placed(manifest, "tree")
+    }
+
+    /// `placed` is [`Tree::new`] with the tree at the relative path `at` of the scratch directory.
+    fn placed(manifest: &str, at: &str) -> Self {
         let base = crate::scratch_support::scratch_root()
             .canonicalize()
             .expect("the scratch base resolves");
         let scratch = claimed(&base, "roots");
-        let top = scratch.join("tree");
+        let top = scratch.join(at);
         write(&top.join(CRATE).join("Cargo.toml"), manifest);
         for root in ["lib.rs", "net_unit.rs", "failover_unit.rs"] {
             write(&top.join(CRATE).join("src").join(root), "mod a;\n");
@@ -86,25 +100,26 @@ impl Tree {
         symlink(target, path).expect("the link is made");
     }
 
-    /// `asked_with` runs `plant-runner roots` on the tree with `path` as `PATH` and returns the exit
-    /// code, standard output and standard error.
-    fn asked_with(&self, path: OsString) -> (Option<i32>, String, String) {
-        let done = Command::new(BINARY)
+    /// `tool` configures `plant-runner roots` for the tree and `krate`, with a working directory of
+    /// the scratch directory and `path` as `PATH`.
+    fn tool(&self, path: OsString, krate: &str) -> Command {
+        let mut command = Command::new(BINARY);
+        command
             .arg(&self.top)
             .args(["plant-runner", "roots"])
             .arg(&self.top)
-            .arg(CRATE)
+            .arg(krate)
             .current_dir(&self.scratch)
             .env_clear()
             .env("PATH", path)
-            .envs(toolchain())
-            .output()
-            .expect("the tool starts");
-        (
-            done.status.code(),
-            String::from_utf8_lossy(&done.stdout).into_owned(),
-            String::from_utf8_lossy(&done.stderr).into_owned(),
-        )
+            .envs(toolchain());
+        command
+    }
+
+    /// `asked_with` runs `plant-runner roots` on the tree with `path` as `PATH` and returns the exit
+    /// code, standard output and standard error.
+    fn asked_with(&self, path: OsString) -> (Option<i32>, String, String) {
+        finished(&mut self.tool(path, CRATE))
     }
 
     /// `entry` is what the tool prints for the target `failover_unit`: its root and whether a walk
@@ -471,44 +486,193 @@ fn a_tree_answers_from_its_own_manifests_under_another_workspace_s_root() {
     );
 }
 
-#[test]
-fn each_target_a_stored_plant_names_has_a_root_in_this_checkout_where_a_walk_starts() {
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let done = Command::new(BINARY)
-        .arg(&checkout)
+/// `stored_targets` reads the checkout's plant store and returns the `target` of each record that
+/// names one. `stored_targets` skips entries with a missing `plant.json` and panics if a record
+/// fails to parse as a JSON object or contains a non-string `target`.
+fn stored_targets(checkout: &Path) -> Vec<String> {
+    let mut named = Vec::new();
+    let store = checkout.join("verification/plants");
+    for plant in fs::read_dir(&store).expect("the store lists") {
+        let record = plant
+            .expect("the store's entry reads")
+            .path()
+            .join("plant.json");
+        let text = match fs::read_to_string(&record) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => continue,
+            Err(error) => panic!("{}: {error}", record.display()),
+        };
+        let Ok(Value::Object(held)) = json::parse_unique(&text) else {
+            panic!("{} is a JSON object", record.display())
+        };
+        match held.get("target") {
+            None => {}
+            Some(Value::String(target)) => named.push(target.to_string()),
+            Some(_) => panic!("{} names a target that is a string", record.display()),
+        }
+    }
+    assert!(!named.is_empty(), "a stored plant names a target");
+    named
+}
+
+/// `started_roots` asks the tool about `tree` and asserts that each target of `targets` has a root
+/// there where a walk starts.
+fn started_roots(tree: &Path, targets: &[String]) {
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree)
         .args(["plant-runner", "roots"])
-        .arg(&checkout)
+        .arg(tree)
         .arg(CRATE)
         .env_clear()
         .env("PATH", cargo_path())
-        .envs(toolchain())
-        .output()
-        .expect("the tool starts");
-    let (out, err) = (
-        String::from_utf8_lossy(&done.stdout),
-        String::from_utf8_lossy(&done.stderr),
-    );
-    assert_eq!((done.status.code(), err.as_ref()), (Some(0), ""), "{out}");
+        .envs(toolchain());
+    let (code, out, err) = finished(&mut command);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
     let Ok(Value::Object(object)) = json::parse_unique(out.trim_end_matches('\n')) else {
         panic!("the tool prints one JSON object: {out}")
     };
-    let mut named = 0;
-    let store = checkout.join("verification/plants");
-    for plant in fs::read_dir(&store).expect("the store lists").flatten() {
-        let Ok(record) = fs::read_to_string(plant.path().join("plant.json")) else {
-            continue;
-        };
-        let Ok(Value::Object(record)) = json::parse_unique(&record) else {
-            panic!("{} is a JSON object", plant.path().display())
-        };
-        let Some(Value::String(target)) = record.get("target") else {
-            continue;
-        };
-        named += 1;
-        let Some(Value::Array(entry)) = object.get_text(target) else {
+    for target in targets {
+        let Some(Value::Array(entry)) = object.get(target) else {
             panic!("Cargo names the target {target}: {out}")
         };
         assert_eq!(entry.get(1), Some(&Value::Bool(true)), "{target}: {out}");
     }
-    assert!(named > 0, "a stored plant names a target");
+}
+
+#[test]
+fn each_target_a_stored_plant_names_has_a_root_in_this_checkout_where_a_walk_starts() {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    started_roots(&checkout, &stored_targets(&checkout));
+}
+
+#[test]
+fn each_target_a_stored_plant_names_has_a_root_in_this_crate_extracted_alone() {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let targets = stored_targets(&checkout);
+    let manifest = fs::read_to_string(checkout.join(CRATE).join("Cargo.toml"))
+        .expect("the crate's manifest reads");
+    let alone = Tree::new(&manifest);
+    let source = checkout.join(CRATE).join("src");
+    for entry in fs::read_dir(&source).expect("the crate's sources list") {
+        let entry = entry.expect("a source entry reads");
+        if entry.file_type().expect("the entry's type reads").is_file() {
+            write(&alone.path(CRATE).join("src").join(entry.file_name()), "");
+        }
+    }
+    started_roots(&alone.top, &targets);
+}
+
+#[test]
+fn the_directories_above_the_tree_are_read_by_neither_cargo_nor_rustup() {
+    let tree = Tree::placed(MANIFEST, "parent/tree");
+    let parent = tree.scratch.join("parent");
+    write(&parent.join(".cargo/config.toml"), "this is no table [\n");
+    write(
+        &parent.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"absent-9.9.9\"\n",
+    );
+    write(
+        &parent.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"members/*\"]\n",
+    );
+    assert_eq!(
+        tree.entry(),
+        decided(ROOT),
+        "started beside the tree's parent"
+    );
+
+    let mut inside = tree.tool(cargo_path(), CRATE);
+    let (code, out, err) = finished(inside.current_dir(&parent));
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(1), ""),
+        "started in the tree's parent: {err}"
+    );
+    let reason = "plant-runner roots: cargo metadata exited ";
+    assert!(err.starts_with(reason) && err.lines().count() == 1, "{err}");
+}
+
+#[test]
+fn a_relative_entry_of_the_path_is_searched_in_the_invoking_directory() {
+    let tree = Tree::new(MANIFEST);
+    let caller = tree.scratch.join("caller");
+    for (place, code) in [(&caller, 7), (&tree.top, 9)] {
+        for directory in ["bin", ""] {
+            let stand_in = place.join(directory).join("cargo");
+            fs::create_dir_all(stand_in.parent().expect("a parent"))
+                .expect("the directory is made");
+            executable(&stand_in, &format!("#!/bin/sh\nexit {code}\n"));
+        }
+    }
+    for (name, path) in [("a named relative entry", "bin"), ("an empty entry", "")] {
+        let mut tool = tree.tool(OsString::from(path), CRATE);
+        let (code, out, err) = finished(tool.current_dir(&caller));
+        let reason = "plant-runner roots: cargo metadata exited 7\n";
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (Some(1), "", reason),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_answer_is_one_line_and_a_standard_output_that_refuses_it_exits_120() {
+    let tree = Tree::new(MANIFEST);
+    let (code, out, err) = tree.asked_with(cargo_path());
+    let line = "{\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", true], \"net_unit\": \
+                [\"crates/kestrike/src/net_unit.rs\", true]}\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), line, ""));
+
+    for spelled in ["./crates//kestrike/.", "crates/./kestrike"] {
+        let (code, out, err) = finished(&mut tree.tool(cargo_path(), spelled));
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (Some(0), line, ""),
+            "{spelled}"
+        );
+    }
+
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full opens")
+    };
+    let mut answer = tree.tool(cargo_path(), CRATE);
+    let (code, _, err) = finished(answer.stdout(full()));
+    assert_eq!((code, err.as_str()), (Some(120), ""), "the answer's line");
+    let mut help = tree.tool(cargo_path(), CRATE);
+    let (code, _, err) = finished(help.arg("--help").stdout(full()));
+    assert_eq!((code, err.as_str()), (Some(120), ""), "the help");
+}
+
+#[test]
+fn a_manifest_that_is_a_link_out_of_the_tree_is_refused_ahead_of_cargo() {
+    let tree = Tree::new(MANIFEST);
+    let outer = tree.scratch.join("outer/Cargo.toml");
+    write(&outer, MANIFEST);
+    fs::remove_file(tree.path("crates/kestrike/Cargo.toml")).expect("the manifest goes");
+    symlink(&outer, tree.path("crates/kestrike/Cargo.toml")).expect("the link is made");
+    let (code, out, err) = tree.asked_with(cargo_path());
+    let reason = "plant-runner roots: the crate's manifest crates/kestrike/Cargo.toml leaves the \
+                  checkout through a link\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(2), "", reason));
+
+    let inner = Tree::new(MANIFEST);
+    write(&inner.path("kept/Cargo.toml"), MANIFEST);
+    fs::remove_file(inner.path("crates/kestrike/Cargo.toml")).expect("the manifest goes");
+    symlink(
+        "../../kept/Cargo.toml",
+        inner.path("crates/kestrike/Cargo.toml"),
+    )
+    .expect("the link is made");
+    let (code, _, err) = inner.asked_with(cargo_path());
+    assert_eq!(
+        (code, err.as_str()),
+        (Some(0), ""),
+        "a link to a manifest of the tree"
+    );
 }

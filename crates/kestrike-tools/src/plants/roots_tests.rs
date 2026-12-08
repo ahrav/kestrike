@@ -103,7 +103,7 @@ fn an_answer_of_another_form_is_refused_with_the_member_it_lacks() {
     let own = package(MANIFEST, std::slice::from_ref(&test));
     let whole = answer(std::slice::from_ref(&own));
     assert_eq!(read(&whole).map(|found| found.len()), Ok(1));
-    let rows: [(&str, String, &str); 14] = [
+    let rows: [(&str, String, &str); 15] = [
         (
             "no JSON",
             String::from("warning: unused"),
@@ -168,6 +168,11 @@ fn an_answer_of_another_form_is_refused_with_the_member_it_lacks() {
             "a kind that is no list",
             whole.replace(r#"["test"]"#, r#""test""#),
             "a target of cargo's answer holds a `kind` that is no list",
+        ),
+        (
+            "a kind with a member that is no string",
+            whole.replace(r#"["test"]"#, r#"["test", 7]"#),
+            "a target of cargo's answer holds a `kind` with a member that is no string",
         ),
         (
             "two test targets of one name",
@@ -337,8 +342,44 @@ fn a_tree_that_is_no_directory_and_a_crate_outside_the_tree_are_refused() {
     let place = Place::of(through.as_os_str(), krate).expect("a tree behind a link resolves");
     assert_eq!(place.tree, top.join("crates/kestrike"));
     let file = top.join("crates/kestrike/src/failover_unit.rs");
-    let rows: [(&str, &Path, &str, &str); 4] = [
+    for spelled in ["./crates//kestrike/.", "crates/./kestrike"] {
+        let place = Place::of(top.as_os_str(), OsStr::new(spelled)).expect(spelled);
+        assert_eq!(
+            place.manifest,
+            top.join("crates/kestrike/Cargo.toml"),
+            "{spelled}"
+        );
+    }
+    for whole in [".", ""] {
+        let place = Place::of(top.as_os_str(), OsStr::new(whole)).expect("the tree as the crate");
+        assert_eq!(place.manifest, top.join("Cargo.toml"), "{whole:?}");
+    }
+    written(&top.join("outer/Cargo.toml"), "");
+    fs::create_dir(top.join("crates/linked")).expect("the crate's directory is made");
+    symlink(
+        "../../outer/Cargo.toml",
+        top.join("crates/linked/Cargo.toml"),
+    )
+    .expect("the manifest's link is made");
+    let inside = Place::of(top.as_os_str(), OsStr::new("crates/linked")).expect("a link inside");
+    assert_eq!(inside.manifest, top.join("crates/linked/Cargo.toml"));
+    symlink("/proc/self", top.join("crates/away")).expect("the outer crate's link is made");
+    fs::create_dir(top.join("crates/lone")).expect("the crate's directory is made");
+    symlink("/proc/self/environ", top.join("crates/lone/Cargo.toml")).expect("the link is made");
+    let rows: [(&str, &Path, &str, &str); 6] = [
         ("a file", &file, "crates/kestrike", " is no directory"),
+        (
+            "a manifest that is a link out of the tree",
+            &top,
+            "crates/lone",
+            "the crate's manifest crates/lone/Cargo.toml leaves the checkout through a link",
+        ),
+        (
+            "a crate directory that is a link out of the tree",
+            &top,
+            "crates/away",
+            "the crate's manifest crates/away/Cargo.toml leaves the checkout through a link",
+        ),
         (
             "an absent tree",
             &top.join("absent"),
@@ -349,13 +390,13 @@ fn a_tree_that_is_no_directory_and_a_crate_outside_the_tree_are_refused() {
             "an absolute crate",
             &top,
             "/crates/kestrike",
-            "the crate /crates/kestrike is absolute",
+            "the crate's manifest /crates/kestrike/Cargo.toml is absolute",
         ),
         (
             "a crate with an up step",
             &top,
             "crates/../..",
-            "the crate crates/../.. holds a .. component",
+            "the crate's manifest crates/../../Cargo.toml holds a .. component",
         ),
     ];
     for (name, tree, krate, reason) in rows {
@@ -377,7 +418,7 @@ fn environ() -> crate::environ::Environ {
 }
 
 #[test]
-fn cargo_starts_in_the_tree_with_the_tree_as_its_home_and_the_manifest_named() {
+fn cargo_starts_in_the_invoking_directory_with_the_tree_as_its_home_and_the_manifest_named() {
     let (_scratch, top) = tree("roots-asked");
     let place = Place::of(top.as_os_str(), OsStr::new("crates/kestrike")).expect("the tree stands");
     let cargo = stand_in(
@@ -386,9 +427,17 @@ fn cargo_starts_in_the_tree_with_the_tree_as_its_home_and_the_manifest_named() {
         r#"printf '%s\n' "$PWD" "$CARGO_HOME" "$@"; cat"#,
     );
     let printed = asked(&place, &environ(), &cargo, MINUTE).expect("the stand-in answers");
-    let here = top.display();
+    let (here, invoking) = (
+        top.display(),
+        std::env::current_dir().expect("a working directory"),
+    );
+    assert_ne!(
+        invoking, top,
+        "the tree is another directory than the invoking one"
+    );
+    let invoking = invoking.display();
     let expected = format!(
-        "{here}\n{here}\nmetadata\n--no-deps\n--format-version\n1\n--offline\n--manifest-path\n\
+        "{invoking}\n{here}\nmetadata\n--no-deps\n--format-version\n1\n--offline\n--manifest-path\n\
          {here}/crates/kestrike/Cargo.toml\n"
     );
     assert_eq!(String::from_utf8_lossy(&printed), expected);
@@ -448,6 +497,8 @@ fn the_command_line_takes_a_tree_and_a_crate_and_refuses_another_count() {
     assert!(
         matches!(parse(&words(&["tree", "crates/kestrike"])), Parsed::Run(found) if found == named)
     );
+    let dashed = (OsString::from("tree"), OsString::from("--x"));
+    assert!(matches!(parse(&words(&["tree", "--", "--x"])), Parsed::Run(found) if found == dashed));
     let usage = "usage: plant-runner roots [-h] TREE CRATE\nplant-runner roots: error: ";
     for (args, message) in [
         (&[][..], "the following arguments are required: TREE"),
@@ -456,6 +507,12 @@ fn the_command_line_takes_a_tree_and_a_crate_and_refuses_another_count() {
             &["tree", "crate", "more"][..],
             "unrecognized arguments: more",
         ),
+        (&["tree", "--bogus"][..], "unrecognized arguments: --bogus"),
+        (
+            &["--bogus", "tree", "crate"][..],
+            "unrecognized arguments: --bogus",
+        ),
+        (&["--help", "-x", "tree"][..], "unrecognized arguments: -x"),
     ] {
         let Parsed::Refused { code, text } = parse(&words(args)) else {
             panic!("{args:?} is refused")

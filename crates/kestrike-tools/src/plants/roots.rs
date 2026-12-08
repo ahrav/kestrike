@@ -5,9 +5,8 @@
 //! the tree and whether a walk of the target's modules starts there. Cargo reads the manifest; this
 //! module reads Cargo's JSON and the file system.
 //!
-//! Cargo runs with the tree as its `CARGO_HOME`. Cargo ends its search for a workspace root and for
-//! configuration at its home directory, so the answer depends on the tree's files alone, wherever
-//! the tree stands.
+//! Cargo gets the tree as its `CARGO_HOME`. Cargo ends its search for a workspace root at its home
+//! directory, so the manifests it reads are the tree's own, wherever the tree stands.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -18,6 +17,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::files::strerror;
+use super::judge::{member, string};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, unrecognized};
 use crate::environ::Environ;
 use crate::json::{self, Object, Value};
@@ -43,10 +43,23 @@ const TABLE: [Opt; 2] = [
 ];
 
 /// `parse` reads `TREE` and `CRATE`: the table's positional row takes the first, and the one
-/// leftover argument is the second.
+/// leftover argument is the second. Before the first `--`, `parse` checks arguments longer than one
+/// byte that start with `-`, and rejects those arguments as unrecognized except for `-h` and
+/// `--help`.
 fn parse(args: &[OsString]) -> Parsed<(OsString, OsString)> {
     let help = format!("{USAGE}\n\n{}", include_str!("roots.md"));
     let reader = Reader::new(TOOL, USAGE, &help, Prefixes::Refuse, &TABLE);
+    let options = args.iter().take_while(|arg| arg.as_bytes() != b"--");
+    let unknown: Vec<OsString> = options
+        .filter(|arg| {
+            let word = arg.as_bytes();
+            word.len() > 1 && word.starts_with(b"-") && word != b"-h" && word != b"--help"
+        })
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        return reader.refuse(unrecognized(&unknown));
+    }
     match reader.parse_known(args) {
         Parsed::Run((values, extras)) => {
             let tree = values.get("TREE").expect("a required argument");
@@ -70,32 +83,37 @@ pub(super) struct Place {
 
 impl Place {
     /// `of` resolves `tree` from the working directory and names the manifest of the crate at the
-    /// relative path `krate` under it.
+    /// relative path `krate` under it, after lexical normalization.
     ///
     /// # Errors
     ///
-    /// `krate` is absolute or holds a `..` component, or `tree` resolves to no directory.
+    /// `tree` resolves to no directory, or the manifest's path is absolute, holds a `..` component
+    /// or leads, with each link followed, outside the tree.
     pub(super) fn of(tree: &OsStr, krate: &OsStr) -> Result<Self, Text> {
-        crate::paths::plain(Path::new(krate))
-            .map_err(|outside| text!("the crate ", outside.to_string()))?;
         let unusable = |why: String| text!("the tree ", Text::from_os(tree), " ", why);
         let top = fs::canonicalize(tree)
             .map_err(|error| unusable(format!("cannot be resolved: {}", strerror(&error))))?;
         match fs::metadata(&top) {
-            Ok(status) if status.is_dir() => Ok(Self {
-                manifest: top.join(krate).join("Cargo.toml"),
-                tree: top,
-            }),
-            Ok(_) => Err(unusable("is no directory".to_owned())),
-            Err(error) => Err(unusable(format!("cannot be read: {}", strerror(&error)))),
+            Ok(status) if status.is_dir() => {}
+            Ok(_) => return Err(unusable("is no directory".to_owned())),
+            Err(error) => return Err(unusable(format!("cannot be read: {}", strerror(&error)))),
         }
+        let manifest = crate::paths::confined(&top, &Path::new(krate).join("Cargo.toml"))
+            .map_err(|outside| text!("the crate's manifest ", outside.to_string()))?;
+        let normal = crate::paths::normalize(manifest.as_os_str().as_bytes());
+        Ok(Self {
+            manifest: PathBuf::from(OsString::from_vec(normal)),
+            tree: top,
+        })
     }
 }
 
-/// `asked` starts `cargo metadata --no-deps` for the place's manifest, in the place's tree, and
-/// returns Cargo's standard output. The child's environment is `environ` with the tree as
-/// `CARGO_HOME`, and `asked` searches `environ`'s `PATH` when `cargo` is nonempty and contains no
-/// `/`. If the run reaches `limit`, `asked` kills and reaps the child.
+/// `asked` runs `cargo metadata --no-deps` for `place.manifest` in this process's working
+/// directory and returns Cargo's standard output. Cargo and rustup search for configuration and
+/// toolchain files from that working directory upward, and Cargo reads `config.toml` at the tree's
+/// top as its home's configuration. The child's environment is `environ` with the
+/// tree as `CARGO_HOME`, and `asked` searches `environ`'s `PATH` when `cargo` is nonempty and
+/// contains no `/`. If the run reaches `limit`, `asked` kills and reaps the child.
 ///
 /// # Errors
 ///
@@ -120,7 +138,6 @@ pub(super) fn asked(
             .args(["metadata", "--no-deps", "--format-version", "1"])
             .args(["--offline", "--manifest-path"])
             .arg(&place.manifest)
-            .current_dir(&place.tree)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -155,44 +172,25 @@ pub(super) fn asked(
     Err(reason)
 }
 
-fn member<'a>(object: &'a Object, name: &str, of: &str) -> Result<&'a Value, Text> {
-    object
-        .get(name)
-        .ok_or_else(|| text!(of, " of cargo's answer holds no `", name, "`"))
-}
-
-fn string<'a>(object: &'a Object, name: &str, of: &str) -> Result<&'a Text, Text> {
-    match member(object, name, of)? {
-        Value::String(found) => Ok(found),
-        _ => Err(text!(
-            of,
-            " of cargo's answer holds a `",
-            name,
-            "` that is no string"
-        )),
-    }
-}
-
 fn objects<'a>(object: &'a Object, name: &str, of: &str) -> Result<Vec<&'a Object>, Text> {
     let Value::Array(items) = member(object, name, of)? else {
-        return Err(text!(
-            of,
-            " of cargo's answer holds a `",
-            name,
-            "` that is no list"
-        ));
+        return Err(text!(of, " holds a `", name, "` that is no list"));
     };
     let held = items.iter().map(|item| match item {
         Value::Object(found) => Ok(found),
         _ => Err(text!(
             of,
-            " of cargo's answer holds a member of `",
+            " holds a member of `",
             name,
             "` that is no object"
         )),
     });
     held.collect()
 }
+
+const TOP: &str = "the top of cargo's answer";
+const PACKAGE: &str = "a package of cargo's answer";
+const TARGET: &str = "a target of cargo's answer";
 
 /// `targets` reads Cargo's answer `answer` and returns the test targets of the package whose
 /// manifest is `manifest`, each as its name and the `src_path` Cargo names, in the order of the
@@ -202,8 +200,8 @@ fn objects<'a>(object: &'a Object, name: &str, of: &str) -> Result<Vec<&'a Objec
 ///
 /// The answer is no UTF-8 or no JSON object with unique members; it lacks `packages` or a package's
 /// `manifest_path`, the matching package's `targets`, or one of that package's targets' `kind`,
-/// `name` or `src_path`, or holds one in another type; it holds no package of the manifest or
-/// several; or two test targets share a name.
+/// `name` or `src_path`, or holds one in another type, a `kind` with a member that is no string
+/// among them; it holds no package of the manifest or several; or two test targets share a name.
 pub(super) fn targets(answer: &[u8], manifest: &Path) -> Result<Vec<(Text, Text)>, Text> {
     let read = std::str::from_utf8(answer).map_err(|_| Text::from("cargo's answer is no UTF-8"))?;
     let top = match json::parse_unique(read) {
@@ -218,8 +216,8 @@ pub(super) fn targets(answer: &[u8], manifest: &Path) -> Result<Vec<(Text, Text)
     };
     let wanted = Text::from_os(manifest.as_os_str());
     let mut packages = Vec::new();
-    for package in objects(&top, "packages", "the top")? {
-        if *string(package, "manifest_path", "a package")? == wanted {
+    for package in objects(&top, "packages", TOP)? {
+        if *string(package, "manifest_path", PACKAGE)? == wanted {
             packages.push(package);
         }
     }
@@ -234,14 +232,19 @@ pub(super) fn targets(answer: &[u8], manifest: &Path) -> Result<Vec<(Text, Text)
     };
     let test = [Value::String(Text::from("test"))];
     let mut found: Vec<(Text, Text)> = Vec::new();
-    for target in objects(package, "targets", "the package")? {
-        let name = string(target, "name", "a target")?;
-        let root = string(target, "src_path", "a target")?;
-        let Value::Array(kind) = member(target, "kind", "a target")? else {
+    for target in objects(package, "targets", "the package of cargo's answer")? {
+        let name = string(target, "name", TARGET)?;
+        let root = string(target, "src_path", TARGET)?;
+        let Value::Array(kind) = member(target, "kind", TARGET)? else {
             return Err(Text::from(
                 "a target of cargo's answer holds a `kind` that is no list",
             ));
         };
+        if kind.iter().any(|held| !matches!(held, Value::String(_))) {
+            return Err(Text::from(
+                "a target of cargo's answer holds a `kind` with a member that is no string",
+            ));
+        }
         if kind.as_slice() != test.as_slice() {
             continue;
         }
