@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// Witness names retain their declaration order and duplicates in the normalized model text.
@@ -218,7 +218,8 @@ pub(super) fn instance(
 /// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `main`.
 /// `BOUND` takes the case's setting when present and `bound` otherwise. The model's CRLF and lone CR
 /// read as LF before the mutations apply, and `frame` receives the case's recipe, an empty slice for
-/// a case without one.
+/// a case without one. [`paths::pure_bytes`] strips `.` components from `<source>/<family>.qnt` before
+/// the model opens.
 ///
 /// # Errors
 ///
@@ -233,7 +234,8 @@ pub(super) fn instance_as(
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
-    let path = source.join(&file);
+    let joined = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
+    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)));
     let failed = |e| Refusal(format!("{}: {e}", path.display()));
     let mut model = File::open(&path).map_err(failed)?;
     let mut text = String::new();

@@ -398,6 +398,22 @@ fn every_case_gives_its_texts_and_argv_on_the_tree() {
 }
 
 #[test]
+fn a_source_spelled_with_dot_components_past_the_path_limit_gives_the_same_texts() {
+    let mut spelled = source().into_os_string();
+    for _ in 0..2100 {
+        spelled.push("/.");
+    }
+    assert!(spelled.len() > 4096);
+    let spelled = Path::new(&spelled);
+    let ordinary = case("detect-typecheck");
+    let short = DISPATCH.inputs(&ordinary, &source()).unwrap();
+    assert_eq!(DISPATCH.inputs(&ordinary, spelled).unwrap(), short);
+    let bound = case("route-replay");
+    let short = inputs(&bound, &source()).unwrap();
+    assert_eq!(inputs(&bound, spelled).unwrap(), short);
+}
+
+#[test]
 fn prefixed_schedules_each_action_at_its_turns_and_frees_the_step_from_the_prefix_s_end() {
     assert_eq!(
         prefixed(&[]).unwrap(),
