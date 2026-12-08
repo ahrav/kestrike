@@ -12,6 +12,7 @@ mod installation;
 mod models;
 #[cfg(target_os = "linux")]
 mod readers;
+mod registry;
 #[cfg(target_os = "linux")]
 mod result;
 mod run;
@@ -26,6 +27,8 @@ mod installation_tests;
 mod models_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod readers_tests;
+#[cfg(test)]
+mod registry_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod result_tests;
 #[cfg(test)]
@@ -41,6 +44,10 @@ pub use installation::{check_identity, trees};
 pub use models::{ENDINGS, Listing, MODELS, model_digests, model_files};
 #[cfg(target_os = "linux")]
 pub use readers::{Read, finite, joined, read_below, read_json, resolved, write_output};
+pub use registry::{
+    Pinned, RunnerCases, blocked_cases, check_entries, counted, declared_cases, entry,
+    mark_blocked, outcome, runner_cases, shard_cases,
+};
 #[cfg(target_os = "linux")]
 pub use result::{Checked, Credited, RunnerView, check_result, common_checks};
 pub use run::{
