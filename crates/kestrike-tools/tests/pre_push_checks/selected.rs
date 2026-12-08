@@ -10,13 +10,9 @@ use super::push::{Fixture, ZERO};
 use super::push::{LINKS_ANSWERS, LINKS_REGISTRY};
 use super::sent::tracks_an_unrelated_root;
 
-const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
+const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
 const RECONCILE: &str = "judge-verus.py reconcile";
-const EVERY: [&str; 3] = [
-    "test-select-tests.py",
-    "verify-receipts.py admit",
-    RECONCILE,
-];
+const EVERY: [&str; 2] = ["verify-receipts.py admit", RECONCILE];
 
 fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
@@ -38,10 +34,13 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     let host = std::env::var_os("PATH").unwrap_or_default();
     let path = format!("{}:{}", later.display(), host.to_string_lossy());
     let fx = Fixture::with(&[("PATH", &path)]);
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let head = fx.commit(&[
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("crates/v.rs", "edited\n"),
+    ]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), strings(&SELECTION));
+    assert_eq!(fx.ran(), strings(&EVERY));
     assert!(!fx.logged(".unguarded").exists() && !ran.exists());
     fx.clear();
     fs::remove_file(fx.bin.join("python3")).expect("the stand-in is removed");
@@ -50,7 +49,7 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(
         guarded,
-        "scripts/test-select-tests.py\nscripts/verify-receipts.py admit\n"
+        "scripts/verify-receipts.py admit\nscripts/judge-verus.py reconcile\n"
     );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(!ran.exists(), "the guard stands ahead of the later python3");
@@ -64,8 +63,8 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     assert_eq!(
         message.downcast_ref::<String>().map(String::as_str),
         Some(
-            "python3 started with no stand-in first on PATH: scripts/test-select-tests.py\n\
-             scripts/verify-receipts.py admit\n"
+            "python3 started with no stand-in first on PATH: scripts/verify-receipts.py admit\n\
+             scripts/judge-verus.py reconcile\n"
         )
     );
 }
@@ -139,18 +138,18 @@ fn a_tip_without_a_base_asks_git_once_whether_it_holds_the_registry() {
     assert_eq!(asked(), [listed], "without a base");
 }
 
-/// A changed test inventory runs the selection and the admission, and the selection's failure fails the
-/// push with its command.
+/// Changing `scripts/test-registry.json` runs `python3 scripts/verify-receipts.py admit`. When the
+/// admission exits 3, the push exits 1 and standard error names the failed command.
 #[test]
 fn an_inventory_change_runs_selection_checks_and_a_failure_blocks() {
     let fx = Fixture::new();
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
-    let run = fx.push_with(&[(&head, &fx.base)], &[("test_select_tests", 3)]);
+    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
+    let run = fx.push_with(&[(&head, &fx.base)], &[("verify_receipts", 3)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(fx.ran(), strings(&SELECTION));
     assert!(
         run.stderr
-            .contains("failed: python3 scripts/test-select-tests.py"),
+            .contains("failed: python3 scripts/verify-receipts.py admit"),
         "{}",
         run.stderr
     );
@@ -159,6 +158,94 @@ fn an_inventory_change_runs_selection_checks_and_a_failure_blocks() {
         "the tool writes its lines to standard error: {}",
         run.stdout
     );
+}
+
+/// The hook prints `SELECT_TESTS` in the selection check's announcement and in its failure line.
+#[cfg(target_os = "linux")]
+const SELECT_TESTS: &str = "bash scripts/tool.sh select-tests check";
+
+/// `answered` returns true if standard output or standard error holds a line, outside the hook's
+/// `pre-push: ` lines, that starts with `select-tests: ` or
+/// `kestrike-tools: no tool is named select-tests;`. Either prefix identifies output of the hook's
+/// image started with `select-tests` as its tool word.
+#[cfg(target_os = "linux")]
+fn answered(run: &super::push::Run) -> bool {
+    run.stderr
+        .lines()
+        .chain(run.stdout.lines())
+        .filter(|line| !line.starts_with("pre-push: "))
+        .any(|line| {
+            line.starts_with("select-tests: ")
+                || line.starts_with("kestrike-tools: no tool is named select-tests;")
+        })
+}
+
+/// A push that adds `scripts/test-inventory.json` announces `SELECT_TESTS` once, ahead of the
+/// admission, and starts the tool's own image with the words `select-tests check`. The image emits a
+/// diagnostic for the fixture's tree and exits nonzero, so the push exits 1 with `SELECT_TESTS` as its
+/// sole failure. The admission still runs. The control arm pushes the removal of the file, a change of
+/// the same path at a tip that lacks it: the push passes, the stand-ins log the same checks, and
+/// neither stream names `select-tests`. Both arms run with a comparison base and then as new branches
+/// in a clone without `origin/main`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tip_that_holds_the_test_inventory_starts_the_selection_check_with_the_tool_s_image() {
+    let fx = Fixture::new();
+    let inventory = "scripts/test-inventory.json";
+    let held = fx.commit(&[(inventory, "{}")]);
+    fx.git(&["rm", "-q", "--", inventory]);
+    fx.git(&["commit", "-q", "-m", "remove"]);
+    let lacking = fx.git(&["rev-parse", "HEAD"]);
+    let announced = format!("pre-push: {}: {SELECT_TESTS}\n", &held[..12]);
+    let admission = format!(
+        "pre-push: {}: python3 scripts/verify-receipts.py admit\n",
+        &held[..12]
+    );
+    let failed = format!("pre-push: failed: {SELECT_TESTS}");
+    for (based, ran) in [(true, &EVERY[..1]), (false, &EVERY[..])] {
+        if !based {
+            fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
+        }
+        let (over_held, over_lacking) = if based {
+            (fx.base.as_str(), held.as_str())
+        } else {
+            (ZERO, ZERO)
+        };
+        fx.clear();
+        let run = fx.push(&[(&held, over_held)]);
+        assert_eq!(run.code, Some(1), "{based}: {}", run.stderr);
+        let first = run.stderr.find(&announced);
+        assert!(
+            first.is_some() && first < run.stderr.find(&admission),
+            "{based}: {}",
+            run.stderr
+        );
+        assert_eq!(
+            run.stderr.matches(announced.as_str()).count(),
+            1,
+            "{based}: {}",
+            run.stderr
+        );
+        let failures: Vec<&str> = run
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with("pre-push: failed: "))
+            .collect();
+        assert_eq!(failures, [failed.as_str()], "{based}: {}", run.stderr);
+        assert!(answered(&run), "{based}: {} {}", run.stdout, run.stderr);
+        assert_eq!(fx.ran(), ran, "{based}");
+        fx.clear();
+        let run = fx.push(&[(&lacking, over_lacking)]);
+        assert_eq!(run.code, Some(0), "{based}: {}", run.stderr);
+        assert!(
+            !run.stderr.contains("select-tests") && !run.stdout.contains("select-tests"),
+            "{based}: {} {}",
+            run.stdout,
+            run.stderr
+        );
+        assert_eq!(fx.ran(), ran, "{based}");
+    }
 }
 
 /// A file under `verification/intake/`, a line feed in its name included, runs the selection checks, and a
@@ -543,7 +630,7 @@ fn a_sigterm_to_the_hook_while_the_links_child_holds_ends_the_row_s_group_and_th
 #[test]
 fn the_diff_starts_at_the_remote_commit() {
     let fx = Fixture::new();
-    let first = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let first = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     assert_eq!(fx.push(&[(&head, &first)]).code, Some(0));
     assert!(fx.ran().is_empty());
@@ -553,7 +640,7 @@ fn the_diff_starts_at_the_remote_commit() {
 #[test]
 fn the_diff_covers_every_pushed_commit_not_only_the_tip() {
     let fx = Fixture::new();
-    fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
     assert_eq!(fx.ran(), strings(&SELECTION));
@@ -721,7 +808,7 @@ fn every_pushed_ref_is_checked_once_per_commit() {
 #[test]
 fn one_commit_pushed_to_two_refs_runs_the_union_of_their_checks() {
     let fx = Fixture::new();
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
     let run = fx.push(&[(&head, &head), (&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), strings(&SELECTION));
