@@ -147,3 +147,19 @@ fn a_forward_jump_to_an_earlier_row_is_refused() {
         Some("a branch at 0x0 to 0x4, which an earlier row of the listing starts")
     );
 }
+
+#[test]
+fn a_register_write_past_the_longest_list_is_refused() {
+    let mut machine = super::machine::Machine::new("aarch64", Rc::from(Vec::new()));
+    let longest = super::machine::LONGEST as usize;
+    let fits = vec![super::NONE; longest];
+    let over = vec![super::NONE; longest + 1];
+    assert_eq!(
+        machine.write(&Text::from(format!("v0.{longest}b")), &fits),
+        Ok(())
+    );
+    assert_eq!(
+        machine.write(&Text::from(format!("v1.{}b", longest + 1)), &over),
+        Err(End::range())
+    );
+}
