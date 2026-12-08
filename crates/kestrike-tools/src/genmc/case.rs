@@ -344,7 +344,8 @@ pub fn judge_case(
 ///
 /// # Errors
 ///
-/// The errors of [`judge_case`], and the error a [`Graph::Read`] holds once a violation reaches its graph.
+/// The errors of [`judge_case`], and the error the closure of a [`Graph::Read`] returns once a
+/// violation reaches its graph.
 pub fn judge_run(
     root: &Path,
     name: &str,
