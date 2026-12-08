@@ -5,15 +5,20 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::cases::{Reads, RunPaths, run_checks};
+use super::cases::{Outcomes, Reads, RunPaths, judge_cases, pin_of, run_checks};
+use super::registry::Pinned;
+use super::result::RunnerView;
 use super::run::{Run, shard_run};
 use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
+use crate::quint_check::{Case, CaseFields, Command, Expected};
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("cases_recorded.json");
+
+const RESULTS: &str = include_str!("cases_results_recorded.json");
 
 /// Each pair gives a step label and its row count; `pass` counts rows that pass every step.
 const STEPS: [(&str, usize); 9] = [
@@ -722,4 +727,362 @@ fn a_nul_in_the_evidence_directory_is_the_tool_failure_of_the_lane_files() {
         "the lane recorded no runner command or exit: embedded null byte"
     );
     assert_eq!(reads, Reads::new());
+}
+
+/// The script's lines at which a row of each step of the results record ends.
+const RESULT_STEPS: [(&str, usize, usize, usize); 12] = [
+    ("1", 678, 678, 3),
+    ("2", 680, 680, 5),
+    ("3", 682, 682, 8),
+    ("4", 684, 684, 10),
+    ("5", 686, 686, 3),
+    ("6", 688, 688, 4),
+    ("7", 690, 690, 4),
+    ("8", 691, 692, 7),
+    ("9", 694, 694, 3),
+    ("10", 695, 698, 15),
+    ("11", 699, 702, 8),
+    ("pass", 0, 0, 16),
+];
+
+static RESULTS_DOCUMENT: LazyLock<Object> = LazyLock::new(|| match json::parse_unique(RESULTS) {
+    Ok(Value::Object(document)) => document,
+    other => panic!("the recorded document is no JSON object: {other:?}"),
+});
+
+fn result_rows() -> impl Iterator<Item = &'static Object> {
+    array(get(&RESULTS_DOCUMENT, "rows")).iter().map(object)
+}
+
+fn runner() -> &'static Object {
+    object(get(&RESULTS_DOCUMENT, "runner"))
+}
+
+/// The runner the recorder handed the script: each case typechecks one model, and a log other than
+/// the recorded one is the runner's refusal.
+struct Made;
+
+impl RunnerView for Made {
+    fn command(
+        &self,
+        _case: &Case,
+        quint: &Path,
+        directory: &Path,
+        _port: Option<u16>,
+    ) -> Result<Vec<Text>, Error> {
+        let model = directory.join(string(get(runner(), "model_name")));
+        Ok(vec![
+            Text::from_os(quint.as_os_str()),
+            Text::from("typecheck"),
+            Text::from_os(model.as_os_str()),
+        ])
+    }
+
+    fn inputs(&self, _case: &Case) -> Result<Vec<(String, String)>, Error> {
+        Ok(vec![(
+            string(get(runner(), "model_name")).to_owned(),
+            string(get(runner(), "model")).to_owned(),
+        )])
+    }
+
+    fn judge(&self, case: &Case, log: &str, _returncode: &Integer) -> Result<Object, Error> {
+        if log == string(get(runner(), "log")) {
+            return Ok(Object::new());
+        }
+        let refusal = string(get(runner(), "refusal"));
+        Err(Error::Runtime(
+            refusal.replace("<name>", &case.fields().name),
+        ))
+    }
+
+    fn constants(&self, _case: &Case) -> Result<Object, Error> {
+        Ok(object(get(runner(), "constants")).clone())
+    }
+
+    fn replays(&self, _case: &Case) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    fn replay_traces(&self) -> u64 {
+        0
+    }
+
+    fn replay_actions(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn samples(&self) -> String {
+        "0".to_owned()
+    }
+
+    fn witnesses(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+fn typecheck(name: &str) -> Case {
+    let mut fields = CaseFields::new(name);
+    fields.command = Command::Typecheck;
+    Case::try_from(fields).expect("a typecheck case validates")
+}
+
+fn flag(value: &Value) -> bool {
+    match value {
+        Value::Bool(flag) => *flag,
+        other => panic!("{other:?} is no boolean"),
+    }
+}
+
+struct Set {
+    found: Result<Outcomes, Error>,
+    reads: Reads,
+    written: BTreeMap<String, Vec<u8>>,
+}
+
+/// `judged_set` makes the row's files below `root` and calls `judge_cases` on the row's registry,
+/// record, revision, cases in the row's order, pin mode, shard, listing and working directory.
+fn judged_set(row: &Object, root: &Path) -> Set {
+    let written = made(root, get(row, "files"));
+    let registry = filled_value(get(row, "registry"), root);
+    let record = filled_value(get(row, "record"), root);
+    let listing = object(get(object(get(row, "models")), "listing"));
+    let cases: Vec<Case> = array(get(row, "cases"))
+        .iter()
+        .map(|name| typecheck(string(name)))
+        .collect();
+    let cases: Vec<&Case> = cases.iter().collect();
+    let run = match get(row, "shard") {
+        Value::Null => None,
+        shard => Some((number(get(object(shard), "index")), run_of(object(shard)))),
+    };
+    let revision = match get(row, "revision") {
+        Value::Null => None,
+        revision => Some(Text::from(string(revision))),
+    };
+    let pinned = if flag(get(row, "pinned")) {
+        Pinned::Checked
+    } else {
+        Pinned::Unchecked
+    };
+    let directory = PathBuf::from(filled(string(get(row, "cwd")), root));
+    let mut reads = Reads::new();
+    let found = judge_cases(
+        &Made,
+        (object(&registry), string(get(row, "registry_digest"))),
+        &root.join("evidence"),
+        object(&record),
+        revision.as_ref(),
+        &cases,
+        pinned,
+        run.as_ref().map(|(index, run)| (*index, run)),
+        Ok(listing),
+        &directory,
+        &mut reads,
+    );
+    Set {
+        found,
+        reads,
+        written,
+    }
+}
+
+fn returned(outcomes: &Outcomes) -> Value {
+    members(vec![
+        ("bounds", Value::Object(outcomes.bounds().clone())),
+        ("logs", outcomes.logs().map_or(Value::Null, text_value)),
+    ])
+}
+
+fn replay_set(row: &Object) {
+    let label = format!(
+        "{} ({})",
+        string(get(row, "change")),
+        string(get(row, "case"))
+    );
+    let scratch = Scratch::new("judge-quint-results");
+    let root = scratch.0.as_path();
+    let Set {
+        found,
+        reads,
+        written,
+    } = judged_set(row, root);
+    if let Some(library) = library(row) {
+        let wanted = filled_value(get(library, "raised"), root);
+        match found {
+            Err(error) => assert_eq!(raised(&error), wanted, "{label}"),
+            Ok(outcomes) => panic!("{label}: {outcomes:?} for the library's refusal"),
+        }
+        assert_eq!(reads, reads_of(get(library, "reads"), &written), "{label}");
+        return;
+    }
+    assert_eq!(reads, reads_of(get(row, "reads"), &written), "{label}");
+    match (found, row.get("returned")) {
+        (Ok(outcomes), Some(wanted)) => {
+            assert_eq!(returned(&outcomes), filled_value(wanted, root), "{label}");
+        }
+        (Err(error), None) => {
+            let script = filled_value(get(row, "raised"), root);
+            compared(difference(row), &raised(&error), &script, &label);
+        }
+        (found, _) => panic!("{label}: {found:?} where the script ends otherwise"),
+    }
+}
+
+fn results_replayed(step: &str) {
+    let found: Vec<&Object> = result_rows()
+        .filter(|row| self::step(row) == step)
+        .collect();
+    assert!(!found.is_empty(), "no row holds step {step}");
+    for row in found {
+        replay_set(row);
+    }
+}
+
+#[test]
+fn a_credited_case_set_returns_each_cases_bounds_in_name_order_and_a_shards_log_digest() {
+    results_replayed("pass");
+}
+
+#[test]
+fn a_results_record_the_reader_refuses_is_a_tool_failure() {
+    results_replayed("1");
+}
+
+#[test]
+fn results_of_another_revision_than_the_judged_one_are_a_tool_failure() {
+    results_replayed("2");
+}
+
+#[test]
+fn a_shards_results_of_another_run_attempt_or_kind_are_a_tool_failure() {
+    results_replayed("3");
+}
+
+#[test]
+fn a_host_shards_start_outside_its_runs_window_is_a_tool_failure() {
+    results_replayed("4");
+}
+
+#[test]
+fn a_record_that_names_a_failure_is_a_mismatch() {
+    results_replayed("5");
+}
+
+#[test]
+fn a_record_whose_complete_is_not_true_is_a_mismatch() {
+    results_replayed("6");
+}
+
+#[test]
+fn a_record_of_a_dirty_worktree_is_a_mismatch() {
+    results_replayed("7");
+}
+
+#[test]
+fn a_runtime_without_the_declared_java_version_is_a_tool_failure() {
+    results_replayed("8");
+}
+
+#[test]
+fn another_quint_version_is_a_tool_failure() {
+    results_replayed("9");
+}
+
+#[test]
+fn results_that_miss_add_or_repeat_a_case_are_a_tool_failure() {
+    results_replayed("10");
+}
+
+#[test]
+fn the_first_case_in_name_order_whose_pin_or_result_fails_decides() {
+    results_replayed("11");
+}
+
+#[test]
+fn each_results_row_ends_at_its_steps_lines_with_a_stated_difference_or_none() {
+    let source = include_str!("cases_tests.rs");
+    for (listed, first, last, count) in RESULT_STEPS {
+        let held: Vec<&Object> = result_rows().filter(|row| step(row) == listed).collect();
+        assert_eq!(held.len(), count, "the rows of step {listed}");
+        let call = format!("\n    results_replayed({listed:?});\n");
+        assert_eq!(
+            source.matches(&call).count(),
+            1,
+            "the cases that call {call}"
+        );
+        for row in held {
+            let label = json::line(&Value::Object(row.clone()));
+            match (listed, get(row, "line")) {
+                ("pass", Value::Null) => assert!(row.get("returned").is_some(), "{label}"),
+                (_, line) => {
+                    let line = number(line);
+                    assert!((first..=last).contains(&line), "{label}");
+                    assert!(row.get("raised").is_some(), "{label}");
+                }
+            }
+            let difference = difference(row);
+            assert!(
+                matches!(difference, None | Some("words" | "read" | "attribute")),
+                "{label}"
+            );
+            assert_eq!(
+                library(row).is_some(),
+                difference == Some("read"),
+                "{label}"
+            );
+        }
+    }
+    let total: usize = RESULT_STEPS.iter().map(|(_, _, _, count)| count).sum();
+    assert_eq!(result_rows().count(), total);
+}
+
+#[test]
+fn the_results_document_names_its_commit_release_program_blobs_and_runner() {
+    let head = object(get(&RESULTS_DOCUMENT, "recorded"));
+    let commit = string(get(head, "commit"));
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "{commit}"
+    );
+    assert!(string(get(head, "python")).starts_with("3.9."));
+    assert!(string(get(head, "command")).contains(commit));
+    let blobs: Vec<String> = object(get(head, "blobs"))
+        .iter()
+        .map(|(path, _)| path.to_string())
+        .collect();
+    assert_eq!(
+        blobs,
+        ["scripts/judge-quint.py", "verification/quint/expected.json"]
+    );
+    assert_eq!(
+        get(head, "blobs"),
+        get(object(get(&DOCUMENT, "recorded")), "blobs"),
+        "both documents record one blob of the script"
+    );
+    let program = string(get(head, "program"));
+    for key in ["model", "model_name", "log", "constants", "refusal"] {
+        get(runner(), key);
+    }
+    assert!(
+        program.contains("class Runner"),
+        "the program holds its runner"
+    );
+}
+
+/// A passing TLC case's check reads its pin's `distinct`, so a pin of another type than an object
+/// or a null is `Error::Type` for that case alone; for a typecheck the pin is unread.
+#[test]
+fn a_pin_that_is_no_object_is_a_type_error_for_a_passing_tlc_case_alone() {
+    let mut fields = CaseFields::new("counted");
+    fields.invariant = Some("Safe".to_owned());
+    let tlc = Case::try_from(fields.clone()).expect("a TLC case validates");
+    fields.expected = Expected::Violation;
+    let violation = Case::try_from(fields).expect("a violation validates");
+    let listed = Value::Array(Vec::new());
+    assert!(matches!(pin_of(&tlc, &listed), Err(Error::Type(_))));
+    assert!(matches!(pin_of(&violation, &listed), Ok(None)));
+    assert!(matches!(pin_of(&typecheck("made"), &listed), Ok(None)));
+    assert!(matches!(pin_of(&tlc, &Value::Null), Ok(None)));
+    let entry = Value::Object(Object::new());
+    assert!(matches!(pin_of(&tlc, &entry), Ok(Some(_))));
 }

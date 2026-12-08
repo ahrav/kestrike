@@ -504,13 +504,6 @@ class JudgeQuint(unittest.TestCase):
         self.assertIn("absent.rs", report["reason"])
         self.assertEqual(receipt["executions"], 0)
 
-    def test_receipt_revision_must_equal_the_runner_revision(self):
-        self.write()
-        report, receipt = judge_quint.derive(self.evidence, "1" * 40)
-        self.assertEqual(report["code"], judge_quint.TOOL_FAILURE)
-        self.assertIn("runner revision", report["reason"])
-        self.assertEqual(receipt["executions"], 0)
-
     def write(self):
         (self.evidence / "identity.json").write_text(json.dumps(self.identity))
         (self.evidence / "pins.txt").write_text("- quint\n")
@@ -567,19 +560,6 @@ class JudgeQuint(unittest.TestCase):
             self.assertIn(name, join[0])
         self.assertEqual(receipt["inputs"]["report.json"], hashlib.sha256((self.evidence / "report.json").read_bytes()).hexdigest())
 
-    def test_a_missing_or_repeated_case_is_a_tool_failure(self):
-        del self.results["safety"]
-        self.refused(judge_quint.TOOL_FAILURE, "miss ['safety']")
-        self.setUp()
-        self.write()
-        repeated = list(self.results.values()) + [self.results["progress"]]
-        (self.evidence / "results.json").write_text(json.dumps({"quint": self.version, "runtime": self.runtime, "results": repeated,
-                                                                "complete": True, "failure": None, "dirty": [], "revision": "0" * 40}))
-        result = subprocess.run([sys.executable, str(SCRIPT), "judge", "--evidence", str(self.evidence), "--revision", "0" * 40],
-                                capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, judge_quint.TOOL_FAILURE)
-        self.assertIn("repeat a case", json.loads((self.evidence / "report.json").read_text())["reason"])
-
     def test_a_model_changed_since_the_identity_is_drift(self):
         self.assertIn("quint/session.qnt", self.identity["models"])
         self.identity["models"]["quint/session.qnt"] = "0" * 64
@@ -593,16 +573,6 @@ class JudgeQuint(unittest.TestCase):
                 self.refused(judge_quint.INCOMPLETE, "interrupted")
                 receipt = json.loads((self.evidence / "receipt.json").read_text())
                 self.assertEqual(receipt["completion"], "timeout")
-
-    def test_an_incomplete_failed_or_edited_runner_record_is_a_mismatch(self):
-        self.complete = False
-        self.refused(judge_quint.MISMATCH, "is incomplete")
-        self.setUp()
-        self.failure = {"case": "safety", "reason": "x"}
-        self.refused(judge_quint.MISMATCH, "names a failure")
-        self.setUp()
-        self.dirty = [" M crates/kestrike/src/net/session.rs"]
-        self.refused(judge_quint.MISMATCH, "modified tracked files")
 
     def test_a_runner_exit_without_a_recorded_case_failure_is_a_tool_failure(self):
         for code, results in ((2, False), (1, False), (1, True)):
@@ -620,17 +590,6 @@ class JudgeQuint(unittest.TestCase):
                 self.assertIn(f"exited {code} before recording a case outcome", report["reason"])
                 receipt = json.loads((self.evidence / "receipt.json").read_text())
                 self.assertEqual((receipt["completion"], receipt["executions"]), ("tool failure", 0))
-
-    def test_a_runner_under_another_jdk_or_quint_is_drift(self):
-        self.runtime = 'openjdk version "17.0.1"\n'
-        self.refused(judge_quint.TOOL_FAILURE, "ran under")
-        self.setUp()
-        self.version = "0.32.0"
-        self.refused(judge_quint.TOOL_FAILURE, "ran quint")
-
-    def test_an_extra_result_is_a_tool_failure(self):
-        self.results["extra"] = {**self.results["safety"], "case": "extra"}
-        self.refused(judge_quint.TOOL_FAILURE, "add ['extra']")
 
     def test_missing_evidence_files_are_tool_failures(self):
         for name in ("quint.argv", "quint.exit", "results.json", "identity.json"):
@@ -694,16 +653,6 @@ class JudgeQuint(unittest.TestCase):
         self.results["simulation"]["lengths"]["average"] = float("inf")
         self.refused(judge_quint.TOOL_FAILURE, "malformed evidence: simulation records an average trace length of inf")
         self.assertNotIn("Infinity", (self.evidence / "receipt.json").read_text())
-
-    def test_a_repeated_name_in_an_evidence_file_is_a_tool_failure(self):
-        self.write()
-        results = self.evidence / "results.json"
-        text = results.read_text()
-        self.assertTrue(text.startswith('{"quint": '))
-        results.write_text('{"quint": "0.0.0", ' + text[1:])
-        report, receipt = judge_quint.derive(self.evidence, "0" * 40)
-        self.assertEqual((report["code"], receipt["executions"]), (judge_quint.TOOL_FAILURE, 0))
-        self.assertIn("the object repeats ['quint']", report["reason"])
 
     def test_an_unresolvable_path_is_a_tool_failure(self):
         self.write()
@@ -1385,10 +1334,6 @@ class ShardJoin:
         self.assertEqual((report["shards"], receipt["tool"]["provenance"]), ({}, []))
         self.assertEqual(receipt["inputs"]["quint-shards.json"], judge_quint.sha256(self.evidence / "quint-shards.json"))
 
-    def test_artifact_named_for_this_attempt_cannot_supply_an_older_result(self):
-        self.edit("results.json", lambda results: results.update(run_members(self.ANOTHER)))
-        self.assert_refused("results record another run or attempt")
-
     def test_an_identity_record_or_a_directory_of_another_run_of_this_kind_is_refused(self):
         """A shard whose identity record names another run of the join's kind, and one whose directory does, are
         refused: the join holds each to the run it reads."""
@@ -1419,27 +1364,6 @@ class ShardJoin:
         self.edit("results.json", lambda results: results.update(run_members(self.RUN)))
         self.assert_credited()
 
-    def test_a_record_that_names_a_run_of_each_kind_is_refused(self):
-        """A shard's identity record and its results record name the join's run and no other: a record that holds the
-        join's run beside a run of the other kind is of neither kind."""
-        beside = {"host": self.FOREIGN} if hosted(self.FOREIGN) else {"ci": self.FOREIGN}
-        kept = (self.shards[1] / "identity.json").read_text()
-        self.edit("identity.json", lambda record: record["shard"].update(beside))
-        self.assert_refused("Quint shard 1 records another shard, run or attempt")
-        (self.shards[1] / "identity.json").write_text(kept)
-        self.assert_credited()
-        self.edit("results.json", lambda results: results.update(beside))
-        self.assert_refused("Quint shard 1's results record another run or attempt")
-
-    def test_a_shard_run_at_another_revision_is_refused(self):
-        """Both shards of a join ran at the revision the join judges, so two shards of one run at two commits join
-        at neither commit."""
-        ran, other = self.revision, "e" * 40
-        self.edit("results.json", lambda results: results.update(revision=other))
-        self.assert_refused(f"runner revision {other!r} differs from receipt revision {ran!r}")
-        self.revision = other
-        self.assert_refused(f"runner revision {ran!r} differs from receipt revision {other!r}")
-
     def test_a_join_under_no_one_run_writes_the_lanes_refused_receipt(self):
         """A join whose environment names no run, a run of each kind, a host run's name in the CI variables or a
         number in the host variable judges no shard: its receipt is the lane's refusal and names no host run."""
@@ -1455,22 +1379,6 @@ class ShardJoin:
                 self.assertIn(reason, report["reason"])
                 self.assertNotIn("host", receipt)
                 self.assertEqual((receipt["executions"], receipt["executed"]), (0, []))
-
-    def test_duplicate_outcome_does_not_satisfy_the_declared_shard(self):
-        path = self.shards[1] / "results.json"
-        result = json.loads(path.read_text())
-        result["results"] += result["results"]
-        self.write(path, result)
-        self.assert_refused("repeat a case")
-
-    def test_false_argv_and_bad_raw_coverage_both_refuse(self):
-        path = self.shards[1] / "quint.argv"
-        original = path.read_text()
-        path.write_text(original.replace(self.chosen[1], self.chosen[0]))
-        self.assert_refused("runner command differs")
-        path.write_text(original)
-        (self.shards[1] / "quint" / self.chosen[1] / "quint.log").write_text("no outcome\n")
-        self.assert_refused("raw evidence refused")
 
     def test_a_shard_artifact_off_its_layout_or_with_unusable_producer_paths_is_refused(self):
         """The join reads a shard's files only where the downloaded artifact holds them and compares the shard's
@@ -1527,64 +1435,10 @@ class QuintShards(ShardJoin, unittest.TestCase):
     RUN, ANOTHER, FOREIGN = GITHUB_RUN, {**GITHUB_RUN, "GITHUB_RUN_ATTEMPT": "2"}, HOST_RUN
     RECEIPT = {"ci": {**GITHUB_RUN, "GITHUB_JOB": "quint"}}
 
-    def test_a_github_shard_is_held_to_no_start_no_registry_and_no_host_member(self):
-        """A GitHub shard's evidence keeps the form it had before a host run had a name: its results record needs no
-        `host` member, and the join reads no start from it and no registry digest from its identity record."""
-        def earlier(results):
-            del results["host"]
-            results["date"] = "1999-01-01T00:00:00+00:00"
-
-        self.edit("results.json", earlier)
-        self.assert_credited()
-        self.edit("results.json", lambda results: results.pop("date"))
-        self.edit("identity.json", lambda record: record["shard"].update(registry="0" * 64))
-        self.assert_credited()
-
-
 class HostQuintShards(ShardJoin, unittest.TestCase):
     """A join under a host run's name."""
     RUN, ANOTHER, FOREIGN = HOST_RUN, {"QUINT_HOST_RUN": "host-20261204T112307Z-00000000"}, GITHUB_RUN
     RECEIPT = {"ci": {"GITHUB_RUN_ID": None, "GITHUB_RUN_ATTEMPT": None, "GITHUB_JOB": None}, "host": HOST_RUN}
-
-    def test_a_host_shard_whose_results_hold_no_host_member_is_refused(self):
-        self.edit("results.json", lambda results: results.pop("host"))
-        self.assert_refused("Quint shard 1's results record another run or attempt")
-
-    def test_a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused(self):
-        """The join holds the start each host shard's runner recorded to the second the run's name states: no more
-        than the five-minute clock slack ahead of it, and no later than the lane's 360-minute deadline and the
-        slack behind it. A shard run again under a kept name, or a second shard a day behind the first, starts
-        outside that window."""
-        slack, deadline = datetime.timedelta(minutes=5), datetime.timedelta(minutes=360)
-        second = datetime.timedelta(seconds=1)
-        outside = "Quint shard 1's runner started at"
-        rows = [
-            ("the earliest start", MINTED - slack, None),
-            ("a second ahead of the earliest start", MINTED - slack - second, outside),
-            ("the latest start", MINTED + deadline + slack, None),
-            ("a second behind the latest start", MINTED + deadline + slack + second, outside),
-            ("a day behind the name", MINTED + datetime.timedelta(days=1), outside),
-            ("the same instant at another offset",
-             (MINTED + second).astimezone(datetime.timezone(datetime.timedelta(hours=5, minutes=30))), None),
-        ]
-        for name, start, reason in rows:
-            with self.subTest(name):
-                self.edit("results.json", lambda results: results.update(date=start.isoformat()))
-                if reason is None:
-                    self.assert_credited()
-                else:
-                    self.assert_refused(reason)
-
-    def test_a_host_shard_whose_results_state_no_start_with_an_offset_is_refused(self):
-        rows = {"a time without an offset": "2026-12-04T11:24:07", "a word": "yesterday", "a number": 1796383447,
-                "a null": None, "a list": ["2026-12-04T11:24:07+00:00"]}
-        for name, date in rows.items():
-            with self.subTest(name):
-                self.edit("results.json", lambda results: results.update(date=date))
-                self.assert_refused("Quint shard 1's results record the start")
-        self.edit("results.json", lambda results: results.pop("date"))
-        self.assert_refused("Quint shard 1's results record the start")
-
 
 class ShardCommands(unittest.TestCase):
     """The commands a shard's lane and its operator run: `identity --shard`, `artifact --shard` and `host-run`."""

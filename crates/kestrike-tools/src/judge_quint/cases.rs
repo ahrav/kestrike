@@ -443,7 +443,7 @@ fn path_of(text: &Text) -> Result<PathBuf, Error> {
 /// `pin_of` gives [`check_result`] the case's entry of the registry's `cases` map: `Some` for an
 /// object and `None` for a null. For a pin of another type it returns [`Error::Type`] where the
 /// case is a passing TLC case, whose check reads the pin's `distinct`, and `None` otherwise.
-fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Object>, Error> {
+pub(super) fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Object>, Error> {
     let fields = case.fields();
     match pin {
         Value::Object(pin) => Ok(Some(pin)),
