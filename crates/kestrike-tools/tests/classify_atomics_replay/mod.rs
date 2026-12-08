@@ -386,6 +386,28 @@ fn ran(top: &Path, place: &Path) -> (i32, Vec<u8>, Vec<u8>) {
     (code, read(&out), read(&err))
 }
 
+/// `planted` writes the base's files with `files` over them under the new directory `top` and returns
+/// each file written by its path from `top`, with its bytes.
+fn planted(
+    top: &Path,
+    base: &[(String, String)],
+    files: &[(String, String)],
+) -> BTreeMap<String, Vec<u8>> {
+    let mut written = BTreeMap::new();
+    for (path, content) in base.iter().chain(files) {
+        written.insert(path.clone(), content.clone().into_bytes());
+    }
+    for (path, content) in &written {
+        let file = top.join(path);
+        fs::create_dir_all(file.parent().expect("a file lies in a directory"))
+            .expect("the tree's directory is made");
+        File::create_new(&file)
+            .and_then(|mut file| file.write_all(content))
+            .expect("the tree's file is written");
+    }
+    written
+}
+
 /// `replayed` writes the base's files with the row's files over them into a new tree, runs the
 /// check with that tree as its top, and compares the run with the row.
 ///
@@ -397,18 +419,7 @@ fn ran(top: &Path, place: &Path) -> (i32, Vec<u8>, Vec<u8>) {
 fn replayed(base: &[(String, String)], row: &Row) -> Result<(), String> {
     let scratch = Scratch::new();
     let top = scratch.0.join("tree");
-    let mut written = BTreeMap::new();
-    for (path, content) in base.iter().chain(&row.files) {
-        written.insert(path.clone(), content.clone().into_bytes());
-    }
-    for (path, content) in &written {
-        let file = top.join(path);
-        fs::create_dir_all(file.parent().expect("a file lies in a directory"))
-            .expect("the tree's directory is made");
-        File::create_new(&file)
-            .and_then(|mut file| file.write_all(content))
-            .expect("the tree's file is written");
-    }
+    let written = planted(&top, base, &row.files);
     let (exit, stdout, stderr) = ran(&top, &scratch.0);
     let differs = |what: &str, recorded: &str, given: &[u8]| {
         format!(
@@ -456,7 +467,45 @@ fn each_recorded_run_of_check_replays_on_the_tools_binary() {
         assert_eq!(replayed(&corpus.base, row), Ok(()));
         ran += 1;
     }
-    assert_eq!((ran, corpus.rows.len()), (30, 30));
+    assert_eq!((ran, corpus.rows.len()), (37, 37));
+}
+
+/// A record whose job is a list ends the check: the binary writes no document, names the job in one
+/// line of standard error and exits 1. The control arm is the recorded row of the same tree with the
+/// job as a text, which replays with exit 0.
+#[test]
+fn a_record_whose_job_is_a_list_ends_the_check_with_exit_1() {
+    let corpus = recorded();
+    let row = corpus
+        .rows
+        .iter()
+        .find(|row| row.name == "a covered surface whose witness asserts what it observes")
+        .expect("the corpus holds the row");
+    assert_eq!((replayed(&corpus.base, row), row.exit), (Ok(()), 0));
+    let mut files = row.files.clone();
+    let catalog = files
+        .iter_mut()
+        .find(|(path, _)| path == "verification/obligations.json")
+        .expect("the row holds its catalog");
+    let listed = catalog
+        .1
+        .replacen("\"job\": \"workspace\"", "\"job\": [\"workspace\"]", 1);
+    assert_ne!(listed, catalog.1);
+    catalog.1 = listed;
+    let scratch = Scratch::new();
+    let top = scratch.0.join("tree");
+    planted(&top, &corpus.base, &files);
+    let (exit, stdout, stderr) = ran(&top, &scratch.0);
+    assert_eq!(
+        (exit, stdout, String::from_utf8_lossy(&stderr).into_owned()),
+        (
+            1,
+            Vec::new(),
+            "classify-atomics: surface 'storage/gate word': the witness reader failed: the job \
+             ['workspace'] is a list or an object\n"
+                .to_owned()
+        )
+    );
 }
 
 /// `sealed` gives the corpus the digest of its own base and rows, so a changed corpus passes the

@@ -152,14 +152,23 @@ pub(super) fn witness(top: &Path, test: &Value, job: Option<&Value>) -> Result<W
     {
         return Ok(Witness::Unread);
     }
+    if let Some(job @ (Value::Array(_) | Value::Object(_))) = job {
+        return Err(End::Witness(format!(
+            "the job {} is a list or an object",
+            crate::python::repr(job)
+        )));
+    }
     let Value::String(test) = test else {
         return Err(End::Witness(format!(
             "the witness test {} is no text",
             crate::python::repr(test)
         )));
     };
-    let test = super::scan::unpaired(test);
-    crate::control_text::control_text(top, &test, OsStr::new("*"))
+    // A name that holds a lone surrogate is the name of no item of a UTF-8 source.
+    let Some(test) = test.to_str() else {
+        return Ok(Witness::Text(String::new()));
+    };
+    crate::control_text::control_text(top, test, OsStr::new("*"))
         .map(Witness::Text)
         .map_err(|error| End::Witness(error.to_string()))
 }

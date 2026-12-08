@@ -114,6 +114,27 @@ fn an_end_of_the_judgment_writes_one_line_and_returns_1() {
     );
 }
 
+/// The witness reader ends for a job that is a list or an object, whatever the test, and reads the sources
+/// for a job that is a text, which hold no item of this name.
+#[test]
+fn a_job_that_is_a_list_or_an_object_ends_the_witness_reader() {
+    use crate::classify_atomics::{End, Witness};
+
+    let test = Value::String("no_such_witness_test".into());
+    for job in [
+        Value::Array(Vec::new()),
+        Value::Object(crate::json::Object::new()),
+    ] {
+        let ended = super::witness(&top(), &test, Some(&job));
+        assert!(
+            matches!(&ended, Err(End::Witness(reason)) if reason.ends_with(" is a list or an object")),
+            "{job:?}"
+        );
+    }
+    let read = super::witness(&top(), &test, Some(&Value::String("workspace".into())));
+    assert!(matches!(read, Ok(Witness::Text(text)) if text.is_empty()));
+}
+
 #[test]
 fn a_failed_write_returns_120() {
     let args = [OsString::from("check")];
