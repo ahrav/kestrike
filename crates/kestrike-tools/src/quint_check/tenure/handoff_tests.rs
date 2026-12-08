@@ -376,8 +376,14 @@ fn handoff_cases_builds_from_the_tables_it_is_given() {
         MUTANTS.iter().find(crate_s).unwrap().replacements()[0],
         ON_READ_EDITS[0]
     );
+    let confirmed = CONFIRMED.replace("rec.e == q.n + 1))\n", "rec.e == q.n))\n");
+    assert_ne!(confirmed, CONFIRMED);
     assert_eq!(
-        (f[6].mutations.len(), f[6].mutations[0].clone()),
-        (3, edit("model", "edit"))
+        f[6].mutations,
+        [
+            edit("model", "edit"),
+            edit(ON_READ.0, ON_READ.1),
+            (CONFIRMED.to_owned(), confirmed),
+        ]
     );
 }
