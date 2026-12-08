@@ -715,6 +715,33 @@ fn shown(bytes: &[u8]) -> String {
     format!("{cut:?}")
 }
 
+/// `descriptor` writes `<descriptor>` in the place of the number behind each `Is a directory: ` of
+/// `text`: the number is the descriptor the opening process got, which differs between the
+/// recording script and the test executable.
+fn descriptor(text: &[u8]) -> Vec<u8> {
+    const WORDS: &[u8] = b"Is a directory: ";
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        if text[at..].starts_with(WORDS) {
+            out.extend_from_slice(WORDS);
+            at += WORDS.len();
+            let digits = text[at..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            if digits > 0 {
+                out.extend_from_slice(b"<descriptor>");
+                at += digits;
+            }
+            continue;
+        }
+        out.push(text[at]);
+        at += 1;
+    }
+    out
+}
+
 impl Outcome {
     /// `differs` lists each difference between this outcome and `row`: a stream that is not the
     /// recorded text as `adapt` gives it, another exit code, and an entry below the tree that the
@@ -734,7 +761,7 @@ impl Outcome {
         ];
         for (part, key, gave) in streams {
             match adapt(row, part, tree.fill(text_of(row, key)), gave) {
-                Ok(owed) if owed.as_bytes() == gave.as_slice() => {}
+                Ok(owed) if descriptor(owed.as_bytes()) == descriptor(gave) => {}
                 Ok(owed) => found.push(format!(
                     "{key}: owed {}, gave {}",
                     shown(owed.as_bytes()),

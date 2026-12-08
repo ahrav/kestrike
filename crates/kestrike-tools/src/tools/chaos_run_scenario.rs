@@ -15,9 +15,9 @@ mod harness {
 
     use super::NAME;
     use crate::chaos_harness::{Judge, Start, run_scenario};
+    use crate::judges;
     use crate::process::ignore_file_size_signal;
     use crate::stream::emit;
-    use crate::judges;
 
     /// `run` ignores SIGXFSZ, as the script's interpreter does, so a write past the soft file size
     /// limit fails with `EFBIG`. The harness starts each campaign command and each judge with the
