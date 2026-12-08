@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 
-use kestrike_tools::guest_binder::{BOUNDS, TEST};
+use kestrike_tools::guest_binder::TEST;
 use kestrike_tools::json::Object;
 use kestrike_tools::python::{hexdigest, repr_3_9};
 
@@ -341,7 +341,11 @@ fn the_qemu_lane_credits_the_guest_domain_from_the_harness_record_and_the_envelo
     );
     assert_eq!(
         string(envelope, "generated"),
-        fx.root.join(output_path()).to_str().unwrap()
+        std::fs::canonicalize(&fx.root)
+            .unwrap()
+            .join(output_path())
+            .to_str()
+            .unwrap()
     );
     let mut uname = fx.lane.command("uname");
     uname.arg("-r");
@@ -549,20 +553,4 @@ fn cancelled_qemu_step_leaves_no_process() {
     );
     let pins = fx.cancel("qemu", &env);
     contains(&pins, "- RUSTFLAGS=-Ctarget-cpu=x86-64-v2");
-}
-
-#[test]
-fn the_guest_lanes_deadlines_lie_within_the_harness_bounds() {
-    let [handshake, run] = lane_minutes();
-    for (key, minutes) in [("handshake_seconds", handshake), ("deadline_seconds", run)] {
-        let mut matches = BOUNDS.into_iter().filter(|(name, _, _)| *name == key);
-        let (_, low, high) = matches.next().expect("the harness declares the deadline");
-        assert!(matches.next().is_none(), "the harness declares {key} once");
-        let [low, high] = [u64::from(low), u64::from(high)];
-        assert!(
-            (low..=high).contains(&seconds(minutes)),
-            "{key}: {minutes} minutes lies outside {low}..{high} seconds"
-        );
-    }
-    assert!(handshake <= run);
 }

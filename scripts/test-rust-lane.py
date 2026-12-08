@@ -36,7 +36,6 @@ import time
 import unittest
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/agent-checks.yml"

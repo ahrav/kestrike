@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fmt::Write;
+use std::os::unix::fs::PermissionsExt;
 
 use kestrike_tools::{python::hexdigest, qualified_envelope};
 
@@ -135,26 +136,33 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
     if case != Case::MissingRuntime {
         fx.write(RUNTIME, ARCHIVE);
     }
+    if case == Case::RefusedEnvelope {
+        std::fs::set_permissions(fx.lane.path(RUNTIME), std::fs::Permissions::from_mode(0))
+            .unwrap();
+    }
+    if case == Case::UnmeasuredThirdBuild {
+        let measurement = "top/verification/asan/measurement.json";
+        let Value::Object(mut record) = parsed(&fx.lane.read(measurement)) else {
+            panic!("the ASan measurement is an object");
+        };
+        assert!(record.remove("build_failover_seconds").is_some());
+        let (parent, name) = fx
+            .lane
+            .tree()
+            .parent(Path::new(measurement), false)
+            .unwrap();
+        parent
+            .replace(&name, json::line(&Value::Object(record)).as_bytes())
+            .unwrap();
+    }
     suite(fx, case);
     symbolizer(fx, case != Case::UnusableSymbolizer);
-    let third = if case == Case::UnmeasuredThirdBuild {
-        "unmeasured"
-    } else {
-        "17"
-    };
-    let envelope = if case == Case::RefusedEnvelope {
-        "refused"
-    } else {
-        ""
-    };
     let code = match case {
         Case::CutRun => "143",
         Case::FailedControl => "101",
         _ => "0",
     };
-    let env: [(&str, OsString); 11] = [
-        ("STUB_ASAN_MINUTES", third.into()),
-        ("STUB_ASAN_ENVELOPE", envelope.into()),
+    let env: [(&str, OsString); 9] = [
         ("STUB_LIST", fx.lane.path("stub-list.txt").into()),
         ("STUB_IGNORED", fx.lane.path("stub-ignored.txt").into()),
         ("STUB_RUN", fx.lane.path("stub-run.txt").into()),
@@ -306,7 +314,7 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
         [
             ["build", "63m"],
             ["build-net", "63m"],
-            ["build-failover", "17m"]
+            ["build-failover", "21m"]
         ],
         "{}",
         lane.stdout

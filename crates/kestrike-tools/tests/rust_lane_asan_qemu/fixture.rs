@@ -56,19 +56,7 @@ impl Fixture {
                 .unwrap_or_else(|error| panic!("{}: {error}", to.display()));
         }
         let launcher = format!(
-            concat!(
-                "#!/usr/bin/env bash\nset -eu\n",
-                "case \"${{1:-}} ${{2:-}}\" in\n",
-                "  'qualified-envelope minutes')\n",
-                "    case ${{STUB_ASAN_MINUTES:-}} in\n",
-                "      unmeasured) echo 'qualified-envelope: the measurement lacks build_failover_seconds: the build-failover step is unmeasured and has no deadline' >&2; exit 1 ;;\n",
-                "      17) echo 17; exit 0 ;;\n",
-                "    esac ;;\n",
-                "  'qualified-envelope asan')\n",
-                "    if [ \"${{STUB_ASAN_ENVELOPE:-}}\" = refused ]; then echo 'qualified-envelope: a stub refusal' >&2; exit 1; fi ;;\n",
-                "esac\n",
-                "exec {} \"$(pwd -P)\" \"$@\"\n",
-            ),
+            "#!/usr/bin/env bash\nset -eu\ntop=$(cd -P -- \"${{BASH_SOURCE[0]%/*}}/..\" && pwd -P)\nexec {} \"$top\" \"$@\"\n",
             shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
         );
         new_file(&root.join("scripts/tool.sh"), launcher.as_bytes());
