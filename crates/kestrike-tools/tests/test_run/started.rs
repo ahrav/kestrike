@@ -382,30 +382,6 @@ fn the_replay_refuses_a_row_whose_recorded_member_differs() {
     replayed_query(&state, key);
 }
 
-/// `git` runs Git in the checkout with `words` and returns whether it exited 0 and its trimmed
-/// standard output.
-fn git(words: &[&str]) -> (bool, String) {
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(top())
-        .args(words)
-        .stdin(Stdio::null());
-    let done = bounded(command, LIMIT);
-    (
-        done.status.success(),
-        String::from_utf8_lossy(&done.stdout).trim().to_owned(),
-    )
-}
-
-/// `truncated` holds where the checkout is a shallow repository whose object store lacks the
-/// commit `commit`. A checkout with its whole history is no shallow repository, so `truncated` is
-/// false there for every commit.
-fn truncated(commit: &str) -> bool {
-    git(&["rev-parse", "--is-shallow-repository"]) == (true, "true".to_owned())
-        && !git(&["cat-file", "-e", &format!("{commit}^{{commit}}")]).0
-}
-
 /// `provenance` accepts `HEAD` or any ancestor of `HEAD` as `commit`, provided that, when `blob`
 /// is `Some(id)`, `commit` has blob `id` at `scripts/reproduce-test.py`.
 ///
@@ -414,6 +390,19 @@ fn truncated(commit: &str) -> bool {
 /// `provenance` returns its own message where the ancestry check fails, and on a failed blob lookup
 /// or a mismatch a message with the path, Git's trimmed stdout and the expected blob id.
 fn provenance(commit: &str, blob: Option<&str>) -> Result<(), String> {
+    let git = |words: &[&str]| {
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(top())
+            .args(words)
+            .stdin(Stdio::null());
+        let done = bounded(command, LIMIT);
+        (
+            done.status.success(),
+            String::from_utf8_lossy(&done.stdout).trim().to_owned(),
+        )
+    };
     if !git(&["merge-base", "--is-ancestor", commit, "HEAD"]).0 {
         return Err(format!("{commit} is no ancestor of the checkout's head"));
     }
@@ -448,10 +437,6 @@ fn each_recorded_document_names_a_commit_of_the_history_and_the_script_s_blob_th
         let document = document(text);
         let head = object(document.get("recorded"));
         let commit = string(head.get("commit"));
-        if truncated(&commit) {
-            eprintln!("{commit}: left out, the shallow checkout holds no such commit");
-            continue;
-        }
         let blob = ["blobs", "loaded"]
             .iter()
             .find_map(|member| head.get(member))
