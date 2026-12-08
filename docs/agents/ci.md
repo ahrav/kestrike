@@ -1263,13 +1263,17 @@ script or the `source.blob` member of
 compares the tree's script with that member alone, so a change of both passes
 it with no run of the script, and the rule is one for review. Every other
 recorded document of the lane's library names the commit it was recorded at.
-Three rules have no case in the span: the tool `recovery-packages` judging a
-receipt the lane wrote; the mapping keys `nvme.bdf`, `eni.bdf`, `nvme.volume`
-and `eni.ipv4`, which the script and
-`crates/kestrike-tools/src/hardware_host/launch.rs` read, against the binder's
-`crates/kestrike/src/bind/mappings.rs`; and the scan for `print!` and
-`println!` in the modules of the cases the manifest declares, which keeps
-standard output for the libtest pass line. The FIS cases of
+One rule has no case in the span: the tool `recovery-packages` judging a
+receipt the lane wrote. Two rules of the gate that read product source stand
+as cases of the tools crate:
+`hardware_host::launch::tests::the_mappings_facts_read_the_keys_the_binder_writes`
+holds the mapping keys `nvme.bdf`, `eni.bdf`, `nvme.volume` and `eni.ipv4` of
+`crates/kestrike-tools/src/hardware_host/launch.rs` to the key lists of the
+binder's `crates/kestrike/src/bind/mappings.rs`, and
+`hardware_lane::manifest::tests::every_declared_case_keeps_stdout_for_the_libtest_witness`
+scans the module of each case the manifest declares for `print!` and
+`println!`, which keeps standard output for the libtest pass line; the script's
+own copy of the keys has no case. The FIS cases of
 `scripts/test-rust-lane.py` still call the script's `read_manifest` and
 `platform_refusal` through `bash scripts/rust-lane.sh fis`.
 

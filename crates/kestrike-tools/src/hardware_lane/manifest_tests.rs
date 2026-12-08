@@ -279,6 +279,97 @@ fn the_committed_manifest_gives_its_platform_rows_in_document_order() {
     );
 }
 
+/// The byte offsets in `source` of each `print!(` and `println!(` that no word character precedes, so
+/// `eprint!(` and `eprintln!(` are passed over. The scan reads the text as it stands, comments and
+/// string literals included.
+fn stdout_prints(source: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    for call in ["print!(", "println!("] {
+        for (at, _) in source.match_indices(call) {
+            let before = source[..at].chars().next_back();
+            if !before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                found.push(at);
+            }
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// The source file of `module`, a module path below the kernel crate's `src`: `a/b.rs` for `a::b`,
+/// and for a module `a::tests` with no file of its own the file of `a`.
+fn module_file(source: &Path, module: &str) -> PathBuf {
+    let parts: Vec<&str> = module.split("::").collect();
+    let file = |parts: &[&str]| source.join(parts.join("/")).with_extension("rs");
+    let own = file(&parts);
+    if !own.exists() && parts.last() == Some(&"tests") {
+        return file(&parts[..parts.len() - 1]);
+    }
+    own
+}
+
+fn members<'a>(value: &'a Value, what: &str) -> &'a Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("{what} is an object, not {other:?}"),
+    }
+}
+
+/// Under `--nocapture --test-threads=1` libtest writes `test ID ... `, then the test's standard
+/// output, then `ok`, and the lane counts that whole line as a case's pass witness. So the module of
+/// each case the committed manifest declares holds no `print!` and no `println!`: a case writes its
+/// lines to standard error.
+#[test]
+fn every_declared_case_keeps_stdout_for_the_libtest_witness() {
+    assert_eq!(
+        stdout_prints("print!(a); eprintln!(b);\nprintln!(c) x_print!(d)"),
+        [0, 25]
+    );
+    let manifest = fs::read_to_string(manifest_path(&top())).expect("the committed manifest reads");
+    let manifest = json::parse(&manifest).expect("the committed manifest is JSON");
+    let profiles = members(manifest_member(&manifest, "profiles"), "profiles");
+    let mut modules: Vec<String> = Vec::new();
+    for (name, profile) in profiles.iter() {
+        let roles = members(manifest_member(profile, "roles"), "a profile's roles");
+        for (_, role) in roles.iter() {
+            let Value::Array(cases) = manifest_member(role, "cases") else {
+                panic!("the cases of {name:?} are a list");
+            };
+            for case in cases {
+                let id = text(manifest_member(case, "id"))
+                    .to_str()
+                    .expect("an ID is UTF-8");
+                let (module, _) = id.rsplit_once("::").expect("an ID names a module");
+                modules.push(module.to_owned());
+            }
+        }
+    }
+    modules.sort();
+    modules.dedup();
+    assert!(
+        modules.len() >= 12,
+        "the manifest declares cases in {modules:?}"
+    );
+    let source = top().join("crates/kestrike/src");
+    for module in modules {
+        let path = module_file(&source, &module);
+        let code = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{module}: {}: {error}", path.display()));
+        assert_eq!(
+            stdout_prints(&code),
+            [0_usize; 0],
+            "{} prints to standard output",
+            path.display()
+        );
+    }
+}
+
+fn manifest_member<'a>(value: &'a Value, key: &str) -> &'a Value {
+    members(value, key)
+        .get(key)
+        .unwrap_or_else(|| panic!("the manifest holds {key}"))
+}
+
 fn written(scratch: &Scratch, name: &str, bytes: &[u8]) -> PathBuf {
     let path = scratch.0.join(name);
     fs::write(&path, bytes).unwrap();
