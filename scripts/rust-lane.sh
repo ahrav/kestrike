@@ -1942,7 +1942,7 @@ for tool, name in (("java", "jdk.tar.gz"), ("node", "node.tar.xz"), ("apalache",
   # The declared digest covers the installed packages alone, without npm's hidden lockfile.
   rm "$staging/npm/node_modules/.package-lock.json" "$staging/npm/quint.tgz"
   rm "$staging/jdk.tar.gz" "$staging/node.tar.xz" "$staging/apalache.tgz" "$staging/archives.sha256"
-  step trees python3 scripts/judge-quint.py trees --node "$staging/node" --modules "$staging/npm/node_modules"
+  step trees bash scripts/tool.sh judge-quint trees --node "$staging/node" --modules "$staging/npm/node_modules"
   mv "$staging" "$prefix"
 }
 
@@ -1969,12 +1969,12 @@ quint_tools() {
 # Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.
 quint_judge() {
   local verdict=0
-  python3 scripts/judge-quint.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
 
-# The Quint models' cases under the pinned tools, judged by scripts/judge-quint.py. With a shard's index it runs
+# `quint` runs model cases with pinned tools; `judge-quint` evaluates the evidence. Given a shard index, `quint` runs
 # that shard's cases under the run the environment names, GitHub's run and attempt or a host run's name, and
 # leaves the judgment to the join. With `join` it runs no case: EVIDENCE/shards holds a copy of each shard's
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
@@ -1993,9 +1993,9 @@ quint() {
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
-    judged artifact python3 scripts/judge-quint.py artifact --shard "$shard"
+    judged artifact bash scripts/tool.sh judge-quint artifact --shard "$shard"
     echo "Quint shard $shard's evidence joins as shards/${artifact[0]}"
-    names=$(python3 scripts/judge-quint.py shard --shard "$shard") || fail "could not select Quint shard $shard"
+    names=$(bash scripts/tool.sh judge-quint shard --shard "$shard") || fail "could not select Quint shard $shard"
     [ -n "$names" ] || fail "Quint shard $shard selected no cases"
     identity=(--shard "$shard")
   fi
@@ -2010,7 +2010,7 @@ quint() {
   # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
   export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   target_dir
-  step identity python3 scripts/judge-quint.py identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
+  step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
   rm -rf "$EVIDENCE/quint" "$EVIDENCE/results.json"

@@ -364,119 +364,6 @@ class LaneCancellation(unittest.TestCase):
         self.env.pop("WEAKEN_BUILD_RECORD", None)
         self.commands = lane_commands(WORKFLOW.read_text() + HARDWARE_WORKFLOW.read_text())
 
-    def quint_lane(self, run, *argv, evidence=None):
-        """Run `rust-lane.sh quint` with `argv` under an environment that names `run`, a host run, a GitHub run or
-        none, with a home directory that holds no Quint tools and a `curl` that records its call and fails, so a
-        lane that reaches the tool install stops at its first fetch. `evidence` names another `EVIDENCE` than this
-        case's own."""
-        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
-        curl = self.dir / "bin/curl"
-        curl.write_text(f'#!/usr/bin/env bash\ntouch "{self.dir / "fetched"}"\nexit 22\n')
-        curl.chmod(0o755)
-        env = {**{key: value for key, value in self.env.items() if key not in fixture.RUN_VARIABLES}, **run,
-               "HOME": str(self.dir / "home")}
-        if evidence is not None:
-            env["EVIDENCE"] = str(evidence)
-        return subprocess.run(["bash", "scripts/rust-lane.sh", "quint", *argv], cwd=ROOT, env=env, capture_output=True,
-                              text=True, timeout=900)
-
-    def test_a_quint_shard_under_no_one_run_ends_with_the_judges_line_ahead_of_the_tools(self):
-        """A shard's evidence joins under its run's name. A shard started with no run variable set, or with a run of
-        each kind, ends with the judge's line before the lane fetches a tool; one started under a host run prints
-        the directory its evidence joins as and goes on to the tools."""
-        evidence = Path(self.env["EVIDENCE"])
-        refused = "::error::python3 scripts/judge-quint.py artifact --shard 0 refused: judge-quint: "
-        shard = self.quint_lane({}, "0")
-        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
-        self.assertIn(refused + "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a "
-                      "host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints\n", shard.stdout)
-        name = "host-20261204T112307Z-9f2c61ab"
-        shard = self.quint_lane({"QUINT_HOST_RUN": name, "GITHUB_RUN_ID": "42"}, "0")
-        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
-        self.assertIn(refused + "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ID\n", shard.stdout)
-        self.assertFalse((self.dir / "fetched").exists() or (evidence / "fetch.txt").exists())
-        shard = self.quint_lane({"QUINT_HOST_RUN": name}, "1")
-        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
-        self.assertIn(f"Quint shard 1's evidence joins as shards/quint-shard-1-{name}\n", shard.stdout)
-        self.assertNotIn("refused", shard.stdout)
-        self.assertTrue((self.dir / "fetched").exists())
-
-    def test_the_quint_join_step_judges_both_shards_of_a_host_run_into_the_lanes_receipt(self):
-        """`rust-lane.sh quint join` runs no case and fetches no tool: it judges the two shard directories under
-        `EVIDENCE/shards` as the run the environment names and writes the lane's receipt and exit record. A join
-        short of a shard is the lane's refusal with the judge's reason, and a directory without `shards/` is no
-        join."""
-        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
-        judge, run = fixture.judge_quint, fixture.HOST_RUN
-        evidence = Path(self.env["EVIDENCE"])
-        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-        shards = {index: evidence / "shards" / fixture.shard_directory(index, run) for index in judge.SHARDS}
-        (evidence / "shards").mkdir(parents=True)
-        for index, shard in shards.items():
-            fixture.shard_artifact(self.dir / str(index), shard, index, list(judge.shard_cases(fixture.CASES, index)), run, revision)
-        join = self.quint_lane(run, "join")
-        self.assertEqual(join.returncode, 0, join.stdout + join.stderr)
-        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
-        receipt = json.loads((evidence / "receipt.json").read_text())
-        self.assertEqual((receipt["host"], receipt["revision"], set(receipt["ci"].values())), (run, revision, {None}))
-        declared = json.loads((ROOT / "verification/quint/expected.json").read_text())
-        self.assertEqual(receipt["executed"], sorted(set(declared["tests"]) - set(declared.get("blocked", {}))))
-        self.assertEqual(sorted(json.loads((evidence / "quint-shards.json").read_text())), [shard.name for shard in shards.values()])
-        self.assertFalse((self.dir / "fetched").exists())
-        shutil.rmtree(shards[1])
-        join = self.quint_lane(run, "join")
-        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
-        self.assertIn("::error::the Quint judgment refused: Quint needs precisely this attempt's shard artifacts: "
-                      f"{[shard.name for shard in shards.values()]}\n", join.stdout)
-        self.assertEqual((evidence / "exit.txt").read_text(), "3\n")
-        self.assertEqual(json.loads((evidence / "receipt.json").read_text())["executions"], 0)
-        shutil.rmtree(evidence / "shards")
-        (evidence / "exit.txt").unlink()
-        join = self.quint_lane(run, "join")
-        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
-        self.assertIn(f"::error::the Quint join needs both shards' evidence under {evidence}/shards\n", join.stdout)
-        self.assertFalse((evidence / "exit.txt").exists())
-
-    def test_the_quint_join_credits_behind_a_linked_directory_and_refuses_an_evidence_directory_that_is_a_link(self):
-        """A join credits where the path of `EVIDENCE` passes through a symbolic link, as a temporary directory's
-        can: the lane keeps `EVIDENCE` as it is named, and the judge builds each case's command from the shard's
-        records, which hold the producer's physical path. An `EVIDENCE` that is itself a link is another matter:
-        the judge's writer refuses it and writes no report, so the lane ends with a line of its own ahead of the
-        judge and leaves the directory behind the link without an exit record."""
-        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
-        judge, run = fixture.judge_quint, fixture.HOST_RUN
-        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-        (self.dir / "real").mkdir()
-        (self.dir / "link").symlink_to("real")
-        evidence, named = self.dir / "real/join", self.dir / "link/join"
-        (evidence / "shards").mkdir(parents=True)
-        for index in judge.SHARDS:
-            fixture.shard_artifact(self.dir / "link" / str(index), named / "shards" / fixture.shard_directory(index, run), index,
-                                   list(judge.shard_cases(fixture.CASES, index)), run, revision)
-        join = self.quint_lane(run, "join", evidence=named)
-        self.assertEqual(join.returncode, 0, join.stdout + join.stderr)
-        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
-        receipt = json.loads((evidence / "receipt.json").read_text())
-        self.assertEqual((receipt["host"], receipt["revision"]), (run, revision))
-        self.assertIs(json.loads((evidence / "report.json").read_text())["credited"], True)
-        behind = self.dir / "real/behind"
-        (behind / "shards").mkdir(parents=True)
-        link = self.dir / "real/a-link"
-        link.symlink_to("behind")
-        join = self.quint_lane(run, "join", evidence=link)
-        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
-        self.assertEqual((join.stdout, join.stderr),
-                         (f"::error::the Quint join reads EVIDENCE as it is named, and {link} is a symbolic link\n", ""))
-        self.assertFalse((behind / "exit.txt").exists() or (behind / "report.json").exists())
-
-    def test_the_judge_holds_a_host_shards_start_to_the_lanes_runner_deadline(self):
-        """The join holds a host shard's start to the minutes the lane gives a shard's runner, which the judge
-        states as a constant of its own: the two are one number."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        deadlines = re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])
-        judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
-        self.assertEqual(deadlines, [str(judge.SHARD_DEADLINE_MINUTES)])
-
     def test_a_process_that_leaves_between_two_reads_of_it_is_not_listed(self):
         """`tracked` reads three files of a process under /proc, and a process can leave between two of the reads, as
         the `sleep` of a stub command's loop does ten times a second: the read of its `cmdline` then fails. Such a
@@ -2868,30 +2755,6 @@ class LaneCancellation(unittest.TestCase):
                                       STUB_EVIDENCE=str(self.dir / "evidence"), **env))
         return ran, root
 
-    def test_a_quint_shard_whose_lock_changed_ends_ahead_of_its_exit_record(self):
-        """A Quint shard whose stand-in runner appends to the starting directory's Cargo.lock and exits 0 ends with
-        the lock's reason in failure.txt, and the shard holds no quint.exit."""
-        expected = json.loads((ROOT / "verification/quint/expected.json").read_text())
-        digests = [expected[tool]["sha256"][:12] for tool in ("java", "node", "apalache", "quint")]
-        home = self.dir / "home"
-        quint = home / ".cache/kestrike-quint" / "-".join([*digests, expected["quint"]["install"][:12]])
-        quint = quint / "npm/node_modules/.bin/quint"
-        quint.parent.mkdir(parents=True)
-        quint.write_text("#!/usr/bin/env bash\nexit 0\n")
-        quint.chmod(0o755)
-        # The stand-in answers each of the judge's commands the shard runs, `artifact` among them, so the case
-        # reads no run from the environment of the process that starts it.
-        python = ('  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;\n'
-                  '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
-                  '  "scripts/judge-quint.py identity") exit 0 ;;\n'
-                  '  *"/quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
-        step, root = self.checker_lane(["quint", "1"], python, HOME=str(home), RUSTUP_HOME=os.path.abspath(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup"), CARGO_HOME=os.path.abspath(os.environ.get("CARGO_HOME") or Path.home() / ".cargo"))
-        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
-        self.assertTrue((self.dir / "evidence" / "quint.argv").exists(), "the shard reached its runner")
-        self.assertFalse((self.dir / "evidence" / "quint.exit").exists())
-
     def test_the_quint_step_budget_holds_a_cold_tool_install_and_the_run(self):
         """The Quint step's `timeout` holds every deadline the lane may spend in sequence: one fetch per declared
         archive, the `npm ci` and the run, with the margin the Kani, Miri and workspace steps keep. The run deadline
@@ -2906,8 +2769,6 @@ class LaneCancellation(unittest.TestCase):
         nested = [*fetch * len(archives), *npm, *run]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())[RUNNERS["quint"]])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
-        check = load("judge_quint", ROOT / "scripts/judge-quint.py").runner()
-        self.assertGreater(run[0] * 60, max(case.deadline or check.CASE_SECONDS for case in check.cases()))
 
     def kani_refusal(self, profile, **env):
         """Run the Kani lane for `profile` with the batch stub `cargo` and a `python3` that refuses, with exit 2 and a

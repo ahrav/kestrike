@@ -421,3 +421,44 @@ fn judge_writes_the_report_and_the_receipt_and_exits_with_the_reports_code() {
     assert_eq!((ended.code, ended.out.as_str()), (Some(2), ""));
     assert!(!missing.exists(), "a refused write makes no directory");
 }
+
+fn lane() -> String {
+    fs::read_to_string(tree().join("scripts/rust-lane.sh")).expect("the lane script reads")
+}
+
+#[test]
+fn the_lanes_runner_deadline_is_the_judges_shard_deadline() {
+    let script = lane();
+    let quint = script
+        .split_once("\nquint() {")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("the lane defines quint");
+    let deadlines: Vec<&str> = quint
+        .lines()
+        .filter_map(|line| line.strip_prefix("  deadline "))
+        .filter_map(|rest| rest.split_once("m ").map(|(minutes, _)| minutes))
+        .collect();
+    let wanted = kestrike_tools::judge_quint::SHARD_DEADLINE_MINUTES.to_string();
+    assert_eq!(deadlines, [wanted.as_str()]);
+}
+
+#[test]
+fn the_lane_and_the_workflows_join_start_the_tool_for_each_of_the_judges_words() {
+    let script = lane();
+    let starts: Vec<&str> = script
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter_map(|line| line.split_once("bash scripts/tool.sh judge-quint "))
+        .filter_map(|(_, rest)| rest.split_whitespace().next())
+        .collect();
+    assert_eq!(starts, ["trees", "judge", "artifact", "shard", "identity"]);
+    let workflow = fs::read_to_string(tree().join(".github/workflows/agent-checks.yml"))
+        .expect("the workflow reads");
+    assert!(workflow.contains(
+        "        run: bash scripts/tool.sh judge-quint judge --evidence \"$EVIDENCE\"\n"
+    ));
+    for text in [&script, &workflow] {
+        assert!(!text.contains("scripts/judge-quint.py"));
+    }
+}

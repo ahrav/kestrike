@@ -1145,8 +1145,12 @@ jobs:
             }}-${{ github.run_attempt }}
           path: ${{ steps.prepare.outputs.path }}/shards
           merge-multiple: false
+      - name: Pinned toolchain
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: Judge all Quint shards
-        run: python3 scripts/judge-quint.py judge --evidence "$EVIDENCE"
+        run: bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE"
       - name: Summary
         if: always() && steps.checkout.outcome == 'success'
         run: bash scripts/rust-lane.sh summary quint
