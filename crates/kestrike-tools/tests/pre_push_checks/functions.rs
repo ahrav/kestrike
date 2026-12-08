@@ -317,9 +317,12 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
             "--package",
             "kestrike-tools",
             "--lib",
+            "--test",
+            "tools",
             "--",
             "tla_check::",
             "judge_tlc::",
+            "verify_tlc::",
         ]
     );
     let order = &kestrike_tools::hook::ORDER;
@@ -388,6 +391,17 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
             "{path}"
         );
     }
+    for path in [
+        "crates/kestrike-tools/src/tools/judge_tlc.rs",
+        "crates/kestrike-tools/tests/judge_tlc",
+        "crates/kestrike-tools/tests/judge_tlc/mod.rs",
+        "crates/kestrike-tools/tests/verify_tlc",
+        "crates/kestrike-tools/tests/verify_tlc/mod.rs",
+    ] {
+        assert!(selected(path, unheld).contains(&Check::TlaCheck), "{path}");
+    }
+    assert!(selected("verification/obligations.json", Held::default()).contains(&Check::TlaCheck));
+    assert!(!selected("verification/obligations.json", unheld).contains(&Check::TlaCheck));
     // The runner script selects the test selection and the receipt admission too.
     assert_eq!(
         selected("tla/check.py", Held::default()),
@@ -411,6 +425,9 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/tools/tla_check/mod.rs",
         "crates/kestrike-tools/tests/tla_check/mod.rs",
         "crates/kestrike-tools/src/judge_tlc.rs",
+        "crates/kestrike-tools/src/tools/judge_tlc/mod.rs",
+        "crates/kestrike-tools/tests/judge_tlc.rs",
+        "crates/kestrike-tools/tests/verify_tlc_other/mod.rs",
         "scripts/test-judge-tlc.py",
     ] {
         assert!(

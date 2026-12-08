@@ -270,8 +270,7 @@ const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
 
 /// The line the stand-in `cargo` logs for the row of the TLC runner library's cases.
 #[cfg(target_os = "linux")]
-const TLA_CHECK_RUN: &str =
-    "cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::";
+const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::";
 
 /// A push that changes the TLC runner script runs the cases of its library module only at a tip that
 /// holds the module, with a base or with none, in the launcher's target directory under the checkout's

@@ -213,9 +213,12 @@ pub const ORDER: [Row; 12] = [
             "--package",
             "kestrike-tools",
             "--lib",
+            "--test",
+            "tools",
             "--",
             "tla_check::",
             "judge_tlc::",
+            "verify_tlc::",
         ],
         held: Some(TLA_CHECK),
         tools_target: true,
@@ -391,17 +394,21 @@ const SUITE_READS: [&str; 4] = [
 ];
 
 /// The directories of the TLC runner's library module and of the TLC judge's, which hold their unit
-/// cases and the recorded documents they replay. A change at or under one runs the cases of both at any
-/// tip.
-const TLA_CHECK_OWN: [&str; 2] = [
+/// cases and the recorded documents they replay, the judge's tool root, and the directories of the
+/// judge's and the receipt verifier's cases of the `tools` executable. A change at or under one runs the
+/// cases of all of them at any tip.
+const TLA_CHECK_OWN: [&str; 5] = [
     "crates/kestrike-tools/src/judge_tlc/",
     "crates/kestrike-tools/src/tla_check/",
+    "crates/kestrike-tools/src/tools/judge_tlc.rs",
+    "crates/kestrike-tools/tests/judge_tlc/",
+    "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
 /// `TLA_CHECK_READS` holds the runner script, whose blob id the runner module's recorded documents name,
-/// the four base configurations, the eight models named by the definitions recording, and the checker's
-/// declaration of its cases.
-const TLA_CHECK_READS: [&str; 14] = [
+/// the four base configurations, the eight models named by the definitions recording, the checker's
+/// declaration of its cases, and the catalog the runner's recovery case reads.
+const TLA_CHECK_READS: [&str; 15] = [
     "tla/check.py",
     "tla/Device.cfg",
     "tla/Device.tla",
@@ -415,6 +422,7 @@ const TLA_CHECK_READS: [&str; 14] = [
     "tla/Recovery.cfg",
     "tla/Recovery.tla",
     "tla/RecoveryMC.tla",
+    "verification/obligations.json",
     "verification/tlc/expected.json",
 ];
 
