@@ -125,6 +125,30 @@ impl Plants {
         Ok(self.lane.path(relative))
     }
 
+    pub(super) fn evidence_path(&self, relative: &str) -> io::Result<PathBuf> {
+        let path = self.inside(relative)?;
+        let lane = self.lane.dir().canonicalize()?;
+        let mut existing = path.as_path();
+        let resolved = loop {
+            match existing.canonicalize() {
+                Ok(resolved) => break resolved,
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                Err(_) if existing.symlink_metadata().is_ok() => {
+                    return Err(io::Error::other("a link on the path leads to no entry"));
+                }
+                Err(_) => {
+                    existing = existing
+                        .parent()
+                        .ok_or_else(|| io::Error::other("no prefix of the path exists"))?;
+                }
+            }
+        };
+        if !resolved.starts_with(&lane) {
+            return Err(io::Error::other("the path resolves outside the fixture"));
+        }
+        Ok(path)
+    }
+
     pub(super) fn link(&self, at: &str, to: &str) -> io::Result<()> {
         let (at, to) = (self.inside(at)?, self.inside(to)?);
         let relative = at.strip_prefix(self.lane.dir()).map_err(io::Error::other)?;
@@ -221,7 +245,7 @@ impl Plants {
             }
         }
         let inside = |relative: &str| {
-            self.inside(relative)
+            self.evidence_path(relative)
                 .unwrap_or_else(|error| panic!("{relative}: {error}"))
         };
         let evidence = inside(settings.evidence.unwrap_or("evidence"));

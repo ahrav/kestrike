@@ -377,13 +377,21 @@ fn an_evidence_path_that_leaves_the_fixture_is_refused_before_the_lane_starts() 
     let sibling = crate::rust_lane::Lane::new();
     let name = sibling.dir().file_name().unwrap().to_str().unwrap();
     let absolute = sibling.path("evidence");
-    for escape in [
-        &format!("../{name}/evidence"),
-        &format!("evidence/../../{name}/evidence"),
-        absolute.to_str().unwrap(),
-        "",
+    symlink(sibling.dir(), f.lane.path("out")).unwrap();
+    symlink(sibling.path("absent"), f.lane.path("dangling")).unwrap();
+    let kept = entries(sibling.dir());
+    for (escape, lexical) in [
+        (format!("../{name}/evidence").as_str(), true),
+        (format!("evidence/../../{name}/evidence").as_str(), true),
+        (absolute.to_str().unwrap(), true),
+        ("", true),
+        ("out/evidence", false),
+        ("out", false),
+        ("dangling", false),
+        ("dangling/evidence", false),
     ] {
-        assert!(f.inside(escape).is_err(), "accepted {escape:?}");
+        assert_eq!(f.inside(escape).is_err(), lexical, "{escape:?}");
+        assert!(f.evidence_path(escape).is_err(), "accepted {escape:?}");
         for read in [false, true] {
             let settings = Settings {
                 evidence: (!read).then_some(escape),
@@ -395,14 +403,22 @@ fn an_evidence_path_that_leaves_the_fixture_is_refused_before_the_lane_starts() 
             }));
             assert!(started.is_err(), "the lane ran with {escape:?}");
         }
-        assert!(!absolute.exists(), "{escape:?}");
+        assert_eq!(entries(sibling.dir()), kept, "{escape:?}");
         assert!(!f.lane.path("evidence").exists(), "{escape:?}");
         assert_eq!(f.calls().unwrap(), "", "{escape:?}");
     }
-    assert_eq!(
-        f.inside("root/target/plants").unwrap(),
-        f.root.join("target/plants")
-    );
+    f.link("within", "root").unwrap();
+    for inside in [
+        "root/target/plants",
+        "within/target/plants",
+        "absent/evidence",
+    ] {
+        assert_eq!(
+            f.evidence_path(inside).unwrap(),
+            f.lane.path(inside),
+            "{inside}"
+        );
+    }
 }
 
 #[test]
