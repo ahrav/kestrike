@@ -834,6 +834,112 @@ fn the_usage_block_wraps_as_the_script_s_parser_wraps_it() {
     }
 }
 
+/// Python 3.9.25 (`python3 -I -B`) runs `chaos/judges/core/validity.py` on the same plants to
+/// produce the expected classes and words. When the process can open mode-0 paths, the test runs
+/// the judge but skips result checks for the plants of that mode.
+#[test]
+fn evidence_and_a_receipt_path_the_system_refuses_give_the_script_s_class_and_words() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let closed = |path: &std::path::Path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0)).expect("mode 0");
+        fs::File::open(path).is_err()
+    };
+    let judged = |plant: &dyn Fn(&Tree) -> bool, receipt: Option<&str>| {
+        let tree = Tree::sound();
+        let planted = plant(&tree);
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let (exit, out, err) = tree.judge(&mut family, "i-one", receipt);
+        let open = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(tree.run.directory(), open).expect("the directory opens again");
+        planted.then_some((exit, out, err))
+    };
+    let unread = "i-one: incomplete: an evidence file could not be read for the receipt's digest: ";
+    let no_directory =
+        "i-one: invalid: the evidence directory is no directory of its own, or is a link: ";
+    let refused = "i-one: refused the receipt path: ";
+    let plants: [(&dyn Fn(&Tree) -> bool, Option<&str>, u8, String, String); 8] = [
+        (
+            &|tree| {
+                tree.run.write("extra.bin", b"x");
+                closed(&tree.run.directory().join("extra.bin"))
+            },
+            None,
+            3,
+            format!("{unread}[Errno 13] Permission denied: 'extra.bin'\n"),
+            String::new(),
+        ),
+        (
+            &|tree| {
+                tree.run.write("extra-\u{e0080}.bin", b"x");
+                closed(&tree.run.directory().join("extra-\u{e0080}.bin"))
+            },
+            None,
+            3,
+            format!("{unread}[Errno 13] Permission denied: 'extra-\\U000e0080.bin'\n"),
+            String::new(),
+        ),
+        (
+            &|tree| closed(&tree.run.directory().join("run.json")),
+            None,
+            2,
+            "i-one: invalid: run.json is unreadable: PermissionError: [Errno 13] Permission denied: \
+             'run.json'\n"
+                .to_owned(),
+            String::new(),
+        ),
+        (
+            &|tree| {
+                fs::create_dir(tree.run.directory().join("sub-\u{e0080}")).expect("a directory");
+                true
+            },
+            None,
+            2,
+            "i-one: invalid: the evidence directory holds 'sub-\\U000e0080', which is no regular \
+             file\n"
+                .to_owned(),
+            String::new(),
+        ),
+        (
+            &|tree| closed(&tree.run.directory()),
+            None,
+            2,
+            format!("{no_directory}PermissionError\n"),
+            String::new(),
+        ),
+        (
+            &|tree| {
+                let moved = tree.run.beside("elsewhere");
+                fs::rename(tree.run.directory(), &moved).expect("the directory moves");
+                symlink(&moved, tree.run.directory()).expect("a link in its place");
+                true
+            },
+            None,
+            2,
+            format!("{no_directory}NotADirectoryError\n"),
+            String::new(),
+        ),
+        (
+            &|tree| fs::write(tree.receipt("taken"), b"").is_ok(),
+            Some("taken/new.json"),
+            2,
+            String::new(),
+            format!("{refused}NotADirectoryError: [Errno 20] Not a directory: 'taken'\n"),
+        ),
+        (
+            &|_| true,
+            Some("absent/deeper/new.json"),
+            2,
+            String::new(),
+            format!("{refused}FileNotFoundError: [Errno 2] No such file or directory: 'absent'\n"),
+        ),
+    ];
+    for (at, (plant, receipt, exit, out, err)) in plants.into_iter().enumerate() {
+        if let Some(gave) = judged(plant, receipt) {
+            assert_eq!(gave, (exit, out, err), "plant {at}");
+        }
+    }
+}
+
 #[test]
 fn the_judges_digest_of_the_judged_tree_is_checked_at_the_start_and_behind_the_decision() {
     use std::cell::Cell;
