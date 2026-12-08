@@ -686,13 +686,34 @@ A tool asks a path's status through the standard library, whose call is `statx` 
 A Rust judge's `judge_sha256` is the SHA-256 that the build script computed over the judge's own
 production source files, the files of `src/<judge>/`, and compiled into the binary, so it is equal on every
 host for one commit's files and changes only when one of those files, or the set the build script
-hashes, does; it covers neither another
+hashes, does; for a judge other than the two chaos judges it covers neither another
 judge's module, the shared modules at the crate's root, a tool's root, the dependencies Cargo resolved,
 the toolchain nor the built image. The judges are `acceptance`, `chaos_harness`, `chaos_judges`, `hardware_lane`, `hit_gate`,
 `measurement_frame`, `readiness`, `recovery_packages`, `selector` and `sizing_worksheet`;
 `judges::digest` of `crates/kestrike-tools/src/judges.rs` gives a judge's digest by its name, and
 `LC_ALL=C sha256sum <the paths judges::files gives, in its order> | sha256sum` in `crates/kestrike-tools`
-prints it again, followed by two spaces and `-`. A chaos judge's receipt holds the `chaos_judges` digest under `key.judge`, keyed by the tool's name, and holds no `judge_sha256`; a run record of `chaos-run-scenario` holds the `chaos_harness` digest under `harness`, keyed by `chaos-run-scenario`. A file of a judge's directory that test code alone reads carries one of four left-out
+prints it again, followed by two spaces and `-`. A chaos judge's receipt holds the `chaos_judges` digest under `key.judge`, keyed by the tool's name, and holds no `judge_sha256`; a run record of `chaos-run-scenario` holds the `chaos_harness` digest under `harness`, keyed by `chaos-run-scenario`.
+
+The digests of the two chaos judges, `chaos_harness` and `chaos_judges`, cover every file of the
+package that a chaos tool's verdict runs through, so each of the two names the same set. The set is the
+production files of `src/chaos_contract/`, `src/chaos_harness/`, `src/chaos_judges/` and
+`src/chaos_replay/`, taken by the name rule and the two lists below, and the files of the build
+script's list `CHAOS_FILES`: `build.rs`, `src/judges.rs`, `src/main.rs`, `src/tools/mod.rs`, the ten
+tool roots `src/tools/chaos_*.rs`, and each module file that those files and the four directories reach
+through a path led by `crate`, `super` or `self` or named by a `use`, taken transitively, with the
+`mod.rs` of each module above a reached one. At this writing the reached modules are `args`, `classes`,
+`decimal`, `environ`, `fixtures`, `gameday`, `git`, `hook`, `host_stop`, `host_stop_controller::fault`,
+`json`, `ownership`, `paths`, `plants::files`, `process`, `python`, `red_green::tree`, `rust_text`,
+`stream`, `temp_dir` and `text`. The case
+`cargo test -p kestrike-tools --test tools -- judge_digests::the_chaos_judges_hash_what_the_chaos_tools_reach`
+derives the set from the sources and names each path that `CHAOS_FILES` lacks or holds beyond it, and
+`judge_digests::the_frozen_paths_cover_each_hashed_file_of_the_chaos_judges` holds `frozen_paths` of
+`chaos/project.yaml` to the same set. The crate's root `src/lib.rs`, the dependencies Cargo resolved, the
+toolchain and the built image stay outside the set. `judges::tree_digest` computes a judge's digest
+from the files of a tree it is given, by the build script's rule, so a reader of a receipt compares
+the digest it names with the tree it judges.
+
+A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
 `recorded`) or stands on the build script's list `TEST_ONLY`, which `judges::TEST_ONLY` gives; a production file with such a name, or
 with an ending other than `.rs` and `.json`, stands on `PRODUCTION`; and the case
