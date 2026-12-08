@@ -284,9 +284,21 @@ fn a_suspect_under_the_rule_that_confirm_reproduced_breaks_the_row() {
                   campaign confirm reproduced 1 as findings f-one; the known-findings rows of #12, #14 explain \
                   them";
     assert_eq!(cited, (BROKEN, detail.to_owned()));
+    let later = live(
+        "{}",
+        &[(key.as_str(), 3), (key.as_str(), 7)],
+        &[finding("f-two", "{}"), finding("f-one", "{}")],
+    );
+    let detail = "2 suspects of alpha ended in the violation of the row's rule \"the rule\" (obligation 7); \
+                  campaign confirm reproduced 2 as findings f-two, f-one";
+    assert_eq!(later, (BROKEN, detail.to_owned()));
     let run = Run::new("r-one");
+    let line = run.suspect("alpha", &key, "violation", 7);
+    let twice = format!("{}{line}", line.replace(r#""seed": 5"#, r#""seed": 6"#));
+    let second = live_on("{}", "{}", twice, &[finding("f-one", "{}")]);
     let detail = "2 suspects of alpha ended in the violation of the row's rule \"the rule\" (obligation 7); \
                   campaign confirm reproduced 1 as findings f-one";
+    assert_eq!(second, (BROKEN, detail.to_owned()));
     let unwitnessed = r#"{"profiles": {"alpha": {"replays": 0}}}"#;
     let unreplayed = live(unwitnessed, &listed, &[finding("f-one", "{}")]);
     assert_eq!(unreplayed, (BROKEN, detail.to_owned()));

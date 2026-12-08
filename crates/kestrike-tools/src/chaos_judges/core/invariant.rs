@@ -95,8 +95,16 @@ fn caught_under<'a>(
 
 /// `reproduced` gives the ids of the verified findings of kind violation whose job is one of the listed
 /// suspects `lines`: the run's campaign, the suspect's profile, run number, build and seed, each count
-/// the run overrides at the run's value, and an observed identity that is the suspect's key.
+/// the run overrides at the run's value, and an observed identity that is the suspect's key. The lines
+/// form an index keyed by profile and run number; each finding reads the lines for its pair.
 fn reproduced(run: &Object, lines: &[&Value], findings: &[Value]) -> Vec<Text> {
+    let mut by_run: BTreeMap<(&Text, &Integer), Vec<&Value>> = BTreeMap::new();
+    for line in lines {
+        let job = string(member(line, "profile")).zip(whole(member(line, "run")));
+        if let Some(job) = job {
+            by_run.entry(job).or_default().push(line);
+        }
+    }
     let mut found = Vec::new();
     for finding in findings {
         let verified = member(finding, "verified");
@@ -134,15 +142,14 @@ fn reproduced(run: &Object, lines: &[&Value], findings: &[Value]) -> Vec<Text> {
             set.iter().all(same)
         });
         let key = text!("violation: ", observed);
-        let confirms = |line: &&&Value| {
-            string(member(line, "profile")) == Some(profile)
-                && whole(member(line, "run")) == Some(number)
-                && string(member(line, "build"))
-                    .is_some_and(|build| string(held(pins, "build")) == Some(build))
+        let confirms = |line: &&Value| {
+            string(member(line, "build"))
+                .is_some_and(|build| string(held(pins, "build")) == Some(build))
                 && whole(member(line, "seed")) == Some(seed)
                 && string(member(line, "key")) == Some(&key)
         };
-        if overridden && lines.iter().any(|line| confirms(&line)) {
+        let listed = by_run.get(&(profile, number));
+        if overridden && listed.is_some_and(|lines| lines.iter().any(confirms)) {
             found.extend(string(member(finding, "id")).cloned());
         }
     }
