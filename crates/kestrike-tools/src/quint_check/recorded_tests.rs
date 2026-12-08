@@ -78,6 +78,13 @@ fn blobs_name_each_recorded_path_with_its_object_id() {
         blobs(&two).unwrap(),
         [("b.py".into(), ID.into()), ("a.py".into(), ID.into())]
     );
+    const B: &str = "1111111111111111111111111111111111111111";
+    const A: &str = "2222222222222222222222222222222222222222";
+    let distinct = make(&format!(r#","blobs":{{"b.py":"{B}","a.py":"{A}"}}"#));
+    assert_eq!(
+        blobs(&distinct).unwrap(),
+        [("b.py".into(), B.into()), ("a.py".into(), A.into())]
+    );
     assert_eq!(
         blobs(&make(r#","blobs":[]"#)).unwrap_err(),
         "recorded.blobs must be an object"
@@ -94,6 +101,10 @@ fn blobs_name_each_recorded_path_with_its_object_id() {
             "recorded.blobs.a.py must be a Git object id"
         );
     }
+    assert_eq!(
+        blobs(&make(r#","blobs":{"a.py":"\ud800"}"#)).unwrap_err(),
+        "recorded.blobs.a.py must be a Git object id"
+    );
     assert_eq!(
         blobs(&make(r#","blobs":{"a.py":7}"#)).unwrap_err(),
         "recorded.blobs.a.py must be a Git object id"
