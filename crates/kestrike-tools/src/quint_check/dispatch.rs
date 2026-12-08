@@ -99,6 +99,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("claims", &super::claims::FAMILY),
     ("creation", &super::creation::FAMILY),
     ("custody", &super::custody::FAMILY),
+    ("detect", &super::detect_route::FAMILY),
     ("episode", &super::episode::FAMILY),
     ("escrow", &super::escrow::FAMILY),
     ("fill", &super::fill::FAMILY),
@@ -114,6 +115,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
     ("report", &super::report::FAMILY),
+    ("route", &super::detect_route::FAMILY),
     ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
@@ -165,7 +167,7 @@ impl LoadedCases<'_> {
 }
 
 impl Dispatch {
-    fn registered(&self, name: &str) -> Option<&Family> {
+    pub(super) fn registered(&self, name: &str) -> Option<&Family> {
         self.0
             .binary_search_by_key(&name, |(key, _)| key)
             .ok()
