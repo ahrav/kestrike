@@ -383,7 +383,7 @@ pub(crate) fn check_with(
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     }));
-    for value in rows {
+    let completed = rows.iter().map(|value| {
         let row = object(value);
         let id = text(member(row, "id"));
         let selected = names(row);
@@ -406,9 +406,24 @@ pub(crate) fn check_with(
                 "{id}: recorded exit, stderr or exception differs from the pinned refusal"
             );
         }
-        let found = run(record, row, &selected);
+        (row, run(record, row, &selected))
+    });
+    let expected = count
+        .checked_add(refusals.len())
+        .expect("the row count fits");
+    verify_executions(family, expected, completed).unwrap_or_else(|reason| panic!("{reason}"));
+}
+
+fn verify_executions<'a>(
+    family: &str,
+    expected: usize,
+    completed: impl Iterator<Item = (&'a Object, Outcome)>,
+) -> Result<(), String> {
+    let mut checked = 0usize;
+    for (row, found) in completed {
+        let id = text(member(row, "id"));
         comparison(row, &found)
-            .unwrap_or_else(|reason| panic!("{family} {id}: {reason}, stderr {:?}", found.err));
+            .map_err(|reason| format!("{family} {id}: {reason}, stderr {:?}", found.err))?;
         let mut changed = row.clone();
         let Some(Value::Object(result)) = changed.get_mut("results") else {
             unreachable!()
@@ -416,15 +431,31 @@ pub(crate) fn check_with(
         let complete = member(result, "complete") == &Value::Bool(true);
         result.insert("complete", Value::Bool(!complete));
         assert_eq!(comparison(&changed, &found), Err("results.json"));
+        checked = checked.checked_add(1).expect("the executed count fits");
     }
+    if checked == 0 || checked != expected {
+        return Err(format!(
+            "{family}: executed {checked} of {expected} CLI replay rows"
+        ));
+    }
+    Ok(())
 }
+
+#[test]
+fn the_starter_refuses_zero_executed_rows() {
+    assert_eq!(
+        verify_executions("stand-in", 1, std::iter::empty()),
+        Err("stand-in: executed 0 of 1 CLI replay rows".into())
+    );
+}
+
 #[test]
 fn stand_in_family_requires_the_recorded_exit_streams_and_files() {
     let wrong = r#"{"family":"stand-in","recorded":{"commit":"another commit","blobs":{}}}"#;
     assert!(std::panic::catch_unwind(|| check("stand-in", 1, "fixture", "model", wrong)).is_err());
     let dir = scratch("#!/bin/sh\nexit 2\n");
     let body = "set -eu; mkdir -p out/probe; printf '%s' sample > out/probe/case.qnt; \
-                printf '%s\n' '{\"date\":\"today\",\"results\":[{\"seconds\":0,\"port\":null}]}' > out/results.json; \
+                printf '%s\n' '{\"date\":\"today\",\"complete\":true,\"results\":[{\"seconds\":0,\"port\":null}]}' > out/results.json; \
                 printf '%s\n' 'PASS probe (0.25s)' 'PASS probe (context)' 'stand-in complete'; \
                 printf '%s\n' 'stand-in diagnostic' >&2";
     waitable().unwrap();
@@ -442,18 +473,23 @@ fn stand_in_family_requires_the_recorded_exit_streams_and_files() {
     let mut found = ended(child, &dir.0);
     let fixture = json::parse_unique(&format!(
         r#"{{
-        "code":0,"stdout":"PASS probe\nPASS probe (context)\nstand-in complete\n","stderr":"stand-in diagnostic\n",
-        "results":{{"results":[{{"port":null}}]}},
+        "id":"run-stand-in","code":0,"stdout":"PASS probe\nPASS probe (context)\nstand-in complete\n","stderr":"stand-in diagnostic\n",
+        "results":{{"complete":true,"results":[{{"port":null}}]}},
         "files":{{"probe/":"","probe/case.qnt":"{}"}}
     }}"#,
         hexdigest(b"sample")
     ))
     .unwrap();
     assert_eq!(comparison(object(&fixture), &found), Ok(()));
-    assert!(found.files.remove("out/probe/case.qnt").is_some());
+    let kept = found.files.remove("out/probe/case.qnt").unwrap();
     assert_eq!(
         comparison(object(&fixture), &found),
         Err("output entries or bytes")
+    );
+    found.files.insert("out/probe/case.qnt".into(), kept);
+    assert_eq!(
+        verify_executions("stand-in", 1, std::iter::once((object(&fixture), found))),
+        Ok(())
     );
 }
 
