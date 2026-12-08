@@ -52,10 +52,10 @@ impl Read {
 }
 
 /// `read_below` returns the bytes of the regular file `directory/below`, read once to its end, with
-/// their digest. It follows links when opening `directory`, an empty `directory` being the working
-/// directory. It opens each component of `below` relative to its parent descriptor with
-/// `O_NOFOLLOW`, adding `O_NONBLOCK` and `O_NOCTTY` for the last component, and takes the file's type
-/// and size from that open descriptor before the read.
+/// their digest. It opens the [`pure_bytes`] form of `directory` with links followed, so an empty
+/// `directory` is the working directory. It opens each component of `below` relative to its parent
+/// descriptor with `O_NOFOLLOW`, adding `O_NONBLOCK` and `O_NOCTTY` for the last component, and
+/// takes the file's type and size from that open descriptor before the read.
 ///
 /// # Errors
 ///
@@ -85,11 +85,10 @@ pub(super) fn read_bounded(
 ) -> Result<Read, Error> {
     let spelled = Text::from_os(below.as_os_str());
     let names = plain_names(directory, below, &spelled)?;
-    let directory = if directory.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        directory
-    };
+    let pure = PathBuf::from(OsStr::from_bytes(&pure_bytes(
+        directory.as_os_str().as_bytes(),
+    )));
+    let directory = pure.as_path();
     let refused = |words: &str| tool_failure(format!("{spelled} {words}"));
     if pathlib_joined(directory, below).len() >= PATH_MAX {
         return Err(Error::Os(io::Error::from_raw_os_error(libc::ENAMETOOLONG)));

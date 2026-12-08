@@ -348,8 +348,9 @@ fn difference(row: &Object) -> Result<Option<&str>, String> {
     }
 }
 
-/// `labelled` admits a row's `difference` only for the functions and rules it stands for, and holds a
-/// `words` or `repr` library result to the script's class, code and completion.
+/// `labelled` admits a row's `difference` only for the functions and rules it stands for, holds a
+/// `words` or `repr` library result to the script's class, code and completion, and holds a `writer`
+/// or `read` library result to a refusal and a `fault` one to an operating-system error.
 fn labelled(row: &Object) -> Result<(), String> {
     let difference = difference(row)?;
     let function = string(get(row, "function"));
@@ -400,6 +401,23 @@ fn labelled(row: &Object) -> Result<(), String> {
                 _ => Err(
                     "the library's result keeps the script's class, code and completion".to_owned(),
                 ),
+            }
+        }
+        (Some(kind @ ("writer" | "read" | "fault")), Some(library)) => {
+            let wanted = if kind == "fault" {
+                "OSError"
+            } else {
+                "Refusal"
+            };
+            let class = object(library)
+                .get("raised")
+                .map(object)
+                .and_then(|raised| raised.get("class"));
+            match class {
+                Some(Value::String(class)) if class.to_str() == Some(wanted) => Ok(()),
+                _ => Err(format!(
+                    "the library's result of a {kind} row raises {wanted}"
+                )),
             }
         }
         _ => Ok(()),
@@ -489,6 +507,26 @@ fn a_difference_on_another_rule_or_one_that_turns_a_refusal_into_a_result_is_ref
         r#"{{"function": "read_json", "rule": "repeat", "difference": "repr", "library": {{"raised": {refusal}}}, "raised": {refusal}}}"#
     ));
     assert_eq!(labelled(&kept), Ok(()));
+    let os = r#"{"class": "OSError", "sentence": "s", "errno": null}"#;
+    let returned = r#"{"value": "x", "digest": "d"}"#;
+    for (function, rule, kind, script, library, admitted) in [
+        ("write_output", "writer", "writer", "raised", refusal, true),
+        ("write_output", "writer", "writer", "raised", os, false),
+        ("write_output", "fault", "fault", "raised", os, true),
+        ("write_output", "fault", "fault", "raised", refusal, false),
+        ("read_below", "link", "read", "returned", refusal, true),
+        ("read_below", "link", "read", "returned", os, false),
+    ] {
+        let value = if script == "raised" { os } else { returned };
+        let found = row(&format!(
+            r#"{{"function": "{function}", "rule": "{rule}", "difference": "{kind}", "library": {{"raised": {library}}}, "{script}": {value}}}"#
+        ));
+        assert_eq!(labelled(&found).is_ok(), admitted, "{kind}: {library}");
+        let turned = row(&format!(
+            r#"{{"function": "{function}", "rule": "{rule}", "difference": "{kind}", "library": {{"returned": null}}, "{script}": {value}}}"#
+        ));
+        assert!(labelled(&turned).is_err(), "{kind}");
+    }
 }
 
 #[test]
@@ -835,6 +873,14 @@ fn a_stream_longer_than_its_reported_size_stops_one_byte_past_the_bound() {
         );
         assert_eq!(reader.data.len(), length - bound - 1, "{bound}");
     }
+    let data = [b'x'; 10];
+    let mut reader = Counted {
+        data: &data,
+        reads: 0,
+    };
+    let found = read_sized(&mut reader, 4, 4, larger);
+    assert!(matches!(found, Err(Error::Refusal(_))), "{found:?}");
+    assert_eq!(reader.data.len(), 5);
     let data = [b'x'; 4];
     let read = read_sized(&mut &data[..], 0, 4, larger).expect("the bound's bytes");
     assert_eq!(read, data);
@@ -940,7 +986,7 @@ fn a_failed_reservation_of_the_buffers_growth_and_of_read_json_is_an_out_of_memo
     text.extend_from_slice(&[b'x'; 1 << 16]);
     text.extend_from_slice(b"\"}");
     written(&scratch.0.join("wide.json"), &text);
-    let found = crate::heap::limited(1 << 12, || {
+    let found = crate::heap::limited(1 << 16, || {
         read_json(&scratch.0, Path::new("wide.json")).map(|_| Vec::new())
     });
     assert!(unfit(&found), "{found:?}");
@@ -1119,6 +1165,21 @@ fn joined_spells_the_join_as_pathlib_does_and_read_json_names_it() {
     }
     let text = joined(Path::new("//"), Path::new(name));
     assert!(unreadable("//", name).starts_with(&format!("unreadable {text}: ")));
+}
+
+#[test]
+fn a_directory_spelled_past_path_max_with_a_short_pure_join_reads() {
+    let scratch = Scratch::new("judge-quint-readers");
+    written(&scratch.0.join("f"), b"{\"a\": 1}");
+    let mut spelled = scratch.0.clone().into_os_string();
+    while spelled.len() < 4096 {
+        spelled.push("/.");
+    }
+    let directory = PathBuf::from(spelled);
+    let read = read_below(&directory, Path::new("f")).expect("the file reads");
+    assert_eq!(read.bytes(), b"{\"a\": 1}");
+    let (object, digest) = read_json(&directory, Path::new("f")).expect("the object reads");
+    assert_eq!((object.len(), digest), (1, hexdigest(b"{\"a\": 1}")));
 }
 
 #[test]
