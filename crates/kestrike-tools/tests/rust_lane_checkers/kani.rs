@@ -264,10 +264,7 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
     let declaration = object(vec![
         ("kani", text(KANI)),
         ("package", text("kestrike")),
-        (
-            "cbmc",
-            Value::Array(cbmc.iter().map(text).collect()),
-        ),
+        ("cbmc", Value::Array(cbmc.iter().map(text).collect())),
         ("sources", Value::Array(Vec::new())),
         (
             "singles",
@@ -437,7 +434,7 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     let toolchain = kani_toolchain(&lane);
     let run = run_file(&lane, "compared\n");
     let declared = parsed(&checkout("verification/kani/expected.json"));
-    let names: Vec<String> = items(member(&declared, "compared"))
+    let harnesses: Vec<String> = items(member(&declared, "compared"))
         .iter()
         .take(2)
         .map(string)
@@ -451,7 +448,7 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     ]);
     let removed = ["CARGO_BUILD_JOBS", "KANI_JOBS"];
     let mut words = vec!["kani-compare"];
-    words.extend(names.iter().map(String::as_str));
+    words.extend(harnesses.iter().map(String::as_str));
     let mut first = env.clone();
     first.push(("CARGO_BUILD_JOBS", OsStr::new("4")));
     let step = kani_lane(&lane, top(), &words, &first, &removed);
@@ -464,9 +461,9 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
         "kestrike",
         "--exact",
         "--harness",
-        &names[0],
+        &harnesses[0],
         "--harness",
-        &names[1],
+        &harnesses[1],
         "-j",
         "2",
         "--output-format",
