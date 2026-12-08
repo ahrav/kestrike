@@ -88,7 +88,7 @@ fn the_limit_ends_a_sleeping_child_with_sigkill() {
         OsStr::new("sh"),
         &args,
         &scratch.0,
-        Stdio::null(),
+        Stdio::null,
         Some(Duration::from_millis(300)),
     );
     let elapsed = start.elapsed();
@@ -154,7 +154,7 @@ fn a_child_exit_status_reaches_the_caller() {
         OsStr::new("sh"),
         &args,
         &std::env::temp_dir(),
-        Stdio::null(),
+        Stdio::null,
         limit,
     );
     assert!(
@@ -165,7 +165,7 @@ fn a_child_exit_status_reaches_the_caller() {
         OsStr::new("/nonexistent/quint"),
         &[],
         &std::env::temp_dir(),
-        Stdio::null(),
+        Stdio::null,
         limit,
     );
     assert!(matches!(outcome, Err(Failure::Start(_))), "{outcome:?}");
@@ -175,7 +175,7 @@ fn a_child_exit_status_reaches_the_caller() {
         OsStr::new("sh"),
         &args,
         &std::env::temp_dir(),
-        Stdio::null(),
+        Stdio::null,
         None,
     );
     assert!(
@@ -268,6 +268,192 @@ fn a_recipe_writer_refuses_a_seeded_trace_and_records_a_directed_one_s_recipe_an
         found.get("model_sha256"),
         Some(&Value::String(sha256(&model_bytes).into()))
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quint_refuses_an_executable_text_file_without_a_shebang() {
+    let scratch = Scratch::new("quint-format");
+    let quint = scratch.0.join("quint");
+    let marker = scratch.0.join("started");
+    let body = "printf '%s\\n' started > started\n";
+    script(&quint, body);
+    let call = || {
+        run(
+            OsStr::new("./quint"),
+            &[],
+            &scratch.0,
+            Stdio::null,
+            Some(Duration::from_secs(120)),
+        )
+    };
+    let outcome = call();
+    assert!(
+        !marker.try_exists().expect("the marker can be checked"),
+        "the shell ran the text file: {outcome:?}"
+    );
+    assert!(
+        matches!(&outcome, Err(Failure::Start(error)) if error.raw_os_error() == Some(libc::ENOEXEC)),
+        "{outcome:?}"
+    );
+    script(&quint, &format!("#!/bin/sh\n{body}"));
+    call().expect("the interpreter named by the shebang starts");
+    assert_eq!(
+        fs::read(marker).expect("the child marked its start"),
+        b"started\n"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quint_refuses_auto_reaping_sigchld_before_spawn() {
+    use std::cell::Cell;
+
+    use crate::restart::{rerun, started_again};
+
+    extern "C" fn notified(_: libc::c_int) {}
+
+    const START: &str = "KESTRIKE_QUINT_SIGCHLD_START";
+    const MODE: &str = "KESTRIKE_QUINT_SIGCHLD_MODE";
+    if let Some(directory) = started_again(START) {
+        let mode = std::env::var(MODE).expect("the parent gives a SIGCHLD mode");
+        let (handler, flags, reason) = match mode.as_str() {
+            "default" => (libc::SIG_DFL, 0, None),
+            "handler" => (notified as *const () as libc::sighandler_t, 0, None),
+            "ignored" => (libc::SIG_IGN, 0, Some(crate::process::SIGCHLD_IGNORED)),
+            "nocldwait" => (
+                libc::SIG_DFL,
+                libc::SA_NOCLDWAIT,
+                Some(crate::process::SIGCHLD_NOCLDWAIT),
+            ),
+            _ => panic!("unknown SIGCHLD mode: {mode}"),
+        };
+        let quint = directory.join("quint");
+        script(&quint, "#!/bin/sh\nprintf '%s\\n' started > started\n");
+        // SAFETY: all-zero bytes are valid for every field of libc::sigaction, including its
+        // nullable restorer where present.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = handler;
+        action.sa_flags = flags;
+        // SAFETY: this subprocess runs only this case. The action supplies an empty mask,
+        // SIG_DFL, SIG_IGN or a no-op handler, and flags of zero or SA_NOCLDWAIT.
+        let installed =
+            unsafe { libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut()) };
+        assert_eq!(installed, 0, "the child test sets its own SIGCHLD action");
+        let configured = Cell::new(false);
+        let outcome = run(
+            quint.as_os_str(),
+            &[],
+            &directory,
+            || {
+                configured.set(true);
+                Stdio::null()
+            },
+            None,
+        );
+        assert_eq!(
+            configured.get(),
+            reason.is_none(),
+            "launch setup under {mode}: {outcome:?}"
+        );
+        let marker = directory.join("started");
+        let Some(reason) = reason else {
+            outcome.expect("Quint starts and is reaped under a waitable action");
+            assert_eq!(
+                fs::read(marker).expect("the child marked its start"),
+                b"started\n"
+            );
+            return;
+        };
+        assert!(
+            !marker.try_exists().expect("the marker can be checked"),
+            "Quint started under {mode}: {outcome:?}"
+        );
+        assert!(
+            matches!(&outcome, Err(Failure::Start(error)) if error.to_string() == reason),
+            "{mode}: {outcome:?}"
+        );
+        return;
+    }
+    for mode in ["default", "handler", "ignored", "nocldwait"] {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command.env(MODE, mode);
+        rerun(
+            command,
+            module_path!(),
+            "quint_refuses_auto_reaping_sigchld_before_spawn",
+            START,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bare_quint_name_refuses_a_nonfinal_path_max_entry() {
+    use crate::restart::{rerun, started_again};
+
+    const START: &str = "KESTRIKE_QUINT_PATH_START";
+    const DIR: &str = "KESTRIKE_QUINT_PATH_DIR";
+    const LONG: &str = "KESTRIKE_QUINT_PATH_LONG";
+    if started_again(START).is_some() {
+        let directory =
+            PathBuf::from(std::env::var_os(DIR).expect("the parent gives the directory"));
+        let marker = directory.join("started");
+        let outcome = run(
+            OsStr::new("quint-path-probe"),
+            &[],
+            &directory,
+            Stdio::null,
+            Some(Duration::from_secs(120)),
+        );
+        match std::env::var(LONG).as_deref() {
+            Ok("yes") => {
+                let Err(Failure::Start(error)) = outcome else {
+                    panic!("the overlong PATH entry refuses the start: {outcome:?}");
+                };
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+                assert_eq!(
+                    error.to_string(),
+                    "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last"
+                );
+                assert!(!marker.try_exists().expect("the marker can be checked"));
+            }
+            Ok("no") => {
+                outcome.expect("the first entry's Quint starts and is reaped");
+                assert_eq!(
+                    fs::read(marker).expect("the stand-in started"),
+                    b"started\n"
+                );
+            }
+            _ => panic!("the parent specifies the PATH row"),
+        }
+        return;
+    }
+    let scratch = Scratch::new("quint-path-boundary");
+    script(
+        &scratch.0.join("quint-path-probe"),
+        "#!/bin/sh\nprintf '%s\\n' started > started\n",
+    );
+    let oversized = PathBuf::from("x".repeat(libc::PATH_MAX as usize));
+    for long in [true, false] {
+        let path = std::env::join_paths(
+            std::iter::once(scratch.0.as_path())
+                .chain(long.then_some(oversized.as_path()))
+                .chain([Path::new("/bin")]),
+        )
+        .expect("the search entries join as PATH");
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .env("PATH", path)
+            .env(DIR, &scratch.0)
+            .env(LONG, if long { "yes" } else { "no" });
+        rerun(
+            command,
+            module_path!(),
+            "a_bare_quint_name_refuses_a_nonfinal_path_max_entry",
+            START,
+        );
+    }
 }
 
 #[test]

@@ -179,6 +179,9 @@ pub fn keep(_: &mut Object, _: &Trace) -> Result<(), String> {
     Ok(())
 }
 
+/// The caller reserves all waits that could reap a Quint child for this function, including waits
+/// in other threads and signal handlers. Keep SIGCHLD at its default disposition or a non-reaping
+/// handler with `SA_NOCLDWAIT` clear throughout the run.
 pub fn write(
     model: &Model,
     top: &Path,
@@ -286,8 +289,14 @@ pub(crate) fn generate(
         }
         clear(&file).map_err(at(&file))?;
         let args = arguments(model, trace, &Path::new("..").join(&leaf));
-        quint::run(quint, &args, &directory, model.style.stdout(), model.limit)
-            .map_err(|failure| format!("{}: {failure}", trace.name))?;
+        quint::run(
+            quint,
+            &args,
+            &directory,
+            || model.style.stdout(),
+            model.limit,
+        )
+        .map_err(|failure| format!("{}: {failure}", trace.name))?;
         let (data, mode) = read_trace(&file).map_err(|error| match model.style {
             Style::Kept { .. } => {
                 format!("{}: Quint wrote no readable trace: {error}", trace.name)
