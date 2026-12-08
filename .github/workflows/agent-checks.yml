@@ -1244,7 +1244,7 @@ jobs:
     if: always() && (github.event_name != 'pull_request' || !cancelled())
     needs: [comment-policy, lane-script, rust-format, preflight, workspace, rc11, barriers, campaigns, search, fuzz-smoke, long-run, search-nightly, verus, loom, miri, sweep, genmc, kani, tlc, quint, fuzz, asan, qemu, isa-x86-64, isa-aarch64, tag-compare-x86-64, tag-compare-aarch64]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       # A fork pull request checks nothing out and runs no lane, so the gate
       # fails here before any step reads the runner's workspace.
@@ -1280,6 +1280,7 @@ jobs:
             evidence-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: lanes
       - name: Pinned toolchain and the judge-tlc build
+        timeout-minutes: 10
         if: >-
           always() && (github.event_name == 'schedule' ||
           github.event_name == 'workflow_dispatch')

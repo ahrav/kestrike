@@ -430,6 +430,14 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
                      rustup toolchain install \"$STABLE\" --profile minimal\n          \
                      bash scripts/tool.sh judge-tlc -h > /dev/null";
     assert!(steps[5].ends_with(toolchain), "{}", steps[5]);
+    assert!(
+        steps[5].starts_with(
+            "name: Pinned toolchain and the judge-tlc build\n        timeout-minutes: 10\n"
+        ),
+        "{}",
+        steps[5]
+    );
+    assert_in("    timeout-minutes: 25\n    steps:", gate);
     assert_in(
         "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",
         gate,
