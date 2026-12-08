@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use crate::chaos_contract::reads::Files;
+use crate::chaos_contract::run::{Clock, Run, system_clock};
 use crate::chaos_contract::values::{
     Parameters, Rows, Table, as_dict, get, number, out_of_range, rows_by_id, text,
 };
@@ -32,6 +34,9 @@ pub struct Checker {
     /// A scenario's id and its summary, in the order the summaries are written.
     pub(super) summaries: Vec<(Text, Text)>,
     pub(super) frozen: Vec<Text>,
+    pub(super) runs: Vec<Run>,
+    pub(super) files: Files,
+    pub(super) clock: Clock,
 }
 
 impl Checker {
@@ -53,6 +58,9 @@ impl Checker {
             scenarios,
             summaries: Vec::new(),
             frozen: Vec::new(),
+            runs: Vec::new(),
+            files: Files::new(),
+            clock: system_clock,
         }
     }
 
@@ -86,6 +94,10 @@ impl Checker {
 
     pub fn frozen(&self) -> &[Text] {
         &self.frozen
+    }
+
+    pub fn runs(&self) -> &[Run] {
+        &self.runs
     }
 
     pub fn add(&mut self, row: Option<&Text>, code: &str, detail: Text) {
