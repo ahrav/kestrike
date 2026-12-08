@@ -1,13 +1,16 @@
 //! A run's fixture: a scratch directory of its own under `CARGO_TARGET_TMPDIR`, mode 0700, holding a
-//! repository whose one file `mode` reads `base`, a plant store, the head's helper and selector under
-//! `scripts/`, a `post-checkout` hook that records each tree it runs in, and the stand-ins of
-//! `campaign` and `python3`. Each plant's patch rewrites `mode`, which the stand-ins read.
+//! repository whose one file `mode` reads `base`, a plant store, a `post-checkout` hook that records
+//! each tree it runs in, and the stand-ins of `campaign`, `cargo`, `rustc` and the test executable.
+//! Each plant's patch rewrites `mode`, which the `campaign`, `cargo` and test executable stand-ins
+//! read.
 //!
 //! The store starts with the plants of [`PLANTS`], and [`Fixture::stock`] adds each plant of
 //! [`extra`] a run names, so a run checks the plants its case uses. Every Git command of the fixture and
 //! of the tool runs with the caller's Git variables removed and the system and global configuration
 //! replaced by files of the fixture. The tool runs as `kestrike-tools TOP plant-runner ARGS`, a child
-//! process, with the checkout as its directory.
+//! process in the checkout. A proof rerun starts the binary Cargo built for this test executable
+//! (`CARGO_BIN_EXE_kestrike-tools`) through `/proc/self/exe` as `reproduce-test`, which starts the
+//! `cargo` and `rustc` stand-ins of `PATH` and the test executable the `cargo` stand-in names.
 //!
 //! A `git` stand-in whose case wants the tool signalled sends nothing: it pauses through the shell
 //! function of [`Fixture::git_shim`], and its case, which holds the tool as a child it has not reaped,
@@ -37,15 +40,8 @@ pub(crate) use crate::host_stop_controller::listing_top as names_in;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
-/// The `python3` stand-in reads the `RESULTS` line for each rerun's verdict text. A case renames
-/// `reported` to make a head that lacks it.
-pub const HELPER: &str = "#!/usr/bin/env python3
-import json, os, signal, sys, time
-RESULTS = {0: \"not reproduced\", 1: \"reproduced\", 2: \"rejected input\", 3: \"build failure\", 4: \"crash\", 6: \"watchdog expiry\"}
-
-def reported(code, verdict):
-    return code in (0, 1, 6) and verdict.startswith(RESULTS[code])
-";
+/// `reproduce-test` asks this `rustc` stand-in for its version during a proof rerun.
+const RUSTC: &str = "#!/bin/sh\necho 'rustc 1.99.0 (stand-in)'\n";
 
 /// The file of a case's scratch directory that holds the id of the one process its stand-ins may
 /// signal, as decimal digits and a line end.
@@ -278,7 +274,7 @@ pub const PLANTS: [(&str, Planted); 11] = [
 
 /// Plants for the cases of one test each, kept out of the default store: each is `p-<mode>`, sweeps `a`,
 /// has a cause and replaces the line `base`.
-pub const MODES: [&str; 94] = [
+pub const MODES: [&str; 88] = [
     "panic",
     "hangconfirm",
     "hangseed",
@@ -337,18 +333,12 @@ pub const MODES: [&str; 94] = [
     "notlive",
     "brokenproof",
     "hangproof",
-    "silentpass",
-    "silentfail",
     "relock",
     "growlock",
     "unlock",
     "pintarget",
-    "watchproof",
     "rejectproof",
     "crashproof",
-    "swappass",
-    "swapfail",
-    "trailfail",
     "replaydiffers",
     "replayonly",
     "badrun",
@@ -492,6 +482,44 @@ pub struct Done {
     pub stderr: String,
 }
 
+/// `record_in` is the JSON object of `artifact.json` in the run directory `run`, read whole; a record
+/// that cannot be read or holds no object fails the caller with its path.
+pub fn record_in(run: &Path) -> Object {
+    let path = run.join("artifact.json");
+    let bytes = fs::read(&path)
+        .unwrap_or_else(|error| panic!("the rerun left no readable {}: {error}", path.display()));
+    record_of(&path, &bytes)
+}
+
+/// `record_of` is the JSON object that `bytes`, read from `path`, hold as UTF-8 text; bytes outside
+/// UTF-8, or a text that holds no JSON object, fail the caller with the path.
+pub fn record_of(path: &Path, bytes: &[u8]) -> Object {
+    let text = std::str::from_utf8(bytes)
+        .unwrap_or_else(|error| panic!("{} holds no UTF-8 text: {error}", path.display()));
+    let Ok(Value::Object(record)) = json::parse(text) else {
+        panic!("{} holds no JSON object: {text}", path.display());
+    };
+    record
+}
+
+/// `rerun_record` is the record of the rerun whose proof log line is `line`: the JSON object of
+/// `artifact.json` in the run's directory, the line's last member. It fails the caller where that
+/// directory lies under no `proof/artifacts/<label>/`, or where it holds no readable record.
+pub fn rerun_record(line: &[Value]) -> Object {
+    let Some(Value::String(run)) = line.last() else {
+        panic!("a proof log line ends with its run's directory: {line:?}");
+    };
+    let run = PathBuf::from(run.to_string());
+    let kept = run.parent().expect("a run's directory has a parent");
+    let place = kept.parent().expect("a rerun's directory has a parent");
+    assert!(
+        place.ends_with("proof/artifacts"),
+        "the run {} lies under no proof/artifacts/<label>/",
+        run.display()
+    );
+    record_in(&run)
+}
+
 /// One repository, plant store and pair of stand-ins a case; the scratch directory goes on drop.
 pub struct Fixture {
     pub scratch: PathBuf,
@@ -527,7 +555,7 @@ impl Fixture {
             .filter(|(name, _)| {
                 let name = name.to_string_lossy();
                 !name.starts_with("GIT_")
-                    && name != "PATH"
+                    && !["PATH", "RUSTC", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"].contains(&&*name)
                     && name != super::standins::ROLE
                     && name != super::standins::STARTS
             })
@@ -547,7 +575,12 @@ impl Fixture {
         ] {
             env.push((OsString::from(name), value));
         }
-        executable(&standins.join("python3"), &wrapper("python3", &standins));
+        executable(&standins.join("cargo"), &wrapper("cargo", &standins));
+        executable(
+            &standins.join(super::standins::TEST_EXECUTABLE),
+            &wrapper("test", &standins),
+        );
+        executable(&standins.join("rustc"), RUSTC);
         let stand_in = scratch.join("campaign");
         executable(&stand_in, &wrapper("campaign", &standins));
         let store = repo.join("verification").join("plants");
@@ -576,8 +609,6 @@ impl Fixture {
                 fixture.hooked.display()
             ),
         );
-        write(&fixture.repo.join("scripts/reproduce-test.py"), HELPER);
-        write(&fixture.repo.join("scripts/select-tests.py"), "");
         write(&fixture.proofs, "");
         write(&fixture.log, "");
         for (name, planted) in PLANTS {
@@ -837,10 +868,19 @@ impl Fixture {
             .collect()
     }
 
-    /// `proof_log` is each proof rerun's record: the mode, the directory, the target and build
-    /// directories, the tree's lockfile, whether it led its session, and its arguments.
+    /// `proof_log` are the lines the `cargo metadata` stand-in logged, one a rerun, in the order of the
+    /// reruns: the tree's mode, the working directory, `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR`, the
+    /// tree's `Cargo.lock` or null, whether the rerun's tool leads its own session, and the run's
+    /// directory, whose record [`rerun_record`] reads.
     pub fn proof_log(&self) -> Vec<Vec<Value>> {
         Self::lines_of(&self.proofs)
+    }
+
+    /// `lines` are the lines of `self.scratch.join(name)`, or none where the read fails.
+    pub fn lines(&self, name: &str) -> Vec<String> {
+        fs::read_to_string(self.scratch.join(name))
+            .map(|text| text.lines().map(str::to_owned).collect())
+            .unwrap_or_default()
     }
 
     /// `proof_modes` are the modes of the proof log's records.
@@ -856,12 +896,9 @@ impl Fixture {
         self.proof_log()
             .iter()
             .filter(|record| keep(&text_of(&record[0])))
-            .map(|record| {
-                let at = record
-                    .iter()
-                    .position(|item| text_of(item) == "--test")
-                    .expect("--test");
-                text_of(&record[at + 1])
+            .map(|line| match rerun_record(line).get("test_id") {
+                Some(Value::String(test)) => test.to_string(),
+                other => panic!("the record names its test: {other:?}"),
             })
             .collect()
     }
@@ -1055,19 +1092,33 @@ impl Drop for Runner {
     }
 }
 
-/// `wait_for` waits at most 30 s for `path`, failing once `child` exits first.
+/// `wait_for` waits at most 30 s for `path` and fails the caller with the text [`waited`] returns.
 pub fn wait_for(path: &Path, child: &mut Child) {
+    if let Err(missing) = waited(path, child) {
+        panic!("{missing}");
+    }
+}
+
+/// `waited` waits at most 30 s for `path`. It returns the failure's text once 30 s pass, or once
+/// `child` has exited and `path` still does not stand; a `path` made before `child` exits counts.
+pub fn waited(path: &Path, child: &mut Child) -> Result<(), String> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(30) {
         if path.exists() {
-            return;
+            return Ok(());
         }
         if let Ok(Some(status)) = child.try_wait() {
-            panic!("the tool exited {status} before {}", path.display());
+            if path.exists() {
+                return Ok(());
+            }
+            return Err(format!(
+                "the tool exited {status} before {}",
+                path.display()
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("no {} within 30 s", path.display());
+    Err(format!("no {} within 30 s", path.display()))
 }
 
 pub fn mode_bits(path: &Path) -> u32 {

@@ -5,7 +5,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::result::{Checked, RunnerView, common_checks};
+use super::result::{Checked, RunnerView, check_result, common_checks};
 use crate::genmc::case::tests::socket_at;
 use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Object, Value};
@@ -113,7 +113,11 @@ fn filled_value(value: &Value, scratch: &Path) -> Value {
 }
 
 fn text_of(digest: &str) -> &'static str {
-    let text = string(get(object(get(&DOCUMENT, "texts")), digest));
+    text_in(&DOCUMENT, digest)
+}
+
+fn text_in(document: &'static Object, digest: &str) -> &'static str {
+    let text = string(get(object(get(document, "texts")), digest));
     assert_eq!(hexdigest(text.as_bytes()), digest, "a recorded text");
     text
 }
@@ -187,7 +191,11 @@ fn unhex(text: &str) -> Vec<u8> {
 }
 
 fn case_of(name: &str) -> Case {
-    let recorded = object(get(object(get(&DOCUMENT, "cases")), name));
+    case_in(&DOCUMENT, name)
+}
+
+fn case_in(document: &Object, name: &str) -> Case {
+    let recorded = object(get(object(get(document, "cases")), name));
     let optional = |key: &str| match get(recorded, key) {
         Value::Null => None,
         other => Some(string(other).to_owned()),
@@ -802,4 +810,371 @@ fn a_nul_in_the_case_directory_is_a_value_error_at_the_logs_read() {
         Err(Error::Value(text)) => assert_eq!(text, "embedded null byte"),
         other => panic!("{other:?} for a NUL in the case directory"),
     }
+}
+
+const KINDS_RECORDED: &str = include_str!("result_kinds_recorded.json");
+
+const KIND_STEPS: [&str; 6] = [
+    "opening",
+    "replay",
+    "simulate",
+    "tlc",
+    "traces",
+    "typecheck",
+];
+
+static KINDS: LazyLock<Object> = LazyLock::new(|| match json::parse_unique(KINDS_RECORDED) {
+    Ok(Value::Object(document)) => document,
+    other => panic!("the recorded document is no JSON object: {other:?}"),
+});
+
+fn kind_rows() -> impl Iterator<Item = &'static Object> {
+    array(get(&KINDS, "rows")).iter().map(object)
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    array(value)
+        .iter()
+        .map(|item| string(item).to_owned())
+        .collect()
+}
+
+/// `Kind` answers `check_result` from one row and from `start`, the entry of the row's case in the
+/// document's `cases`.
+struct Kind<'a> {
+    row: &'a Object,
+    start: &'a Object,
+    case: &'a Case,
+    result: &'a Object,
+    log: &'a str,
+    label: &'a str,
+}
+
+impl Kind<'_> {
+    fn fault(&self, method: &str) -> Result<(), Error> {
+        match object(get(self.row, "faults")).get(method) {
+            Some(raised) => Err(raised_error(object(raised))),
+            None => Ok(()),
+        }
+    }
+
+    fn runner(&self, key: &str) -> &Value {
+        object(get(self.row, "runner"))
+            .get(key)
+            .unwrap_or_else(|| get(object(get(&KINDS, "runner")), key))
+    }
+}
+
+impl RunnerView for Kind<'_> {
+    fn command(
+        &self,
+        case: &Case,
+        quint: &Path,
+        directory: &Path,
+        port: Option<u16>,
+    ) -> Result<Vec<Text>, Error> {
+        assert_eq!(case, self.case, "{}", self.label);
+        assert_eq!(quint, Path::new(QUINT), "{}", self.label);
+        let name = case.fields().name.as_str();
+        let producer = Path::new(ROOT).join("quint").join(name);
+        assert_eq!(directory, producer, "{}", self.label);
+        let recorded = match get(self.result, "port") {
+            Value::Null => None,
+            other => Some(integer(other).to_string()),
+        };
+        let port = port.map(|port| port.to_string());
+        assert_eq!(port, recorded, "{}", self.label);
+        Ok(array(get(self.start, "argv"))
+            .iter()
+            .map(|item| Text::from(filled(string(item), Path::new(ROOT)).as_str()))
+            .collect())
+    }
+
+    fn inputs(&self, case: &Case) -> Result<Vec<(String, String)>, Error> {
+        assert_eq!(case, self.case, "{}", self.label);
+        Ok(array(get(self.start, "inputs"))
+            .iter()
+            .map(|pair| {
+                let pair = array(pair);
+                let text = text_in(&KINDS, string(&pair[1]));
+                (string(&pair[0]).to_owned(), text.to_owned())
+            })
+            .collect())
+    }
+
+    fn judge(&self, case: &Case, log: &str, returncode: &Integer) -> Result<Object, Error> {
+        assert_eq!(case, self.case, "{}", self.label);
+        assert_eq!(log, self.log, "{}", self.label);
+        let recorded = integer(get(self.result, "returncode"));
+        assert_eq!(returncode, recorded, "{}", self.label);
+        let facts = match get(self.row, "facts") {
+            Value::Null => get(self.start, "facts"),
+            facts => facts,
+        };
+        Ok(object(facts).clone())
+    }
+
+    fn constants(&self, case: &Case) -> Result<Object, Error> {
+        assert_eq!(case, self.case, "{}", self.label);
+        self.fault("constants")?;
+        Ok(object(get(self.start, "constants")).clone())
+    }
+
+    fn replays(&self, case: &Case) -> Result<bool, Error> {
+        assert_eq!(case, self.case, "{}", self.label);
+        self.fault("replay_traces")?;
+        Ok(flag(self.start, "replays"))
+    }
+
+    fn replay_traces(&self) -> u64 {
+        let traces = integer(self.runner("REPLAY_TRACES")).to_string();
+        traces.parse().expect("a count of traces")
+    }
+
+    fn replay_actions(&self) -> Vec<String> {
+        strings(self.runner("REPLAY_ACTIONS"))
+    }
+
+    fn samples(&self) -> String {
+        string(self.runner("SAMPLES")).to_owned()
+    }
+
+    fn witnesses(&self) -> Vec<String> {
+        strings(self.runner("WITNESSES"))
+    }
+}
+
+fn marked(row: &Object) -> Result<(), String> {
+    let class = |raised: &Value| string(get(object(raised), "class")).to_owned();
+    let sentence = |raised: &Value| string(get(object(raised), "sentence")).to_owned();
+    let script = row.get("raised");
+    let library = library(row);
+    let classes = (script.map(class), library.map(class));
+    let classes = (classes.0.as_deref(), classes.1.as_deref());
+    match (difference(row), classes) {
+        (None, (_, None)) => Ok(()),
+        (Some("words"), (Some("TypeError"), Some("TypeError")))
+            if script.map(sentence) != library.map(sentence) =>
+        {
+            Ok(())
+        }
+        (Some("attribute"), (Some("AttributeError"), Some("TypeError"))) => Ok(()),
+        (said, classes) => Err(format!("{said:?} stands for no row of {classes:?}")),
+    }
+}
+
+fn judged(row: &Object) {
+    let name = string(get(row, "name"));
+    let label = format!(
+        "{} of {name} ({})",
+        string(get(row, "change")),
+        string(get(row, "case"))
+    );
+    marked(row).unwrap_or_else(|said| panic!("{label}: {said}"));
+    let start = object(get(object(get(&KINDS, "cases")), name));
+    let log = match get(row, "log") {
+        Value::Null => string(get(start, "log")),
+        log => string(log),
+    };
+    let scratch = Scratch::new("judge-quint-kinds");
+    let evidence = scratch.0.join("quint");
+    let single = |name: &str| {
+        assert!(
+            !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']),
+            "{label}: {name:?} is no single plain name"
+        );
+    };
+    single(name);
+    for pair in array(get(start, "inputs")) {
+        single(string(&array(pair)[0]));
+    }
+    let directory = evidence.join(name);
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    fs::create_dir(&directory).expect("the case directory is made");
+    let mut files: Vec<(PathBuf, &str)> = array(get(start, "inputs"))
+        .iter()
+        .map(|pair| {
+            let pair = array(pair);
+            let text = text_in(&KINDS, string(&pair[1]));
+            (directory.join(string(&pair[0])), text)
+        })
+        .collect();
+    match get(row, "link") {
+        Value::Null => files.push((directory.join("quint.log"), log)),
+        link => {
+            assert_eq!(string(link), "quint.log", "{label}");
+            let kept = scratch.0.join("linked");
+            symlink(&kept, directory.join("quint.log")).expect("the link is made");
+            files.push((kept, log));
+        }
+    }
+    for (path, text) in files {
+        crate::fixtures::fits(text.len()).expect("the soft RLIMIT_FSIZE admits the file");
+        created(&path)
+            .write_all(text.as_bytes())
+            .expect("the file is written");
+    }
+    let mut result = object(get(start, "result")).clone();
+    for key in array(get(row, "drop")) {
+        let dropped = result.remove(string(key));
+        assert!(dropped.is_some(), "{label}: no member {key:?} to drop");
+    }
+    for (key, value) in object(get(row, "set")).iter() {
+        result.insert(key.clone(), value.clone());
+    }
+    let root = Path::new(ROOT);
+    let result = filled_value(&Value::Object(result), root);
+    let case = case_in(&KINDS, name);
+    let view = Kind {
+        row,
+        start,
+        case: &case,
+        result: object(&result),
+        log,
+        label: &label,
+    };
+    let pin = match get(row, "pin") {
+        Value::Null => None,
+        pin => Some(object(pin)),
+    };
+    let found = check_result(
+        &view,
+        &case,
+        object(&result),
+        &evidence,
+        Path::new(name),
+        Path::new(QUINT),
+        pin,
+        &root.join("quint").join(name),
+        flag(row, "shard"),
+    );
+    match (found, row.get("bounds"), library(row)) {
+        (Ok(found), Some(bounds), None) => {
+            let written = json::line(&Value::Object(found.bounds().clone()));
+            assert_eq!(written, json::line(bounds), "{label}");
+            assert_eq!(found.digest(), string(get(row, "digest")), "{label}");
+        }
+        (Err(error), None, None) => assert_eq!(raised(&error), script_raised(row, root), "{label}"),
+        (Err(error), _, Some(library)) => assert_eq!(raised(&error), *library, "{label}"),
+        (found, ..) => panic!(
+            "{label}: {found:?} where the script ends at line {}",
+            json::line(get(row, "line"))
+        ),
+    }
+}
+
+fn judged_at(step: &str) {
+    let found: Vec<&Object> = kind_rows()
+        .filter(|row| string(get(row, "step")) == step)
+        .collect();
+    assert!(!found.is_empty(), "no row holds step {step}");
+    for row in found {
+        judged(row);
+    }
+}
+
+#[test]
+fn the_bounds_open_behind_the_common_checks_with_the_views_constants() {
+    judged_at("opening");
+}
+
+#[test]
+fn a_replay_of_committed_traces_reports_the_results_traces_and_actions() {
+    judged_at("traces");
+}
+
+#[test]
+fn a_connect_replay_short_of_its_traces_its_longest_its_actions_or_an_action_is_a_mismatch() {
+    judged_at("replay");
+}
+
+#[test]
+fn a_simulation_off_its_samples_or_witnesses_is_a_mismatch_and_its_average_is_finite() {
+    judged_at("simulate");
+}
+
+#[test]
+fn a_tlc_case_is_held_to_its_pin_then_its_counterexample_then_its_loop() {
+    judged_at("tlc");
+}
+
+#[test]
+fn a_typecheck_reports_the_opening_bounds_alone() {
+    judged_at("typecheck");
+}
+
+const KIND_LINES: [&str; 18] = [
+    "566", "582", "585", "586", "587", "588", "592", "593", "594", "599", "600", "602", "604",
+    "608", "609", "610", "614", "617",
+];
+
+#[test]
+fn the_kinds_rows_hold_the_listed_steps_and_lines_and_one_credited_case_of_each_kind() {
+    let mut steps: Vec<&str> = kind_rows().map(|row| string(get(row, "step"))).collect();
+    steps.sort_unstable();
+    steps.dedup();
+    assert_eq!(steps, KIND_STEPS);
+    let mut lines: Vec<String> = kind_rows()
+        .filter_map(|row| match get(row, "line") {
+            Value::Null => None,
+            line => Some(integer(line).to_string()),
+        })
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    assert_eq!(lines, KIND_LINES);
+    let mut whole: Vec<&str> = kind_rows()
+        .filter(|row| string(get(row, "change")) == "none" && row.get("bounds").is_some())
+        .map(|row| string(get(row, "name")))
+        .collect();
+    whole.sort_unstable();
+    assert_eq!(
+        whole,
+        [
+            "broken-progress",
+            "connect-replay",
+            "mutant-reuse-epoch",
+            "route-replay",
+            "safety",
+            "simulation",
+            "typecheck",
+        ]
+    );
+}
+
+#[test]
+fn each_control_drawn_from_the_self_test_is_refused_with_its_code_and_sentence() {
+    let controls: Vec<(String, &str)> = kind_rows()
+        .filter(|row| string(get(row, "case")) != "composed")
+        .filter_map(|row| row.get("raised"))
+        .map(|raised| {
+            let raised = object(raised);
+            let code = integer(get(raised, "code")).to_string();
+            (code, string(get(raised, "sentence")))
+        })
+        .collect();
+    let average = "malformed evidence: simulation records an average trace length of inf, not a finite \
+                   number at or above zero";
+    assert_eq!(
+        controls,
+        [
+            (
+                "1".to_owned(),
+                "broken-progress: summary differs from raw evidence"
+            ),
+            ("2".to_owned(), average),
+            (
+                "1".to_owned(),
+                "safety's quint.log records 24353796 distinct states, the registry pins 24353797"
+            ),
+            (
+                "1".to_owned(),
+                "safety's quint.log records 24353801 distinct states, the registry pins 24353796"
+            ),
+            (
+                "1".to_owned(),
+                "mutant-reuse-epoch adds the broken variant's loop"
+            ),
+        ]
+    );
 }

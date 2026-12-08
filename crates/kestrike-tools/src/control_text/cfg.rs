@@ -172,11 +172,11 @@ fn parse(tokens: &[&str], at: usize) -> Option<(Node, usize)> {
     Some((Node::Is { word, value }, next))
 }
 
-pub(crate) fn name_of(written: &str) -> String {
+pub(super) fn name_of(written: &str) -> String {
     written.nfc().collect()
 }
 
-pub(crate) fn word_of(name: &str) -> &str {
+pub(super) fn word_of(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 

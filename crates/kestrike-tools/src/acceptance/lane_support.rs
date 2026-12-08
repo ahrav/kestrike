@@ -1,8 +1,9 @@
 //! The lane cases' bench: a scratch directory that holds a lane's evidence, the two pinned files and
-//! a stand-in verifier, and the adapter that credits that evidence.
+//! a stand-in image, and the adapter that credits that evidence.
 //!
-//! `/bin/sh` runs the stand-in verifier, which the recorded document `lane_recorded.json` holds: the
-//! stand-in appends each start to `log`, prints `stdout` and `stderr`, and sources `act`.
+//! The stand-in image is the executable `tools`, a `/bin/sh` script that the recorded document
+//! `lane_recorded.json` holds: it appends each start to `log`, prints `stdout` and `stderr`, and
+//! sources `act`.
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -13,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use super::LaneAdapter;
+use super::{LaneAdapter, lane_judge};
+use crate::fixtures::tests::script;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -24,6 +26,17 @@ pub(crate) static DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
 });
 
 pub(crate) const REPORT: &str = "{\"obligations\": [], \"refusals\": []}\n";
+
+/// The name of the stand-in image in a bench.
+pub(crate) const IMAGE: &str = "tools";
+
+/// The text that stands in a recorded row for the digest of [`lane_judge`].
+pub(crate) const JUDGE: &str = "<judge>";
+
+/// `judge` is the digest the adapter writes as `judge_sha256`.
+pub(crate) fn judge() -> Text {
+    lane_judge().expect("the lane's judges are judges of the build")
+}
 
 pub(crate) fn string_of(value: Option<&Value>) -> Option<&str> {
     match value {
@@ -62,13 +75,13 @@ pub(crate) fn populate(top: &Path) {
         ("lane/receipt.json", "{}"),
         ("catalog.json", "{\"records\": []}"),
         ("expected.json", "{\"cases\": []}"),
-        ("verify-receipts.py", verifier()),
         ("stdout", REPORT),
         ("stderr", ""),
         ("act", "exit 0\n"),
     ] {
         made(&top.join(name), bytes.as_bytes());
     }
+    script(&top.join(IMAGE), verifier());
 }
 
 pub(crate) fn pinned_at(top: &Path) -> [Text; 2] {
@@ -82,8 +95,7 @@ pub(crate) fn pinned_at(top: &Path) -> [Text; 2] {
 
 pub(crate) fn adapter_at(top: &Path, limit: Duration) -> LaneAdapter {
     LaneAdapter {
-        interpreter: PathBuf::from("/bin/sh"),
-        verifier: top.join("verify-receipts.py"),
+        image: top.join(IMAGE),
         catalog: top.join("catalog.json"),
         quint: top.join("expected.json"),
         top: top.to_path_buf(),

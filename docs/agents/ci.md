@@ -740,7 +740,7 @@ when the step's test selection or the nightly pin changes.
   constant for `build-failover`: it reads that step's deadline from the
   record, four times its field `build_failover_seconds` rounded up to
   whole minutes
-  (`python3 scripts/qualified-envelope.py minutes asan build-failover`),
+  (`bash scripts/tool.sh qualified-envelope minutes asan build-failover`),
   and with a record that lacks the field it fails ahead of its envelope
   and of any build, naming the field. No other step's minutes stand in for
   a build nobody measured. The field holds 312 s, of a second run on
@@ -787,9 +787,26 @@ when the step's test selection or the nightly pin changes.
   with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
   2023, since the script takes the clang of that distribution alone
   (`clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`).
-- The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Runner
+- The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Its
+  program is the tool `guest-binder` (`bash scripts/tool.sh guest-binder`),
+  and a qemu receipt names its harness scripts/guest-binder.py in
+  `tool.name`, the name each stored qemu receipt holds. Runner
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
-  lane's header lists them. `verification/qemu/measurement.json` records a
+  lane's header lists them. The provisioned initrd holds the guest's init as
+  `/init`, and the lane appends the library test executable at
+  `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
+  `KESTRIKE_GUEST_*` inputs and the case's exact ID
+  (`KESTRIKE_GUEST_TEST_ID`) on the kernel command line, prints
+  `guest-binder: ready <facts>` once the guest can run the case, runs the case
+  as root by exact ID among the ignored cases with
+  `--test-threads=1 --nocapture`, prints `guest-binder: exit <code>` and powers
+  the guest off; a well-formed `<code>` is an optional `-` and one to three
+  ASCII digits (`EXIT_CODE` of `crates/kestrike-tools/src/guest_binder/console.rs`).
+  The receipt verifier requires `kernel=`, `modules=` and `iommu=` among the
+  ready facts. The binder's deadlines, grace and outcomes stand in
+  `crates/kestrike-tools/src/guest_binder/supervise.rs` and
+  `crates/kestrike-tools/src/guest_binder/outcome.rs`.
+  `verification/qemu/measurement.json` records a
   KVM measurement under the heavy runner's 4-CPU, 12 GiB quota with a guest
   of two CPUs, 2048 MiB, and a 64 MiB backing file; the envelope and receipt
   reject other guest settings. Before changing guest inputs, accelerator, or
@@ -818,7 +835,12 @@ when the step's test selection or the nightly pin changes.
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins; `quint/check.py` and
-  `scripts/judge-quint.py` state the cases and the credit rule. Its self-tests
+  `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
+  the runner as `bash scripts/tool.sh quint-check`, which replaces its own
+  process with `quint/check.py` and the same operands, so the lane's
+  deadline signals the script as before, and the judge credits a run
+  recorded under that command alone; the first start of the launcher builds
+  the tool inside that deadline. Its self-tests
   run in the fast tier. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. Each job has a 360-minute deadline. The Quint judge credits
@@ -1468,7 +1490,7 @@ scripts/tool.sh acceptance check` refuses a citation that crosses evidence kinds
 classes or claims cold retention, and lists the open gates and unrun domains.
 CI runs `check`. `bash scripts/tool.sh acceptance judge --inputs F` re-derives
 each supplied lane, package and comparison receipt through its own judge (a
-lane's through `scripts/verify-receipts.py credit` under `python3`, a package's
+lane's through the tool `verify-receipts` of its own image, command `credit`, a package's
 and a comparison's through the library calls `recovery_packages::judge` and
 `measurement_frame::report`) and writes per class the structural verdict
 of each column by evidence kind and its quantitative verdict, with H under
@@ -1489,7 +1511,7 @@ inputs file's `receipt` member naming the new receipt's path and the SHA-256
 of its bytes, before the acceptance tool admits it. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
 inconclusive, and either keeps the column from passing. Lane credit runs
-`scripts/verify-receipts.py credit --read-only`, which leaves the lane's
+`verify-receipts credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
 the measurement frame's check, which builds its source lister with `cargo` and
 reads each cited Python source through `python3`, so they need the pinned Rust
@@ -1669,7 +1691,7 @@ then re-derives each supplied receipt through its owning judge, read-only:
 the acceptance inputs through the acceptance judge of
 `crates/kestrike-tools/src/acceptance/` (recovery package
 campaigns go in that file, since the acceptance record owns them), a lane
-whose receipt names the judged revision through `scripts/verify-receipts.py credit --receipt --read-only`
+whose receipt names the judged revision through the tool `verify-receipts` of the judge's own image, command `credit --receipt --read-only`
 (a lane receipt of another revision reads STALE with no run of `credit`), a hit-gate
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
 receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`; `scripts/hardware-lane.py`
@@ -1730,8 +1752,9 @@ the receipt's owning judges and `GAMEDAY_JUDGES` naming a package exactly where 
 function that confirms its run record by the judge's rerun. A run record reads
 VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
-holds the build-time digest of each of the seven judge modules of `OWNING`, the SHA-256
-of each of the three files of `OWNING.scripts` and, under `gameday-judge`, the
+holds the build-time digest of each of the nine judge modules of `OWNING`, `verify_receipts` and
+`control_text` among them, the SHA-256
+of each of the two files of `OWNING.scripts` and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
 rerun started it, or null where no tool printed one, as at exit 126 and 127.
 The digest identifies the image that ran and is no proof of the revision. A run
@@ -1762,7 +1785,7 @@ the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
 open gate and no lift the evidence contradicts. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files, the committed
-evidence and the three files of `OWNING.scripts` from the tree it runs in, so it runs in
+evidence and the two files of `OWNING.scripts` from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
 commit or with a tracked file that differs from that commit. Untracked files,
 such as the inputs, the evidence and the receipt, are admitted. It runs by
@@ -2964,7 +2987,8 @@ require:
   (`scripts/judge-*.py`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
   `verification/intake/`, the atomic census and its classifier, the TLC and
-  Quint runners, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  Quint runners, a file at or under the Quint runner's library
+  `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks;
 - `python3 scripts/judge-verus.py reconcile` for a change under
