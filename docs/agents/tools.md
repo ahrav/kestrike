@@ -358,6 +358,10 @@ Python file's rise, the commit sets the row file to the file's count.
 The hosted job `comment-policy` of `.github/workflows/agent-checks.yml` runs it on a pull request of this
 repository and on a push to `main`. [The Python rise check](#the-python-rise-check)
 states its rule and the two kinds of change that get no run.
+A self-test also leaves whole ahead of its script, in a pull request of its own with its row file and
+every line that starts it, and needs no Rust case for each of its cases: the entry of 2026-12-08 on
+self-tests in `docs/DECISIONS.md` states it and narrows the entry of 2026-12-07 on self-test cases. A
+self-test that a kept Python file loads leaves with the change that removes that load.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
