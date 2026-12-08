@@ -11,7 +11,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::judge::repr;
 use super::refusal::{Class, End, Fault, Refusal};
 use crate::classes::compiled;
 use crate::environ::Environ;
@@ -30,7 +29,7 @@ pub static SUFFIXES: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn listed(words: &[Text]) -> String {
-    repr(&Value::Array(
+    python::repr_3_9(&Value::Array(
         words.iter().cloned().map(Value::String).collect(),
     ))
 }
