@@ -1,0 +1,680 @@
+{
+ "recorded": {
+  "commit": "a5acb7e7615a30e733759207906ebf1d15e907b8",
+  "interpreter": "CPython 3.9.25",
+  "machine": "aarch64",
+  "command": [
+   "python3",
+   "-I",
+   "-B",
+   "command-recorder.py",
+   "<checkout>",
+   "a5acb7e7615a30e733759207906ebf1d15e907b8",
+   "<output>"
+  ],
+  "recorder": {
+   "name": "command-recorder.py",
+   "sha256": "502998894a744870f1cbf0b5ae70aa744e10f0e4a46b616f6301e67186c87ad3"
+  },
+  "loaded": [
+   {
+    "path": "scripts/select-tests.py",
+    "blob": "84629a5c5fe63e1706d18a49f043febe83d628e3"
+   }
+  ],
+  "environment": {
+   "PATH": "/usr/bin:/bin"
+  },
+  "loader": "import importlib.util, json, sys\nfrom datetime import date\nspec = importlib.util.spec_from_file_location(\"select_tests\", \"scripts/select-tests.py\")\nselect = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(select)\nword, options = sys.argv[1], dict(zip(sys.argv[2::2], sys.argv[3::2]))\ntry:\n    if word == \"summaries\":\n        document = select.parse_summaries(select.read(options[\"--output\"]))\n    else:\n        inventory = select.load_inventory(select.INVENTORY)\n    if word == \"inventory\":\n        document = inventory\n    elif word == \"registry\":\n        registry = select.load_registry(select.REGISTRY, inventory[\"baseline\"])\n        today = date.fromisoformat(options[\"--today\"])\n        document = {\"rows\": list(registry.values()), \"policy_gaps\": [\n            {\"cfg\": row[\"cfg\"], \"target\": row[\"target\"], \"id\": row[\"id\"], \"gap\": gap}\n            for row in registry.values() for gap in select.policy_gaps([row], today)]}\n    elif word == \"harness\":\n        lane = inventory[\"qualified\"].get(options[\"--module\"], {})\n        if \"target\" not in lane:\n            raise select.Refusal(select.TOOL_FAILURE,\n                                 f\"the qualified cfg needs --module naming a test lane; {options['--module']!r} is not one\")\n        document = {\"harness\": \"libtest\" if select.libtest_lane(lane) else \"custom\"}\n    elif word != \"summaries\":\n        raise AssertionError(f\"the frozen script holds no rule of {word} past its load\")\nexcept select.Refusal as refusal:\n    sys.exit(print(f\"select-tests: {refusal}\", file=sys.stderr) or 2)\nprint(json.dumps(document))\n",
+  "normalized": [
+   "<top>: the absolute path of the row's tree, in standard output and standard error"
+  ]
+ },
+ "trees": {
+  "small": {
+   "scripts/test-inventory.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"loom\": {\n    \"a_model\": {\n      \"target\": \"alpha\",\n      \"tests\": [\n        \"a_model::one\",\n        \"a_model::two\"\n      ]\n    }\n  },\n  \"ordinary\": {\n    \"alpha\": {\n      \"targets\": [\n        \"alpha\",\n        \"alpha_custom\"\n      ],\n      \"required\": {\n        \"alpha\": {\n          \"modules\": [\n            \"core\"\n          ],\n          \"tests\": [\n            \"core::control\"\n          ]\n        }\n      }\n    }\n  },\n  \"miri\": {\n    \"crate\": \"alpha\",\n    \"target\": \"alpha\",\n    \"tests\": [\n      \"m::one\"\n    ]\n  },\n  \"miri_sweep\": {\n    \"tests\": [\n      \"m::one\"\n    ],\n    \"seeds\": 2\n  },\n  \"qemu\": {\n    \"crate\": \"alpha\",\n    \"target\": \"alpha\",\n    \"tests\": [\n      \"guest::one\"\n    ]\n  },\n  \"qualified\": {\n    \"lane-a\": {\n      \"crate\": \"alpha\",\n      \"target\": \"alpha\",\n      \"ignored\": false,\n      \"tier\": \"pr\",\n      \"rows\": [\n        {\n          \"id\": \"r1\",\n          \"kind\": \"campaign\",\n          \"tests\": [\n            \"core::q1\"\n          ],\n          \"witnesses\": [\n            \"^q1 done$\"\n          ]\n        }\n      ]\n    },\n    \"lane-b\": {\n      \"crate\": \"alpha\",\n      \"target\": \"alpha_custom\",\n      \"ignored\": false,\n      \"tier\": \"nightly\",\n      \"rows\": [\n        {\n          \"id\": \"r2\",\n          \"kind\": \"campaign\",\n          \"tests\": [\n            \"custom::c1\"\n          ],\n          \"witnesses\": [\n            \"^c1 done$\"\n          ]\n        }\n      ]\n    }\n  },\n  \"asan\": {\n    \"targets\": [\n      \"alpha\"\n    ],\n    \"required\": {\n      \"alpha\": {\n        \"modules\": [\n          \"core\"\n        ],\n        \"tests\": []\n      }\n    }\n  }\n}\n",
+   "scripts/test-registry.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"runs in the guest\"\n    }\n  ]\n}\n",
+   "verification/obligations.json": "{\"records\": []}\n",
+   "crates/alpha/Cargo.toml": "[package]\nname = \"alpha\"\n\n[[test]]\nname = \"alpha_custom\"\nharness = false\n"
+  }
+ },
+ "rows": [
+  {
+   "name": "the loom listing of the declared module",
+   "subcommand": "listing",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\na_model::one: test\na_model::two: test\n\n2 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\n0 tests, 0 benchmarks\n"
+   },
+   "argv": [
+    "listing",
+    "--cfg",
+    "loom",
+    "--module",
+    "a_model",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"loom\", \"code\": 0, \"credited\": true, \"module\": \"a_model\", \"policy_gaps\": [], \"reason\": null, \"rows\": [], \"targets\": {\"a_model\": {\"declared\": 2, \"declared_ignored\": 0, \"listed\": 2, \"runnable\": 2, \"target\": \"alpha\"}}, \"verdict\": \"credited\"}\n",
+   "stderr": "",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "a loom listing that omits a declared test",
+   "subcommand": "listing",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\na_model::one: test\n\n1 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\n0 tests, 0 benchmarks\n"
+   },
+   "argv": [
+    "listing",
+    "--cfg",
+    "loom",
+    "--module",
+    "a_model",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"loom\", \"code\": 1, \"credited\": false, \"module\": \"a_model\", \"policy_gaps\": [], \"reason\": \"module a_model omits declared tests ['a_model::two']\", \"rows\": [], \"targets\": {\"a_model\": {\"declared\": 2, \"listed\": 1, \"target\": \"alpha\"}}, \"verdict\": \"inventory mismatch\"}\n",
+   "stderr": "select-tests: module a_model omits declared tests ['a_model::two']\n",
+   "exit": 1,
+   "written": {}
+  },
+  {
+   "name": "a loom listing with no test",
+   "subcommand": "listing",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\n0 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\n0 tests, 0 benchmarks\n"
+   },
+   "argv": [
+    "listing",
+    "--cfg",
+    "loom",
+    "--module",
+    "a_model",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"loom\", \"code\": 3, \"credited\": false, \"module\": \"a_model\", \"policy_gaps\": [], \"reason\": \"module a_model listed no tests in --list\", \"rows\": [], \"targets\": {\"a_model\": {\"declared\": 2, \"listed\": 0, \"target\": \"alpha\"}}, \"verdict\": \"zero selection\"}\n",
+   "stderr": "select-tests: module a_model listed no tests in --list\n",
+   "exit": 3,
+   "written": {}
+  },
+  {
+   "name": "a listing without its count footer",
+   "subcommand": "listing",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\na_model::one: test\na_model::two: test\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\n0 tests, 0 benchmarks\n"
+   },
+   "argv": [
+    "listing",
+    "--cfg",
+    "loom",
+    "--module",
+    "a_model",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"loom\", \"code\": 2, \"credited\": false, \"module\": \"a_model\", \"policy_gaps\": [], \"reason\": \"--list lacks the test count footer for alpha\", \"rows\": [], \"targets\": {}, \"verdict\": \"tool failure\"}\n",
+   "stderr": "select-tests: --list lacks the test count footer for alpha\n",
+   "exit": 2,
+   "written": {}
+  },
+  {
+   "name": "a module the inventory does not declare",
+   "subcommand": "listing",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\na_model::one: test\na_model::two: test\n\n2 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\n0 tests, 0 benchmarks\n"
+   },
+   "argv": [
+    "listing",
+    "--cfg",
+    "loom",
+    "--module",
+    "c_model",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"loom\", \"code\": 2, \"credited\": false, \"module\": \"c_model\", \"policy_gaps\": [], \"reason\": \"the loom cfg needs --module; module 'c_model' is not in the inventory\", \"rows\": [], \"targets\": {}, \"verdict\": \"tool failure\"}\n",
+   "stderr": "select-tests: the loom cfg needs --module; module 'c_model' is not in the inventory\n",
+   "exit": 2,
+   "written": {}
+  },
+  {
+   "name": "a passing loom run",
+   "subcommand": "run",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\na_model::one: test\na_model::two: test\n\n2 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\n0 tests, 0 benchmarks\n",
+    "run.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\nrunning 2 tests\ntest a_model::one ... ok\ntest a_model::two ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+   },
+   "argv": [
+    "run",
+    "--cfg",
+    "loom",
+    "--module",
+    "a_model",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt",
+    "--output",
+    "run.txt",
+    "--exit",
+    "0"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"loom\", \"code\": 0, \"credited\": true, \"module\": \"a_model\", \"policy_gaps\": [], \"reason\": null, \"rows\": [], \"targets\": {\"a_model\": {\"declared\": 2, \"declared_ignored\": 0, \"executed\": 2, \"failed\": 0, \"filtered\": 0, \"listed\": 2, \"observed_ignored\": 0, \"runnable\": 2, \"target\": \"alpha\"}}, \"verdict\": \"credited\"}\n",
+   "stderr": "",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "a loom run with a failed test",
+   "subcommand": "run",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\na_model::one: test\na_model::two: test\n\n2 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\n0 tests, 0 benchmarks\n",
+    "run.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\nrunning 2 tests\ntest a_model::one ... ok\ntest a_model::two ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+   },
+   "argv": [
+    "run",
+    "--cfg",
+    "loom",
+    "--module",
+    "a_model",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt",
+    "--output",
+    "run.txt",
+    "--exit",
+    "101"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"loom\", \"code\": 4, \"credited\": false, \"module\": \"a_model\", \"policy_gaps\": [], \"reason\": \"a_model failed 1 tests\", \"rows\": [], \"targets\": {\"a_model\": {\"declared\": 2, \"declared_ignored\": 0, \"executed\": 2, \"failed\": 1, \"filtered\": 0, \"listed\": 2, \"observed_ignored\": 0, \"runnable\": 2, \"target\": \"alpha\"}}, \"verdict\": \"execution mismatch\"}\n",
+   "stderr": "select-tests: a_model failed 1 tests\n",
+   "exit": 4,
+   "written": {}
+  },
+  {
+   "name": "a passing loom run whose exit is not 0",
+   "subcommand": "run",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\na_model::one: test\na_model::two: test\n\n2 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\n0 tests, 0 benchmarks\n",
+    "run.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\nrunning 2 tests\ntest a_model::one ... ok\ntest a_model::two ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+   },
+   "argv": [
+    "run",
+    "--cfg",
+    "loom",
+    "--module",
+    "a_model",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt",
+    "--output",
+    "run.txt",
+    "--exit",
+    "101"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"loom\", \"code\": 4, \"credited\": false, \"module\": \"a_model\", \"policy_gaps\": [], \"reason\": \"the run exited 101\", \"rows\": [], \"targets\": {\"a_model\": {\"declared\": 2, \"declared_ignored\": 0, \"executed\": 2, \"failed\": 0, \"filtered\": 0, \"listed\": 2, \"observed_ignored\": 0, \"runnable\": 2, \"target\": \"alpha\"}}, \"verdict\": \"execution mismatch\"}\n",
+   "stderr": "select-tests: the run exited 101\n",
+   "exit": 4,
+   "written": {}
+  },
+  {
+   "name": "a loom run that omits a listed test",
+   "subcommand": "run",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\na_model::one: test\na_model::two: test\n\n2 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\n0 tests, 0 benchmarks\n",
+    "run.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\nrunning 1 tests\ntest a_model::one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+   },
+   "argv": [
+    "run",
+    "--cfg",
+    "loom",
+    "--module",
+    "a_model",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt",
+    "--output",
+    "run.txt",
+    "--exit",
+    "0"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"loom\", \"code\": 4, \"credited\": false, \"module\": \"a_model\", \"policy_gaps\": [], \"reason\": \"a_model executed 1 of 2 runnable tests\", \"rows\": [], \"targets\": {\"a_model\": {\"declared\": 2, \"declared_ignored\": 0, \"executed\": 1, \"failed\": 0, \"filtered\": 0, \"listed\": 2, \"observed_ignored\": 0, \"runnable\": 2, \"target\": \"alpha\"}}, \"verdict\": \"execution mismatch\"}\n",
+   "stderr": "select-tests: a_model executed 1 of 2 runnable tests\n",
+   "exit": 4,
+   "written": {}
+  },
+  {
+   "name": "the listing of an ordinary crate",
+   "subcommand": "listing",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\ncore::control: test\ncore::one: test\nguest::one: test\n\n3 tests, 0 benchmarks\n     Running tests/alpha_custom.rs (target/debug/deps/alpha_custom-4567cdef)\ncustom::c1: test\n\n1 test, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\nguest::one: test\n\n1 tests, 0 benchmarks\n     Running tests/alpha_custom.rs (target/debug/deps/alpha_custom-4567cdef)\n\n0 tests, 0 benchmarks\n"
+   },
+   "argv": [
+    "listing",
+    "--cfg",
+    "ordinary",
+    "--crate",
+    "alpha",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"ordinary\", \"code\": 0, \"credited\": true, \"module\": null, \"policy_gaps\": [], \"reason\": null, \"rows\": [], \"targets\": {\"alpha\": {\"declared_ignored\": 1, \"listed\": 3, \"runnable\": 2, \"witnesses\": {\"controls\": [\"core::control\"], \"runnable_modules\": {\"core\": 2}}}, \"alpha_custom\": {\"declared_ignored\": 0, \"listed\": 1, \"runnable\": 1}}, \"verdict\": \"credited\"}\n",
+   "stderr": "",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "an ordinary listing that omits a required control",
+   "subcommand": "listing",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\ncore::one: test\nguest::one: test\n\n2 tests, 0 benchmarks\n     Running tests/alpha_custom.rs (target/debug/deps/alpha_custom-4567cdef)\ncustom::c1: test\n\n1 test, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\nguest::one: test\n\n1 tests, 0 benchmarks\n     Running tests/alpha_custom.rs (target/debug/deps/alpha_custom-4567cdef)\n\n0 tests, 0 benchmarks\n"
+   },
+   "argv": [
+    "listing",
+    "--cfg",
+    "ordinary",
+    "--crate",
+    "alpha",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"ordinary\", \"code\": 1, \"credited\": false, \"module\": null, \"policy_gaps\": [], \"reason\": \"alpha omits required controls ['core::control']\", \"rows\": [], \"targets\": {\"alpha\": {\"declared_ignored\": 1, \"listed\": 2, \"runnable\": 1}, \"alpha_custom\": {\"declared_ignored\": 0, \"listed\": 1, \"runnable\": 1}}, \"verdict\": \"inventory mismatch\"}\n",
+   "stderr": "select-tests: alpha omits required controls ['core::control']\n",
+   "exit": 1,
+   "written": {}
+  },
+  {
+   "name": "an ordinary listing whose ignored row has expired",
+   "subcommand": "listing",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\ncore::control: test\ncore::one: test\nguest::one: test\n\n3 tests, 0 benchmarks\n     Running tests/alpha_custom.rs (target/debug/deps/alpha_custom-4567cdef)\ncustom::c1: test\n\n1 test, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\nguest::one: test\n\n1 tests, 0 benchmarks\n     Running tests/alpha_custom.rs (target/debug/deps/alpha_custom-4567cdef)\n\n0 tests, 0 benchmarks\n",
+    "scripts/test-registry.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"flaky-quarantine\",\n      \"cause\": \"flaky under load\",\n      \"ticket\": \"#1\",\n      \"date\": \"2026-09-01\",\n      \"expiry\": \"2026-10-01\",\n      \"recipe\": \"cargo test\",\n      \"first_failure\": \"a timeout\"\n    }\n  ]\n}\n"
+   },
+   "argv": [
+    "listing",
+    "--cfg",
+    "ordinary",
+    "--crate",
+    "alpha",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt",
+    "--today",
+    "2026-12-01"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"ordinary\", \"code\": 0, \"credited\": true, \"module\": null, \"policy_gaps\": [\"guest::one expired on 2026-10-01\"], \"reason\": null, \"rows\": [], \"targets\": {\"alpha\": {\"declared_ignored\": 1, \"listed\": 3, \"runnable\": 2, \"witnesses\": {\"controls\": [\"core::control\"], \"runnable_modules\": {\"core\": 2}}}, \"alpha_custom\": {\"declared_ignored\": 0, \"listed\": 1, \"runnable\": 1}}, \"verdict\": \"credited\"}\n",
+   "stderr": "select-tests: policy gap: guest::one expired on 2026-10-01\n",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "the guest's run of the qemu selection",
+   "subcommand": "run",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\ncore::control: test\ncore::one: test\nguest::one: test\n\n3 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\nguest::one: test\n\n1 tests, 0 benchmarks\n",
+    "run.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\nrunning 1 test\ntest guest::one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.01s\n\n"
+   },
+   "argv": [
+    "run",
+    "--cfg",
+    "qemu",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt",
+    "--output",
+    "run.txt",
+    "--exit",
+    "0"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"qemu\", \"code\": 0, \"credited\": true, \"module\": null, \"policy_gaps\": [], \"reason\": null, \"rows\": [], \"targets\": {\"alpha\": {\"declared_ignored\": 0, \"executed\": 1, \"failed\": 0, \"filtered\": 2, \"listed\": 3, \"observed_ignored\": 0, \"runnable\": 1, \"selected\": 1}}, \"verdict\": \"credited\"}\n",
+   "stderr": "",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "a guest's run that filters out fewer tests than the host lists",
+   "subcommand": "run",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\ncore::control: test\ncore::one: test\nguest::one: test\n\n3 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\nguest::one: test\n\n1 tests, 0 benchmarks\n",
+    "run.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\nrunning 1 test\ntest guest::one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.01s\n\n"
+   },
+   "argv": [
+    "run",
+    "--cfg",
+    "qemu",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt",
+    "--output",
+    "run.txt",
+    "--exit",
+    "0"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"qemu\", \"code\": 4, \"credited\": false, \"module\": null, \"policy_gaps\": [], \"reason\": \"alpha filtered out 1 tests, expected 2\", \"rows\": [], \"targets\": {\"alpha\": {\"declared_ignored\": 0, \"executed\": 1, \"failed\": 0, \"filtered\": 1, \"listed\": 3, \"observed_ignored\": 0, \"runnable\": 1, \"selected\": 1}}, \"verdict\": \"execution mismatch\"}\n",
+   "stderr": "select-tests: alpha filtered out 1 tests, expected 2\n",
+   "exit": 4,
+   "written": {}
+  },
+  {
+   "name": "a qualified run whose row prints its witness",
+   "subcommand": "run",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\ncore::q1: test\nguest::one: test\n\n2 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\nguest::one: test\n\n1 tests, 0 benchmarks\n",
+    "run.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\nrunning 1 test\ntest core::q1 ... \nq1 done\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.01s\n\n"
+   },
+   "argv": [
+    "run",
+    "--cfg",
+    "qualified",
+    "--module",
+    "lane-a",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt",
+    "--output",
+    "run.txt",
+    "--exit",
+    "0"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"qualified\", \"code\": 0, \"credited\": true, \"module\": \"lane-a\", \"policy_gaps\": [], \"reason\": null, \"rows\": [{\"credited\": true, \"id\": \"r1\", \"kind\": \"campaign\", \"reasons\": []}], \"targets\": {\"alpha\": {\"declared_ignored\": 0, \"executed\": 1, \"failed\": 0, \"filtered\": 1, \"listed\": 2, \"observed_ignored\": 0, \"runnable\": 1, \"selected\": 1}}, \"verdict\": \"credited\"}\n",
+   "stderr": "",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "a qualified run whose row prints no witness",
+   "subcommand": "run",
+   "tree": "small",
+   "files": {
+    "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\ncore::q1: test\nguest::one: test\n\n2 tests, 0 benchmarks\n",
+    "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\nguest::one: test\n\n1 tests, 0 benchmarks\n",
+    "run.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\nrunning 1 test\ntest core::q1 ... \nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.01s\n\n"
+   },
+   "argv": [
+    "run",
+    "--cfg",
+    "qualified",
+    "--module",
+    "lane-a",
+    "--list",
+    "list.txt",
+    "--ignored",
+    "ignored.txt",
+    "--output",
+    "run.txt",
+    "--exit",
+    "0"
+   ],
+   "frozen": "script",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"cfg\": \"qualified\", \"code\": 4, \"credited\": false, \"module\": \"lane-a\", \"policy_gaps\": [], \"reason\": \"blocked rows: r1: missing witness '^q1 done$'\", \"rows\": [{\"credited\": false, \"id\": \"r1\", \"kind\": \"campaign\", \"reasons\": [\"missing witness '^q1 done$'\"]}], \"targets\": {\"alpha\": {\"declared_ignored\": 0, \"executed\": 1, \"failed\": 0, \"filtered\": 1, \"listed\": 2, \"observed_ignored\": 0, \"runnable\": 1, \"selected\": 1}}, \"verdict\": \"execution mismatch\"}\n",
+   "stderr": "select-tests: blocked rows: r1: missing witness '^q1 done$'\n",
+   "exit": 4,
+   "written": {}
+  },
+  {
+   "name": "the declared inventory",
+   "subcommand": "inventory",
+   "tree": "small",
+   "files": {},
+   "argv": [
+    "inventory"
+   ],
+   "frozen": "loader",
+   "stdout": "{\"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"loom\": {\"a_model\": {\"target\": \"alpha\", \"tests\": [\"a_model::one\", \"a_model::two\"], \"ignored\": []}}, \"ordinary\": {\"alpha\": {\"targets\": [\"alpha\", \"alpha_custom\"], \"required\": {\"alpha\": {\"modules\": [\"core\"], \"tests\": [\"core::control\"]}}, \"ignored\": {\"alpha\": [\"guest::one\"]}}}, \"miri\": {\"crate\": \"alpha\", \"target\": \"alpha\", \"tests\": [\"m::one\"], \"ignored\": []}, \"miri_sweep\": {\"tests\": [\"m::one\"], \"seeds\": 2}, \"qemu\": {\"crate\": \"alpha\", \"target\": \"alpha\", \"tests\": [\"guest::one\"]}, \"qualified\": {\"lane-a\": {\"crate\": \"alpha\", \"target\": \"alpha\", \"ignored\": false, \"tier\": \"pr\", \"rows\": [{\"id\": \"r1\", \"kind\": \"campaign\", \"tests\": [\"core::q1\"], \"witnesses\": [\"^q1 done$\"]}]}, \"lane-b\": {\"crate\": \"alpha\", \"target\": \"alpha_custom\", \"ignored\": false, \"tier\": \"nightly\", \"rows\": [{\"id\": \"r2\", \"kind\": \"campaign\", \"tests\": [\"custom::c1\"], \"witnesses\": [\"^c1 done$\"]}]}}, \"asan\": {\"targets\": [\"alpha\"], \"required\": {\"alpha\": {\"modules\": [\"core\"], \"tests\": []}}, \"ignored\": {\"alpha\": [\"guest::one\"]}}}\n",
+   "stderr": "",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "a registry at another baseline",
+   "subcommand": "inventory",
+   "tree": "small",
+   "files": {
+    "scripts/test-registry.json": "{\n  \"baseline\": \"fedcba9876543210fedcba9876543210fedcba98\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"runs in the guest\"\n    }\n  ]\n}\n"
+   },
+   "argv": [
+    "inventory"
+   ],
+   "frozen": "loader",
+   "stdout": "",
+   "stderr": "select-tests: the registry records baseline fedcba9876543210fedcba9876543210fedcba98, the inventory 0123456789abcdef0123456789abcdef01234567\n",
+   "exit": 2,
+   "written": {}
+  },
+  {
+   "name": "the registry's rows and an expired row's gap",
+   "subcommand": "registry",
+   "tree": "small",
+   "files": {
+    "scripts/test-registry.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"runs in the guest\"\n    },\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"core::flaky\",\n      \"class\": \"flaky-quarantine\",\n      \"cause\": \"flaky under load\",\n      \"ticket\": \"#1\",\n      \"date\": \"2026-09-01\",\n      \"expiry\": \"2026-10-01\",\n      \"recipe\": \"cargo test\",\n      \"first_failure\": \"a timeout\"\n    }\n  ]\n}\n"
+   },
+   "argv": [
+    "registry",
+    "--today",
+    "2026-12-01"
+   ],
+   "frozen": "loader",
+   "stdout": "{\"rows\": [{\"cfg\": \"ordinary\", \"target\": \"alpha\", \"id\": \"guest::one\", \"class\": \"guest-privileged\", \"cause\": \"runs in the guest\"}, {\"cfg\": \"ordinary\", \"target\": \"alpha\", \"id\": \"core::flaky\", \"class\": \"flaky-quarantine\", \"cause\": \"flaky under load\", \"ticket\": \"#1\", \"date\": \"2026-09-01\", \"expiry\": \"2026-10-01\", \"recipe\": \"cargo test\", \"first_failure\": \"a timeout\"}], \"policy_gaps\": [{\"cfg\": \"ordinary\", \"target\": \"alpha\", \"id\": \"core::flaky\", \"gap\": \"core::flaky expired on 2026-10-01\"}]}\n",
+   "stderr": "",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "a registry row of an unknown class",
+   "subcommand": "registry",
+   "tree": "small",
+   "files": {
+    "scripts/test-registry.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"runs in the guest\"\n    },\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"core::other\",\n      \"class\": \"slow\",\n      \"cause\": \"runs in the guest\"\n    }\n  ]\n}\n"
+   },
+   "argv": [
+    "registry",
+    "--today",
+    "2026-12-01"
+   ],
+   "frozen": "loader",
+   "stdout": "",
+   "stderr": "select-tests: registry row core::other has class 'slow', not one of ['brittle-bound', 'cell-privileged', 'compatibility-exclusion', 'diagnostic-replay', 'flaky-quarantine', 'guest-privileged', 'hardware-privileged', 'interpreter-exclusion', 'search-bound']\n",
+   "exit": 2,
+   "written": {}
+  },
+  {
+   "name": "the summaries of a run",
+   "subcommand": "summaries",
+   "tree": "small",
+   "files": {
+    "run.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\nrunning 2 tests\ntest a_model::one ... ok\ntest a_model::two ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+   },
+   "argv": [
+    "summaries",
+    "--output",
+    "run.txt"
+   ],
+   "frozen": "loader",
+   "stdout": "{\"alpha\": {\"lines\": 1, \"passed\": 2, \"failed\": 0, \"ignored\": 0, \"filtered\": 0, \"ok\": [\"a_model::one\", \"a_model::two\"], \"FAILED\": [], \"ignored_names\": []}}\n",
+   "stderr": "",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "a summary whose status disagrees with its failed count",
+   "subcommand": "summaries",
+   "tree": "small",
+   "files": {
+    "run.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\n\nrunning 2 tests\ntest a_model::one ... ok\ntest a_model::two ... ok\n\ntest result: ok. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+   },
+   "argv": [
+    "summaries",
+    "--output",
+    "run.txt"
+   ],
+   "frozen": "loader",
+   "stdout": "",
+   "stderr": "select-tests: summary status disagrees with its failed count in alpha: 'test result: ok. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'\n",
+   "exit": 2,
+   "written": {}
+  },
+  {
+   "name": "a lane of libtest's harness",
+   "subcommand": "harness",
+   "tree": "small",
+   "files": {},
+   "argv": [
+    "harness",
+    "--module",
+    "lane-a"
+   ],
+   "frozen": "loader",
+   "stdout": "{\"harness\": \"libtest\"}\n",
+   "stderr": "",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "a lane whose manifest turns libtest's harness off",
+   "subcommand": "harness",
+   "tree": "small",
+   "files": {},
+   "argv": [
+    "harness",
+    "--module",
+    "lane-b"
+   ],
+   "frozen": "loader",
+   "stdout": "{\"harness\": \"custom\"}\n",
+   "stderr": "",
+   "exit": 0,
+   "written": {}
+  },
+  {
+   "name": "a module that names no test lane",
+   "subcommand": "harness",
+   "tree": "small",
+   "files": {},
+   "argv": [
+    "harness",
+    "--module",
+    "fuzz"
+   ],
+   "frozen": "loader",
+   "stdout": "",
+   "stderr": "select-tests: the qualified cfg needs --module naming a test lane; 'fuzz' is not one\n",
+   "exit": 2,
+   "written": {}
+  },
+  {
+   "name": "an inventory without the miri cfg",
+   "subcommand": "check",
+   "tree": "small",
+   "files": {
+    "scripts/test-inventory.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"loom\": {\n    \"a_model\": {\n      \"target\": \"alpha\",\n      \"tests\": [\n        \"a_model::one\",\n        \"a_model::two\"\n      ]\n    }\n  },\n  \"ordinary\": {\n    \"alpha\": {\n      \"targets\": [\n        \"alpha\",\n        \"alpha_custom\"\n      ],\n      \"required\": {\n        \"alpha\": {\n          \"modules\": [\n            \"core\"\n          ],\n          \"tests\": [\n            \"core::control\"\n          ]\n        }\n      }\n    }\n  },\n  \"miri\": null,\n  \"miri_sweep\": {\n    \"tests\": [\n      \"m::one\"\n    ],\n    \"seeds\": 2\n  },\n  \"qemu\": {\n    \"crate\": \"alpha\",\n    \"target\": \"alpha\",\n    \"tests\": [\n      \"guest::one\"\n    ]\n  },\n  \"qualified\": {\n    \"lane-a\": {\n      \"crate\": \"alpha\",\n      \"target\": \"alpha\",\n      \"ignored\": false,\n      \"tier\": \"pr\",\n      \"rows\": [\n        {\n          \"id\": \"r1\",\n          \"kind\": \"campaign\",\n          \"tests\": [\n            \"core::q1\"\n          ],\n          \"witnesses\": [\n            \"^q1 done$\"\n          ]\n        }\n      ]\n    },\n    \"lane-b\": {\n      \"crate\": \"alpha\",\n      \"target\": \"alpha_custom\",\n      \"ignored\": false,\n      \"tier\": \"nightly\",\n      \"rows\": [\n        {\n          \"id\": \"r2\",\n          \"kind\": \"campaign\",\n          \"tests\": [\n            \"custom::c1\"\n          ],\n          \"witnesses\": [\n            \"^c1 done$\"\n          ]\n        }\n      ]\n    }\n  },\n  \"asan\": {\n    \"targets\": [\n      \"alpha\"\n    ],\n    \"required\": {\n      \"alpha\": {\n        \"modules\": [\n          \"core\"\n        ],\n        \"tests\": []\n      }\n    }\n  }\n}\n"
+   },
+   "argv": [
+    "check"
+   ],
+   "frozen": "loader",
+   "stdout": "",
+   "stderr": "select-tests: malformed inventory <top>/scripts/test-inventory.json: the miri cfg needs a crate, a target and a nonempty unique tests list\n",
+   "exit": 2,
+   "written": {}
+  },
+  {
+   "name": "a registry row of a target the inventory does not declare",
+   "subcommand": "check",
+   "tree": "small",
+   "files": {
+    "scripts/test-registry.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"runs in the guest\"\n    },\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"beta\",\n      \"id\": \"guest::one\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"runs in the guest\"\n    }\n  ]\n}\n"
+   },
+   "argv": [
+    "check"
+   ],
+   "frozen": "loader",
+   "stdout": "",
+   "stderr": "select-tests: registry row guest::one names ordinary target beta, which the inventory does not declare\n",
+   "exit": 2,
+   "written": {}
+  },
+  {
+   "name": "a registry at another baseline",
+   "subcommand": "samples",
+   "tree": "small",
+   "files": {
+    "scripts/test-registry.json": "{\n  \"baseline\": \"fedcba9876543210fedcba9876543210fedcba98\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"runs in the guest\"\n    }\n  ]\n}\n"
+   },
+   "argv": [
+    "samples"
+   ],
+   "frozen": "loader",
+   "stdout": "",
+   "stderr": "select-tests: the registry records baseline fedcba9876543210fedcba9876543210fedcba98, the inventory 0123456789abcdef0123456789abcdef01234567\n",
+   "exit": 2,
+   "written": {}
+  }
+ ]
+}
