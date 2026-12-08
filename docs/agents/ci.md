@@ -2842,7 +2842,8 @@ require:
   (`scripts/judge-*.py`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
   `verification/intake/`, the atomic census and its classifier, the TLC and
-  Quint runners, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  Quint runners, a file at or under the Quint runner's library
+  `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks;
 - `python3 scripts/judge-verus.py reconcile` for a change under
