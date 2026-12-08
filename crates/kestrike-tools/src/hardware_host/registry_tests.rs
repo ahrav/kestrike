@@ -225,3 +225,64 @@ const READER: [(&str, &str, &str); 3] = [
         "expected a key at byte 1",
     ),
 ];
+
+#[test]
+fn the_check_calls_each_loader_once_with_the_resolved_paths() {
+    let scratch = Scratch::new("registry-calls");
+    let (root, given) = laid(&scratch, rows().last().expect("a row"));
+    assert_ne!(root, given, "the last row is reached through a link");
+    let (mut inventories, mut registries) = (Vec::new(), Vec::new());
+    let baseline = string(at(&fixture("inventory"), "baseline")).to_owned();
+    let found = rows_through(
+        &given,
+        &profiles_of("committed"),
+        |inventory, registry, catalog| {
+            inventories.push([
+                inventory.to_owned(),
+                registry.to_owned(),
+                catalog.to_owned(),
+            ]);
+            Ok(fixture("inventory"))
+        },
+        |registry, named| {
+            registries.push((registry.to_owned(), named.to_owned()));
+            load_registry(registry, named)
+        },
+    );
+    assert_eq!(found.expect("admitted").len(), 2);
+    let scripts = root.join("scripts");
+    assert_eq!(
+        inventories,
+        [[
+            scripts.join("test-inventory.json"),
+            scripts.join("test-registry.json"),
+            root.join("verification/obligations.json"),
+        ]]
+    );
+    assert_eq!(registries, [(scripts.join("test-registry.json"), baseline)]);
+}
+
+#[test]
+fn a_link_at_a_file_s_last_component_is_refused() {
+    for path in [
+        "scripts/test-inventory.json",
+        "scripts/test-registry.json",
+        "verification/obligations.json",
+    ] {
+        let scratch = Scratch::new("registry-link");
+        let (root, _) = laid(&scratch, &rows()[0]);
+        let profiles = profiles_of("committed");
+        registry_rows(&root, &profiles).expect("the files reached by name are admitted");
+        let moved = scratch.0.join("moved.json");
+        fs::rename(root.join(path), &moved).expect("the file is moved");
+        std::os::unix::fs::symlink(&moved, root.join(path)).expect("the link is made");
+        let Err(hardware_lane::Error::Refused(sentence)) = registry_rows(&root, &profiles) else {
+            panic!("{path}: a link is admitted")
+        };
+        let sentence = sentence.to_string();
+        assert!(
+            sentence.starts_with("the registry was refused: unreadable input "),
+            "{path}: {sentence}"
+        );
+    }
+}
