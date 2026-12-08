@@ -62,6 +62,8 @@ mod names_tests;
 mod recorded_tests;
 #[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod sweep_tests;
 
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};

@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 
@@ -18,9 +18,12 @@ use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
-fn checked_head(doc: &json::Object) -> Result<(&json::Object, &str), String> {
-    let Some(Value::Object(head)) = doc.get("recorded") else {
-        return Err("missing recorded head".into());
+fn checked_head<'a>(
+    doc: &'a json::Object,
+    name: &str,
+) -> Result<(&'a json::Object, &'a str), String> {
+    let Some(Value::Object(head)) = doc.get(name) else {
+        return Err(format!("missing {name} head"));
     };
     let field = |key| {
         if let Some(Value::String(text)) = head.get(key)
@@ -49,7 +52,7 @@ pub(super) fn rows(document: &str, member: &str) -> Result<Vec<Value>, String> {
     let Value::Object(mut doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
         return Err("the recording must be an object".into());
     };
-    checked_head(&doc)?;
+    checked_head(&doc, "recorded")?;
     match doc.remove(member) {
         Some(Value::Array(rows)) => Ok(rows),
         _ => Err(format!("{member} must be a row array")),
@@ -60,7 +63,7 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
     let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
         return Err("the recording must be an object".into());
     };
-    let (head, _) = checked_head(&doc)?;
+    let (head, _) = checked_head(&doc, "recorded")?;
     let Some(Value::Object(blobs)) = head.get("blobs") else {
         return Err("recorded.blobs must be an object".into());
     };
@@ -468,6 +471,100 @@ pub(super) fn family(document: &str, name: &str) -> Result<Compared, String> {
         println!("{notice}");
     }
     Ok(compared)
+}
+
+#[test]
+fn the_family_inputs_and_argv_refuse_each_recorded_probe() {
+    let families = [
+        ("allowance", include_str!("allowance_recorded.json")),
+        ("board", include_str!("board_recorded.json")),
+        ("burst", include_str!("burst_recorded.json")),
+        ("capture", include_str!("capture_recorded.json")),
+        ("claims", include_str!("claims_recorded.json")),
+        ("custody", include_str!("custody_recorded.json")),
+        ("episode", include_str!("episode_recorded.json")),
+        ("escrow", include_str!("escrow_recorded.json")),
+        ("gate", include_str!("gate_recorded.json")),
+        ("grace", include_str!("grace_recorded.json")),
+        ("identity", include_str!("identity_recorded.json")),
+        ("lookup", include_str!("lookup_recorded.json")),
+        ("marklog", include_str!("marklog_recorded.json")),
+        ("mempool", include_str!("mempool_recorded.json")),
+        ("parked", include_str!("parked_recorded.json")),
+        ("reclaim", include_str!("reclaim_recorded.json")),
+        ("register", include_str!("register_recorded.json")),
+        ("report", include_str!("report_recorded.json")),
+        ("saturation", include_str!("saturation_recorded.json")),
+        ("settle", include_str!("settle_recorded.json")),
+        ("watchdog", include_str!("watchdog_recorded.json")),
+        ("watermark", include_str!("watermark_recorded.json")),
+        ("window", include_str!("window_recorded.json")),
+    ];
+    for (family, document) in families {
+        let parsed = json::parse_unique(document).unwrap();
+        let (head, blob) = checked_head(object(&parsed), "refusals_recorded").unwrap();
+        assert_eq!(blob, super::sweep_tests::frozen_blob("quint/check.py"));
+        let recorded = object(head.get("blobs").unwrap());
+        for path in [
+            format!("quint/{family}_check.py"),
+            format!("quint/{family}.qnt"),
+        ] {
+            assert_eq!(
+                text(recorded.get(&path).unwrap()),
+                super::sweep_tests::frozen_blob(&path),
+                "{path}"
+            );
+        }
+        let probes = array(member(&parsed, "refusals").unwrap());
+        assert_eq!(
+            probes.len(),
+            if family == "saturation" { 10 } else { 8 },
+            "{family}"
+        );
+        for (index, row) in probes.iter().enumerate() {
+            assert!(
+                !probes[..index].contains(row),
+                "{family}: duplicate {row:?}"
+            );
+            let get = |key| member(row, key).unwrap();
+            let recorded = get("case");
+            assert!(sixteen_fields(recorded), "{family}: {recorded:?}");
+            let case = Case::try_from(fields(recorded)).unwrap();
+            assert_eq!(case.fields().family, family);
+            let scratch = Scratch::new("quint-family-refusal");
+            let model = get("model");
+            let refusal = match text(get("arm")) {
+                "inputs" => {
+                    if model != &Value::Null {
+                        let path = scratch.0.join(format!("{family}.qnt"));
+                        File::create_new(path)
+                            .unwrap()
+                            .write_all(text(model).as_bytes())
+                            .unwrap();
+                    }
+                    DISPATCH.inputs(&case, &scratch.0).unwrap_err()
+                }
+                "argv" => {
+                    assert_eq!(model, &Value::Null);
+                    DISPATCH
+                        .command(
+                            &case,
+                            OsStr::new("quint"),
+                            Path::new("/evidence"),
+                            Some(9999),
+                            None,
+                        )
+                        .unwrap_err()
+                }
+                arm => panic!("{family}: unknown recorded arm {arm}"),
+            };
+            assert_eq!(
+                refusal.to_string(),
+                text(get("refusal")),
+                "{family}: probe {index}"
+            );
+        }
+    }
 }
 
 fn replaced_at(document: &str, key: &str, digit: &str) -> String {
