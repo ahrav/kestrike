@@ -7,17 +7,14 @@
 //! ends to line feeds.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::dispatch::{Family, Module};
+use super::dispatch::{Family, Module, model_text};
 use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, forms};
 use crate::fixtures::case;
-use crate::text::newlines;
 use crate::{classes, python};
 
 /// Each `Run` pairs a safety case name and recipe with the predicate its final turn satisfies.
@@ -97,7 +94,7 @@ pub(crate) fn recipes() -> Vec<(&'static str, &'static [&'static str])> {
 fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = groups("extent", &witnesses("extent", model)?, &RUNS)?;
     for (name, invariant, recipe, mutation) in MUTANTS {
-        cases.push(mutant("extent", name, invariant, recipe, &[], mutation)?);
+        cases.push(mutant("extent", name, invariant, recipe, mutation)?);
     }
     Ok(cases)
 }
@@ -142,13 +139,11 @@ pub(super) fn groups(family: &str, witnesses: &[&str], runs: &[Run]) -> Result<V
 }
 
 /// `mutant` expects `recipe` to violate `invariant` once the model's `old` text becomes `new`.
-/// `mutant` defaults `BOUND` to `recipe.len()`; for each key, the last entry in `settings` wins.
 pub(super) fn mutant(
     family: &str,
     name: &str,
     invariant: &str,
     recipe: &[&str],
-    settings: &[(&str, &str)],
     (old, new): (&str, &str),
 ) -> Result<Case, Refusal> {
     let mut f = CaseFields {
@@ -159,9 +154,6 @@ pub(super) fn mutant(
     f.expected = Expected::Violation;
     f.recipe = recipe.iter().map(|&action| action.into()).collect();
     f.settings.insert("BOUND".into(), recipe.len().to_string());
-    for &(key, value) in settings {
-        f.settings.insert(key.into(), value.into());
-    }
     f.mutations = vec![(old.into(), new.into())];
     Case::try_from(f)
 }
@@ -181,22 +173,13 @@ pub(super) fn texts(
     source: &Path,
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{model}.qnt");
-    let text = forms::mutate(case, read(&source.join(&file))?)?;
+    let read = model_text(&source.join(&file), crate::fixtures::close)?;
+    let text = forms::mutate(case, read)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = format!("{}{}", f.extra, case::grouped(Some(&recipe)));
     let instance = case::module(&format!("{model}Case"), model, bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
-}
-
-/// `read` reports a failed close of the file ahead of a failed read.
-fn read(path: &Path) -> Result<String, Refusal> {
-    let failed = |error: std::io::Error| Refusal(format!("{}: {error}", path.display()));
-    let mut file = File::open(path).map_err(failed)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
-    crate::fixtures::close(file).map_err(failed)?;
-    read.map(|_| newlines(text)).map_err(failed)
 }
 
 pub(super) fn argv(

@@ -22,7 +22,7 @@ pub(in super::super) fn source() -> PathBuf {
     top().join("quint")
 }
 
-pub(in super::super) fn member(family: &str, document: &str, name: &str) -> Vec<Value> {
+fn member(family: &str, document: &str, name: &str) -> Vec<Value> {
     let read = |path: &str| fs::read(top().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
     let pairs = recorded_tests::blobs(document).unwrap();
     let paths: Vec<&str> = pairs.iter().map(|(path, _)| path.as_str()).collect();

@@ -42,26 +42,28 @@ pub(crate) const RUNS: [Run; 2] = [
     ("visit-run-right-held", RIGHT_HELD, "st.ev.res == \"Returned\" and st.charge == 0"),
 ];
 
-#[rustfmt::skip]
-pub(super) type MutantRow =
-    (&'static str, &'static [&'static str], (&'static str, &'static str), &'static [(&'static str, &'static str)]);
+type MutantRow = (
+    &'static str,
+    &'static [&'static str],
+    (&'static str, &'static str),
+);
 
 /// Each row holds the invariant that rejects the mutant `visit-mutant-<invariant>`, the recipe that
-/// reaches the violation, the model fragment to replace with its replacement, and the mutant's settings.
+/// reaches the violation, and the original and replacement model fragments, in that order.
 #[rustfmt::skip]
 const MUTANTS: [MutantRow; 4] = [
     ("OneExtentPerVisit", &["publish(0, 3, false)", "invalidate(0)", "certify", "visit"],
      ("{...st, ret: {...st.ret, held: st.ret.held - 1}, charge: st.charge - 1,\n          \
        ev: event(\"visit\", \"Partial\", 0, st.ret.n, st.ret.held - 1)}",
       "{...st, ret: {...st.ret, held: st.ret.held - 2}, charge: st.charge - 2,\n          \
-       ev: event(\"visit\", \"Partial\", 0, st.ret.n, st.ret.held - 2)}"), &[]),
+       ev: event(\"visit\", \"Partial\", 0, st.ret.n, st.ret.held - 2)}")),
     ("BlockersHold", &["publish(0, 2, true)", "invalidate(0)", "certify", "visit"],
-     ("if (st.ret.ver == 0 or blocked(st.ret))", "if (st.ret.ver == 0 or st.ret.anchor)"), &[]),
+     ("if (st.ret.ver == 0 or blocked(st.ret))", "if (st.ret.ver == 0 or st.ret.anchor)")),
     ("SlotUntilLastExtent", &["publish(0, 1, false)", "invalidate(0)", "certify", "visit"],
      ("else {...st, ret: GONE, charge: st.charge - 1,",
-      "else {...st, ret: {...st.ret, held: 0}, charge: st.charge - 1,"), &[]),
+      "else {...st, ret: {...st.ret, held: 0}, charge: st.charge - 1,")),
     ("ChargeFollowsExtents", &["publish(0, 2, false)", "invalidate(0)", "certify", "visit"],
-     ("held: st.ret.held - 1}, charge: st.charge - 1,", "held: st.ret.held - 1}, charge: st.charge,"), &[]),
+     ("held: st.ret.held - 1}, charge: st.charge - 1,", "held: st.ret.held - 1}, charge: st.charge,")),
 ];
 
 #[rustfmt::skip]
@@ -82,16 +84,10 @@ pub(crate) fn recipes() -> Vec<(&'static str, &'static [&'static str])> {
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    generate(&MUTANTS)
-}
-
-pub(super) fn generate(mutants: &[MutantRow]) -> Result<Vec<Case>, Refusal> {
     let mut cases = groups("visit", &WITNESSES, &RUNS)?;
-    for &(invariant, recipe, mutation, settings) in mutants {
+    for (invariant, recipe, mutation) in MUTANTS {
         let name = format!("visit-mutant-{invariant}");
-        cases.push(mutant(
-            "visit", &name, invariant, recipe, settings, mutation,
-        )?);
+        cases.push(mutant("visit", &name, invariant, recipe, mutation)?);
     }
     Ok(cases)
 }

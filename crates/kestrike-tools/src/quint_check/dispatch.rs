@@ -248,15 +248,7 @@ impl Dispatch {
                 let model = family
                     .module
                     .witness_model
-                    .map(|file| {
-                        let path = source.join(file);
-                        let failed = |e| Refusal(format!("{}: {e}", path.display()));
-                        let mut file = File::open(&path).map_err(failed)?;
-                        let mut text = String::new();
-                        let read = file.read_to_string(&mut text);
-                        close(file).map_err(failed)?;
-                        read.map(|_| newlines(text)).map_err(failed)
-                    })
+                    .map(|file| model_text(&source.join(file), &mut close))
                     .transpose()?;
                 loaded.push((group, name, family, model));
             }
@@ -280,6 +272,23 @@ impl Dispatch {
             models,
         })
     }
+}
+
+/// `model_text` reads UTF-8 from `path` and normalizes line endings to LF.
+///
+/// # Errors
+///
+/// Every refusal names `path`. If both the read and `close` fail, `model_text` returns the `close` error.
+pub(super) fn model_text(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<String, Refusal> {
+    let failed = |e: io::Error| Refusal(format!("{}: {e}", path.display()));
+    let mut file = File::open(path).map_err(failed)?;
+    let mut text = String::new();
+    let read = file.read_to_string(&mut text);
+    close(file).map_err(failed)?;
+    read.map(|_| newlines(text)).map_err(failed)
 }
 
 fn module_cases(name: &str, family: &Family, model: Option<&str>) -> Result<Vec<Case>, Refusal> {
