@@ -167,9 +167,6 @@ fn every_documented_loom_command_names_the_lanes_unit_count() {
     // Git searches this source too; the fragments put the complete pattern only in the binary.
     let pattern = concat!("RUSTFLAGS=", r#""--cfg loom" .*cargo test .*--release"#);
     git.current_dir(top())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .args(["grep", "-n", "-E", pattern, "--", "crates"]);
     let found = lane.run(git);
     assert_eq!(found.code, Some(0), "{found:?}");

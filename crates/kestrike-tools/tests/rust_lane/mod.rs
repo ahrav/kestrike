@@ -460,11 +460,7 @@ pub(crate) fn workflow_step(lane: &Lane, job: &str) -> Command {
 pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
     const HANG: Duration = Duration::from_secs(120);
     let mut shell = workflow_step(lane, job);
-    shell
-        .env("MODULE", "credit_model")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE");
+    shell.env("MODULE", "credit_model");
     // Bash preserves inherited SIG_IGN dispositions.
     crate::chaos_receipt_replay::defaulted(&mut shell, &[libc::SIGINT, libc::SIGTERM]);
     let step = lane.start(shell);

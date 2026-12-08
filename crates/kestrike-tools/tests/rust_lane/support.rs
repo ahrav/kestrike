@@ -122,6 +122,12 @@ fn removed_holds_for_the_stub_controls_exported_functions_and_target_runners() {
     for (name, held) in [
         ("STUB_EXIT", true),
         ("STUB_ENV_DUMP", true),
+        ("GIT_DIR", true),
+        ("GIT_WORK_TREE", true),
+        ("GIT_INDEX_FILE", true),
+        ("GIT_OBJECT_DIRECTORY", true),
+        ("GIT_TEMPLATE_DIR", true),
+        ("GITHUB_STEP_SUMMARY", false),
         ("BASH_FUNC_cargo%%", true),
         ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER", true),
         ("CARGO_TARGET__RUNNER", false),
@@ -162,7 +168,10 @@ fn a_lane_command_sets_the_scratch_paths_and_the_marker_and_removes_the_fixed_na
     assert_eq!(value("RUNNER_TRACKING_ID"), Some(Some(marker)));
     let one = OsStr::new("1");
     assert_eq!(value("PYTHONDONTWRITEBYTECODE"), Some(Some(one)));
+    assert_eq!(value("GIT_CONFIG_NOSYSTEM"), Some(Some(one)));
+    assert_eq!(lane.read("git-config"), "");
     for (name, file) in [
+        ("GIT_CONFIG_GLOBAL", "git-config"),
         ("EVIDENCE", "evidence"),
         ("GITHUB_STEP_SUMMARY", "summary.md"),
         ("STUB_PIDS", "pids"),
@@ -181,6 +190,9 @@ fn a_lane_command_removes_the_inherited_names_of_the_removed_forms_ahead_of_its_
     let inherited = [
         "STUB_EXIT",
         "STUB_PIDS",
+        "GIT_DIR",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
         "BASH_FUNC_cargo%%",
         "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER",
         "CARGO_TARGET_DIR",
@@ -189,6 +201,7 @@ fn a_lane_command_removes_the_inherited_names_of_the_removed_forms_ahead_of_its_
     let command = lane.command_over("bash", inherited);
     for name in [
         "STUB_EXIT",
+        "GIT_DIR",
         "BASH_FUNC_cargo%%",
         "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER",
     ] {
@@ -196,6 +209,15 @@ fn a_lane_command_removes_the_inherited_names_of_the_removed_forms_ahead_of_its_
     }
     let pids = lane.path("pids");
     assert_eq!(set(&command, "STUB_PIDS"), Some(Some(pids.as_os_str())));
+    let config = lane.path("git-config");
+    assert_eq!(
+        set(&command, "GIT_CONFIG_GLOBAL"),
+        Some(Some(config.as_os_str()))
+    );
+    assert_eq!(
+        set(&command, "GIT_CONFIG_NOSYSTEM"),
+        Some(Some(OsStr::new("1")))
+    );
     assert_eq!(set(&command, "CARGO_TARGET_DIR"), None);
 }
 
