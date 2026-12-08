@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -226,11 +226,22 @@ fn found(path: &Path, root: &str) -> Value {
 /// `marks` is the text the stand-ins appended to `started`, empty where no stand-in ran and so no
 /// entry stands there.
 fn marks(root: &Path) -> String {
-    match fs::read(root.join("started")) {
-        Ok(bytes) => String::from_utf8(bytes).expect("the marks are UTF-8"),
-        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(root.join("started"));
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return String::new(),
         Err(error) => panic!("started: {error}"),
-    }
+    };
+    assert!(
+        file.metadata().expect("a status").is_file(),
+        "started is a file"
+    );
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).expect("the marks read");
+    String::from_utf8(bytes).expect("the marks are UTF-8")
 }
 
 fn outcome(row: &Object, root: &Path, exit: u8, out: &[u8], err: &[u8]) -> Value {
@@ -249,8 +260,9 @@ fn outcome(row: &Object, root: &Path, exit: u8, out: &[u8], err: &[u8]) -> Value
 }
 
 /// `option_values` are the values `args` gives the options `--evidence` and `--verus`, each spelled
-/// whole or by a prefix, with its value behind `=` or in the next argument.
-fn option_values(args: &[OsString]) -> Vec<&OsStr> {
+/// whole or by a prefix, with its value behind `=` or in the next argument, each beside whether it
+/// is a value of `--verus`.
+fn option_values(args: &[OsString]) -> Vec<(bool, &OsStr)> {
     let mut values = Vec::new();
     let mut given = args.iter();
     while let Some(arg) = given.next() {
@@ -261,16 +273,31 @@ fn option_values(args: &[OsString]) -> Vec<&OsStr> {
             Some(at) => (&option[..at], Some(OsStr::from_bytes(&option[at + 1..]))),
             None => (option, None),
         };
-        if !name.is_empty() && (b"evidence".starts_with(name) || b"verus".starts_with(name)) {
-            values.extend(value.or_else(|| given.next().map(OsString::as_os_str)));
+        let verus = b"verus".starts_with(name);
+        if !name.is_empty() && (b"evidence".starts_with(name) || verus) {
+            let value = value.or_else(|| given.next().map(OsString::as_os_str));
+            values.extend(value.map(|value| (verus, value)));
         }
     }
     values
 }
 
+fn plain_os(bytes: &[u8]) -> &Path {
+    let path = Path::new(OsStr::from_bytes(bytes));
+    assert!(
+        !bytes.contains(&0)
+            && path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_) | Component::CurDir)),
+        "a recorded path stands under the row's root: {path:?}"
+    );
+    path
+}
+
 /// `checked_paths` checks each nonempty value of `option_values(args)`, each absolute argument and
 /// each nonempty `PATH` entry: an absolute one lies under `root`, and a relative one requires the
-/// row's `cwd` and lies under it. A nonempty value without a slash requires a `PATH` in `environ`.
+/// row's `cwd` and lies under it. A nonempty `--verus` value without a slash requires a `PATH` in
+/// `environ`.
 fn checked_paths(row: &Object, root: &Path, args: &[OsString], environ: &Environ) {
     let name = utf8(at(row, "name"));
     let cwd = row.get("cwd").map(|cwd| within(root, confined(utf8(cwd))));
@@ -287,6 +314,7 @@ fn checked_paths(row: &Object, root: &Path, args: &[OsString], environ: &Environ
         .filter(|arg| arg.as_bytes().starts_with(b"/"));
     for value in option_values(args)
         .into_iter()
+        .map(|(_, value)| value)
         .chain(absolute)
         .chain(entries)
     {
@@ -295,22 +323,26 @@ fn checked_paths(row: &Object, root: &Path, args: &[OsString], environ: &Environ
             continue;
         }
         if let Some(rest) = bytes.strip_prefix(root.as_os_str().as_bytes()) {
-            let rest = std::str::from_utf8(
+            let rest = if rest.is_empty() {
+                rest
+            } else {
                 rest.strip_prefix(b"/")
-                    .unwrap_or_else(|| panic!("{name}: {value:?} stands under the row's root")),
-            )
-            .expect("a recorded path is UTF-8");
-            within(root, confined(rest.trim_start_matches('/')));
+                    .unwrap_or_else(|| panic!("{name}: {value:?} stands under the row's root"))
+            };
+            let start = rest
+                .iter()
+                .position(|&byte| byte != b'/')
+                .unwrap_or(rest.len());
+            within(root, plain_os(&rest[start..]));
         } else {
             let cwd = cwd
                 .as_deref()
                 .unwrap_or_else(|| panic!("{name}: {value:?} stands under the row's root"));
-            let rest = std::str::from_utf8(bytes).expect("a recorded path is UTF-8");
-            within(cwd, confined(rest));
+            within(cwd, plain_os(bytes));
         }
     }
-    for value in option_values(args) {
-        if !value.is_empty() && !value.as_bytes().contains(&b'/') {
+    for (verus, value) in option_values(args) {
+        if verus && !value.is_empty() && !value.as_bytes().contains(&b'/') {
             assert!(
                 path.is_some(),
                 "{name}: a bare {value:?} is searched along the row's PATH"
@@ -805,7 +837,11 @@ fn a_row_of_another_working_directory_or_an_ignored_sigchld_runs_in_a_process_of
         let name = std::env::var(ROLE_ROW).expect("the role is given a row");
         let root = PathBuf::from(std::env::var_os(ROLE_ROOT).expect("the role is given a root"));
         let outcome = Value::Array(performed(named(rows(), &name), &root));
-        fs::write(root.join("outcome.json"), json::line(&outcome)).expect("the outcome is written");
+        written_new(
+            &root.join("outcome.json"),
+            json::line(&outcome).as_bytes(),
+            0o644,
+        );
         std::process::exit(0);
     }
     let id = module_path!()
@@ -984,6 +1020,13 @@ fn a_recorded_path_out_of_the_row_s_root_is_refused_before_the_arm_runs() {
     );
     drop(performed(&inside, &root));
     assert!(!absent(&root.join("evidence")));
+    let at_the_root = with(
+        row,
+        "args",
+        arguments(&[&verus[..], &["--evidence", "{root}"]].concat()),
+    );
+    drop(performed(&at_the_root, &root));
+    assert!(!absent(&root.join("identity.json")));
 }
 
 type Placement<'a> = Box<dyn Fn(&Path) + 'a>;
@@ -1072,5 +1115,9 @@ fn a_mark_that_does_not_read_as_text_fails_the_case() {
     assert!(refused(|| drop(marks(&scratch.0))));
     fs::remove_file(&started).expect("the mark is removed");
     directory(&started);
+    assert!(refused(|| drop(marks(&scratch.0))));
+    fs::remove_dir(&started).expect("the directory is removed");
+    written_new(&scratch.0.join("elsewhere"), b"verus\n", 0o644);
+    symlink(scratch.0.join("elsewhere"), &started).expect("the link is made");
     assert!(refused(|| drop(marks(&scratch.0))));
 }

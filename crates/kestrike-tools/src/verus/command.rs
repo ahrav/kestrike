@@ -94,8 +94,9 @@ fn usage(help: &str) -> &str {
 /// that write ends the process. Where a standard-stream descriptor is closed at the write, `run`
 /// discards the write and returns the command's exit.
 ///
-/// Precondition for `identity`: while `run` runs, it is the one waiter of each child it starts, and
-/// the process may signal each such child.
+/// Precondition for `identity`: while `run` runs, it is the one waiter of each child it starts, the
+/// process may signal each such child, and SIGCHLD stays at its default or at a handler set without
+/// `SA_NOCLDWAIT`.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let environ: Environ = std::env::vars_os().collect();
