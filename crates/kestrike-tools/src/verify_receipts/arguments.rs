@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 
 use super::policy::EVENT_HEAVY;
 
-use super::report::TOOL;
+use super::report::{Output, TOOL};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any};
 use crate::text::Text;
 
@@ -51,6 +51,15 @@ const OPTIONS: &[Opt] = &[
     },
     value(&["--base"]),
 ];
+
+/// `refused` returns the reader's diagnostic for `message` with exit code 2.
+pub(super) fn refused(message: String) -> Output {
+    let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, OPTIONS);
+    match reader.refuse::<Values>(message) {
+        Parsed::Refused { code, text } => Output::diagnostic(code, text),
+        _ => Output::diagnostic(2, String::new()),
+    }
+}
 
 /// Finding the command before a later refusal can take one parse per argument.
 /// Classifying each growing prefix costs quadratic work in the supplied argument count.

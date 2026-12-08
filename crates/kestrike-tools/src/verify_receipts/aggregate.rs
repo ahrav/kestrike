@@ -157,7 +157,9 @@ fn artifacts(lanes: &Path) -> Result<Vec<PathBuf>, Fault> {
 /// [`REJUDGE`]'s seconds and `left` in whole seconds, rounded up, or `None` where no time is
 /// left.
 fn limit_of(left: Duration) -> Option<Limit> {
-    let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    let seconds = left
+        .as_secs()
+        .saturating_add(u64::from(left.subsec_nanos() > 0));
     let seconds = seconds.min(u64::from(REJUDGE.seconds()));
     let seconds = NonZeroU32::new(u32::try_from(seconds).ok()?)?;
     Some(Limit::new(seconds, REJUDGE.bytes()))

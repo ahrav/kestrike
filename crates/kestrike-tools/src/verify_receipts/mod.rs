@@ -7,6 +7,8 @@
 mod admit;
 #[cfg(target_os = "linux")]
 mod aggregate;
+#[cfg(target_os = "linux")]
+mod aggregate_command;
 mod arguments;
 #[cfg(target_os = "linux")]
 mod barrier;
@@ -16,6 +18,10 @@ mod catalog;
 mod census;
 #[cfg(target_os = "linux")]
 mod checker;
+#[cfg(target_os = "linux")]
+mod children;
+#[cfg(target_os = "linux")]
+mod command;
 mod completion;
 #[cfg(target_os = "linux")]
 mod contained;
@@ -79,6 +85,8 @@ pub use checker::{
     CHECKERS, Checker, CheckerJudges, Derived, PROFILED, Run, TAG_COMPARE, checker_declaration,
     checker_inputs, derive_checker_receipt, kani_declaration,
 };
+#[cfg(target_os = "linux")]
+pub use children::{JUDGE, READ, Started, is_child, serve_child};
 pub use completion::Completion;
 #[cfg(target_os = "linux")]
 pub use contained::{child_document, child_value, ran_past, returned_more};

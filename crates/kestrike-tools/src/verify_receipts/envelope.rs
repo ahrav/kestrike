@@ -27,12 +27,12 @@ use crate::qualified_envelope::{
 use crate::text::{newlines, text};
 use crate::{paths, python};
 
-/// What a field of an envelope must hold beyond a value that is true by Python's truth.
+/// What a field of an envelope must hold beyond a Python-truthy value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Admissible {
     Filled,
     Exactly(&'static str),
-    /// A record in which each of these members is true by Python's truth.
+    /// A record in which each of these members is Python-truthy.
     Record(&'static [&'static str]),
 }
 
@@ -142,7 +142,7 @@ pub(super) fn iterated(value: &Value) -> Result<Cow<'_, [Value]>, Fault> {
 }
 
 /// `run_of` is the record under `ci` of `receipt`, or an empty record for a `ci` that is absent
-/// or false by Python's truth.
+/// or Python-falsy.
 ///
 /// # Errors
 ///
@@ -376,9 +376,8 @@ pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
 }
 
 /// `run_gap` returns why the envelope's `field` does not name the run or the attempt that `ran`
-/// is in the receipt's `ci`: `absent` for a `field` that is false by Python's truth, and a
-/// sentence that names both values where `ran` is present, is not null and differs from the
-/// field as a text.
+/// is in the receipt's `ci`: `absent` for a Python-falsy `field`, and a sentence that names
+/// both values where `ran` is present, is not null and differs from the field as a text.
 fn run_gap(
     envelope: &Object,
     field: &str,
@@ -406,16 +405,16 @@ fn run_gap(
 /// `envelope_gaps` returns why `envelope`, the `qualified` record of `receipt`, leaves the
 /// receipt of `domain` unqualified, in this order: a `domain` other than the lane's; no
 /// `attempt`, or one other than the receipt's `ci.GITHUB_RUN_ATTEMPT`; no `run`, or one other
-/// than the receipt's `ci.GITHUB_RUN_ID`; the fields of [`ENVELOPE`] and of the domain that are
-/// false by Python's truth, in one sentence; each filled field that is off its one admissible
-/// value or whose record leaves a member unfilled; the gaps of [`basis_gaps`] and of
+/// than the receipt's `ci.GITHUB_RUN_ID`; the Python-falsy fields of [`ENVELOPE`] and of the
+/// domain, in one sentence; each filled field that is off its one admissible value or whose
+/// record leaves a member unfilled; the gaps of [`basis_gaps`] and of
 /// [`lineage_gaps`]; and each target under the inventory's `required` of the domain for which
 /// the receipt's `bounds.targets` attribute no executed test to a required module.
 ///
 /// # Errors
 ///
 /// `envelope_gaps` returns an `AttributeError` fault for a `receipt` that is no object and for a
-/// `ci` that is true by Python's truth and no object, the faults of [`basis_gaps`] and of
+/// Python-truthy `ci` that is no object, the faults of [`basis_gaps`] and of
 /// [`lineage_gaps`], and a fault for an inventory whose entry of the domain is absent or no
 /// object, whose `required` is no object, or whose target lacks `modules` or holds modules that
 /// Python cannot iterate, use as a key or order.
@@ -504,9 +503,8 @@ pub fn envelope_gaps(
 }
 
 /// `unattributed` returns one sentence for each target under `required` of `entry`, the
-/// inventory's entry of the domain, whose required `modules` include one with no count that is
-/// true by Python's truth under `bounds.targets.<target>.witnesses.executed_modules` of
-/// `receipt`. The sentence lists those modules in Python's sorted order. A member of that path
+/// inventory's entry of the domain, whose required `modules` include one with no Python-truthy
+/// count under `bounds.targets.<target>.witnesses.executed_modules` of `receipt`. The sentence lists those modules in Python's sorted order. A member of that path
 /// that is no object reads as an empty one.
 fn unattributed(receipt: &Object, entry: &Value) -> Result<Vec<Text>, Fault> {
     let Some(required) = members(entry)?.get("required") else {
@@ -559,7 +557,7 @@ fn unfilled<'a>(record: &Object, names: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// `texts` returns the members of `holder[name]` that are texts, in Python's iteration order. A
-/// value that is absent or false by Python's truth holds none.
+/// value that is absent or Python-falsy holds none.
 ///
 /// # Errors
 ///
@@ -698,7 +696,7 @@ pub fn console_gaps(receipt: &Value, evidence: &Path, ids: &[Text]) -> Result<Ve
 /// other than the `initrd.sha256` of `envelope`, or an envelope with none; ready facts that
 /// state no `kernel`, `modules` or `iommu`; reports that lack the ordered witnesses of
 /// [`guest_binder::REPORTS`]; the gaps of [`namespace_gaps`] against `ids`; a
-/// `reports_overflow` other than `false`; a `console_truncated` that is true by Python's truth;
+/// `reports_overflow` other than `false`; a Python-truthy `console_truncated`;
 /// no report of a controller with its IOMMU group; unfilled identity fields; inputs with no
 /// digest; no `qemu_version`; an `argv` without the IOMMU settings; bounds other than the
 /// measured guest resources of `envelope`; unfilled bounds, or else an accelerator other than
@@ -711,7 +709,7 @@ pub fn console_gaps(receipt: &Value, evidence: &Path, ids: &[Text]) -> Result<Ve
 /// # Errors
 ///
 /// `guest_gaps` returns an `AttributeError` fault for a `receipt` that is no object and for a
-/// `ci` that is true by Python's truth and no object, and a `TypeError` fault for `reports` or
+/// Python-truthy `ci` that is no object, and a `TypeError` fault for `reports` or
 /// an `argv` that is a number or `true`.
 pub fn guest_gaps(receipt: &Value, envelope: &Object, ids: &[Text]) -> Result<Vec<Text>, Fault> {
     let receipt = members(receipt)?;
@@ -822,8 +820,8 @@ fn plain(report: &Text) -> Cow<'_, str> {
 
 /// `fact_gap` returns the sentence that lists which of `kernel`, `modules` and `iommu` the ready
 /// facts leave unstated. The facts are the words of `ready` that hold `=`, each split at its
-/// first `=`, and a later fact of one name replaces an earlier one. A `ready` that is false by
-/// Python's truth states none, and any other value that is no text is read by its text.
+/// first `=`, and a later fact of one name replaces an earlier one. A Python-falsy `ready`
+/// states none, and any other value that is no text is read by its text.
 fn fact_gap(ready: &Value) -> Option<Text> {
     let stated = if python::truthy(ready) {
         said(ready)

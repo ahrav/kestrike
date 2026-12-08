@@ -194,6 +194,14 @@ fn a_lane_is_complete_only_through_every_rule_in_order() {
         &[("crash", "reading evidence-tlc-other-77-2 ran past 300 s")],
     );
     plant(lanes, "evidence-quint-77-2", &[]);
+    plant(
+        lanes,
+        "evidence-qemu-77-2",
+        &[(
+            "receipt.json",
+            &receipt("qemu", None, &["a::one", "a::two", "z::more"], 3),
+        )],
+    );
     fs::write(lanes.join("a-file"), "no artifact").unwrap();
     let domains = domains(&[
         ("campaigns", None, None, None),
@@ -205,6 +213,7 @@ fn a_lane_is_complete_only_through_every_rule_in_order() {
         ("loom", Some("ring"), Some(NAMES), None),
         ("tlc", Some("scheduled"), None, None),
         ("quint", None, Some(NAMES), None),
+        ("qemu", None, Some(NAMES), None),
         ("workspace", None, None, None),
     ]);
     let mut children = Planted::new();
@@ -222,6 +231,10 @@ fn a_lane_is_complete_only_through_every_rule_in_order() {
             "executed 2 names, missing ['a::two'], outside the domain ['b::other']",
         ),
         ("sweep", "5 executions, declared 128"),
+        (
+            "qemu",
+            "executed 3 names, missing [], outside the domain ['z::more']",
+        ),
         (
             "loom ring",
             "2 receipts: ['evidence-loom-ring-77-2', 'evidence-loom-ring-again-77-2']",
@@ -258,11 +271,12 @@ fn a_lane_is_complete_only_through_every_rule_in_order() {
         [
             "evidence-campaigns-77-2",
             "evidence-miri-77-2",
+            "evidence-qemu-77-2",
             "evidence-sweep-77-2",
             "evidence-verus-77-2"
         ]
     );
-    assert_eq!(children.reads.len(), 12);
+    assert_eq!(children.reads.len(), 13);
 }
 
 #[test]

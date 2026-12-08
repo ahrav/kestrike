@@ -1,0 +1,681 @@
+//! [`lane_command`] serves `receipt` and `credit`: it writes or imports a lane's receipt, judges
+//! the catalog's records of the lane against it, and reports the judgment. The workspace lane's
+//! bounds come from `scripts/rust-lane.sh`, so the verifier applies the lane's own bounds.
+
+use std::borrow::Cow;
+use std::ffi::{OsStr, OsString};
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::admit::{Checkout, INVENTORY, crashed, quint_blocks};
+use super::checker::{Checker, CheckerJudges, checker_inputs, derive_checker_receipt};
+use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
+use super::fault::Fault;
+use super::lane_evidence::lane_evidence;
+use super::receipt::{LaneRun, build_receipt, ci_of};
+use super::report::{Output, TOOL};
+use super::saved::{open_evidence, receipt_report, save_receipt};
+use super::shapes::receipt_shape_gap;
+use super::shared::{Crash, dict_of, read_json, same_json, spelled};
+use super::starts::{REJUDGE, Starts};
+use super::values::said;
+use super::workspace::bound_bytes;
+use crate::args::Values;
+use crate::classes::compiled;
+use crate::environ::{self, Environ};
+use crate::json::{self, Integer, Object, Text, Value};
+use crate::text::text;
+use crate::{hit_gate, python};
+
+const LANE_SCRIPT: &str = "scripts/rust-lane.sh";
+const UNHELD: &str = "unheld.txt";
+const COMMITTED: [&str; 3] = [
+    INVENTORY,
+    "scripts/test-registry.json",
+    "verification/obligations.json",
+];
+
+static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
+static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
+static PROCESSES: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]+)\)$"));
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
+static MOUNT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^MOUNT_CASE=(\S+)$"));
+
+/// The workspace lane's protocol contract case, its bound on a library test process's peak and
+/// the patterns of those processes, as `scripts/rust-lane.sh` declares them.
+struct Bounds {
+    contract_case: String,
+    peak_mib: Integer,
+    processes: Vec<OsString>,
+    script: String,
+}
+
+fn bounds(top: &Path) -> Result<Bounds, Fault> {
+    let path = spelled(&top.join(LANE_SCRIPT));
+    let script = std::fs::read(&path)
+        .map_err(|error| Fault::system(&path, &error))
+        .and_then(|bytes| {
+            String::from_utf8(bytes)
+                .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
+        })?;
+    let missing = |name: &str| {
+        Fault::new(
+            "AttributeError",
+            format!("{LANE_SCRIPT} declares no {name}"),
+        )
+    };
+    let contract_case = CONTRACT_CASE
+        .captures(&script)
+        .ok_or_else(|| missing("CONTRACT_CASE"))?[1]
+        .to_owned();
+    let peak = PEAK_MIB
+        .captures(&script)
+        .ok_or_else(|| missing("LIBRARY_PEAK_MIB"))?;
+    let peak_mib = python::decimal(&peak[1]).map_err(|reason| Fault::new("ValueError", reason))?;
+    let listed = PROCESSES
+        .captures(&script)
+        .ok_or_else(|| missing("UNIT_TEST_PROCESSES"))?;
+    let processes = QUOTED
+        .captures_iter(&listed[1])
+        .map(|found| OsString::from(&found[1]))
+        .collect();
+    Ok(Bounds {
+        contract_case,
+        peak_mib,
+        processes,
+        script,
+    })
+}
+
+/// `unheld_gap` returns `None` when `inputs` binds `unheld.txt` in `evidence` and the file
+/// contains exactly one line matching the selection judge's `STARTED`: `test <case> ... ok`,
+/// where `<case>` is `MOUNT_CASE` from `script`. A gap identifies why the evidence fails to
+/// establish that pass outside the hold.
+fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Text>, Fault> {
+    let Some(declared) = MOUNT_CASE.captures(script) else {
+        return Ok(Some(Text::from(
+            "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of",
+        )));
+    };
+    let case = &declared[1];
+    let Some(data) = bound_bytes(evidence, inputs, UNHELD)? else {
+        return Ok(Some(text!(
+            UNHELD,
+            " cannot be read for the run of ",
+            case,
+            " outside the hold: the evidence holds no bytes of a digest the receipt names for it"
+        )));
+    };
+    let text = match String::from_utf8(data) {
+        Ok(text) => text,
+        Err(error) => {
+            let reason = decoded(error.as_bytes(), error.utf8_error());
+            return Ok(Some(text!(
+                UNHELD,
+                " cannot be read for the run of ",
+                case,
+                " outside the hold: ",
+                reason
+            )));
+        }
+    };
+    let lines: Vec<Value> = text
+        .split('\n')
+        .filter(|line| crate::selector::STARTED.is_match(line))
+        .map(|line| Value::String(Text::from(&line["test ".len()..])))
+        .collect();
+    if lines.len() == 1 && lines[0] == Value::String(text!(case, " ... ok")) {
+        return Ok(None);
+    }
+    Ok(Some(text!(
+        UNHELD,
+        " holds the case lines ",
+        python::repr_3_9(&Value::Array(lines)),
+        ", not the one passing run of ",
+        case,
+        " outside the hold"
+    )))
+}
+
+fn decoded(bytes: &[u8], error: std::str::Utf8Error) -> String {
+    let at = error.valid_up_to();
+    let byte = bytes.get(at).copied().unwrap_or_default();
+    let start = matches!(byte, 0x80..=0xbf | 0xc0 | 0xc1 | 0xf5..=0xff);
+    match error.error_len() {
+        None if bytes.len() - at > 1 => format!(
+            "'utf-8' codec can't decode bytes in position {at}-{}: unexpected end of data",
+            bytes.len() - 1
+        ),
+        None => format!(
+            "'utf-8' codec can't decode byte 0x{byte:02x} in position {at}: unexpected end of data"
+        ),
+        Some(_) if start => format!(
+            "'utf-8' codec can't decode byte 0x{byte:02x} in position {at}: invalid start byte"
+        ),
+        Some(_) => format!(
+            "'utf-8' codec can't decode byte 0x{byte:02x} in position {at}: invalid continuation byte"
+        ),
+    }
+}
+
+fn refusal(refused: hit_gate::Refusal) -> Fault {
+    Fault::new("Refusal", refused.sentence().clone())
+}
+
+fn unbound(reason: impl Into<Text>) -> Refused {
+    Refused {
+        code: "unbound-input",
+        record: Value::Null,
+        reason: Value::String(reason.into()),
+    }
+}
+
+fn lane_cfg(job: &str, qualified: &[Text]) -> Option<&'static str> {
+    match job {
+        "workspace" => Some("ordinary"),
+        "loom" => Some("loom"),
+        "miri" => Some("miri"),
+        "sweep" => Some("miri-sweep"),
+        "asan" => Some("asan"),
+        "qemu" => Some("qemu"),
+        _ if qualified.iter().any(|lane| *lane == job) => Some("qualified"),
+        _ => None,
+    }
+}
+
+fn without_ci(receipt: &Value) -> Value {
+    match receipt {
+        Value::Object(members) => {
+            let mut kept = Object::new();
+            for (name, value) in members.iter().filter(|(name, _)| *name != "ci") {
+                kept.insert(name.clone(), value.clone());
+            }
+            Value::Object(kept)
+        }
+        other => other.clone(),
+    }
+}
+
+fn with_ci(derived: &Value, imported: &Value) -> Value {
+    let mut joined = Object::new();
+    if let Value::Object(members) = derived {
+        for (name, value) in members.iter() {
+            joined.insert(name.clone(), value.clone());
+        }
+    }
+    let ci = match imported {
+        Value::Object(members) => members.get("ci").map(dict_of),
+        _ => None,
+    };
+    joined.insert(
+        "ci",
+        Value::Object(ci.map_or_else(Object::new, Cow::into_owned)),
+    );
+    Value::Object(joined)
+}
+
+fn git_revision(top: &Path) -> Result<Text, Fault> {
+    let crash = |reason: String| Fault::new("Crash", format!("git rev-parse failed: {reason}"));
+    let run = Command::new("git")
+        .arg("-C")
+        .arg(top)
+        .args(["rev-parse", "HEAD"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| crash(error.to_string()))?;
+    if !run.status.success() {
+        let code = python::returncode(run.status);
+        return Err(crash(format!(
+            "Command '['git', '-C', {}, 'rev-parse', 'HEAD']' returned non-zero exit status {code}.",
+            python::repr_3_9(&Value::String(Text::from_os(top.as_os_str())))
+        )));
+    }
+    Ok(Text::from(String::from_utf8_lossy(&run.stdout).trim()))
+}
+
+/// `imported` rejects a symbolic link at `path`. For other paths, `imported` reads the receipt
+/// through [`hit_gate::read_file`] and parses the bytes as UTF-8 JSON.
+///
+/// # Errors
+///
+/// `imported` returns the crash `unreadable <path>: <reason>` if metadata lookup, UTF-8
+/// decoding or JSON parsing fails. A symbolic link or a [`hit_gate::read_file`] refusal produces
+/// a `Refusal` fault.
+fn imported(path: &OsStr) -> Result<Value, Fault> {
+    let shown = Text::from_os(path);
+    let unreadable =
+        |reason: String| Fault::from(Crash::new(text!("unreadable ", shown, ": ", reason)));
+    let status = std::fs::symlink_metadata(path)
+        .map_err(|error| unreadable(super::shared::system(&error, Some(&shown.repr()))))?;
+    if status.file_type().is_symlink() {
+        return Err(Fault::new(
+            "Refusal",
+            text!("the imported receipt ", shown.repr(), " is a symbolic link"),
+        ));
+    }
+    let bytes = hit_gate::read_file(
+        Path::new(path),
+        hit_gate::Form::Text,
+        &Text::from("the imported receipt"),
+        None,
+    )
+    .map_err(refusal)?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(decoded(&bytes, error)))?;
+    json::parse(text).map_err(|error| unreadable(error.to_string()))
+}
+
+type Asked = (String, Text, Option<Text>, PathBuf, Option<OsString>, bool);
+
+fn request(values: &Values) -> Option<Asked> {
+    Some((
+        values.get("command")?.to_str()?.to_owned(),
+        Text::from_os(values.get("--job")?),
+        values.get("--module").map(Text::from_os),
+        PathBuf::from(values.get("--evidence")?),
+        values.get("--receipt").map(OsStr::to_owned),
+        values.flag("--read-only"),
+    ))
+}
+
+fn relative(top: &Path, path: &Path) -> Text {
+    Text::from_os(path.strip_prefix(top).unwrap_or(path).as_os_str())
+}
+
+struct Judged {
+    records: Vec<Value>,
+    refusals: Vec<Refused>,
+    receipt: Value,
+}
+
+/// `judged` derives or imports the lane's receipt and credits the lane's records from it, in
+/// the steps and the order of the script's `credit` command.
+fn judged(
+    checkout: &Checkout<'_>,
+    lane: (&str, &Text, Option<&Text>, &Path, Option<&OsStr>, bool),
+    admission: Vec<Refused>,
+    revision: &Text,
+    environ: &Environ,
+) -> Result<Judged, Fault> {
+    let (command, job, module, evidence, receipt_path, read_only) = lane;
+    let top = checkout.top;
+    let starts = Starts::own(top);
+    let word = job.to_str().unwrap_or_default();
+    let ci = ci_of(|name| environ::get(environ, name).cloned());
+    let run = LaneRun {
+        top,
+        inventory: &checkout.inventory,
+        job,
+        module,
+        revision,
+        ci: &ci,
+    };
+    open_evidence(evidence, !read_only)?;
+    let callers = |names: &[Text]| super::barrier::callers_gaps(&starts, evidence, names);
+    let raw = read_json(&spelled(&top.join(INVENTORY)))?;
+    let lane_files = lane_evidence(&raw, job, &[])?;
+    let checker = Checker::of(word);
+    let mut imported_refusals = Vec::new();
+    let mut scanned = Vec::new();
+    let mut fallback = None;
+    let receipt = match receipt_path {
+        Some(path) => {
+            let mut receipt = imported(path)?;
+            if let Some(gap) = receipt_shape_gap(&receipt) {
+                imported_refusals.push(unbound(text!(
+                    "the imported receipt has no receipt's shape: ",
+                    gap
+                )));
+                receipt = Value::Object(Object::new());
+            }
+            if word == "barriers" {
+                let (_, found) = super::barrier::barrier_judgment(
+                    top,
+                    evidence,
+                    revision,
+                    Some(&receipt),
+                    &callers,
+                )?;
+                scanned = found;
+            } else if checker.is_some() || !lane_files.is_empty() {
+                let derived = match checker {
+                    Some(checker) => {
+                        let revision = revision.to_os();
+                        let profile = module.and_then(Text::to_os);
+                        let derived = derive_checker_receipt(
+                            &starts,
+                            REJUDGE,
+                            checker,
+                            profile.as_deref(),
+                            evidence,
+                            revision.as_deref(),
+                            None,
+                        )?;
+                        if !derived.reported() {
+                            imported_refusals.push(unbound(
+                                "report.json differs from the report derived from the evidence",
+                            ));
+                        }
+                        derived.into_receipt()
+                    }
+                    None => build_receipt(&run, evidence)?,
+                };
+                if !same_json(&without_ci(&receipt), &without_ci(&derived)) {
+                    imported_refusals.push(unbound(
+                        "the imported receipt differs from the receipt derived from the evidence",
+                    ));
+                }
+                let shaped: Vec<Value> = match (&receipt, &derived) {
+                    (Value::Object(held), Value::Object(made)) => held
+                        .iter()
+                        .filter(|(name, value)| {
+                            made.get_text(name).is_some_and(|other| {
+                                *value != Value::Null
+                                    && *other != Value::Null
+                                    && python::type_name(value) != python::type_name(other)
+                            })
+                        })
+                        .map(|(name, _)| Value::String(name.clone()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if !shaped.is_empty() {
+                    let names = python::repr_3_9(&Value::Array(shaped));
+                    imported_refusals.push(unbound(text!(
+                        "the imported receipt's ",
+                        names,
+                        " have another shape than the derived receipt's"
+                    )));
+                    receipt = with_ci(&derived, &receipt);
+                }
+                if !imported_refusals.is_empty() {
+                    fallback = Some(with_ci(&derived, &receipt));
+                }
+            }
+            receipt
+        }
+        None => {
+            let (receipt, found) = save_receipt(&run, evidence, &callers)?;
+            scanned = found;
+            receipt
+        }
+    };
+    if command == "receipt" {
+        return Ok(Judged {
+            records: Vec::new(),
+            refusals: Vec::new(),
+            receipt,
+        });
+    }
+    let (records, refusals) = if !admission.is_empty() || word == "barriers" {
+        (
+            Vec::new(),
+            if admission.is_empty() {
+                scanned
+            } else {
+                admission
+            },
+        )
+    } else {
+        let first = credited(checkout, &run, &starts, evidence, &raw, &receipt);
+        match (first, fallback) {
+            (Ok(judged), _) => judged,
+            (Err(fault), Some(derived)) if receipt_path.is_some() && lane_fault(&fault) => {
+                credited(checkout, &run, &starts, evidence, &raw, &derived)?
+            }
+            (Err(fault), _) => return Err(fault),
+        }
+    };
+    let mut all = imported_refusals;
+    all.extend(refusals);
+    Ok(Judged {
+        records,
+        refusals: all,
+        receipt,
+    })
+}
+
+/// `lane_fault` holds for the fault classes under which a judgment of an imported receipt
+/// falls back to the derived receipt; the caller propagates a `Refusal` unchanged.
+fn lane_fault(fault: &Fault) -> bool {
+    fault.class() != "Refusal"
+}
+
+/// `credited` names the lane's committed inputs, its evidence files, its selection cfg and the
+/// workspace lane's bounds, and returns the records and refusals of [`credit`] over `receipt`.
+fn credited(
+    checkout: &Checkout<'_>,
+    run: &LaneRun<'_>,
+    starts: &Starts,
+    evidence: &Path,
+    raw: &Value,
+    receipt: &Value,
+) -> Result<(Vec<Value>, Vec<Refused>), Fault> {
+    let top = checkout.top;
+    let word = run.job.to_str().unwrap_or_default();
+    let mut judges = CheckerJudges::new(starts, REJUDGE);
+    let mut committed: Vec<Text> = COMMITTED.iter().map(|name| Text::from(*name)).collect();
+    if let Some(checker) = Checker::of(word) {
+        committed.extend(
+            checker_inputs(starts, REJUDGE, checker)?
+                .iter()
+                .map(|path| relative(top, path)),
+        );
+    }
+    let mut profile_files = Vec::new();
+    if word == "kani"
+        && let Some(module) = run.module
+    {
+        let declared = super::credit::CheckerAnswers::declaration(&mut judges, "kani")?;
+        let profiles = super::values::members(super::values::member(&declared, "profiles")?)?;
+        if profiles.get_text(module).is_some() {
+            profile_files = judges.evidence_files(module)?.iter().map(said).collect();
+        }
+    }
+    let evidence_files = lane_evidence(raw, run.job, &profile_files)?;
+    let bounds = bounds(top)?;
+    let processes: Vec<&OsStr> = bounds.processes.iter().map(OsString::as_os_str).collect();
+    let script = bounds.script.clone();
+    let gap = move |evidence: &Path, inputs: &Value| unheld_gap(&script, evidence, inputs);
+    let lane = Lane {
+        job: run.job,
+        module: run.module,
+        revision: run.revision,
+        evidence,
+        top,
+        committed: &committed,
+        evidence_files: &evidence_files,
+        cfg: lane_cfg(word, &checkout.qualified),
+        qualified: &checkout.qualified,
+        fuzz: &checkout.fuzz,
+        workspace: Workspace {
+            contract_case: &bounds.contract_case,
+            processes: &processes,
+            peak_mib: &bounds.peak_mib,
+            unheld_gap: &gap,
+        },
+    };
+    let (records, refusals) = credit(
+        &checkout.catalog,
+        receipt,
+        &lane,
+        &checkout.inventory,
+        &mut judges,
+    )?;
+    Ok((records.into_iter().cloned().collect(), refusals))
+}
+
+fn emitted(command: &str, refusals: &[Refused], extra: Object) -> Output {
+    let code = u8::from(!refusals.is_empty());
+    let mut stderr = String::new();
+    for refused in refusals {
+        stderr.push_str(&format!(
+            "{TOOL}: {}: {}\n",
+            refused.code,
+            said(&refused.reason)
+        ));
+    }
+    let mut doc = Object::new();
+    doc.insert("command", Value::String(command.into()));
+    doc.insert("code", Value::Integer(Integer::from(u64::from(code))));
+    doc.insert("credited", Value::Bool(code == 0));
+    doc.insert(
+        "refusals",
+        Value::Array(refusals.iter().map(Refused::row).collect()),
+    );
+    for (key, value) in extra.into_members() {
+        doc.insert(key, value);
+    }
+    Output {
+        code,
+        stdout: json::line_sorted(&Value::Object(doc)) + "\n",
+        stderr,
+    }
+}
+
+fn summarized(environ: &Environ, lines: &[Text]) -> Result<(), Fault> {
+    let Some(path) = environ::get(environ, "GITHUB_STEP_SUMMARY").filter(|path| !path.is_empty())
+    else {
+        return Ok(());
+    };
+    let path = Path::new(path);
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .map_err(|error| Fault::system(path, &error))?;
+    for line in lines {
+        let line = line
+            .to_str()
+            .ok_or_else(|| Fault::new("UnicodeEncodeError", "a summary line holds a surrogate"))?;
+        writeln!(file, "{line}").map_err(|error| Fault::system(path, &error))?;
+    }
+    Ok(())
+}
+
+fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
+    let (refusals, _) = checkout.admission()?;
+    Ok(refusals
+        .into_iter()
+        .map(|refusal| Refused {
+            code: refusal.code,
+            record: refusal.record,
+            reason: Value::String(refusal.reason),
+        })
+        .collect())
+}
+
+/// `lane_command` runs the `receipt` or `credit` command `values` selects. `credit --read-only`
+/// requires `--receipt` and returns the credit report before the `credit.json` write.
+pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Output {
+    let Some((command, job, module, evidence, receipt, read_only)) = request(values) else {
+        return Output::diagnostic(2, String::new());
+    };
+    let ran = (|| -> Result<Result<Output, String>, Fault> {
+        let checkout = Checkout::read(top)?;
+        let admission = if command == "receipt" {
+            Vec::new()
+        } else {
+            admission_refusals(&checkout)?
+        };
+        let revision = match values
+            .get("--revision")
+            .filter(|revision| !revision.is_empty())
+        {
+            Some(revision) => Text::from_os(revision),
+            None => git_revision(top)?,
+        };
+        if read_only && !(command == "credit" && receipt.is_some()) {
+            return Ok(Err(
+                "--read-only judges an imported receipt: it needs credit --receipt".into(),
+            ));
+        }
+        let lane = (
+            command.as_str(),
+            &job,
+            module.as_ref(),
+            evidence.as_path(),
+            receipt.as_deref(),
+            read_only,
+        );
+        let judged = judged(&checkout, lane, admission, &revision, environ)?;
+        if command == "receipt" {
+            return Ok(Ok(emitted(
+                "receipt",
+                &[],
+                receipt_report(&evidence, &judged.receipt)?,
+            )));
+        }
+        let held = match &judged.receipt {
+            Value::Object(held) => Some(held),
+            _ => None,
+        };
+        let get = |name: &str| {
+            held.and_then(|held| held.get(name))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        let mut extra = Object::new();
+        extra.insert("job", Value::String(job.clone()));
+        extra.insert("module", module.clone().map_or(Value::Null, Value::String));
+        let ids = judged
+            .records
+            .iter()
+            .map(|record| super::values::member(record, "id").cloned())
+            .collect::<Result<_, _>>()?;
+        extra.insert("obligations", Value::Array(ids));
+        extra.insert("executions", get("executions"));
+        extra.insert("completion", get("completion"));
+        let blocked = (job == "quint")
+            .then(|| quint_blocks(top, &checkout.catalog))
+            .transpose()?;
+        if let Some(blocked) = &blocked {
+            extra.insert("blocked", Value::Object(blocked.clone()));
+        }
+        if read_only {
+            return Ok(Ok(emitted("credit", &judged.refusals, extra)));
+        }
+        let mut written = extra.clone();
+        written.insert(
+            "refusals",
+            Value::Array(judged.refusals.iter().map(Refused::row).collect()),
+        );
+        let text = json::indented_by_nonfinite(&Value::Object(written), 2) + "\n";
+        hit_gate::write_receipt(&super::evidence::named(&evidence, "credit.json"), &text)
+            .map_err(refusal)?;
+        let lane = match &module {
+            Some(module) if !module.is_empty() => text!(job, " ", *module),
+            _ => job.clone(),
+        };
+        let verdict = if judged.refusals.is_empty() {
+            text!("credited ", judged.records.len())
+        } else {
+            let codes: std::collections::BTreeSet<&str> =
+                judged.refusals.iter().map(|refused| refused.code).collect();
+            let codes: Vec<&str> = codes.into_iter().collect();
+            text!(
+                "refused ",
+                codes.join(" "),
+                "; ",
+                judged.records.len(),
+                " judged"
+            )
+        };
+        let mut lines = vec![text!("- obligations for ", lane, ": ", verdict)];
+        if let Some(blocked) = &blocked {
+            lines.extend(blocked_lines(blocked)?);
+        }
+        summarized(environ, &lines)?;
+        Ok(Ok(emitted("credit", &judged.refusals, extra)))
+    })();
+    match ran {
+        Ok(Ok(output)) => output,
+        Ok(Err(usage)) => super::arguments::refused(usage),
+        Err(fault) => crashed(&command, &fault, String::new()),
+    }
+}

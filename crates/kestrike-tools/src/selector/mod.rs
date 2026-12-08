@@ -57,6 +57,7 @@ pub use rows::{
     FLEET_LINK_ROUNDS, custom_harnesses, judge_fleet_cycle_set, judge_fleet_cycles, judge_rows,
     libtest_lane, test_outputs,
 };
+pub(crate) use summaries::STARTED;
 pub use summaries::{
     EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,
     parse_summaries, target_of,
