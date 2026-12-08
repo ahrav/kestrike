@@ -180,7 +180,7 @@ fn conflict(args: &[OsString]) -> Option<(&'static str, &'static str)> {
 }
 
 fn given(value: &Option<Text>) -> bool {
-    value.as_ref().is_some_and(|value| !value.is_empty())
+    crate::chaos_contract::checker::given(value).is_some()
 }
 
 /// `validate` returns the checker and, when `args.project` is nonempty, the text of the project file
