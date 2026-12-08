@@ -268,7 +268,9 @@ const EIGHT: [&str; 8] = [
     "burst", "gate", "grace", "lookup", "reclaim", "register", "settle", "watchdog",
 ];
 
-const MODEL_WITNESSES: [&str; 5] = ["grace", "lookup", "reclaim", "register", "report"];
+const MODEL_WITNESSES: [&str; 7] = [
+    "extent", "grace", "lookup", "pool", "reclaim", "register", "report",
+];
 
 const SEVEN: [&str; 7] = [
     "episode",
@@ -677,7 +679,7 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
     let dir = Scratch::new("listing-models");
     for &(name, family) in DISPATCH.0 {
         let wanted = match name {
-            "session" => Some("session.qnt".to_string()),
+            "mint" | "overlap" | "session" => Some(format!("{name}.qnt")),
             _ => MODEL_WITNESSES
                 .contains(&name)
                 .then(|| format!("{name}.qnt")),
