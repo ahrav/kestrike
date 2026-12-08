@@ -230,7 +230,7 @@ def resolved(path):
 
 
 def model_files():
-    """Return the files a judgment binds: every `.qnt` model and `.py` script directly under `quint/`, the manifests and every tracked file of the local packages the replay cases compile, as the Kani judge lists them, and the build inputs of the tool that writes the binder replay's traces (`WRITER`)."""
+    """Return the files a judgment binds: every `.qnt` model and `.py` script directly under `quint/`, the manifests of the workspace, `kestrike` and `spdk-sys`, and every file Git tracks under `kestrike`, `spdk-sys` and each path of `WRITER`: the tools crate, its launcher, lock file, Cargo configuration and workflow, and the replay build's path dev-dependencies `kept-threads` and `unit-test-attribute`. An untracked file and a registry crate stand outside the list."""
     kani = load("judge_kani", ROOT / "scripts/judge-kani.py")
     try:
         sources = kani.compiled_sources(WRITER)

@@ -159,3 +159,101 @@ fn a_single_run_ends_at_an_evidence_directory_that_holds_shards() {
         assert_eq!(calls(&lane), "curl\n", "{link}");
     }
 }
+
+const REACHED: &str = "identity\ntools\nrunner\n";
+
+#[test]
+fn the_tools_build_starts_from_sources_the_commit_holds() {
+    let refused = [
+        "crates/kestrike-tools/src/extra.rs",
+        "crates/kept-threads/build.rs",
+        "crates/unit-test-attribute/src/extra.rs",
+        "scripts/tool.sh",
+    ];
+    for path in refused {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        written(&root.join(path), "\n");
+        let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+        assert_eq!(step.code, Some(1), "{path}: {}", shown(&step));
+        assert_eq!(calls(&lane), "identity\n", "{path}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!("the trace writer's sources differ from the commit: ?? {path}\n")
+        );
+    }
+    let passed = [
+        ("crates/kestrike/src/extra.rs", ""),
+        ("crates/kestrike-tools/src/extra.rs", "extra.rs\n"),
+        (".cargo/config.toml", ""),
+    ];
+    for (path, ignore) in passed {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        written(&root.join(path), "\n");
+        written(&root.join(".gitignore"), ignore);
+        let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+        assert_eq!(step.code, Some(0), "{path}: {}", shown(&step));
+        assert_eq!(calls(&lane), REACHED, "{path}");
+        assert_eq!(lane.read("evidence/quint.exit"), "0\n", "{path}");
+    }
+}
+
+#[test]
+fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    written(&root.join("scripts/tool.sh"), "one\n");
+    for words in [
+        &["add", "scripts/tool.sh"][..],
+        &[
+            "-c",
+            "user.name=case",
+            "-c",
+            "user.email=case@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "one",
+        ],
+    ] {
+        let mut git = lane.command(which("git"));
+        git.args(words).current_dir(&root);
+        let made = lane.run(git);
+        assert_eq!(made.code, Some(0), "{words:?}: {}", made.stderr);
+    }
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    fs::write(root.join("scripts/tool.sh"), "two\n").expect("the launcher is rewritten");
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), format!("{REACHED}identity\n"));
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the trace writer's sources differ from the commit:  M scripts/tool.sh\n"
+    );
+    let mut outside = quint(&lane, &root, &["quint", "1"]);
+    outside.env("GIT_DIR", lane.path("absent"));
+    let step = lane.run(outside);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), format!("{REACHED}identity\nidentity\n"));
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "git status could not list the trace writer's sources\n"
+    );
+}
+
+#[test]
+fn the_tools_build_ends_at_a_root_cargo_config() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    written(&root.join(".cargo/config"), "");
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\n");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the tools' build would read .cargo/config, which the Quint identity leaves unbound\n"
+    );
+}

@@ -477,7 +477,7 @@ class LaneCancellation(unittest.TestCase):
         """The join uses the lane's runner deadline. The producer clears old output ahead of the tools step, the
         first step that can fail, so a failed step leaves no earlier result beside a new identity."""
         lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nquint() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertRegex(lane, r'\n  prefix=\$\(quint_prefix\)\n  rm -rf "\$EVIDENCE/quint"\n  rm -f "\$EVIDENCE"/\{results\.json,quint\.exit,quint\.argv,report\.json,receipt\.json,exit\.txt,failure\.txt\}\n  step quinttools quint_tools\n(?s:.*)\n  step identity [^\n]*\n(?:    [^\n]*\n)*  deadline 30m bash scripts/tool\.sh binder_fixtures --help[^\n]*\n  argv=')
+        self.assertRegex(lane, r'\n  prefix=\$\(quint_prefix\)\n  rm -rf "\$EVIDENCE/quint"\n  rm -f "\$EVIDENCE"/\{results\.json,quint\.exit,quint\.argv,report\.json,receipt\.json,exit\.txt,failure\.txt\}\n  step quinttools quint_tools\n(?s:.*)\n  step identity [^\n]*\n(?:    [^\n]*\n)*(?:  (?:\[|changed=)[^\n]*\n(?:    [^\n]*\n)*)*  deadline 30m bash scripts/tool\.sh binder_fixtures --help[^\n]*\n  argv=')
         judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
         self.assertEqual(re.findall(r"\n  deadline (\d+)m ", lane), ["30", str(judge.SHARD_DEADLINE_MINUTES)])
 
@@ -3401,7 +3401,7 @@ class LaneCancellation(unittest.TestCase):
                   '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
                   '  "scripts/judge-quint.py identity") exit 0 ;;\n'
                   '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
-        step, root = self.checker_lane(["quint", "1"], python, {"bash": '[ "$1" != scripts/tool.sh ] || exit 0\nexec /bin/bash "$@"\n'}, HOME=str(home))
+        step, root = self.checker_lane(["quint", "1"], python, {"bash": '[ "$1" != scripts/tool.sh ] || exit 0\nexec /bin/bash "$@"\n', "git": "exit 0\n"}, HOME=str(home))
         self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
         self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
