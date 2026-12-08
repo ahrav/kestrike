@@ -1,6 +1,8 @@
 //! The judges' shared core: the verdict forms and the row forms, available on every target, and the
 //! bounded file read, the evidence directory and the run record's readers, which open through `openat`
 //! and build on Linux.
+//!
+//! [`Invariant`] and [`Validity`] are the core family's judges; they build on Linux.
 
 #[cfg(target_os = "linux")]
 pub mod evidence;
