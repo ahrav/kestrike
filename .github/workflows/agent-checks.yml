@@ -105,9 +105,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # The lane test
-      # test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace
-      # runs the pinned stable's Cargo, and skips where that toolchain is not
+      # The lane tests that start the tool peak-rss through the launcher,
+      # which builds it with the pinned stable, and
+      # test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace,
+      # which runs the pinned stable's Cargo, skip where that toolchain is not
       # installed.
       - name: Pinned toolchain
         run: >-
@@ -176,7 +177,7 @@ jobs:
   workspace:
     needs: preflight
     runs-on: [self-hosted, linux, x64, "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'kestrike-vm-build' || 'kestrike-ci-heavy' }}"]
-    timeout-minutes: 230
+    timeout-minutes: 232
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
@@ -191,7 +192,7 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "2"
         run: >-
-          exec timeout --kill-after=60s 210m
+          exec timeout --kill-after=60s 212m
           bash scripts/rust-lane.sh workspace
       - name: Summary
         if: always()

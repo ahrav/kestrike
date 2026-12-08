@@ -7,7 +7,11 @@
 //! the domain keeps its access, the standard streams among them. The held process keeps its user, its
 //! groups and its mounts, and starts with `no_new_privs` set. The domain handles file rights alone:
 //! a held process writes the user's files outside the held directory and its path, signals the
-//! user's processes, and changes a second mount of the held directory.
+//! user's processes, and changes a second mount of the held directory. The kernel keys each rule to
+//! the inode of the entry the hold opened, so where an entry beside the path is the held directory
+//! or a file in it, that directory or file stays writable under the name the caller held: a parent
+//! that folds case lists the held directory under another spelling, a second mount of the directory
+//! can stand beside the path, and a hard link beside the path can name a file in the directory.
 //!
 //! A hold requires Linux 6.2 with Landlock among its security modules. It refuses a directory that
 //! differs from its physical path, one equal to the temporary directory or one of its ancestors, one
@@ -448,7 +452,7 @@ fn refused(directory: &[u8], report: io::Result<Reported>) -> bool {
     true
 }
 
-fn reason(report: io::Result<Reported>) -> Option<Vec<u8>> {
+pub(super) fn reason(report: io::Result<Reported>) -> Option<Vec<u8>> {
     Some(match report {
         Ok(Reported::Nothing) => return None,
         Ok(Reported::Call(call, errno)) => match CALLS.get(call as usize) {
@@ -555,12 +559,16 @@ fn tried(held: Held, path: &CStr, step: Step) -> ! {
 /// passes over any other status. Its polling delay starts at [`process::FIRST_PAUSE`] and doubles up
 /// to [`process::POLL`]; each sleep takes the lesser of that delay and the time left to `bound`.
 /// `ended` polls before checking the clock. If the poll returns `None` and at least `bound` has
-/// elapsed since `forked`, `ended` sends one `SIGKILL`, waits for the child's end with no bound and
-/// returns `None`.
-fn ended(pid: libc::pid_t, forked: Instant, bound: Duration) -> io::Result<Option<i32>> {
+/// elapsed since `forked`, `ended` returns what [`stopped`] returns for `pid` and a `SIGKILL`. An
+/// error carries the name of the call that failed.
+fn ended(
+    pid: libc::pid_t,
+    forked: Instant,
+    bound: Duration,
+) -> Result<Option<i32>, (&'static str, io::Error)> {
     let mut pause = process::FIRST_PAUSE;
     loop {
-        if let Some(status) = waited(pid, libc::WNOHANG)? {
+        if let Some(status) = waited(pid, libc::WNOHANG).map_err(|error| ("waitpid", error))? {
             return Ok(Some(status));
         }
         let left = bound.saturating_sub(forked.elapsed());
@@ -571,11 +579,30 @@ fn ended(pid: libc::pid_t, forked: Instant, bound: Duration) -> io::Result<Optio
         pause = (pause * 2).min(process::POLL);
     }
     // SAFETY: the unreaped child retains `pid`, so `kill` targets that child.
-    if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
-        return Err(io::Error::last_os_error());
+    stopped(pid, |pid| unsafe { libc::kill(pid, libc::SIGKILL) })
+}
+
+/// `stopped` calls `kill(pid)` once, then waits for the child to exit without a timeout. If `kill`
+/// returns zero, `stopped` returns `Ok(None)` after reaping the child. If `kill` returns nonzero,
+/// `stopped` still waits for the child's end. A wait error takes precedence under `waitpid`; after
+/// reaping the child, `stopped` returns the send's error under `kill`.
+pub(super) fn stopped(
+    pid: libc::pid_t,
+    kill: impl FnOnce(libc::pid_t) -> libc::c_int,
+) -> Result<Option<i32>, (&'static str, io::Error)> {
+    let sent = if kill(pid) == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    };
+    loop {
+        match waited(pid, 0) {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(error) => return Err(("waitpid", error)),
+        }
     }
-    while waited(pid, 0)?.is_none() {}
-    Ok(None)
+    sent.map(|()| None).map_err(|error| ("kill", error))
 }
 
 /// `waited` calls `waitpid` with `pid` and `flags`, retries on `EINTR`, and returns the status of
@@ -707,7 +734,7 @@ pub unsafe fn probe(directory: &OsStr, bound: u64, step: Step) -> u8 {
     let report = hold.started();
     match ended(pid, forked, Duration::from_secs(bound)) {
         Ok(ended) => answer(directory, &path, bound, ended, report),
-        Err(error) => failed("waitpid", &error),
+        Err((call, error)) => failed(call, &error),
     }
 }
 

@@ -11,6 +11,7 @@ mod raw;
 mod roles;
 mod runs;
 mod start;
+mod tool;
 
 use crate::{
     restart::{bounded, executable, shell_token, shell_word},

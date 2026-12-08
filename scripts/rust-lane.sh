@@ -555,13 +555,15 @@ judge() {
     > "$EVIDENCE/report.json"
 }
 
-# Sets RUNNER to the variable that names Cargo's target runner for the pinned stable's host target. A caller runs it
-# as a plain command: in a command substitution its `fail` would end the subshell alone, and the caller's ERR trap
-# would write its own line over the reason.
+# Sets RUNNER to the variable that names Cargo's target runner for the pinned stable's host target, and BUILT to the
+# checkout-relative path of the tools' binary that the launcher builds for that host. A caller runs
+# `runner_variable` as a plain command: in a command substitution its `fail` would end the subshell alone, and the
+# caller's ERR trap would write its own line over the reason.
 runner_variable() {
   local host
   host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
   [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
+  BUILT=target/tools/$host/debug/kestrike-tools
   host=${host^^}
   RUNNER=CARGO_TARGET_${host//-/_}_RUNNER
 }
@@ -570,8 +572,8 @@ runner_variable() {
 # EVIDENCE opens for a change and no name there changes, and says so in the summary, where this host's kernel offers
 # such a domain. A test process then opens no file under EVIDENCE for a change, and the standard output and error it
 # starts with are no file there: they are the pipe `judge` copies into run.txt, so a test process changes no line that
-# stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it among
-# them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
+# stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
+# the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
@@ -580,7 +582,7 @@ runner_variable() {
 # binaries run as the lane's own processes do, EVIDENCE theirs to write.
 suite_hold() {
   HELD=()
-  if deadline 30s python3 scripts/peak-rss.py holds "$EVIDENCE"; then
+  if deadline 30s bash scripts/tool.sh peak-rss holds "$EVIDENCE"; then
     HELD=(PEAK_RSS_HOLD="$EVIDENCE")
     [ -z "${HOME:-}" ] || mkdir -p -m 700 "$HOME/.tmp"
     [ -e target ] || [ -L target ] || mkdir target || [ -d target ]
@@ -644,7 +646,7 @@ unheld_case() {
 peak_bound() {
   local process verdict
   for process in "${UNIT_TEST_PROCESSES[@]}"; do
-    verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB") || fail "$verdict"
+    verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB") || fail "$verdict"
     summary "- $verdict"
   done
 }
@@ -659,7 +661,7 @@ peak_bound() {
 compiler_bound() {
   local name verdict
   for name in "$@"; do
-    if verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/$name-peak.txt" cargo "$COMPILER_PEAK_MIB" \
+    if verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/$name-peak.txt" cargo "$COMPILER_PEAK_MIB" \
       "the largest process of the $name step,"); then
       :
     elif [ "${CARGO_BUILD_JOBS:-}" = 2 ]; then
@@ -687,6 +689,11 @@ workspace() {
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
+  # The launcher builds the tools' binary in this step, so a failure of that build names the step `tool` and each
+  # later start of the tool finds the binary built. Exit 0 says that the tool was built, registered and started and
+  # that its child `true` ended with 0. On an aarch64 host of 32 CPUs at two Cargo jobs the cold build took 51 s,
+  # 52 s and 54 s, and the deadline holds twice that.
+  step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
   # `failover_unit` and the library's test target each compile Kestrike's whole module tree, and two of
@@ -717,7 +724,7 @@ workspace() {
   # 639 s and 618 s. Each build step's deadline holds twice its build and at most three times it, and the
   # deadlines of `check` and `clippy` hold above four times theirs. The lane's
   # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
-  # to 202.5 minutes, leaving 7.5 minutes in the workflow's 210-minute step.
+  # to 204.5 minutes, leaving 7.5 minutes in the workflow's 212-minute step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -729,7 +736,7 @@ workspace() {
   # during test execution, and the case of the tools crate that runs `weaken-orderings check` on the checkout
   # passes it as `--record`. Where the
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
-  built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
+  built=(bash scripts/tool.sh peak-rss run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
     "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
@@ -766,12 +773,16 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
   listings --cfg ordinary
   unheld_case
   suite_hold
-  # Cargo starts each test binary of the run through scripts/peak-rss.py, which records its peak resident memory
-  # in peak-rss.txt. The variable names the runner by its path from the checkout's root. Cargo splits the value at
-  # whitespace and then resolves a program path that holds a slash against its working directory, so the
-  # checkout's own path is no part of the value and may hold whitespace.
+  # Cargo starts each test binary of the run through the tool peak-rss, whose `run` records the binary's peak
+  # resident memory in peak-rss.txt. The runner setting names `$BUILT`, the path relative to the checkout's root
+  # where the step tool and the build steps left the tools' binary, so Cargo starts that binary directly at each
+  # test binary's start. `.` supplies the binary's checkout-root argument. Cargo splits the runner value at
+  # whitespace and then resolves a program path that holds a slash against its working directory, so `$BUILT`
+  # resolves even when the checkout path contains whitespace. A case of the suite that starts the launcher can
+  # build the binary again between two test binaries; Cargo runs one test binary at a time, so that build ends
+  # before Cargo starts the next one.
   runner_variable
-  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
+  RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary

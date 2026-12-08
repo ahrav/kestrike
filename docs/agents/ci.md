@@ -32,7 +32,9 @@ Pull requests and pushes to `main` run, in dependency order:
    line there; the workspace receipt binds that file, and credit reads
    the line from it again, so a completed receipt whose `contract.txt`
    lacks the line is refused. Cargo starts each test binary of the suite
-   through `scripts/peak-rss.py`, which records the binary's peak resident
+   through the tool `peak-rss`, by the path of the tools' binary that
+   the step `tool` built, `target/tools/<host>/debug/kestrike-tools`,
+   and its `run` records the binary's peak resident
    memory in `peak-rss.txt` in the evidence. The workspace receipt binds
    that file as well, and credit holds the library's test process to the
    lane's bound again in the bytes it binds, so a completed receipt whose
@@ -45,7 +47,7 @@ Pull requests and pushes to `main` run, in dependency order:
    threads), or when the record holds no row of one of the three, and the
    message names that process's figure; credit refuses the same records.
    Where
-   `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
+   `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
    in which no process opens a file under `EVIDENCE` to change it or
    changes a name there or on its path, and the summary says so. No
@@ -54,7 +56,7 @@ Pull requests and pushes to `main` run, in dependency order:
    so a test process adds to that file by printing and changes no line
    that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
-   the lane runs after it, `scripts/peak-rss.py` and
+   the lane runs after it, the tools' binary and sources and
    `scripts/select-tests.py`. A held process mounts nothing, not in a
    user namespace of its own either, so the one case of the kernel
    crate's suite that
@@ -110,7 +112,7 @@ Pull requests and pushes to `main` run, in dependency order:
    time, ahead of the listings, which then compile nothing. `build` holds
    the tools crate's two test targets and the workspace's other units.
    Each build
-   step's Cargo starts through `scripts/peak-rss.py`, which records the
+   step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
    lane's output and its summary state the five figures. On two Cargo
    workers, the workflow's
@@ -192,11 +194,19 @@ Pull requests and pushes to `main` run, in dependency order:
    five build steps
    200, 427, 200, 639 and 618 seconds: each build step's deadline holds
    twice its build and at most three times it, and the deadlines of check
-   and clippy hold above four times theirs. The lane's
+   and clippy hold above four times theirs. The step `tool`, between
+   clippy and the build steps, runs
+   `bash scripts/tool.sh peak-rss run true` with its record at the null
+   device, so the launcher's build of the tools fails in a step of its
+   own and each later start of the tool finds the binary built; its
+   exit 0 says that the tool was built, registered and started and that
+   its child ended with 0. Three cold builds of the tools from an empty
+   build directory at two Cargo jobs on that host took 51, 52 and 54
+   seconds, and the step's 2 minutes hold twice that. The lane's
    deadlines, the
    60 seconds of the unheld case's step and the 30 seconds of the probe
-   of the suite's hold among them, sum to 202.5 minutes, and the
-   workflow's step for the lane, 210 minutes, holds them with five
+   of the suite's hold among them, sum to 204.5 minutes, and the
+   workflow's step for the lane, 212 minutes, holds them with five
    minutes of margin.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
@@ -246,7 +256,7 @@ Pull requests and pushes to `main` run, in dependency order:
    this lane only `step` writes the line. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
-   job's log holds no line for those 60.5 of the lane's 202.5 minutes
+   job's log holds no line for those 60.5 of the lane's 204.5 minutes
    of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool

@@ -198,7 +198,7 @@ the library's unit tests of `net` and of `failover`, each by a row of its
 own: the bytes whose digest the
 receipt names go, once for each process of the lane's `UNIT_TEST_PROCESSES`,
 to the
-check the lane's `peak_bound` runs, `verdict` of `scripts/peak-rss.py`. A
+check the lane's `peak_bound` runs, `verdict` of this file. A
 record that check fails for one of the processes is `missing-result` under the check's line, and a
 file of another digest or no file is `missing-result` as well. An
 admission refusal refuses credit under its own code before the receipt is
@@ -3354,10 +3354,46 @@ def contract_passed(evidence, inputs):
     return output is not None and f"test {CONTRACT_CASE} ... ok".encode() in output.split(b"\n")
 
 
+def verdict(data, record, name, bound_mib, what="the library's test process"):
+    """Returns the exit status and the one line of `check` for `data`, the bytes of the record whose file name is
+    `record`, with the process named as `what`. The lane's `check` and the credit of a workspace receipt, `peak_gap`
+    of scripts/verify-receipts.py, both
+    judge a record's bytes here, so one record has one verdict. A row ends at a newline and nowhere else: a carriage
+    return is a character of the field it stands in, and one at a row's end leaves the last field no peak."""
+    pattern = re.compile(name)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return 1, f"{record} is not UTF-8 text: {error}"
+    # The runner ends each row with a newline, so the text behind the last newline is a row cut short.
+    *lines, cut = text.split("\n")
+    if cut:
+        return 1, f"{record} line {len(lines) + 1} ends with no newline, as a row cut short does: {cut!r}"
+    peaks = []
+    for number, line in enumerate(lines, 1):
+        # The peak is 1 to 19 ASCII digits, the most the kernel's figure, a C long, has, as the runner writes it.
+        # `int` would also read a sign, an underscore, padding and digits beyond ASCII, and a negative peak as
+        # within any bound, and it raises on more digits than the interpreter's limit on integer text.
+        row = re.fullmatch(r"([^\t]*)\t([^\t]*)\t([0-9]{1,19})", line)
+        if not row:
+            return 1, f"{record} line {number} is not a file name, an end and a peak in KiB parted by tabs: {line!r}"
+        binary, end, peak = row.groups()
+        if pattern.fullmatch(binary):
+            peaks.append((int(peak), binary, end))
+    if not peaks:
+        return 1, f"no peak resident memory recorded for a test process named {name} in {record}"
+    peak, binary, end = max(peaks)
+    # Whole MiB, rounded up: a peak above the bound by less than one MiB prints as the bound plus one.
+    mib = -(-peak // 1024)
+    if mib > bound_mib:
+        return 1, f"{what} {binary} ({end}) peaked at {mib} MiB resident, above its bound of {bound_mib} MiB"
+    return 0, f"{what} {binary} ({end}) peaked at {mib} MiB resident, within its bound of {bound_mib} MiB"
+
+
 def peak_gap(evidence, inputs):
     """Why the bytes of the workspace lane's `peak-rss.txt` that the receipt's `inputs` bind do not hold the library's
     test process, `net_unit`'s and `failover_unit`'s, each by a row of its own, within the lane's bound, or None where
-    they do. The bytes go to the check the lane's `peak_bound` runs, `verdict` of scripts/peak-rss.py, under each
+    they do. The bytes go to the check the lane's `peak_bound` runs, `verdict` above, under each
     pattern of LIBRARY_PROCESSES in the lane's order and under LIBRARY_PEAK_MIB: a record that check fails for a
     process is a gap under the check's own line for the first such process, and so is a file the receipt does not
     bind, for which `bound_bytes` yields none."""
@@ -3365,7 +3401,6 @@ def peak_gap(evidence, inputs):
     record = bound_bytes(evidence, inputs, "peak-rss.txt")
     if record is None:
         return gap
-    verdict = load_script("peak_rss", ROOT / "scripts/peak-rss.py").verdict
     for process in LIBRARY_PROCESSES:
         code, line = verdict(record, "peak-rss.txt", process, LIBRARY_PEAK_MIB)
         if code:
