@@ -379,6 +379,37 @@ fn a_mutation_writes_only_the_inode_created_for_the_copy() {
 }
 
 #[test]
+fn a_mutation_does_not_wait_for_a_fifo_at_the_target_name() {
+    let scratch = Scratch::new("tlc-copy-fifo");
+    let target = scratch.0.join("target.tla");
+    let original = scratch.0.join("original.tla");
+    let mut copy = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&original)
+        .unwrap();
+    copy.write_all(b"initial contents").unwrap();
+    crate::red_green::evidence::tests::mkfifo(&target);
+    let named = target.clone();
+    let (send, receive) = mpsc::sync_channel(1);
+    let worker = thread::spawn(move || send.send(rewrite_copy(&named, &copy, b"edited")));
+    let result = receive.recv_timeout(Duration::from_secs(5));
+    if matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) {
+        let _reader = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&target)
+            .unwrap();
+        let _ = receive.recv_timeout(Duration::from_secs(5));
+    }
+    assert!(
+        matches!(result, Ok(Err(RunFailure::IoAt { path, error })) if path == target && error.raw_os_error() == Some(libc::ENXIO))
+    );
+    worker.join().unwrap().unwrap();
+    assert_eq!(fs::read(original).unwrap(), b"initial contents");
+}
+
+#[test]
 fn a_changed_case_is_validated_before_creating_evidence() {
     let scratch = Scratch::new("tlc-unchecked-case");
     let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[])
