@@ -1337,6 +1337,9 @@ The stated differences from the script the tool replaced, beside those of
   at or past its element's bits gives an empty pattern.
 - A listing that holds a lone surrogate refuses its site with `a disassembly that holds a lone
   surrogate`.
+- A branch inside the extent to an address whose row stands at or ahead of the branch's own row in the
+  listing refuses its site with `a branch at <address> to <target>, which an earlier row of the
+  listing starts`.
 - The demangler and the disassembler start as the crate's other children start: a bare word is
   searched in the child's `PATH`, each name of the environment is handed once, a failed wait and a
   start that fails are refused with the tool's statement, and a demangler ended by a signal reads
