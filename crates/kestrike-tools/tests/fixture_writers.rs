@@ -3,6 +3,7 @@
 //! trace on standard output, and refuses a call whose arguments belong to another trace or that runs in a
 //! directory other than `<output>/<name>/`.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Write};
@@ -2376,6 +2377,16 @@ fn every_read_case_binds_its_records_steps_and_instance_and_holds_its_action() {
                 trace.name
             );
             assert_eq!(case.contains("action recipe"), directed, "{}", trace.name);
+            if directed {
+                let Some(Value::Array(recorded)) = record.get("recipe") else {
+                    panic!("{}: the record holds a recipe", trace.name)
+                };
+                let recorded: Vec<&str> = recorded
+                    .iter()
+                    .map(|action| text(Some(action), "an action"))
+                    .collect();
+                assert_eq!(turns(&case), recorded, "{}", trace.name);
+            }
             bounds.push(count("steps"));
         }
         assert_eq!(bounds.len(), writer.count);
@@ -2384,6 +2395,37 @@ fn every_read_case_binds_its_records_steps_and_instance_and_holds_its_action() {
             "a bound other than the default"
         );
     }
+}
+
+/// `turns` returns the action that `action recipe` of `case` assigns to each turn, in turn order. The block
+/// is the module's last item, and each of its lines is one branch that names its turns and its action. The
+/// turn numbers form a contiguous range starting at 0, and each number appears exactly once.
+fn turns(case: &str) -> Vec<String> {
+    let (_, block) = case
+        .split_once("  action recipe = any {\n")
+        .expect("the case holds action recipe");
+    let (branches, rest) = block.split_once("  }\n").expect("the recipe block closes");
+    assert_eq!(rest, "}\n", "the recipe block ends the module: {case}");
+    let mut actions = BTreeMap::new();
+    for branch in branches.lines() {
+        let (set, action) = branch
+            .strip_prefix("    all { Set(")
+            .and_then(|branch| branch.strip_suffix(" },"))
+            .and_then(|branch| branch.split_once(").contains(turn), "))
+            .unwrap_or_else(|| panic!("a branch names its turns and its action: {branch}"));
+        for turn in set.split(", ") {
+            let turn: usize = turn
+                .parse()
+                .unwrap_or_else(|_| panic!("a turn is a count: {branch}"));
+            let taken = actions.insert(turn, action.to_owned());
+            assert!(taken.is_none(), "turn {turn} takes one action: {case}");
+        }
+    }
+    assert!(
+        actions.keys().copied().eq(0..actions.len()),
+        "the turns are 0 to the last, each once: {case}"
+    );
+    actions.into_values().collect()
 }
 
 #[test]
