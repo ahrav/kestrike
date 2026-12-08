@@ -298,7 +298,8 @@ Python text of the lane script's `plants_due`. That text starts `bash scripts/to
 for a tree, and each case's checkout holds a stand-in `scripts/tool.sh` that starts the tool of this
 build, which starts a real `cargo` by its path: the one that runs the test, where Cargo names it in `CARGO`,
 else the first on the host's `PATH`; a stand-in `rustup` on each case's `PATH` prints that path for the
-lane. The cases of `crates/kestrike-tools/tests/plant_runner/roots.rs` start the tool
+lane where the lane asks with `RUSTUP_AUTO_INSTALL=0`, and exits 1 otherwise. The cases of
+`crates/kestrike-tools/tests/plant_runner/roots.rs` start the tool
 the same way on a tree of their own, and one of them on the checkout itself. Cargo runs
 `metadata --no-deps --offline` for them, which reads manifests, lists directories and writes no file.
 Each case of `plants_due.rs` copies

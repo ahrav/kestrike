@@ -2676,12 +2676,13 @@ plants() {
 # or more in a directory of the store that the checkout no longer holds, as a removed plant's, makes nothing due.
 # A moved file counts under both of its names.
 plants_due() {
-  local base=${1:-origin/main} cargo
+  local base=${1:-origin/main} cargo=
   git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
     || { echo "plants-due: $base names no commit" >&2; exit 2; }
-  # The Cargo that names the roots is the pinned toolchain's, by the path rustup gives for STABLE. With STABLE
-  # unset, or where rustup gives no such path, the path is empty and the tool answers for neither tree.
-  cargo=$(rustup which --toolchain "${STABLE:-}" cargo 2> /dev/null) || cargo=
+  # The roots tool uses Cargo from the toolchain pinned by STABLE. `RUSTUP_AUTO_INSTALL=0` limits the lookup to
+  # installed toolchains. With an empty path the tool answers for neither tree.
+  [ -z "${STABLE:-}" ] \
+    || cargo=$(RUSTUP_AUTO_INSTALL=0 rustup which --toolchain "$STABLE" cargo < /dev/null 2> /dev/null) || cargo=
   bash scripts/tool.sh plants-due "$base" "$cargo" "${PLANTS_STORE_FILES[@]}"
 }
 

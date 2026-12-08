@@ -132,7 +132,8 @@ impl Checkout {
         let cargo = cargo.to_str().expect("the Cargo's path is UTF-8");
         assert!(!cargo.contains('\''), "{cargo} stands in single quotes");
         let rustup = format!(
-            "#!/bin/sh\n[ \"$*\" = 'which --toolchain pinned cargo' ] || exit 1\necho '{cargo}'\n"
+            "#!/bin/sh\n[ \"$*\" = 'which --toolchain pinned cargo' ] || exit 1\n[ \
+             \"${{RUSTUP_AUTO_INSTALL:-}}\" = 0 ] || exit 1\necho '{cargo}'\n"
         );
         executable(&standins.join("rustup"), &rustup);
         let mut path = standins.into_os_string();
@@ -244,6 +245,20 @@ impl Checkout {
             .env_clear()
             .envs(self.env.iter().cloned());
         command
+    }
+
+    /// `standing_in` replaces the `rustup` of the checkout's `PATH` with a POSIX `sh` script of the
+    /// body `body`.
+    fn standing_in(&self, body: &str) {
+        let rustup = self.scratch.join("standins/rustup");
+        fs::remove_file(&rustup).expect("the stand-in goes");
+        executable(&rustup, &format!("#!/bin/sh\n{body}\n"));
+    }
+
+    /// `set` gives the rule's runs the variable `name` as `value`, in place of each value it had.
+    fn set(&mut self, name: &str, value: &str) {
+        self.env.retain(|(held, _)| held != name);
+        self.env.push((OsString::from(name), OsString::from(value)));
     }
 
     fn append(&self, relative: &str, text: &str) {
@@ -1759,6 +1774,74 @@ fn a_run_with_no_pinned_toolchain_makes_each_plant_with_a_target_due_for_every_c
             );
         }
     }
+}
+
+#[test]
+fn a_run_that_names_no_toolchain_or_an_empty_one_starts_no_rustup() {
+    let unnamed = "plant-runner roots: the caller names no Cargo\n".repeat(2);
+    let mut checkout = Checkout::new(MANIFEST, "failover_unit");
+    let started = checkout.scratch.join("rustup-started");
+    let marking = format!(": > '{}'\nexit 1", started.display());
+    checkout.standing_in(&marking);
+    for stable in [None, Some("")] {
+        checkout.env.retain(|(name, _)| name != "STABLE");
+        if let Some(empty) = stable {
+            checkout.set("STABLE", empty);
+        }
+        let (code, out, err) = checkout.ran(note);
+        let lines: Vec<String> = out.lines().map(str::to_owned).collect();
+        let due = due_plant("p-target", "docs/note.md");
+        assert_eq!(
+            (code, lines, err.as_str()),
+            (Some(0), due, unnamed.as_str()),
+            "STABLE {stable:?}"
+        );
+        assert!(!started.exists(), "STABLE {stable:?} starts no rustup");
+    }
+    checkout.set("STABLE", "pinned");
+    let (code, _, _) = checkout.ran(note);
+    assert_eq!(code, Some(0), "a named toolchain");
+    assert!(started.exists(), "a named toolchain starts rustup");
+}
+
+#[test]
+fn rustup_names_the_cargo_with_no_install_allowed_and_the_null_device_as_its_input() {
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let seen = checkout.scratch.join("rustup-saw");
+    let cargo = pinned_cargo();
+    let recording = format!(
+        "{{ printf '%s\\n' \"$*\" \"${{RUSTUP_AUTO_INSTALL-unset}}\"; cat; }} > '{}'\necho '{}'",
+        seen.display(),
+        cargo.display()
+    );
+    checkout.standing_in(&recording);
+    let input = checkout.scratch.join("input");
+    write(&input, "a line of the lane's standard input\n");
+    checkout.git(&["checkout", "--quiet", "-B", "change", "base"]);
+    checkout.append(TARGET_ROOT, ITEM);
+    checkout.commit();
+    let input = fs::File::open(&input).expect("the input opens");
+    let done = checkout
+        .command(&["base"])
+        .stdin(input)
+        .output()
+        .expect("bash starts");
+    let out = String::from_utf8_lossy(&done.stdout);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        (done.status.code(), lines),
+        (
+            Some(0),
+            vec![
+                "due, plant p-target: crates/kestrike/src/failover_unit.rs",
+                "run: bash scripts/rust-lane.sh plants p-target"
+            ]
+        ),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let saw = fs::read_to_string(&seen).expect("the stand-in ran");
+    assert_eq!(saw, "which --toolchain pinned cargo\n0\n");
 }
 
 #[test]

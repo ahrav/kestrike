@@ -474,10 +474,13 @@ That command reads the change from the merge base of `BASE`, by default
 `origin/main`, to `HEAD` and prints the lane command that covers it, with
 each plant's name quoted for the shell. Set `STABLE` for it as for the lane
 `plants`: the command asks rustup for that toolchain's Cargo by its path
-(`rustup which --toolchain "$STABLE" cargo`) and hands the path to the tool,
+(`RUSTUP_AUTO_INSTALL=0 rustup which --toolchain "$STABLE" cargo`, with the
+null device as rustup's standard input, so rustup installs no toolchain for
+the lookup) and hands the path to the tool,
 which starts that file and searches no `PATH` for the roots of the crate's
-test targets. With `STABLE` unset, or where rustup names no such Cargo, the
-command asks none, and each plant with a `target` is due for every change. It reads the
+test targets. With `STABLE` unset or empty the command starts no rustup.
+Then, or where rustup names no such Cargo, the
+command asks none, and each plant whose `target` is not null is due for every change. It reads the
 proofs' paths from the checkout's files and the change list from
 `BASE...HEAD`, so it reads a clean checkout as the change stands. A change
 to the runner, the tool `plant-runner` of the tools crate
