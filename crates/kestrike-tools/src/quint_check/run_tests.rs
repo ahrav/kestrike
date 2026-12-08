@@ -344,8 +344,63 @@ fn a_free_port_is_one_no_socket_holds() {
         let drawn = free_port().unwrap();
         assert_ne!(drawn, 0);
         assert_ne!(drawn, port);
+        if let Err(error) = TcpListener::bind(("127.0.0.1", drawn)) {
+            assert_eq!(error.kind(), io::ErrorKind::AddrInUse, "{drawn}");
+        }
     }
     drop(held);
+}
+
+#[test]
+fn a_failed_conclusion_kills_and_reaps_the_leader_its_child_still_holds() {
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let said = released(&mut child, "refused".to_owned());
+    assert_eq!(said, "refused; the leader was killed and reaped");
+    let status = child.try_wait().unwrap().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert_eq!(released(&mut child, "again".to_owned()), "again");
+}
+
+#[test]
+fn the_log_opens_a_regular_file_of_one_link_and_empties_it() {
+    let scratch = Scratch::new("quint-log");
+    let log = scratch.0.join("quint.log");
+    fs::write(&log, b"stale").unwrap();
+    drop(log_opened(&log).unwrap());
+    assert_eq!(fs::read(&log).unwrap(), b"");
+    let linked = scratch.0.join("other");
+    fs::hard_link(&log, &linked).unwrap();
+    fs::write(&log, b"kept").unwrap();
+    let refused = log_opened(&log).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the entry is no regular file of one link"
+    );
+    assert_eq!(fs::read(&linked).unwrap(), b"kept");
+    fs::remove_file(&linked).unwrap();
+    fs::remove_file(&log).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&log)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let fifo = log_opened(&log).unwrap_err();
+    assert_eq!(fifo.raw_os_error(), Some(libc::ENXIO));
+}
+
+#[test]
+fn an_input_name_given_twice_keeps_the_first_bytes() {
+    let scratch = Scratch::new("quint-input");
+    let path = scratch.0.join("session.qnt");
+    created(&path, b"first").unwrap();
+    let again = created(&path, b"second").unwrap_err();
+    assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&path).unwrap(), b"first");
 }
 
 #[test]

@@ -141,16 +141,16 @@ fn made(name: &str) -> Made {
     let mut files = BTreeMap::new();
     for entry in tree.iter().flatten().filter(|entry| !entry.ends_with('/')) {
         let path = directory.join(entry);
-        let mut bytes = mask(&fs::read(&path).unwrap());
-        if entry == "quint.log" && case.fields().command == Command::Replay {
-            let started = b"argv: test --locked -p";
-            assert!(bytes.windows(started.len()).any(|w| w == started), "{name}");
-            bytes = replaced(&bytes, started, b"argv: test -p");
-        }
+        let bytes = mask(&fs::read(&path).unwrap());
         let mode = fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o7777;
         files.insert(entry.clone(), (bytes, mode));
     }
     let lines = String::from_utf8(mask(&out)).unwrap();
+    if let End::Passed(Value::Object(result)) = &end {
+        let seconds = crate::python::repr(result.get("seconds").unwrap());
+        let shown = format!("PASS {wanted} ({seconds}s)\n");
+        assert!(lines.ends_with(&shown), "{name}: {lines}");
+    }
     let lines = SECONDS.replace_all(&lines, "(<seconds>s)").into_owned();
     let end = masked_end(end, &mask);
     Made {
@@ -575,6 +575,11 @@ fn the_deadline_s_states_read_as_the_script_s_timer() {
     assert_eq!(at(integer(true, "1")), Duration::ZERO);
     let past = "1".repeat(30);
     assert_eq!(at(integer(false, &past)), Duration::from_secs(u64::MAX));
+    let timer = Duration::from_secs(9_223_372_036);
+    assert_eq!(at(integer(false, "9223372036")), timer);
+    let unbounded = Duration::from_secs(u64::MAX);
+    assert_eq!(at(integer(false, "9223372037")), unbounded);
+    assert_eq!(deadline(&typecheck("d", None), 9_223_372_037), unbounded);
 }
 
 #[test]
@@ -593,30 +598,103 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let marks = Scratch::new("quint-marks");
     let args = marks.0.join("args");
     let quint = format!(
-        "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 60 &\nwait\n",
+        "#!/bin/sh\nmkdir _apalache-out\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 60 &\nwait\n",
         args.display()
     );
     let case = listed("progress");
-    let ran = std::thread::scope(|scope| {
-        scope.spawn(|| {
+    let (ran, held) = std::thread::scope(|scope| {
+        let held = scope.spawn(|| {
             let limit = std::time::Instant::now() + Duration::from_secs(30);
             while !args.exists() && std::time::Instant::now() < limit {
                 std::thread::sleep(Duration::from_millis(10));
             }
+            let port = endpoint(&args);
+            let bound = std::net::UdpSocket::bind(("127.0.0.1", port));
             interrupt.record(libc::SIGTERM);
+            bound.map(drop).map_err(|error| error.kind())
         });
-        own(&case, &quint, 600, &interrupt)
+        let ran = own(&case, &quint, 600, &interrupt);
+        (ran, held.join().unwrap())
     });
     assert_eq!(ran.end, End::Stopped(143));
     assert_eq!(ran.lines, "RUN  progress\n");
+    assert_eq!(held, Err(io::ErrorKind::AddrInUse));
     let directory = ran.output.0.join("progress");
     assert!(directory.join("quint.log").exists());
-    let words = fs::read_to_string(&args).unwrap();
+    assert!(directory.join("_apalache-out").is_dir());
+    let port = endpoint(&args);
+    assert_ne!(port, 0);
+    std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
+}
+
+fn endpoint(args: &Path) -> u16 {
+    let words = fs::read_to_string(args).unwrap();
     let endpoint = words
         .split(' ')
         .find_map(|word| word.strip_prefix("127.0.0.1:"));
-    let port: u16 = endpoint.unwrap().trim().parse().unwrap();
-    assert_ne!(port, 0);
+    endpoint.unwrap().trim().parse().unwrap()
+}
+
+#[test]
+fn an_incomplete_status_leaves_a_log_outside_utf8_unread_and_removes_the_apalache_directory() {
+    let case = typecheck("undecoded", None);
+    let quint = "#!/bin/sh\nmkdir _apalache-out\nprintf 'a\\377b'\nexit 124\n";
+    let ran = own(&case, quint, 600, &Interrupt::new());
+    let sentence = "undecoded: incomplete command exit 124".to_owned();
+    assert_eq!(ran.end, End::Incomplete(sentence));
+    let directory = ran.output.0.join("undecoded");
+    assert_eq!(fs::read(directory.join("quint.log")).unwrap(), b"a\xffb");
+    assert!(!directory.join("_apalache-out").exists());
+}
+
+#[test]
+fn the_pass_line_shows_the_measured_seconds_of_the_result() {
+    let case = typecheck("slept", None);
+    let ran = own(&case, "#!/bin/sh\nsleep 0.3\n", 600, &Interrupt::new());
+    let End::Passed(Value::Object(result)) = &ran.end else {
+        panic!("a passed case: {:?}", ran.end)
+    };
+    let seconds = result.get("seconds").unwrap();
+    let Value::Float(measured) = seconds else {
+        panic!("the seconds are a float")
+    };
+    assert!((0.3..30.0).contains(measured), "{measured}");
+    assert_eq!((measured * 100.0).round() / 100.0, *measured);
+    let shown = crate::python::repr(seconds);
+    assert_eq!(ran.lines, format!("RUN  slept\nPASS slept ({shown}s)\n"));
+}
+
+#[test]
+fn a_family_s_replay_starts_through_the_two_line_shim() {
+    let source = source();
+    let loaded = DISPATCH.load_cases(&source).unwrap();
+    let mut fields = CaseFields::new("settle-replay");
+    fields.command = Command::Replay;
+    fields.family = "settle".to_owned();
+    let case = Case::try_from(fields).unwrap();
+    let environ: Environ = std::env::vars_os().collect();
+    let interrupt = Interrupt::new();
+    let runner = Runner {
+        environ: &environ,
+        interrupt: &interrupt,
+        seconds: CASE_SECONDS,
+        grace: KILL_GRACE,
+    };
+    let made = super::super::Made {
+        runner: &runner,
+        loaded: &loaded,
+        case: &case,
+        name: "settle-replay",
+    };
+    let output = Scratch::new("quint-output");
+    let quint = OsStr::new("/opt/quint/bin/quint");
+    let (started, _) = made.start(&source, quint, &output.0).unwrap();
+    let shim = output.0.join("bin/quint");
+    assert_eq!(fs::read(&shim).unwrap(), family_shim(quint).as_bytes());
+    let mode = fs::metadata(&shim).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o755);
+    let path = environ::get(&started, "PATH").unwrap().as_bytes().to_vec();
+    assert!(path.starts_with(output.0.join("bin:").as_os_str().as_bytes()));
 }
 
 #[test]

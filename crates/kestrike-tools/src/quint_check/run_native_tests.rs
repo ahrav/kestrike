@@ -165,26 +165,11 @@ fn native(row: &Object, loaded: &LoadedCases<'_>, source: &Path) -> (End, Eviden
         )
     });
     let directory = out.join(&name);
-    let mut files = if directory.exists() {
+    let files = if directory.exists() {
         listing(&directory, &scratch.0, top)
     } else {
         Object::new()
     };
-    let cargo = match row.get("start").unwrap() {
-        Value::Object(start) => {
-            text(&crate::quint_check::case_tests::array(start.get("argv").unwrap())[0]) == "cargo"
-        }
-        _ => false,
-    };
-    if let (true, Some(Value::String(log))) = (cargo, files.get("quint.log")) {
-        let log = log.to_str().unwrap();
-        assert!(
-            log.contains("arg=test\narg=--locked\narg="),
-            "{name}: {log}"
-        );
-        let declared = log.replacen("arg=test\narg=--locked\n", "arg=test\n", 1);
-        files.insert("quint.log", Value::String(declared.into()));
-    }
     let evidence = Evidence {
         stdout: masked(&String::from_utf8(lines).unwrap(), &scratch.0, top),
         stderr: String::new(),

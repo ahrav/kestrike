@@ -3,13 +3,14 @@
 //! produce the case's result record.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, UdpSocket};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{Case, Command, End, Expected, LoadedCases, Refused, SessionModel, judge};
@@ -115,7 +116,20 @@ fn bounded(
         return Ok(Bounded::Exited(python::returncode(status)));
     }
     let stop = || process::stop_group(&mut child, &GroupStop::new(grace, None, None, POLL));
-    concluded(&program, waited, stop, interrupt)
+    let ended = concluded(&program, waited, stop, interrupt);
+    ended.map_err(|sentence| released(&mut child, sentence))
+}
+
+fn released(child: &mut Child, sentence: String) -> String {
+    match child.try_wait() {
+        Ok(Some(_)) => sentence,
+        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => sentence,
+        Err(error) => format!("{sentence}; the leader's state cannot be read: {error}"),
+        Ok(None) => match child.kill().and_then(|()| child.wait()) {
+            Ok(_) => format!("{sentence}; the leader was killed and reaped"),
+            Err(error) => format!("{sentence}; the leader cannot be killed: {error}"),
+        },
+    }
 }
 
 fn concluded(
@@ -172,10 +186,39 @@ pub(crate) fn family_shim(quint: &OsStr) -> OsString {
     shim
 }
 
-/// `free_port` releases its TCP listener before it returns, so another process can bind the
-/// port before the caller does.
+/// `free_port` binds a new TCP socket to `127.0.0.1:0`, reads the number the kernel drew and
+/// closes the socket before it returns, so another process can bind the port before the caller
+/// does.
 pub(crate) fn free_port() -> io::Result<u16> {
-    Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
+    // SAFETY: `socket` takes three integers and returns a new descriptor or -1.
+    let raw = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is the open descriptor `socket` returned, and `probe` is its only owner.
+    let probe = unsafe { OwnedFd::from_raw_fd(raw) };
+    let family = libc::sa_family_t::try_from(libc::AF_INET).expect("AF_INET fits sa_family_t");
+    let mut address = libc::sockaddr_in {
+        sin_family: family,
+        sin_port: 0,
+        sin_addr: libc::in_addr {
+            s_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    let size = std::mem::size_of::<libc::sockaddr_in>();
+    let mut length = libc::socklen_t::try_from(size).expect("a sockaddr_in's size fits socklen_t");
+    let pointer = std::ptr::from_mut(&mut address).cast::<libc::sockaddr>();
+    // SAFETY: `pointer` and `length` describe `address`, an initialized `sockaddr_in` that
+    // outlives both calls; `bind` reads it and `getsockname` writes at most `length` bytes into it.
+    let bound = unsafe {
+        libc::bind(probe.as_raw_fd(), pointer, length) == 0
+            && libc::getsockname(probe.as_raw_fd(), pointer, &raw mut length) == 0
+    };
+    if !bound {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(u16::from_be(address.sin_port))
 }
 
 /// The returned UDP socket holds the claim on the number until the caller drops it. After
@@ -213,7 +256,9 @@ pub(crate) const CASE_SECONDS: u64 = 1100;
 pub(crate) const KILL_GRACE: Duration = Duration::from_secs(10);
 const WORKING_LOG_BOUND: u64 = 256 << 20;
 const WORKING_INPUT_BOUND: u64 = 64 << 20;
-const SHIM_MODE: u32 = 0o755;
+/// Whole seconds past `TIMER_SECONDS` overflow a signed 64-bit count of nanoseconds, and a
+/// deadline of such seconds waits with no bound.
+const TIMER_SECONDS: u64 = 9_223_372_036;
 
 pub(crate) struct Runner<'a> {
     pub(crate) environ: &'a Environ,
@@ -289,12 +334,12 @@ impl Made<'_> {
         for (file, text) in &texts {
             let path = within(&directory, file)
                 .ok_or_else(|| format!("{name}: the input name {file:?} is no file name"))?;
-            created(&path, text.as_bytes(), None).map_err(|error| self.failed(&path, &error))?;
+            created(&path, text.as_bytes()).map_err(|error| self.failed(&path, &error))?;
             paths.push((file, path));
         }
         let settings = directory.join("tlc.json");
         let workers_text = format!("{{\"workers\": {workers}}}\n");
-        created(&settings, workers_text.as_bytes(), None)
+        created(&settings, workers_text.as_bytes())
             .map_err(|error| self.failed(&settings, &error))?;
         let tlc = self.case.fields().command == Command::Tlc;
         let (port, claim) = if tlc {
@@ -309,33 +354,14 @@ impl Made<'_> {
         };
         let argv = self.loaded.command(self.case, quint, &directory, port);
         let argv = argv.map_err(|refusal| refusal.to_string())?;
-        let mut started_argv = argv.clone();
-        let cargo_test = argv.len() > 1 && argv[0] == "cargo" && argv[1] == "test";
-        if self.case.fields().command == Command::Replay && cargo_test {
-            started_argv.insert(2, OsString::from("--locked"));
-        }
         let (environ, cwd) = self.start(source, quint, &directory)?;
         let started = Instant::now();
         self.said(out, &format!("RUN  {name}\n"))?;
         let log_path = directory.join("quint.log");
-        let log = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&log_path)
-            .map_err(|error| self.failed(&log_path, &error))?;
+        let log = log_opened(&log_path).map_err(|error| self.failed(&log_path, &error))?;
         let limits = (deadline(self.case, self.runner.seconds), self.runner.grace);
         let interrupt = self.runner.interrupt;
-        let ended = run_bounded(
-            &started_argv,
-            &cwd,
-            &environ,
-            &log,
-            limits.0,
-            limits.1,
-            interrupt,
-        );
+        let ended = run_bounded(&argv, &cwd, &environ, &log, limits.0, limits.1, interrupt);
         let closed = crate::fixtures::close(log);
         drop(claim);
         let status = match ended.map_err(|sentence| format!("{name}: {sentence}"))? {
@@ -429,8 +455,7 @@ impl Made<'_> {
             family_shim(quint)
         };
         let path = bin.join("quint");
-        created(&path, shim.as_encoded_bytes(), Some(SHIM_MODE))
-            .map_err(|error| self.failed(&path, &error))?;
+        shim_written(&path, shim.as_encoded_bytes()).map_err(|error| self.failed(&path, &error))?;
         let Some(old) = environ::get(&environ, "PATH") else {
             return Err(format!("{}: the environment holds no PATH", self.name));
         };
@@ -459,12 +484,15 @@ impl Made<'_> {
 /// `deadline` reads a deadline below 0 as zero seconds and an unset or zero one as `seconds`.
 fn deadline(case: &Case, seconds: u64) -> Duration {
     let zero = Integer::from(0u64);
-    match &case.fields().deadline {
-        Some(declared) if *declared < zero => Duration::ZERO,
-        Some(declared) if *declared > zero => {
-            Duration::from_secs(declared.to_string().parse().unwrap_or(u64::MAX))
-        }
-        _ => Duration::from_secs(seconds),
+    let seconds = match &case.fields().deadline {
+        Some(declared) if *declared < zero => return Duration::ZERO,
+        Some(declared) if *declared > zero => declared.to_string().parse().unwrap_or(u64::MAX),
+        _ => seconds,
+    };
+    if seconds > TIMER_SECONDS {
+        Duration::from_secs(u64::MAX)
+    } else {
+        Duration::from_secs(seconds)
     }
 }
 
@@ -481,13 +509,54 @@ fn within(directory: &Path, name: &str) -> Option<PathBuf> {
     (plain && !name.contains('/')).then(|| directory.join(name))
 }
 
-fn created(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+fn created(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(bytes)?;
-    if let Some(mode) = mode {
-        file.set_permissions(Permissions::from_mode(mode))?;
-    }
     crate::fixtures::close(file)
+}
+
+/// `shim_written` pipes `bytes` to a `/bin/sh` child, which writes the new file `path` with `cat`
+/// and sets its mode to 0755 with `chmod`.
+fn shim_written(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut writer = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"set -C; cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let sent = writer
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut input| input.write_all(bytes));
+    let output = writer.wait_with_output()?;
+    sent?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        let status = output.status;
+        return Err(io::Error::other(format!(
+            "the shim's writer ended with {status}: {}",
+            said.trim_end()
+        )));
+    }
+    Ok(())
+}
+
+/// `log_opened` opens `path` with `O_NOFOLLOW | O_NONBLOCK`, refuses an entry other than a
+/// regular file of one link, and then truncates the opened file to zero bytes.
+fn log_opened(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let status = file.metadata()?;
+    if !status.is_file() || status.nlink() != 1 {
+        return Err(io::Error::other("the entry is no regular file of one link"));
+    }
+    file.set_len(0)?;
+    Ok(file)
 }
 
 /// `bounded_read` opens `path` once, rejects a symlink at its name, and reads up to `bound + 1`
