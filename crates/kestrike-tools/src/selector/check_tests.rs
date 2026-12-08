@@ -228,13 +228,40 @@ fn a_miri_row_outside_the_interpreter_classes_is_a_problem() {
     );
 }
 
-fn put_row(id: &str, class: &str) -> (String, String, String, String) {
+fn put_row(id: &str, class: &str) -> (String, Text, String, String) {
     (
         "ordinary".to_owned(),
-        id.to_owned(),
+        Text::from(id),
         class.to_owned(),
         "kestrike".to_owned(),
     )
+}
+
+#[test]
+fn a_put_row_whose_id_holds_a_lone_surrogate_stands_in_the_census() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let rows = rows(registry);
+        let mut row = rows
+            .iter()
+            .find(|row| field(row, "cfg") == "ordinary" && field(row, "target") == "kestrike")
+            .expect("an ordinary row of kestrike")
+            .clone();
+        let codes = "net::put_tests::zz".chars().map(u32::from).chain([0xdcff]);
+        let id = Text::from_code_points(codes).expect("code points of a text");
+        if let Value::Object(object) = &mut row {
+            object.insert("id", Value::String(id));
+        }
+        set(&mut row, "class", "flaky-quarantine");
+        set(&mut row, "cause", "flaky: the PUT races its own retry");
+        rows.push(row);
+    });
+    let found = rule(&scratch, super::put_census);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("the registry [") && found[0].contains("'net::put_tests::zz\\udcff'"),
+        "{found:?}"
+    );
 }
 
 #[test]
