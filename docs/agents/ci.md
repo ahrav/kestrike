@@ -4142,11 +4142,14 @@ pull request that cites a mutation report, follow
   checkout. It hands on every later component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The receipt writer refuses a path that holds a
-  `..` step or a directory that is a link. The lane fails at its first output
-  that the writer refuses, after its shell redirects have written into the
-  directory. Give `EVIDENCE` no `..` step
-  other than the ones a relative value starts with, and a tool's own
+  of an absolute value. The Rust receipt writer, `write_receipt` in
+  `crates/kestrike-tools/src/hit_gate/write.rs`, checks the path it receives.
+  In order, it refuses a `..` component, a link at the output's own directory
+  (a dangling link included), and an existing output of a kind other than a
+  regular file. It follows links above that directory. The lane fails at its
+  first output that the writer refuses, after its shell redirects have written
+  into the directory. Give `EVIDENCE` no `..` step other than the ones a
+  relative value starts with, and a tool's own
   `--output` or `--evidence` none. A sharded Quint lane,
   `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with
   the directory's physical path before its judge, `scripts/judge-quint.py`,
