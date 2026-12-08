@@ -899,10 +899,8 @@ fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
     }
 }
 
-/// The job's `timeout-minutes` covers the toolchain step's `timeout` and `--kill-after` grace, leaving at
-/// least ten minutes for the lane tests.
 #[test]
-fn the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_for_the_lane_tests() {
+fn the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_of_margin() {
     let jobs = both_workflow_jobs();
     let job = jobs.get("lane-script");
     assert_eq!(job.matches("exec timeout ").count(), 1, "{job}");

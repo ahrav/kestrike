@@ -290,7 +290,7 @@ selects the full suite.
 
 A gate that lands branches on `main` from outside this workflow takes its
 verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
-the script commands of the `comment-policy` job. The
+the script commands of the `comment-policy` job. The `lane-script`,
 `rust-format`, `preflight`, `workspace`, `campaigns`, `search`, `fuzz-smoke`,
 `rc11` and `rust-gate` jobs then stand outside that verdict. The table names,
 for each judgment those jobs make beyond the suite's pass, the cover it has
@@ -751,7 +751,7 @@ when the step's test selection or the nightly pin changes.
   and every dependency in the same target directory, so the figure serves
   the step in this lane and no build of the target from an empty
   directory. The six deadlines sum to 270 minutes. The workflow's step
-  holds five minutes beyond them, 275, and the lane's self-test holds it.
+  holds five minutes beyond them, 275.
   The job holds the toolchain step and ten minutes of margin beyond that,
   295, and the case
   `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`

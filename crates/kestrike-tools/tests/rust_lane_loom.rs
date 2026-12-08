@@ -188,31 +188,47 @@ fn every_documented_loom_command_names_the_lanes_unit_count() {
 #[test]
 fn every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count() {
     let units = library_test_units();
-    let pins = newlines(
-        fs::read_to_string(top().join("crates/kestrike-tools/src/tools/weaken_orderings/pins.rs"))
-            .unwrap(),
-    );
-    let pinned: Vec<_> =
-        regex::Regex::new(r#"(?m)^pub\(super\) const LIBRARY_TEST_UNITS: &str = "(\d+)";$"#)
+    for (path, pattern) in [
+        (
+            "crates/kestrike-tools/src/tools/weaken_orderings/pins.rs",
+            r#"(?m)^pub\(super\) const LIBRARY_TEST_UNITS: &str = "(\d+)";$"#,
+        ),
+        (
+            "scripts/scan-tag-compare.py",
+            r#"(?m)^CODEGEN_UNITS = "(\d+)"$"#,
+        ),
+        (
+            "scripts/reproduce-test.py",
+            r#"(?m)^LIBRARY_TEST_UNITS = "(\d+)"$"#,
+        ),
+    ] {
+        let text = newlines(fs::read_to_string(top().join(path)).unwrap());
+        let declared: Vec<&str> = regex::Regex::new(pattern)
             .unwrap()
-            .captures_iter(&pins)
-            .map(|row| row[1].to_owned())
+            .captures_iter(&text)
+            .map(|row| row.get(1).unwrap().as_str())
             .collect();
-    assert_eq!(pinned, [units], "weaken-orderings");
+        assert_eq!(declared, [units.as_str()], "the unit count of {path}");
+    }
     let script = newlines(fs::read_to_string(top().join(SCRIPT)).unwrap());
     let release = regex::Regex::new(r"\s--release\s").unwrap();
-    let mut releasing: Vec<(String, String)> = regex::Regex::new(r"(?ms)^(\w+)\(\) \{\n(.*?)^\}$")
+    let mut releasing: Vec<(&str, &str)> = regex::Regex::new(r"(?ms)^(\w+)\(\) \{\n(.*?)^\}$")
         .unwrap()
         .captures_iter(&script)
-        .filter(|function| release.is_match(&function[2]))
-        .map(|function| (function[1].to_owned(), function[2].to_owned()))
+        .map(|function| {
+            (
+                function.get(1).unwrap().as_str(),
+                function.get(2).unwrap().as_str(),
+            )
+        })
+        .filter(|(_, body)| release.is_match(body))
         .collect();
-    releasing.sort();
-    let names: Vec<&str> = releasing.iter().map(|(name, _)| name.as_str()).collect();
+    releasing.sort_unstable();
+    let names: Vec<&str> = releasing.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, ["campaign_fuzz", "loom", "tag_compare"]);
     let set = regex::Regex::new(r#"CARGO_PROFILE_RELEASE_CODEGEN_UNITS="?\$LIBRARY_TEST_UNITS\b"#)
         .unwrap();
-    for (name, body) in &releasing {
+    for (name, body) in releasing {
         assert!(set.is_match(body), "{name} sets no unit count on its build");
     }
 }
