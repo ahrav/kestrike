@@ -10,6 +10,7 @@ use super::*;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
+use crate::tools::read_fixtures::DEEP_RECIPES;
 
 const DOCUMENT: &str = include_str!("read_recorded.json");
 
@@ -96,6 +97,22 @@ fn each_case_gets_the_recorded_input_texts_and_argv() {
             .map(|arg| OsString::from(text(arg)))
             .collect();
         assert_eq!(argv, recorded, "{name}");
+    }
+}
+
+#[test]
+fn each_deep_trace_that_extends_a_checked_run_starts_with_the_runs_recipe() {
+    for (trace, run) in [
+        ("handed_full", "read-deep-run-handed-full"),
+        ("cancel_full", "read-deep-run-cancel-full"),
+        ("failed_ahead", "read-deep-run-failed-ahead"),
+        ("kept_failed_ahead", "read-deep-run-kept-failed-ahead"),
+    ] {
+        let written = DEEP_RECIPES.iter().find(|(name, _)| *name == trace);
+        let (_, recipe) = written.unwrap_or_else(|| panic!("the writer holds {trace}"));
+        let checked = DEEP_RUNS.iter().find(|(name, _, _)| *name == run);
+        let (_, checked, _) = checked.unwrap_or_else(|| panic!("the family holds {run}"));
+        assert!(recipe.starts_with(checked), "{trace} starts with {run}");
     }
 }
 

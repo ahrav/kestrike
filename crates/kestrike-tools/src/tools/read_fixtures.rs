@@ -69,7 +69,7 @@ const RECIPES: [(&str, &[&str]); 13] = [
 ];
 
 #[rustfmt::skip]
-const DEEP_RECIPES: [(&str, &[&str]); 9] = [
+pub(crate) const DEEP_RECIPES: [(&str, &[&str]); 9] = [
         ("complete", read::DEEP_COMPLETE),
         ("handed_full", &[
             "admit", "grant", "grant", "grant", "grant", "grant", "grant", "grant", "grant", "terminal(8, true)",

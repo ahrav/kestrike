@@ -542,7 +542,13 @@ neither it nor `crates/kestrike-tools/tests/fixture_writers.rs` compares which r
 for the ten the count in a row and in the comment on `RECIPES` is kept by hand. Of the read family's nine checked
 runs a trace records the recipe of three, `read-run-complete`, `read-run-failed-ahead` and
 `read-deep-run-complete`, each through one constant that the family's row and the writer's table name; the
-traces of the other six hold further actions, and no case compares those. For all eleven,
+traces of the other six hold further actions. Four of those are deep runs whose trace's recipe is the run's
+recipe and then further actions, `read-deep-run-handed-full`, `read-deep-run-cancel-full`,
+`read-deep-run-failed-ahead` and `read-deep-run-kept-failed-ahead`: the case
+`each_deep_trace_that_extends_a_checked_run_starts_with_the_runs_recipe` of
+`crates/kestrike-tools/src/quint_check/read_tests.rs` fails where such a trace's recipe in the writer's table
+does not start with its run's. No case compares the other two, `read-run-ahead-first` and
+`read-run-cancel-two-out`. For all eleven,
 `crates/kestrike-tools/tests/fixture_writers.rs` compares each trace a tool writes with the committed one.
 
 ## What a port keeps
