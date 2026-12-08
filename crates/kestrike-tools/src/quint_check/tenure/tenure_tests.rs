@@ -59,7 +59,8 @@ fn model_gate(document: &str, source: &Path) -> bool {
         let notice = format!("{MODEL} is blob {tree}, recorded {recorded}");
         writeln!(
             std::io::stderr(),
-            "{notice}: the comparisons that read it are passed over"
+            "{notice}: passed over are the digest of the model's copy, the prune rows that read it and \
+             the refused inputs rows that read it"
         )
         .unwrap();
     }

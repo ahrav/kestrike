@@ -50,7 +50,8 @@ fn model_gate(document: &str, source: &Path) -> bool {
     let other = other_blob(&source.join("standbys.qnt"), recorded);
     if let Some(tree) = &other {
         eprintln!(
-            "{MODEL} is blob {tree}, recorded {recorded}: the rows that read it are passed over"
+            "{MODEL} is blob {tree}, recorded {recorded}: passed over are the digest of the model's copy, \
+             the prune rows that give a digest of its pruned text and the refused inputs rows that read it"
         );
     }
     other.is_none()
