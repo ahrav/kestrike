@@ -175,8 +175,14 @@ fn placed_in(root: &Path, row: &Object) {
     if let Some(before) = row.get("before") {
         for (name, spec) in members(before).iter() {
             let name = name.to_str().expect("UTF-8");
+            let named: PathBuf = confined(name)
+                .components()
+                .filter(|part| matches!(part, Component::Normal(_)))
+                .collect();
             assert!(
-                !["started", "outcome.json"].contains(&name),
+                !["started", "outcome.json"]
+                    .iter()
+                    .any(|own| named == Path::new(own)),
                 "{name} is the harness's own entry"
             );
             place(root, confined(name), spec);
@@ -1104,6 +1110,21 @@ fn each_recorded_name_out_of_the_row_s_root_is_refused_where_it_is_used() {
             .collect();
         assert_eq!(beside, [OsString::from("row")], "{name}");
     }
+    let own = scratch.0.join("own");
+    directory(&own);
+    let mut started = Object::new();
+    started.insert("./started", file_spec("verus\n"));
+    assert!(refused(|| placed_in(
+        &own,
+        &with(row, "before", Value::Object(started))
+    )));
+    assert!(absent(&own.join("started")));
+    let kept = scratch.0.join("kept");
+    directory(&kept);
+    let mut entry = Object::new();
+    entry.insert("./kept", file_spec("verus\n"));
+    placed_in(&kept, &with(row, "before", Value::Object(entry)));
+    assert!(!absent(&kept.join("kept")));
 }
 
 #[test]
