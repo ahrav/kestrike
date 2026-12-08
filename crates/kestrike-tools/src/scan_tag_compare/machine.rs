@@ -76,6 +76,12 @@ pub(super) fn repeat(value: Dependency, count: i128) -> Result<Vec<Dependency>, 
     if count > LONGEST {
         return Err(End::range());
     }
+    if count < i128::from(i64::MIN) {
+        return Err(raised(
+            Class::OverflowError,
+            "cannot fit 'int' into an index-sized integer",
+        ));
+    }
     Ok(vec![value; usize::try_from(count).unwrap_or(0)])
 }
 

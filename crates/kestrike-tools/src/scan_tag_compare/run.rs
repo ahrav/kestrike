@@ -15,7 +15,7 @@ use crate::environ::{self, Environ};
 use crate::json::{self, DEPTH_REASON, Integer, Object, Value};
 use crate::paths::pure_bytes;
 use crate::plants::files::strerror;
-use crate::python::{self, hexdigest, repr, str_of, truthy, type_name};
+use crate::python::{self, hexdigest, repr_3_9 as repr, str_of, truthy, type_name};
 use crate::scan_barriers::{Class, End as Stop, Fault, Refusal, artifact, git_revision};
 use crate::text::{Text, newlines, text};
 
@@ -96,7 +96,7 @@ pub(super) fn os_error(error: &io::Error, path: &Path) -> String {
         Some(code) => format!(
             "[Errno {code}] {}: {}",
             strerror(error),
-            Text::from_os(path.as_os_str()).repr()
+            repr(&Value::String(Text::from_os(path.as_os_str())))
         ),
         None => error.to_string(),
     }
@@ -657,6 +657,10 @@ fn judged_site(
                     entry.insert(key, value);
                 }
             }
+            Err(Ended::Raised {
+                class: super::Class::OverflowError,
+                statement,
+            }) => return Err(fault(Class::OverflowError, statement)),
             Err(end) => {
                 entry.insert("verdict", Value::String("refused".into()));
                 entry.insert("reason", site_reason(&end));

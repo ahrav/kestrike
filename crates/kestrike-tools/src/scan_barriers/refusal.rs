@@ -33,6 +33,7 @@ impl std::error::Error for Refusal {}
 pub enum Class {
     AttributeError,
     KeyError,
+    OverflowError,
     RecursionError,
     TypeError,
     ValueError,
@@ -43,6 +44,7 @@ impl Class {
         match self {
             Self::AttributeError => "AttributeError",
             Self::KeyError => "KeyError",
+            Self::OverflowError => "OverflowError",
             Self::RecursionError => "RecursionError",
             Self::TypeError => "TypeError",
             Self::ValueError => "ValueError",

@@ -19,7 +19,7 @@ use crate::classes::compiled;
 use crate::environ::Environ;
 use crate::git;
 use crate::json::{Integer, Object, Value};
-use crate::python::{self, hexdigest, repr};
+use crate::python::{self, hexdigest, repr_3_9 as repr};
 use crate::scan_barriers::{
     Class, EM_AARCH64, End as Stop, SHF_EXECINSTR, SHT_PROGBITS, functions, hex, sections,
 };

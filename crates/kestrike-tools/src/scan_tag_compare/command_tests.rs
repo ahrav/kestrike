@@ -176,6 +176,22 @@ fn judged(top: &Path, evidence: &Path, revision: &str) -> Ran {
 }
 
 #[test]
+fn an_identity_gap_quotes_an_unassigned_code_point_as_python_3_9_does() {
+    let scratch = Scratch::new("tag-unassigned");
+    let top = top(&scratch, &declaration());
+    let made = extents("aarch64", "aarch64-decision", "aarch64-early-return");
+    let mut bound = identity();
+    bound.insert("revision", Value::String("\u{378}".into()));
+    let evidence = evidence(&scratch, &made, &bound);
+    let run = judged(&top, &evidence, "abc");
+    let gap = "the identity binds revision '\\u0378', the judgment is for 'abc'";
+    assert_eq!(run.code, 2, "{}", run.err);
+    assert!(run.err.contains(gap), "{}", run.err);
+    assert!(text_of(&read(&evidence.join("report.json")), "reason").contains(gap));
+    assert!(text_of(&read(&evidence.join("receipt.json")), "detail").contains(gap));
+}
+
+#[test]
 fn a_run_credits_where_the_decision_passes_and_the_control_is_flagged_on_both_targets() {
     for machine in ["x86-64", "aarch64"] {
         let scratch = Scratch::new("tag-credit");
