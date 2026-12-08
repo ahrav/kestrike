@@ -186,12 +186,7 @@ fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
     for (name, value) in inputs {
         texts.insert(name.as_str(), text(value));
     }
-    let command = match f.command {
-        Command::Tlc => "tlc",
-        Command::Typecheck => "typecheck",
-        Command::Replay => "replay",
-        Command::Simulate => "simulate",
-    };
+    let command = f.command.name();
     let expected = match f.expected {
         Expected::Ok => "ok",
         Expected::Violation => "violation",
