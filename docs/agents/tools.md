@@ -690,6 +690,11 @@ case `binder-campaign` runs the recipe of the trace `campaign`. The two detect a
 `detect_route_fixtures` and `detect_witness_fixtures`, take theirs from `fixture_recipes` and `witness_recipes`
 of `crates/kestrike-tools/src/quint_check/detect_route.rs`, whose rows hold them.
 
+The read and detect writers share one argument reader. It keeps the read writer's optional `--deep`
+flag after `--output` in the usage and the detect and route writer's required `--family` choice before
+it. The shared writer uses the trace's step count to check the returned states and uses `Trace::declared`
+for callers that give Quint a separate `--max-steps` bound.
+
 ## What a port keeps
 
 For the same inputs a tool returns the script's exit code and writes the script's bytes: every file, and
