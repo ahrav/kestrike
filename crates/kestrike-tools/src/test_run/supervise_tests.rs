@@ -1012,14 +1012,19 @@ fn timed_in(
     )
 }
 
-/// The leader is a shell that ignores SIGTERM and writes the wait status of its child, a `sleep`
-/// with SIGTERM at its default, to `ended` in the scratch directory. The stop's SIGTERM reaches
-/// both. A status of 128 plus SIGTERM shows that this signal ended the `sleep`, and the file shows
-/// that the shell survived SIGTERM long enough to record the status. A `sleep` that outlives the
-/// SIGTERM holds the shell in its wait until the group's SIGKILL ends both, which leaves no file.
+/// The leader is a shell that ignores SIGTERM and writes the wait status of its child to `ended`
+/// in the scratch directory. The child is a shell that `env` starts with SIGTERM at its default;
+/// it creates `ready` and replaces itself with a `sleep`, which keeps that disposition. The hook
+/// returns once `ready` exists, so the stop's SIGTERM finds the leader's trap set and the child's
+/// SIGTERM at its default. `timed` sets the deadline before it calls the hook, so time spent
+/// waiting for `ready` counts toward the limit. A status of 128 plus SIGTERM shows that SIGTERM
+/// ended the child, and `ended` shows that the leader survived SIGTERM long enough to record the
+/// status. A child that outlives the SIGTERM holds the leader in its wait until the group's
+/// SIGKILL ends both, so the leader writes no `ended`.
 #[test]
 fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
     let scratch = Scratch::new("test-run-expiry");
+    let ready = scratch.0.join("ready");
     let mut pinned = None;
     let begun = Instant::now();
     let outcome = timed_in(
@@ -1028,10 +1033,18 @@ fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
         &words(&[
             "/bin/sh",
             "-c",
-            "trap '' TERM; /usr/bin/env --default-signal=TERM /usr/bin/sleep 60; echo \"$?\" > ended",
+            "trap '' TERM; /usr/bin/env --default-signal=TERM /bin/sh -c \
+             ': > ready; exec /usr/bin/sleep 60'; echo \"$?\" > ended",
         ]),
         Some(Duration::from_millis(200)),
-        &mut |child| pinned = Some(Pinned::child(child)),
+        &mut |child| {
+            pinned = Some(Pinned::child(child));
+            let waited = Instant::now();
+            while !ready.exists() {
+                assert!(waited.elapsed() < LIMIT, "the child creates `ready`");
+                thread::sleep(Duration::from_millis(10));
+            }
+        },
     );
     assert!(matches!(outcome, Ok(super::Timed::Expired)), "{outcome:?}");
     assert!(begun.elapsed() >= Duration::from_millis(200));
