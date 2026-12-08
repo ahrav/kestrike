@@ -1,11 +1,14 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::io::{self, Write};
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::chaos_harness::tests::alone;
+use crate::chaos_judges::core::evidence_support::object;
 use crate::chaos_judges::core::row_digest;
+use crate::chaos_judges::core::values::member;
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
@@ -29,6 +32,7 @@ const INVARIANT: &str = r#"{"id": "ks-one", "judge": "chaos-judge-invariant ks-o
 const CAMPAIGN: &str = r#"#!/bin/sh
 name=$1; [ "$name" = sim ] && name=listing
 echo "$*" >> "$HOME/args.$name"
+echo "${SECRET-unset}|${CAMPAIGN_CGROUP_ROOT-unset}" > "$HOME/environ.$name"
 [ -f "$HOME/act.$name" ] && . "$HOME/act.$name"
 [ -f "$HOME/out.$name" ] && /usr/bin/cat "$HOME/out.$name"
 exit "$(/usr/bin/cat "$HOME/exit.$name" 2>/dev/null || echo 0)"
@@ -49,12 +53,40 @@ struct Bench {
     scratch: Scratch,
     program: Vec<OsString>,
     top: PathBuf,
+    /// The directory `CAMPAIGN_CGROUP_ROOT` names in the harness's variables.
+    variable: &'static str,
 }
 
-fn object(text: &str) -> Object {
-    match json::parse(text).expect("the text is JSON") {
-        Value::Object(object) => object,
-        _ => unreachable!("the text is an object"),
+/// `Seen` keeps what it is given and, at its first write that holds a byte, the run record and the
+/// names of the kept receipts as they then stand.
+struct Seen {
+    top: PathBuf,
+    first: Option<(String, Vec<String>)>,
+    bytes: Vec<u8>,
+}
+
+impl Seen {
+    fn standing(top: &Path) -> (String, Vec<String>) {
+        let record = fs::read_to_string(top.join("chaos/runs/run-1/run.json")).unwrap_or_default();
+        let receipts = fs::read_dir(top.join("chaos/receipts/run-1"));
+        let named = |entry: io::Result<fs::DirEntry>| entry.ok()?.file_name().into_string().ok();
+        let mut names: Vec<String> = receipts.into_iter().flatten().filter_map(named).collect();
+        names.sort();
+        (record, names)
+    }
+}
+
+impl Write for Seen {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.first.is_none() && !bytes.is_empty() {
+            self.first = Some(Self::standing(&self.top));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -84,6 +116,7 @@ impl Bench {
             scratch,
             program,
             top,
+            variable: "cgroup",
         };
         bench.set(
             "out.listing",
@@ -139,6 +172,13 @@ impl Bench {
     }
 
     fn harness(&self, args: &[&str]) -> (u8, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = self.harness_into(args, &mut out, &mut err);
+        let text = |bytes| String::from_utf8(bytes).expect("the harness writes UTF-8");
+        (code, text(out), text(err))
+    }
+
+    fn harness_into(&self, args: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         let top = self.top.clone();
         let start = Start {
             top: &top,
@@ -153,23 +193,22 @@ impl Bench {
         let environ = vec![
             variable("HOME", "stand"),
             variable("STAND", "stand"),
-            variable("CAMPAIGN_CGROUP_ROOT", "cgroup"),
+            variable("CAMPAIGN_CGROUP_ROOT", self.variable),
             (
                 OsString::from("SECRET"),
                 OsString::from("kept from campaign"),
             ),
         ];
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = run_under(&start, &args, &environ, tree, &mut out, &mut err);
-        let text = |bytes| String::from_utf8(bytes).expect("the harness writes UTF-8");
-        (code, text(out), text(err))
+        run_under(&start, &args, &environ, tree, out, err)
+    }
+
+    fn paths(&self) -> [String; 3] {
+        ["archive", "campaign", "roots"]
+            .map(|name| self.at(name).to_str().expect("a UTF-8 path").to_owned())
     }
 
     fn run(&self, more: &[&str]) -> (u8, String, String) {
-        let (archive, campaign, roots) =
-            (self.at("archive"), self.at("campaign"), self.at("roots"));
-        let path = |path: &PathBuf| path.to_str().expect("a UTF-8 path").to_owned();
-        let (archive, campaign, roots) = (path(&archive), path(&campaign), path(&roots));
+        let [archive, campaign, roots] = self.paths();
         let mut args = vec!["ks-upload", "run-1", "--archive", &archive];
         args.extend(["--campaign", &campaign, "--roots", &roots]);
         args.extend(more);
@@ -200,7 +239,23 @@ fn a_dry_run_checks_the_ledger_the_scenario_and_the_run_id_and_makes_nothing() {
 
 #[test]
 fn a_start_is_refused_with_exit_2_for_each_argument_run_id_and_ledger_it_cannot_take() {
+    let mut bare = Bench::new();
+    for program in [Vec::new(), vec![OsString::from("judge")]] {
+        bare.program = program;
+        assert_eq!(
+            refusal(&bare, &["ks-upload", "run-1", "--dry-run"]),
+            "run_scenario: the judges' program is no path: its caller gives a first word that holds \
+             a slash\n"
+        );
+    }
     let bench = Bench::new();
+    let (code, out, _) = bench.harness(&["ks-upload", "--dry-run", "--", "run-1"]);
+    let line = "ks-upload: would sweep upload into chaos/runs/run-1\n";
+    assert_eq!(
+        (code, out.as_str()),
+        (0, line),
+        "the run id stands behind the end of the options"
+    );
     let dry = |args: &[&str]| refusal(&bench, &[args, &["--dry-run"]].concat());
     assert_eq!(
         dry(&["ks-other", "run-1"]),
@@ -233,6 +288,11 @@ fn a_start_is_refused_with_exit_2_for_each_argument_run_id_and_ledger_it_cannot_
     assert_eq!(
         dry(&["ks-upload", "run-1", "--dry"]),
         error("unrecognized arguments: --dry")
+    );
+    assert_eq!(
+        dry(&["ks-upload", "--bogus", "run-1"]),
+        error("unrecognized arguments: --bogus"),
+        "an unknown option ahead of the run id is no run id"
     );
     let (code, out, err) = bench.harness(&["--help"]);
     assert_eq!(
@@ -270,6 +330,14 @@ fn a_run_id_whose_directory_or_staging_directory_stands_names_an_earlier_run() {
     assert!(
         refused.ends_with("names an earlier run: chaos/runs/run-1 exists\n"),
         "{refused}"
+    );
+    let bench = Bench::new();
+    fs::create_dir(bench.at("elsewhere")).expect("a directory outside the tree");
+    symlink(bench.at("elsewhere"), bench.at("top/chaos/runs")).expect("the link");
+    assert_eq!(
+        refusal(&bench, &["ks-upload", "run-1", "--dry-run"]),
+        "run_scenario: chaos/runs is a symbolic link: evidence and receipts are written inside the \
+         repository\n"
     );
     let bench = Bench::new();
     fs::create_dir(bench.at("elsewhere")).expect("a directory outside the tree");
@@ -311,13 +379,53 @@ fn a_run_is_refused_ahead_of_any_directory_for_each_path_it_cannot_take() {
         refused(&["--roots", build]),
         "run_scenario: --roots names a directory\n"
     );
-    fs::create_dir(bench.at("roots/run-1.harness")).expect("the harness's directory");
-    let taken = refused(&[]);
-    assert!(
-        taken.ends_with("run-1.harness exists: a run sweeps a new root\n"),
-        "{taken}"
+    let folder = bench.at("archive");
+    let folder = folder.to_str().expect("a UTF-8 path");
+    assert_eq!(
+        refused(&["--campaign", folder]),
+        format!("run_scenario: {folder} is no executable file\n"),
+        "a directory the caller may search is no executable file"
     );
-    fs::remove_dir(bench.at("roots/run-1.harness")).expect("the directory");
+    let [archive, campaign, roots] = bench.paths();
+    let given = [
+        ["--archive", &archive],
+        ["--campaign", &campaign],
+        ["--roots", &roots],
+    ];
+    for left_out in 0..given.len() {
+        let mut args = vec!["ks-upload", "run-1"];
+        let kept = (0..given.len()).filter(|&at| at != left_out);
+        args.extend(kept.flat_map(|at| given[at]));
+        assert_eq!(
+            refusal(&bench, &args),
+            "run_scenario: a run needs --archive, --campaign and --roots\n",
+            "without {}",
+            given[left_out][0]
+        );
+    }
+    for (name, link) in [
+        ("run-1", false),
+        ("run-1", true),
+        ("run-1.harness", false),
+        ("run-1.harness", true),
+    ] {
+        let entry = bench.at("roots").join(name);
+        if link {
+            symlink("absent", &entry).expect("a dangling link");
+        } else {
+            fs::create_dir(&entry).expect("the directory");
+        }
+        let taken = refused(&[]);
+        assert!(
+            taken.ends_with("run-1.harness exists: a run sweeps a new root\n"),
+            "{name}, a link: {link}: {taken}"
+        );
+        if link {
+            fs::remove_file(&entry).expect("the link");
+        } else {
+            fs::remove_dir(&entry).expect("the directory");
+        }
+    }
     fs::remove_file(bench.at("cgroup/cgroup.procs")).expect("the root's procs");
     let cgroup = refused(&[]);
     assert!(
@@ -355,6 +463,10 @@ fn a_complete_run_records_itself_writes_the_evidence_and_keeps_each_judges_recei
         return;
     }
     let bench = Bench::new();
+    let first = r#"/usr/bin/cp "${HOME%/stand}/top/chaos/runs/run-1/run.json" "$HOME/first.json" || exit 9"#;
+    bench.set("act.listing", first);
+    let made = r#"/usr/bin/mkdir "$3"; echo '{"build": "the root build"}' > "$3/sweep.json""#;
+    bench.set("act.sweep", made);
     let (code, out, err) = bench.run(&[]);
     assert_eq!(err, "");
     assert_eq!(
@@ -400,7 +512,7 @@ fn a_complete_run_records_itself_writes_the_evidence_and_keeps_each_judges_recei
         ("signal", "null"),
         ("error", "null"),
         ("harness", r#"{"chaos-run-scenario":"the harness digest"}"#),
-        ("interpreter", r#""chaos-run-scenario 0.1.0""#),
+        ("root_build", r#""the root build""#),
         ("environment", r#"["CAMPAIGN_CGROUP_ROOT","HOME"]"#),
         (
             "constants",
@@ -413,8 +525,46 @@ fn a_complete_run_records_itself_writes_the_evidence_and_keeps_each_judges_recei
         shown("scenario_row"),
         format!(r#""{}""#, row_digest(&object(SCENARIO)))
     );
-    let binary = sha256(&bench.at("campaign")).expect("the binary's digest");
+    let interpreter = format!(r#""chaos-run-scenario {}""#, env!("CARGO_PKG_VERSION"));
+    assert_eq!(shown("interpreter"), interpreter);
+    let quoted = |path: PathBuf| format!(r#""{}""#, path.display());
+    let (root, archive) = (bench.at("roots/run-1"), bench.at("archive"));
+    assert_eq!(shown("root"), quoted(root.clone()));
+    assert_eq!(shown("archive"), quoted(archive.clone()));
+    assert_eq!(shown("cgroup_root"), quoted(bench.at("cgroup")));
+    let build = sha256(&bench.at("archive/build")).expect("the build's digest");
+    assert_eq!(shown("archive_build_after"), format!(r#""{build}""#));
+    assert_eq!(shown("system_build"), format!(r#""{build}""#));
     let staged = bench.at("roots/run-1.harness/campaign");
+    let words = format!(
+        r#"["{}","sweep","--root","{}","--archive","{}","--campaign","run-1","--profiles","upload","--workers","2","--batch","3","--for","4","--set","restarts=1"]"#,
+        staged.display(),
+        root.display(),
+        archive.display()
+    );
+    let commands = record.get("commands").expect("the commands");
+    assert_eq!(json::text(member(commands, "sweep")), words);
+    let seen = format!("unset|{}\n", bench.at("cgroup").display());
+    for name in ["listing", "sweep", "sweep-status", "confirm", "findings"] {
+        assert_eq!(
+            bench.file(&format!("stand/environ.{name}")),
+            seen,
+            "{name} gets the admitted cgroup root and no variable outside the harness's list"
+        );
+    }
+    let first = object(&bench.file("stand/first.json"));
+    let early = |name: &str| json::text(first.get(name).expect("the first record's member"));
+    assert_eq!(
+        [
+            early("complete"),
+            early("listing_exit"),
+            early("seconds"),
+            early("commands")
+        ],
+        ["false", "null", "null", "{}"],
+        "the record is on file with complete false when the first command starts"
+    );
+    let binary = sha256(&bench.at("campaign")).expect("the binary's digest");
     assert_eq!(
         shown("campaign_binary"),
         format!(
@@ -423,7 +573,13 @@ fn a_complete_run_records_itself_writes_the_evidence_and_keeps_each_judges_recei
             staged.display()
         )
     );
-    assert!(matches!(record.get("seconds"), Some(Value::Float(seconds)) if *seconds >= 0.0));
+    let Some(Value::Float(seconds)) = record.get("seconds") else {
+        panic!("the record's seconds are a float");
+    };
+    assert!(
+        *seconds > 0.0 && (seconds * 1000.0).round() / 1000.0 == *seconds,
+        "{seconds} is the run's time, rounded to three places"
+    );
     let text = bench.file("top/chaos/runs/run-1/run.json");
     assert!(
         text.starts_with("{\n  \"archive\": ") && text.ends_with("\n}\n"),
@@ -578,9 +734,37 @@ fn a_fault_in_the_sweep_stands_in_the_record_and_the_run_is_judged() {
     }
     let bench = Bench::new();
     bench.set("out.listing", "[]");
-    fs::remove_file(bench.at("stand/receipt.ks-upload")).expect("the receipt");
-    fs::remove_file(bench.at("stand/receipt.ks-one")).expect("the receipt");
-    let (code, _, err) = bench.run(&[]);
+    bench.receipt("ks-upload", "incomplete", "live", "");
+    bench.receipt("ks-one", "incomplete", "live", "");
+    bench.set("exit.ks-upload", "3");
+    bench.set("exit.ks-one", "3");
+    let seen = || Seen {
+        top: bench.at("top"),
+        first: None,
+        bytes: Vec::new(),
+    };
+    let (mut out, mut err) = (seen(), seen());
+    let [archive, campaign, roots] = bench.paths();
+    let mut args = vec!["ks-upload", "run-1", "--archive", &archive];
+    args.extend(["--campaign", &campaign, "--roots", &roots]);
+    let code = bench.harness_into(&args, &mut out, &mut err);
+    let standing = Seen::standing(&bench.at("top"));
+    assert_eq!(standing.1, ["ks-one.json", "ks-upload.json"]);
+    for (stream, first) in [("output", out.first), ("error", err.first)] {
+        assert_eq!(
+            first.as_ref(),
+            Some(&standing),
+            "the first line of standard {stream} follows the last record and the receipts"
+        );
+    }
+    let text = |bytes| String::from_utf8(bytes).expect("the harness writes UTF-8");
+    let (out, err) = (text(out.bytes), text(err.bytes));
+    assert_eq!(
+        out,
+        "ks-upload was judged by chaos-judge-validity under the-top\nks-one was judged by \
+         chaos-judge-invariant under the-top\nks-upload: incomplete\nks-one: incomplete\n",
+        "both judges run behind the fault"
+    );
     let early = "run_scenario: the run stopped early: RunError: campaign sim capabilities printed no \
                  capability listing\n";
     assert!(err.starts_with(early), "{err}");
@@ -612,4 +796,138 @@ fn a_run_under_an_ignored_sigchld_is_refused_ahead_of_its_directories() {
         "run_scenario: SIGCHLD is ignored, so the child's exit cannot be read\n"
     );
     assert!(!bench.at("top/chaos/runs").exists());
+}
+
+fn recorded(bench: &Bench, name: &str) -> String {
+    json::text(bench.record().get(name).expect("the record's member"))
+}
+
+#[test]
+fn a_binary_that_changed_at_its_path_during_the_run_makes_the_run_incomplete() {
+    let name = "a_binary_that_changed_at_its_path_during_the_run_makes_the_run_incomplete";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let bench = Bench::new();
+    bench.set("act.findings", r#"echo >> "${HOME%/stand}/campaign""#);
+    let binary = sha256(&bench.at("campaign")).expect("the binary's digest");
+    bench.run(&[]);
+    let changed = sha256(&bench.at("campaign")).expect("the changed binary's digest");
+    assert_ne!(binary, changed);
+    let after = recorded(&bench, "campaign_binary");
+    let digests = format!(
+        r#""sha256":"{binary}","sha256_after":"{binary}","source_sha256_after":"{changed}""#
+    );
+    assert!(after.contains(&digests), "{after}");
+    assert_eq!(recorded(&bench, "findings_exit"), "0");
+    assert_eq!(recorded(&bench, "complete"), "false");
+}
+
+#[test]
+fn a_binary_that_left_its_path_records_neither_digest_and_its_fault() {
+    let name = "a_binary_that_left_its_path_records_neither_digest_and_its_fault";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let bench = Bench::new();
+    bench.set("act.findings", r#"/usr/bin/rm "${HOME%/stand}/campaign""#);
+    bench.run(&[]);
+    let after = recorded(&bench, "campaign_binary");
+    assert!(
+        after.contains(r#""sha256_after":null,"source_sha256_after":null"#),
+        "{after}"
+    );
+    let error = recorded(&bench, "error");
+    let source = bench.at("campaign");
+    assert!(
+        error.starts_with("\"RunError: cannot read ") && error.contains(&*source.to_string_lossy()),
+        "{error}"
+    );
+    assert_eq!(recorded(&bench, "complete"), "false");
+}
+
+#[test]
+fn the_rows_deadline_stops_the_sweep_and_stands_in_the_record() {
+    let name = "the_rows_deadline_stops_the_sweep_and_stands_in_the_record";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let bench = Bench::new();
+    let ledger = bench.file("top/chaos/ledger.json");
+    assert!(ledger.contains(r#""deadline_s": 600"#));
+    let ledger = ledger.replace(r#""deadline_s": 600"#, r#""deadline_s": 1"#);
+    fs::write(bench.at("top/chaos/ledger.json"), ledger).expect("the ledger");
+    bench.set(
+        "act.sweep",
+        r#"/usr/bin/mkdir "$3"; exec /usr/bin/sleep 600"#,
+    );
+    let (_, _, err) = bench.run(&[]);
+    assert!(
+        err.starts_with("run_scenario: the run passed its deadline of 1 s\n"),
+        "{err}"
+    );
+    assert_eq!(recorded(&bench, "deadline_fired"), "true");
+    assert_eq!(recorded(&bench, "signal"), "null");
+    assert_eq!(recorded(&bench, "sweep_exit"), "-15");
+    assert_eq!(recorded(&bench, "complete"), "false");
+}
+
+#[test]
+fn a_process_in_a_group_the_run_did_not_make_is_added_to_the_restoration_count() {
+    let name = "a_process_in_a_group_the_run_did_not_make_is_added_to_the_restoration_count";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let bench = Bench::new();
+    let other = r#"/usr/bin/mkdir "$3" "$CAMPAIGN_CGROUP_ROOT/controller"
+echo 5 > "$CAMPAIGN_CGROUP_ROOT/controller/cgroup.procs""#;
+    bench.set("act.sweep", other);
+    let (code, _, err) = bench.run(&[]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        recorded(&bench, "restored"),
+        r#"{"archive_verified":true,"cause":null,"left_a_process":1}"#
+    );
+    assert_eq!(recorded(&bench, "complete"), "true");
+}
+
+#[test]
+fn a_stop_behind_the_sweep_leaves_a_run_whose_commands_all_returned_0_incomplete() {
+    let name = "a_stop_behind_the_sweep_leaves_a_run_whose_commands_all_returned_0_incomplete";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let bench = Bench::new();
+    bench.set(
+        "act.findings",
+        r#"trap '' TERM; kill -TERM "$PPID"; /usr/bin/sleep 0.5"#,
+    );
+    let (_, _, err) = bench.run(&[]);
+    assert!(
+        err.starts_with("run_scenario: stopped by signal 15\n"),
+        "{err}"
+    );
+    assert_eq!(recorded(&bench, "findings_exit"), "0");
+    assert_eq!(recorded(&bench, "signal"), "15");
+    assert_eq!(recorded(&bench, "complete"), "false");
+}
+
+#[test]
+fn the_cgroup_root_option_stands_ahead_of_the_variable() {
+    let name = "the_cgroup_root_option_stands_ahead_of_the_variable";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let mut bench = Bench::new();
+    bench.variable = "stand";
+    let cgroup = bench.at("cgroup");
+    let cgroup = cgroup.to_str().expect("a UTF-8 path");
+    let (code, _, err) = bench.run(&["--cgroup-root", cgroup]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(recorded(&bench, "cgroup_root"), format!(r#""{cgroup}""#));
+    assert_eq!(
+        bench.file("stand/environ.sweep"),
+        format!("unset|{cgroup}\n"),
+        "the command gets the option's root"
+    );
 }

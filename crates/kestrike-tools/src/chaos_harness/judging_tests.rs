@@ -127,6 +127,26 @@ fn a_receipt_that_differs_in_one_bound_member_is_refused() {
             r#""judged": 20261208"#,
         ),
         (
+            r#""judged": "2026-12-08T10:00:00Z""#,
+            r#""judged": "2026-12-09X10:00:00Z""#,
+        ),
+        (
+            r#""judged": "2026-12-08T10:00:00Z""#,
+            r#""judged": "2026-12-09T10:00:00X""#,
+        ),
+        (
+            r#""judged": "2026-12-08T10:00:00Z""#,
+            r#""judged": "2026-12:09T10:00:00Z""#,
+        ),
+        (
+            r#""judged": "2026-12-08T10:00:00Z""#,
+            r#""judged": "2026-12-09T10-00:00Z""#,
+        ),
+        (
+            r#""judged": "2026-12-08T10:00:00Z""#,
+            r#""judged": "2026-12-09T10:00:0Z""#,
+        ),
+        (
             r#""detail": "every run held the rule text""#,
             r#""detail": ["every run held"]"#,
         ),
@@ -144,6 +164,14 @@ fn a_receipt_that_differs_in_one_bound_member_is_refused() {
         r#""outcome": "held", "outcome": "held""#,
     );
     assert!(!accepted(&twice, None, 0), "a member named twice");
+    let later = changed(
+        r#""judged": "2026-12-08T10:00:00Z""#,
+        r#""judged": "2026-13-99T99:99:99Z""#,
+    );
+    assert!(
+        accepted(&later, None, 0),
+        "the time's form is its characters' classes, as the script's pattern takes it"
+    );
 }
 
 #[test]
@@ -158,6 +186,10 @@ fn a_broken_receipt_is_one_of_a_row_with_a_rule_text_that_its_detail_holds() {
     assert!(
         accepted(RECEIPT, Some("another rule"), 0),
         "the rule binds a broken receipt alone"
+    );
+    assert!(
+        accepted(&broken, Some(""), 1),
+        "an empty rule text stands in every detail, as in the script"
     );
 }
 
@@ -394,13 +426,42 @@ fn a_judge_decided_nothing_for_each_end_that_leaves_no_accepted_receipt() {
 #[test]
 fn a_judge_past_its_wait_is_killed_and_decided_nothing() {
     let bench = Bench::new();
-    fs::write(bench.at("stand/act"), "echo early; /usr/bin/sleep 600").expect("the control file");
+    fs::write(
+        bench.at("stand/act"),
+        r#"echo early; echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#,
+    )
+    .expect("the control file");
     let started = std::time::Instant::now();
     let (code, notes) = bench.judge(Duration::from_millis(1500));
     assert!(started.elapsed() < Duration::from_secs(60));
     assert_eq!(code, None);
     let late = "run_scenario: the judge of ks-one ran past JUDGE_WAIT_S, 1 s, and decided nothing";
     assert_eq!(notes, [(1, "early".to_owned()), (2, late.to_owned())]);
+    assert_eq!(bench.file("receipts/ks-one.json"), "<absent>");
+    assert!(
+        crate::chaos_harness::tests::absent(&bench.file("stand/pid")),
+        "the judge is killed and reaped"
+    );
+}
+
+#[test]
+fn a_judge_gets_the_given_variables_alone_and_a_receipt_past_its_bound_is_not_kept() {
+    let bench = Bench::new();
+    let most = usize::try_from(RECEIPT_BYTES).expect("the bound");
+    fs::write(bench.at("stand/receipt.ks-one"), " ".repeat(most + 1)).expect("the receipt");
+    let seen = r#"echo "${HOME-unset}|${STAND:+given}|$(/usr/bin/readlink /proc/$$/fd/0)" > "$STAND/seen""#;
+    fs::write(bench.at("stand/act"), seen).expect("the control file");
+    let (code, notes) = bench.judge(JUDGE_WAIT);
+    assert_eq!(code, None);
+    assert_eq!(bench.file("stand/seen"), "unset|given|/dev/null\n");
+    let unkept = notes.last().expect("the harness's note");
+    assert!(
+        unkept
+            .1
+            .starts_with("run_scenario: the receipt of ks-one was not kept: ")
+            && unkept.1.contains("16777216"),
+        "{unkept:?}"
+    );
     assert_eq!(bench.file("receipts/ks-one.json"), "<absent>");
 }
 
@@ -420,7 +481,7 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
         row(
             "ks-upload",
             "chaos-judge-validity",
-            r#"{"id": "ks-upload", "control": {"expect": "the scenario's"}}"#,
+            r#"{"id": "ks-upload", "control": {"expect": "a run broke"}}"#,
         ),
         row(
             "ks-one",
@@ -519,14 +580,21 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
         codes(None, Some(1)),
         "a scenario row carries no rule text"
     );
+    let kept = good("held")[0].clone();
+    let refused = |case: &str| {
+        assert_eq!(bench.file("receipts/ks-one.json"), "<absent>", "{case}");
+        assert_eq!(bench.file("receipts/ks-upload.json"), kept, "{case}");
+    };
     let stale = [
         good("held")[0].clone(),
         receipt(&rows[1], "ii", "another row", "held"),
     ];
     assert_eq!(judged(stale, "0"), codes(Some(0), None));
+    refused("a receipt of another row's digest stays off the receipts");
     let other = [
         good("held")[0].clone(),
         receipt(&rows[1], "another digest", &digest(&rows[1]), "held"),
     ];
     assert_eq!(judged(other, "0"), codes(Some(0), None));
+    refused("a receipt of another judge's digest stays off the receipts");
 }
