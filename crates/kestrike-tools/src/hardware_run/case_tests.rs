@@ -6,13 +6,14 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
 use super::super::entry::{Prepared, RoleHost, cases, object};
-use super::super::kill::tests::{Cue, Group, kinds, parsed, until};
+use super::super::kill::tests::{Cue, Group, fifo, kinds, parsed, until, writer};
 use super::super::lane::tests::Place;
 use super::super::options::Options;
 use super::super::role::{Execution, Halt};
@@ -52,7 +53,11 @@ impl Bench {
         let place = Place::new(label);
         let root = place.scratch.0.clone();
         let plain = root.to_str().is_some_and(|root| !root.contains('\''));
-        assert!(plain, "{} holds an apostrophe or is no UTF-8", root.display());
+        assert!(
+            plain,
+            "{} holds an apostrophe or is no UTF-8",
+            root.display()
+        );
         let exe = format!(
             "#!/bin/sh\nif [ \"$1\" = --list ]; then\n    if [ \"$3\" = --ignored ]; then name=ignored; \
              else name=listed; fi\n    /usr/bin/cat '{0}/'\"$name\"\n    read -r code < \
@@ -60,9 +65,7 @@ impl Bench {
              '{0}/err' >&2\n. '{0}/then'\n",
             root.display()
         );
-        fs::write(root.join("exe"), exe).expect("the stand-in is written");
-        let mode = fs::Permissions::from_mode(0o700);
-        fs::set_permissions(root.join("exe"), mode).expect("the stand-in is executable");
+        crate::fixtures::tests::script(&root.join("exe"), &exe);
         for (name, text) in [
             ("listed", "the::case: test\n"),
             ("listed.exit", "0\n"),
@@ -95,7 +98,10 @@ impl Bench {
         };
         let ambient = vec![
             ("PATH".into(), "/usr/bin:/bin".into()),
-            ("GIT_DIR".into(), root.join("no-repository").into_os_string()),
+            (
+                "GIT_DIR".into(),
+                root.join("no-repository").into_os_string(),
+            ),
         ];
         Self {
             cue: Cue::new(root.join("cue")),
@@ -113,7 +119,11 @@ impl Bench {
     }
 
     pub(crate) fn root(&self) -> &str {
-        self.place.scratch.0.to_str().expect("the scratch path is UTF-8")
+        self.place
+            .scratch
+            .0
+            .to_str()
+            .expect("the scratch path is UTF-8")
     }
 
     pub(crate) fn set(&self, name: &str, text: &str) {
@@ -192,7 +202,8 @@ impl Bench {
             boot: &self.place.boot,
             observer: self.place.observer.as_os_str(),
         };
-        let lane = role.and_then(|role| Lane::new_over(&places, table, role, &self.interrupt, System));
+        let lane =
+            role.and_then(|role| Lane::new_over(&places, table, role, &self.interrupt, System));
         match lane {
             Ok(lane) => execution.lane = Some(lane),
             Err(error) => panic!("the lane is made: {error}"),
@@ -246,7 +257,11 @@ impl Ran {
     }
 
     pub(crate) fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.entry.iter().map(|(name, _)| name.to_string()).collect();
+        let mut names: Vec<String> = self
+            .entry
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect();
         names.sort();
         names
     }
@@ -338,8 +353,15 @@ fn a_case_that_passes_fails_nothing_and_records_each_member_of_its_entry() {
     names.sort();
     assert_eq!(ran.names(), names);
     let exe = format!("{}/exe", ran.root);
-    let command = [&exe, "--exact", "the::case", "--test-threads=1", "--ignored", "--nocapture"];
-    assert_eq!(ran.get("command"), Value::Array(command.map(|word| text(word)).to_vec()));
+    let command = [
+        &exe,
+        "--exact",
+        "the::case",
+        "--test-threads=1",
+        "--ignored",
+        "--nocapture",
+    ];
+    assert_eq!(ran.get("command"), Value::Array(command.map(text).to_vec()));
     for (name, value) in [
         ("id", text("the::case")),
         ("expected", integer(1)),
@@ -360,7 +382,11 @@ fn a_case_that_passes_fails_nothing_and_records_each_member_of_its_entry() {
         assert_eq!(ran.get(name), value, "{name}");
     }
     assert_eq!(ran.kinds, ["start", "exit"]);
-    assert!(ran.held.is_empty() && ran.markers.is_empty(), "{:?}", ran.markers);
+    assert!(
+        ran.held.is_empty() && ran.markers.is_empty(),
+        "{:?}",
+        ran.markers
+    );
 }
 
 fn unstarted(ran: &Ran, sentence: &str) {
@@ -407,7 +433,12 @@ fn a_listing_that_counts_another_number_than_the_declared_one_fails_the_case_uns
 #[test]
 fn an_input_the_environment_lacks_fails_the_case_unstarted() {
     let inputs = r#"{"inputs":["KESTRIKE_PEER","KESTRIKE_OTHER"]}"#;
-    let lacking = went("case-inputs", profile("{}", inputs), &[("KESTRIKE_PEER", "a")], |_| {});
+    let lacking = went(
+        "case-inputs",
+        profile("{}", inputs),
+        &[("KESTRIKE_PEER", "a")],
+        |_| {},
+    );
     unstarted(&lacking, "the::case lacks inputs ['KESTRIKE_OTHER']");
     let given = [("KESTRIKE_PEER", "a"), ("KESTRIKE_OTHER", "b")];
     let ran = went("case-inputs", profile("{}", inputs), &given, |_| {});
@@ -428,15 +459,27 @@ fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_it
     let named = |path: &'static str| [("KESTRIKE_ABRUPT_DEATH_EVIDENCE", path)];
     let none = went("case-evidence", evidenced(), &[], |_| {});
     let directory = went("case-evidence", evidenced(), &named("{root}"), |_| {});
-    let pipe = went("case-evidence", evidenced(), &named("{root}/cue"), |_| {});
+    let pipe = went(
+        "case-evidence",
+        evidenced(),
+        &named("{root}/pipe"),
+        |bench| {
+            fifo(&bench.at("pipe"));
+        },
+    );
     for ran in [&none, &directory, &pipe] {
         unstarted(ran, &format!("the::case unrun: {unrun}"));
         assert_eq!(ran.get("unrun"), text(unrun));
         assert_eq!(ran.get("evidence"), Value::Null);
     }
-    let ran = went("case-evidence", evidenced(), &named("{root}/evidence"), |bench| {
-        bench.set("evidence", "the owner died\n");
-    });
+    let ran = went(
+        "case-evidence",
+        evidenced(),
+        &named("{root}/evidence"),
+        |bench| {
+            bench.set("evidence", "the owner died\n");
+        },
+    );
     assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
     let digest = crate::python::hexdigest(b"the owner died\n");
     let recorded = parsed(&format!(
@@ -493,7 +536,12 @@ fn a_path_input_that_is_relative_fails_the_case_unstarted() {
         ("KESTRIKE_RELEASE_STATE_DIR", ""),
     ] {
         let inputs = format!(r#"{{"inputs":["{name}"]}}"#);
-        let ran = went("case-relative", profile("{}", &inputs), &[(name, value)], |_| {});
+        let ran = went(
+            "case-relative",
+            profile("{}", &inputs),
+            &[(name, value)],
+            |_| {},
+        );
         let sentence =
             format!("the::case names a relative {name} '{value}'; the lane takes an absolute path");
         unstarted(&ran, &sentence);
@@ -527,14 +575,18 @@ fn a_mappings_file_that_is_absent_or_of_another_format_fails_the_case_unstarted(
     let inputs = r#"{"inputs":["KESTRIKE_RELEASE_STATE_DIR"]}"#;
     let named = [("KESTRIKE_RELEASE_STATE_DIR", "{root}/state")];
     let state = went("case-mappings", profile("{}", inputs), &named, |_| {});
-    let sentence = "the::case names no readable mappings file of format 4 at '{root}/state/mappings'";
+    let sentence =
+        "the::case names no readable mappings file of format 4 at '{root}/state/mappings'";
     unstarted(&state, sentence);
 }
 
 #[test]
 fn a_mappings_file_runs_its_case_only_where_it_binds_functions_of_the_platform_row() {
     let none = mapped(Some("format=4\n"));
-    unstarted(&none, "the::case records no PCI function its mappings file binds: []");
+    unstarted(
+        &none,
+        "the::case records no PCI function its mappings file binds: []",
+    );
     let outside = mapped(Some("format=4\nnvme.bdf=0000:00:1f.0\n"));
     unstarted(
         &outside,
@@ -571,7 +623,10 @@ fn an_input_that_differs_from_the_role_s_declared_value_fails_the_case_unstarted
 
 #[test]
 fn a_case_s_environment_holds_its_inputs_and_the_episode_and_no_other_lane_variable() {
-    let bench = Bench::new("case-environment", profile(r#"{"env":{"KESTRIKE_X":"1"}}"#, "{}"));
+    let bench = Bench::new(
+        "case-environment",
+        profile(r#"{"env":{"KESTRIKE_X":"1"}}"#, "{}"),
+    );
     let then = format!("/usr/bin/env > '{}/seen'\nexit 0\n", bench.root());
     bench.set("then", &then);
     let host = bench.host();
@@ -588,12 +643,22 @@ fn a_case_s_environment_holds_its_inputs_and_the_episode_and_no_other_lane_varia
     let seen = fs::read_to_string(bench.at("seen")).expect("the case wrote its environment");
     let mut seen: Vec<&str> = seen
         .lines()
-        .filter(|line| !line.starts_with("PWD=") && !line.starts_with("SHLVL=") && !line.starts_with("_="))
+        .filter(|line| {
+            !line.starts_with("PWD=") && !line.starts_with("SHLVL=") && !line.starts_with("_=")
+        })
         .collect();
     seen.sort_unstable();
-    let wanted = ["KESTRIKE_EPISODE=e1", "KESTRIKE_X=1", "OTHER=kept", "PATH=/usr/bin:/bin"];
+    let wanted = [
+        "KESTRIKE_EPISODE=e1",
+        "KESTRIKE_X=1",
+        "OTHER=kept",
+        "PATH=/usr/bin:/bin",
+    ];
     assert_eq!(seen, wanted);
-    assert_eq!(ran.get("inputs"), Value::Object(parsed(r#"{"KESTRIKE_X":"1"}"#)));
+    assert_eq!(
+        ran.get("inputs"),
+        Value::Object(parsed(r#"{"KESTRIKE_X":"1"}"#))
+    );
 }
 
 /// `publish` appends an event of `kind` for `role` to the bench's observer log using profile
@@ -607,7 +672,12 @@ pub(crate) fn publish(bench: &Bench, role: &str, kind: &str) {
         Duration::from_secs(5),
     );
     let delivered = Delivered::new();
-    let appended = observer.append(&mut System, &mut Record::new(&delivered), kind, Object::new());
+    let appended = observer.append(
+        &mut System,
+        &mut Record::new(&delivered),
+        kind,
+        Object::new(),
+    );
     assert!(appended.is_ok(), "{appended:?}");
 }
 
@@ -620,7 +690,10 @@ pub(crate) fn log(bench: &Bench) -> PathBuf {
 /// can time out before the caller drops it.
 pub(crate) fn locked(bench: &Bench) -> File {
     fs::create_dir_all(&bench.place.observer).expect("the observer directory is made");
-    let opened = OpenOptions::new().create(true).append(true).open(log(bench));
+    let opened = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log(bench));
     let file = opened.expect("the log opens");
     file.try_lock().expect("the log's lock is free");
     file
@@ -668,6 +741,86 @@ fn a_case_starts_behind_its_predecessor_s_readiness_and_fails_where_the_predeces
     assert_eq!(ack.get("acknowledges"), Some(&integer(1)));
     assert_eq!(ack.get("case"), Some(&text("the::case")));
     assert_eq!(ran.kinds, ["ready", "ack", "start", "exit"]);
+
+    let unnamed = went("case-after", profile(r#"{"after":""}"#, "{}"), &[], |_| {});
+    assert_eq!((unnamed.halt, unnamed.failure.as_deref()), (None, None));
+    assert_eq!(
+        unnamed.entry.get("ack"),
+        None,
+        "an empty name waits on no role"
+    );
+    assert_eq!(unnamed.kinds, ["start", "exit"]);
+}
+
+/// The second listing's stand-in blocks in its read of the FIFO `ignored.exit` until a second
+/// thread opens it for writing. That thread then records a signal, or writes the listing's exit
+/// code.
+#[test]
+fn a_signal_during_the_second_listing_ends_the_role_with_neither_count_recorded() {
+    for signalled in [false, true] {
+        let bench = Bench::new("case-listing-signal", plain());
+        let gate = bench.at("ignored.exit");
+        fs::remove_file(&gate).expect("the exit code's file goes");
+        fifo(&gate);
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        let interrupt = &bench.interrupt;
+        let ran = thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut code = writer(&gate);
+                if signalled {
+                    interrupt.record(libc::SIGTERM);
+                } else {
+                    code.write_all(b"0\n").expect("the exit code is written");
+                }
+            });
+            run(&mut execution, &bench)
+        });
+        if signalled {
+            assert_eq!(ran.halt, Some(5));
+            assert_eq!(ran.failure.as_deref(), Some("interrupted by signal 15"));
+            assert_eq!(ran.entry.get("listed"), None);
+            assert_eq!(ran.entry.get("ignored"), None);
+        } else {
+            assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+            assert_eq!(ran.get("listed"), integer(1));
+            assert_eq!(ran.get("ignored"), integer(1));
+        }
+    }
+}
+
+#[test]
+fn a_case_with_no_registry_row_or_a_row_with_no_cause_ends_the_role_as_a_fault() {
+    for (rows, sentence) in [
+        ("{}", "KeyError: 'the::case'"),
+        (r#"{"the::case":{}}"#, "KeyError: 'cause'"),
+    ] {
+        let bench = Bench::new("case-rows", plain());
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        execution.rows = parsed(rows);
+        let ran = run(&mut execution, &bench);
+        assert_eq!(ran.halt, Some(2));
+        assert_eq!(ran.failure.as_deref(), Some(sentence));
+        assert_eq!(ran.entry.get("registry_cause"), None);
+        assert_eq!(ran.entry.get("listed"), None);
+    }
+}
+
+#[test]
+fn a_summary_count_past_the_integer_bound_ends_the_role_as_a_fault() {
+    let count = "9".repeat(crate::json::MAX_INTEGER_DIGITS + 1);
+    let ran = went("case-summary-bound", plain(), &[], |bench| {
+        let line = format!(
+            "test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
+             finished in 0.00s\n"
+        );
+        bench.set("out", &line);
+    });
+    assert_eq!(ran.halt, Some(2));
+    assert!(ran.failure.is_some());
+    assert!(matches!(ran.get("summary"), Value::Array(lines) if lines.len() == 1));
+    assert_eq!(ran.entry.get("executed"), None);
 }
 
 /// The wait for the predecessor's readiness blocks on the log's lock, which the test holds until a
@@ -691,8 +844,16 @@ fn a_signal_recorded_during_the_wait_for_the_predecessor_fails_the_case_ahead_of
             });
             run(&mut execution, &bench)
         });
-        assert!(matches!(ran.get("ack"), Value::Object(_)), "{:?}", ran.entry);
-        assert!(matches!(ran.get("command"), Value::Array(_)), "{:?}", ran.entry);
+        assert!(
+            matches!(ran.get("ack"), Value::Object(_)),
+            "{:?}",
+            ran.entry
+        );
+        assert!(
+            matches!(ran.get("command"), Value::Array(_)),
+            "{:?}",
+            ran.entry
+        );
         if signalled {
             ran.failed("interrupted by signal 15 before the::case started");
             assert_eq!(ran.kinds, ["ready", "ack"]);
@@ -712,7 +873,10 @@ pub(crate) fn waits(bench: &Bench) -> String {
 
 fn acknowledged(ran: &Ran) -> Value {
     match ran.get("containment") {
-        Value::Object(containment) => containment.get("acknowledged").cloned().unwrap_or(Value::Null),
+        Value::Object(containment) => containment
+            .get("acknowledged")
+            .cloned()
+            .unwrap_or(Value::Null),
         other => panic!("the entry records its containment, not {other:?}"),
     }
 }
@@ -720,10 +884,15 @@ fn acknowledged(ran: &Ran) -> Value {
 #[test]
 fn a_case_stopped_at_its_deadline_fails_with_its_stop_and_records_no_exit() {
     let stopped = |controller: Option<&'static str>| {
-        went("case-stop", profile("{}", r#"{"deadline":0.3}"#), &[], |bench| {
-            bench.set("then", &waits(bench));
-            bench.args.controller = controller.map(Text::from);
-        })
+        went(
+            "case-stop",
+            profile("{}", r#"{"deadline":0.3}"#),
+            &[],
+            |bench| {
+                bench.set("then", &waits(bench));
+                bench.args.controller = controller.map(Text::from);
+            },
+        )
     };
     let contained = stopped(Some(CONTAINS));
     contained.failed("the::case stopped by deadline; its output is cut off");
@@ -737,7 +906,11 @@ fn a_case_stopped_at_its_deadline_fails_with_its_stop_and_records_no_exit() {
     let held = stopped(None);
     held.failed("the::case stopped by deadline; its output is cut off");
     assert_eq!(acknowledged(&held), Value::Bool(false));
-    assert_eq!(held.entry.get("reaped"), None, "a stopped leader has no wait status");
+    assert_eq!(
+        held.entry.get("reaped"),
+        None,
+        "a stopped leader has no wait status"
+    );
     let [(group, custody)] = held.held.as_slice() else {
         panic!("the lane holds the group: {:?}", held.held);
     };
@@ -817,7 +990,11 @@ fn a_member_left_in_the_group_of_a_passing_case_fails_the_case_and_is_contained(
     assert_eq!(ran.get("descendants"), text(left));
     assert_eq!(ran.get("exit"), integer(0));
     assert_eq!(acknowledged(&ran), Value::Bool(true));
-    assert!(ran.held.is_empty() && ran.markers.is_empty(), "{:?}", ran.held);
+    assert!(
+        ran.held.is_empty() && ran.markers.is_empty(),
+        "{:?}",
+        ran.held
+    );
 }
 
 #[test]
@@ -827,7 +1004,10 @@ fn a_witness_the_output_lacks_fails_the_case_with_each_witness_s_count() {
     ran.failed("the::case lacks witnesses ['second']");
     let counts = parsed(r#"{"test the::case ... ok":1,"second":0,"test":3}"#);
     assert_eq!(ran.get("witness_counts"), Value::Object(counts));
-    assert_eq!(ran.get("missing_witnesses"), Value::Array(vec![text("second")]));
+    assert_eq!(
+        ran.get("missing_witnesses"),
+        Value::Array(vec![text("second")])
+    );
 }
 
 fn killing(case: &str) -> Object {
@@ -841,16 +1021,34 @@ fn serving(bench: &mut Bench) {
 
 #[test]
 fn a_kill_role_s_case_passes_only_where_the_lane_killed_it_with_its_witnesses_printed() {
-    let killed = went("case-kill", killing(r#"{"witnesses":["READY"]}"#), &[], serving);
+    let killed = went(
+        "case-kill",
+        killing(r#"{"witnesses":["READY"]}"#),
+        &[],
+        serving,
+    );
     assert_eq!((killed.halt, killed.failure.as_deref()), (None, None));
     assert_eq!(killed.get("exit"), integer(-i64::from(libc::SIGKILL)));
-    assert!(matches!(killed.get("killed"), Value::Object(_)), "{:?}", killed.entry);
+    assert!(
+        matches!(killed.get("killed"), Value::Object(_)),
+        "{:?}",
+        killed.entry
+    );
     assert_eq!(killed.markers, ["killed-e1.json"]);
     assert_eq!(killed.kinds, ["start", "ready", "killed", "exit"]);
 
-    let short = went("case-kill", killing(r#"{"witnesses":["absent"]}"#), &[], serving);
+    let short = went(
+        "case-kill",
+        killing(r#"{"witnesses":["absent"]}"#),
+        &[],
+        serving,
+    );
     short.failed("the::case lacks witnesses ['absent']");
-    assert!(matches!(short.get("killed"), Value::Object(_)), "{:?}", short.entry);
+    assert!(
+        matches!(short.get("killed"), Value::Object(_)),
+        "{:?}",
+        short.entry
+    );
 
     let exited = went("case-kill", killing("{}"), &[], |_| {});
     exited.failed("the::case was not killed at its declared point; exit 0");
@@ -913,7 +1111,14 @@ fn a_kill_role_s_group_that_outlives_its_sigkill_fails_the_case_and_is_held() {
     );
     assert_eq!(custody.to_string(), stands);
     assert_eq!(ran.get("custody"), text(&stands));
-    assert!(matches!(ran.get("killed"), Value::Object(_)), "{:?}", ran.entry);
+    assert!(
+        matches!(ran.get("killed"), Value::Object(_)),
+        "{:?}",
+        ran.entry
+    );
     assert_eq!(ran.get("exit"), integer(-i64::from(libc::SIGKILL)));
-    assert_eq!(ran.markers, [format!("{pid}.json"), "killed-e1.json".to_owned()]);
+    assert_eq!(
+        ran.markers,
+        [format!("{pid}.json"), "killed-e1.json".to_owned()]
+    );
 }

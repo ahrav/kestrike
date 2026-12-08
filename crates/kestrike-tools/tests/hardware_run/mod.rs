@@ -1,0 +1,324 @@
+//! These tests invoke the library's `run` for each hardware role in a separate process using
+//! [`fixture::State`] and pass the resulting receipts to the library's `judge`.
+#![cfg(target_os = "linux")]
+
+mod fixture;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fixture::{FUNCTION, ROW, State, at, parsed, text};
+use kestrike_tools::json::{Object, Value};
+use kestrike_tools::python::hexdigest;
+
+const CYCLE: &str = "storage::device::spdk::hardware_tests::warm_cycle::";
+const RESET: &str = "a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm";
+const KILLED: &str = "a_killed_owner_keeps_the_retained_set_warm_for_its_restart";
+const RETAINED: &str = "retained S 23/23 bytes 1012 omitted 1 installed 23 covered-miss true reserved 41 overlapping 0";
+const EVIDENCE: &str = "KESTRIKE_ABRUPT_DEATH_EVIDENCE";
+const PENDING: &str = "the profile's disposition on platform row x86_64-nitro-ebs is pending";
+
+struct Package {
+    profile: &'static str,
+    case: String,
+    fault: &'static str,
+    witness: &'static str,
+}
+
+fn packages() -> [Package; 2] {
+    [
+        Package {
+            profile: "cr1-controller-reset",
+            case: format!("{CYCLE}{RESET}"),
+            fault: "controller-reset cc 0x460000 csts 0x0 after captured slot 0",
+            witness: "observe: controller-reset cc ",
+        },
+        Package {
+            profile: "pk1-process-kill",
+            case: format!("{CYCLE}{KILLED}"),
+            fault: "process-kill signal 9 pid 7 after captured slot 0",
+            witness: "observe: process-kill signal 9 ",
+        },
+    ]
+}
+
+fn package_lines() -> [String; 2] {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/recovery-package-lines.json");
+    let lines = parsed(&fs::read_to_string(fixture).expect("the package lines read"));
+    ["residual", "persisted"].map(|name| match lines.get(name) {
+        Some(Value::String(line)) => line.to_string(),
+        other => panic!("the fixture's {name} is a text, not {other:?}"),
+    })
+}
+
+fn member(object: &Object, name: &str) -> Value {
+    object.get(name).cloned().unwrap_or(Value::Null)
+}
+
+fn first_case(section: &Object) -> Object {
+    match section.get("cases") {
+        Some(Value::Array(cases)) => match cases.first() {
+            Some(Value::Object(case)) => case.clone(),
+            other => panic!("the section's first case is an object, not {other:?}"),
+        },
+        other => panic!("the section holds its cases, not {other:?}"),
+    }
+}
+
+fn evidenced(state: &mut State) {
+    fs::write(state.at("evidence.json"), "{}").expect("the evidence is written");
+    let path = state.at("evidence.json");
+    let path = path
+        .to_str()
+        .expect("the evidence path is UTF-8")
+        .to_owned();
+    state.environment.push((EVIDENCE.to_owned(), path));
+}
+
+/// The committed manifest holds both warm-cycle packages pending on every row, so a supported row
+/// and a run that prints every witness leave each Inconclusive. Under `runs` each earns credit only
+/// with every declared witness printed: a missing fault witness or one member short of the
+/// retained set leaves that witness missing, and the process-kill package is unrun without the
+/// abrupt-death evidence. The judge refuses a credited receipt once the profile is pending again
+/// or the row is unsupported.
+#[test]
+fn the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row() {
+    let mut state = State::new();
+    evidenced(&mut state);
+    let [residual, persisted] = package_lines();
+    let whole = |fault: &'static str| [fault, RETAINED, residual.as_str(), persisted.as_str()];
+    for package in packages() {
+        state.plan(&package.case, &whole(package.fault));
+        let ran = state.lane(package.profile, &[]);
+        assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+        let failure = format!("Inconclusive: {PENDING}");
+        assert_eq!(member(&ran.section(), "first_failure"), text(&failure));
+    }
+    let mut receipts: Vec<(&'static str, PathBuf)> = Vec::new();
+    for package in packages() {
+        state.disposition(package.profile, "runs");
+    }
+    for package in packages() {
+        state.plan(&package.case, &whole(package.fault));
+        let ran = state.lane(package.profile, &[]);
+        assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+        let receipt = ran.receipt_path();
+        let (code, line) = state.judge(package.profile, &[&receipt]);
+        let credited = format!("{}: credited on platform row {ROW}\n", package.profile);
+        assert_eq!((code, line), (0, credited));
+        receipts.push((package.profile, receipt));
+    }
+    let short = RETAINED.replace("23/23", "22/23");
+    for package in packages() {
+        let unfaulted = [RETAINED, residual.as_str(), persisted.as_str()];
+        let one_short = [
+            package.fault,
+            short.as_str(),
+            residual.as_str(),
+            persisted.as_str(),
+        ];
+        for (observe, missing) in [
+            (&unfaulted[..], package.witness),
+            (&one_short[..], "observe: retained S 23/23 "),
+        ] {
+            state.plan(&package.case, observe);
+            let ran = state.lane(package.profile, &[]);
+            assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+            let case = first_case(&ran.section());
+            assert_eq!(
+                member(&case, "missing_witnesses"),
+                Value::Array(vec![text(missing)])
+            );
+        }
+    }
+    state.environment.retain(|(name, _)| name != EVIDENCE);
+    let [_, killed] = packages();
+    state.plan(&killed.case, &whole(killed.fault));
+    let ran = state.lane(killed.profile, &[]);
+    assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+    let Value::String(failure) = member(&ran.section(), "first_failure") else {
+        panic!("the run records its first failure: {}", ran.out);
+    };
+    let unrun = format!("unrun: no abrupt-death evidence named by {EVIDENCE}");
+    assert!(failure.to_string().contains(&unrun), "{failure}");
+    for (profile, receipt) in &receipts {
+        state.disposition(profile, "pending");
+        let (code, line) = state.judge(profile, &[receipt]);
+        assert_ne!(code, 0, "{line}");
+        assert!(line.contains(PENDING), "{line}");
+        state.disposition(profile, "runs");
+    }
+    at(at(&mut state.manifest, "platforms"), ROW).insert("supported", Value::Bool(false));
+    for (profile, receipt) in &receipts {
+        let (code, line) = state.judge(profile, &[receipt]);
+        assert_ne!(code, 0, "{line}");
+        assert!(
+            line.contains(&format!("platform row unsupported: {ROW}")),
+            "{line}"
+        );
+    }
+}
+
+fn names(object: &Object) -> Vec<String> {
+    let mut names: Vec<String> = object.iter().map(|(name, _)| name.to_string()).collect();
+    names.sort();
+    names
+}
+
+fn sorted(names: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    names.sort();
+    names
+}
+
+fn integer(value: u64) -> Value {
+    Value::Integer(value.into())
+}
+
+fn case_of_the_credited_role(section: &Object, id: &str, root: &str) {
+    let case = first_case(section);
+    let command = [
+        &format!("{root}/kestrike-stand-in"),
+        "--exact",
+        id,
+        "--test-threads=1",
+        "--ignored",
+        "--nocapture",
+    ];
+    let inputs = parsed(&format!(r#"{{"KESTRIKE_MAPPINGS":"{root}/mappings"}}"#));
+    for (name, value) in [
+        ("id", text(id)),
+        ("expected", integer(1)),
+        ("listed", integer(1)),
+        ("ignored", integer(1)),
+        ("executed", integer(1)),
+        ("exit", integer(0)),
+        ("registry_cause", text("hardware")),
+        ("missing_witnesses", Value::Array(Vec::new())),
+        ("closed", Value::Null),
+        ("inputs", Value::Object(inputs)),
+        ("command", Value::Array(command.map(text).to_vec())),
+    ] {
+        assert_eq!(member(&case, name), value, "{name}");
+    }
+    let Value::Object(mappings) = member(&case, "mappings") else {
+        panic!("the case records its mappings file: {case:?}");
+    };
+    assert_eq!(
+        member(&mappings, "functions"),
+        Value::Array(vec![text(FUNCTION)])
+    );
+    let bytes = fs::read(format!("{root}/mappings")).expect("the mappings file reads");
+    assert_eq!(member(&mappings, "sha256"), text(&hexdigest(&bytes)));
+    assert_eq!(member(&case, "mappings_after"), member(&mappings, "sha256"));
+    let Value::Array(observed) = member(&case, "observed") else {
+        panic!("the case records its observations: {case:?}");
+    };
+    assert_eq!(observed.len(), 4);
+    for event in ["start", "end"] {
+        assert!(matches!(member(&case, event), Value::Object(_)), "{event}");
+    }
+}
+
+#[test]
+fn a_credited_role_exits_0_and_its_receipt_records_the_tree_the_host_the_build_and_the_case() {
+    let mut state = State::new();
+    let [reset, _] = packages();
+    state.disposition(reset.profile, "runs");
+    let [residual, persisted] = package_lines();
+    state.plan(&reset.case, &[reset.fault, RETAINED, &residual, &persisted]);
+    let root = state
+        .path
+        .to_str()
+        .expect("the scratch path is UTF-8")
+        .to_owned();
+    let observer = format!("{root}/observer");
+    let ran = state.lane(
+        reset.profile,
+        &["--observer", &observer, "--run-id", "ci-7"],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let verdict = format!("{}/owner: credited on platform row {ROW}\n", reset.profile);
+    assert_eq!(ran.out, verdict);
+    let receipt =
+        format!("{root}/artifacts/ci-7-1-hardware-cr1-controller-reset-owner/receipt.json");
+    assert_eq!(ran.err, format!("receipt: {receipt}\n"));
+    let whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+    assert_eq!(names(&whole), ["envelope", "hardware"]);
+    let envelope = parsed(r#"{"section":"hardware","version":1}"#);
+    assert_eq!(member(&whole, "envelope"), Value::Object(envelope));
+    let section = ran.section();
+    let members = [
+        "artifacts",
+        "attempts_allowed",
+        "build_environment",
+        "cases",
+        "credited",
+        "dependencies",
+        "dirty",
+        "environment_file",
+        "episode",
+        "executable",
+        "first_failure",
+        "host",
+        "manifest_sha256",
+        "platform",
+        "profile",
+        "retries",
+        "revision",
+        "role",
+        "toolchain",
+        "untracked",
+    ];
+    assert_eq!(names(&section), sorted(&members));
+    let manifest = fs::read(state.at("manifest.json")).expect("the manifest reads");
+    let stand_in = fs::read(state.at("kestrike-stand-in")).expect("the stand-in reads");
+    let executable = parsed(&format!(
+        r#"{{"path":"{root}/kestrike-stand-in","sha256":"{}"}}"#,
+        hexdigest(&stand_in)
+    ));
+    let toolchain =
+        parsed(r#"{"cargo":"cargo 1.99.0 (stand-in)","rustc":"rustc 1.99.0 (stand-in)"}"#);
+    for (name, value) in [
+        ("profile", text(reset.profile)),
+        ("role", text("owner")),
+        ("episode", text("e7")),
+        ("attempts_allowed", integer(1)),
+        ("retries", integer(0)),
+        ("first_failure", Value::Null),
+        ("credited", Value::Bool(true)),
+        ("environment_file", Value::Null),
+        ("manifest_sha256", text(&hexdigest(&manifest))),
+        ("revision", text(&state.revision)),
+        ("dirty", Value::Bool(false)),
+        ("untracked", Value::Array(Vec::new())),
+        ("artifacts", text("../artifacts")),
+        ("build_environment", Value::Object(Object::new())),
+        ("toolchain", Value::Object(toolchain)),
+        ("dependencies", Value::Array(vec![text("kestrike 0.1.0")])),
+        ("executable", Value::Object(executable)),
+    ] {
+        assert_eq!(member(&section, name), value, "{name}");
+    }
+    let Value::Object(platform) = member(&section, "platform") else {
+        panic!("the section records its platform row");
+    };
+    assert_eq!(member(&platform, "row"), text(ROW));
+    assert_eq!(member(&platform, "supported"), Value::Bool(true));
+    let Value::Object(host) = member(&section, "host") else {
+        panic!("the section records its host");
+    };
+    assert_eq!(member(&host, "machine"), text("x86_64"));
+    let devices = parsed(&format!(r#"{{"{FUNCTION}":"0x1d0f:0x8061"}}"#));
+    assert_eq!(member(&host, "devices"), Value::Object(devices));
+    case_of_the_credited_role(&section, &reset.case, &root);
+    let log = fs::read_to_string(format!("{observer}/e7.jsonl")).expect("the observer log reads");
+    let events: Vec<Object> = log.lines().map(parsed).collect();
+    let kinds: Vec<Value> = events.iter().map(|event| member(event, "kind")).collect();
+    let wanted = [
+        "start", "observed", "observed", "observed", "observed", "exit", "end",
+    ];
+    assert_eq!(kinds, wanted.map(text));
+    assert_eq!(member(&events[6], "status"), integer(0));
+}

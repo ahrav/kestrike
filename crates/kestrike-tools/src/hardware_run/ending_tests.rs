@@ -24,7 +24,10 @@ fn negative(signal: i32) -> Value {
 /// `garbled` appends a line that is no JSON to the observer log, so the next append fails as an
 /// error of the case.
 fn garbled(log: &Path) {
-    let mut file = OpenOptions::new().append(true).open(log).expect("the log opens");
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(log)
+        .expect("the log opens");
     file.write_all(b"no event\n").expect("the line is written");
 }
 
@@ -56,7 +59,11 @@ fn a_signal_recorded_during_the_start_event_s_append_starts_no_case() {
         let output = bench
             .at("artifacts/ci-7-1-hardware-host-pair-owner")
             .join("the-case.stdout");
-        assert!(matches!(ran.get("start"), Value::Object(_)), "{:?}", ran.entry);
+        assert!(
+            matches!(ran.get("start"), Value::Object(_)),
+            "{:?}",
+            ran.entry
+        );
         if signalled {
             ran.failed("interrupted by signal 15 before the::case started");
             assert_eq!(ran.kinds, ["start"]);
