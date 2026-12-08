@@ -1,5 +1,5 @@
 //! Callers of the authentication tag comparison, kept in the linked library-test executable for
-//! `scripts/scan-tag-compare.py`.
+//! the tool `scan-tag-compare`.
 //!
 //! [`tag_compare_decision`] realizes the production comparison, [`tags_equal`], in its own extent and decides once,
 //! calling [`accepted`] or [`rejected`]. The scan passes [`tag_compare_decision`] when every memory address in its

@@ -67,6 +67,7 @@ pub const COMMITTED: [&str; 4] = [
 /// The judges whose build-time digests a receipt names under `tool.judges`.
 pub const JUDGES: [&str; 2] = ["scan_barriers", "scan_tag_compare"];
 const CI: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"];
+pub const BARRIER_SCRIPT: &str = "scripts/scan-barriers.py";
 
 pub(super) fn refusal(sentence: impl Into<Text>) -> Stop {
     Stop::Refused(Refusal::new(sentence))
@@ -792,6 +793,10 @@ pub(super) fn receipt(
     }
     for name in COMMITTED {
         inputs.insert(name, Value::String(sha256_file(&top.join(name))?.into()));
+    }
+    if top.join(BARRIER_SCRIPT).is_file() {
+        let digest = sha256_file(&top.join(BARRIER_SCRIPT))?;
+        inputs.insert(BARRIER_SCRIPT, Value::String(digest.into()));
     }
     let mut judges = Object::new();
     for name in JUDGES {

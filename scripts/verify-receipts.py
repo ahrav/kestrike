@@ -325,37 +325,28 @@ receipt, the barrier report included, must record a nonempty revision, run
 and attempt equal to them, or the lane is incomplete with a reason naming
 the component, an advisory lane's gap staying advisory. The barrier report's
 embedded build identity must also equal the lane's `identity.json`.
-The credit of a lane whose `report.json` `select-tests.py run` writes is
-judged again in this process from its evidence, with no catalog admission: the
-receipt derived from the evidence, under the run identity the saved receipt
-records, must equal the saved one, or it is `unbound-input`; evidence that
-cannot be read or judged is that lane's `unbound-input`, and its saved
-`credit.json` is left unread. The barrier lane's credited flag and site
-verdicts come from `scan-barriers.py`'s `judge` run in this process on its
-`extents.json` and the committed declaration: a saved report that refused
-stays refused, a saved positive report that differs from the judgment is
-`raw-scan-mismatch`, a missing or malformed `extents.json` is
-`unbound-input`, and so is a `receipt.json` other than the receipt derived
-from the evidence. `credit --job barriers` writes and judges that receipt the
-same way, and `credit --job barriers --receipt R` judges an imported one.
-A checker lane's credit is judged again in this process by its judge with
-host false, as an imported checker receipt's is: the RC11, GenMC, Kani and
-TLC judges then check the toolchain identity from the record alone and take
-the lane's recorded command paths by their names. The lane's `report.json`
-must be the report that judgment produces and its receipt the derived one,
-or it is `unbound-input`, and the credit is `credit`'s over the derived
-receipt. A fuzz lane's receipt and credit are derived again from its
-`fuzz.json` and raw logs as a selection lane's are. Neither reads its saved
-`credit.json`. A quint lane is judged from the join's shard runs under
-`shards/` in its artifact; an artifact without them holds only the join's
-saved report and manifest and is `saved-join-only`. While the committed
-workflow's `evidence-quint` upload leaves out `shards/`, `admit` reports,
-under `saved-join-only`, the quint records whose lane aggregation therefore
-refuses. A lane of a job no judge here derives is `unbound-lane`.
-A saved receipt, report or scan field is the derived one only as `same_json`
-compares them: equal and of one type at every level, so `false` for a
-derived `0`, `1` for `true` or `1.0` for `1` differs, on import and at
-aggregation alike.
+The credit of a lane whose `report.json` `select-tests.py run` writes is judged again in this process from its
+evidence, with no catalog admission: the receipt derived from the evidence, under the run identity the saved receipt
+records, must equal the saved one, or it is `unbound-input`; evidence that cannot be read or judged is that lane's
+`unbound-input`, and its saved `credit.json` is left unread. The barrier lane's credited flag and site verdicts come
+from `scan-barriers.py`'s `judge` run in this process on its `extents.json` and the committed declaration, and the
+gaps of its declared callers' run from the tool scan-tag-compare's `callers-gaps`: a saved report that refused stays
+refused, a saved positive report that differs from the judgment is `raw-scan-mismatch`, a missing or malformed
+`extents.json` is `unbound-input`, and so is a `receipt.json` other than the receipt derived from the evidence.
+`credit --job barriers` writes and judges that receipt the same way, and `credit --job barriers --receipt R` judges
+an imported one. A checker lane's credit is judged again in this process by its judge with host false, as an
+imported checker receipt's is: the RC11, GenMC, Kani and TLC judges then check the toolchain identity from the
+record alone and take the lane's recorded command paths by their names. A tag comparison lane's judge is the tool
+scan-tag-compare, whose `derive` prints the report and receipt the evidence supports. The lane's `report.json` must
+be the report that judgment produces and its receipt the derived one, or it is `unbound-input`, and the credit is
+`credit`'s over the derived receipt. A fuzz lane's receipt and credit are derived again from its `fuzz.json` and raw
+logs as a selection lane's are. Neither reads its saved `credit.json`. A quint lane is judged from the join's shard
+runs under `shards/` in its artifact; an artifact without them holds only the join's saved report and manifest and
+is `saved-join-only`. While the committed workflow's `evidence-quint` upload leaves out `shards/`, `admit` reports,
+under `saved-join-only`, the quint records whose lane aggregation therefore refuses. A lane of a job no judge here
+derives is `unbound-lane`. A saved receipt, report or scan field is the derived one only as `same_json` compares
+them: equal and of one type at every level, so `false` for a derived `0`, `1` for `true` or `1.0` for `1` differs,
+on import and at aggregation alike.
 Aggregation reads and judges each lane in a child process bounded
 by `REJUDGE_SECONDS` and `REJUDGE_BYTES`, and reads a lane's artifact only
 under the guard `scripts/acceptance.py` and credit read lane evidence under,
@@ -440,7 +431,7 @@ COMMITTED = (ROOT / "scripts/test-inventory.json", ROOT / "scripts/test-registry
 LANES = json.loads(COMMITTED[0].read_text())["qualified"]
 QUALIFIED = tuple(lane for lane, declared in LANES.items() if "target" in declared)
 FUZZ = tuple(lane for lane, declared in LANES.items() if "target" not in declared)
-# The tag comparison inspection lanes, one per architecture, share one declaration and one inspection script.
+# The tag comparison inspection lanes, one per architecture, share one declaration, and the tool scan-tag-compare judges them.
 TAG_COMPARE = ("tag-compare-x86-64", "tag-compare-aarch64")
 # The raw files a selection judge reads: the two listings, the run and its exit code.
 SELECTED = ("list.txt", "ignored.txt", "run.txt", "exit.txt")
@@ -477,8 +468,7 @@ CHECKER_JOBS = {
     "tlc": ROOT / "verification/tlc/expected.json", "quint": ROOT / "verification/quint/expected.json",
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
-CHECKER_JUDGES = {name: ROOT / ("scripts/scan-tag-compare.py" if name in TAG_COMPARE else f"scripts/judge-{name}.py")
-                  for name in CHECKER_JOBS}
+CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE}
 TLC_RUNNER = ROOT / "tla/check.py"
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
@@ -586,6 +576,19 @@ def load_script(name, path):
     return module
 
 
+def tool_document(tool, words, accepted=(0,)):
+    """Return the exit and the one JSON document of `bash scripts/tool.sh TOOL WORDS` run here on /dev/null, or `Crash`."""
+    done, last = None, ""
+    try:
+        done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), tool, *words], stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        last = (done.stderr.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
+        if done.returncode in accepted:
+            return done.returncode, json.loads(done.stdout.decode("utf-8"))
+    except (OSError, ValueError, RecursionError) as error:
+        raise Crash(f"{tool} gave no JSON document: {error}; {last}") from error
+    raise Crash(f"{tool} exited {done.returncode}: {last}")
+
+
 def load_tlc_runner(fault=Crash):
     """Return `TLC_RUNNER` executed as the module `tlc_check`, which `sys.modules` holds ahead of the execution: the
     runner's dataclasses resolve their postponed annotations through that entry. A `.py` path always has a loader, so
@@ -626,15 +629,18 @@ def checker_declaration(job):
 
 def derive_checker_receipt(job, module, evidence, revision, ci=None):
     """Return the receipt the checker lane's judge derives from the evidence directory, and whether the lane's
-    `report.json` is the report that judgment produces.
+    `report.json` is the report that judgment produces; the tool scan-tag-compare derives a tag comparison lane's.
 
-    A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away
-    from the lane's host on import and at aggregation alike: a `HOSTED` judge runs no tool and reads no file that
-    the evidence's identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and takes the lane's recorded paths by their names under its checkout and evidence
-    directory. The toolchain files are checked by the lane's own judge step, on the host that ran them. The quint join
-    judges the shard runs of `ci`, the run and attempt the caller expects, and with no `ci` those of the run the
-    environment names, a GitHub run and attempt or a host run.
+    A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away from the
+    lane's host on import and at aggregation alike: a `HOSTED` judge runs no tool and reads no file that the evidence's
+    identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and takes the lane's
+    recorded paths by their names under its checkout and evidence directory. The toolchain files are checked by the lane's
+    own judge step, on the host that ran them. The quint join judges the shard runs of `ci`, the run and attempt the caller
+    expects, and with no `ci` those of the run the environment names, a GitHub run and attempt or a host run.
     """
+    if job in TAG_COMPARE:
+        return (document := tool_document("scan-tag-compare", ["derive", f"--evidence={evidence}", *([f"--revision={revision}"] if revision is not None else [])])[1])["receipt"], \
+            same_json(document["report"], read_json(Path(evidence) / "report.json"))
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
     report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
                                    **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
@@ -697,29 +703,23 @@ def committed_inputs():
 def checker_inputs(job):
     """Return the repository paths of a checker lane's declaration and every input it binds.
 
-    An RC11 declaration lists litmus tests beside it. A GenMC declaration's cases
-    name RC11 litmus tests, so its inputs include `verification/rc11/expected.json`,
-    and it names the kernel package it builds under the recipe and patches beside
-    it; the sources are the ones `judge-genmc.py` digests: the package's, the
-    production sources its `#[path]` attributes include, and the production
-    sources the declaration lists as transcribed. A Verus lane's judge names
-    its inputs: the declaration, the trust inventory, the package sources and
-    the production sources the declaration lists. A Kani lane's judge names
-    its inputs: the declaration, the Verus declaration and trust inventory its
-    gap closures are checked against, the workspace and package manifests, which
-    can configure Kani, and every tracked file of `kestrike` and its path
-    dependency `spdk-sys`, which the harness build compiles. A TLC lane binds
-    its declaration and every model, configuration and the runner under `tla/`,
-    and a Quint lane its declaration, the model and the runner under `quint/`,
-    and the manifests and tracked package files the Kani judge lists, which its
-    replay cases compile.
-    """
+    An RC11 declaration lists litmus tests beside it. A GenMC declaration's cases name RC11 litmus tests, so its inputs
+    include `verification/rc11/expected.json`, and it names the kernel package it builds under the recipe and patches beside
+    it; the sources are the ones `judge-genmc.py` digests: the package's, the production sources its `#[path]` attributes
+    include, and the production sources the declaration lists as transcribed. A Verus lane's judge names its inputs: the
+    declaration, the trust inventory, the package sources and the production sources the declaration lists. A Kani lane's
+    judge names its inputs: the declaration, the Verus declaration and trust inventory its gap closures are checked against,
+    the workspace and package manifests, which can configure Kani, and every tracked file of `kestrike` and its path
+    dependency `spdk-sys`, which the harness build compiles. A TLC lane binds its declaration and every model,
+    configuration and the runner under `tla/`, and a Quint lane its declaration, the model and the runner under `quint/`,
+    and the manifests and tracked package files the Kani judge lists, which its replay cases compile. A tag comparison
+    lane binds its declaration and `scripts/scan-barriers.py`."""
     if job in ("verus", "kani"):
         return judge_call(job, lambda judge: judge.committed())
     if job in ("tlc", "quint"):
         return [CHECKER_JOBS[job], *judge_call(job, lambda judge: judge.model_files())]
     if job in TAG_COMPARE:
-        return [CHECKER_JOBS[job], CHECKER_JUDGES[job], ROOT / "scripts/scan-barriers.py"]
+        return [CHECKER_JOBS[job], ROOT / "scripts/scan-barriers.py"]
     declaration = CHECKER_JOBS[job]
     declared = read_json(declaration)
     if "tests" in declared:
@@ -3716,7 +3716,7 @@ def barrier_receipt(evidence):
     from the lane's `identity.json`, or that has none to read: the scan embeds the file the build step wrote. So is a
     build identity that records no SHA-256 of the executable, another one than the judged extents record, or another
     executable path than the report: the identity step hashes the executable the scan reads. A run of the declared
-    callers that `scan-tag-compare.py`'s `callers_gaps` does not show passing each caller once is `raw-failed`: the
+    callers that the tool scan-tag-compare's `callers-gaps` does not show passing each caller once is `raw-failed`: the
     lane scans only after that run passes."""
     report = read_json(evidence / "report.json")
     if not isinstance(report, dict):
@@ -3725,7 +3725,7 @@ def barrier_receipt(evidence):
     judged, unbound = judged_scan(evidence)
     passed = [site.get("site") for site in (judged or {}).get("sites", []) if site.get("verdict") == "pass"]
     refusals = []
-    callers = load_script("scan_tag_compare", ROOT / "scripts/scan-tag-compare.py").callers_gaps(evidence, read_json(BARRIERS)["callers"])
+    callers = tool_document("scan-tag-compare", ["callers-gaps", f"--evidence={evidence}", "--", *read_json(BARRIERS)["callers"]])[1]
     if callers:
         refusals.append({"code": "raw-failed", "record": None, "reason": f"the declared callers' run: {'; '.join(callers)}"})
     if not report.get("credited"):
