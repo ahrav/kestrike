@@ -1,8 +1,19 @@
 {
  "recorded": {
-  "commit": "90b5e12a3911b720f7b62175c1e1058bda1da24d",
-  "python": "3.9.25",
-  "command": "python3 -I -B recorder.py 90b5e12a3911b720f7b62175c1e1058bda1da24d stop_recorded.json"
+  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+  "interpreter": "3.9.25",
+  "machine": "aarch64",
+  "command": "python3 -I -B <recorder> 7592e8ab22ec6810fe3fce64e2ad1d23224842c1 crates/kestrike-tools/src/hardware_host/stop_recorded.json",
+  "blobs": {
+   "scripts/hardware-lane.py": "1e353d5d2597a7036225570dbe0c15c9662eb969",
+   "scripts/select-tests.py": "84629a5c5fe63e1706d18a49f043febe83d628e3",
+   "scripts/reproduce-test.py": "628a70ce01803ebde8059e9edd6e02b53981e88a"
+  },
+  "recorder": "# Run the stop_recorded.json recorder from the checkout root as\n#   python3 -I -B <this file> <commit> <document>\n# with <commit> a full commit name and <document> the document's path. It takes each loaded file\n# from the commit's blobs through git --no-replace-objects, loads the lane file from a scratch top,\n# and records what the lane's marker, census, custody and hold functions give on the inputs below.\n#\n# Each row supplies three paths to the lane script:\n# - BOOT_ID names a boot identity file of the row's scratch directory, written as `<boot>`;\n# - the `proc` default of group_running and group_members names a process table of the row's scratch\n#   directory;\n# - The recorder writes `<custody>` for the custody directory under the row's scratch directory.\n# A hold row starts one child in a new session. The child leads a single-member process group;\n# the row's signals reach only that group, and the recorder kills and reaps the child at\n# the row's end. In a hold row `<pid>` is that child's pid, `<pid+1>` the next number and `<start>`\n# the start time the row's table gives the child.\n# The script lists the running members in the order the directory gives its entries, which the\n# filesystem decides; the recorder sorts that list, and it is the one value it reorders.\nimport argparse, contextlib, importlib.util, io, json, os, platform, shutil, signal, subprocess, sys, tempfile\nfrom pathlib import Path\n\nCOMMIT, DOCUMENT = sys.argv[1], sys.argv[2]\nLOADED = [\"scripts/hardware-lane.py\", \"scripts/select-tests.py\", \"scripts/reproduce-test.py\"]\nBOOT = \"0123abcd-0000-4000-8000-00000000beef\"\nSTART = 4321\n\n\ndef git(*words):\n    return subprocess.run([\"git\", \"--no-replace-objects\", *words], capture_output=True, check=True).stdout\n\n\nif git(\"rev-parse\", \"--verify\", COMMIT + \"^{commit}\").decode().strip() != COMMIT:\n    raise SystemExit(\"the commit is given by its full name\")\nTOP = os.path.realpath(tempfile.mkdtemp(prefix=\"stop-recorder-\"))\nos.makedirs(os.path.join(TOP, \"scripts\"))\nfor path in LOADED:\n    with open(os.path.join(TOP, path), \"xb\") as out:\n        out.write(git(\"cat-file\", \"blob\", f\"{COMMIT}:{path}\"))\nspec = importlib.util.spec_from_file_location(\"lane\", os.path.join(TOP, \"scripts/hardware-lane.py\"))\nlane = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(lane)\n\n\ndef scratch(readable=True):\n    \"\"\"A fresh directory whose boot identity is BOOT, or absent; the lane reads it from here on.\"\"\"\n    directory = os.path.realpath(tempfile.mkdtemp(prefix=\"stop-row-\", dir=TOP))\n    lane.BOOT_ID = os.path.join(directory, \"boot_id\" if readable else \"no-boot\")\n    if readable:\n        Path(lane.BOOT_ID).write_text(BOOT + \"\\n\")\n    return directory\n\n\ndef table(proc):\n    lane.group_running.__defaults__ = (Path(proc),)\n    lane.group_members.__defaults__ = (Path(proc),)\n\n\ndef listing(directory):\n    if not os.path.isdir(directory):\n        return None\n    return {name: (Path(directory) / name).read_text(encoding=\"utf-8\") for name in sorted(os.listdir(directory))}\n\n\ndef placed(value, words):\n    \"\"\"`value` with each path or number of `words` written as its placeholder.\"\"\"\n    if isinstance(value, str):\n        for word, placeholder in words:\n            value = value.replace(word, placeholder)\n        return value\n    if isinstance(value, list):\n        return [placed(item, words) for item in value]\n    if isinstance(value, dict):\n        return {placed(key, words): placed(item, words) for key, item in value.items()}\n    return value\n\n\ndef raised(error, words=()):\n    return {\"class\": type(error).__name__, \"text\": placed(str(error), words)}\n\n\nMARKERS = [\n    (\"4242\", {\"pgid\": 4242, \"members\": {\"4242\": 5000, \"4243\": 5001, \"10\": 7}, \"episode\": \"e1\", \"profile\": \"p\",\n              \"role\": \"r\", \"case\": \"the::case\", \"custody\": \"running: process group 4242 started the::case\"}),\n    (\"4343\", {\"pgid\": 4343, \"members\": {}, \"episode\": \"\\u00e9pisode-1\", \"profile\": \"spdk-volume\", \"role\": \"owner\",\n              \"case\": \"the::c\\u00e4se \\u2603\", \"custody\": \"held: \\U0001f600 stopped\"}),\n    (\"starting-77\", {\"pgid\": None, \"supervisor\": 77, \"episode\": \"e1\", \"profile\": \"p\", \"role\": \"r\",\n                     \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\"}),\n    (\"supervisor-77\", {\"pgid\": None, \"supervisor\": 77, \"episode\": \"\\u00e9pisode-1\", \"profile\": \"spdk-volume\",\n                       \"role\": \"owner\", \"case\": \"the::c\\u00e4se \\u2603\", \"custody\": \"held: \\U0001f600 stopped\"}),\n    (\"killed-e1\", {\"pgid\": None, \"episode\": \"e1\", \"profile\": \"p\", \"role\": \"r\", \"case\": \"the::case\",\n                   \"custody\": \"the killed owner's host awaits the deployment owner's containment\"}),\n    (\"boot-member\", {\"boot\": \"kept\", \"pgid\": 1, \"Z\": [1, \"\\u0000\"], \"a\": {\"b\": None, \"A\": True}}),\n]\nmarkers = []\nfor name, record in MARKERS:\n    directory = os.path.join(scratch(), \"custody\", \"deep\")\n    lane.write_custody_marker(directory, name, **record)\n    markers.append({\"name\": name, \"record\": record, \"files\": listing(directory)})\n\nrefused = []\nfor state in (\"absent\", \"malformed\", \"upper\"):\n    directory = scratch(readable=False)\n    lane.BOOT_ID = os.path.join(directory, \"boot_id\")\n    if state != \"absent\":\n        Path(lane.BOOT_ID).write_text({\"malformed\": \"not-a-boot-id\", \"upper\": BOOT.upper()}[state] + \"\\n\")\n    custody = os.path.join(directory, \"custody\")\n    try:\n        lane.write_custody_marker(custody, \"4343\", pgid=4343, custody=\"held\")\n        raise SystemExit(f\"{state}: the marker was written\")\n    except OSError as error:\n        refused.append({\"boot\": state, \"error\": str(error).replace(lane.BOOT_ID, \"<boot>\"),\n                        \"made\": os.path.exists(custody)})\n\nLOST = {\"readable\": True, \"label\": \"p/r\\u00e9le/x\", \"supervisor\": 4242, \"episode\": \"e1\",\n        \"custody\": \"unknown; its supervisor died by signal 9\"}\nSOLO = {\"readable\": True, \"supervisor\": 9, \"episode\": \"e2\", \"custody\": \"c\"}\nDEAD = [\n    {\"sentinel\": \"absent\", \"content\": None, **LOST},\n    {\"sentinel\": \"no JSON\", \"content\": b\"not json\", **LOST},\n    {\"sentinel\": \"no UTF-8\", \"content\": b'{\"case\": \"\\xff\"}', **LOST},\n    {\"sentinel\": \"an array\", \"content\": b\"[1]\", **LOST},\n    {\"sentinel\": \"a text\", \"content\": b'\"the::case\"', **LOST},\n    {\"sentinel\": \"no case\", \"content\": b\"{}\", **LOST},\n    {\"sentinel\": \"a number case\", \"content\": b'{\"case\": 7}', **LOST},\n    {\"sentinel\": \"a null case\", \"content\": b'{\"case\": null}', **LOST},\n    {\"sentinel\": \"a text case\", \"content\": '{\"case\": \"the::c\\u00e4se\"}'.encode(), **LOST},\n    {\"sentinel\": \"a repeated case\", \"content\": b'{\"case\": \"first\", \"case\": \"second\"}', **LOST},\n    {\"sentinel\": \"a text case\", \"content\": '{\"case\": \"the::c\\u00e4se\"}'.encode(), **LOST, \"readable\": False},\n    {\"sentinel\": \"absent\", \"content\": None, \"label\": \"solo\", **SOLO},\n    {\"sentinel\": \"absent\", \"content\": None, \"label\": \"p/\", **SOLO},\n]\ndead = []\nfor row in DEAD:\n    directory = scratch(row[\"readable\"])\n    custody = os.path.join(directory, \"custody\")\n    os.mkdir(custody)\n    if row[\"content\"] is not None:\n        (Path(custody) / f\"starting-{row['supervisor']}.json\").write_bytes(row[\"content\"])\n    printed = io.StringIO()\n    with contextlib.redirect_stdout(printed):\n        lane.mark_dead_supervisor(custody, row[\"label\"], row[\"supervisor\"], row[\"episode\"], row[\"custody\"])\n    words = [(custody, \"<custody>\"), (lane.BOOT_ID, \"<boot>\")]\n    dead.append({\"sentinel\": row[\"sentinel\"], \"content\": row[\"content\"] and row[\"content\"].hex(),\n                 \"readable\": row[\"readable\"], \"label\": row[\"label\"], \"supervisor\": row[\"supervisor\"],\n                 \"episode\": row[\"episode\"], \"custody\": row[\"custody\"],\n                 \"printed\": placed(printed.getvalue(), words), \"files\": listing(custody)})\n\n\ndef laid(proc, tree, raw):\n    \"\"\"Writes the process table `proc`: for each `[pid, states, pgid]` of `tree` a record of six fields behind\n    the command in the first state with one task record a state, the first under the member's own pid and each\n    next one hundred higher, or for no state a record of two fields; then each record of `raw` as its bytes.\"\"\"\n    os.makedirs(os.path.join(proc, \"self\"))\n    for pid, states, pgid in tree:\n        entry = os.path.join(proc, str(pid))\n        if not states:\n            os.makedirs(entry)\n            Path(entry, \"stat\").write_text(f\"{pid} (kes trike) R 1\\n\")\n            continue\n        os.makedirs(os.path.join(entry, \"task\"))\n        Path(entry, \"stat\").write_text(f\"{pid} (kestrike) {states[0]} 1 {pgid} {pgid} 0 -1\\n\")\n        for n, state in enumerate(states):\n            task = os.path.join(entry, \"task\", str(pid + 100 * n))\n            os.mkdir(task)\n            Path(task, \"stat\").write_text(f\"{pid + 100 * n} (kestrike) {state} 1 {pgid} {pgid} 0 -1\\n\")\n    for pid, record in raw.items():\n        os.makedirs(os.path.join(proc, pid))\n        Path(proc, pid, \"stat\").write_bytes(bytes.fromhex(record))\n\n\nSTOPPED = [[300, [\"T\", \"T\"], 300], [301, [\"T\", \"R\"], 300], [302, [\"Z\"], 300], [400, [\"R\"], 400]]\nMIXED = [[10, [\"S\"], 7], [9, [\"t\"], 7], [100, [\"D\"], 7], [8, [\"X\", \"R\"], 7], [11, [], 7]]\nRUNNING = [\n    {\"tree\": STOPPED, \"pgid\": 300},\n    {\"tree\": STOPPED, \"pgid\": 400},\n    {\"tree\": STOPPED, \"pgid\": 500},\n    {\"tree\": MIXED, \"pgid\": 7},\n    {\"tree\": MIXED, \"pgid\": 500},\n    {\"tree\": MIXED, \"raw\": {\"12\": b\"12 (k) R 1 x\\n\".hex()}, \"pgid\": 7},\n    {\"tree\": MIXED, \"raw\": {\"12\": b\"12 (x) R 1 7 \\xff\\n\".hex()}, \"pgid\": 7},\n    {\"tree\": [], \"table\": \"absent\", \"pgid\": 7},\n]\nrunning = []\nfor given in RUNNING:\n    row = {\"raw\": {}, \"table\": \"present\", **given}\n    proc = os.path.join(scratch(), \"proc\")\n    if row[\"table\"] == \"present\":\n        laid(proc, row[\"tree\"], row[\"raw\"])\n    try:\n        outcome = {\"running\": sorted(lane.group_running(row[\"pgid\"], Path(proc))), \"raises\": None}\n    except Exception as error:\n        outcome = {\"running\": None, \"raises\": raised(error, [(proc, \"<proc>\")])}\n    running.append({\"tree\": row[\"tree\"], \"raw\": row[\"raw\"], \"table\": row[\"table\"], \"pgid\": row[\"pgid\"], **outcome})\n\n\ndef holder(directory):\n    \"\"\"A lane with the four values and the two records that mark_custody and hold read and write.\"\"\"\n    self = lane.Lane.__new__(lane.Lane)\n    self.args = argparse.Namespace(custody=os.path.join(directory, \"custody\"), episode=\"proof\",\n                                   profile=\"spdk-volume\", role=\"owner\")\n    self.receipt = {\"hardware\": {\"first_failure\": None}}\n    self.held = []\n    return self\n\n\nGROUP = 1 << 22\nSTARTED = f\"running: process group {GROUP} started the::case\"\nCUSTODY = [\n    {\"name\": \"the entry's custody\", \"given\": {\"id\": \"the::case\", \"custody\": \"held: x\"}},\n    {\"name\": \"a custody of the caller's\", \"custody\": STARTED, \"given\": {\"id\": \"the::case\"}},\n    {\"name\": \"no boot identity under the entry's custody\", \"readable\": False,\n     \"given\": {\"id\": \"the::case\", \"custody\": \"held: x\"}},\n    {\"name\": \"no boot identity under a custody of the caller's\", \"readable\": False, \"custody\": STARTED,\n     \"given\": {\"id\": \"the::case\"}},\n    {\"name\": \"an entry with no custody and none of the caller's\", \"given\": {\"id\": \"the::case\"}},\n    {\"name\": \"an entry with no id\", \"given\": {\"custody\": \"held: x\"}},\n    {\"name\": \"no boot identity under an entry's custody that is a number\", \"readable\": False,\n     \"given\": {\"id\": \"the::case\", \"custody\": 7}},\n    {\"name\": \"an entry with no id beside a table that cannot be listed\", \"table\": \"absent\", \"custody\": \"held: y\",\n     \"given\": {}},\n]\ncustody = []\nfor given in CUSTODY:\n    row = {\"readable\": True, \"table\": \"empty\", \"custody\": None, **given}\n    directory = scratch(row[\"readable\"])\n    proc = os.path.join(directory, \"proc\")\n    if row[\"table\"] == \"empty\":\n        os.mkdir(proc)\n    table(proc)\n    self, entry = holder(directory), json.loads(json.dumps(row[\"given\"]))\n    words = [(self.args.custody, \"<custody>\"), (lane.BOOT_ID, \"<boot>\"), (proc, \"<proc>\")]\n    try:\n        outcome = {\"returned\": self.mark_custody(GROUP, entry, row[\"custody\"]), \"raises\": None}\n    except Exception as error:\n        outcome = {\"returned\": None, \"raises\": raised(error, words)}\n    custody.append({\"name\": row[\"name\"], \"readable\": row[\"readable\"], \"table\": row[\"table\"],\n                    \"custody\": row[\"custody\"], \"given\": row[\"given\"], **outcome, \"entry\": placed(entry, words),\n                    \"failure\": placed(self.section[\"first_failure\"], words), \"files\": listing(self.args.custody)})\n\n\ndef full(proc, pid, state, group, start):\n    \"\"\"A record of 21 fields behind the command, with `group` as field 5 and `start` as field 22, at the\n    member's own name and as its one task.\"\"\"\n    fields = [state, \"1\", str(group), *[\"0\"] * 16, str(start), \"0\"]\n    task = os.path.join(proc, str(pid), \"task\", str(pid))\n    os.makedirs(task)\n    for directory in (task, os.path.join(proc, str(pid))):\n        Path(directory, \"stat\").write_text(f\"{pid} (sleep) {' '.join(fields)}\\n\")\n\n\ndef child(program):\n    \"\"\"A child that leads a new session, whose pid and the next number occur in no fixed text of a row.\"\"\"\n    while True:\n        process = subprocess.Popen(program, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,\n                                   stderr=subprocess.DEVNULL, start_new_session=True)\n        numbers = (str(process.pid), str(process.pid + 1))\n        if not any(number in fixed for number in numbers for fixed in (BOOT, str(START), \"10.0\", \"600\")):\n            return process\n        ended(process)\n\n\ndef ended(process):\n    if process.poll() is None:\n        os.killpg(process.pid, signal.SIGKILL)\n    process.wait()\n\n\nSLEEP, CASE = [\"/bin/sleep\", \"600\"], {\"id\": \"the::case\"}\nHOLD = [\n    {\"outcome\": \"held\", \"table\": \"stopped\"},\n    {\"outcome\": \"unknown\", \"table\": \"runner\"},\n    {\"outcome\": \"gone\", \"table\": \"ended\", \"program\": [\"/bin/true\"]},\n    {\"outcome\": \"an entry with no id\", \"table\": \"stopped\", \"given\": {}},\n    {\"outcome\": \"a group field that is no integer\", \"table\": \"no integer\"},\n    {\"outcome\": \"a table that cannot be listed\", \"table\": \"absent\"},\n]\nhold = []\nfor given in HOLD:\n    row = {\"program\": SLEEP, \"given\": CASE, **given}\n    directory = scratch()\n    proc = os.path.join(directory, \"proc\")\n    process = child(row[\"program\"])\n    pid = process.pid\n    if row[\"table\"] == \"ended\":\n        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)\n    if row[\"table\"] != \"absent\":\n        full(proc, pid, \"Z\" if row[\"table\"] == \"ended\" else \"T\", pid, START)\n    if row[\"table\"] == \"runner\":\n        laid(os.path.join(directory, \"beside\"), [[pid + 1, [\"R\"], pid]], {})\n        os.rename(os.path.join(directory, \"beside\", str(pid + 1)), os.path.join(proc, str(pid + 1)))\n    if row[\"table\"] == \"no integer\":\n        os.mkdir(os.path.join(proc, str(pid + 1)))\n        Path(proc, str(pid + 1), \"stat\").write_text(f\"{pid + 1} (k) R 1 x\\n\")\n    table(proc)\n    self, entry = holder(directory), json.loads(json.dumps(row[\"given\"]))\n    words = [(self.args.custody, \"<custody>\"), (lane.BOOT_ID, \"<boot>\"), (proc, \"<proc>\"),\n             (str(pid + 1), \"<pid+1>\"), (str(pid), \"<pid>\"), (f'\"<pid>\": {START}', '\"<pid>\": <start>')]\n    try:\n        self.hold(entry, process)\n        raises = None\n    except Exception as error:\n        raises = raised(error, words)\n    finally:\n        ended(process)\n    hold.append({\"outcome\": row[\"outcome\"], \"table\": row[\"table\"], \"program\": row[\"program\"], \"given\": row[\"given\"],\n                 \"entry\": placed(entry, words), \"held\": placed([[str(group), text] for group, text in self.held], words),\n                 \"files\": placed(listing(self.args.custody), words), \"raises\": raises})\n\nshutil.rmtree(TOP)\nwith open(__file__, encoding=\"utf-8\") as source:\n    RECORDER = source.read()\nrecorded = {\n    \"commit\": COMMIT,\n    \"interpreter\": \".\".join(map(str, sys.version_info[:3])),\n    \"machine\": platform.machine(),\n    \"command\": f\"python3 -I -B <recorder> {COMMIT} {DOCUMENT}\",\n    \"blobs\": {path: git(\"rev-parse\", \"--verify\", f\"{COMMIT}:{path}\").decode().strip() for path in LOADED},\n    \"recorder\": RECORDER,\n    \"in_source\": {\n        \"a_refused_stop_passes_over_a_missing_group_and_names_every_other_error\":\n            \"the sentence of a SIGSTOP that the kernel refuses for another reason than a missing group: the \"\n            \"recorder signals the group of a child it started, which the kernel lets it signal\",\n        \"raised_as\": \"the tool's error for each class of exception a row records: the script raises an interpreter \"\n                  \"exception there, and the tool names the record, the field or the entry's member\",\n    },\n}\ndocument = {\"recorded\": recorded, \"markers\": markers, \"refused\": refused, \"dead\": dead, \"running\": running,\n            \"custody\": custody, \"hold\": hold}\ntext = json.dumps(document, indent=1, ensure_ascii=False) + \"\\n\"\nwith tempfile.NamedTemporaryFile(\"w\", encoding=\"utf-8\", dir=os.path.dirname(DOCUMENT) or \".\", delete=False) as out:\n    out.write(text)\nos.chmod(out.name, os.stat(DOCUMENT).st_mode & 0o7777)\nos.replace(out.name, DOCUMENT)\n",
+  "in_source": {
+   "a_refused_stop_passes_over_a_missing_group_and_names_every_other_error": "the sentence of a SIGSTOP that the kernel refuses for another reason than a missing group: the recorder signals the group of a child it started, which the kernel lets it signal",
+   "raised_as": "the tool's error for each class of exception a row records: the script raises an interpreter exception there, and the tool names the record, the field or the entry's member"
+  }
  },
  "markers": [
   {
@@ -324,10 +335,13 @@
      400
     ]
    ],
+   "raw": {},
+   "table": "present",
    "pgid": 300,
    "running": [
     301
-   ]
+   ],
+   "raises": null
   },
   {
    "tree": [
@@ -362,10 +376,13 @@
      400
     ]
    ],
+   "raw": {},
+   "table": "present",
    "pgid": 400,
    "running": [
     400
-   ]
+   ],
+   "raises": null
   },
   {
    "tree": [
@@ -400,8 +417,11 @@
      400
     ]
    ],
+   "raw": {},
+   "table": "present",
    "pgid": 500,
-   "running": []
+   "running": [],
+   "raises": null
   },
   {
    "tree": [
@@ -440,12 +460,15 @@
      7
     ]
    ],
+   "raw": {},
+   "table": "present",
    "pgid": 7,
    "running": [
+    8,
     10,
-    100,
-    8
-   ]
+    100
+   ],
+   "raises": null
   },
   {
    "tree": [
@@ -484,15 +507,132 @@
      7
     ]
    ],
+   "raw": {},
+   "table": "present",
    "pgid": 500,
-   "running": []
+   "running": [],
+   "raises": null
+  },
+  {
+   "tree": [
+    [
+     10,
+     [
+      "S"
+     ],
+     7
+    ],
+    [
+     9,
+     [
+      "t"
+     ],
+     7
+    ],
+    [
+     100,
+     [
+      "D"
+     ],
+     7
+    ],
+    [
+     8,
+     [
+      "X",
+      "R"
+     ],
+     7
+    ],
+    [
+     11,
+     [],
+     7
+    ]
+   ],
+   "raw": {
+    "12": "313220286b292052203120780a"
+   },
+   "table": "present",
+   "pgid": 7,
+   "running": null,
+   "raises": {
+    "class": "ValueError",
+    "text": "invalid literal for int() with base 10: 'x'"
+   }
+  },
+  {
+   "tree": [
+    [
+     10,
+     [
+      "S"
+     ],
+     7
+    ],
+    [
+     9,
+     [
+      "t"
+     ],
+     7
+    ],
+    [
+     100,
+     [
+      "D"
+     ],
+     7
+    ],
+    [
+     8,
+     [
+      "X",
+      "R"
+     ],
+     7
+    ],
+    [
+     11,
+     [],
+     7
+    ]
+   ],
+   "raw": {
+    "12": "31322028782920522031203720ff0a"
+   },
+   "table": "present",
+   "pgid": 7,
+   "running": null,
+   "raises": {
+    "class": "UnicodeDecodeError",
+    "text": "'utf-8' codec can't decode byte 0xff in position 13: invalid start byte"
+   }
+  },
+  {
+   "tree": [],
+   "raw": {},
+   "table": "absent",
+   "pgid": 7,
+   "running": null,
+   "raises": {
+    "class": "FileNotFoundError",
+    "text": "[Errno 2] No such file or directory: '<proc>'"
+   }
   }
  ],
  "custody": [
   {
+   "name": "the entry's custody",
    "readable": true,
+   "table": "empty",
    "custody": null,
+   "given": {
+    "id": "the::case",
+    "custody": "held: x"
+   },
    "returned": true,
+   "raises": null,
    "entry": {
     "id": "the::case",
     "custody": "held: x"
@@ -503,9 +643,15 @@
    }
   },
   {
+   "name": "a custody of the caller's",
    "readable": true,
+   "table": "empty",
    "custody": "running: process group 4194304 started the::case",
+   "given": {
+    "id": "the::case"
+   },
    "returned": true,
+   "raises": null,
    "entry": {
     "id": "the::case"
    },
@@ -515,9 +661,16 @@
    }
   },
   {
+   "name": "no boot identity under the entry's custody",
    "readable": false,
+   "table": "empty",
    "custody": null,
+   "given": {
+    "id": "the::case",
+    "custody": "held: x"
+   },
    "returned": false,
+   "raises": null,
    "entry": {
     "id": "the::case",
     "custody": "held: x; its marker could not be written under <custody> (the boot identity at <boot> is unreadable, so no custody marker can be written), so take this host offline"
@@ -526,19 +679,107 @@
    "files": null
   },
   {
+   "name": "no boot identity under a custody of the caller's",
    "readable": false,
+   "table": "empty",
    "custody": "running: process group 4194304 started the::case",
+   "given": {
+    "id": "the::case"
+   },
    "returned": false,
+   "raises": null,
    "entry": {
     "id": "the::case"
    },
    "failure": "the::case's custody marker could not be written under <custody>: the boot identity at <boot> is unreadable, so no custody marker can be written",
+   "files": null
+  },
+  {
+   "name": "an entry with no custody and none of the caller's",
+   "readable": true,
+   "table": "empty",
+   "custody": null,
+   "given": {
+    "id": "the::case"
+   },
+   "returned": null,
+   "raises": {
+    "class": "KeyError",
+    "text": "'custody'"
+   },
+   "entry": {
+    "id": "the::case"
+   },
+   "failure": null,
+   "files": null
+  },
+  {
+   "name": "an entry with no id",
+   "readable": true,
+   "table": "empty",
+   "custody": null,
+   "given": {
+    "custody": "held: x"
+   },
+   "returned": null,
+   "raises": {
+    "class": "KeyError",
+    "text": "'id'"
+   },
+   "entry": {
+    "custody": "held: x"
+   },
+   "failure": null,
+   "files": null
+  },
+  {
+   "name": "no boot identity under an entry's custody that is a number",
+   "readable": false,
+   "table": "empty",
+   "custody": null,
+   "given": {
+    "id": "the::case",
+    "custody": 7
+   },
+   "returned": null,
+   "raises": {
+    "class": "TypeError",
+    "text": "unsupported operand type(s) for +=: 'int' and 'str'"
+   },
+   "entry": {
+    "id": "the::case",
+    "custody": 7
+   },
+   "failure": null,
+   "files": null
+  },
+  {
+   "name": "an entry with no id beside a table that cannot be listed",
+   "readable": true,
+   "table": "absent",
+   "custody": "held: y",
+   "given": {},
+   "returned": null,
+   "raises": {
+    "class": "KeyError",
+    "text": "'id'"
+   },
+   "entry": {},
+   "failure": null,
    "files": null
   }
  ],
  "hold": [
   {
    "outcome": "held",
+   "table": "stopped",
+   "program": [
+    "/bin/sleep",
+    "600"
+   ],
+   "given": {
+    "id": "the::case"
+   },
    "entry": {
     "id": "the::case",
     "stopped": "every member stopped before custody was reported",
@@ -552,10 +793,19 @@
    ],
    "files": {
     "<pid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"held: process group <pid> stopped until an operator contains it\", \"episode\": \"proof\", \"members\": {\"<pid>\": <start>}, \"pgid\": <pid>, \"profile\": \"spdk-volume\", \"role\": \"owner\"}\n"
-   }
+   },
+   "raises": null
   },
   {
    "outcome": "unknown",
+   "table": "runner",
+   "program": [
+    "/bin/sleep",
+    "600"
+   ],
+   "given": {
+    "id": "the::case"
+   },
    "entry": {
     "id": "the::case",
     "stopped": "members [<pid+1>] still running 10.0 s after SIGSTOP",
@@ -569,16 +819,84 @@
    ],
    "files": {
     "<pid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: members [<pid+1>] of process group <pid> still ran after SIGSTOP; the group is left for an operator\", \"episode\": \"proof\", \"members\": {\"<pid>\": <start>}, \"pgid\": <pid>, \"profile\": \"spdk-volume\", \"role\": \"owner\"}\n"
-   }
+   },
+   "raises": null
   },
   {
    "outcome": "gone",
+   "table": "ended",
+   "program": [
+    "/bin/true"
+   ],
+   "given": {
+    "id": "the::case"
+   },
    "entry": {
     "id": "the::case",
     "stopped": "every member stopped before custody was reported"
    },
    "held": [],
-   "files": {}
+   "files": null,
+   "raises": null
+  },
+  {
+   "outcome": "an entry with no id",
+   "table": "stopped",
+   "program": [
+    "/bin/sleep",
+    "600"
+   ],
+   "given": {},
+   "entry": {
+    "stopped": "every member stopped before custody was reported",
+    "custody": "held: process group <pid> stopped until an operator contains it"
+   },
+   "held": [],
+   "files": null,
+   "raises": {
+    "class": "KeyError",
+    "text": "'id'"
+   }
+  },
+  {
+   "outcome": "a group field that is no integer",
+   "table": "no integer",
+   "program": [
+    "/bin/sleep",
+    "600"
+   ],
+   "given": {
+    "id": "the::case"
+   },
+   "entry": {
+    "id": "the::case"
+   },
+   "held": [],
+   "files": null,
+   "raises": {
+    "class": "ValueError",
+    "text": "invalid literal for int() with base 10: 'x'"
+   }
+  },
+  {
+   "outcome": "a table that cannot be listed",
+   "table": "absent",
+   "program": [
+    "/bin/sleep",
+    "600"
+   ],
+   "given": {
+    "id": "the::case"
+   },
+   "entry": {
+    "id": "the::case"
+   },
+   "held": [],
+   "files": null,
+   "raises": {
+    "class": "FileNotFoundError",
+    "text": "[Errno 2] No such file or directory: '<proc>'"
+   }
   }
  ]
 }

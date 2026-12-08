@@ -3,6 +3,12 @@
 //! of a group of its own, with its streams on the null device and SIGKILL as its parent-death signal,
 //! and holds it in a guard that kills that group and reaps the child on return and on unwinding while
 //! the child is still unreaped.
+//!
+//! The families `running`, `custody` and `hold` of `stop_recorded.json` hold what the lane script gave
+//! on the same tables, entries and children; the document's `recorded` member names the commit and
+//! the blob of each file the recorder loaded, and holds the recorder's program. A change that departs
+//! by intent from a rule the recorded script held removes the rows that rule decides in the same
+//! change and names them there with its reason; the repository's history keeps the rows.
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -18,8 +24,11 @@ use super::{
     Custody, Leader, Marked, StopError, dumping, group_alive, group_dumping, group_running,
     refused, stop_proved, stopped,
 };
-use crate::hardware_host::marker::tests::{boot, files, listing, parsed, recorded, rows, text};
+use crate::hardware_host::marker::tests::{
+    boot, decoded, files, listing, parsed, recorded, rows, text,
+};
 use crate::hardware_host::probe::{alone, chosen, finished, sigchld};
+use crate::hardware_host::registry::tests::recording;
 use crate::hardware_host::{Clocks, CustodyError, POLL};
 use crate::host_stop::{Interrupted, Record, Signal};
 use crate::json::{Integer, Object, Value};
@@ -180,27 +189,121 @@ fn recorded_tree(proc: &Path, tree: &Value) {
     }
 }
 
+fn member<'a>(row: &'a Object, name: &str) -> &'a Value {
+    row.get(name)
+        .unwrap_or_else(|| panic!("the row holds no {name}"))
+}
+
+/// `raised` is the class and the message of the exception a row records, or `None` for a null
+/// `raises`.
+fn raised(row: &Object) -> Option<(String, String)> {
+    match member(row, "raises") {
+        Value::Null => None,
+        Value::Object(raises) => Some((text(raises, "class"), text(raises, "text"))),
+        other => panic!("the row's raises is an object or null, not {other:?}"),
+    }
+}
+
+/// `raised_as` says whether `error` is the tool's error where the script raises an exception of
+/// `class` with the message `said`: a `KeyError` names the entry's absent member, a `TypeError` the
+/// entry's `custody` of another kind than text, a `ValueError` the field that reads as no integer, a
+/// `FileNotFoundError` the table that cannot be listed, and a `UnicodeDecodeError` the record that is
+/// no UTF-8.
+fn raised_as(class: &str, said: &str, error: &StopError) -> bool {
+    match (class, said, error) {
+        ("KeyError", "'custody'", StopError::Entry(member)) => *member == "custody",
+        ("KeyError", "'id'", StopError::Entry(member)) => *member == "id",
+        ("TypeError", _, StopError::Entry(member)) => *member == "custody",
+        ("ValueError", said, StopError::Processes(CustodyError::Number(field))) => {
+            let literal = format!("invalid literal for int() with base 10: {}", field.repr());
+            said == literal
+        }
+        ("FileNotFoundError", _, StopError::Processes(CustodyError::Processes(error))) => {
+            error.kind() == io::ErrorKind::NotFound
+        }
+        ("UnicodeDecodeError", _, StopError::Processes(CustodyError::Undecodable(_))) => true,
+        _ => false,
+    }
+}
+
+/// The families of the document behind its head, each with the count of its rows.
+const FAMILIES: [(&str, usize); 6] = [
+    ("markers", 6),
+    ("refused", 3),
+    ("dead", 13),
+    ("running", 8),
+    ("custody", 8),
+    ("hold", 6),
+];
+
 #[test]
-fn every_recorded_tree_lists_the_script_s_running_members_by_ascending_pid() {
+fn the_document_names_its_recording_and_holds_each_family_s_rows() {
+    let document = recorded();
+    let in_source = [
+        "a_refused_stop_passes_over_a_missing_group_and_names_every_other_error",
+        "raised_as",
+    ];
+    recording(member(&document, "recorded"), &in_source).expect("the head holds");
+    let families: Vec<(String, usize)> = document
+        .iter()
+        .skip(1)
+        .map(|(name, _)| {
+            let name = name.to_str().expect("UTF-8").to_owned();
+            let count = rows(&document, &name).len();
+            (name, count)
+        })
+        .collect();
+    let expected: Vec<(String, usize)> = FAMILIES
+        .iter()
+        .map(|(name, count)| ((*name).to_owned(), *count))
+        .collect();
+    assert_eq!(families, expected);
+}
+
+#[test]
+fn every_recorded_tree_lists_the_script_s_running_members_or_gives_its_refusal() {
     let document = recorded();
     let running = rows(&document, "running");
-    assert_eq!(running.len(), 5);
+    assert_eq!(running.len(), 8);
+    let mut refused = 0;
     for (at, row) in running.iter().enumerate() {
         let scratch = Scratch::new("stop-running");
         let proc = scratch.0.join(format!("proc-{at}"));
-        recorded_tree(&proc, row.get("tree").expect("a tree"));
-        let pgid = small(row.get("pgid").expect("a group"));
-        let Some(Value::Array(listed)) = row.get("running") else {
-            panic!("the row lists its running members");
-        };
-        let mut expected: Vec<u32> = listed.iter().map(small).collect();
-        expected.sort_unstable();
-        assert_eq!(
-            group_running(pgid, &proc).expect("read"),
-            integers(&expected),
-            "row {at}"
-        );
+        match text(row, "table").as_str() {
+            "present" => {
+                recorded_tree(&proc, member(row, "tree"));
+                let Value::Object(raw) = member(row, "raw") else {
+                    panic!("the raw records are an object");
+                };
+                for (pid, _) in raw.iter() {
+                    let pid = pid.to_str().expect("UTF-8");
+                    fs::create_dir(proc.join(pid)).expect("made");
+                    fs::write(proc.join(pid).join("stat"), decoded(&text(raw, pid)))
+                        .expect("written");
+                }
+            }
+            "absent" => {}
+            other => panic!("row {at}: no table {other}"),
+        }
+        let pgid = small(member(row, "pgid"));
+        match (
+            member(row, "running"),
+            raised(row),
+            group_running(pgid, &proc),
+        ) {
+            (Value::Array(listed), None, Ok(found)) => {
+                let listed: Vec<u32> = listed.iter().map(small).collect();
+                assert_eq!(found, integers(&listed), "row {at}");
+            }
+            (Value::Null, Some((class, said)), Err(error)) => {
+                refused += 1;
+                let error = StopError::Processes(error);
+                assert!(raised_as(&class, &said, &error), "row {at}: {error:?}");
+            }
+            other => panic!("row {at}: {other:?}"),
+        }
     }
+    assert_eq!(refused, 3);
 }
 
 #[test]
@@ -563,17 +666,24 @@ fn case(custody: Option<&str>) -> Object {
 }
 
 #[test]
-fn every_recorded_custody_row_writes_the_script_s_marker_or_its_sentences() {
+fn every_recorded_custody_row_writes_the_script_s_marker_or_its_sentences_or_gives_its_refusal() {
     let document = recorded();
     let marked = rows(&document, "custody");
-    assert_eq!(marked.len(), 4);
+    assert_eq!(marked.len(), 8);
+    let mut refused = 0;
     for row in marked {
+        let name = text(&row, "name");
         let scratch = Scratch::new("stop-custody");
         let proc = scratch.0.join("proc");
-        fs::create_dir(&proc).expect("an empty table");
-        let boot = match row.get("readable") {
-            Some(Value::Bool(true)) => boot(&scratch),
-            _ => scratch.0.join("no-boot"),
+        match text(&row, "table").as_str() {
+            "empty" => fs::create_dir(&proc).expect("an empty table"),
+            "absent" => {}
+            other => panic!("{name}: no table {other}"),
+        }
+        let boot = match member(&row, "readable") {
+            Value::Bool(true) => boot(&scratch),
+            Value::Bool(false) => scratch.0.join("no-boot"),
+            other => panic!("{name}: readable is {other:?}"),
         };
         let held = custody(&scratch, &boot, &proc);
         let directory = scratch.0.join("custody");
@@ -581,41 +691,46 @@ fn every_recorded_custody_row_writes_the_script_s_marker_or_its_sentences() {
             directory.to_str().expect("UTF-8"),
             boot.to_str().expect("UTF-8"),
         );
-        let mut case = case(None);
-        if row.get("custody") == Some(&Value::Null) {
-            case.insert("custody", Value::String(Text::from("held: x")));
-        }
-        let given = match row.get("custody") {
-            Some(Value::String(given)) => Some(given.clone()),
-            _ => None,
+        let mut case = entry(&row, "given");
+        let given = match member(&row, "custody") {
+            Value::String(given) => Some(given.clone()),
+            Value::Null => None,
+            other => panic!("{name}: the custody is {other:?}"),
         };
-        let marked = held
-            .mark_custody(1 << 22, &mut case, given.as_ref())
-            .expect("marked");
-        let failure = match row.get("failure") {
-            Some(Value::String(failure)) => Some(
+        let marked = held.mark_custody(1 << 22, &mut case, given.as_ref());
+        let failure = match member(&row, "failure") {
+            Value::String(failure) => Some(Text::from(
                 failure
                     .to_str()
                     .expect("UTF-8")
                     .replace("<custody>", directory_text)
-                    .replace("<boot>", boot_text),
-            ),
-            _ => None,
+                    .replace("<boot>", boot_text)
+                    .as_str(),
+            )),
+            Value::Null => None,
+            other => panic!("{name}: the failure is {other:?}"),
         };
-        let expected = match (row.get("returned"), failure) {
-            (Some(Value::Bool(true)), _) => Marked::Written,
-            (_, Some(failure)) => Marked::Failed(Text::from(failure.as_str())),
-            _ => Marked::Noted,
-        };
-        assert_eq!(marked, expected);
+        match (member(&row, "returned"), failure, raised(&row), marked) {
+            (Value::Bool(true), None, None, Ok(Marked::Written))
+            | (Value::Bool(false), None, None, Ok(Marked::Noted)) => {}
+            (Value::Bool(false), Some(failure), None, Ok(Marked::Failed(found))) => {
+                assert_eq!(found, failure, "{name}");
+            }
+            (Value::Null, None, Some((class, said)), Err(error)) => {
+                refused += 1;
+                assert!(raised_as(&class, &said, &error), "{name}: {error:?}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
         let recorded = replaced(
             &replaced(&entry(&row, "entry"), "<custody>", directory_text),
             "<boot>",
             boot_text,
         );
-        assert_eq!(case, recorded);
-        assert_eq!(listing(&directory), files(&row, directory_text));
+        assert_eq!(case, recorded, "{name}");
+        assert_eq!(listing(&directory), files(&row, directory_text), "{name}");
     }
+    assert_eq!(refused, 4);
 }
 
 #[test]
@@ -801,10 +916,11 @@ fn held_as_recorded(
 ) {
     let document = recorded();
     let row = hold_row(&document, outcome);
+    assert_eq!(raised(&row), None, "{outcome} is no refusal");
     let pid = child.id();
     let boot = boot(scratch);
     let directory = scratch.0.join("custody");
-    let (mut case, mut held) = (case(None), Vec::new());
+    let (mut case, mut held) = (entry(&row, "given"), Vec::new());
     let leader = Leader::new(child).expect("the child leads its group");
     custody(scratch, &boot, proc)
         .hold(&leader, &mut case, &mut held, clocks)
@@ -831,16 +947,73 @@ fn held_as_recorded(
         })
         .collect();
     assert_eq!(held, recorded_held, "the held list of {outcome}");
-    let files: std::collections::BTreeMap<String, String> = files(&row, "")
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(name, body)| (masked(&name, pid, START), masked(&body, pid, START)))
-        .collect();
-    assert_eq!(
-        listing(&directory).unwrap_or_default(),
-        files,
-        "the marker of {outcome}"
-    );
+    let files = files(&row, "").map(|files| {
+        files
+            .into_iter()
+            .map(|(name, body)| (masked(&name, pid, START), masked(&body, pid, START)))
+            .collect()
+    });
+    assert_eq!(listing(&directory), files, "the marker of {outcome}");
+}
+
+/// The outcomes of the `hold` rows in the document's order: three that return and three refusals.
+const HOLDS: [&str; 6] = [
+    "held",
+    "unknown",
+    "gone",
+    "an entry with no id",
+    "a group field that is no integer",
+    "a table that cannot be listed",
+];
+
+#[test]
+fn every_recorded_refusal_of_a_hold_leaves_the_script_s_entry_and_no_held_row() {
+    let document = recorded();
+    let rows = rows(&document, "hold");
+    let outcomes: Vec<String> = rows.iter().map(|row| text(row, "outcome")).collect();
+    assert_eq!(outcomes, HOLDS);
+    let mut refused = 0;
+    for row in &rows {
+        let Some((class, said)) = raised(row) else {
+            continue;
+        };
+        let outcome = text(row, "outcome");
+        let scratch = Scratch::new("stop-hold-refused");
+        let sleep = ["/bin/sleep", "600"].map(|word| Value::String(Text::from(word)));
+        assert_eq!(member(row, "program"), &Value::Array(sleep.to_vec()));
+        let child = started("/bin/sleep", &["600"], 0);
+        let pid = child.id();
+        let proc = scratch.0.join("proc");
+        match text(row, "table").as_str() {
+            "stopped" => full(&proc, pid, "T", pid, START),
+            "no integer" => {
+                full(&proc, pid, "T", pid, START);
+                let beside = proc.join((pid + 1).to_string());
+                fs::create_dir(&beside).expect("made");
+                fs::write(beside.join("stat"), format!("{} (k) R 1 x\n", pid + 1))
+                    .expect("written");
+            }
+            "absent" => {}
+            other => panic!("{outcome}: no table {other}"),
+        }
+        let (mut case, mut held) = (entry(row, "given"), Vec::new());
+        let leader = Leader::new(&child).expect("the child leads its group");
+        let failed = custody(&scratch, &boot(&scratch), &proc)
+            .hold(&leader, &mut case, &mut held, &mut Scripted::new(&[0]))
+            .expect_err("the hold is refused");
+        assert!(raised_as(&class, &said, &failed), "{outcome}: {failed:?}");
+        let expected = replaced(&entry(row, "entry"), "<pid>", &pid.to_string());
+        assert_eq!(case, expected, "the entry of {outcome}");
+        assert_eq!(member(row, "held"), &Value::Array(Vec::new()), "{outcome}");
+        assert!(held.is_empty(), "{outcome}: {held:?}");
+        assert_eq!(
+            listing(&scratch.0.join("custody")),
+            files(row, ""),
+            "the custody directory of {outcome}"
+        );
+        refused += 1;
+    }
+    assert_eq!(refused, 3);
 }
 
 fn groups(child: &Child) -> (libc::pid_t, libc::pid_t) {
