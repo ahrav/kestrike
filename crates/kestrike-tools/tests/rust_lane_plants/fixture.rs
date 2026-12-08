@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::json::{self, Value};
 
 use super::role::{RUN, expected_cache};
-use crate::pre_push_checks::push::{Run, top};
+use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
 use crate::rust_lane::Lane;
 use crate::rust_lane::fixture::{copy_with_cpu, git, git_env, stop_at};
@@ -17,7 +17,6 @@ use crate::rust_lane::scan::{field, string};
 use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree, child_access};
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, new_file};
 
-pub(super) const SOURCE: &str = "crates/kestrike/src/a";
 pub(super) const STORE: &str = "verification/plants";
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -73,30 +72,6 @@ impl Plants {
             campaign,
             store: store.clone(),
         };
-        for path in [
-            "scripts/verify-receipts.py",
-            "scripts/judge-rc11.py",
-            "scripts/test-inventory.json",
-        ] {
-            result.copy_tracked(path);
-        }
-        for (path, contents) in [
-            ("crates/kestrike/src/lib.rs", "mod a;\n"),
-            (
-                "crates/kestrike/src/a/mod.rs",
-                "mod serve_tests;\nmod owner;\n",
-            ),
-            (
-                "crates/kestrike/src/a/serve_tests.rs",
-                "#[test]\nfn one() {}\n",
-            ),
-            (
-                "crates/kestrike/src/a/owner.rs",
-                "#[cfg(test)]\nmod tests {\n    #[test]\n    fn two() {}\n}\n",
-            ),
-        ] {
-            result.write(path, contents);
-        }
         for (name, record) in store {
             result.write(&format!("{STORE}/{name}/plant.json"), &json::text(record));
             result.write(&format!("{STORE}/{name}/plant.patch"), "changed\n");
@@ -120,19 +95,6 @@ impl Plants {
     }
 
     #[track_caller]
-    pub(super) fn copy_tracked(&self, path: &str) {
-        let path = Path::new(path);
-        let (parent, leaf) = self.tree.parent(path, false).unwrap();
-        let bytes = fs::read(top().join(path)).unwrap();
-        parent.create(&leaf, &bytes).unwrap();
-        assert!(
-            parent.bytes(&leaf, EVIDENCE_LIMIT) == bytes,
-            "fixture copy of {} differs",
-            path.display()
-        );
-    }
-
-    #[track_caller]
     pub(super) fn write(&self, path: &str, text: &str) {
         let (parent, leaf) = self.tree.parent(Path::new(path), true).unwrap();
         parent.replace(&leaf, text.as_bytes()).unwrap();
@@ -142,17 +104,6 @@ impl Plants {
     pub(super) fn remove(&self, path: &str) {
         let (parent, leaf) = self.tree.parent(Path::new(path), false).unwrap();
         parent.remove(&leaf).unwrap();
-    }
-
-    #[track_caller]
-    pub(super) fn append(&self, path: &str, extra: &str) {
-        let (parent, leaf) = self.tree.parent(Path::new(path), true).unwrap();
-        let mut bytes = parent
-            .optional(&leaf, EVIDENCE_LIMIT)
-            .unwrap()
-            .unwrap_or_default();
-        bytes.extend_from_slice(extra.as_bytes());
-        parent.replace(&leaf, &bytes).unwrap();
     }
 
     pub(super) fn bind_role(&self, command: &mut Command) {
@@ -207,17 +158,6 @@ impl Plants {
             "{{\"commit\":\"{}\",\"sentence\":\"1 of {} plants at commit {}\",\"plants\":[{}],\"settings\":{{\"campaign_sha256\":\"{}\",\"plants\":{}}}}}",
             self.head, names.len(), self.head, records.join(","), "ab".repeat(32), json::text(&selection),
         )).unwrap()
-    }
-
-    pub(super) fn due(&self, base: &[&str]) -> Run {
-        let mut words = vec!["plants-due"];
-        words.extend_from_slice(base);
-        let mut command = self.lane.lane(&self.root, Path::new(SCRIPT), &words);
-        git_env(&mut command);
-        command
-            .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
-            .env_remove("STABLE");
-        self.lane.run(command)
     }
 
     #[track_caller]
