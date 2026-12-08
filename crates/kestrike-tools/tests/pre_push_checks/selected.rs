@@ -5,18 +5,16 @@ use std::fs;
 
 #[cfg(target_os = "linux")]
 use super::push::STUB;
-use super::push::{Fixture, ZERO};
+use super::push::{
+    Fixture, RECONCILE_FAILED, VERUS_INVENTORY, VERUS_PACKAGE, ZERO, reconcile_line,
+    verus_inventory,
+};
 #[cfg(target_os = "linux")]
 use super::push::{LINKS_ANSWERS, LINKS_REGISTRY};
 use super::sent::tracks_an_unrelated_root;
 
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
-const RECONCILE: &str = "judge-verus.py reconcile";
-const EVERY: [&str; 3] = [
-    "test-select-tests.py",
-    "verify-receipts.py admit",
-    RECONCILE,
-];
+const EVERY: [&str; 2] = SELECTION;
 
 fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
@@ -190,8 +188,20 @@ fn an_intake_row_change_runs_selection_checks() {
 fn a_verus_source_change_runs_reconciliation() {
     let fx = Fixture::new();
     let head = fx.commit(&[("crates/v.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
-    assert_eq!(fx.ran(), [RECONCILE]);
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(run.reconciled(&head), "{}", run.stderr);
+    assert!(run.stderr.contains(RECONCILE_FAILED), "{}", run.stderr);
+    let refusal =
+        "judge-verus: inventory source crates/v.rs changed since its digest was reviewed\n";
+    assert!(run.stderr.contains(refusal), "{}", run.stderr);
+    fx.clear();
+    let reviewed = fx.commit(&[(VERUS_INVENTORY, &verus_inventory(b"edited\n"))]);
+    let run = fx.push(&[(&reviewed, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), strings(&SELECTION));
+    assert!(run.reconciled(&reviewed), "{}", run.stderr);
 }
 
 /// A change to a file no check reads runs no check.
@@ -199,17 +209,21 @@ fn a_verus_source_change_runs_reconciliation() {
 fn an_unrelated_change_runs_no_check() {
     let fx = Fixture::new();
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(fx.ran().is_empty());
+    assert!(!run.reconciled(&head), "{}", run.stderr);
 }
 
 /// A new branch compares its tip with its merge base with `origin/main`.
 #[test]
 fn a_new_branch_compares_against_origin_main() {
     let fx = Fixture::new();
-    let head = fx.commit(&[("crates/v.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
-    assert_eq!(fx.ran(), [RECONCILE]);
+    let head = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
 /// A new branch in a clone without `origin/main` runs every check its tip holds.
@@ -219,8 +233,10 @@ fn a_new_branch_without_origin_main_runs_every_check() {
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), strings(&EVERY));
+    assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
 #[cfg(target_os = "linux")]
@@ -563,9 +579,11 @@ fn the_diff_covers_every_pushed_commit_not_only_the_tip() {
 #[test]
 fn an_unknown_remote_commit_compares_against_origin_main() {
     let fx = Fixture::new();
-    let head = fx.commit(&[("crates/v.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, &"2".repeat(40))]).code, Some(0));
-    assert_eq!(fx.ran(), [RECONCILE]);
+    let head = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
+    let run = fx.push(&[(&head, &"2".repeat(40))]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
 /// `ran_selection` pushes a commit of `crates/plain.rs` holding `text` over the base and asserts that the
@@ -597,41 +615,27 @@ fn a_judge_script_change_runs_selection_checks() {
 #[test]
 fn each_admission_input_runs_its_checks() {
     let fx = Fixture::new();
-    let with_reconcile: Vec<String> = strings(&SELECTION)
-        .into_iter()
-        .chain([RECONCILE.to_owned()])
-        .collect();
-    let cases: [(&str, &str, Vec<String>); 6] = [
-        (
-            "scripts/classify-atomics.py",
-            "x = 1\n",
-            strings(&SELECTION),
-        ),
-        ("tla/check.py", "x = 1\n", strings(&SELECTION)),
-        ("quint/check.py", "x = 1\n", strings(&SELECTION)),
+    let respelled = format!("{}\n", verus_inventory(b"v\n"));
+    let cases: [(&str, &str, bool); 6] = [
+        ("scripts/classify-atomics.py", "x = 1\n", false),
+        ("tla/check.py", "x = 1\n", false),
+        ("quint/check.py", "x = 1\n", false),
         (
             "verification/atomics/census.json",
             r#"{"surfaces": []}"#,
-            strings(&SELECTION),
+            false,
         ),
-        (
-            "verification/control-less.json",
-            "[]\n",
-            strings(&SELECTION),
-        ),
-        (
-            "verification/verus/inventory.json",
-            r#"{"sources": {"crates/v.rs": "e"}}"#,
-            with_reconcile,
-        ),
+        ("verification/control-less.json", "[]\n", false),
+        (VERUS_INVENTORY, &respelled, true),
     ];
-    for (path, content, expected) in cases {
+    for (path, content, reconciles) in cases {
         fx.clear();
         fx.git(&["checkout", "-q", "--detach", &fx.base]);
         let head = fx.commit(&[(path, content)]);
         let run = fx.push(&[(&head, &fx.base)]);
         assert_eq!(run.code, Some(0), "{path}: {}", run.stderr);
-        assert_eq!(fx.ran(), expected, "{path}");
+        assert_eq!(fx.ran(), strings(&SELECTION), "{path}");
+        assert_eq!(run.reconciled(&head), reconciles, "{path}: {}", run.stderr);
     }
 }
 
@@ -696,14 +700,20 @@ fn a_malformed_verus_inventory_runs_reconciliation() {
         ("verification/verus/inventory.json", "not json"),
         ("crates/plain.rs", "edited\n"),
     ]);
-    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(fx.ran(), strings(&EVERY));
+    assert!(run.reconciled(&head), "{}", run.stderr);
+    assert!(run.stderr.contains(RECONCILE_FAILED), "{}", run.stderr);
     fx.clear();
     fx.git(&["checkout", "-q", "-b", "other", &fx.base]);
     let remote = fx.commit(&[("verification/verus/inventory.json", "[]")]);
     let later = fx.commit(&[("crates/plain.rs", "again\n")]);
-    assert_eq!(fx.push(&[(&later, &remote)]).code, Some(0));
-    assert_eq!(fx.ran(), [RECONCILE]);
+    let run = fx.push(&[(&later, &remote)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(run.reconciled(&later), "{}", run.stderr);
+    assert!(run.stderr.contains(RECONCILE_FAILED), "{}", run.stderr);
 }
 
 /// A tip pushed on several lines runs each of its checks once.
@@ -711,10 +721,11 @@ fn a_malformed_verus_inventory_runs_reconciliation() {
 fn every_pushed_ref_is_checked_once_per_commit() {
     let fx = Fixture::new();
     let plain = fx.commit(&[("crates/plain.rs", "edited\n")]);
-    let head = fx.commit(&[("crates/v.rs", "edited\n")]);
+    let head = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
     let run = fx.push(&[(&plain, &fx.base), (&head, &plain), (&head, &plain)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [RECONCILE]);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert_eq!(run.stderr.matches(&reconcile_line(&head)).count(), 1);
 }
 
 /// One commit pushed to two refs runs the union of the two lines' checks.

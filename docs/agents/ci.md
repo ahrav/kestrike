@@ -299,7 +299,7 @@ not run yet is named as one, with the commands it takes.
 | Job | Judgment | Cover |
 | --- | --- | --- |
 | `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
-| `rust-gate` | the Verus trust inventory | every landing: `python3 scripts/judge-verus.py reconcile` |
+| `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
@@ -2845,8 +2845,12 @@ require:
   Quint runners, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks;
-- `python3 scripts/judge-verus.py reconcile` for a change under
-  `verification/verus/` or to a source its inventory names;
+- the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
+  change under `verification/verus/` or to a source its inventory names. The
+  row is the pushing checkout's tool on the tip's tree: it starts the image the
+  hook runs with the tip's worktree as the checkout, so a tip cut before the
+  tool is judged by the pushing checkout's tool as well. On a host that is not
+  Linux the hook prints the row's line and runs no reconcile;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, `tla/check.py` or the Verus or RC11 judge, and for a change at or

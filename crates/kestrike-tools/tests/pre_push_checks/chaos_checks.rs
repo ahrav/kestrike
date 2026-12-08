@@ -598,11 +598,7 @@ fn a_failing_contract_check_or_judges_test_fails_the_push() {
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let fx = Fixture::new();
-    let every = [
-        "test-select-tests.py",
-        "verify-receipts.py admit",
-        "judge-verus.py reconcile",
-    ];
+    let every = ["test-select-tests.py", "verify-receipts.py admit"];
     let base = contract(&fx);
     let mut tips = vec![base.clone()];
     let mut expected: Vec<String> = every.iter().map(|line| (*line).to_owned()).collect();

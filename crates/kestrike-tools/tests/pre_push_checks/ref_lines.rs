@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use super::push::{BINARY, Fixture, STUB, ZERO, finished, spawn_with_input, top};
+use super::push::{BINARY, Fixture, RECONCILE_FAILED, STUB, ZERO, finished, spawn_with_input, top};
 
 fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
     let mut command = fx.command(BINARY);
@@ -160,7 +160,13 @@ fn a_non_ascii_verus_source_selects_reconciliation_under_a_non_utf8_locale() {
         fx.clear();
         fx.set("LC_ALL", locale);
         let run = fx.push(&[(&head, &base)]);
-        assert_eq!(run.code, Some(0), "{locale}: {}", run.stderr);
-        assert_eq!(fx.ran(), ["judge-verus.py reconcile"], "{locale}");
+        assert_eq!(run.code, Some(1), "{locale}: {}", run.stderr);
+        assert!(fx.ran().is_empty(), "{locale}: {:?}", fx.ran());
+        assert!(run.reconciled(&head), "{locale}: {}", run.stderr);
+        assert!(
+            run.stderr.contains(RECONCILE_FAILED),
+            "{locale}: {}",
+            run.stderr
+        );
     }
 }
