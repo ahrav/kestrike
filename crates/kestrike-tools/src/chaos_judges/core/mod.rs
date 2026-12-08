@@ -8,6 +8,8 @@ pub mod evidence;
 pub(crate) mod evidence_support;
 pub mod forms;
 #[cfg(target_os = "linux")]
+pub mod invariant;
+#[cfg(target_os = "linux")]
 pub mod judge;
 #[cfg(target_os = "linux")]
 pub mod listing;
@@ -31,6 +33,8 @@ pub use forms::{
     ParseError, SOURCE_BYTES, Verdict, WALL_CLOCK_KEYS, finite, identity, nesting, parse,
     row_digest, rule_digest, same, stamp, warn, without_wall_clock,
 };
+#[cfg(target_os = "linux")]
+pub use invariant::{Invariant, Validity};
 #[cfg(target_os = "linux")]
 pub use judge::{Family, Section, judge, rows_of};
 #[cfg(target_os = "linux")]
