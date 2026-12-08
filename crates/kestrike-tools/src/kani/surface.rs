@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
@@ -78,7 +78,9 @@ pub fn compiled_sources(top: &Path) -> Result<Vec<PathBuf>, Error> {
 pub(crate) fn compiled_sources_in(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
     let base = std::path::absolute(top).map_err(|error| unlisted(&started(&error)))?;
     let roots: Vec<PathBuf> = COMPILED.iter().map(|root| base.join(root)).collect();
-    let listed = crate::git::spawned(environ, "git", |command| {
+    #[cfg(target_os = "linux")]
+    crate::process::refuse_ignored_sigchld().map_err(|refusal| unlisted(&refusal))?;
+    let child = crate::git::spawned(environ, "git", |command| {
         command
             .arg("-C")
             .arg(top)
@@ -89,8 +91,16 @@ pub(crate) fn compiled_sources_in(top: &Path, environ: &Environ) -> Result<Vec<P
             .stderr(Stdio::piped());
         Ok(())
     })
-    .and_then(Child::wait_with_output)
     .map_err(|error| unlisted(&started(&error)))?;
+    #[cfg(target_os = "linux")]
+    let listed = super::bounded(child, "git ls-files").map_err(|error| match error {
+        Error::Refusal(refusal) => unlisted(refusal.reason()),
+        other => unlisted(&other.to_string()),
+    })?;
+    #[cfg(not(target_os = "linux"))]
+    let listed = child
+        .wait_with_output()
+        .map_err(|error| unlisted(&started(&error)))?;
     if !listed.status.success() {
         return Err(unlisted(&format!(
             "Command '{}' {}",

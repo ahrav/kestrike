@@ -31,6 +31,26 @@ pub mod surface;
 
 pub use declaration::{Declaration, Harness, batch_files, batches, declaration, profile_cases};
 
+#[cfg(target_os = "linux")]
+pub(crate) fn bounded(
+    child: std::process::Child,
+    words: &str,
+) -> Result<std::process::Output, crate::genmc::refusal::Error> {
+    use crate::genmc::refusal::{Error, tool_failure};
+    match crate::process::captured_within(child, run::GIT_SECONDS, &crate::process::INTERRUPT) {
+        Ok(Ok(Some(output))) => Ok(output),
+        Ok(Ok(None)) => Err(tool_failure(format!(
+            "{words} did not end within {} seconds",
+            run::GIT_SECONDS.as_secs()
+        ))),
+        Ok(Err(error)) => Err(Error::Os(error)),
+        Err(crate::process::Interrupted(signal)) => Err(Error::Os(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            format!("{words}: signal {signal} arrived"),
+        ))),
+    }
+}
+
 /// The declaration, relative to the checkout's top.
 pub const EXPECTED: &str = "verification/kani/expected.json";
 /// The Verus declaration, whose verified items close a band family's gaps.

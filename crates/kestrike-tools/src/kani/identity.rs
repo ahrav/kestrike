@@ -12,7 +12,7 @@ use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 
 use super::declaration::Declaration;
 use super::output::{cbmc_versions, listed};
@@ -76,7 +76,8 @@ pub fn identity(
     let expected = declaration(top)?;
     let home = bundle(kani_home, &expected.kani);
     let environ = std::env::vars_os().collect();
-    let reported = crate::git::spawned(&environ, cargo_kani, |command| {
+    crate::process::refuse_ignored_sigchld().map_err(tool_failure)?;
+    let child = crate::git::spawned(&environ, cargo_kani, |command| {
         command
             .args(["kani", "--version"])
             .stdin(Stdio::inherit())
@@ -84,8 +85,8 @@ pub fn identity(
             .stderr(Stdio::piped());
         Ok(())
     })
-    .and_then(Child::wait_with_output)
     .map_err(|error| os(cargo_kani, error))?;
+    let reported = super::bounded(child, "cargo-kani kani --version")?;
     let decoded = |bytes: &[u8]| {
         std::str::from_utf8(bytes)
             .map(|text| newlines(text.to_owned()))
