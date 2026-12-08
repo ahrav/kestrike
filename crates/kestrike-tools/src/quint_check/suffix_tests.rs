@@ -503,37 +503,28 @@ fn a_model_served_in_pipe_packets_is_read_whole() {
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
     let model = fs::read(source().join("suffix.qnt")).unwrap()[..9000].to_vec();
-    let keeper = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .unwrap();
-    let mut writer = fs::OpenOptions::new().write(true).open(&path).unwrap();
-    // SAFETY: `fcntl` takes a descriptor that `writer` keeps open across the call and integer
-    // arguments, and reads or writes no memory of the process.
-    let set = unsafe {
-        libc::fcntl(
-            writer.as_raw_fd(),
-            libc::F_SETFL,
-            libc::O_WRONLY | libc::O_DIRECT,
-        )
-    };
-    assert_eq!(set, 0, "fcntl: {}", io::Error::last_os_error());
-    for packet in model.chunks(3000) {
-        assert_eq!(writer.write(packet).unwrap(), packet.len());
-    }
-    drop(keeper);
-    // The second writer waits for `inputs` to open the FIFO for reading. After both writers close,
-    // `inputs` reads any remaining bytes and then sees EOF.
-    let ender = thread::spawn({
-        let path = path.clone();
+    // The writer's open waits for `inputs` to open the FIFO for reading.
+    let writer = thread::spawn({
+        let (path, model) = (path.clone(), model.clone());
         move || {
-            let waiter = fs::OpenOptions::new().write(true).open(&path).unwrap();
-            drop((writer, waiter));
+            let mut pipe = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            // SAFETY: `fcntl` takes a descriptor that `pipe` keeps open across the call and integer
+            // arguments, and reads or writes no memory of the process.
+            let set = unsafe {
+                libc::fcntl(
+                    pipe.as_raw_fd(),
+                    libc::F_SETFL,
+                    libc::O_WRONLY | libc::O_DIRECT,
+                )
+            };
+            assert_eq!(set, 0, "fcntl: {}", io::Error::last_os_error());
+            for packet in model.chunks(3000) {
+                assert_eq!(pipe.write(packet).unwrap(), packet.len());
+            }
         }
     });
     let texts = inputs(&generated()[1], &scratch.0).unwrap();
-    ender.join().unwrap();
+    writer.join().unwrap();
     assert_eq!(texts[0].1.len(), model.len());
     assert_eq!(texts[0].1.as_bytes(), model);
 }
