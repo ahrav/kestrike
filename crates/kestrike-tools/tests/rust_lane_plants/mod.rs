@@ -59,6 +59,9 @@ fn the_plants_lane_leaves_no_directory_of_the_run_behind_a_copy_that_fails() {
     );
     run.expect(1);
     assert!(!f.lane.path("argv").exists());
+    let part = f.lane.read(role::PART);
+    let written = Regex::new(r"\Atmp/plants\.\w{6}/campaign\z").unwrap();
+    assert!(written.is_match(&part), "{part}");
     assert!(
         entries(&f.lane.path("tmp"))
             .iter()

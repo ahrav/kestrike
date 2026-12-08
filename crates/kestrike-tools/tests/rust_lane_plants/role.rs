@@ -10,6 +10,7 @@ use crate::rust_lane::{marker, tree::Tree};
 pub(super) const RUN: &str = "rust_lane_plants::role::plant_stand_in";
 pub(super) const TOKEN: &str = "role-token";
 pub(super) const CALLS: &str = "cargo-calls";
+pub(super) const PART: &str = "copied-part";
 const CAMPAIGN_LIMIT: u64 = 4096;
 
 pub(super) fn expected_cache() -> PathBuf {
@@ -125,7 +126,8 @@ fn stand_in(operation: &str) -> io::Result<()> {
         "copy-part" => {
             let relative = handoff(&tree, &root)?;
             let (parent, leaf) = tree.parent(&relative, false)?;
-            parent.create(&leaf, b"a part")
+            parent.create(&leaf, b"a part")?;
+            tree.create(Path::new(PART), relative.as_os_str().as_encoded_bytes())
         }
         "handoff" => {
             let relative = handoff(&tree, &root)?;
