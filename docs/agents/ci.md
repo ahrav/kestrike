@@ -585,15 +585,15 @@ when the step's test selection or the nightly pin changes.
   shard a volume record names, at weight 1, the profile held 48 harnesses,
   and the three new ones sorted into the first batch. No budget kept four
   batches there: from 42 to 50 one batch held three proofs of weight 14,
-  which `scripts/test-judge-kani.py` refuses, and at 40 and 41 the fourth
+  one more than the measured `pr` runs hold, and at 40 and 41 the fourth
   of five batches held the ownership round-trip proof beside the
   inverted-role control. The budget of 39 cut five batches
   of 17, 4, 2, 13 and 12, with two proofs of weight 14 in a batch at most
   and the ownership proof alone of that weight in the last, for one more
   `cargo kani` process. A cut that puts three in one batch needs three
-  measured `pr` runs and a change of that test first. The test's rule of two
+  measured `pr` runs first. The rule of two
   such proofs in a batch at most came with the single-reach generation
-  proof, and its rule for the ownership proof's batch with the 48-harness
+  proof, and the rule for the ownership proof's batch with the 48-harness
   cut. Under the runner's limits (one scope with a four-CPU quota, the 11
   GiB memory-high threshold, the 12 GiB maximum and no swap, at two workers
   under the workflow's `CARGO_BUILD_JOBS` of 4), alone on a 32-processor

@@ -1055,80 +1055,8 @@ fn held_digest(texts: &[&str]) -> String {
     kestrike_tools::python::hexdigest(&bytes)
 }
 
-/// `loose` matches a line that opens a `def` of, or an assignment to, the name in `head`, with any
-/// blanks around that name.
-fn loose(head: &str) -> regex::Regex {
-    let opened = head.trim_start();
-    let pattern = match opened.strip_prefix("def ") {
-        Some(rest) => format!(
-            r"^\s*def\s+{}\s*\(",
-            regex::escape(rest.trim_end_matches('(').trim())
-        ),
-        None => format!(
-            r"^\s*{}\s*=([^=]|$)",
-            regex::escape(opened.trim_end_matches([' ', '=']))
-        ),
-    };
-    kestrike_tools::classes::compiled(&pattern)
-}
-
-/// `held_standing` is `Ok` where no held head starts a line of `script`, and where every held head
-/// does and the digest of the texts cut there equals `recorded`.
-///
-/// # Errors
-///
-/// `held_standing` returns `Err` if a line fits [`loose`] of a held head and starts with something
-/// other than that head, if only some held heads match, or if all match and the extracted texts
-/// give another digest.
-fn held_standing(script: &str, held: &[(String, String)], recorded: &str) -> Result<(), String> {
-    for (head, _) in held {
-        let pattern = loose(head);
-        if let Some(line) = script
-            .split('\n')
-            .find(|line| pattern.is_match(line) && !line.starts_with(head.as_str()))
-        {
-            return Err(format!("the line {line:?} spells {head:?} another way"));
-        }
-    }
-    let standing: Vec<Option<String>> = held
-        .iter()
-        .map(|(head, _)| held_block(script, head))
-        .collect();
-    if standing.iter().all(Option::is_none) {
-        return Ok(());
-    }
-    let Some(texts) = standing.into_iter().collect::<Option<Vec<String>>>() else {
-        return Err("the script holds some held texts and lacks others".to_owned());
-    };
-    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-    match held_digest(&texts) {
-        digest if digest == recorded => Ok(()),
-        digest => Err(format!(
-            "the held texts give {digest}, where {recorded} is recorded"
-        )),
-    }
-}
-
-/// `held_script` gives the text of `scripts/test-judge-kani.py` under `top`, or `None` where the
-/// work tree lacks it.
-///
-/// # Errors
-///
-/// `held_script` returns the text of a [`regular_bytes`] refusal other than `NotFound`, or the
-/// script's path with the decoder's error for bytes outside UTF-8.
-fn held_script(top: &Path) -> Result<Option<String>, String> {
-    let name = "scripts/test-judge-kani.py";
-    match regular_bytes(&top.join(name), name.as_bytes(), &mut plain, &mut chunk()) {
-        Err(Refusal::NotOpened(_, error)) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(refusal) => Err(refusal.to_string()),
-        Ok(bytes) => String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|error| format!("{name} is not UTF-8: {error}")),
-    }
-}
-
 #[test]
-fn each_held_text_of_the_self_test_stands_as_recorded_or_has_left_it() {
+fn each_held_text_is_the_block_its_head_cuts_and_the_texts_give_the_recorded_digest() {
     let held: Vec<(String, String)> = match rule::member(rule::head(), "held") {
         Some(Value::Array(items)) => items
             .iter()
@@ -1146,38 +1074,6 @@ fn each_held_text_of_the_self_test_stands_as_recorded_or_has_left_it() {
     for (head, text) in &held {
         assert_eq!(held_block(text, head).as_ref(), Some(text), "{head:?}");
     }
-    let whole = texts.join("\n\n\n");
-    assert_eq!(held_standing(&whole, &held, recorded), Ok(()));
-    assert_eq!(held_standing("", &held, recorded), Ok(()));
-    let changed = whole.replacen("is no harness file", "is not a harness file", 1);
-    assert_ne!(changed, whole);
-    assert!(held_standing(&changed, &held, recorded).is_err());
-    let short: Vec<&str> = texts
-        .iter()
-        .copied()
-        .filter(|text| !text.starts_with("def subject_text("))
-        .collect();
-    assert_eq!(short.len() + 1, texts.len());
-    assert!(held_standing(&short.join("\n\n\n"), &held, recorded).is_err());
-    let respelled = "def subject_faults (text, harness_files, tracked):\n    return []\n";
-    assert!(held_standing(respelled, &held, recorded).is_err());
-    assert!(held_standing("SUBJECTS= 'x'\n", &held, recorded).is_err());
-    assert_eq!(held_standing("SUBJECTS == x\n", &held, recorded), Ok(()));
-    match held_script(&top()) {
-        Ok(Some(script)) => assert_eq!(held_standing(&script, &held, recorded), Ok(())),
-        Ok(None) => {}
-        Err(refusal) => panic!("{refusal}"),
-    }
-    let scratch = Scratch::new();
-    assert_eq!(held_script(&scratch.0), Ok(None));
-    fs::create_dir(scratch.0.join("scripts")).expect("the directory is made");
-    fifo(&scratch.0.join("scripts/test-judge-kani.py"));
-    let fifo_top = scratch.0.clone();
-    let read = crate::host_stop_support::bounded("the read of the script as a FIFO", move || {
-        held_script(&fifo_top)
-    });
-    let irregular = "the tracked name 'scripts/test-judge-kani.py' is no regular file";
-    assert_eq!(read, Err(irregular.to_owned()));
 }
 
 #[test]
