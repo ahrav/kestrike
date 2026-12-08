@@ -57,10 +57,7 @@
 //! every C library, and where the library starts a command named by a path through `posix_spawn`
 //! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
-//! run. Seven starts with the
-//! inherited environment keep the standard library's search of this process's `PATH`:
-//! `suite-with-selection`'s four, the Quint program of `fixtures::quint`, the first word of the
-//! FIS controller's AWS command and the program `--qemu` names for the guest binder.
+//! run.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;

@@ -4,21 +4,37 @@
 //! The recorded names identify the runner by its blob. A change confined to a family module can leave
 //! its recording stale until registration brings that family's generated names into the comparison.
 
+mod allowance;
+mod board;
 mod burst;
+mod capture;
 mod case;
+mod claims;
 #[cfg(target_os = "linux")]
 pub mod command;
+mod creation;
+mod custody;
 mod dispatch;
 pub mod endbind;
+mod episode;
+mod escrow;
+pub mod fill;
 pub mod forms;
 mod gate;
 mod grace;
+mod identity;
 mod judge;
 mod lookup;
 mod loss;
+mod marklog;
+mod mempool;
+mod parked;
 mod projection;
+pub mod put;
 mod reclaim;
 mod register;
+mod report;
+mod saturation;
 mod session;
 mod session_argv;
 mod session_cases;
@@ -30,6 +46,8 @@ mod suffix;
 pub mod tenure;
 mod traces;
 mod watchdog;
+mod watermark;
+mod window;
 
 #[cfg(test)]
 mod case_tests;
