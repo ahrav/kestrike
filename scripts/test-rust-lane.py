@@ -1314,7 +1314,7 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lanes = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", script, re.M)
         self.assertEqual(len(lanes), 1, lanes)
-        self.assertEqual(load("scan_tag_compare", ROOT / "scripts/scan-tag-compare.py").CODEGEN_UNITS, lanes[0])
+        self.assertEqual(re.findall(r'^pub const CODEGEN_UNITS: &str = "(\d+)";$', (ROOT / "crates/kestrike-tools/src/scan_tag_compare/run.rs").read_text(), re.M), lanes)
         with self.subTest(script="reproduce-test.py"):
             self.assertEqual(load("reproduce_test", ROOT / "scripts/reproduce-test.py").LIBRARY_TEST_UNITS, lanes[0])
         # The orderings check is a Rust tool here, and its count is a constant of its pins module.
