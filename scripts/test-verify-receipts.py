@@ -56,7 +56,7 @@ SCAN_TOOL = read_json(ROOT / "scripts/scan-tool-fixtures/tag-compare.json")
 
 
 def recorded_tool(tool, words, accepted=(0,)):
-    """Stand in for `verify.tool_document` with `SCAN_TOOL`: `derive` by the evidence directory's name, its receipt's
+    """Stand in for `verify.scan_tool_document` with `SCAN_TOOL`: `derive` by the evidence directory's name, its receipt's
     inputs digested from the files now, and `callers-gaps` by the digest of `exit.txt` and `callers.txt`."""
     evidence = Path(words[1].split("=", 1)[1])
     if words[0] == "callers-gaps":
@@ -66,7 +66,7 @@ def recorded_tool(tool, words, accepted=(0,)):
     return 0, {**SCAN_TOOL["derive"][evidence.name], "receipt": {**SCAN_TOOL["derive"][evidence.name]["receipt"], "inputs": inputs}}
 
 
-verify.tool_document = recorded_tool
+verify.scan_tool_document = recorded_tool
 # A fuzz lane record with the frame run, the campaign run and both parser runs finished.
 COMPLETED_FUZZ = {
     "seeds": 22, "runs": 184733, "seconds": 61,
@@ -2433,7 +2433,7 @@ class VerifyReceipts(unittest.TestCase):
 
     def tag_compare_evidence(self, name, decision, control, built=REVISION, callers_ran=True):
         """A tag comparison lane's evidence over two recorded AArch64 extents, built at `built`, with the report and
-        receipt `verify.tool_document` derives at `REVISION` and the declared callers' run when `callers_ran`."""
+        receipt `verify.scan_tool_document` derives at `REVISION` and the declared callers' run when `callers_ran`."""
         evidence = self.dir / name
         evidence.mkdir()
         fixtures = ROOT / "verification/tag-compare/fixtures"
@@ -2453,8 +2453,8 @@ class VerifyReceipts(unittest.TestCase):
             (evidence / "callers.txt").write_text("".join(f"test {name} ... ok\n" for name in callers) + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured\n")
             (evidence / "exit.txt").write_text("0\n")
         derive = ["derive", f"--evidence={evidence}", f"--revision={REVISION}"]
-        (evidence / "report.json").write_text(json.dumps(verify.tool_document("scan-tag-compare", derive)[1]["report"], indent=2, sort_keys=True) + "\n")
-        (evidence / "receipt.json").write_text(json.dumps(verify.tool_document("scan-tag-compare", derive)[1]["receipt"], indent=2, sort_keys=True) + "\n")
+        (evidence / "report.json").write_text(json.dumps(verify.scan_tool_document("scan-tag-compare", derive)[1]["report"], indent=2, sort_keys=True) + "\n")
+        (evidence / "receipt.json").write_text(json.dumps(verify.scan_tool_document("scan-tag-compare", derive)[1]["receipt"], indent=2, sort_keys=True) + "\n")
         return evidence
 
     def test_a_tag_compare_receipt_credits_its_own_architecture_only_with_the_control_flagged(self):
