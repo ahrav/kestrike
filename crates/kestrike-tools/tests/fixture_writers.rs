@@ -2160,9 +2160,12 @@ fn a_states_value_of_the_right_length_passes_the_count_whatever_its_type() {
             "an_exact_promise_succeeds_and_a_short_one_refuses",
         ),
         (&WRITERS[1], "passes"),
-        (&WRITERS[11], "incident"),
-        (&WRITERS[12], "conflict_ab"),
-        (&WRITERS[13], "Heartbeat"),
+        (kept_writer("detect_route_fixtures", "detect"), "incident"),
+        (kept_writer("detect_route_fixtures", "route"), "conflict_ab"),
+        (
+            kept_writer("detect_witness_fixtures", "detect"),
+            "Heartbeat",
+        ),
     ] {
         let scratch = Scratch::new();
         let output = scratch.0.join("out");
@@ -2309,6 +2312,12 @@ fn kept() -> impl Iterator<Item = &'static Writer> {
         .filter(|writer| matches!(writer.style, Style::Kept { .. }))
 }
 
+fn kept_writer(tool: &str, model: &str) -> &'static Writer {
+    kept()
+        .find(|writer| writer.tool == tool && writer.model == model)
+        .unwrap_or_else(|| panic!("{tool} has a Kept writer for {model}"))
+}
+
 #[test]
 fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
     let usage =
@@ -2364,7 +2373,7 @@ fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
         ),
         "{text}"
     );
-    let route = &WRITERS[12];
+    let route = kept_writer("detect_route_fixtures", "route");
     let scratch = Scratch::new();
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, route, &output, reply);
@@ -2468,7 +2477,7 @@ fn a_kept_trace_that_is_no_json_exits_1_with_the_readers_words() {
 
 #[test]
 fn a_kept_meta_that_is_no_object_exits_1_and_one_quint_wrote_keeps_its_place() {
-    let writer = &WRITERS[11];
+    let writer = kept_writer("detect_route_fixtures", "detect");
     let scratch = Scratch::new();
     let output = scratch.0.join("out");
     let listed = |trace: &Committed| {
