@@ -372,4 +372,4 @@ fn refused(err: &mut dyn Write, exit: u8, words: &str) -> u8 {
 
 #[cfg(test)]
 #[path = "command_tests.rs"]
-pub(super) mod tests;
+pub(in crate::verus) mod tests;

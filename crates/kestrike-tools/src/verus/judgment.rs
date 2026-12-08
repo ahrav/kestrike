@@ -17,7 +17,7 @@ use regex::Regex;
 use super::check_identity;
 use super::declaration::{check_declaration, source_names};
 use super::inventory::{
-    Held, INVENTORY, check_held, joined, os, read_document, scanned_sources, source_digests,
+    Given, INVENTORY, check_held, joined, os, read_document, scanned_sources, source_digests,
 };
 use crate::classes::compiled;
 use crate::genmc::evidence::resolved as genmc_resolved;
@@ -91,7 +91,7 @@ pub fn judge(
     expected: &Value,
     record: &Value,
 ) -> Result<Judged, Error> {
-    judge_held(top, evidence, expected, record, Held::new())
+    judge_held(top, evidence, expected, record, Given::new())
 }
 
 /// `judge_held` is [`judge`] with `held`, the bytes its caller read for a joined path, which
@@ -101,7 +101,7 @@ pub(super) fn judge_held(
     evidence: &Path,
     expected: &Value,
     record: &Value,
-    mut held: Held<'_>,
+    mut held: Given<'_>,
 ) -> Result<Judged, Error> {
     let command = check_declaration(expected)?;
     check_identity(expected, record)?;

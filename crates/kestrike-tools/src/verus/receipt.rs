@@ -22,7 +22,6 @@ use crate::genmc::refusal::{Code, Error, lines};
 use crate::git;
 #[cfg(target_os = "linux")]
 use crate::hit_gate::write_receipt;
-#[cfg(target_os = "linux")]
 use crate::json;
 use crate::json::{Integer, Object, Value};
 use crate::ownership::{Opened, PathError, open_regular};
@@ -294,11 +293,15 @@ fn outcome(judged: Result<Judged, Error>) -> Result<Outcome, Error> {
             format!("unreadable evidence: {error}"),
             "tool failure",
         ),
-        Err(Error::Runtime(words)) if words.ends_with(&nested) => refused(
-            Code::ToolFailure.exit(),
-            format!("malformed evidence: {words}"),
-            "tool failure",
-        ),
+        Err(Error::Runtime(words))
+            if words.ends_with(&nested) || words.starts_with(json::DEPTH_REASON) =>
+        {
+            refused(
+                Code::ToolFailure.exit(),
+                format!("malformed evidence: {words}"),
+                "tool failure",
+            )
+        }
         Err(error) => return Err(error),
     })
 }

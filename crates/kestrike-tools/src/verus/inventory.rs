@@ -8,6 +8,7 @@
 //! name spells it.
 
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -17,16 +18,18 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 use super::declaration::{NESTING, check_declaration, nesting, source_names};
 use super::modules::{Sources, check_items};
 use crate::classes::{SPACE, compiled};
+use crate::fixtures::close;
 use crate::genmc::refusal::{Error, parse_json, tool_failure};
 use crate::genmc::sources::walk;
 use crate::json::{Object, Value};
-use crate::ownership::{Opened, PathError, open_regular};
+use crate::ownership::{Opened, open_regular};
 use crate::paths::{parts_os, resolve_spelled_text};
-use crate::python::{WORD, hexdigest, is_word, repr};
+use crate::python::{WORD, hex, hexdigest, is_word, repr};
 use crate::rust_text::{NotUtf8, Unreadable, code_text, source_decoded, source_text};
 use crate::text::{Text, newlines, strip_str};
 
@@ -74,14 +77,14 @@ impl Document {
     }
 }
 
-/// `read_document` opens `path`, following links, reads it whole as UTF-8, checks its nesting over the
-/// text and parses the text with each `\r\n` and lone `\r` read as `\n`.
+/// `read_document` opens `path`, following links, reads it whole as UTF-8, parses the text with each
+/// `\r\n` and lone `\r` read as `\n`, and then checks its nesting over the text.
 ///
 /// # Errors
 ///
-/// `read_document` returns the tool failure `unreadable <path>: <words>` for a failed open or read and
-/// bytes outside UTF-8, then [`Error::Runtime`] for an array or an object opened past [`NESTING`]
-/// levels, then the tool failure `unreadable <path>: <words>` for other JSON the reader refuses.
+/// `read_document` returns the tool failure `unreadable <path>: <words>` for a failed open or read,
+/// bytes outside UTF-8 and JSON the reader refuses, the reader's other errors, and then
+/// [`Error::Runtime`] for an array or an object opened past [`NESTING`] levels.
 pub fn read_document(path: &Path) -> Result<Document, Error> {
     let unreadable = |words: String| {
         tool_failure(format!(
@@ -92,21 +95,23 @@ pub fn read_document(path: &Path) -> Result<Document, Error> {
     let read = || -> io::Result<(bool, String)> {
         let mut file = File::open(path)?;
         let regular = file.metadata()?.is_file();
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
+        let mut bytes = Vec::new();
+        blocks(&mut file, |block| bytes.extend_from_slice(block))?;
+        let text = io::read_to_string(bytes.as_slice())?;
+        close(file)?;
         Ok((regular, text))
     };
     let (regular, text) = read().map_err(|error| unreadable(error.to_string()))?;
+    let value = match parse_json(&newlines(text.clone())) {
+        Err(Error::Value(words)) => return Err(unreadable(words)),
+        parsed => parsed?,
+    };
     if nesting(&text) > NESTING {
         return Err(Error::Runtime(format!(
             "{} nests deeper than {NESTING} levels",
             Text::from_os(path.as_os_str())
         )));
     }
-    let value = match parse_json(&newlines(text.clone())) {
-        Err(Error::Value(words)) => return Err(unreadable(words)),
-        parsed => parsed?,
-    };
     Ok(Document {
         path: path.to_path_buf(),
         value,
@@ -137,16 +142,20 @@ fn spelled(top: &Path, name: &Text) -> Text {
     } else {
         Text::from_os(OsStr::from_bytes(root))
     };
-    let mut rest = name.clone();
-    while !rest.is_empty() {
-        let (part, after) = rest.partition(b'/');
+    let slash = u32::from(b'/');
+    let mut part = Text::new();
+    for code in name.code_points().chain([slash]) {
+        if code != slash {
+            part.push_code_point(code).expect("a code point of a text");
+            continue;
+        }
         if !part.is_empty() && part != "." {
-            if !path.is_empty() && !path.ends_with(&Text::from("/")) {
+            if !path.is_empty() && !path.as_bytes().ends_with(b"/") {
                 path.push_str("/");
             }
             path.push_text(&part);
         }
-        rest = after;
+        part = Text::new();
     }
     path
 }
@@ -158,19 +167,20 @@ struct Source {
     spelled: Text,
 }
 
-/// `named` is [`joined`] and [`spelled`] for a name of the declaration or the inventory.
+/// `named` is [`spelled`] for a name of the declaration or the inventory, with the path it encodes to.
 ///
 /// # Errors
 ///
 /// `named` returns [`Error::Value`] for a name that holds a surrogate outside U+DC80 to U+DCFF, which
 /// encodes to no bytes.
 fn named(top: &Path, name: &Text) -> Result<Source, Error> {
-    let bytes = name
+    let spelled = spelled(top, name);
+    let bytes = spelled
         .to_os()
         .ok_or_else(|| Error::Value(format!("{} names no file", name.repr())))?;
     Ok(Source {
-        path: joined(top, &bytes),
-        spelled: spelled(top, name),
+        path: PathBuf::from(bytes),
+        spelled,
     })
 }
 
@@ -184,10 +194,6 @@ pub(super) fn os(error: io::Error) -> Error {
     }
 }
 
-fn opened(error: PathError) -> Error {
-    Error::Os(io::Error::new(error.error().kind(), error))
-}
-
 /// `scanned_sources` returns every entry under `verification/verus/src` whose name ends in `.rs`, a
 /// directory or a link among them, sorted component by component with each component compared by the
 /// code points of [`Text::from_os`], and then each name of the declaration's `sources` joined to `top`,
@@ -196,7 +202,7 @@ fn opened(error: PathError) -> Error {
 ///
 /// # Errors
 ///
-/// `scanned_sources` returns the errors of [`walk`] through [`os`] and of [`named`].
+/// `scanned_sources` returns the errors of [`walk`] through [`os`] and of [`named`], and [`Error::Os`] under a link's path where the lookup of its target fails outside `ENOENT`, `ENOTDIR`, `EBADF` and `ELOOP`.
 pub fn scanned_sources(top: &Path, expected: &Value) -> Result<Vec<(PathBuf, Text)>, Error> {
     Ok(sources(top, expected, false)?
         .into_iter()
@@ -220,8 +226,17 @@ pub(super) fn encodable_sources(
 }
 
 fn sources(top: &Path, expected: &Value, encodable: bool) -> Result<Vec<Source>, Error> {
-    let mut found: Vec<Source> = walk(&top.join(SRC))
-        .map_err(os)?
+    let walked = walk(&top.join(SRC)).map_err(os)?;
+    for path in walked.iter().filter(|path| path.is_symlink()) {
+        match std::fs::metadata(path).map_err(|error| (error.raw_os_error(), error)) {
+            Err((Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP), _)) | Ok(_) => {}
+            Err((_, error)) => {
+                let shown = format!("{}: {error}", Text::from_os(path.as_os_str()));
+                return Err(Error::Os(io::Error::new(error.kind(), shown)));
+            }
+        }
+    }
+    let mut found: Vec<Source> = walked
         .into_iter()
         .filter(|path| path.as_os_str().as_bytes().ends_with(b".rs"))
         .map(|path| Source {
@@ -340,27 +355,35 @@ fn unshaped() -> Error {
 /// refusal.
 type Texts = HashMap<OsString, Result<String, NotUtf8>>;
 
-/// `Held` maps joined paths to retained file bytes. A `Document` contributes its bytes when its read
-/// opened a regular file.
-pub(super) type Held<'b> = HashMap<OsString, Cow<'b, [u8]>>;
+/// `Given` maps a joined path to the bytes its caller read from that path's regular file.
+pub(super) type Given<'b> = HashMap<OsString, Cow<'b, [u8]>>;
 
 /// `check_inventory` reads `verification/verus/expected.json` and `verification/verus/inventory.json`
-/// under `top` with [`read_document`]. It checks the declaration before reading the inventory, then
-/// calls [`check_held`] with the declaration's bytes where its read opened a regular file.
+/// under `top` by [`read_document`] and checks, in order: the declaration; the inventory's shape; the
+/// least declared source without a digest and the least digest no row names; each digest, by
+/// [`digested`]; each row, by [`trusted`]; each scanned source's escapes; and the credited names, by
+/// [`check_items`].
 ///
 /// # Errors
 ///
-/// `check_inventory` returns the declaration's refusal, the errors of both reads and those of
-/// [`check_held`].
+/// `check_inventory` returns the first refusal of those steps, and the errors of the reads and the
+/// lookups they make.
 pub fn check_inventory(top: &Path) -> Result<(), Error> {
     let declaration = read_document(&top.join(DECLARATION))?;
+    check_declaration(declaration.value())?;
+    let inventory = read_document(&top.join(INVENTORY))?;
+    checked(top, &declaration, &inventory)
+}
+
+/// `checked` runs the steps of [`check_inventory`] behind its two reads, over `declaration` and
+/// `inventory` as read.
+fn checked(top: &Path, declaration: &Document, inventory: &Document) -> Result<(), Error> {
     let expected = declaration.value();
     check_declaration(expected)?;
-    let inventory = read_document(&top.join(INVENTORY))?;
     check_held(
         top,
         expected,
-        &inventory,
+        inventory,
         declaration.held().into_iter().collect(),
     )
 }
@@ -379,7 +402,7 @@ pub(super) fn check_held<'b>(
     top: &Path,
     expected: &Value,
     inventory: &'b Document,
-    mut held: Held<'b>,
+    mut held: Given<'b>,
 ) -> Result<(), Error> {
     held.extend(inventory.held());
     let (digests, rows) = shape(inventory.value())?;
@@ -410,22 +433,9 @@ pub(super) fn check_held<'b>(
             "the inventory digests {name}, which no row names"
         )));
     }
-    let read_later: HashSet<OsString> = names
-        .iter()
-        .copied()
-        .chain(
-            rows.iter()
-                .filter(|row| *row.class == "trusted")
-                .map(|row| row.source),
-        )
-        .filter_map(|name| Some(joined(top, &name.to_os()?).into_os_string()))
-        .collect();
-    let src = top.join(SRC);
-    let kept = |path: &Path| {
-        read_later.contains(path.as_os_str())
-            || (path.starts_with(&src) && path.as_os_str().as_bytes().ends_with(b".rs"))
-    };
-    let mut texts = digested(top, digests, held, kept)?;
+    let listed = sources(top, expected, false);
+    let kept = read_later(top, &names, &rows, listed.as_deref().unwrap_or_default());
+    let mut texts = digested(top, digests, &held, |path| kept.contains(path.as_os_str()))?;
     let spans = trusted(top, &digested_names, &rows, &mut texts)?;
     let mut scanned = Sources::new();
     for source in sources(top, expected, false)? {
@@ -457,22 +467,56 @@ pub(super) fn check_held<'b>(
     check_items(top, tests, &scanned)
 }
 
+/// `read_later` returns the joined path of each declared name and each trusted row's source that
+/// [`named`] admits, and each path of `listed`.
+fn read_later(
+    top: &Path,
+    names: &[&Text],
+    rows: &[Row<'_>],
+    listed: &[Source],
+) -> HashSet<OsString> {
+    names
+        .iter()
+        .copied()
+        .chain(
+            rows.iter()
+                .filter(|row| *row.class == "trusted")
+                .map(|row| row.source),
+        )
+        .filter_map(|name| named(top, name).ok())
+        .map(|source| source.path.into_os_string())
+        .chain(
+            listed
+                .iter()
+                .map(|source| source.path.clone().into_os_string()),
+        )
+        .collect()
+}
+
+/// `Held` is one joined path's digest, with its bytes where a later step reads them.
+struct Held<'d> {
+    digest: String,
+    bytes: Option<Cow<'d, [u8]>>,
+}
+
 /// `digested` checks each name of `digests`, in ascending order, joins `top` at a regular file whose
-/// SHA-256 matches its digest. `digested` hashes the bytes in `read` when it contains the joined path.
-/// The returned `Texts` holds the decoded text or the [`NotUtf8`] refusal of each path read for which
-/// `kept` is true; for other paths it opens, `digested` caches only the digest.
+/// SHA-256 matches its digest. An entry of `given` gives its bytes to the name that joins `top` at the
+/// entry's path. `digested` hashes each joined path once, from the bytes of its first read. The
+/// returned `Texts` holds the decoded text or the [`NotUtf8`] refusal of each joined path for which
+/// `kept` is true; where `kept` is false, `digested` retains only that path's digest.
 ///
 /// # Errors
 ///
 /// `digested` returns the refusal `inventory source <name> changed since its digest was reviewed` for
-/// the first name that fails, and [`Error::Os`] for a failed lookup, open or read.
-fn digested(
+/// the first name that fails, and [`Error::Os`] for a failed lookup, open or read, under the name's
+/// spelled path.
+fn digested<'d>(
     top: &Path,
     digests: &Object,
-    mut read: Held<'_>,
+    given: &'d Given<'_>,
     kept: impl Fn(&Path) -> bool,
 ) -> Result<Texts, Error> {
-    let mut hashed: HashMap<OsString, String> = HashMap::new();
+    let mut read: HashMap<OsString, Held<'d>> = HashMap::new();
     let mut names: Vec<&(Text, Value)> = digests.iter().collect();
     names.sort_by(|(left, _), (right, _)| left.cmp(right));
     for (name, digest) in names {
@@ -484,38 +528,95 @@ fn digested(
         let Ok(source) = named(top, name) else {
             return Err(changed());
         };
-        let key = source.path.as_os_str();
-        let held = match (read.get(key), hashed.get(key)) {
-            (Some(bytes), _) => hexdigest(bytes),
-            (None, Some(held)) => held.clone(),
-            (None, None) => {
-                let Opened::File(mut file) = open_regular(&source.path).map_err(opened)? else {
-                    return Err(changed());
+        let held = match read.entry(source.path.clone().into_os_string()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let keep = kept(&source.path);
+                let (digest, bytes) = match given.get(source.path.as_os_str()) {
+                    Some(bytes) => {
+                        let bytes: &'d [u8] = bytes;
+                        (hexdigest(bytes), keep.then_some(Cow::Borrowed(bytes)))
+                    }
+                    None => {
+                        let failed = |error: &io::Error| spelled_os(&source, error);
+                        let opened = match open_regular(&source.path) {
+                            Err(error)
+                                if error.error().raw_os_error() == Some(libc::EWOULDBLOCK) =>
+                            {
+                                leased(&source.path).map_err(|error| failed(error.error()))?
+                            }
+                            other => other.map_err(|error| failed(error.error()))?,
+                        };
+                        let Opened::File(mut file) = opened else {
+                            return Err(changed());
+                        };
+                        let held = if keep {
+                            let mut bytes = Vec::new();
+                            file.read_to_end(&mut bytes)
+                                .map_err(|error| failed(&error))?;
+                            (hexdigest(&bytes), Some(Cow::Owned(bytes)))
+                        } else {
+                            let mut hasher = Sha256::new();
+                            blocks(&mut file, |block| hasher.update(block))
+                                .map_err(|error| failed(&error))?;
+                            (hex(&hasher.finalize()), None)
+                        };
+                        close(file).map_err(|error| failed(&error))?;
+                        held
+                    }
                 };
-                let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes)
-                    .map_err(|error| opened(PathError::new(&source.path, error)))?;
-                let held = hexdigest(&bytes);
-                if kept(&source.path) {
-                    read.insert(key.to_owned(), Cow::Owned(bytes));
-                } else {
-                    hashed.insert(key.to_owned(), held.clone());
-                }
-                held
+                entry.insert(Held { digest, bytes })
             }
         };
-        if !matches!(digest, Value::String(digest) if *digest == held.as_str()) {
+        if !matches!(digest, Value::String(digest) if *digest == held.digest.as_str()) {
             return Err(changed());
         }
     }
     Ok(read
         .into_iter()
-        .filter(|(path, _)| kept(Path::new(path)))
-        .map(|(path, bytes)| {
-            let text = source_decoded(Path::new(&path), bytes.into_owned());
-            (path, text)
+        .filter_map(|(path, held)| {
+            let text = source_decoded(Path::new(&path), held.bytes?.into_owned());
+            Some((path, text))
         })
         .collect())
+}
+
+/// `blocks` hands each read of `file` to `each` until the end of the file, through one buffer of 64 KiB:
+/// a read of a pipe in packet mode returns one packet and drops what the buffer has no room for, and a
+/// packet holds at most one page, which is at most 64 KiB on Linux.
+fn blocks(file: &mut File, mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    let mut block = vec![0_u8; 1 << 16];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => return Ok(()),
+            Ok(count) => each(&block[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn spelled_os(source: &Source, error: &io::Error) -> Error {
+    Error::Os(io::Error::new(
+        error.kind(),
+        format!("{}: {error}", source.spelled),
+    ))
+}
+
+/// After a non-blocking open meets a write lease, `leased` calls [`open_regular`] again every 10 ms
+/// until the open gives another result.
+///
+/// # Errors
+///
+/// `leased` returns the first error of [`open_regular`] other than `EWOULDBLOCK`.
+fn leased(path: &Path) -> Result<Opened, crate::ownership::PathError> {
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        match open_regular(path) {
+            Err(error) if error.error().raw_os_error() == Some(libc::EWOULDBLOCK) => {}
+            other => return other,
+        }
+    }
 }
 
 /// `trusted` checks each row in order, that its class is one of [`CLASSES`] and its source is a name of
@@ -594,7 +695,7 @@ fn text<'t>(texts: &'t mut Texts, source: &Source) -> Result<&'t str, Error> {
         let read = match source_text(&source.path) {
             Ok(text) => Ok(text),
             Err(Unreadable::NotUtf8(refusal)) => Err(refusal),
-            Err(Unreadable::Io(error)) => return Err(opened(error)),
+            Err(Unreadable::Io(error)) => return Err(spelled_os(source, error.error())),
         };
         texts.insert(key.to_owned(), read);
     }
@@ -627,11 +728,11 @@ fn escape(code: &str, spans: &[(usize, usize)]) -> Option<(usize, bool)> {
 
 fn escapes(code: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut at = 0;
+    let mut slots = ESCAPE.capture_locations();
     std::iter::from_fn(move || {
-        while let Some(found) = ESCAPE.captures_at(code, at) {
-            let whole = found.get(0).expect("a match has group 0");
+        while let Some(whole) = ESCAPE.captures_read_at(&mut slots, code, at) {
             let (start, end) = (whole.start(), whole.end());
-            let bounded = found.get(1).is_some() || found.get(2).is_some();
+            let bounded = slots.get(1).is_some() || slots.get(2).is_some();
             let ahead = code[..start].chars().next_back().is_some_and(is_word);
             let behind = bounded && code[end..].chars().next().is_some_and(is_word);
             if !ahead && !behind {

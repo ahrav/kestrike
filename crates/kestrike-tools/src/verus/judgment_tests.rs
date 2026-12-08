@@ -11,7 +11,7 @@ use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 use crate::verus::command::tests::{CUT, at, count, items, members, script_blob, utf8};
-use crate::verus::inventory::{Held, check_held, read_document};
+use crate::verus::inventory::{Given, check_held, read_document};
 
 /// The files the recorder takes from the commit its document names, in the order its head names them.
 const SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
@@ -517,7 +517,7 @@ fn the_inventory_check_reads_the_inventory_and_the_held_sources_once() {
         fs::remove_file(path).expect("the file is removed");
         fs::write(path, replacement).expect("the file is written");
     }
-    let held = || -> Held<'_> {
+    let held = || -> Given<'_> {
         [(window.clone().into_os_string(), bytes.as_slice().into())]
             .into_iter()
             .collect()
@@ -527,7 +527,7 @@ fn the_inventory_check_reads_the_inventory_and_the_held_sources_once() {
     };
     assert_eq!(checked(&inventory, held()), Ok(()));
     assert_eq!(
-        checked(&inventory, Held::new()),
+        checked(&inventory, Given::new()),
         Err(
             "inventory source crates/kestrike/src/window.rs changed since its digest was reviewed"
                 .to_owned()
@@ -552,7 +552,7 @@ fn the_judgment_digests_the_declaration_from_the_bytes_its_caller_read() {
     let text = fs::read_to_string(top.join(DECLARATION)).expect("the declaration reads");
     fs::remove_file(top.join(DECLARATION)).expect("the declaration is removed");
     fs::write(top.join(DECLARATION), format!("{text}\n")).expect("the declaration is written");
-    let held: Held<'_> = declaration.held().into_iter().collect();
+    let held: Given<'_> = declaration.held().into_iter().collect();
     assert_eq!(held.len(), 1);
     let seeded = judge_held(&top, &evidence, declaration.value(), record, held);
     assert!(seeded.is_ok(), "{seeded:?}");
