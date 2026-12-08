@@ -248,10 +248,7 @@ impl Checkout {
 type Row = (&'static str, fn(&Checkout), Vec<String>);
 
 fn due_plant(name: &str, what: &str) -> Vec<String> {
-    vec![
-        format!("due, plant {name}: {what}"),
-        format!("run: bash scripts/rust-lane.sh plants {name}"),
-    ]
+    named(&[(name, what)])
 }
 
 fn whole_store(paths: &[&str]) -> Vec<String> {
@@ -293,11 +290,6 @@ const PATH: &str = "path = \"src/failover_unit.rs\"";
 const TABLE: &str = "[[test]]\nname = \"failover_unit\"\npath = \"src/failover_unit.rs\"\n";
 const DEFAULT_TEXT: &str = "#[path = \"../src/a/mod.rs\"]\nmod a;\n";
 const MAIN_TEXT: &str = "#[path = \"../../src/a/mod.rs\"]\nmod a;\n";
-
-fn manifest_with(table: &str) -> String {
-    assert!(MANIFEST.ends_with(TABLE));
-    MANIFEST.replace(TABLE, table)
-}
 
 fn swapped(from: &str, to: &str) -> String {
     assert!(MANIFEST.contains(from), "the manifest holds {from:?}");
@@ -434,7 +426,8 @@ fn each_spelling_of_a_table_that_cargo_reads_gives_its_target_the_root_cargo_nam
         "[package.metadata]\nnote = \"\"\"\n[[test]]\nname = \"failover_unit\"\npath = \
          \"src/net_unit.rs\"\n\"\"\"\n\n[[test]]\nname = \"net_unit\"",
     );
-    let indented = manifest_with(
+    let indented = swapped(
+        TABLE,
         "  [[test]]\n  name = \"failover_unit\"\n  path = \"src/failover_unit.rs\"\n",
     );
     let rows: [(&str, String); 13] = [
@@ -580,9 +573,15 @@ fn a_table_without_a_path_has_its_root_under_the_crate_s_tests() {
 }
 
 /// One state in which Cargo names no root file for the target: the case label, the manifest, the
-/// files the merge base holds beside the fixture's, the target the record names, and the count of
-/// trees whose manifest Cargo refuses on a change under the crate.
-type Undecided = (&'static str, String, fn(&Checkout), &'static str, usize);
+/// files the merge base holds beside the fixture's, the target the record names, and the counts of
+/// trees whose manifest Cargo refuses on a change under the crate and on a change outside it.
+type Undecided = (
+    &'static str,
+    String,
+    fn(&Checkout),
+    &'static str,
+    (usize, usize),
+);
 
 #[test]
 fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() {
@@ -590,90 +589,90 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
     let nested = format!("path = {}", "[".repeat(100_000));
     let long = format!("path = \"src/{}.rs\"", "a".repeat(300));
     let inherited = swapped("[package]\n", "[package]\nedition.workspace = true\n");
-    let rows: [Undecided; 19] = [
+    let rows: [Undecided; 20] = [
         (
             "a target the manifest does not hold",
             MANIFEST.to_owned(),
             |_| (),
             "absent_unit",
-            0,
+            (0, 0),
         ),
         (
             "two paths in one table",
             format!("{MANIFEST}path = \"src/net_unit.rs\"\n"),
             |_| (),
             "failover_unit",
-            2,
+            (2, 1),
         ),
         (
             "a path that is a number",
             swapped(PATH, "path = 0"),
             |checkout| write(&checkout.path("crates/kestrike/0"), "mod a;\n"),
             "failover_unit",
-            2,
+            (2, 1),
         ),
         (
             "a path nested past the reader's depth",
             swapped(PATH, &nested),
             |_| (),
             "failover_unit",
-            2,
+            (2, 1),
         ),
         (
             "a bare carriage return in a comment of the table",
             swapped(PATH, "# a note\rpath = \"src/net_unit.rs\""),
             |_| (),
             "failover_unit",
-            2,
+            (2, 1),
         ),
         (
             "a header left open elsewhere in the manifest",
             format!("{MANIFEST}\n[[bench\n"),
             |_| (),
             "failover_unit",
-            2,
+            (2, 1),
         ),
         (
             "two tables of one name",
             format!("{MANIFEST}\n{TABLE}"),
             |_| (),
             "failover_unit",
-            2,
+            (2, 1),
         ),
         (
             "a path that names a directory",
             swapped("src/failover_unit.rs", "src/a"),
             |_| (),
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "a path that names no file",
             swapped("src/failover_unit.rs", "src/absent_unit.rs"),
             |_| (),
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "a path whose name passes the file name limit",
             swapped(PATH, &long),
             |_| (),
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "no path and no default root",
             pathless.clone(),
             |_| (),
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "no table, in a manifest of the 2015 edition that names another test target",
             swapped(TABLE, ""),
             |checkout| write(&checkout.path(DEFAULT_ROOT), DEFAULT_TEXT),
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "no path and two default roots",
@@ -683,7 +682,7 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
                 write(&checkout.path(MAIN_ROOT), MAIN_TEXT);
             },
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "two default roots of which one is a link",
@@ -693,7 +692,7 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
                 checkout.link(MAIN_ROOT, "../../src/failover_unit.rs");
             },
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "a default root beside a directory named main.rs",
@@ -703,14 +702,14 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
                 write(&checkout.path(MAIN_ROOT).join("kept"), "");
             },
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "a root that is a link inside the crate",
             MANIFEST.to_owned(),
             |checkout| checkout.link(TARGET_ROOT, "unit.rs"),
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "a root behind a directory that is a link",
@@ -723,7 +722,7 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
                 checkout.link("crates/kestrike/src/linked", "units");
             },
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "a regular root outside the crate, which the merge base's tree leaves out",
@@ -735,7 +734,7 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
                 );
             },
             "failover_unit",
-            0,
+            (0, 0),
         ),
         (
             "a key the manifest takes from the workspace, which the merge base's tree leaves out",
@@ -745,17 +744,28 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
                 write(&checkout.path("Cargo.toml"), root);
             },
             "failover_unit",
-            1,
+            (1, 0),
+        ),
+        (
+            "a manifest of another member of the checkout's workspace that Cargo refuses",
+            MANIFEST.to_owned(),
+            |checkout| {
+                let root = "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n";
+                write(&checkout.path("Cargo.toml"), root);
+                write(&checkout.path("crates/broken/Cargo.toml"), "[package\n");
+            },
+            "failover_unit",
+            (1, 1),
         ),
     ];
-    for (name, manifest, files, target, refused) in rows {
+    for (name, manifest, files, target, (under, outside)) in rows {
         let checkout = Checkout::prepared(&manifest, target, files);
         let reason = no_root(&format!("\"{target}\""));
-        let elsewhere = checkout.unanswered(refused, library);
+        let elsewhere = checkout.unanswered(under, library);
         assert_eq!(elsewhere, reason, "{name}: a change of the library's root");
-        let outside = checkout.unanswered(usize::from(refused == 2), note);
-        assert_eq!(outside, not_due(), "{name}: a change outside the crate");
-        let proof = checkout.unanswered(refused, |checkout| checkout.append(TARGET_PROOF, ITEM));
+        let elsewhere = checkout.unanswered(outside, note);
+        assert_eq!(elsewhere, not_due(), "{name}: a change outside the crate");
+        let proof = checkout.unanswered(under, |checkout| checkout.append(TARGET_PROOF, ITEM));
         assert_eq!(
             proof,
             due_plant("p-target", TARGET_PROOF),
@@ -901,7 +911,7 @@ fn a_library_root_that_drops_the_tree_makes_the_plant_without_a_target_due_alone
 
 #[test]
 fn a_target_that_is_no_string_is_an_undecided_target() {
-    let manifest = manifest_with("[[test]]\nname = \"7\"\n");
+    let manifest = swapped(TABLE, "[[test]]\nname = \"7\"\n");
     let checkout = Checkout::prepared(&manifest, "failover_unit", |checkout| {
         write(
             &checkout.path("crates/kestrike/tests/7.rs"),
@@ -961,7 +971,7 @@ fn a_record_nested_past_the_reader_s_depth_makes_the_whole_store_due() {
 }
 
 #[test]
-fn a_link_in_the_merge_base_and_a_path_nested_past_the_reader_s_depth_end_no_run() {
+fn a_link_outside_the_sources_in_the_merge_base_ends_no_run() {
     let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
         checkout.link("crates/kestrike/tests/elsewhere", "/proc/self/environ");
     });
@@ -1424,4 +1434,73 @@ fn the_lane_command_quotes_each_plant_s_name_for_the_shell() {
         String::from("run: bash scripts/rust-lane.sh plants 'r 13;touch x' r02-missed"),
     ];
     assert_eq!(lines, expected);
+}
+
+#[test]
+fn a_root_where_a_walk_starts_in_one_tree_alone_leaves_its_target_undecided() {
+    let answering = |checkout_starts: bool, base_starts: bool| {
+        Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+            let launcher = format!(
+                "#!/bin/sh\ncase \"$3\" in\n*/checkout) echo '{{\"failover_unit\": \
+                 [\"{TARGET_ROOT}\", {checkout_starts}]}}' ;;\n*) echo '{{\"failover_unit\": \
+                 [\"{TARGET_ROOT}\", {base_starts}]}}' ;;\nesac\n"
+            );
+            write(&checkout.path("scripts/tool.sh"), launcher);
+        })
+    };
+    assert_eq!(
+        answering(true, true).due(library),
+        not_due(),
+        "a start in both trees"
+    );
+    assert_eq!(
+        answering(false, true).due(library),
+        no_root(UNDECIDED),
+        "a start in the merge base alone"
+    );
+    assert_eq!(
+        answering(true, false).due(library),
+        no_root(UNDECIDED),
+        "a start in the checkout alone"
+    );
+}
+
+#[test]
+fn a_target_that_is_a_list_or_holds_a_lone_surrogate_is_printed_as_json_text() {
+    for (name, target, shown) in [
+        ("a list", "[\"failover_unit\"]", "[\"failover_unit\"]"),
+        ("a lone surrogate", "\"\\ud800\"", "\"\\ud800\""),
+    ] {
+        let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+            let record = record("p-target", "a::unit_tests::two", None)
+                .replace('}', &format!(", \"target\": {target}}}"));
+            write(
+                &checkout.path("verification/plants/p-target/plant.json"),
+                record,
+            );
+        });
+        assert_eq!(
+            checkout.due(library),
+            no_root(shown),
+            "{name}: a change of the library's root"
+        );
+        let proof = checkout.due(|checkout| checkout.append(TARGET_PROOF, ITEM));
+        assert_eq!(
+            proof,
+            due_plant("p-target", TARGET_PROOF),
+            "{name}: the proof's file"
+        );
+    }
+}
+
+#[test]
+fn a_record_without_a_target_is_judged_with_no_manifest_and_no_launcher() {
+    let checkout = library_store(&[], |checkout| {
+        checkout.remove("scripts/tool.sh");
+        checkout.remove(MANIFEST_PATH);
+    });
+    let proof = format!("{SOURCE}/serve_tests.rs");
+    let (code, out, _) = checkout.ran(|checkout| touched(checkout, &[&proof]));
+    let lines: Vec<String> = out.lines().map(str::to_owned).collect();
+    assert_eq!((code, lines), (Some(0), named(&[("r01-caught", &proof)])));
 }
