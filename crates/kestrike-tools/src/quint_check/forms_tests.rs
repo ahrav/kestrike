@@ -239,6 +239,11 @@ fn an_instance_frames_the_mutated_model_at_the_cases_bound_or_the_default() {
         }
         let extra = format!("  val x = 1\n{}", frame(Some(&recipe)));
         let case = module("fCase", "f", &format!("BOUND = {bound}"), &extra);
+        let import = format!("  import f(BOUND = {bound}).* from \"./f\"\n");
+        assert_eq!(case.lines().nth(1), Some(import.trim_end()));
+        if bound == "007" {
+            assert!(case.contains("  import f(BOUND = 007).* from \"./f\"\n"));
+        }
         assert_eq!(
             texts(&f, frame).unwrap(),
             [model.clone(), ("case.qnt".into(), case)]
@@ -266,22 +271,39 @@ fn an_instance_reads_the_model_as_the_recorded_rows_give_it() {
     let rows = recorded_tests::rows(document, &blob, "reads").unwrap();
     assert_eq!(rows.len(), 2);
     let case = safety("burst").unwrap();
-    for row in rows {
-        let field =
-            |key| super::case_tests::text(super::case_tests::object(&row).get(key).unwrap());
-        let hex = field("model");
-        let bytes: Vec<u8> = (0..hex.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
-            .collect();
+    let probes: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let field =
+                |key| super::case_tests::text(super::case_tests::object(row).get(key).unwrap());
+            let (label, hex, result) = (field("label"), field("model"), field("result"));
+            assert!(
+                matches!(result, "ok" | "UnicodeDecodeError"),
+                "{label}: result {result}"
+            );
+            assert!(
+                hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{label}: model {hex}"
+            );
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                .collect();
+            (result, bytes, row)
+        })
+        .collect();
+    let mut results: Vec<_> = probes.iter().map(|(result, ..)| *result).collect();
+    results.sort_unstable();
+    assert_eq!(results, ["UnicodeDecodeError", "ok"]);
+    for (result, bytes, row) in probes {
         let dir = Scratch::new("forms-reads");
         let path = dir.0.join("burst.qnt");
         fs::write(&path, bytes).unwrap();
         let got = instance(&case, &dir.0, "burst", "6", grouped);
-        if field("result") == "ok" {
-            assert_eq!(got.unwrap()[0].1, field("text"));
+        if result == "ok" {
+            let text = super::case_tests::object(row).get("text").unwrap();
+            assert_eq!(got.unwrap()[0].1, super::case_tests::text(text));
         } else {
-            assert_eq!(field("result"), "UnicodeDecodeError");
             let error = got.unwrap_err().to_string();
             assert!(
                 error.starts_with(&format!("{}: ", path.display())),
@@ -312,6 +334,11 @@ fn an_instance_argv_typechecks_the_model_or_verifies_the_invariant_of_the_case()
         assert_eq!(argv(f.clone()).unwrap(), plain);
         f.invariant = None;
         assert_eq!(
+            argv(f.clone()).unwrap_err().to_string(),
+            "f-other: the f command needs an invariant"
+        );
+        f.step = Some("next".into());
+        assert_eq!(
             argv(f).unwrap_err().to_string(),
             "f-other: the f command needs an invariant"
         );
@@ -319,6 +346,11 @@ fn an_instance_argv_typechecks_the_model_or_verifies_the_invariant_of_the_case()
     let mut f = declared("f-live");
     f.invariant = None;
     f.temporal = Some("live".into());
+    assert_eq!(
+        argv(f.clone()).unwrap_err().to_string(),
+        "f-live: the f command needs an invariant"
+    );
+    f.step = Some(String::new());
     assert_eq!(
         argv(f.clone()).unwrap_err().to_string(),
         "f-live: the f command needs an invariant"

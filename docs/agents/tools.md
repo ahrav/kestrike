@@ -529,7 +529,8 @@ each run's name and recipe with the rows recorded from the Python file, so a row
 that its run's name changes, fails them. An edit of `quint/check.py` fails each of the eight families' cases, and an
 edit of `quint/<family>_check.py` fails that family's, until its `<family>_recorded.json` is recorded again with the
 recorder that the body of [pull request 2108](https://github.com/ahrav/kestrike/pull/2108) gives; an edit of
-`quint/<family>.qnt` alone needs no new recording. For escrow and marklog neither compares which recipes are the checked runs, so the count in a row and in
+`quint/<family>.qnt` alone needs no new `<family>_recorded.json`; where it changes the witness lines of grace, lookup, reclaim or
+register, the names recording is refreshed as the row of `crates/kestrike-tools/src/quint_check/` says. For escrow and marklog neither compares which recipes are the checked runs, so the count in a row and in
 the comment on `RECIPES` is kept by hand.
 
 ## What a port keeps

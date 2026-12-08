@@ -67,14 +67,32 @@ fn kill(name: &str, recipe: &[&str], action: &str) -> Result<Integer, Refusal> {
     })
 }
 
+fn traces<'k>(
+    kills: &[(&'k str, &str)],
+    mutants: &[(&str, &[&str], forms::Mutation)],
+) -> Result<Vec<(&'k str, Integer)>, Refusal> {
+    kills
+        .iter()
+        .map(|&(name, action)| {
+            let (_, recipe, _) = mutants
+                .iter()
+                .find(|(invariant, ..)| *invariant == name)
+                .ok_or_else(|| {
+                    Refusal(format!("{FAMILY_NAME}: the kill {name} names no mutant"))
+                })?;
+            Ok((name, kill(name, recipe, action)?))
+        })
+        .collect()
+}
+
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = forms::checked(FAMILY_NAME, WITNESSES, &RUNS)?;
+    let traces = traces(&KILLS, &MUTANTS)?;
     for (invariant, recipe, mutation) in MUTANTS {
-        let trace = KILLS
+        let trace = traces
             .iter()
             .find(|(name, _)| *name == invariant)
-            .map(|&(name, action)| kill(name, recipe, action))
-            .transpose()?;
+            .map(|(_, trace)| trace.clone());
         let name = format!("{FAMILY_NAME}-mutant-{invariant}");
         cases.push(forms::mutant(
             FAMILY_NAME,

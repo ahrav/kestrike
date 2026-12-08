@@ -68,6 +68,8 @@ pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
 pub type InputTexts = Vec<(String, String)>;
 type Argv = fn(&Case, &OsStr, &Path, Option<u16>, Option<&str>) -> Result<Vec<OsString>, Refusal>;
 
+pub(super) const DETECT_WITNESS_REPLAY: &str = "detect-witness-replay";
+
 /// Co-registered members of a group share one static module and its interleaved generator.
 pub(super) struct Module {
     /// Source-relative UTF-8 model; the generator receives its text with normalized line endings.
@@ -165,6 +167,7 @@ impl Dispatch {
     }
 
     /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
+    /// A replay named [`DETECT_WITNESS_REPLAY`] requires committed traces in every family.
     pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         let family = self.family_checks(case)?;
         let f = case.fields();
@@ -194,8 +197,7 @@ impl Dispatch {
             };
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
-        if f.command == Command::Replay
-            && (family.binds_traces || f.name == "detect-witness-replay")
+        if f.command == Command::Replay && (family.binds_traces || f.name == DETECT_WITNESS_REPLAY)
         {
             return Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",

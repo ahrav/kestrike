@@ -161,7 +161,7 @@ pub(super) type Mutation = (&'static str, &'static str);
 pub(super) fn model_witnesses<'m>(
     family: &str,
     model: Option<&'m str>,
-) -> Result<impl Iterator<Item = &'m str>, Refusal> {
+) -> Result<impl Iterator<Item = &'m str> + use<'m>, Refusal> {
     model
         .map(witnesses)
         .ok_or_else(|| Refusal(format!("{family}: the cases need the model's text")))
