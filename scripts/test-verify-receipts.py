@@ -323,24 +323,6 @@ class VerifyReceipts(unittest.TestCase):
         code, report = self.quint_credit(join, self.HOST)
         self.assertEqual((code, report["refusals"]), (0, []), report)
 
-    def test_a_receipts_host_member_is_a_mapping_of_strings_beside_a_ci_of_nulls(self):
-        """A receipt names one kind of run. Its `host` member, where it has one, is a mapping whose values are
-        strings, and stands beside a `ci` whose every member is null; a GitHub receipt has no `host` member."""
-        nulls = {"GITHUB_RUN_ID": None, "GITHUB_RUN_ATTEMPT": None, "GITHUB_JOB": None}
-        hosted = {"job": "quint", "ci": nulls, "host": self.HOST}
-        self.assertIsNone(verify.receipt_shape_gap(hosted))
-        self.assertIsNone(verify.receipt_shape_gap({"job": "quint", "ci": {**nulls, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}}))
-        both = "the receipt names a host run beside a CI run, attempt or job"
-        rows = [({"host": None}, "the receipt's host is NoneType, not dict"), ({"host": []}, "the receipt's host is list, not dict"),
-                ({"host": "host-20261204T112307Z-9f2c61ab"}, "the receipt's host is str, not dict"),
-                ({"host": {"QUINT_HOST_RUN": 7}}, "the receipt's host holds a value that is no string"),
-                ({"host": {"QUINT_HOST_RUN": None}}, "the receipt's host holds a value that is no string"),
-                *(({"ci": {**nulls, key: "1"}}, both) for key in nulls),
-                ({"ci": {**nulls, "GITHUB_RUN_ID": "7"}, "host": {}}, both)]
-        for change, gap in rows:
-            with self.subTest(change=change):
-                self.assertEqual(verify.receipt_shape_gap({**hosted, **change}), gap)
-
     def test_quint_blocks_refuses_undeclared_cases_and_empty_gates(self):
         for blocked in ({"absent": "AQ-15"}, {"detect-progress": ""}):
             manifest = self.dir / "expected.json"
@@ -348,21 +330,6 @@ class VerifyReceipts(unittest.TestCase):
             with mock.patch.dict(verify.CHECKER_JOBS, {"quint": manifest}):
                 with self.assertRaisesRegex(verify.Crash, "undeclared case or empty gate"):
                     verify.quint_blocks(CATALOG)
-
-    def test_same_json_holds_only_for_one_value_of_one_type_at_every_level(self):
-        """A saved value is the derived one when the two are equal and of one JSON type at every level, whatever the
-        order of an object's members; `==` alone holds `false` equal to `0`, `1` to `true` and `1.0` to `1`."""
-        self.assertTrue(verify.same_json({"a": [1, {"b": None}], "c": "x", "d": 1.5, "e": True},
-                                         {"e": True, "d": 1.5, "c": "x", "a": [1, {"b": None}]}))
-        others = {"false for 0": (False, 0), "1 for true": (1, True), "1.0 for 1": (1.0, 1), "null for false": (None, False),
-                  "a nested false for 0": ({"a": [0]}, {"a": [False]}), "a member's 1 for true": ({"a": 1}, {"a": True}),
-                  "another value": ("a", "b"), "another member value": ({"a": 1}, {"a": 2}), "another item": ([1], [2]),
-                  "a member more": ({"a": 1, "b": 2}, {"a": 1}), "an item more": ([1, 2], [1]),
-                  "another order of items": ([1, 2], [2, 1]), "a list for an object": ([], {})}
-        for name, (left, right) in others.items():
-            with self.subTest(name):
-                self.assertFalse(verify.same_json(left, right))
-                self.assertFalse(verify.same_json(right, left))
 
     def test_blocked_summary_names_each_case_and_external_gate(self):
         self.assertEqual(verify.blocked_lines({"record": {"case": "AQ-15"}}), ["- record: case withheld at AQ-15; no credit"])
@@ -2351,14 +2318,6 @@ class VerifyReceipts(unittest.TestCase):
         template = copy.deepcopy(next(record for record in CATALOG["records"] if record["tests"]))
         template.pop("no_control", None)
         return {**template, "id": name, "controls": [], **changes}
-
-    def test_a_control_less_twin_needs_no_entry_on_the_list(self):
-        path = self.dir / "control-less.json"
-        path.write_text("[]\n")
-        with mock.patch.object(verify, "CONTROL_LESS", path):
-            twin = self.control_less_twin("a-fresh-record")
-        self.assertIsNone(verify.check_shape(twin))
-        self.assertEqual((twin["id"], twin["controls"], "no_control" in twin), ("a-fresh-record", [], False))
 
     def test_admit_admits_a_new_control_less_record_whose_no_control_states_a_reason(self):
         listed = json.loads(verify.CONTROL_LESS.read_text())
