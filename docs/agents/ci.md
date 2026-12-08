@@ -65,6 +65,10 @@ Pull requests and pushes to `main` run, in dependency order:
    hold and pass without their bodies too; no step runs them outside it.
    The test harness keeps the output of a passing case, so `run.txt`
    shows each of the six as `ok` with no `not run` line.
+   Where the kernel offers no Landlock ABI 3, the ten cases of
+   `crates/kestrike-tools/tests/rust_lane_held.rs` and
+   `crates/kestrike-tools/tests/rust_lane_suite.rs` that start a held
+   suite print `skipped:` and pass without their bodies as well.
    The lane therefore runs `MOUNT_CASE` outside the hold in every
    run, held or not, ahead of the suite and so ahead of the suite's
    evidence, fails where that run changed, removed or replaced a file
