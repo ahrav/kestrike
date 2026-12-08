@@ -485,8 +485,7 @@ fn jobs_use_the_runner_pool_without_a_shared_job_lock() {
     );
 }
 
-#[test]
-fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
+fn assert_runner_roles(jobs: &workflow::Keyed) {
     let short = [
         "preflight",
         "workspace",
@@ -495,7 +494,7 @@ fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
         "fuzz-smoke",
     ];
     let runs_on = compiled(r"(?m)^    runs-on: \[self-hosted, linux, x64, (.+)\]$");
-    for (name, body) in both_workflow_jobs().iter() {
+    for (name, body) in jobs.iter() {
         if let Some(selector) = pinned_runner(name) {
             assert_in(&format!("    runs-on: {selector}\n"), body);
             continue;
@@ -520,6 +519,11 @@ fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
             assert_eq!(selector.label(event), expected, "job {name}, event {event}");
         }
     }
+}
+
+#[test]
+fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
+    assert_runner_roles(&both_workflow_jobs());
     let review = read(".github/workflows/claude-code-review.yml");
     assert_in("runs-on: ubuntu-24.04\n", &review);
     assert!(!search("kestrike-(?:ci|vm)", &review));
@@ -543,6 +547,7 @@ fn software_jobs_use_only_dedicated_build_runner_roles() {
     assert_eq!(software.names().collect::<BTreeSet<_>>(), expected);
     assert_eq!(hardware.names().collect::<BTreeSet<_>>(), hardware_jobs);
     let jobs = software.union(hardware);
+    assert_runner_roles(&jobs);
     let controller_dependency = compiled(r"needs:.*fis-controller");
     for (name, body) in jobs.iter() {
         assert!(
