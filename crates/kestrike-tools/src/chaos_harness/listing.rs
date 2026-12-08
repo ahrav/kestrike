@@ -1,6 +1,8 @@
 //! The harness reads the worker's capability listing for the profiles a run sweeps and records each
 //! swept profile's line in the run record.
 
+use std::collections::BTreeMap;
+
 use crate::json::{Object, Text, Value};
 
 /// What the listing says of one profile.
@@ -47,6 +49,7 @@ pub fn parse_listing(text: &Text) -> Vec<(Text, Line)> {
         .map(|line| cut(line, ": "))
         .collect();
     let mut listing: Vec<(Text, Line)> = Vec::new();
+    let mut places: BTreeMap<Text, usize> = BTreeMap::new();
     for (word, rest) in &lines {
         let fields = rest.split();
         let Some(name) = fields.first().filter(|_| *word == "profile") else {
@@ -61,16 +64,20 @@ pub fn parse_listing(text: &Text) -> Vec<(Text, Line)> {
             cluster: false,
             fails: None,
         };
-        match listing.iter_mut().find(|(listed, _)| listed == name) {
-            Some(entry) => entry.1 = line,
-            None => listing.push((name.clone(), line)),
+        match places.get(name) {
+            Some(&at) => listing[at].1 = line,
+            None => {
+                places.insert(name.clone(), listing.len());
+                listing.push((name.clone(), line));
+            }
         }
     }
     for (word, rest) in &lines {
         let (name, tail) = cut(rest, " ");
-        let Some((_, line)) = listing.iter_mut().find(|(listed, _)| *listed == name) else {
+        let Some(&at) = places.get(&name) else {
             continue;
         };
+        let line = &mut listing[at].1;
         if *word == "cluster" {
             line.cluster = true;
         } else if *word == "fails" {

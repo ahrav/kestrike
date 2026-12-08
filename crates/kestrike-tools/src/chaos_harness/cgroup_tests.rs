@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -230,6 +230,10 @@ fn restore_counts_and_kills_the_worker_groups_the_sweep_made_and_leaves_every_ot
         Ok(5),
         "the earlier sweep's group is counted elsewhere"
     );
+    assert!(
+        !tree.killed("root/sweep/earlier") && !tree.killed("root/sweep/controller"),
+        "the count of the other groups kills none"
+    );
 }
 
 #[test]
@@ -239,7 +243,7 @@ fn restore_takes_a_group_of_an_earlier_name_under_a_new_inode_as_the_sweeps_own(
     tree.group("root/sweep/pen-1", 0);
     let root = tree.root().expect("the root");
     let before = root.pens().expect("the worker groups before the sweep");
-    fs::remove_dir_all(tree.path("root/sweep/pen-1")).expect("the earlier group");
+    fs::rename(tree.path("root/sweep/pen-1"), tree.path("earlier")).expect("the earlier group");
     tree.group("root/sweep/other", 0);
     tree.group("root/sweep/pen-1", 3);
     assert_ne!(
@@ -297,16 +301,122 @@ fn restore_kills_every_group_it_opened_behind_a_count_it_cannot_make() {
     assert_eq!(words, "the group pen-1 stands and holds no cgroup.procs");
     assert!(tree.killed("root/sweep/pen-1") && tree.killed("root/sweep/pen-2"));
     fs::remove_file(tree.path("root/sweep/pen-1/cgroup.kill")).expect("the kill file");
-    symlink(
-        "cgroup.procs",
-        tree.path("root/sweep/pen-2/cgroup.procs.link"),
-    )
-    .expect("a link");
+    fs::write(tree.path("root/sweep/pen-2/cgroup.kill"), b"").expect("the kill file");
+    fs::write(tree.path("root/sweep/pen-1/cgroup.procs"), b"").expect("the group's procs");
     fs::remove_file(tree.path("root/sweep/pen-2/cgroup.procs")).expect("the group's procs");
     symlink("cgroup.kill", tree.path("root/sweep/pen-2/cgroup.procs")).expect("a link as procs");
     let refused = root.restore(&BTreeMap::new(), &mut BTreeSet::new());
-    let words = refused.expect_err("the first count fails").to_string();
-    assert_eq!(words, "the group pen-1 stands and holds no cgroup.procs");
+    let words = refused.expect_err("a count of a link fails").to_string();
+    let head = "cannot read the cgroup.procs of pen-2: cannot read cgroup.procs: ";
+    assert!(words.starts_with(head), "{words}");
+    assert!(
+        tree.killed("root/sweep/pen-2"),
+        "a group without a kill file stops no later kill"
+    );
+}
+
+#[test]
+fn a_group_the_walk_cannot_open_is_its_error_behind_the_kill_of_the_others() {
+    let name = "a_group_the_walk_cannot_open_is_its_error_behind_the_kill_of_the_others";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let tree = Tree::new();
+    tree.group("root/sweep", 0);
+    let root = tree.root().expect("the root");
+    tree.group("root/sweep/pen-1", 2);
+    tree.group("root/sweep/pen-2", 3);
+    let closed = fs::Permissions::from_mode(0o000);
+    fs::set_permissions(tree.path("root/sweep/pen-1"), closed).expect("the mode");
+    if File::open(tree.path("root/sweep/pen-1")).is_ok() {
+        return;
+    }
+    let mut counted = BTreeSet::new();
+    let refused = root.restore(&BTreeMap::new(), &mut counted);
+    let words = refused
+        .expect_err("a group that cannot be opened")
+        .to_string();
+    assert!(
+        words.starts_with("cannot open the group pen-1: "),
+        "{words}"
+    );
+    assert!(
+        tree.killed("root/sweep/pen-2"),
+        "the group the walk opened is killed"
+    );
+    assert_eq!(counted.len(), 1);
+    fs::set_permissions(
+        tree.path("root/sweep/pen-1"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .expect("the mode");
+}
+
+#[test]
+fn a_walk_ends_a_branch_at_its_depth_bound_with_an_error_and_kills_the_group_at_the_bound() {
+    let limits = fs::read_to_string("/proc/self/limits").expect("the limits");
+    let files = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max open files"));
+    let soft = files.and_then(|rest| rest.split_whitespace().next()?.parse::<usize>().ok());
+    if soft.is_some_and(|soft| soft < 3 * DEPTH) {
+        return;
+    }
+    let tree = Tree::new();
+    tree.group("root/sweep", 0);
+    let root = tree.root().expect("the root");
+    let mut below = String::from("root/sweep/pen-1");
+    tree.group(&below, 1);
+    for _ in 0..=DEPTH {
+        below.push_str("/g");
+        tree.group(&below, 1);
+    }
+    let mut counted = BTreeSet::new();
+    let refused = root.restore(&BTreeMap::new(), &mut counted);
+    let words = refused.expect_err("a nest past the bound").to_string();
+    assert_eq!(words, "the group g nests deeper than 256 groups");
+    assert_eq!(
+        counted.len(),
+        DEPTH + 1,
+        "the walk opens the groups down to its bound"
+    );
+    assert!(
+        !tree.killed(&below),
+        "the group below the bound is not opened"
+    );
+    let bound = below.strip_suffix("/g").expect("the group at the bound");
+    assert!(tree.killed(bound) && tree.killed("root/sweep/pen-1"));
+    fs::remove_dir_all(tree.path(&below)).expect("the group below the bound");
+    let whole = root.restore(&BTreeMap::new(), &mut BTreeSet::new());
+    assert_eq!(
+        whole,
+        Ok(Some(257)),
+        "a leaf at the bound ends a whole walk"
+    );
+}
+
+#[test]
+fn a_mount_table_names_a_cgroup_v2_mount_by_its_device_and_its_type() {
+    let table = b"31 26 0:27 / /sys/fs/cgroup rw,nosuid - cgroup2 cgroup2 rw,nsdelegate\n\
+                  32 26 0:28 / /sys/fs/pstore rw - pstore pstore rw\n\
+                  40 26 0:40 / /mnt/a\\040-\\040cgroup2 rw shared:1 - tmpfs tmpfs rw\n\
+                  41 26 0:41 / /old rw - cgroup cgroup rw,cpu\n";
+    assert!(mounted(table, "0:27"));
+    for other in ["0:28", "0:40", "0:41", "0:2", "26", ""] {
+        assert!(!mounted(table, other), "{other}");
+    }
+    assert!(!mounted(b"31 26 0:27 / /sys/fs/cgroup rw - cgroup2", "31"));
+    assert!(mounted(b"31 26 0:27 / /sys/fs/cgroup rw - cgroup2", "0:27"));
+}
+
+#[test]
+fn the_roots_own_processes_stand_outside_the_count() {
+    let tree = Tree::new();
+    fs::write(tree.path("root/cgroup.procs"), b"1\n2\n").expect("the root's procs");
+    let root = tree
+        .root()
+        .expect("a root that lists processes of its own is admitted");
+    assert_eq!(root.elsewhere(&BTreeSet::new()), Ok(0));
 }
 
 #[test]

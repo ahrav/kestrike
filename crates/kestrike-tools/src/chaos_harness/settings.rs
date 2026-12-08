@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use crate::chaos_judges::core::rows::{COUNT_PREFIX, LOAD_KEYS, is_count_key, is_name};
-use crate::chaos_judges::core::values::{natural, object, string, whole};
+use crate::chaos_judges::core::values::{object, string, whole};
 use crate::chaos_judges::core::{LEDGER_BYTES, parse};
 use crate::json::{Integer, Object, Text, Value};
 use crate::python;
@@ -34,10 +34,10 @@ pub struct Settings {
     pub(super) scenario: String,
     pub(super) profiles: Vec<String>,
     pub(super) counts: Object,
-    pub(super) workers: u64,
-    pub(super) batch_s: u64,
-    pub(super) for_s: u64,
-    pub(super) deadline_s: u64,
+    pub(super) workers: Integer,
+    pub(super) batch_s: Integer,
+    pub(super) for_s: Integer,
+    pub(super) deadline_s: Integer,
     pub(super) rows: Vec<Judged>,
 }
 
@@ -52,31 +52,35 @@ fn member<'a>(object: &'a Object, name: &str) -> Result<&'a Value, Lacking> {
     object.get(name).ok_or_else(|| key_error(name))
 }
 
-/// `rows_in` returns the rows of the section `name`, none for an absent section.
-fn rows_in<'a>(ledger: &'a Object, name: &str) -> Result<Vec<&'a Object>, Lacking> {
-    let listed = match ledger.get(name) {
-        None => return Ok(Vec::new()),
-        Some(Value::Array(listed)) => listed,
-        Some(_) => return Err(("TypeError", Text::from("a section is no list of rows"))),
-    };
-    let row = |row| object(row).ok_or(("TypeError", Text::from("a row is no object")));
-    listed.iter().map(row).collect()
+fn rows_in<'a>(ledger: &'a Object, name: &str) -> Result<&'a [Value], Lacking> {
+    match ledger.get(name) {
+        None => Ok(&[]),
+        Some(Value::Array(listed)) => Ok(listed),
+        Some(Value::Object(members)) if members.is_empty() => Ok(&[]),
+        Some(Value::String(text)) if text.is_empty() => Ok(&[]),
+        Some(Value::Object(_) | Value::String(_)) => Err(no_row()),
+        Some(_) => Err(("TypeError", Text::from("a section is no list of rows"))),
+    }
+}
+
+fn no_row() -> Lacking {
+    ("TypeError", Text::from("a row is no object"))
 }
 
 /// `keyed` returns the rows of a section a run reads by their ids.
 fn keyed<'a>(ledger: &'a Object, name: &str) -> Result<Vec<&'a Object>, Text> {
     let failed = |(class, words): Lacking| text!("the harness failed: ", class, ": ", words);
     member(ledger, name).map_err(failed)?;
-    let rows = rows_in(ledger, name).map_err(failed)?;
-    let unhashable =
-        |row: &&Object| matches!(row.get("id"), Some(Value::Array(_) | Value::Object(_)));
-    match rows.iter().any(unhashable) {
-        true => Err(failed((
-            "TypeError",
-            Text::from("a row's id is a list or an object"),
-        ))),
-        false => Ok(rows),
+    let mut rows = Vec::new();
+    for row in rows_in(ledger, name).map_err(failed)? {
+        let row = object(row).ok_or_else(no_row).map_err(failed)?;
+        if matches!(row.get("id"), Some(Value::Array(_) | Value::Object(_))) {
+            let words = Text::from("a row's id is a list or an object");
+            return Err(failed(("TypeError", words)));
+        }
+        rows.push(row);
     }
+    Ok(rows)
 }
 
 /// `profiles_of` returns the scenario's ordered sweep list: `load.reference` up to its first `;`, a
@@ -194,10 +198,11 @@ impl Settings {
         let mut ids = Vec::new();
         for name in ["fences", "invariants", "scenarios"] {
             for row in rows_in(&ledger, name).map_err(unread)? {
+                let row = object(row).ok_or_else(no_row).map_err(unread)?;
                 ids.push(member(row, "id").map_err(unread)?);
             }
         }
-        let twice = |id: &&&Value| ids.iter().filter(|other| python::equal(id, other)).count() > 1;
+        let twice = |id: &&&Value| ids.iter().filter(|other| python::same(id, other)).count() > 1;
         let mut shared: Vec<Text> = ids
             .iter()
             .filter(twice)
@@ -229,15 +234,15 @@ impl Settings {
                 " in chaos/ledger.json"
             ));
         };
-        let needed = || -> Result<(Self, [Value; 4]), Lacking> {
+        let needed = || -> Result<_, Lacking> {
             let load = member(&row, "load")?;
             let load = object(load).ok_or(("TypeError", Text::from("load is no object")))?;
             let (profiles, counts) = (profiles_of(load)?, counts_of(load)?);
             let numbers = [
-                member(load, "workers")?.clone(),
-                member(load, "batch_s")?.clone(),
-                member(load, "for_s")?.clone(),
-                member(&row, "deadline_s")?.clone(),
+                member(load, "workers")?,
+                member(load, "batch_s")?,
+                member(load, "for_s")?,
+                member(&row, "deadline_s")?,
             ];
             let mut rows = vec![(id.to_owned(), row.clone())];
             for name in listed_of(&row, id)? {
@@ -248,35 +253,33 @@ impl Settings {
                 let tool = judge_of(&id, &row, judges)?;
                 Ok(Judged { id, row, tool })
             };
-            let settings = Self {
-                scenario: id.to_owned(),
-                profiles,
-                counts,
-                workers: 0,
-                batch_s: 0,
-                for_s: 0,
-                deadline_s: 0,
-                rows: rows
-                    .into_iter()
-                    .map(judged)
-                    .collect::<Result<_, Lacking>>()?,
-            };
-            Ok((settings, numbers))
+            let rows: Vec<Judged> = rows
+                .into_iter()
+                .map(judged)
+                .collect::<Result<_, Lacking>>()?;
+            Ok((profiles, counts, numbers, rows))
         };
-        let (mut settings, numbers) = needed().map_err(|(class, words)| {
+        let (profiles, counts, numbers, rows) = needed().map_err(|(class, words)| {
             let head = text!("chaos/ledger.json lacks what a run of ", id, " needs: ");
             text!(head, class, ": ", words)
         })?;
-        let positive = |value: &Value| natural(value).filter(|&number| number > 0);
-        let [Some(workers), Some(batch_s), Some(for_s), Some(deadline_s)] =
-            numbers.each_ref().map(positive)
+        let zero = Integer::from(0_u64);
+        let positive = |value: &Value| whole(value).filter(|&number| *number > zero).cloned();
+        let [Some(workers), Some(batch_s), Some(for_s), Some(deadline_s)] = numbers.map(positive)
         else {
             let head = "the workers, batch_s, for_s and deadline_s of ";
             return Err(text!(head, id, " are positive integers"));
         };
-        (settings.workers, settings.batch_s) = (workers, batch_s);
-        (settings.for_s, settings.deadline_s) = (for_s, deadline_s);
-        Ok(settings)
+        Ok(Self {
+            scenario: id.to_owned(),
+            profiles,
+            counts,
+            workers,
+            batch_s,
+            for_s,
+            deadline_s,
+            rows,
+        })
     }
 }
 
