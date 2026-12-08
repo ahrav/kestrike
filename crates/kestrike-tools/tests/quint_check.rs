@@ -238,8 +238,14 @@ fn a_refused_argument_ends_2_with_the_script_s_usage_and_no_output() {
     for run in [tool, script] {
         assert_eq!(run.code, Some(2));
         assert!(run.err.starts_with("usage: "), "{run:?}");
-        assert!(run.err.ends_with("error: --workers must be positive\n"), "{run:?}");
-        assert!(run.out.is_empty() && run.files.is_empty() && !run.made, "{run:?}");
+        assert!(
+            run.err.ends_with("error: --workers must be positive\n"),
+            "{run:?}"
+        );
+        assert!(
+            run.out.is_empty() && run.files.is_empty() && !run.made,
+            "{run:?}"
+        );
     }
 }
 
@@ -276,10 +282,15 @@ fn the_runner_takes_the_tool_s_process_directory_and_words() {
     let place = dir.0.display();
     let words = if RUN_TABLE.is_empty() {
         assert_eq!(tool.code, Some(7), "{tool:?}");
-        format!("{pid}\n{place}\n./-top/quint/check.py\n--quint\n{place}/quint\n--workers\n1\n--case\ntypecheck\n--output\n{place}/out\n")
+        format!(
+            "{pid}\n{place}\n./-top/quint/check.py\n--quint\n{place}/quint\n--workers\n1\n--case\ntypecheck\n--output\n{place}/out\n"
+        )
     } else {
         assert_eq!(tool.code, Some(2), "{tool:?}");
-        assert_eq!(tool.err, "quint-check: error: the script's cases end with exit 7\n");
+        assert_eq!(
+            tool.err,
+            "quint-check: error: the script's cases end with exit 7\n"
+        );
         format!("{place}\n-I\n-B\n-c\n-top/quint/check.py\n5\n")
     };
     assert!(!tool.made && tool.out.is_empty());
@@ -308,7 +319,8 @@ fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
         let top_or_script = words.next();
         assert!(
             if !RUN_TABLE.is_empty() && executable == Some(BINARY.as_bytes()) {
-                top_or_script == Some(tree().as_os_str().as_encoded_bytes()) && words.next() == Some(b"quint-check")
+                top_or_script == Some(tree().as_os_str().as_encoded_bytes())
+                    && words.next() == Some(b"quint-check")
             } else {
                 top_or_script == Some(script.as_os_str().as_encoded_bytes())
             },
