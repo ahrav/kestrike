@@ -4272,10 +4272,11 @@ pull request that cites a mutation report, follow
   custom-harness target such as `sim_worker`, an ignored test of a target
   that declares no witnesses, such as `campaign_supervisor`, a `cfg` a
   macro applies, or a test a macro declares, as `include!` does; for those
-  the lane's listing judgment on each host is the check. The values it
-  holds for `target_os`, `target_pointer_width` and `target_has_atomic` on
-  each architecture are compared with those `rustc --print cfg` prints for
-  that architecture's Linux target.
+  the lane's listing judgment on each host is the check. A case of the tools
+  crate, `the_lane_values_are_the_ones_rustc_prints_for_each_architecture`,
+  compares the values the lane's readers hold for `target_os`,
+  `target_pointer_width` and `target_has_atomic` on each architecture with
+  those `rustc --print cfg` prints for that architecture's Linux target.
 
 ### Intake
 
