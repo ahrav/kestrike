@@ -69,9 +69,13 @@ struct Ended {
 }
 
 fn ran(args: &[&str], variables: &[(&str, &str)]) -> Ended {
+    ran_at(&tree(), args, variables)
+}
+
+fn ran_at(top: &Path, args: &[&str], variables: &[(&str, &str)]) -> Ended {
     let mut command = Command::new(BINARY);
     command
-        .arg(tree())
+        .arg(top)
         .arg("judge-quint")
         .args(args)
         .stdin(Stdio::null())
@@ -377,6 +381,33 @@ fn outcomes_prints_each_case_s_expected_word_beside_its_two_properties() {
         words.insert(expected.to_string());
     }
     assert_eq!(words.into_iter().collect::<Vec<_>>(), ["ok", "violation"]);
+}
+
+#[test]
+fn a_runner_that_fails_to_load_is_a_refusal_of_exit_2_and_a_runner_that_loads_is_none() {
+    let scratch = Scratch::new();
+    let models = scratch.0.join("quint");
+    std::fs::create_dir(&models).expect("the scratch quint directory is made");
+    std::fs::write(models.join("session.qnt"), "module session {}\n").expect("a model is written");
+    let script = models.join("check.py");
+    for (text, loads) in [
+        ("def cases():\n    return []\n", true),
+        ("import a_module_no_checkout_holds\n", false),
+        ("def cases(:\n", false),
+    ] {
+        std::fs::write(&script, text).expect("the runner is written");
+        let ended = ran_at(&scratch.0, &["properties", "session.qnt"], &[]);
+        if loads {
+            assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""), "{text}");
+        } else {
+            assert_eq!((ended.code, ended.out.as_str()), (Some(2), ""), "{text}");
+            assert!(
+                ended.err.starts_with("judge-quint: the runner"),
+                "{}",
+                ended.err
+            );
+        }
+    }
 }
 
 #[test]

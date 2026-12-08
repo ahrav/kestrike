@@ -408,6 +408,16 @@ fn directory() -> Result<PathBuf, Error> {
     std::env::current_dir().map_err(Error::Os)
 }
 
+fn loaded<T>(top: &Path, made: Result<T, Error>) -> Result<T, Error> {
+    made.map_err(|error| match error {
+        Error::Refusal(_) => error,
+        other => tool_failure(format!(
+            "{} fails to load: {other}",
+            top.join("quint/check.py").display()
+        )),
+    })
+}
+
 fn pinned(
     top: &Path,
     evidence: &OsStr,
@@ -415,8 +425,8 @@ fn pinned(
     environ: &Environ,
 ) -> Result<Done, Error> {
     let revision = revision(top, given, environ)?;
-    let view = ServedView::start(top, environ)?;
-    let cases = roster(top)?;
+    let view = loaded(top, ServedView::start(top, environ))?;
+    let cases = loaded(top, roster(top))?;
     let runner = Runner::new(&cases, view.runner_constants());
     let found = pins(
         &view,
@@ -443,8 +453,8 @@ fn report_of(
     revision: Option<&Text>,
     environ: &Environ,
 ) -> Result<(Object, Object), Error> {
-    let view = ServedView::start(top, environ)?;
-    let cases = roster(top)?;
+    let view = loaded(top, ServedView::start(top, environ))?;
+    let cases = loaded(top, roster(top))?;
     let runner = Runner::new(&cases, view.runner_constants());
     let pair = derive(
         &view,
@@ -566,7 +576,7 @@ fn blocked(top: &Path) -> Result<Done, Error> {
 
 fn outcomes(top: &Path) -> Result<Done, Error> {
     let mut document = Object::new();
-    for case in roster(top)? {
+    for case in loaded(top, roster(top))? {
         let fields = case.fields();
         let name = fields.name.as_str();
         if document.get(name).is_some() {
@@ -595,7 +605,7 @@ fn outcomes(top: &Path) -> Result<Done, Error> {
 }
 
 fn properties(top: &Path, model: &str, environ: &Environ) -> Result<Done, Error> {
-    let answer = Served::start(top, environ)?.properties(model)?;
+    let answer = loaded(top, Served::start(top, environ)?.properties(model))?;
     Ok(Done::Printed(line_of(json::line_sorted(&answer))))
 }
 
