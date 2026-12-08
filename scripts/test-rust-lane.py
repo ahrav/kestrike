@@ -168,28 +168,6 @@ def env_dump(path):
     return dict(line.split("=", 1) for line in Path(path).read_text().splitlines() if "=" in line)
 
 
-BUILT_TOOLS = set()
-
-
-def built_tool(tool):
-    """Start `bash scripts/tool.sh <tool> --help` once in this process, so a later credit start that judges the census
-    finds the tool built. The start runs in a process group of its own under 600 s of the monotonic clock, past which
-    the group is killed and the case fails."""
-    if tool in BUILT_TOOLS:
-        return
-    child = subprocess.Popen(["bash", "scripts/tool.sh", tool, "--help"], cwd=ROOT, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        _, err = child.communicate(timeout=600)
-    except subprocess.TimeoutExpired:
-        os.killpg(child.pid, signal.SIGKILL)
-        child.communicate()
-        raise AssertionError(f"{tool} did not build within 600 s") from None
-    if child.returncode != 0:
-        raise AssertionError(f"{tool} did not build: exit {child.returncode}: {err.decode(errors='replace')}")
-    BUILT_TOOLS.add(tool)
-
-
 def lane_commands(text):
     """Map each lane to the `run:` text of the step that launches it.
 
@@ -1581,7 +1559,6 @@ class LaneCancellation(unittest.TestCase):
         step = subprocess.run(["bash", "scripts/rust-lane.sh", lane], cwd=ROOT, env=env, capture_output=True,
                               text=True, timeout=120)
         evidence = self.dir / "evidence"
-        built_tool("classify-atomics")
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", lane,
                                  "--evidence", str(evidence)], cwd=ROOT, env=env, capture_output=True, text=True,
                                 timeout=120)
@@ -1813,7 +1790,6 @@ class LaneCancellation(unittest.TestCase):
         env["PATH"] = f"{answering}:{env['PATH']}"
         lane = subprocess.run(["bash", "scripts/rust-lane.sh", "asan"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
         evidence = self.dir / "evidence"
-        built_tool("classify-atomics")
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", "asan", "--evidence", str(evidence)],
                                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
         return lane, json.loads(credit.stdout), calls.read_text().splitlines() if calls.exists() else []
@@ -2080,7 +2056,6 @@ class LaneCancellation(unittest.TestCase):
                    RUNNER_NAME=self.QEMU_MEASURED["host"]["runners"][0] if not measured else self.measured["host"]["runners"][0])
         lane = subprocess.run(["bash", "scripts/rust-lane.sh", "qemu"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
         evidence = self.dir / "evidence"
-        built_tool("classify-atomics")
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", "qemu", "--evidence", str(evidence)],
                                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
         return lane, json.loads(credit.stdout), guest
@@ -2221,7 +2196,6 @@ class LaneCancellation(unittest.TestCase):
                 self.native_install("x86-64-v2")
                 self.assertEqual(self.cancel(lane, self.commands[lane]), [])
                 self.assertIn("SPDK 25.5.1 at spdk-commit", self.pins_written())
-                built_tool("classify-atomics")
                 credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", lane,
                                          "--evidence", str(self.dir / "evidence")], cwd=ROOT, env=self.env,
                                         capture_output=True, text=True, timeout=120)

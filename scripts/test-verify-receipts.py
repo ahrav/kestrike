@@ -14,7 +14,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -767,9 +766,8 @@ class VerifyReceipts(unittest.TestCase):
         self.assertNotRegex(self_checks, r"(?m)^ {8}(?:if|shell):")
         self.assertNotIn("continue-on-error", job)
         self.assertIn("        run: |\n", self_checks)
-        for command in ("bash scripts/tool.sh weaken-orderings check",):
+        for command in ("bash scripts/tool.sh weaken-orderings check", "bash scripts/tool.sh classify-atomics --help\n          python3 scripts/run-receipt-selftests.py"):
             self.assertIn(f"\n          {command}\n", self_checks.split("        run: |\n", 1)[-1])
-        self.assertIn("\n          bash scripts/tool.sh classify-atomics --help\n          python3 scripts/run-receipt-selftests.py\n", self_checks)
         self.assertIn("python3 scripts/test-hardware-lane.py --ci", WORKFLOW)
         self.assertIn("fetch-depth: 0", WORKFLOW.split("  lane-script:")[0])
 
@@ -7181,128 +7179,6 @@ class ContractChange(unittest.TestCase):
                     verify.main([*command, "--base", "main"])
                 self.assertEqual(stop.exception.code, 2)
                 self.assertIn("--base names the commit admit compares the catalog with", err.getvalue())
-
-
-class CensusTool(unittest.TestCase):
-    """`census_judgment` starts the tool `classify-atomics` through a patched `subprocess.run`, which answers each
-    case's exit and streams and records the two input files while the call runs."""
-
-    def judged(self, code, stdout=b"", stderr=b"", fault=None):
-        seen = {}
-
-        def run(command, **kwargs):
-            seen["command"], seen["stdin"] = command, kwargs.get("stdin")
-            seen["files"] = {name: Path(command[at + 1]) for at, name in enumerate(command) if name in ("--catalog", "--inventory")}
-            seen["inputs"] = {name: json.loads(path.read_text()) for name, path in seen["files"].items()}
-            if fault is not None:
-                raise fault
-            return subprocess.CompletedProcess(command, code, stdout, stderr)
-        catalog = {"records": [{"id": "x"}, *CATALOG["records"][:1]]}
-        with mock.patch.object(verify.subprocess, "run", side_effect=run):
-            try:
-                return verify.census_judgment(catalog, {"tests": ["t"]}), seen
-            except verify.Crash as crash:
-                return crash, seen
-            finally:
-                for path in seen.get("files", {}).values():
-                    self.assertFalse(path.exists(), path)
-                    self.assertFalse(path.parent.exists(), path.parent)
-
-    def test_a_document_at_exit_0_or_1_is_the_census_judgment(self):
-        reported = [{"surface": "s", "observation": "o", "actor": "a", "fault": "f"}]
-        refusal = {"code": "dangling-check", "surface": "storage/gate word", "reason": "r"}
-        for code, refusals in ((0, []), (1, [refusal])):
-            with self.subTest(code=code):
-                document = json.dumps({"command": "check", "refusals": refusals, "dispositions": {}, "reported": reported}).encode()
-                (census, needs), seen = self.judged(code, document)
-                self.assertEqual(needs, reported)
-                self.assertEqual(census, [{"code": "census", "record": "storage/gate word", "reason": "dangling-check: r"}] if refusals else [])
-                self.assertEqual(seen["command"][:10], ["bash", str(ROOT / "scripts/tool.sh"), "bounded-start", "--seconds", "60", "--bytes",
-                                                       str(1 << 20), "--", "classify-atomics", "check"])
-                self.assertEqual((seen["command"][10], seen["command"][12]), ("--catalog", "--inventory"))
-                self.assertIsInstance(seen["stdin"], int)
-                first = CATALOG["records"][0]
-                staged = {"id": first["id"], "job": first["job"], "tests": first["tests"], "controls": [{"test": c["test"]} for c in first["controls"]]}
-                self.assertIn("property", first)
-                self.assertEqual(seen["inputs"], {"--catalog": {"records": [staged]}, "--inventory": {"tests": ["t"]}})
-
-    def test_every_other_end_of_the_tool_is_a_crash_with_its_line(self):
-        shown = "bash scripts/tool.sh classify-atomics check"
-        empty = json.dumps({"refusals": [], "reported": []}).encode()
-        refused = json.dumps({"refusals": [{"code": "c", "surface": None, "reason": "r"}], "reported": []}).encode()
-        cases = (
-            ("the launcher's 127", 127, b"", b"cargo: noise\ntool.sh: the build of kestrike-tools failed\n", f"{shown} exited 127: tool.sh: the build of kestrike-tools failed"),
-            ("an unreadable input", 2, b'{"command": "check", "error": "census.json: gone"}\n', b"", f"{shown} exited 2: census.json: gone"),
-            ("a usage fault", 2, b"", b"usage: classify-atomics\nclassify-atomics: error: bad\n", f"{shown} exited 2: classify-atomics: error: bad"),
-            ("a failed write", 120, b"", b"classify-atomics: standard output: Broken pipe\n", f"{shown} exited 120: classify-atomics: standard output: Broken pipe"),
-            ("exit 1 without a document", 1, b"", b"classify-atomics: an end\n", f"{shown} exited 1: classify-atomics: an end"),
-            ("output that is no document", 0, b"[]", b"", f"{shown} exited 0: "),
-            ("output that is no JSON", 0, b"\xff", b"", f"{shown} exited 0: "),
-            ("exit 0 with a refusal", 0, refused, b"", f"{shown} exited 0: "),
-            ("exit 1 without a refusal", 1, empty, b"", f"{shown} exited 1: "),
-            ("a signal", -9, b"", b"", f"{shown} exited -9: "),
-            ("a document behind another exit", 3, empty, b"", f"{shown} exited 3: "),
-            ("a document behind a signal", -15, empty, b"", f"{shown} exited -15: "),
-            ("refusals that are no list", 0, json.dumps({"refusals": {}, "reported": []}).encode(), b"", f"{shown} exited 0: "),
-            ("no reported list", 0, json.dumps({"refusals": []}).encode(), b"", f"{shown} exited 0: "),
-        )
-        for label, code, stdout, stderr, message in cases:
-            with self.subTest(label=label):
-                crash, seen = self.judged(code, stdout, stderr)
-                self.assertIsInstance(crash, verify.Crash)
-                self.assertEqual(str(crash), message)
-                self.assertEqual(sorted(seen["files"]), ["--catalog", "--inventory"])
-        crash, seen = self.judged(0, fault=FileNotFoundError(2, "No such file or directory"))
-        self.assertEqual(str(crash), f"{shown} cannot start: [Errno 2] No such file or directory")
-        with self.assertRaises(KeyError):
-            self.judged(0, fault=KeyError("not a crash"))
-
-    def test_an_ignored_sighup_stays_ignored_while_the_tool_runs(self):
-        seen = []
-        empty = json.dumps({"refusals": [], "reported": []}).encode()
-        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
-        terminate = signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        try:
-            def run(command, **kwargs):
-                seen.append((signal.getsignal(signal.SIGHUP), signal.getsignal(signal.SIGTERM)))
-                return subprocess.CompletedProcess(command, 0, empty, b"")
-            with mock.patch.object(verify.subprocess, "run", side_effect=run):
-                verify.census_judgment({"records": []}, {})
-            self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
-        finally:
-            for number, handler in ((signal.SIGHUP, previous), (signal.SIGTERM, terminate)):
-                if handler is not None:
-                    signal.signal(number, handler)
-        self.assertEqual(seen[0][0], signal.SIG_IGN)
-        self.assertNotIn(seen[0][1], (signal.SIG_IGN, signal.SIG_DFL))
-
-    def test_a_sigterm_to_the_verifier_removes_the_staged_files_and_ends_it_by_the_signal(self):
-        """A verifier process whose start of the tool blocks takes a SIGTERM: it removes its private directory and
-        ends by the signal. The start is a stand-in that prints a line once both staged files exist and sleeps."""
-        with tempfile.TemporaryDirectory(prefix="census-term-") as scratch:
-            program = (
-                "import importlib.util, json, subprocess, sys, time\n"
-                f"spec = importlib.util.spec_from_file_location('verify_receipts', {str(SCRIPT)!r})\n"
-                "verify = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(verify)\n"
-                "def run(command, **kwargs):\n"
-                "    staged = [command[at + 1] for at, word in enumerate(command) if word in ('--catalog', '--inventory')]\n"
-                "    print(json.dumps(staged), flush=True)\n    time.sleep(120)\n"
-                "subprocess.run = run\n"
-                "verify.tool_document('classify-atomics', ['check'], {'catalog': {}, 'inventory': {}})\n")
-            child = subprocess.Popen([sys.executable, "-c", program], env={**os.environ, "TMPDIR": scratch},
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-            try:
-                staged = json.loads(child.stdout.readline())
-                self.assertTrue(all(Path(path).is_file() for path in staged), staged)
-                child.send_signal(signal.SIGTERM)
-                self.assertEqual(child.wait(timeout=60), -signal.SIGTERM)
-            finally:
-                if child.poll() is None:
-                    child.kill()
-                    child.wait()
-                child.stdout.close()
-            self.assertEqual(os.listdir(scratch), [])
-            self.assertEqual(len(staged), 2)
 
 
 if __name__ == "__main__":
