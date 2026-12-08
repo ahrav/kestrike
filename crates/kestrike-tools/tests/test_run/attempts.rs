@@ -835,6 +835,10 @@ fn the_listing_and_attempts_run_from_the_package_root() {
 #[test]
 fn the_recorded_selector_is_the_selector_in_the_tree() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(
+        top.join("Cargo.toml").is_file(),
+        "the workspace's top is found"
+    );
     let path = "scripts/select-tests.py";
     let script = match fs::read(top.join(path)) {
         Ok(bytes) => bytes,

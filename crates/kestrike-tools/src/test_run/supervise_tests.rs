@@ -291,6 +291,7 @@ fn a_leader_that_another_waiter_reaped_is_a_fault() {
             OsStr::new("/bin/true"),
             Ok(waited),
             Ok(GroupStopped::ReapedElsewhere),
+            false,
         );
         assert_eq!(
             outcome.map(drop),
@@ -333,7 +334,7 @@ fn a_conclusion_gives_the_stop_s_fault_then_the_failed_read_then_the_signal_then
             &signalled,
             Ok(Leader::Running),
             reaped(0),
-            interrupted,
+            interrupted.clone(),
         ),
         (
             "a failed read",
@@ -344,10 +345,17 @@ fn a_conclusion_gives_the_stop_s_fault_then_the_failed_read_then_the_signal_then
         ),
         (
             "a leader that outlived the stop",
-            &signalled,
+            &quiet,
             unread(),
             Ok(GroupStopped::Running),
             unstopped("its leader outlived the stop"),
+        ),
+        (
+            "a leader that outlived the stop behind a recorded signal",
+            &signalled,
+            unread(),
+            Ok(GroupStopped::Running),
+            interrupted,
         ),
         (
             "a failed stop",
@@ -365,8 +373,31 @@ fn a_conclusion_gives_the_stop_s_fault_then_the_failed_read_then_the_signal_then
         ),
     ];
     for (row, interrupt, waited, stopped, expected) in rows {
-        let outcome = concluded(interrupt, OsStr::new("/bin/true"), waited, stopped);
-        assert_eq!(outcome.map(|done| exited(Ok(done))), expected, "{row}");
+        let outcome = concluded(interrupt, OsStr::new("/bin/true"), waited, stopped, false);
+        let outcome = outcome.map(|timed| match timed {
+            super::Timed::Within(done) => exited(Ok(done)),
+            super::Timed::Expired => panic!("{row}: no expiry under a wait that reached no limit"),
+        });
+        assert_eq!(outcome, expected, "{row}");
+    }
+    for (row, stopped) in [
+        ("an expired wait behind a reap", reaped(0)),
+        (
+            "an expired wait behind a leader that outlived the stop",
+            Ok(GroupStopped::Running),
+        ),
+    ] {
+        let outcome = concluded(
+            &quiet,
+            OsStr::new("/bin/true"),
+            Ok(Leader::Running),
+            stopped,
+            true,
+        );
+        assert!(
+            matches!(outcome, Ok(super::Timed::Expired)),
+            "{row}: {outcome:?}"
+        );
     }
 }
 
@@ -1172,20 +1203,22 @@ fn a_leader_that_exits_behind_the_last_sample_gives_its_exit() {
     assert!(matches!(sampled, Ok(super::Timed::Expired)), "{sampled:?}");
 }
 
-/// `outlived_in` supervises `/usr/bin/sleep 60` under `limit` with a stop callback that leaves it
-/// running and returns `GroupStopped::Running`, and returns the outcome and the reap's bound passed
-/// to the callback. The stand-in leads the group of its own id and stays unreaped behind the call,
-/// so the case ends it through the pidfd the hook opened on it and reaps it by that id.
+type Stopping = Option<(Option<Duration>, bool)>;
+
+type Outlived<'a> = (&'a str, &'a [&'a str], bool, Option<Duration>, Option<i32>);
+
 fn outlived_in(
     scratch: &Scratch,
     interrupt: &Interrupt,
+    program: &[&str],
     limit: Option<Duration>,
-) -> (Result<super::Timed, Stop>, Option<Duration>) {
+    during: Option<i32>,
+) -> (Result<super::Timed, Stop>, Stopping) {
     let mut pinned = None;
-    let mut bound = None;
+    let mut stopping = None;
     let outcome = super::timed_with(
         interrupt,
-        &words(&["/usr/bin/sleep", "60"]),
+        &words(program),
         &scratch.0.join("out"),
         &scratch.0.join("err"),
         Some(&scratch.0),
@@ -1194,43 +1227,83 @@ fn outlived_in(
         &mut |child| pinned = Some(Pinned::child(child)),
         &mut crate::process::leader,
         &mut |_, stop| {
-            bound = Some(stop.reap());
+            stopping = Some((stop.reap(), stop.kills_leader()));
+            if let Some(signal) = during {
+                assert_eq!(interrupt.recorded(), None, "no signal ahead of the stop");
+                interrupt.record(signal);
+            }
             Ok(GroupStopped::Running)
         },
     );
     let pinned = pinned.expect("the hook ran");
-    assert!(!pinned.ended(), "the stand-in outlives the stop");
-    assert_eq!(pinned.signal(libc::SIGKILL).ok(), Some(true));
+    if !pinned.ended() {
+        assert_eq!(pinned.signal(libc::SIGKILL).ok(), Some(true));
+    }
     let mut status: libc::c_int = 0;
     // SAFETY: `waitpid` writes the wait status into `status`, a live `c_int` that the call borrows
     // for its duration, and reaps `pinned.pid`, a child of this process that no other wait reaped.
     let reaped = unsafe { libc::waitpid(pinned.pid, &raw mut status, 0) };
     assert_eq!(reaped, pinned.pid, "the case reaps the stand-in");
     pinned.released();
-    (outcome, bound.flatten())
+    (outcome, stopping)
 }
 
-/// The stop's reap waits at most [`GRACE`]. A leader that outlives that bound gives the expiry
-/// behind a wait that reached its limit, and the interruption behind a wait that a recorded signal
-/// ended.
+/// The stop's reap waits at most [`GRACE`] behind a SIGKILL through the leader's identity. A leader
+/// that outlives that bound gives the interruption where a signal is recorded ahead of the stop or
+/// during it, else the expiry behind a wait that reached its limit, else the fault that names the
+/// stop it outlived.
 #[test]
 fn a_leader_that_outlives_the_reap_s_bound_gives_the_expiry_or_the_interruption() {
-    let (expired, bound) = outlived_in(
-        &Scratch::new("test-run-outlived"),
-        &Interrupt::new(),
-        Some(Duration::ZERO),
-    );
-    assert!(matches!(expired, Ok(super::Timed::Expired)), "{expired:?}");
-    assert_eq!(bound, Some(GRACE));
-    for limit in [None, Some(Duration::ZERO)] {
+    const SLEEP: &[&str] = &["/usr/bin/sleep", "60"];
+    let interrupted = Some(Err(Stop::interrupted(libc::SIGTERM)));
+    let rows: [Outlived<'_>; 5] = [
+        ("an expired wait", SLEEP, false, Some(Duration::ZERO), None),
+        (
+            "a signal ahead of an unbounded wait",
+            SLEEP,
+            true,
+            None,
+            None,
+        ),
+        (
+            "a signal ahead of a bounded wait",
+            SLEEP,
+            true,
+            Some(Duration::ZERO),
+            None,
+        ),
+        (
+            "a signal during the stop",
+            SLEEP,
+            false,
+            Some(Duration::ZERO),
+            Some(libc::SIGTERM),
+        ),
+        ("neither", &["/bin/true"], false, None, None),
+    ];
+    for (row, program, signalled, limit, during) in rows {
         let interrupt = Interrupt::new();
-        interrupt.record(libc::SIGTERM);
-        let scratch = Scratch::new("test-run-outlived-signal");
-        let (interrupted, _) = outlived_in(&scratch, &interrupt, limit);
-        assert_eq!(
-            interrupted.err(),
-            Some(Stop::interrupted(libc::SIGTERM)),
-            "{limit:?}"
-        );
+        if signalled {
+            interrupt.record(libc::SIGTERM);
+        }
+        let scratch = Scratch::new("test-run-outlived");
+        let (outcome, stopping) = outlived_in(&scratch, &interrupt, program, limit, during);
+        assert_eq!(stopping, Some((Some(GRACE), true)), "{row}");
+        match row {
+            "an expired wait" => {
+                assert!(
+                    matches!(outcome, Ok(super::Timed::Expired)),
+                    "{row}: {outcome:?}"
+                );
+            }
+            "neither" => assert_eq!(
+                outcome.err(),
+                Some(Stop::Fault(Text::from(
+                    "supervise: the group of /bin/true cannot be stopped: its leader outlived the stop"
+                ))),
+                "{row}"
+            ),
+            _ => assert_eq!(Some(outcome.map(drop)), interrupted.clone(), "{row}"),
+        }
     }
 }

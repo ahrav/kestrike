@@ -3966,6 +3966,69 @@ fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
     assert_eq!(kills, 0, "an exited leader gets no signal of its own");
 }
 
+/// With a bounded reap and [`super::GroupStop::with_leader_kill`], the stop calls `kill` after the
+/// group signal requests, as an unbounded reap does. When `kill` returns `EPERM` while every group
+/// request succeeds, the stop returns `EPERM` with the leader running. When `kill` succeeds and the
+/// leader still runs at the reap's bound, the stop returns `GroupStopped::Running` with the leader
+/// unreaped. The control is the same bounded stop without the leader kill, which calls `kill` zero
+/// times and reaches the bound.
+#[test]
+fn a_bounded_reap_with_the_leader_kill_signals_the_leader_itself() {
+    let reap = Duration::from_millis(200);
+    for (row, kills_leader, refused, wanted) in [
+        ("a refused kill", true, true, 2),
+        ("a kill the leader outlives", true, false, 1),
+        ("the control", false, false, 0),
+    ] {
+        let (mut child, mut alive) = lingerer();
+        let leader = identity(&child);
+        let (mut sent, mut kills) = (Vec::new(), 0);
+        let stopped = under_a_watchdog(&mut alive, WAIT, || {
+            let stop = super::GroupStop::new(Duration::from_millis(50), None, Some(reap), PAUSE);
+            let stop = if kills_leader {
+                stop.with_leader_kill()
+            } else {
+                stop
+            };
+            let mut send = |_: libc::pid_t, signal| {
+                sent.push(signal);
+                Ok(true)
+            };
+            let mut ask = |asked| leader.state(asked);
+            let mut kill = || {
+                kills += 1;
+                if refused {
+                    Err(refusal(libc::EPERM))
+                } else {
+                    Ok(())
+                }
+            };
+            super::stop_with(
+                &mut child,
+                &stop,
+                Path::new("/proc"),
+                &mut send,
+                &mut ask,
+                &mut kill,
+            )
+        });
+        let stopped = stopped.unwrap_or_else(|| panic!("{row}: the stop returns within {WAIT:?}"));
+        if refused {
+            let error = stopped.expect_err("the refused kill is the stop's error");
+            assert_eq!(error.raw_os_error(), Some(libc::EPERM), "{row}");
+        } else {
+            assert!(
+                matches!(stopped, Ok(super::GroupStopped::Running)),
+                "{row}: {stopped:?}"
+            );
+        }
+        assert_eq!(kills, wanted, "{row}");
+        assert_eq!(sent.first(), Some(&libc::SIGTERM), "{row}");
+        let left = (!child.pinned.reaped()).then(|| child.pinned.ended());
+        assert_eq!(left, Some(false), "{row}: the leader runs on, unreaped");
+    }
+}
+
 /// The stop returns `ESRCH` after requesting `SIGTERM` and `SIGKILL` for the group, calling `kill`
 /// once, and making six leader-state checks. The final check follows the `ESRCH` that `kill`
 /// returned; `held.tries` equals `(0, 0)`. A running leader remains unreaped. If `kill` ends the

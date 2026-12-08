@@ -2,11 +2,12 @@
 //! which holds copies of the selector, the inventory and the obligation catalog, the test registry
 //! the case writes, and a launcher `scripts/tool.sh`. The stand-ins [`CARGO`] and [`RUSTC`] play
 //! Cargo and `rustc`, and [`EXECUTABLE`] plays each test executable. [`CARGO`] logs its build
-//! arguments and [`EXECUTABLE`] its listings and attempts in the state directory that `FAKE_STATE`
+//! arguments and [`EXECUTABLE`] its attempts in the state directory that `FAKE_STATE`
 //! names. The lane's inline program runs under the host's `python3` and loads the copied selector.
 
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -14,10 +15,11 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::{self, Value};
 use sha2::{Digest, Sha256};
 
-use super::{LIMIT, Lane, led_by, made};
+use super::{LIMIT, Lane, made, pid_record};
 use crate::pre_push_checks::push::{Run, top};
-use crate::process_support::{Pinned, Stat, marker};
+use crate::process_support::{Pinned, Stat};
 use crate::restart::executable;
+use crate::rust_lane_hosts::new_file;
 
 const CHURN: &str = "storage::churn_tests::churn_replay";
 const HISTORY: &str = "campaign_histories_satisfy_the_store_contract";
@@ -53,7 +55,6 @@ const EXECUTABLE: &str = r#"#!/bin/sh
 state=$FAKE_STATE
 case " $* " in
   *" --list "*)
-    echo "cwd=$PWD" >> "$state/lists.txt"
     for test; do :; done
     printf '%s: test\n\n1 tests, 0 benchmarks\n' "$test"
     exit 0 ;;
@@ -88,8 +89,11 @@ esac
 /// `--registry-key` sources `run` there if that file exists, so the case sets how a start ends; a
 /// fragment can start the tool through `tool`. Each start that reaches the last lines records an id
 /// in `reproducer.pid`: the content of `recorded` where the case wrote one, else the launcher's own
-/// id, which the tool keeps across the `exec`.
+/// id, which the tool keeps across the `exec`. Where the base name of `argv[0]` in
+/// `/proc/$$/cmdline` differs from `bash`, the launcher exits 126 before it sources `query` or `run`.
 const LAUNCHER: &str = r#"#!/bin/sh
+first=$(/usr/bin/tr '\0' '\n' < /proc/$$/cmdline | /usr/bin/head -n 1)
+[ "${first##*/}" = bash ] || exit 126
 state=$FAKE_STATE
 tool() { 'TOOL' "${0%/*}/.." "$@"; }
 if [ "$2" = --registry-key ] && [ -f "$state/query" ]; then
@@ -105,7 +109,8 @@ fi
 exec 'TOOL' "${0%/*}/.." "$@"
 "#;
 
-/// A case's [`Lane`] with the directories `state`, `work` and `quarantine-bin` in it.
+/// A case's [`Lane`] with the directories `state` and `work` in it, and [`CARGO`] and [`RUSTC`] in
+/// the lane's `bin` in place of its own stand-ins.
 struct Quarantine {
     lane: Lane,
     state: PathBuf,
@@ -115,18 +120,13 @@ struct Quarantine {
 impl Quarantine {
     fn new() -> Self {
         let lane = Lane::new();
-        let (state, work, bin) = (
-            lane.path("state"),
-            lane.path("work"),
-            lane.path("quarantine-bin"),
-        );
+        let (state, work, bin) = (lane.path("state"), lane.path("work"), lane.bin());
         for directory in [
             &state,
             &state.join("pkg"),
             &work,
             &work.join("scripts"),
             &work.join("verification"),
-            &bin,
         ] {
             made(directory);
         }
@@ -136,7 +136,7 @@ impl Quarantine {
             "verification/obligations.json",
         ] {
             let text = fs::read(top().join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
-            written_new(&work.join(name), &text);
+            new_file(&work.join(name), &text);
         }
         assert!(!TOOL.contains('\''), "{TOOL} stands in single quotes");
         executable(
@@ -163,11 +163,13 @@ impl Quarantine {
         }
     }
 
+    /// `command` sets `GIT_CEILING_DIRECTORIES` to the lane's directory, so the tool's Git probes
+    /// in `work` stop below it.
     fn command(&self, program: &str) -> Command {
         let mut command = self.lane.command(program);
         command
-            .env("PATH", led_by(&self.lane.path("quarantine-bin")))
             .env("FAKE_STATE", &self.state)
+            .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
             .current_dir(&self.work);
         command
     }
@@ -252,20 +254,26 @@ impl Quarantine {
     }
 
     fn records(&self) -> Vec<PathBuf> {
-        let reproduce = self.lane.path("evidence/reproduce");
-        let mut found: Vec<PathBuf> = fs::read_dir(&reproduce)
-            .unwrap_or_else(|error| panic!("{}: {error}", reproduce.display()))
-            .map(|entry| {
-                entry
-                    .expect("the directory lists")
-                    .path()
-                    .join("artifact.json")
-            })
+        let mut found: Vec<PathBuf> = record_paths(&self.lane.path("evidence/reproduce"))
+            .into_iter()
             .filter(|record| record.is_file())
             .collect();
         found.sort();
         found
     }
+}
+
+/// `record_paths` names `artifact.json` in each entry of `root`, whatever the entry is.
+fn record_paths(root: &Path) -> Vec<PathBuf> {
+    fs::read_dir(root)
+        .unwrap_or_else(|error| panic!("{}: {error}", root.display()))
+        .map(|entry| {
+            entry
+                .expect("the directory lists")
+                .path()
+                .join("artifact.json")
+        })
+        .collect()
 }
 
 /// The variables of a GitHub run that the lane and the tool read.
@@ -309,12 +317,6 @@ fn pinned_recipe() -> String {
         "{PREFIX} bash scripts/tool.sh reproduce-test --package kestrike --target store_history --test {HISTORY} \
          --attempts 20"
     )
-}
-
-fn written_new(path: &Path, bytes: &[u8]) {
-    File::create_new(path)
-        .and_then(|mut file| file.write_all(bytes))
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 fn record(path: &Path) -> json::Object {
@@ -366,19 +368,29 @@ fn a_pinned_recipe_runs_twenty_attempts_with_its_pinned_environment() {
     let env = [&AMBIENT[..], &[("RUST_BACKTRACE", "1")]].concat();
     let laned = quarantine.lane(&[(HISTORY, &recipe)], &env);
     assert_eq!(laned.code, Some(0), "{}", laned.shown());
-    let wanted = format!("- `{HISTORY}`: not reproduced in 20 attempts (exit 0)");
+    let wanted = format!(
+        "- `{HISTORY}`: not reproduced in 20 attempts (exit 0); `reproduce/local-1-quarantine/artifact.json` in \
+         artifact `evidence-quarantine-local-1` of this run"
+    );
     assert!(laned.summary.contains(&wanted), "{}", laned.summary);
     let gap = format!("- policy gap: {HISTORY} lacks text for ticket, date, expiry, first_failure");
     assert!(laned.summary.contains(&gap), "{}", laned.summary);
     assert!(laned.summary.contains("not evidence of a fix"));
     let records = quarantine.records();
     assert_eq!(records.len(), 1, "{records:?}");
+    assert!(
+        records[0].ends_with("local-1-quarantine/artifact.json"),
+        "{records:?}"
+    );
     let record = record(&records[0]);
     assert_eq!(member(&record, "attempts_requested"), "20");
     assert!(matches!(record.get("attempts"), Some(Value::Array(tried)) if tried.len() == 20));
     assert_eq!(member(&record, "watchdog_seconds"), "1500.0");
-    let named = ["package", "target", "test_id"].map(|key| member(&record, key));
-    assert_eq!(named, ["kestrike", "store_history", HISTORY]);
+    let named = ["package", "target", "test_id", "run_id", "lane"].map(|key| member(&record, key));
+    assert_eq!(
+        named,
+        ["kestrike", "store_history", HISTORY, "local", "quarantine"]
+    );
     let recorded = environment(&record);
     let built = build_env(&quarantine);
     for (name, value) in [&PINS[..], &[("RUST_BACKTRACE", "1")]].concat() {
@@ -395,7 +407,7 @@ fn a_pinned_recipe_runs_twenty_attempts_with_its_pinned_environment() {
         Some(1)
     );
     let runs = quarantine.file("runs.txt").expect("the attempts ran");
-    let root = quarantine.state.join("pkg");
+    let root = fs::canonicalize(quarantine.state.join("pkg")).expect("the package root resolves");
     let attempt = format!(
         "store_history --exact {HISTORY} --test-threads=1 --ignored cwd={}",
         root.display()
@@ -420,15 +432,7 @@ fn a_pinned_recipe_keeps_its_pins_when_pasted_in_a_shell() {
     let run = quarantine.lane.run(command);
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
     assert_eq!(run.stdout.trim(), "not reproduced in 20 attempts");
-    let made: Vec<PathBuf> = fs::read_dir(&artifacts)
-        .expect("the run's directory lists")
-        .map(|entry| {
-            entry
-                .expect("the directory lists")
-                .path()
-                .join("artifact.json")
-        })
-        .collect();
+    let made = record_paths(&artifacts);
     assert_eq!(made.len(), 1, "{made:?}");
     let recorded = environment(&record(&made[0]));
     let built = build_env(&quarantine);
@@ -475,16 +479,16 @@ fn a_library_row_runs_by_its_lib_target() {
     assert_eq!(programs, ["kestrike", "kestrike"]);
 }
 
-fn id(quarantine: &Quarantine, name: &str) -> libc::pid_t {
-    let text = quarantine
-        .file(name)
-        .unwrap_or_else(|| panic!("{name} is written"));
-    text.trim()
-        .parse()
-        .unwrap_or_else(|error| panic!("{name}: {text:?}: {error}"))
+/// `id` returns the one id of `name` in the state directory that [`pid_record`] reads, or `None`
+/// where that file is absent.
+fn id(quarantine: &Quarantine, name: &str) -> Option<libc::pid_t> {
+    match pid_record(&quarantine.lane, &format!("state/{name}"))?.as_slice() {
+        [pid] => Some(*pid),
+        other => panic!("{name} holds one id, not {other:?}"),
+    }
 }
 
-/// `parent_killed` sends SIGKILL to `recorded` where the kernel names it as the parent of
+/// `parent_killed` sends `signal` to `recorded` where the kernel names it as the parent of
 /// `standin` at two reads with a pin of `recorded` by a pidfd between them, so the signal reaches
 /// the stand-in's parent alone. The pin also requires that `recorded` carries the state directory
 /// in `FAKE_STATE`.
@@ -493,7 +497,12 @@ fn id(quarantine: &Quarantine, name: &str) -> libc::pid_t {
 ///
 /// `parent_killed` returns `InvalidData` where either read names another parent, and the errors of
 /// the stat read, the pin and the signal. A read's error returns ahead of the signal.
-fn parent_killed(state: &Path, standin: libc::pid_t, recorded: libc::pid_t) -> io::Result<()> {
+fn parent_killed(
+    state: &Path,
+    standin: libc::pid_t,
+    recorded: libc::pid_t,
+    signal: i32,
+) -> io::Result<()> {
     let named = |check: &str| match Stat::read(standin)? {
         Some(stat) if stat.parent == recorded => Ok(()),
         other => Err(io::Error::new(
@@ -511,42 +520,72 @@ fn parent_killed(state: &Path, standin: libc::pid_t, recorded: libc::pid_t) -> i
         held.released();
         return Err(error);
     }
-    let sent = held.signal(libc::SIGKILL);
+    let sent = held.signal(signal);
     held.released();
     sent.map(drop)
 }
 
 /// `killed` runs the lane over a row whose attempt announces itself, waits for the announcement,
-/// and then calls [`parent_killed`] with the id in `reproducer.pid`, which the launcher writes from
-/// `recorded` where that is given. The case then ends the stand-in through a pidfd, and `killed`
-/// returns the lane's ending and the result of [`parent_killed`].
-fn killed(quarantine: &Quarantine, recorded: Option<libc::pid_t>) -> (Laned, io::Result<()>) {
+/// and then calls [`parent_killed`] with the id in `reproducer.pid` as `recorded` and `signal` as
+/// the final argument. The launcher writes `reproducer.pid` from `recorded` where that is given.
+/// For SIGKILL the case then ends the stand-in through a pidfd. Where `ignored` holds, the lane
+/// starts with SIGINT and SIGTERM ignored and its row's watchdog is 30 seconds. `killed` returns
+/// the lane's ending and the result of [`parent_killed`].
+fn killed(
+    quarantine: &Quarantine,
+    recorded: Option<libc::pid_t>,
+    signal: i32,
+    ignored: bool,
+) -> (Laned, io::Result<()>) {
     if let Some(pid) = recorded {
-        written_new(
+        new_file(
             &quarantine.state.join("recorded"),
             pid.to_string().as_bytes(),
         );
     }
     quarantine.outcome("announce");
-    quarantine.registry(&[(HISTORY, &recipe("store_history", HISTORY))]);
-    let command = quarantine.lane_command();
+    let watched = format!("{} --watchdog 30", recipe("store_history", HISTORY));
+    let row = if ignored {
+        watched
+    } else {
+        recipe("store_history", HISTORY)
+    };
+    quarantine.registry(&[(HISTORY, &row)]);
+    let mut command = quarantine.lane_command();
+    if ignored {
+        // SAFETY: Between fork and exec, the child calls the async-signal-safe `signal` function
+        // and reads `errno` through `last_os_error` when `signal` returns `SIG_ERR`.
+        unsafe {
+            command.pre_exec(|| {
+                for number in [libc::SIGINT, libc::SIGTERM] {
+                    if libc::signal(number, libc::SIG_IGN) == libc::SIG_ERR {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
     let begun = Instant::now();
     let running = quarantine.lane.start(command);
-    let announcement = quarantine.state.join("attempt.standin");
-    while marker(&announcement).is_err() {
+    let standin = loop {
+        if let Some(pid) = id(quarantine, "attempt.standin") {
+            break pid;
+        }
         assert!(
             begun.elapsed() < ANNOUNCED && !running.ended(),
             "the attempt announced itself within {ANNOUNCED:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
+    };
+    let reproducer = id(quarantine, "reproducer.pid").expect("the launcher recorded an id");
+    let sent = parent_killed(&quarantine.state, standin, reproducer, signal);
+    if signal == libc::SIGKILL {
+        drop(
+            Pinned::carrying(standin, "FAKE_STATE", quarantine.state.as_os_str())
+                .expect("the case pins the attempt's stand-in"),
+        );
     }
-    let standin = id(quarantine, "attempt.standin");
-    let reproducer = id(quarantine, "reproducer.pid");
-    let sent = parent_killed(&quarantine.state, standin, reproducer);
-    drop(
-        Pinned::carrying(standin, "FAKE_STATE", quarantine.state.as_os_str())
-            .expect("the case pins the attempt's stand-in"),
-    );
     let (status, stdout, stderr) = running.wait(LIMIT.saturating_sub(begun.elapsed()));
     let run = Run {
         code: status.code(),
@@ -590,6 +629,29 @@ fn a_reproduction_is_reported_and_an_unreported_exit_is_red() {
     );
     let line = format!("::error::{HISTORY}: reproduced: on another exit (exit 0)");
     assert!(laned.output.contains(&line), "{}", laned.output);
+    let query = quarantine.state.join("query");
+    fs::write(
+        &query,
+        format!(
+            r#"printf '{{"target": "store_history", "id": "{HISTORY}", "reported": {{"0": "credited words", "1": "reproduced", "6": "watchdog expiry"}}}}\n'; exit 0"#
+        ),
+    )
+    .expect("the query fragment is written");
+    for (printed, code) in [
+        ("credited words of the query", Some(0)),
+        ("not reproduced in 2 attempts", Some(1)),
+    ] {
+        fs::write(&run, format!("echo '{printed}'; exit 0")).expect("the fragment is written");
+        let laned = quarantine.lane(&recipes, &[]);
+        assert_eq!(laned.code, code, "{printed}: {}", laned.shown());
+        let line = format!("- `{HISTORY}`: {printed} (exit 0)");
+        assert!(
+            laned.summary.contains(&line),
+            "{printed}: {}",
+            laned.summary
+        );
+    }
+    fs::remove_file(&query).expect("the query fragment is removed");
     fs::remove_file(&run).expect("the fragment is removed");
     quarantine.outcome("block-artifact");
     let laned = quarantine.lane(&recipes, &[]);
@@ -601,7 +663,7 @@ fn a_reproduction_is_reported_and_an_unreported_exit_is_red() {
     );
     assert!(!laned.output.contains("Traceback"), "{}", laned.output);
     assert!(!laned.last().contains("executable `"), "{}", laned.summary);
-    let (laned, sent) = killed(&quarantine, None);
+    let (laned, sent) = killed(&quarantine, None, libc::SIGKILL, false);
     assert!(sent.is_ok(), "the reproducer is signalled: {sent:?}");
     assert_eq!(laned.code, Some(1), "kill: {}", laned.shown());
     let line = format!("::error::{HISTORY}: exit -9 (exit -9)");
@@ -621,7 +683,7 @@ fn the_test_binary_that_kills_its_reproducer_signals_no_process_that_is_not_its_
         .expect("the bystander starts");
     let held = Pinned::child(&bystander);
     let pid = libc::pid_t::try_from(bystander.id()).expect("a process id fits pid_t");
-    let (laned, sent) = killed(&quarantine, Some(pid));
+    let (laned, sent) = killed(&quarantine, Some(pid), libc::SIGKILL, false);
     let refused = sent.expect_err("the record names a process that is not the stand-in's parent");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
     assert!(
@@ -649,7 +711,7 @@ fn other_environment_prefixes_are_unusable_without_running_a_build() {
     let command = recipe("store_history", HISTORY);
     let toolchain = format!("RUSTUP_TOOLCHAIN={STABLE}");
     let marker = quarantine.work.join("injected");
-    let touched = format!("{PREFIX}; /usr/bin/touch {};", marker.display());
+    let touched = format!("{PREFIX}; /usr/bin/touch ./injected;");
     let reversed: Vec<&str> = PREFIX.split(' ').rev().collect();
     let prefixes = [
         toolchain.clone(),
@@ -661,7 +723,7 @@ fn other_environment_prefixes_are_unusable_without_running_a_build() {
         format!("{PREFIX} CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false"),
         format!("{PREFIX} {toolchain}"),
         touched.clone(),
-        format!("{PREFIX}$(/usr/bin/touch {})", marker.display()),
+        format!("{PREFIX}$(/usr/bin/touch ./injected)"),
         format!("env {PREFIX}"),
         reversed.join(" "),
     ];
@@ -732,9 +794,9 @@ fn each_end_of_the_key_query_but_its_credited_one_is_an_unusable_recipe() {
     quarantine.outcome("pass");
     let recipe = recipe("store_history", HISTORY);
     let fragments = [
-        "exit 127".to_owned(),
-        "exit 3".to_owned(),
-        "kill -KILL $$".to_owned(),
+        r#"out=$(tool "$@"); printf '%s\n' "$out"; exit 127"#.to_owned(),
+        r#"out=$(tool "$@"); printf '%s\n' "$out"; exit 3"#.to_owned(),
+        r#"out=$(tool "$@"); printf '%s\n' "$out"; kill -KILL $$"#.to_owned(),
         "printf 'a warning\\n' >&2".to_owned(),
         r#"out=$(tool "$@"); printf '%s\n' "${out%?}"; exit 0"#.to_owned(),
         r#"out=$(tool "$@"); printf '%s' "$out"; exit 0"#.to_owned(),
@@ -770,6 +832,11 @@ fn each_end_of_the_key_query_but_its_credited_one_is_an_unusable_recipe() {
         r#"printf '{{"target": "store_history", "id": "{HISTORY}", "reported": {{}}}}\n'; exit 0"#
     );
     let others = [
+        (Some(&valid), recipe.replacen("bash ", "/usr/bin/bash ", 1)),
+        (
+            Some(&valid),
+            recipe.replacen("scripts/tool.sh", "./scripts/tool.sh", 1),
+        ),
         (
             Some(&valid),
             format!(
@@ -799,6 +866,12 @@ fn each_end_of_the_key_query_but_its_credited_one_is_an_unusable_recipe() {
         assert_eq!(quarantine.file("builds.txt"), None, "{other}");
         assert_eq!(quarantine.file("runs.txt"), None, "{other}");
     }
+    let queried_twice = format!("{recipe} --registry-key");
+    let laned = quarantine.lane(&[(HISTORY, &queried_twice)], &[]);
+    assert_eq!(laned.code, Some(1), "{}", laned.shown());
+    let line = format!(r#"::error::{HISTORY}: {{"target":"store_history","id":"{HISTORY}","#);
+    assert!(laned.output.contains(&line), "{}", laned.output);
+    assert_eq!(quarantine.file("builds.txt"), None, "a second query");
     let laned = quarantine.lane(&[(HISTORY, &recipe)], &[]);
     assert_eq!(laned.code, Some(0), "{}", laned.shown());
     assert!(
@@ -809,4 +882,57 @@ fn each_end_of_the_key_query_but_its_credited_one_is_an_unusable_recipe() {
         quarantine.file("runs.txt").is_some(),
         "the control arm runs its attempts"
     );
+}
+
+/// A run that ends at the launcher's exit 127 names no artifact, whatever its standard error
+/// announces: the row is red, its announcement stays in `reproduce.log`, and a later row runs.
+#[test]
+fn a_launcher_failure_names_no_artifact_and_later_rows_still_run() {
+    let quarantine = Quarantine::new();
+    quarantine.outcome("pass");
+    fs::write(
+        quarantine.state.join("run"),
+        format!(
+            "case \" $* \" in *\" --test {CHURN} \"*) echo 'artifact: /elsewhere/artifact.json' >&2; exit 127 ;; esac"
+        ),
+    )
+    .expect("the fragment is written");
+    let laned = quarantine.lane(
+        &[
+            (CHURN, &recipe("lib", CHURN)),
+            (HISTORY, &recipe("store_history", HISTORY)),
+        ],
+        &[],
+    );
+    assert_eq!(laned.code, Some(1), "{}", laned.shown());
+    assert!(!laned.output.contains("Traceback"), "{}", laned.output);
+    let line = format!("::error::{CHURN}: exit 127 (exit 127)");
+    assert!(laned.output.contains(&line), "{}", laned.output);
+    for line in [
+        format!("- `{CHURN}`: exit 127 (exit 127); `no artifact` in artifact"),
+        format!("- `{HISTORY}`: not reproduced in 2 attempts (exit 0)"),
+    ] {
+        assert!(laned.summary.contains(&line), "{line}\n{}", laned.summary);
+    }
+    let log = quarantine.lane.read("evidence/reproduce.log");
+    assert!(log.contains("artifact: /elsewhere/artifact.json"), "{log}");
+}
+
+/// A lane started with SIGINT and SIGTERM ignored starts its run with both at their defaults, so
+/// each signal that the case sends to the reproducer during an attempt ends the run as an
+/// interruption and the row is red, ahead of the row's watchdog.
+#[test]
+fn a_signal_to_the_reproducer_of_a_lane_that_ignores_it_is_an_interruption() {
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let quarantine = Quarantine::new();
+        let (laned, sent) = killed(&quarantine, None, signal, true);
+        assert!(
+            sent.is_ok(),
+            "{signal}: the reproducer is signalled: {sent:?}"
+        );
+        assert_eq!(laned.code, Some(1), "{signal}: {}", laned.shown());
+        let line =
+            format!("::error::{HISTORY}: interruption: interrupted by signal {signal} (exit 5)");
+        assert!(laned.output.contains(&line), "{signal}: {}", laned.output);
+    }
 }

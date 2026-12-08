@@ -17,13 +17,13 @@ use regex::Regex;
 use super::{
     Host, Reproduction, Request, Run, Stop, attempt, build, finish, release_units, select,
 };
-use super::{INTERRUPTED, REJECTED, REPRODUCED, STREAM_FAILED};
+use super::{INTERRUPTED, REJECTED, STREAM_FAILED};
 use crate::args::{self, Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::Environ;
 use crate::json::{self, Integer, Object, Value};
 use crate::process::{self, INTERRUPT, Interrupt};
 use crate::python;
-use crate::red_green::runner::{NOT_REPRODUCED, RESULTS};
+use crate::red_green::runner::{self, NOT_REPRODUCED, RESULTS};
 use crate::text::{Text, text};
 
 pub const TOOL: &str = "reproduce-test";
@@ -165,8 +165,10 @@ fn rejected() -> Text {
 
 /// For `-h`, `reproduce` returns 0 after writing and flushing the help to `out`, or [`STREAM_FAILED`]
 /// if either operation fails. If the reader refuses the arguments, `reproduce` attempts to write the
-/// refusal to `err` and returns the reader's code. With `--registry-key` `reproduce` returns what
-/// [`registry_key`] returns. Otherwise `reproduce` runs one reproduction and
+/// refusal to `err` and returns the reader's code. With `--registry-key` `reproduce` writes one
+/// JSON object and a line feed to `out`, the key and the reported exits that `--help` describes,
+/// and returns 0, or [`STREAM_FAILED`] where the write or the flush fails. Otherwise `reproduce`
+/// runs one reproduction and
 /// returns the exit [`finish`] gives.
 pub fn reproduce(
     args: &[OsString],
@@ -341,8 +343,10 @@ fn registry_key(package: &Text, target: Text, test: Text, out: &mut dyn Write) -
         target
     };
     let mut reported = Object::new();
-    for code in [NOT_REPRODUCED, REPRODUCED, super::WATCHDOG] {
-        reported.insert(code.to_string(), Value::String(Text::from(result(code))));
+    for (code, words) in (0..).zip(RESULTS) {
+        if runner::reported(code, &Text::from(words)) {
+            reported.insert(code.to_string(), Value::String(Text::from(words)));
+        }
     }
     let mut key = Object::new();
     key.insert("target", Value::String(target));

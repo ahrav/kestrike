@@ -284,17 +284,13 @@ fn signal_of(run: &Object) -> Option<i32> {
 }
 
 /// `refused_words` returns the argument error message when the last line of the recorded `stderr`
-/// starts with `reproduce-test.py: error: `, with each pair of the run's `library.replace` applied,
-/// and `None` otherwise.
-fn refused_words(run: &Object, pairs: &[(String, String)]) -> Option<String> {
+/// starts with `reproduce-test.py: error: `, read through `expected` with its markers expanded
+/// and its unlocked replacement pairs applied, and `None` otherwise.
+fn refused_words(run: &Object, expected: &Expected<'_>) -> Option<String> {
     let stderr = string(run.get("stderr"));
     let line = stderr.lines().last()?;
-    let words = line.strip_prefix("reproduce-test.py: error: ")?.to_owned();
-    Some(
-        pairs
-            .iter()
-            .fold(words, |words, (from, to)| words.replace(from, to)),
-    )
+    let words = line.strip_prefix("reproduce-test.py: error: ")?;
+    Some(expected.text(words, false))
 }
 
 /// `replayed` starts the tool for each run of `row` in one state, in order, and holds each start to
@@ -339,7 +335,7 @@ fn replayed(row: &Object) {
             .into_iter()
             .filter(|entry| !before.contains(entry))
             .collect();
-        if let Some(message) = refused_words(run, &expected.pairs) {
+        if let Some(message) = refused_words(run, &expected) {
             assert_eq!(ended.exit, 2, "{label}");
             assert_eq!(ended.stdout, "", "{label}");
             assert!(
