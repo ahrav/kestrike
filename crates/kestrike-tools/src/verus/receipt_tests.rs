@@ -1,10 +1,13 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
-use super::{BOUND, Derived, committed, derive, pure, under};
+use super::{BOUND, Derived, committed, derive};
+#[cfg(target_os = "linux")]
+use super::{pure, under};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
@@ -57,6 +60,7 @@ fn parsed(text: &str) -> Object {
     members(&json::parse(text).expect("the text is JSON")).clone()
 }
 
+#[cfg(target_os = "linux")]
 fn document(placed: &Placed, name: &str) -> Option<String> {
     fs::read_to_string(placed.evidence().join(name)).ok()
 }
@@ -232,6 +236,7 @@ fn a_lone_surrogate_in_a_reason_is_written_as_its_escape_s_text() {
 
 /// An evidence file that cannot be read is a tool failure `unreadable evidence: <words>`, and an
 /// `identity.json` nested past the reader's bound is one `malformed evidence: <words>`.
+#[cfg(target_os = "linux")]
 #[test]
 fn missing_or_malformed_evidence_is_a_tool_failure() {
     let placed_absent = placed(row("deps-verus-d-absent"));
@@ -262,6 +267,7 @@ fn missing_or_malformed_evidence_is_a_tool_failure() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refused_receipt_binds_only_readable_inputs_inside_the_top() {
     let outside = placed(row("credit-declared-source-outside-the-top"));
@@ -350,17 +356,17 @@ fn a_refused_receipt_binds_only_readable_inputs_inside_the_top() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unreadable_command_record_exits_2_without_a_report() {
     let args = ["judge", "--evidence", "{evidence}", "--revision", "r"];
     let placed = placed(row("credit-complete-run"));
     let argv = placed.evidence().join("verus.argv");
-    fs::set_permissions(&argv, fs::Permissions::from_mode(0o000)).expect("the mode is set");
-    if fs::File::open(&argv).is_ok() {
-        return;
-    }
+    fs::remove_file(&argv).expect("the record is removed");
+    std::os::unix::fs::symlink("/proc/self/mem", &argv).expect("the link is made");
+    assert!(fs::metadata(&argv).expect("the link resolves").is_file());
+    assert!(fs::read(&argv).is_err());
     let ended = ran(&placed, &args, &Environ::new());
-    fs::set_permissions(&argv, fs::Permissions::from_mode(0o600)).expect("the mode is set");
     assert_eq!(
         (ended.exit, ended.stdout.as_str()),
         (2, ""),
@@ -378,6 +384,7 @@ fn an_unreadable_command_record_exits_2_without_a_report() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_receipt_binds_each_evidence_file_s_bytes_and_an_earlier_report() {
     let placed = placed(row("credit-complete-run"));
@@ -427,10 +434,12 @@ fn the_receipt_binds_each_evidence_file_s_bytes_and_an_earlier_report() {
     );
 }
 
+#[cfg(target_os = "linux")]
 fn written_line(document: &str) -> String {
     json::line_sorted(&json::parse(document).expect("the document is JSON"))
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn judge_without_a_revision_and_without_git_exits_2_with_one_line() {
     let placed = placed(row("credit-complete-run"));
@@ -457,6 +466,7 @@ fn judge_without_a_revision_and_without_git_exits_2_with_one_line() {
 
 #[test]
 fn committed_lists_a_declared_name_that_encodes_to_no_bytes() {
+    let placed_whole = placed(row("credit-complete-run"));
     let placed = placed(row("credit-complete-run"));
     let declaration = placed.top().join("verification/verus/expected.json");
     let spelled = fs::read_to_string(&declaration).expect("the declaration reads");
@@ -467,22 +477,24 @@ fn committed_lists_a_declared_name_that_encodes_to_no_bytes() {
     .expect("written");
     let ended = ran(&placed, &["committed"], &Environ::new());
     assert_eq!((ended.exit, ended.stderr.as_str()), (0, ""));
-    assert!(
-        ended.stdout.ends_with(", \"{top}/\\ud800.rs\"]\n"),
-        "{}",
-        ended.stdout
-    );
-    assert!(
-        ended
-            .stdout
-            .contains("\"{top}/crates/kestrike/src/window.rs\""),
-        "{}",
-        ended.stdout
-    );
+    let whole = ran(&placed_whole, &["committed"], &Environ::new()).stdout;
+    let (listed, close) = whole.split_at(whole.len() - 2);
+    assert_eq!(close, "]\n");
+    assert_eq!(ended.stdout, format!("{listed}, \"{{top}}/\\ud800.rs\"]\n"));
 }
 
+#[cfg(target_os = "linux")]
+const DOT_TOP: &str = "KESTRIKE_VERUS_DOT_CASE_TOP";
+
+#[cfg(target_os = "linux")]
 #[test]
 fn an_evidence_directory_spelled_as_a_dot_names_its_files_bare() {
+    if let Some(top) = std::env::var_os(DOT_TOP) {
+        let args = ["judge", "--evidence", ".", "--revision", "r"].map(OsString::from);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        command(Path::new(&top), &args, &Environ::new(), &mut out, &mut err);
+        return;
+    }
     for (evidence, joined) in [
         (".", "identity.json"),
         ("./", "identity.json"),
@@ -492,6 +504,39 @@ fn an_evidence_directory_spelled_as_a_dot_names_its_files_bare() {
         let path = under(&pure(Path::new(evidence)), "identity.json");
         assert_eq!(path, Path::new(joined), "{evidence}");
     }
+    let placed = placed(row("pins-outside-utf8"));
+    let status = Command::new(std::env::current_exe().expect("the test executable"))
+        .args([
+            "--exact",
+            "verus::receipt::tests::an_evidence_directory_spelled_as_a_dot_names_its_files_bare",
+        ])
+        .env(DOT_TOP, placed.top())
+        .current_dir(placed.evidence())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("the test executable starts");
+    assert!(status.success());
+    let report = parsed(&document(&placed, "report.json").expect("the report is written"));
+    let reason = utf8(at(&report, "reason"));
+    assert!(reason.starts_with("pins.txt is not UTF-8: "), "{reason}");
+    assert!(document(&placed, "receipt.json").is_some());
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn judge_refuses_off_linux_behind_its_usage_faults() {
+    let placed = placed(row("credit-complete-run"));
+    let args = ["judge", "--evidence", "{evidence}", "--revision", "r"];
+    let ended = ran(&placed, &args, &Environ::new());
+    assert_eq!(
+        (ended.exit, ended.stdout.as_str(), ended.stderr.as_str()),
+        (2, "", "judge-verus: judge needs Linux\n")
+    );
+    let ended = ran(&placed, &["judge"], &Environ::new());
+    assert_eq!(ended.exit, 2);
+    assert_ne!(ended.stderr, "judge-verus: judge needs Linux\n");
 }
 
 fn bound_names(receipt: &Value) -> Vec<String> {
@@ -526,6 +571,7 @@ fn the_provenance_is_the_stripped_text_s_lines_or_none() {
 /// `judge` writes `report.json` and `receipt.json` as indented JSON with sorted keys, the receipt's
 /// `inputs` holding the digest of the written report, prints the report as one line with sorted keys,
 /// and for a refusal prints `judge-verus: <reason>` on standard error and exits with the report's code.
+#[cfg(target_os = "linux")]
 #[test]
 fn judge_writes_the_report_and_the_receipt_and_exits_with_the_report_s_code() {
     for (name, exit) in [
@@ -567,6 +613,7 @@ fn judge_writes_the_report_and_the_receipt_and_exits_with_the_report_s_code() {
 /// When `pins.txt` is a directory, `judge` prints one line beginning with `judge-verus: ` on standard
 /// error and exits 2 before writing either document. When `report.json` is a directory, `judge` exits
 /// 2 before writing `receipt.json`.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_input_or_a_report_the_judge_cannot_use_exits_2_without_a_report() {
     let args = ["judge", "--evidence", "{evidence}", "--revision", "r"];
@@ -606,6 +653,7 @@ fn an_input_or_a_report_the_judge_cannot_use_exits_2_without_a_report() {
 
 /// A link planted at `report.json` or at `receipt.json` ends `judge` with exit 2 and the writer's
 /// refusal, and the link and the file it names stay as they were.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_judge_output_through_a_link_is_refused_by_the_writer_and_leaves_the_target() {
     for name in ["report.json", "receipt.json"] {
@@ -635,6 +683,7 @@ fn a_judge_output_through_a_link_is_refused_by_the_writer_and_leaves_the_target(
 
 /// Without `--revision`, `judge` takes the commit `HEAD` names under the top, and null where the top is
 /// no repository.
+#[cfg(target_os = "linux")]
 #[test]
 fn judge_without_a_revision_takes_the_commit_head_names() {
     let args = ["judge", "--evidence", "{evidence}", "--revision", ""];
@@ -665,6 +714,8 @@ fn judge_without_a_revision_takes_the_commit_head_names() {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &top)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -672,7 +723,7 @@ fn judge_without_a_revision_takes_the_commit_head_names() {
             .expect("git starts");
         assert!(status.success(), "git {args:?}");
     };
-    git(&["init", "-q"]);
+    git(&["init", "-q", "--template="]);
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "case"]);
     let head = Command::new("git")
@@ -693,6 +744,7 @@ fn judge_without_a_revision_takes_the_commit_head_names() {
 
 /// A credited run with a declared source outside the top ends `derive` with exit 2 and `judge` with
 /// exit 1, each with one line; a dependency name that holds a NUL ends both with exit 1.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_error_of_another_class_ends_each_word_with_one_line() {
     for (name, words, derive, judge) in [

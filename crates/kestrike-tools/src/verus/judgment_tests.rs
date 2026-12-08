@@ -175,8 +175,26 @@ fn merged<'a>(base: &'a Object, changes: Option<&'a Value>) -> Vec<(&'a Text, &'
     out
 }
 
+/// A dependency line separates its prerequisites by white space, so a row's tree stands under a root
+/// whose path holds none: the temporary directory, or `/tmp` where the temporary directory's path
+/// holds white space.
+fn scratch() -> Scratch {
+    let spaced = std::env::temp_dir()
+        .canonicalize()
+        .expect("the temporary directory resolves")
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .any(u8::is_ascii_whitespace);
+    if spaced {
+        Scratch::under(Path::new("/tmp"), "verus-judgment")
+    } else {
+        Scratch::new("verus-judgment")
+    }
+}
+
 pub(in crate::verus) fn placed(row: &Object) -> Placed {
-    let scratch = Scratch::new("verus-judgment");
+    let scratch = scratch();
     let parent = scratch
         .0
         .canonicalize()
