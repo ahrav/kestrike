@@ -573,6 +573,24 @@ pub(crate) fn parse_strict(text: &str) -> Result<Value, StrictError> {
         .map_err(Stop::refused)
 }
 
+/// `try_parse_finite` reads what [`parse_unique`] reads and refuses `NaN`, `Infinity`, `-Infinity` and a
+/// token with a fraction or an exponent whose nearest double is infinite. Every other token with a
+/// fraction or an exponent reads as its nearest double.
+///
+/// # Errors
+///
+/// The inner result reports the first refusal in document order. The reader classifies a number at its
+/// token as [`Unnumber::Constant`] or [`Unnumber::Range`], and reports a repeated key when its object
+/// closes as [`StrictError::Repeated`] with the first key that repeats an earlier one and an empty run
+/// vector. The outer error is a failed reservation, as [`try_parse`] returns it.
+pub(crate) fn try_parse_finite(text: &str) -> Result<Result<Value, StrictError>, Unfit> {
+    match Reader::new(text, Mode::Finite).document() {
+        Ok(value) => Ok(Ok(value)),
+        Err(Stop::Refused(refused)) => Ok(Err(refused)),
+        Err(Stop::Unfit(unfit)) => Err(unfit),
+    }
+}
+
 /// `parse_members` reads what [`parse`] reads and returns each object as an array of its keys and values in
 /// document order, `[key, value, key, value, ...]`, so each member of a repeated key stands in it. An
 /// object and an array of the same items read alike in the result.
@@ -770,6 +788,9 @@ enum Mode {
     Unique,
     /// A repeated key, and a number the strict read refuses.
     Strict,
+    /// A repeated key, `NaN`, `Infinity`, `-Infinity`, and a token with a fraction or an exponent
+    /// whose nearest double is infinite.
+    Finite,
     /// Nothing more, and an object reads as the array of its keys and values, a repeated key's included.
     Members,
 }
@@ -918,7 +939,7 @@ impl<'a> Reader<'a> {
     }
 
     fn constant(&self, token: &'static str, value: f64) -> Result<Value, Stop> {
-        if self.mode == Mode::Strict {
+        if matches!(self.mode, Mode::Strict | Mode::Finite) {
             return Err(StrictError::Number(Unnumber::Constant(token)).into());
         }
         Ok(Value::Float(value))
@@ -1011,6 +1032,8 @@ impl<'a> Reader<'a> {
             let value = try_nearest_double(text).map_err(|Unfolded { bytes }| Unfit { bytes })?;
             if self.mode == Mode::Strict {
                 double(text, value)?;
+            } else if self.mode == Mode::Finite && !value.is_finite() {
+                return Err(StrictError::Number(Unnumber::Range(held(text)?)).into());
             }
             return Ok(Value::Float(value));
         }
