@@ -416,3 +416,112 @@ fn a_control_that_missed_runs_counts_a_suspect_of_a_missed_class() {
     let (code, detail) = shown(&long).expect_err("refused");
     assert_eq!((code, detail.chars().count()), (INVALID, 400));
 }
+
+/// `cut_inside` returns up to `most` characters from `head` followed by `times` copies of `escape`,
+/// modeling a recorded detail that the script cut inside a quoted value.
+fn cut_inside(head: &str, escape: &str, times: usize, most: usize) -> String {
+    format!("{head}{}", escape.repeat(times))
+        .chars()
+        .take(most)
+        .collect()
+}
+
+/// `records.py` under Python 3.9.25 gave each detail for the planted value. Python 3.9.25 escapes
+/// U+0378 (unassigned), U+1FAD7 (assigned in Unicode 14.0), and U+FFFF (a noncharacter). Each
+/// character limit applies after escaping, so a detail can end partway through an escape.
+#[test]
+fn a_quoted_value_writes_a_code_point_unicode_13_leaves_unassigned_as_python_3_9_escapes_it() {
+    fn refused<T>(sentence: &str) -> Result<T, (crate::chaos_judges::core::Code, String)> {
+        Err((INVALID, sentence.to_owned()))
+    }
+    let swept = |record: &str, status: &str| {
+        let (_run, mut evidence) = sweep(record, status, "");
+        let status = evidence.status().expect("the status reads");
+        controls(&scenario(), &evidence, &status).map_err(|verdict| told(&verdict))
+    };
+    let line = swept(r#"{"listing": {"order-1": {"class": "\u0378"}}}"#, "{}");
+    let sentence = "run.json's listing does not list order-1 as a control: {'class': '\\u0378', 'cluster': \
+                    True, 'fails': None}";
+    assert_eq!(line, refused(sentence));
+    let long = format!(
+        r#"{{"listing": {{"order-1": {{"class": "{}"}}}}}}"#,
+        r"\u0378\ud83e\uded7".repeat(150)
+    );
+    let head = "run.json's listing does not list order-1 as a control: {'class': '";
+    let sentence = cut_inside(head, r"\u0378\U0001fad7", 150, 300);
+    assert!(sentence.ends_with(r"fad7\u0378\U00"));
+    assert_eq!(swept(&long, "{}"), refused(&sentence));
+    let marker = swept(
+        "{}",
+        r#"{"profiles": {"order-1": {"control": "\u0378\uffff"}}}"#,
+    );
+    let sentence = r"the status does not count order-1 as a control: control '\u0378\uffff'";
+    assert_eq!(marker, refused(sentence));
+    let long = format!(
+        r#"{{"profiles": {{"order-1": {{"control": "{}"}}}}}}"#,
+        r"\u0378".repeat(300)
+    );
+    let head = "the status does not count order-1 as a control: control '";
+    let sentence = cut_inside(head, r"\u0378", 300, 300);
+    assert!(sentence.ends_with(r"u0378\u0378\u0"));
+    assert_eq!(swept("{}", &long), refused(&sentence));
+
+    let ranged = |record: &str, history: (&str, &str)| {
+        let (_run, mut evidence) = sweep_of(&scenario(), [record, "{}", ""], [10, 8], history);
+        let status = evidence.status().expect("the status reads");
+        ranges(&mut evidence, &status).map_err(|verdict| told(&verdict))
+    };
+    let whole = ("", "{}");
+    let range = ranged(r#"{"runs": {"order-1": "\u0378x"}}"#, whole);
+    let sentence = r"scope: run.json's run range of order-1 is '\u0378x', which is no pair of run numbers first and next";
+    assert_eq!(range, refused(sentence));
+    let long = format!(r#"{{"runs": {{"order-1": "{}"}}}}"#, r"\u0378".repeat(600));
+    let head = "scope: run.json's run range of order-1 is '";
+    let sentence = cut_inside(head, r"\u0378", 600, 600);
+    assert!(sentence.ends_with(r"378\u0378\u037"));
+    assert_eq!(ranged(&long, whole), refused(&sentence));
+    let listed = ranged("{}", ("order-1", r#"{"runs": ["\ud83e\uded7"]}"#));
+    let sentence = r"scope: history line's run range of order-1 is ['\U0001fad7'], which is no pair of run numbers first and next";
+    assert_eq!(listed, refused(sentence));
+    let build = ranged(r#"{"root_build": "b\u0378"}"#, whole);
+    let sentence = format!(
+        r"scope: the evidence shows root build 'b\u0378' and run.json records '{}'",
+        "a".repeat(64)
+    );
+    assert_eq!(build, refused(&sentence));
+    let long = format!(r#"{{"root_build": "{}"}}"#, r"\u0378".repeat(600));
+    let head = "scope: the evidence shows root build '";
+    let sentence = cut_inside(head, r"\u0378", 600, 600);
+    assert!(sentence.ends_with(r"0378\u0378\u03"));
+    assert_eq!(ranged(&long, whole), refused(&sentence));
+    let campaign = ranged("{}", ("order-2", r#"{"campaign": "c\ud83e\uded7\uffff"}"#));
+    let sentence = r"scope: the evidence shows history line's campaign of order-2 'c\U0001fad7\uffff' and run.json records 'r-one'";
+    assert_eq!(campaign, refused(sentence));
+
+    let quiet = status_with("{}");
+    let carried = merged(&quiet, &object(r#"{"alarm": "\u0378 runs"}"#));
+    let sentence = r"the status's profiles call for the alarm None, and its totals carry the alarm '\u0378 runs'";
+    assert_eq!(alarmed(&carried).map_err(|v| told(&v)), refused(sentence));
+    let long = format!(r#"{{"alarm": "{}"}}"#, r"\u0378".repeat(400));
+    let head = "the status's profiles call for the alarm None, and its totals carry the alarm '";
+    let sentence = cut_inside(head, r"\u0378", 400, 400);
+    assert!(sentence.ends_with(r"u0378\u0378\u0"));
+    let carried = merged(&quiet, &object(&long));
+    assert_eq!(alarmed(&carried).map_err(|v| told(&v)), refused(&sentence));
+
+    let keyed = |keys: &str| {
+        let status = object(&format!(
+            r#"{{"profiles": {{"order-1": {{"suspect_keys": {keys}}}}}}}"#
+        ));
+        missed_shown(&status, "order-1").map_err(|verdict| told(&verdict))
+    };
+    let head = "order-1 counts missed runs, and its suspect_keys count no suspect of the classes control \
+                passed, control met no check: ";
+    let keys = keyed(r#"{"b\u0378": 1, "a\ud83e\uded7": 2, "c": 1}"#);
+    let sentence = format!(r"{head}['a\U0001fad7', 'b\u0378']");
+    assert_eq!(keys, refused(&sentence));
+    let long = format!(r#"{{"{}": 1}}"#, r"\u0378".repeat(400));
+    let sentence = cut_inside(&format!("{head}['"), r"\u0378", 400, 400);
+    assert!(sentence.ends_with(r"u0378\u0378\u0"));
+    assert_eq!(keyed(&long), refused(&sentence));
+}

@@ -3,8 +3,9 @@
 //! valid.
 
 use crate::json::{Object, Text};
+use crate::python::str_3_9 as named;
 
-use super::super::core::values::{held, member, named};
+use super::super::core::values::{held, member};
 use super::super::core::{Code, Evidence, Family, HELD, Section, Verdict, scenario_profiles};
 use super::shared::{SCOPE, entries, reach_keys, sound};
 

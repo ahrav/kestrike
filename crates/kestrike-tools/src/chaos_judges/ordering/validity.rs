@@ -6,14 +6,14 @@
 //! A control run's defect is a label of the worker's build. The judge reads the records as a live
 //! run's, using an empty `defect` during validation and reporting the label in a valid run's detail.
 
-use crate::chaos_judges::core::values::{count, cut, held, member, named, object};
+use crate::chaos_judges::core::values::{count, cut, held, member, object};
 use crate::chaos_judges::core::{
     Code, Evidence, Family, HELD, INVALID, Section, Verdict, minimum, trusted,
 };
 use crate::json::{Object, Text, Value};
 use crate::text::text;
 
-use super::records::{self, listed};
+use super::records::{self, listed, named};
 
 /// The judge of a run's validity for an ordering-figure scenario row. It gives held for a valid run,
 /// invalid for a run whose records or counts fail a rule, and incomplete where the recorded sweep exit

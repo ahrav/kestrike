@@ -1207,7 +1207,7 @@ fn two_positional_rows_take_the_values_argparse_gives_them_in_the_tables_order()
             panic!("{args:?} is read");
         };
         assert_eq!(values.get("runbook"), Some(OsStr::new(runbook)), "{args:?}");
-        assert_eq!(values.all("path"), [OsString::new(); 0], "{args:?}");
+        assert!(values.all("path").is_empty(), "{args:?}");
         assert_eq!(values.get("path"), None, "{args:?}");
     }
     // The first `--` ends option parsing; `path` takes the final `--` as its value.
