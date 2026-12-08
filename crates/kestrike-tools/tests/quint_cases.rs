@@ -14,8 +14,8 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
-/// The fields of the script's `Case`, in their order.
-const FIELDS: [&str; 16] = [
+/// The fields of the script's `Case`, in their order, then `inputs` and `module`.
+const FIELDS: [&str; 18] = [
     "name",
     "command",
     "settings",
@@ -32,14 +32,27 @@ const FIELDS: [&str; 16] = [
     "depth",
     "after",
     "deadline",
+    "inputs",
+    "module",
 ];
 
 const VARS: &str = "\
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location('runner', sys.argv[1])
+import importlib.util, json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('runner', path)
 runner = sys.modules['runner'] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
-print(json.dumps([vars(case) for case in runner.cases()]))
+source = path.resolve().parent
+def projected(case):
+    if case.family != 'join':
+        return None
+    try:
+        return runner.join_checks.projection(case)[1]['module']
+    except ValueError:
+        return None
+listed = [{**vars(case), 'inputs': runner.inputs(case, source), 'module': projected(case)}
+          for case in runner.cases()]
+print(json.dumps(listed))
 ";
 
 /// The line of `quint/check.py` that declares the case `progress`.
@@ -66,13 +79,17 @@ impl Drop for Scratch {
     }
 }
 
-/// `copied` makes a scratch top whose `quint` holds a copy of each file of the checkout's `quint`.
+/// `copied` makes a scratch top whose `quint` holds a copy of each file of the checkout's `quint` and
+/// whose `crates` links to the checkout's `crates`, where the script's replay inputs read their
+/// committed traces.
 fn copied() -> Scratch {
     let root = scratch_root()
         .canonicalize()
         .expect("the scratch root resolves");
     let top = Scratch(make_temp_dir("quint-cases-", &root).expect("the scratch directory is made"));
     fs::create_dir(top.0.join("quint")).expect("quint is made");
+    std::os::unix::fs::symlink(tree().join("crates"), top.0.join("crates"))
+        .expect("the link to the committed traces is made");
     for entry in fs::read_dir(tree().join("quint")).expect("quint reads") {
         let entry = entry.expect("the entry reads");
         if entry.file_type().expect("the entry's type reads").is_file() {
@@ -121,6 +138,13 @@ fn the_listing_holds_the_script_s_cases_member_by_member() {
     assert_eq!(script.status.code(), Some(0), "{script:?}");
     let (listed, made) = (array(&listing.stdout), array(&script.stdout));
     assert_eq!(listed.len(), made.len());
+    let modules = made
+        .iter()
+        .filter(
+            |case| matches!(case, Value::Object(case) if case.get("module") != Some(&Value::Null)),
+        )
+        .count();
+    assert!(modules > 0, "a join case names its projection module");
     for (at, (listed, made)) in listed.iter().zip(&made).enumerate() {
         let (Value::Object(listed), Value::Object(made)) = (listed, made) else {
             panic!("case {at} is an object on both sides");
@@ -165,6 +189,24 @@ fn a_refused_case_ends_the_listing_with_the_script_s_sentence_and_exit_2() {
     assert!(
         error.ends_with(&format!("\nValueError: {sentence}")),
         "{error}"
+    );
+}
+
+#[test]
+fn a_setting_that_inputs_refuses_ends_the_listing_with_the_script_s_sentence_and_exit_2() {
+    let top = copied();
+    let script = top.0.join("quint/check.py");
+    let text = fs::read_to_string(&script).expect("the script reads");
+    assert_eq!(text.matches(PROGRESS).count(), 1);
+    let unknown =
+        "    yield Case(\"progress\", temporal=\"progress\", settings={\"NOPE\": \"1\"})\n";
+    fs::write(&script, text.replace(PROGRESS, unknown)).expect("the script is written");
+    let listing = cases(&top.0, &[]);
+    assert_eq!(listing.status.code(), Some(2), "{listing:?}");
+    assert!(listing.stdout.is_empty(), "{listing:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&listing.stderr),
+        "progress: settings ['NOPE'] name no session constant\n"
     );
 }
 

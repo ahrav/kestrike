@@ -442,7 +442,15 @@ fn every_row_has_one_rule() {
 }
 
 #[test]
-fn the_recording_names_the_session_model_and_the_two_self_tests() {
+fn the_rows_hold_the_recording_to_its_own_head() {
+    assert!(recorded_tests::rows(DOCUMENT, "rows").is_ok());
+    let recorded = "\"blob\": \"8747df080ea10438b2836b802fe1524cc37038d0\"";
+    assert_eq!(DOCUMENT.matches(recorded).count(), 1);
+    let short = DOCUMENT.replace(recorded, "\"blob\": \"8747df080ea1\"");
+    assert_eq!(
+        recorded_tests::rows(&short, "rows").unwrap_err(),
+        "recorded.blob must be a Git object id"
+    );
     let blobs: Vec<_> = recorded_tests::blobs(DOCUMENT).unwrap();
     for path in [
         "quint/session.qnt",

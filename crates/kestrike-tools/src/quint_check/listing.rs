@@ -1,5 +1,7 @@
 //! `quint-check cases` writes one JSON array containing every Quint case in runner order. Each case
-//! object holds the members of [`FIELDS`] in that order and uses `null` for an unset field. A case
+//! object holds the members of [`FIELDS`] in that order; `module` names the projection module of a
+//! join case other than its typecheck, and `null` stands for every other `module` and for an unset
+//! field. A case
 //! whose family appears in [`RUN_TABLE`] comes from [`DISPATCH`]; all other cases come from
 //! [`bridge::made`]. The listing keeps each family's cases at its group's position in [`ORDER`],
 //! whichever side made them.
@@ -9,7 +11,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 
 use super::dispatch::ORDER;
-use super::{Case, Command, DISPATCH, Expected, RUN_TABLE, bridge};
+use super::{Case, Command, DISPATCH, Expected, InputTexts, RUN_TABLE, bridge};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::stream::emit;
 
@@ -31,8 +33,9 @@ enum Kind {
     Table,
 }
 
-/// The members of a listed case, in the field order of the script's `Case`.
-const FIELDS: [(&str, Kind); 16] = [
+/// The members of a listed case: the fields of the script's `Case` in their order, then `inputs` and
+/// `module`.
+const FIELDS: [(&str, Kind); 18] = [
     ("name", Kind::Text),
     ("command", Kind::Text),
     ("settings", Kind::Table),
@@ -49,6 +52,8 @@ const FIELDS: [(&str, Kind); 16] = [
     ("depth", Kind::IntegerOrNull),
     ("after", Kind::IntegerOrNull),
     ("deadline", Kind::IntegerOrNull),
+    ("inputs", Kind::Table),
+    ("module", Kind::TextOrNull),
 ];
 
 #[derive(Debug, PartialEq)]
@@ -85,14 +90,15 @@ fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
         .map_err(Unlisted::Failed)?;
     let mut library = Vec::new();
     if !RUN_TABLE.is_empty() {
-        let cases = DISPATCH
-            .cases(&top.join("quint"))
-            .map_err(|refusal| Unlisted::Refused(refusal.to_string()))?;
+        let source = top.join("quint");
+        let refused = |refusal: super::Refusal| Unlisted::Refused(refusal.to_string());
+        let cases = DISPATCH.cases(&source).map_err(refused)?;
         for case in cases
             .iter()
             .filter(|case| RUN_TABLE.contains(&case.fields().family.as_str()))
         {
-            library.push(case_value(case).map_err(Unlisted::Failed)?);
+            let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
+            library.push(case_value(case, &inputs).map_err(Unlisted::Failed)?);
         }
     }
     merged(script, library, RUN_TABLE).map_err(Unlisted::Failed)
@@ -145,14 +151,22 @@ fn checked(case: Value) -> Result<Value, String> {
     Ok(case)
 }
 
-/// `case_value` writes `case` as a listed case: [`Command`] and [`Expected`] as their lower-case
-/// names, `settings` as an object in entry order and each mutation as a two-text array.
+/// `case_value` writes `case` and its `inputs` as a listed case: [`Command`] and [`Expected`] as
+/// their lower-case names, `settings` and `inputs` as objects in entry order, each mutation as a
+/// two-text array and `module` as null.
 ///
 /// # Errors
 ///
-/// `case_value` returns an error when `depth` has more digits than [`Integer`] can hold.
-fn case_value(case: &Case) -> Result<Value, String> {
+/// `case_value` returns an error when `depth` has more digits than [`Integer`] can hold, and for a
+/// case whose `family` is `join`.
+fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
     let f = case.fields();
+    if f.family == "join" {
+        return Err(format!(
+            "the case {:?} is a join case, which the library lists without its projection module",
+            f.name
+        ));
+    }
     let text = |text: &str| Value::String(Text::from(text));
     let optional = |held: &Option<String>| held.as_deref().map_or(Value::Null, text);
     let integer = |held: &Option<Integer>| held.clone().map_or(Value::Null, Value::Integer);
@@ -165,6 +179,10 @@ fn case_value(case: &Case) -> Result<Value, String> {
     let mut settings = Object::new();
     for (key, value) in f.settings.entries() {
         settings.insert(key.as_str(), text(value));
+    }
+    let mut texts = Object::new();
+    for (name, value) in inputs {
+        texts.insert(name.as_str(), text(value));
     }
     let command = match f.command {
         Command::Tlc => "tlc",
@@ -198,6 +216,8 @@ fn case_value(case: &Case) -> Result<Value, String> {
         depth,
         integer(&f.after),
         integer(&f.deadline),
+        Value::Object(texts),
+        Value::Null,
     ];
     let mut listed = Object::new();
     for ((field, _), value) in FIELDS.iter().zip(values) {

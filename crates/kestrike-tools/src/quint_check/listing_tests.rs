@@ -12,7 +12,7 @@ fn listed(name: &str, family: &str) -> Value {
             "expected" => Value::String("ok".into()),
             "extra" => Value::String("".into()),
             "lasso" => Value::Bool(false),
-            "settings" => Value::Object(Object::new()),
+            "settings" | "inputs" => Value::Object(Object::new()),
             "recipe" | "mutations" => Value::Array(Vec::new()),
             _ => Value::Null,
         };
@@ -142,7 +142,7 @@ fn a_case_of_other_members_or_another_order_is_refused() {
     short.remove("deadline");
     assert_eq!(checked(Value::Object(short)), Err(other.clone()));
     let mut long = members.clone();
-    long.insert("inputs", Value::Null);
+    long.insert("sources", Value::Null);
     assert_eq!(checked(Value::Object(long)), Err(other.clone()));
     let mut turned = Object::new();
     let mut items: Vec<_> = members.into_members().collect();
@@ -178,6 +178,8 @@ fn a_member_of_another_kind_is_refused() {
         ),
         ("trace", text("5")),
         ("depth", Value::Float(3.0)),
+        ("inputs", Value::Array(Vec::new())),
+        ("module", Value::Bool(false)),
     ] {
         let case = with(listed("a", "session"), field, value);
         let name = if field == "name" { "" } else { "a" };
@@ -206,14 +208,19 @@ fn a_library_case_lists_each_field_under_its_member() {
     fields.after = Some(Integer::from(2u64));
     fields.deadline = Some(Integer::from(90u64));
     let case = Case::try_from(fields).expect("the declaration is valid");
-    let listed = case_value(&case).expect("the case lists");
+    let inputs = vec![
+        ("tenure.qnt".to_owned(), "module tenure {}\n".to_owned()),
+        ("case.qnt".to_owned(), "module case {}\n".to_owned()),
+    ];
+    let listed = case_value(&case, &inputs).expect("the case lists");
     assert_eq!(
         json::text(&listed),
         concat!(
             r#"{"name":"mutant-x","command":"tlc","settings":{"BOUND":"6","FAULTS":"2"},"#,
             r#""invariant":"safety","temporal":null,"extra":"  val x = 1\n","expected":"violation","#,
             r#""lasso":true,"family":"tenure","recipe":["seal","open"],"mutations":[["a","b"]],"#,
-            r#""step":null,"trace":3,"depth":null,"after":2,"deadline":90}"#
+            r#""step":null,"trace":3,"depth":null,"after":2,"deadline":90,"#,
+            r#""inputs":{"tenure.qnt":"module tenure {}\n","case.qnt":"module case {}\n"},"module":null}"#
         )
     );
     assert_eq!(checked(listed.clone()), Ok(listed));
@@ -229,7 +236,7 @@ fn a_library_case_lists_its_command_its_depth_and_its_step() {
         fields.temporal = Some("progress".into());
         fields.depth = depth.map(|depth| Integer::from(depth).into());
         let case = Case::try_from(fields).expect("the declaration is valid");
-        let Value::Object(members) = case_value(&case).expect("the case lists") else {
+        let Value::Object(members) = case_value(&case, &Vec::new()).expect("the case lists") else {
             panic!("a listed case is an object");
         };
         let member = |field| json::text(members.get(field).expect("the member stands"));
@@ -249,4 +256,16 @@ fn a_library_case_lists_its_command_its_depth_and_its_step() {
         [r#""replay""#, "null"]
     );
     assert_eq!(listed_as(Command::Simulate, None)[0], r#""simulate""#);
+}
+
+#[test]
+fn a_library_join_case_is_refused() {
+    let mut fields = CaseFields::new("join-x-safety");
+    fields.family = "join".into();
+    fields.invariant = Some("safety".into());
+    let case = Case::try_from(fields).expect("the declaration is valid");
+    assert_eq!(
+        case_value(&case, &Vec::new()),
+        Err("the case \"join-x-safety\" is a join case, which the library lists without its projection module".to_owned())
+    );
 }

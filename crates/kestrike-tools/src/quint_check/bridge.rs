@@ -12,22 +12,31 @@ use crate::process::{Environment, Interrupt, captured_within, exec_last, exit_co
 const SCRIPT: &str = "quint/check.py";
 
 /// The program `python3 -c` runs with the script's path as `sys.argv[1]`. It writes one JSON object:
-/// `cases`, each case's fields in the order of `dataclasses.fields(Case)`, or `refused`, the text of
-/// the `ValueError` that `cases()` raised. `@dataclass` reads the module from `sys.modules` to resolve
-/// the annotations of `Case`, so the program registers `check` in `sys.modules` before executing
+/// `cases`, each case's fields in the order of `dataclasses.fields(Case)`, then `inputs`, the script's
+/// `inputs(case, source)`, and `module`, the projection module of a join case other than its
+/// typecheck and null otherwise; or `refused`, the text of the `ValueError` that `cases()`, `inputs`
+/// or `projection` raised. `@dataclass` reads the module from `sys.modules` to resolve the
+/// annotations of `Case`, so the program registers `check` in `sys.modules` before executing
 /// `check`.
 const CASES: &str = "\
-import dataclasses, importlib.util, json, sys
-spec = importlib.util.spec_from_file_location('check', sys.argv[1])
+import dataclasses, importlib.util, json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('check', path)
 check = sys.modules['check'] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+source = path.resolve().parent
+names = [field.name for field in dataclasses.fields(check.Case)]
+def listed(case):
+    projected = case.family == 'join' and case.command != 'typecheck'
+    module = check.join_checks.projection(case)[1]['module'] if projected else None
+    fields = {name: getattr(case, name) for name in names}
+    return {**fields, 'inputs': check.inputs(case, source), 'module': module}
 try:
-    made = list(check.cases())
+    made = [listed(case) for case in check.cases()]
 except ValueError as error:
     json.dump({'refused': str(error)}, sys.stdout)
 else:
-    names = [field.name for field in dataclasses.fields(check.Case)]
-    json.dump({'cases': [{name: getattr(case, name) for name in names} for case in made]}, sys.stdout)
+    json.dump({'cases': made}, sys.stdout)
 ";
 
 /// The timeout `captured_within` enforces on the child of [`made`].
@@ -36,7 +45,8 @@ const LISTING: Duration = Duration::from_secs(120);
 /// What the script's `cases()` gave.
 #[derive(Debug)]
 pub enum Made {
-    /// Every case, an object of the fields of the script's `Case`, in the script's order.
+    /// Every case in the script's order, an object of the fields of the script's `Case`, `inputs`
+    /// and `module`.
     Cases(Vec<Value>),
     /// `str(error)` of the `ValueError` that `cases()` raised.
     Refused(String),
