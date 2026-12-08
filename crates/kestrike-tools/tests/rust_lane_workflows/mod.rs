@@ -407,7 +407,14 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_tlc_identity_failure_clears_the_previous_run_before_the_first_step() {
+fn a_tlc_startup_failure_clears_the_previous_run() {
+    for fail_lock in [false, true] {
+        tlc_startup_failure(fail_lock);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn tlc_startup_failure(fail_lock: bool) {
     use std::fs;
     use std::time::Duration;
 
@@ -446,15 +453,21 @@ fn a_tlc_identity_failure_clears_the_previous_run_before_the_first_step() {
     for name in old {
         fs::write(evidence.join(name), b"previous run\n").unwrap();
     }
-    executable(
-        &lane.bin().join("bash"),
-        "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n",
-    );
+    let expected = if fail_lock {
+        executable(&lane.bin().join("sha256sum"), "#!/bin/sh\nexit 19\n");
+        "sha256sum cannot read Cargo.lock"
+    } else {
+        executable(
+            &lane.bin().join("bash"),
+            "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n",
+        );
+        "identity reached"
+    };
     let mut command = lane.lane(&top, &top.join("scripts/rust-lane.sh"), &["tlc", "pr"]);
     command.env("HOME", home);
     let run = capture(&mut command, Duration::from_secs(15));
     assert_ne!(run.code, Some(0), "{run}");
-    assert!(run.out().contains("identity reached"), "{run}");
+    assert!(run.out().contains(expected), "{run}");
     for name in old.into_iter().filter(|name| *name != "failure.txt") {
         assert!(
             !evidence.join(name).exists(),

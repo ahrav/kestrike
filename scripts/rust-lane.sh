@@ -24,6 +24,9 @@ case $EVIDENCE in
     ;;
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
+if [ "${1:-}" = tlc ]; then
+  rm -rf -- "$EVIDENCE"/{tlc,results.json,tlc.argv,tlc.exit,tlc.txt,identity.json,pins.txt,report.json,receipt.json,exit.txt,failure.txt}
+fi
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git and the plant store alone, so it runs where no toolchain is pinned; every other lane and
 # the usage line need STABLE.
@@ -1867,7 +1870,6 @@ tlc_tools() {
 
 tlc() {
   local profile=$1 prefix workers code=0 verdict=0 argv jar output began limit allowance
-  rm -rf -- "$EVIDENCE"/{tlc,results.json,tlc.argv,tlc.exit,tlc.txt,identity.json,pins.txt,report.json,receipt.json,exit.txt,failure.txt}
   prefix=$(tlc_prefix)
   step tlctools tlc_tools
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/tlc/expected.json)
