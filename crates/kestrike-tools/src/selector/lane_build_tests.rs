@@ -1,8 +1,12 @@
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -333,9 +337,30 @@ struct View {
     code: String,
     masked: String,
     inner: Vec<String>,
+    items: Vec<Item>,
 }
 
-fn scope_views(root: &str, directory: &Path, names: &[&str]) -> Result<View, Fault> {
+type ScopeKey = (u64, PathBuf, String);
+
+thread_local! {
+    /// Each test thread's resolved scopes, keyed by a hash of the crate root's text, its directory and
+    /// the module path, since one root's lookups resolve the same path once per test below it.
+    static SCOPES: RefCell<HashMap<ScopeKey, Rc<View>>> = RefCell::new(HashMap::new());
+}
+
+fn scope_views(root: &str, directory: &Path, names: &[&str]) -> Result<Rc<View>, Fault> {
+    let mut hasher = DefaultHasher::new();
+    root.hash(&mut hasher);
+    let key = (hasher.finish(), directory.to_path_buf(), names.join("::"));
+    if let Some(view) = SCOPES.with(|scopes| scopes.borrow().get(&key).cloned()) {
+        return Ok(view);
+    }
+    let view = Rc::new(resolved_scope(root, directory, names)?);
+    SCOPES.with(|scopes| scopes.borrow_mut().insert(key, Rc::clone(&view)));
+    Ok(view)
+}
+
+fn resolved_scope(root: &str, directory: &Path, names: &[&str]) -> Result<View, Fault> {
     let scopes: BTreeSet<String> = module_texts(root, directory, names, directory, false)
         .into_iter()
         .filter(|(_, left)| *left == 0)
@@ -357,10 +382,12 @@ fn scope_views(root: &str, directory: &Path, names: &[&str]) -> Result<View, Fau
             code[span.start()..span.end()].to_owned()
         })
         .collect();
+    let items = items(&masked);
     Ok(View {
         code,
         masked,
         inner,
+        items,
     })
 }
 
@@ -395,8 +422,8 @@ fn declared(view: &View, kind: &str, name: &str) -> Vec<String> {
     if UNBUILT_INNER.is_match(&view.masked) {
         return Vec::new();
     }
-    items(&view.masked)
-        .into_iter()
+    view.items
+        .iter()
         .filter(|item| {
             item.kind == kind && item.name == name && outside_blocks(&view.masked, item.start)
         })

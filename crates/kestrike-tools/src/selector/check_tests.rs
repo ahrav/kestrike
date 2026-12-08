@@ -534,4 +534,126 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     let listed = super::tracked(&scratch.0).expect("the listing reads");
     assert_eq!(listed.len(), 4, "{listed:?}");
     assert!(!listed.iter().any(|path| path == "untracked.md"));
+    let found: std::collections::BTreeSet<String> = listed
+        .iter()
+        .filter(|path| {
+            super::regular_bytes(&scratch.0.join(path))
+                .expect("the file reads")
+                .is_some_and(|bytes| String::from_utf8_lossy(&bytes).contains(&name))
+        })
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
+    let found = super::measure_problems(&found, &[probe.to_owned(), probe.to_owned()]);
+    assert_eq!(
+        shown(&found),
+        [
+            "scripts/rust-lane.sh names the measure tick's variable outside the seam, the rig and the registry"
+        ]
+    );
+}
+
+#[test]
+fn a_link_to_a_holder_is_read_as_no_file() {
+    let scratch = Scratch::new("selector-measure-link");
+    let held = scratch.0.join("held.md");
+    fs::write(&held, ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat()).expect("the file is written");
+    symlink(&held, scratch.0.join("link.md")).expect("the link is made");
+    assert!(super::regular_bytes(&held).expect("read").is_some());
+    assert_eq!(
+        super::regular_bytes(&scratch.0.join("link.md")).expect("read"),
+        None
+    );
+    assert_eq!(
+        super::regular_bytes(&scratch.0.join("absent.md")).expect("read"),
+        None
+    );
+}
+
+#[test]
+fn a_lost_holder_and_another_registry_row_are_problems() {
+    let warm = "crates/kestrike/src/storage/volume/warm.rs".to_owned();
+    let recipe =
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md";
+    let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
+    let both: std::collections::BTreeSet<String> = [warm.clone(), recipe.to_owned()].into();
+    let probes = [probe.to_owned(), probe.to_owned()];
+    assert_eq!(
+        shown(&super::measure_problems(&both, &probes)),
+        Vec::<String>::new()
+    );
+    let alone: std::collections::BTreeSet<String> = [warm].into();
+    assert_eq!(
+        shown(&super::measure_problems(&alone, &probes)),
+        [format!(
+            "{recipe} no longer names the measure tick's variable"
+        )]
+    );
+    let other = [probe.to_owned(), "a::stray".to_owned()];
+    assert_eq!(
+        shown(&super::measure_problems(&both, &other)),
+        [format!(
+            "the registry rows that name the measure tick's variable are ['{probe}', 'a::stray'], not the probe's two"
+        )]
+    );
+}
+
+fn lane_row<'a>(inventory: &'a mut Value, lane: &str, id: &str) -> &'a mut Value {
+    match at_mut(inventory, &["qualified", lane, "rows"]) {
+        Value::Array(rows) => rows
+            .iter_mut()
+            .find(|row| field(row, "id") == id)
+            .expect("the lane holds the row"),
+        other => panic!("{other:?} is no list"),
+    }
+}
+
+#[test]
+fn a_test_row_without_sample_lines_and_lines_of_no_row_are_problems() {
+    let scratch = Top::new();
+    assert_eq!(
+        rule(&scratch, super::super::samples::sampled_rows),
+        Vec::<String>::new()
+    );
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        set(
+            lane_row(inventory, "search", "serve-search-shallow"),
+            "id",
+            "a-row-with-no-samples",
+        );
+    });
+    assert_eq!(
+        rule(&scratch, super::super::samples::sampled_rows),
+        [
+            "the qualified row a-row-with-no-samples has no sample lines",
+            "the sample lines of serve-search-shallow name no qualified test row",
+        ]
+    );
+}
+
+#[test]
+fn a_bound_the_sample_lines_miss_leaves_its_lane_and_row_uncredited() {
+    let scratch = Top::new();
+    assert_eq!(
+        rule(&scratch, super::super::samples::sampled_runs),
+        Vec::<String>::new()
+    );
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        set(
+            lane_row(inventory, "search", "serve-search-shallow"),
+            "bound",
+            "^serve-search-shallow: Exhaustive Totals \\{ .*, depth: 9 \\}$",
+        );
+    });
+    let found = rule(&scratch, super::super::samples::sampled_runs);
+    assert!(
+        found[0].starts_with("the sample run of the qualified lane search is not credited: "),
+        "{found:?}"
+    );
+    assert_eq!(
+        found[1..],
+        [
+            "the sample run of the qualified lane search leaves its row serve-search-shallow uncredited"
+        ]
+    );
 }
