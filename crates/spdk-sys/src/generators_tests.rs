@@ -203,7 +203,7 @@ fn every_recorded_row_of_both_scripts_holds_for_its_program() {
         .filter(|path| path.is_dir())
         .collect();
     rows.sort();
-    assert_eq!(rows.len(), 119);
+    assert_eq!(rows.len(), 125);
     let mut problems = Vec::new();
     for row in &rows {
         if row.join("program").exists() && !row.join("program/difference").is_file() {
@@ -778,22 +778,8 @@ fn compiled(dir: &Path, stem: &str) -> PathBuf {
 #[test]
 fn both_programs_compile_as_regenerate_sh_compiles_them_and_hold_a_recorded_row_of_each_exit() {
     let dir = scratch("compiled");
-    let charmap = Command::new("locale")
-        .arg("charmap")
-        .env("LC_ALL", "en_US.iso88591")
-        .output()
-        .unwrap();
-    let charmap = String::from_utf8_lossy(&charmap.stdout);
-    assert_eq!(
-        charmap.trim(),
-        "ISO-8859-1",
-        "the row locale-latin-1 needs the locale en_US.iso88591"
-    );
     for (stem, rows) in [
-        (
-            "macro_closure",
-            &["case-empty-allowlist", "case-kept", "locale-latin-1"][..],
-        ),
+        ("macro_closure", &["case-empty-allowlist", "case-kept"][..]),
         ("layout_table", &["layout-cycle", "layout-rules"][..]),
     ] {
         let binary = compiled(&dir, stem);
@@ -803,6 +789,27 @@ fn both_programs_compile_as_regenerate_sh_compiles_them_and_hold_a_recorded_row_
             assert!(problems.is_empty(), "{}: {problems:#?}", row.display());
         }
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_latin_1_row_runs_the_compiled_closure_under_the_locale_its_env_file_names() {
+    let row = rows_dir().join("locale-latin-1");
+    let env = String::from_utf8(row_file(&row, "env").unwrap()).unwrap();
+    let (key, locale) = env.trim().split_once('=').unwrap();
+    let charmap = Command::new("locale")
+        .arg("charmap")
+        .env(key, locale)
+        .output()
+        .unwrap();
+    let charmap = String::from_utf8_lossy(&charmap.stdout);
+    assert!(
+        charmap.trim() == "ISO-8859-1",
+        "this host lacks the locale {locale}, which the row locale-latin-1 runs under"
+    );
+    let dir = scratch("latin-1");
+    let problems = row_problems(&row, Some(&compiled(&dir, "macro_closure")));
+    assert!(problems.is_empty(), "{problems:#?}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -976,10 +983,18 @@ fn a_name_that_continues_outside_ascii_is_refused_at_its_item_member_or_alias_li
         4,
     );
     refused(&format!("{plain}pub type café = u32;\n"), "^(caf.*)$", 4);
-    let prose = format!("{plain}// pub union café of the guide\n// pub type café is one word\n");
-    assert_eq!(layout(&prose, NO_ENUM).0.len(), 2);
-    let unclosed = format!("{plain}pub type café = u32\n");
-    assert_eq!(layout(&unclosed, "^(caf.*)$").0.len(), 2);
+    let tables = layout(plain, "^(caf.*)$");
+    for prose in [
+        format!("{plain}// pub union café of the guide\n// pub type café is one word\n"),
+        "pub struct s {\n    /// pub struct café {\n    pub a: u8,\n}\n".to_string(),
+        format!("{plain}// pub struct café {{\n"),
+        format!("{plain}    pub naïve: u8,\n"),
+        format!("{plain}pub struct __hidden {{\n    pub naïve: u8,\n}}\n"),
+        format!("{plain}pub type café = ;\n"),
+        format!("{plain}pub type café = u32\n"),
+    ] {
+        assert_eq!(layout(&prose, "^(caf.*)$"), tables, "{prose}");
+    }
     refused(
         &format!("{plain}pub type café = \n    u32;\n"),
         "^(caf.*)$",
@@ -1128,5 +1143,260 @@ fn a_refusal_that_shows_an_argument_with_a_line_break_stays_one_line() {
         assert!(code == 1 && stderr.starts_with(opening), "{stderr:?}");
         assert_eq!(stderr.matches('\n').count(), 1, "{stderr:?}");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn closure_on(header: &str) -> (u8, String) {
+    let dir = scratch("closure");
+    fs::write(dir.join("all.h"), header).unwrap();
+    let file = |name: &str| dir.join(name).into_os_string();
+    let mut args = vec![file("all.h"), file("kept.h"), "^(WANT)$".into()];
+    args.extend(["cc", "-E", "-P", "-w", "-x", "c", "-"].map(OsString::from));
+    let (code, stderr) = started("macro_closure", &args, LIMIT);
+    let stderr = stderr.replace(&format!("{}/", dir.display()), "");
+    fs::remove_dir_all(&dir).unwrap();
+    (code, stderr)
+}
+
+#[test]
+fn the_closure_refuses_a_name_or_number_outside_ascii_where_it_reads_one() {
+    let refused = |line: usize| {
+        let tail = "a name or a number continues outside ASCII";
+        (1, format!("macro_closure: all.h: line {line}: {tail}\n"))
+    };
+    for (header, line) in [
+        ("#define WANT 1\n# ٣ \"x.h\"\n", 2),
+        ("#define WANT 1\n# 1٣ \"x.h\"\n", 2),
+        ("#define WANT 1\n#define WANTé 2\n", 2),
+        ("#define WANT 1\n#undef WANTé\n", 2),
+        ("#define WANT 1\n#pragmaé pack\n", 2),
+        ("#define FOO 1\n#define WANT FOOé\n", 2),
+        ("#define FOO 1\n#define WANT XéFOO\n", 2),
+        ("#define FOO 1\n#define WANT _1é2FOO\n", 2),
+        ("#define WANT __COUNTER__é\n", 1),
+        ("#define WANT 1\n#define PACK 2\n#pragma pack(PACKé)\n", 3),
+    ] {
+        assert_eq!(closure_on(header), refused(line), "{header}");
+    }
+    for header in [
+        "#define WANT 1\n# ©\n",
+        "#define WANT 1\n# © \"x.h\n",
+        "#define WANT \"A©B\"\n",
+        "#define WANT \"AéB\"\n",
+        "#define FOO 1\n#define WANT éFOO\n",
+        "#define FOO 1\n#define UNUSED FOOé\n#define WANT 2\n",
+        "#define WANT 1\n#pragma pack(UNDEFé)\n",
+        "#define é 1\n#define WANT 2\n",
+    ] {
+        assert_eq!(closure_on(header), (0, String::new()), "{header}");
+    }
+}
+
+impl io::Read for Failing {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(self.0.into())
+    }
+}
+
+#[test]
+fn a_stream_past_its_bound_is_read_to_its_end_and_stops_its_child_at_the_drain_bound() {
+    let read = |pipe: &mut dyn io::Read, name: &str| {
+        let mut stops = 0;
+        let read = macro_closure::stream(Some(pipe), name, 100, || {
+            stops += 1;
+            Ok(())
+        });
+        (read, stops)
+    };
+    for name in ["standard output", "standard error"] {
+        let past = Err(format!(
+            "cannot read the preprocessor's {name}: it holds more than 100 bytes"
+        ));
+        let mut payload = io::Cursor::new(vec![b' '; 3_000_000]);
+        assert_eq!(read(&mut payload, name), (past.clone(), 0));
+        assert_eq!(payload.position(), 3_000_000);
+        assert_eq!(read(&mut io::repeat(b' '), name), (past.clone(), 1));
+        let spaces = io::Read::take(io::repeat(b' '), 200);
+        let mut failed = io::Read::chain(spaces, Failing(io::ErrorKind::Other));
+        assert_eq!(read(&mut failed, name), (past, 1));
+        let mut row = io::Cursor::new(b"\"WANT\" 1\n".to_vec());
+        assert_eq!(read(&mut row, name), (Ok("\"WANT\" 1\n".to_string()), 0));
+    }
+}
+
+#[test]
+fn a_preprocessor_that_writes_without_end_is_stopped_at_the_drain_bound() {
+    let dir = scratch("endless");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    let child = "trap '' PIPE; cat >/dev/null; yes; sleep 60";
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", child];
+    let past = format!(
+        "macro_closure: cannot read the preprocessor's standard output: it holds more than {LIMIT} \
+         bytes\n"
+    );
+    let ran = launched(&dir, &["timeout", "30"], &closure, &args);
+    assert_eq!(ran, (Some(1), past));
+    assert!(!dir.join("kept.h").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_preprocessor_gets_sigxfsz_at_its_default_where_the_starter_ignores_it() {
+    let dir = scratch("xfsz");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    let child = "kill -XFSZ $$; cat >/dev/null; printf '\"WANT\" 1\\n'";
+    let ignored = ["env", "--ignore-signal=XFSZ", "prlimit", "--core=0", "--"];
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", child];
+    let failed = "macro_closure: the preprocessor failed: \n".to_string();
+    assert_eq!(launched(&dir, &ignored, &closure, &args), (Some(1), failed));
+    assert!(!dir.join("kept.h").exists());
+    let kept = Command::new("env")
+        .args(["--ignore-signal=XFSZ", "sh", "-c", child])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        (kept.status.code(), kept.stdout),
+        (Some(0), b"\"WANT\" 1\n".to_vec())
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A library for `LD_PRELOAD` whose `close` closes the descriptor through the C library and then
+/// returns -1 with `EIO` where the descriptor names the path in `FAIL_CLOSE`.
+const FAILING_CLOSE: &str = r#"
+use std::ffi::{c_char, c_int, c_void};
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn __errno_location() -> *mut c_int;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn close(fd: c_int) -> c_int {
+    let link = std::fs::read_link(format!("/proc/self/fd/{fd}"));
+    let failing = std::env::var_os("FAIL_CLOSE")
+        .is_some_and(|path| link.is_ok_and(|link| link.into_os_string() == path));
+    let next = unsafe { dlsym(-1isize as *mut c_void, c"close".as_ptr()) };
+    let next: unsafe extern "C" fn(c_int) -> c_int = unsafe { std::mem::transmute(next) };
+    let closed = unsafe { next(fd) };
+    if failing {
+        unsafe { *__errno_location() = 5 };
+        return -1;
+    }
+    closed
+}
+"#;
+
+#[test]
+fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs() {
+    let dir = scratch("failed-close");
+    fs::write(dir.join("failing_close.rs"), FAILING_CLOSE).unwrap();
+    let built = Command::new(env!("SPDK_SYS_RUSTC"))
+        .current_dir(&dir)
+        .args(["--edition", "2024", "--crate-type", "cdylib", "-o"])
+        .args(["libfailing_close.so", "failing_close.rs"])
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let preload = dir.join("libfailing_close.so");
+    let stand_in = ": >started; cat >/dev/null; printf '\"WANT\" 1\\n'";
+    let mut runs = Vec::new();
+    for (stem, input, args) in [
+        (
+            "macro_closure",
+            "all.h",
+            vec!["all.h", "kept.h", "^(WANT)$", "sh", "-c", stand_in],
+        ),
+        (
+            "layout_table",
+            "bindings.rs",
+            vec!["bindings.rs", "c", "rust", "^()$"],
+        ),
+    ] {
+        let program = compiled(&dir, stem);
+        for failing in [input, "absent"] {
+            let run = scratch("failed-close-run");
+            fs::write(run.join("all.h"), "#define WANT 1\n").unwrap();
+            fs::write(
+                run.join("bindings.rs"),
+                "pub struct s {\n    pub a: u8,\n}\n",
+            )
+            .unwrap();
+            let path = fs::canonicalize(&run).unwrap().join(failing);
+            let ran = Command::new(&program)
+                .current_dir(&run)
+                .args(&args)
+                .env("LD_PRELOAD", &preload)
+                .env("FAIL_CLOSE", path)
+                .output()
+                .unwrap();
+            let mut left: Vec<String> = fs::read_dir(&run)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            let stderr = String::from_utf8(ran.stderr).unwrap();
+            runs.push((ran.status.code(), stderr, left.join(" ")));
+            fs::remove_dir_all(&run).unwrap();
+        }
+    }
+    let line = |stem: &str, input: &str| {
+        format!("{stem}: cannot read {input}: Input/output error (os error 5)\n")
+    };
+    assert_eq!(
+        runs,
+        [
+            (
+                Some(1),
+                line("macro_closure", "all.h"),
+                "all.h bindings.rs".into()
+            ),
+            (
+                Some(0),
+                String::new(),
+                "all.h bindings.rs kept.h started".into()
+            ),
+            (
+                Some(1),
+                line("layout_table", "bindings.rs"),
+                "all.h bindings.rs".into()
+            ),
+            (Some(0), String::new(), "all.h bindings.rs c rust".into()),
+        ]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_finite_stream_past_the_bound_is_drained_so_the_preprocessor_completes_its_write() {
+    let dir = scratch("drained");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    for (name, redirect) in [("standard output", ""), ("standard error", " >&2")] {
+        let child = format!(
+            "cat >/dev/null; head -c 300000000 /dev/zero | tr '\\000' w{redirect} && : >drained; \
+             printf '\\n\"WANT\" 1\\n'"
+        );
+        let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", &child];
+        let past = format!(
+            "macro_closure: cannot read the preprocessor's {name}: it holds more than {LIMIT} \
+             bytes\n"
+        );
+        let ran = launched(&dir, &["timeout", "120"], &closure, &args);
+        assert_eq!(ran, (Some(1), past));
+        assert!(dir.join("drained").exists(), "{name}");
+        assert!(!dir.join("kept.h").exists(), "{name}");
+        fs::remove_file(dir.join("drained")).unwrap();
+    }
+    let within = "cat >/dev/null; head -c 10 /dev/zero | tr '\\000' w >&2; printf '\"WANT\" 1\\n'";
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", within];
+    let ran = launched(&dir, &["timeout", "120"], &closure, &args);
+    assert_eq!(ran, (Some(0), String::new()));
+    assert!(dir.join("kept.h").exists());
     fs::remove_dir_all(&dir).unwrap();
 }

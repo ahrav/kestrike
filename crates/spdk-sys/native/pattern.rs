@@ -184,6 +184,23 @@ pub fn outside(text: &str) -> bool {
     text.starts_with(|c: char| !c.is_ascii() && !is_space(c))
 }
 
+/// Returns the byte length of the longest prefix of `text` that holds ASCII letters, digits, `_`
+/// and characters above `0x7f` for which `is_space` is false.
+pub fn name_len(text: &str) -> usize {
+    let mut len = word_len(text);
+    while outside(&text[len..]) {
+        let joined = text[len..].chars().next().map_or(0, char::len_utf8);
+        len += joined + word_len(&text[len + joined..]);
+    }
+    len
+}
+
+/// Returns the 0-based line index of `part` in `text`; `part` must be a slice of `text`.
+pub fn line_of(text: &str, part: &str) -> usize {
+    let at = part.as_ptr().addr() - text.as_ptr().addr();
+    text[..at].matches('\n').count()
+}
+
 pub fn continued(file: &std::ffi::OsStr, index: usize) -> std::string::String {
     let (file, line) = (one_line(&shown(file)), index + 1);
     std::format!("{file}: line {line}: a name or a number continues outside ASCII")
@@ -232,6 +249,18 @@ pub fn read_text(
         std::format!("its bytes from offset {valid} on are not UTF-8")
     })?;
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+/// Returns the result of [`read_text`] on `file`, or the error of [`closed`], which runs on
+/// `file` whether the read failed or not.
+pub fn read_closed(
+    mut file: std::fs::File,
+    limit: u64,
+) -> Result<std::string::String, std::string::String> {
+    let text = read_text(&mut file, limit);
+    closed(file)
+        .map_err(|error| std::string::ToString::to_string(&error))
+        .and(text)
 }
 
 /// Creates or truncates `path`, runs `write` on a buffered writer of the file, flushes the buffer

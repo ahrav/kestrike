@@ -5,6 +5,7 @@ A row's limit file holds the bound on a read that the row's case passes to the p
 Git blobs:
 native/macro_closure.py 1092d1329ab327ac53b5f40c6a9851ee880f9e38
 native/layout_table.py 5ccddc5ea3694ee2d59b6652e5843b0f17eb0aca
+body-name-non-ascii/in/all.h d7d0ef865aec2890dba872215be824b45a47a8dc
 built-in-supplied/in/all.h 0547781a9dd5bf8b0b701fdda16ceab3f88cfbaa
 case-counter/in/counted.h 60981c2d7f0376b0a621f8bf6c38a7d5a1a09edd
 case-empty-allowlist/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
@@ -16,6 +17,7 @@ command-line-gcc-spelling/in/all.h d2d413b34cf76904a5cde99afb2f763ee596ae24
 command-line-refused/in/all.h 4896fb28ecc345534590d1485175132e56c1b00d
 command-line-supplied/in/all.h 27a04583f6fcb36c2e7a63841c54f5c5a2e0f028
 counter-unkept/in/all.h 7a1caba3aa978d8b7ce2e727a76756d2c38f5558
+define-value-non-ascii/in/all.h f0096b4c55dcb5ad3cc09e78b163e4b309eb375e
 digit-non-ascii-marker-after-ascii/in/all.h 8c0430c546ef8abbdf5163d33f6cb79e9d6b6359
 digit-non-ascii-marker/in/all.h 2b3594a47ae7a5f9dc08a30bb4e29ca154f0090d
 expansions-differ-many/in/all.h 1d4534fc12842bc4e6dc1b5766f6fae11729d365
@@ -34,6 +36,7 @@ input-not-read/in/all.h b367bc2d076d6040aeb2a790e1110a21d7ce1bb1
 label-unrelated/in/all.h 9ed27cb57c5e918fcae3e59e6700e7c3117f16b3
 labels-reversed/in/all.h 3a524df6a98e62d0420d1fed968861b6613731fc
 labels-reversed/in/kept.h d166c7017967b79646e944e134d9d1bab5f884bc
+layout-alias-non-ascii/in/bindings 51c10cfa3e3d66aa90c21dade51e6ef69384587a
 layout-c-table-unwritable/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
 layout-crlf/in/bindings 3a45e71f7534f8efa4f74fa1fbbac4705c226431
 layout-cycle-unreached/in/bindings 3b909e7289aef3548b07f6e82180a513dd92f6be
@@ -42,11 +45,13 @@ layout-depth-at/in/bindings 713906e07e17539e356d801c46ec65307a0af9d4
 layout-depth-below/in/bindings cf36daec9cdc3421202b21828f247b9f8f26cbce
 layout-extra-argument/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
 layout-is-a-directory/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
+layout-member-non-ascii/in/bindings a97ce2f1d020bc5a52ebf3e24b61e2dda99645a9
 layout-not-utf8/in/bindings a56cb31216fb068776be826525e7375823b7a094
 layout-over-limit/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
 layout-pattern-not-utf8/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
 layout-pattern-plus/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
 layout-pattern-refused/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
+layout-prose-non-ascii/in/bindings 52dfb086beb565798877c6472e45b59c1bcb8939
 layout-rules/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
 layout-rust-table-full/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
 layout-rust-table-unwritable/in/bindings 3425407ed1266cd47e7fb4f524a23de81c98c833
@@ -98,6 +103,7 @@ pattern-refused-unopened/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pattern-star-behind-literal/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pattern-subset/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 pragma-no-break-space/in/all.h efdeab1cdc00e1d8e4e54e623dc21f751e343fc1
+pragma-operand-non-ascii/in/all.h ba6d40aa862243ad06f49ca7e6a6fecef547ad02
 pragma-operands/in/all.h 98cf58f16537d763fef82af7f89015a81a661a36
 preprocessor-cannot-start/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
 preprocessor-cr/in/all.h 61ebac9ccff9a36bc02f1a5ff1902d235aa6a645
@@ -127,3 +133,4 @@ In a traceback the directory of the interpreter's library reads <python library>
 The rows layout-depth-below and layout-depth-at hold chains of 994 and 995 nested anonymous members: under Python 3.9.25 at its default recursion limit of 1000 the script reads 994 and ends in a RecursionError at 995, the depth the layout program refuses.
 The rows pattern-nesting-<depth>-<shape> hold 128, 129, 495 and 496 nested groups of three shapes (bare nests, an alternative at each level, a dot-star behind each level's group): under Python 3.9.25 at its default recursion limit of 1000 the script compiles each shape at 495 and ends in a RecursionError at 496, and pattern-nesting-495-mixed-innermost (an alternative with a dot-star in the innermost of 495 groups) ends so at 495. The programs read 128 nested groups and refuse 129.
 A file a run leaves is compared with the row's program/out/<name>, else its out/<name>, else its in/<name>.
+The drained rows' child writes 1,200,000 bytes, past the pipe of a kernel of 64 KiB pages. The rows (define-value-non-ascii, body-name-non-ascii, pragma-operand-non-ascii, layout-member-non-ascii, layout-alias-non-ascii, layout-prose-non-ascii, the two drained rows and hash-line-non-ascii) of the fixes behind round 2's reading were recorded by the same loop at the same base.

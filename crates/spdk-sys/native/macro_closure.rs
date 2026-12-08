@@ -15,9 +15,12 @@
 //! expansion at line 1 of a file named `probe`. A pasted name can reach a definition that no
 //! kept definition names, so the two results must agree line for line. `macro_closure` rejects
 //! a kept definition that names `__COUNTER__`, since its expansion consumes counter state that
-//! the kept definitions cannot replay. If a line that opens with `#` holds a name or a number
-//! that continues outside ASCII, `macro_closure` reports
+//! the kept definitions cannot replay. A name or number continues outside ASCII when a
+//! non-white-space character above `0x7f` immediately follows its ASCII prefix. If a line
+//! marker's number, a `#define` or `#undef` name, the word `pragma`, or a defined name
+//! referenced by a read definition or a `#pragma` operand continues so, `macro_closure` reports
 //! `<file>: line <n>: a name or a number continues outside ASCII` ahead of the preprocessor.
+//! The preprocessor starts with SIGXFSZ at its default disposition.
 //!
 //! Exit 0 writes nothing to either stream. Each refusal is one message on standard error,
 //! opened by `macro_closure: `, and exit 1; the message of a failed preprocessor ends with the
@@ -25,15 +28,28 @@
 //! ahead of the write leaves the output path as it stood.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsString, c_int};
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::string::{String, ToString};
 use std::vec::Vec;
 use std::{format, thread};
 
 include!("pattern.rs");
+
+/// The most bytes `stream` discards from a stream past its bound.
+const DRAIN: u64 = 1 << 32;
+const SIGKILL: c_int = 9;
+const SIGXFSZ: c_int = 25;
+const SIG_DFL: usize = 0;
+const SIG_ERR: usize = usize::MAX;
+
+unsafe extern "C" {
+    fn signal(signal: c_int, handler: usize) -> usize;
+    safe fn kill(pid: c_int, signal: c_int) -> c_int;
+}
 
 #[cfg(not(test))]
 fn main() -> std::process::ExitCode {
@@ -72,7 +88,7 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
     let allowlist = Pattern::compile(allowlist)?;
     let text = File::open(header)
         .map_err(|error| error.to_string())
-        .and_then(|file| read_text(file, limit))
+        .and_then(|file| read_closed(file, limit))
         .map_err(|reason| format!("cannot read {}: {reason}", shown(header)))?;
     let lines: Vec<&str> = text.split('\n').collect();
     if let Some(index) = lines.iter().position(|line| continues_outside(line)) {
@@ -100,9 +116,12 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
         let header = shown(header);
         return Err(format!("no definition in {header} matches the allowlist"));
     }
-    let roots = lines
-        .iter()
-        .filter_map(|line| pragma(line))
+    let operands = lines.iter().filter_map(|line| pragma(line));
+    let mut touched = operands.clone().flat_map(touching);
+    if let Some(name) = touched.find(|name| bodies.contains_key(name)) {
+        return Err(continued(header, line_of(&text, name)));
+    }
+    let roots = operands
         .flat_map(identifiers)
         .filter(|name| bodies.contains_key(name));
     let mut kept: BTreeSet<&str> = allowed.iter().copied().collect();
@@ -113,6 +132,10 @@ fn closure(args: &[OsString], limit: u64) -> Result<(), String> {
         };
         kept.insert(name);
         for body in definitions {
+            let read = |name: &&str| bodies.contains_key(name) || *name == "__COUNTER__";
+            if let Some(name) = touching(body).find(read) {
+                return Err(continued(header, line_of(&text, name)));
+            }
             let reached = identifiers(body).filter(|name| bodies.contains_key(name));
             pending.extend(reached.filter(|name| !kept.contains(name)));
         }
@@ -207,7 +230,16 @@ fn preprocessed(cpp: &[OsString], input: &[u8], limit: u64) -> Result<String, St
     let [program, arguments @ ..] = cpp else {
         return Err("cannot start the preprocessor: the command is empty".into());
     };
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    // SAFETY: the closure runs in the forked child ahead of `exec` and makes one call of
+    // `signal`, which POSIX lists as async-signal-safe, with the handler `SIG_DFL`.
+    unsafe {
+        command.pre_exec(|| match signal(SIGXFSZ, SIG_DFL) {
+            SIG_ERR => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    let mut child = command
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -218,14 +250,23 @@ fn preprocessed(cpp: &[OsString], input: &[u8], limit: u64) -> Result<String, St
             format!("cannot start the preprocessor {program}: {error}")
         })?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    // `child` stays unreaped up to `child.wait()` below, so `pid` names it at each `kill`.
+    let pid = child.id().cast_signed();
+    let stop = move || match kill(pid, SIGKILL) {
+        0 => Ok(()),
+        _ => Err(format!(
+            "cannot stop the preprocessor: {}",
+            io::Error::last_os_error()
+        )),
+    };
     // `feed` writes on its own thread while two threads read `stdout` and `stderr`, so a
     // child that fills one pipe before it drains another makes progress. Each closure owns
     // its pipe and drops it on return, ahead of `child.wait()`.
     let (fed, stdout, stderr) = thread::scope(|scope| {
         let fed = thread::Builder::new().spawn_scoped(scope, move || feed(stdin, input));
         let stderr = thread::Builder::new()
-            .spawn_scoped(scope, move || stream(stderr, "standard error", limit));
-        let stdout = stream(stdout, "standard output", limit);
+            .spawn_scoped(scope, move || stream(stderr, "standard error", limit, stop));
+        let stdout = stream(stdout, "standard output", limit, stop);
         (joined(fed), stdout, joined(stderr))
     });
     // `preprocessed` reaps the child even when pipe I/O fails.
@@ -263,13 +304,23 @@ pub fn feed(stdin: Option<impl Write>, input: &[u8]) -> Result<(), String> {
     }
 }
 
-fn stream(pipe: Option<impl Read>, name: &str, limit: u64) -> Result<String, String> {
+/// Reads `pipe` with `read_text`. When `read_text` returns an error, `stream` drains up to
+/// `DRAIN` more bytes so the child can finish writing, and calls `stop` if the drain reaches
+/// `DRAIN` bytes or fails.
+pub fn stream(
+    pipe: Option<impl Read>,
+    name: &str,
+    limit: u64,
+    stop: impl FnOnce() -> Result<(), String>,
+) -> Result<String, String> {
     let text = pipe
         .ok_or_else(|| "it is no pipe".to_string())
         .and_then(|mut pipe| {
             let text = read_text(&mut pipe, limit);
-            if text.is_err() {
-                let _ = io::copy(&mut pipe, &mut io::sink());
+            if text.is_err()
+                && !matches!(io::copy(&mut pipe.take(DRAIN), &mut io::sink()), Ok(n) if n < DRAIN)
+            {
+                stop()?;
             }
             text
         });
@@ -299,16 +350,32 @@ fn quoted(text: &str) -> String {
     out
 }
 
+/// Returns `true` where `line` is a line marker `# <number> "<file>"` whose number holds a
+/// character above `0x7f`, a `#define` or `#undef` whose name continues outside ASCII, or a
+/// `#pragma` line whose word `pragma` does.
 fn continues_outside(line: &str) -> bool {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    if let Some(rest) = line.strip_prefix("# ") {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 || outside(rest) {
-            return outside(&rest[digits..]);
-        }
-    }
-    let named = |(at, c): (usize, char)| word(c) && outside(&line[at + 1..]);
-    line.starts_with('#') && line.char_indices().any(named)
+    let number = |rest: &str| {
+        let run = rest.find(|c: char| c.is_ascii() && !c.is_ascii_digit() || is_space(c));
+        let (number, after) = rest.split_at(run.unwrap_or(rest.len()));
+        let file = after.strip_prefix(" \"");
+        !number.is_ascii() && file.is_some_and(|file| file.contains('"'))
+    };
+    line.strip_prefix("# ").is_some_and(number)
+        || directive(line).is_some_and(|(_, body)| outside(body))
+        || pragma(line).is_some_and(outside)
+}
+
+/// Yields each name of `identifiers(text)` that continues outside ASCII on its right, or whose
+/// preceding run contains an ASCII letter or `_` followed by a character above `0x7f`.
+fn touching(text: &str) -> impl Iterator<Item = &str> {
+    identifiers(text).filter(move |name| {
+        let at = name.as_ptr().addr() - text.as_ptr().addr();
+        let ends = |c: char| is_space(c) || c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_';
+        let start = text[..at].char_indices().rev().find(|&(_, c)| ends(c));
+        let run = &text[start.map_or(0, |(end, c)| end + c.len_utf8())..at];
+        let letter = run.find(|c: char| c.is_ascii_alphabetic() || c == '_');
+        letter.is_some_and(|first| !run[first..].is_ascii()) || name_len(&text[at..]) > name.len()
+    })
 }
 
 fn marker(line: &str) -> Option<&str> {

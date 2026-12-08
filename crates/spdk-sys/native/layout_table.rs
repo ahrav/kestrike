@@ -21,7 +21,9 @@
 //! `_bindgen_opaque_blob`, and adds no row otherwise. An alias is `pub type <name> = <value>;`
 //! with a nonempty value.
 //!
-//! If an item, member or alias name continues outside ASCII, `layout_table` reports
+//! A name runs over ASCII letters, digits, `_` and each character above `0x7f` that is no white
+//! space. Where the name of an item, of an alias, or of a member of a body that `fields` reads
+//! holds a character above `0x7f`, `layout_table` reports
 //! `<file>: line <n>: a name or a number continues outside ASCII` ahead of either table.
 
 use std::collections::BTreeMap;
@@ -90,16 +92,18 @@ fn tables(args: &[OsString], limit: u64) -> Result<(), String> {
     let enums = Pattern::compile(enums)?;
     let text = File::open(bindings)
         .map_err(|error| error.to_string())
-        .and_then(|file| read_text(file, limit))
+        .and_then(|file| read_closed(file, limit))
         .map_err(|reason| format!("cannot read {}: {reason}", shown(bindings)))?;
-    let mut start = 0;
-    for (index, line) in text.split('\n').enumerate() {
-        if continues_outside(line, &text[start..]) {
-            return Err(continued(bindings, index));
-        }
-        start += line.len() + 1;
-    }
+    let refused = |name: &str| continued(bindings, line_of(&text, name));
     let (bodies, index) = structures(&text);
+    let names = aliases(&text);
+    let mut named = bodies
+        .iter()
+        .map(|body| body.name)
+        .chain(names.iter().copied());
+    if let Some(name) = named.find(|name| !name.is_ascii()) {
+        return Err(refused(name));
+    }
     let mut entries: Vec<Entry> = Vec::new();
     for (at, body) in bodies.iter().enumerate() {
         let name = body.name;
@@ -119,11 +123,11 @@ fn tables(args: &[OsString], limit: u64) -> Result<(), String> {
         let fields = if body.text.contains("_bindgen_opaque_blob") {
             Vec::new()
         } else {
-            fields(&bodies, &index, at)?
+            fields(&bodies, &index, at, &refused)?
         };
         entries.push((name, c_type, fields));
     }
-    for name in aliases(&text) {
+    for name in names {
         if enums.full_match(name) {
             entries.push((name, format!("enum {name}"), Vec::new()));
         }
@@ -173,48 +177,6 @@ fn tables(args: &[OsString], limit: u64) -> Result<(), String> {
         .map_err(|error| format!("cannot write the layout tables: {error}"))
 }
 
-/// Returns `true` when a candidate struct, union, alias or member name has an optional ASCII
-/// word prefix followed by a non-white-space character above `0x7f`. The name continues up to
-/// white space or an ASCII character other than a letter, a digit or `_`. A member requires `:`
-/// behind the name; a struct or union requires ` {` and a line feed behind optional `<…>` text;
-/// an alias requires ` = ` followed by a nonempty value and `;`. `rest` is the text from the
-/// start of `line` to the end of the file.
-fn continues_outside(line: &str, rest: &str) -> bool {
-    let named = |rest: &str, form: Form| {
-        let ascii = word_len(rest);
-        let ends =
-            |c: char| is_space(c) || (c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_');
-        let run = rest[ascii..].find(ends).unwrap_or(rest.len() - ascii);
-        outside(&rest[ascii..]) && form(&rest[ascii + run..])
-    };
-    let structure = |after: &str| match after.strip_prefix('<') {
-        Some(generic) => generic
-            .split_once('>')
-            .is_some_and(|(_, after)| after.starts_with(" {\n")),
-        None => after.starts_with(" {\n"),
-    };
-    let alias = |after: &str| {
-        let value = after.strip_prefix(" = ").unwrap_or_default();
-        value.find(';').is_some_and(|end| end > 0)
-    };
-    let item = |(item, form): &(&str, Form)| {
-        let mut found = line.match_indices(*item);
-        found.any(|(at, _)| named(&rest[at + item.len()..], *form))
-    };
-    let member = |after: &str| after.starts_with(':');
-    let items: [(&str, Form); 3] = [
-        ("pub struct ", structure),
-        ("pub union ", structure),
-        ("pub type ", alias),
-    ];
-    line.strip_prefix("    pub ")
-        .is_some_and(|rest| named(rest, member))
-        || items.iter().any(item)
-}
-
-/// `continues_outside` uses this predicate to validate the suffix for each name kind.
-type Form = fn(&str) -> bool;
-
 fn structures(text: &str) -> (Vec<Body<'_>>, BTreeMap<&str, usize>) {
     let (mut bodies, mut index) = (Vec::new(), BTreeMap::new());
     let mut from = 0;
@@ -241,7 +203,7 @@ fn structure_at(rest: &str) -> Option<(Body<'_>, usize)> {
         Some(named) => (false, named),
         None => (true, rest.strip_prefix("union ")?),
     };
-    let len = word_len(named);
+    let len = name_len(named);
     if len == 0 {
         return None;
     }
@@ -260,6 +222,7 @@ fn fields<'a>(
     bodies: &[Body<'a>],
     index: &BTreeMap<&str, usize>,
     start: usize,
+    refused: &dyn Fn(&str) -> String,
 ) -> Result<Vec<(String, &'a str)>, String> {
     let mut fields = Vec::new();
     // Each frame holds a body's index, the field path that leads to it and the offset where its
@@ -272,6 +235,9 @@ fn fields<'a>(
             continue;
         };
         *from = end;
+        if !field.is_ascii() {
+            return Err(refused(field));
+        }
         let rust_field = format!("{prefix}{field}");
         if field.starts_with("__bindgen_anon") {
             let segment = ty
@@ -326,7 +292,7 @@ fn next_member(text: &str, from: usize) -> Option<(&str, &str, usize)> {
 
 fn member_at(text: &str, at: usize) -> Option<(&str, &str, usize)> {
     let rest = text[at..].strip_prefix("    pub ")?;
-    let len = word_len(rest);
+    let len = name_len(rest);
     if len == 0 {
         return None;
     }
@@ -346,7 +312,7 @@ fn aliases(text: &str) -> Vec<&str> {
     let mut from = 0;
     while let Some(found) = text[from..].find("pub type ") {
         let at = from + found + "pub type ".len();
-        let len = word_len(&text[at..]);
+        let len = name_len(&text[at..]);
         let value = text[at + len..].strip_prefix(" = ").filter(|_| len > 0);
         match value.and_then(|value| {
             value
