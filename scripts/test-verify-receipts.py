@@ -24,7 +24,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/verify-receipts.py"
-SELECT = ROOT / "scripts/select-tests.py"
+SELECTOR = ["bash", str(ROOT / "scripts/tool.sh"), "select-tests"]
 
 
 def load(name, path):
@@ -38,7 +38,7 @@ def load(name, path):
 os.environ.pop("GITHUB_STEP_SUMMARY", None)
 verify = load("verify_receipts", SCRIPT)
 read_json = verify.read_json
-select = load("select_tests", SELECT)
+select = load("select_tests", ROOT / "scripts/select-tests.py")
 rc11_fixture = load("test_judge_rc11", ROOT / "scripts/test-judge-rc11.py")
 RC11 = rc11_fixture.EXPECTED
 genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
@@ -392,10 +392,10 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
         common = [*cfg_args, "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "selection.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run([*SELECTOR, "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
         with (evidence / "report.json").open("w") as out:
             subprocess.run(
-                [sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
+                [*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
                 stdout=out, stderr=subprocess.DEVNULL, check=False,
             )
         return evidence
@@ -1400,9 +1400,9 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n- guest inputs /etc/kestrike/guest-inputs.env\n")
         common = ["--cfg", "qemu", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "selection.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run([*SELECTOR, "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
                            stdout=out, stderr=subprocess.DEVNULL, check=False)
         if envelope is not None:
             (evidence / "qualified.json").write_text(json.dumps(envelope))
@@ -1651,7 +1651,7 @@ class VerifyReceipts(unittest.TestCase):
             (evidence / f"control-{index}.txt").write_text(miri_control_log(control))
         common = ["--cfg", "miri", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"),
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"),
                             "--exit", (evidence / "exit.txt").read_text().strip()], stdout=out, stderr=subprocess.DEVNULL, check=False)
         return evidence
 
@@ -1691,7 +1691,7 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- miri 0.1.0 (dc3f85158a 2026-07-26); MIRIFLAGS=-Zmiri-many-seeds=0..64\n")
         common = ["--cfg", "miri-sweep", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", "0"],
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", "0"],
                            stdout=out, stderr=subprocess.DEVNULL, check=False)
         return evidence
 
@@ -3020,11 +3020,12 @@ def expected(attempt="1"):
     return {"revision": REVISION, "run": RUN, "attempt": attempt}
 
 
-select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
+SAMPLES = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples"], cwd=ROOT, capture_output=True,
+                                    text=True, check=True).stdout)
 REJUDGED_LANE = "search-nightly"
 REJUDGED_ROW = "fleet-scheduled-roots"
 MEMBER_LINE = "fleet: scheduled zone loss root 2: pass"
-WITNESS_LINE = next(line for line in select_fixture.ROW_LINES[REJUDGED_ROW]
+WITNESS_LINE = next(line for line in SAMPLES[REJUDGED_ROW]
                     if line.startswith("fleet: scheduled zone: "))
 # The witness pattern `REJUDGED_ROW` declares for `WITNESS_LINE`. The judge matches a row's patterns among the lines of
 # the row's own tests, so it names this pattern when the line is gone, whatever another row's pattern matches.
@@ -3046,15 +3047,14 @@ def qualified_evidence(evidence, lane, ran=None, drop=None):
     `select-tests.py run` writes for them. `drop` then removes that line from `run.txt`, so the report is stale
     against the run beside it. Return the report."""
     evidence.mkdir()
-    header = select_fixture.QUALIFIED_HEADERS[lane]
-    selection = select.selection_of(INVENTORY["qualified"][lane])
-    ran = selection if ran is None else list(ran)
-    lines = [line for row in INVENTORY["qualified"][lane]["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
-    filtered = len(select_fixture.QUALIFIED_LISTED[lane]) - len(ran)
-    run = (f"{header}\n\nrunning {len(ran)} tests\n" + select_fixture.placed_outcomes(lane, ran, lines)
-           + f"\n{summary(len(ran), 0, 0, filtered)}\n")
-    (evidence / "list.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_LISTED[lane], header))
-    (evidence / "ignored.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_IGNORED[lane], header))
+    ran = select.selection_of(INVENTORY["qualified"][lane]) if ran is None else list(ran)
+    sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane,
+                                        *(f"--ran={name}" for name in ran)], cwd=ROOT, capture_output=True, text=True,
+                                       check=True).stdout)
+    header, filtered = sample["header"], len(sample["listed"]) - len(ran)
+    run = f"{header}\n\nrunning {len(ran)} tests\n" + sample["outcomes"] + f"\n{summary(len(ran), 0, 0, filtered)}\n"
+    (evidence / "list.txt").write_text(listing(sample["listed"], header))
+    (evidence / "ignored.txt").write_text(listing(sample["ignored"], header))
     (evidence / "run.txt").write_text(run)
     (evidence / "exit.txt").write_text("0\n")
     (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
@@ -4507,7 +4507,7 @@ class Aggregate(unittest.TestCase):
                 ("missing artifact", None, "no receipt"),
                 ("skipped selection", dict(executed=selection[1:]), "'selection-refused'"),
                 ("repeated run", dict(executed=selection, executions=len(selection) + 1), "credit refused: ['unbound-input']"),
-                ("blocked row", dict(executed=selection, drop=select_fixture.ROW_LINES["fleet-replay"][-1]),
+                ("blocked row", dict(executed=selection, drop=SAMPLES["fleet-replay"][-1]),
                  "credit refused: ['raw-selection-mismatch']"),
             ):
                 with self.subTest(event=event, case=name):
@@ -4530,7 +4530,7 @@ class Aggregate(unittest.TestCase):
             "a repeated run": (dict(executed=gate, executions=len(gate) + 1), "credit refused: ['unbound-input']"),
             "another case": (dict(executed=["long_run::another"]), "'selection-refused'"),
             "interrupted": (dict(executed=gate, completion="timeout"), "completion timeout"),
-            "refused selection": (dict(executed=gate, drop=select_fixture.ROW_LINES["long-run-gate"][0]),
+            "refused selection": (dict(executed=gate, drop=SAMPLES["long-run-gate"][0]),
                                   "credit refused: ['raw-selection-mismatch']"),
         }
         for event in ("schedule", "workflow_dispatch"):

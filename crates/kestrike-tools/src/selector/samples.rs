@@ -21,16 +21,34 @@ use crate::json::{self, Object, Value};
 use crate::text::{Text, text};
 
 const HELP: &str = concat!(
-    "usage: select-tests samples [-h]\n\n",
-    "Print the sample lines of each qualified test row, by row id.\n\n",
+    "usage: select-tests samples [-h] [--lane LANE] [--ran RAN]\n\n",
+    "Print the sample lines of each qualified test row, by row id; with --lane, print\n",
+    "that lane's sample run of its selection, or of each test --ran names.\n\n",
     "optional arguments:\n",
-    "  -h, --help  show this help message and exit\n",
+    "  -h, --help   show this help message and exit\n",
+    "  --lane LANE\n",
+    "  --ran RAN\n",
 );
 
-const OPTIONS: [Opt; 1] = [Opt {
-    names: &["-h", "--help"],
-    kind: Kind::Help,
-}];
+const OPTIONS: [Opt; 3] = [
+    Opt {
+        names: &["-h", "--help"],
+        kind: Kind::Help,
+    },
+    Opt {
+        names: &["--lane"],
+        kind: Kind::Value {
+            required: false,
+            check: crate::args::any,
+        },
+    },
+    Opt {
+        names: &["--ran"],
+        kind: Kind::Repeated {
+            check: crate::args::any,
+        },
+    },
+];
 
 static SAMPLES: LazyLock<Value> =
     LazyLock::new(|| json::parse(include_str!("samples.json")).expect("the sample lines are JSON"));
@@ -46,17 +64,18 @@ pub(super) fn command(
 ) -> u8 {
     let reader = Reader::new(
         "select-tests samples",
-        "usage: select-tests samples [-h]",
+        "usage: select-tests samples [-h] [--lane LANE] [--ran RAN]",
         HELP,
         Prefixes::Select,
         &OPTIONS,
     );
-    if let Err(exit) = answered(reader.parse(args), out, err) {
-        return exit;
-    }
-    let document = load_declared(top).and_then(|(declared, _)| samples(&declared));
-    match document {
-        Ok(rows) => {
+    let values = match answered(reader.parse(args), out, err) {
+        Ok(values) => values,
+        Err(exit) => return exit,
+    };
+    let document = load_declared(top).and_then(|(declared, _)| match values.get("--lane") {
+        Some(lane) => lane_document(top, &declared, &Text::from_os(lane), values.all("--ran")),
+        None => samples(&declared).map(|rows| {
             let mut object = Object::new();
             for (id, lines) in rows {
                 object.insert(
@@ -64,11 +83,51 @@ pub(super) fn command(
                     Value::Array(lines.into_iter().map(Value::String).collect()),
                 );
             }
-            let line = format!("{}\n", json::line(&Value::Object(object)));
+            Value::Object(object)
+        }),
+    });
+    match document {
+        Ok(document) => {
+            let line = format!("{}\n", json::line(&document));
             written(out, &line).map_or(STREAM_FAILED, |()| 0)
         }
         Err(error) => stopped(err, &error),
     }
+}
+
+/// `lane_document` is the sample run of the test lane `name` as one object of `header`, `listed`,
+/// `ignored` and `outcomes`.
+fn lane_document(
+    top: &Path,
+    declared: &Value,
+    name: &Text,
+    ran: &[OsString],
+) -> Result<Value, Error> {
+    let lane = test_lanes(declared)
+        .into_iter()
+        .find(|(held, _)| *held == name)
+        .map(|(_, lane)| lane)
+        .ok_or_else(|| {
+            refused(text!(
+                "the qualified cfg needs --module naming a test lane; ",
+                name.repr(),
+                " is not one"
+            ))
+        })?;
+    let ran: Vec<Text> = ran.iter().map(|name| Text::from_os(name)).collect();
+    let sample = lane_run(
+        top,
+        declared,
+        lane,
+        (!ran.is_empty()).then_some(ran.as_slice()),
+    )?;
+    let names = |names: Vec<Text>| Value::Array(names.into_iter().map(Value::String).collect());
+    let mut object = Object::new();
+    object.insert("header", Value::String(Text::from(sample.header)));
+    object.insert("listed", names(sample.listed));
+    object.insert("ignored", names(sample.ignored));
+    object.insert("outcomes", Value::String(Text::from(sample.outcomes)));
+    Ok(Value::Object(object))
 }
 
 fn refused(reason: Text) -> Error {
@@ -466,55 +525,87 @@ fn listing(names: &[Text], header: &str) -> String {
     text
 }
 
+/// A qualified test lane's sample run: its target's header, the names its `--list` listing holds, the
+/// names its `--ignored` listing holds, and the outcome lines of the tests a run executed with each row's
+/// sample lines placed among them.
+pub(super) struct LaneRun {
+    pub header: String,
+    pub listed: Vec<Text>,
+    pub ignored: Vec<Text>,
+    pub outcomes: String,
+}
+
+/// `lane_run` builds `lane`'s sample run of the tests `ran`, or of its whole selection where `ran` is
+/// `None`: the listing holds the selection, unless the lane runs among its target's ignores, beside the
+/// target's declared ignores.
+pub(super) fn lane_run(
+    top: &Path,
+    declared: &Value,
+    lane: &Value,
+    ran: Option<&[Text]>,
+) -> Result<LaneRun, Error> {
+    let all = samples(declared)?;
+    let krate = at(lane, &["crate"]).and_then(string).unwrap_or_default();
+    let target = at(lane, &["target"]).and_then(string).unwrap_or_default();
+    let header = if target == krate.replace('-', "_") {
+        format!("     Running unittests src/lib.rs (target/debug/deps/{target}-0123abcd)")
+    } else {
+        format!("     Running src/{target}.rs (target/debug/deps/{target}-0123abcd)")
+    };
+    let ignored: Vec<Text> = names(declared, &["ordinary", &krate, "ignored", &target])
+        .into_iter()
+        .map(Text::from)
+        .collect();
+    let selection = selection_of(lane)?;
+    let among = matches!(at(lane, &["ignored"]), Some(Value::Bool(true)));
+    let mut listed = if among { Vec::new() } else { selection.clone() };
+    listed.extend(ignored.iter().cloned());
+    let rows: Vec<(Value, Vec<Text>)> = lane_rows(lane)
+        .iter()
+        .map(|row| {
+            let id = row_id(row);
+            let lines = all
+                .iter()
+                .find(|(held, _)| *held == id.as_str())
+                .map(|(_, lines)| lines.clone())
+                .unwrap_or_default();
+            (row.clone(), lines)
+        })
+        .collect();
+    let lines: Vec<Text> = rows
+        .iter()
+        .flat_map(|(_, lines)| lines.iter().cloned())
+        .collect();
+    let ran = ran.map_or_else(|| selection.clone(), <[Text]>::to_vec);
+    let outcomes = placed(&rows, &ran, &lines, libtest_lane(top, lane)?)?;
+    Ok(LaneRun {
+        header,
+        listed,
+        ignored,
+        outcomes,
+    })
+}
+
 /// `sampled_runs` judges, for each test lane, a run of its selection that prints every row's sample lines,
 /// as `run --cfg qualified --module <lane>` with exit 0 judges it, and names each lane and row the judge
 /// leaves uncredited.
 pub(super) fn sampled_runs(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let all = samples(&loaded.declared)?;
     let mut problems = Vec::new();
     for (lane_name, lane) in test_lanes(&loaded.declared) {
-        let krate = at(lane, &["crate"]).and_then(string).unwrap_or_default();
-        let target = at(lane, &["target"]).and_then(string).unwrap_or_default();
-        let header = if target == krate.replace('-', "_") {
-            format!("     Running unittests src/lib.rs (target/debug/deps/{target}-0123abcd)")
-        } else {
-            format!("     Running src/{target}.rs (target/debug/deps/{target}-0123abcd)")
-        };
-        let ignores: Vec<Text> = names(&loaded.declared, &["ordinary", &krate, "ignored", &target])
-            .into_iter()
-            .map(Text::from)
-            .collect();
-        let selection = selection_of(lane)?;
-        let among = matches!(at(lane, &["ignored"]), Some(Value::Bool(true)));
-        let mut listed = if among { Vec::new() } else { selection.clone() };
-        listed.extend(ignores.iter().cloned());
-        let rows: Vec<(Value, Vec<Text>)> = lane_rows(lane)
-            .iter()
-            .map(|row| {
-                let id = row_id(row);
-                let lines = all
-                    .iter()
-                    .find(|(held, _)| *held == id.as_str())
-                    .map(|(_, lines)| lines.clone())
-                    .unwrap_or_default();
-                (row.clone(), lines)
-            })
-            .collect();
-        let lines: Vec<Text> = rows
-            .iter()
-            .flat_map(|(_, lines)| lines.iter().cloned())
-            .collect();
-        let libtest = libtest_lane(loaded.top, lane)?;
-        let filtered = listed.len() - selection.len();
+        let sample = lane_run(loaded.top, &loaded.declared, lane, None)?;
+        let selected = selection_of(lane)?.len();
+        let filtered = sample.listed.len() - selected;
+        let header = &sample.header;
         let run = format!(
-            "{header}\n\nrunning {} tests\n{}\ntest result: ok. {} passed; 0 failed; 0 ignored; 0 measured; {filtered} filtered out; finished in 0.79s\n",
-            selection.len(),
-            placed(&rows, &selection, &lines, libtest)?,
-            selection.len(),
+            "{header}\n\nrunning {selected} tests\n{}\ntest result: ok. {selected} passed; 0 failed; 0 ignored; 0 measured; {filtered} filtered out; finished in 0.79s\n",
+            sample.outcomes
         );
         let texts = [
-            (PathBuf::from("list.txt"), listing(&listed, &header)),
-            (PathBuf::from("ignored.txt"), listing(&ignores, &header)),
+            (PathBuf::from("list.txt"), listing(&sample.listed, header)),
+            (
+                PathBuf::from("ignored.txt"),
+                listing(&sample.ignored, header),
+            ),
             (PathBuf::from("run.txt"), run),
         ];
         let inputs = |path: &Path| -> Result<Text, Error> {
@@ -550,11 +641,12 @@ pub(super) fn sampled_runs(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         }
         for row in &state.rows {
             if !matches!(at(row, &["credited"]), Some(Value::Bool(true))) {
+                let id = row_id(row);
                 problems.push(text!(
                     "the sample run of the qualified lane ",
                     lane_name,
                     " leaves its row ",
-                    row_id(row).as_str(),
+                    id.as_str(),
                     " uncredited"
                 ));
             }

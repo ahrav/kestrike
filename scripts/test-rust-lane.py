@@ -55,7 +55,6 @@ def load(name, path):
 
 
 genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
-select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
 LANES = ("preflight", "workspace", "campaigns", "search", "fuzz-smoke", "long-run", "search-nightly", "isa-x86-64", "isa-aarch64", "loom", "miri", "asan", "qemu", "sweep", "rc11", "verus", "genmc", "kani", "tlc", "quint", "fuzz", "quarantine",
          "hardware", "fis", "barriers", "tag-compare-x86-64", "tag-compare-aarch64")
 # The jobs that need a native AArch64 host, and their runner selectors.
@@ -2077,16 +2076,16 @@ class LaneCancellation(unittest.TestCase):
         """
         declared = json.loads((ROOT / "scripts/test-inventory.json").read_text())["qualified"][lane]
         selection = [test for row in declared["rows"] for test in row["tests"]]
-        header = select_fixture.QUALIFIED_HEADERS[lane]
-        ignores = select_fixture.QUALIFIED_IGNORED[lane]
+        sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane], cwd=ROOT,
+                                           capture_output=True, text=True, check=True).stdout)
+        header, ignores = sample["header"], sample["ignored"]
         names = [*(selection if not declared["ignored"] else []), "filler::an_unselected_case", *ignores]
 
         def listing(listed):
             return "\n".join([header, *(f"{name}: test" for name in listed), "", f"{len(listed)} tests, 0 benchmarks", ""])
 
         self.native_install("x86-64-v2")
-        printed = [line for row in declared["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
-        lines, outcomes = "", select_fixture.placed_outcomes(lane, selection, printed)
+        lines, outcomes = "", sample["outcomes"]
         stubs = {"list": listing(names), "ignored": listing(ignores),
                  "run": run.format(header=header, filtered=len(names) - len(selection), outcomes=outcomes, lines=lines,
                                    bare="".join(f"test {name} ... ok\n" for name in selection), passed=len(selection))}

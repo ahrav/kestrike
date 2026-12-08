@@ -408,6 +408,7 @@ fn each_admission_input_runs_its_checks() {
     for path in [
         "scripts/test-inventory.json",
         "scripts/test-registry.json",
+        "scripts/select-tests.py",
         "verification/obligations.json",
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
