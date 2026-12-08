@@ -9,7 +9,7 @@ use crate::paths::tests::Scratch;
 /// A source one byte longer than the file size limit that stood at the read is refused with `EFBIG`
 /// by the bound that read kept, and no copy is staged: the test process's own limit stays infinite,
 /// as a limit raised between the read and the write's check would read. A source as long as that
-/// limit is staged and returned whole.
+/// limit is staged whole.
 #[test]
 fn a_copy_that_filled_the_limit_s_bound_is_refused_by_that_bound() {
     let scratch = Scratch::new("copy-bound");
@@ -19,8 +19,7 @@ fn a_copy_that_filled_the_limit_s_bound_is_refused_by_that_bound() {
         copy_within(&from, &to, 6).expect_err("the read filled a bound of 5 bytes and one");
     assert_eq!(refused.raw_os_error(), Some(libc::EFBIG));
     assert!(!to.exists(), "no prefix is staged");
-    let whole = copy_within(&from, &to, 11).expect("a source as long as the limit is copied");
-    assert_eq!(whole, b"0123456789");
+    copy_within(&from, &to, 11).expect("a source as long as the limit is copied");
     assert_eq!(fs::read(&to).expect("the copy reads"), b"0123456789");
 }
 
@@ -49,6 +48,7 @@ fn a_copy_past_16_mib_is_refused_with_its_own_text_before_the_limit_s() {
         assert!(!to.exists(), "{bound}: no copy is staged");
     }
     sized(HELPER_BOUND);
-    let whole = copy_within(&from, &to, u64::MAX).expect("a source of 16 MiB is copied");
-    assert_eq!(whole.len() as u64, HELPER_BOUND);
+    copy_within(&from, &to, u64::MAX).expect("a source of 16 MiB is copied");
+    let staged = fs::metadata(&to).expect("the copy stands");
+    assert_eq!(staged.len(), HELPER_BOUND);
 }
