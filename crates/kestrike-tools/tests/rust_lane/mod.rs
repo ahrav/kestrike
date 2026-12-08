@@ -26,6 +26,7 @@ mod group_number;
 mod lock;
 mod records;
 mod support;
+mod verus;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
