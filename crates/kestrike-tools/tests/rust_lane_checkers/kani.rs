@@ -12,9 +12,9 @@ use kestrike_tools::json::{self, Object, Value};
 
 use super::{
     SCRIPT, borrowed, checkout, cleared, commands, count, env_dump, exists, items, made, member,
-    names, object, parsed, quoted, read_file, run_file, string, text, written,
+    names, object, parsed, private_top, quoted, read_file, run_file, string, text, written,
 };
-use crate::pre_push_checks::push::{Run, top};
+use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
 use crate::rust_lane::Lane;
 use crate::rust_lane::cancel::cancel;
@@ -69,7 +69,9 @@ fn kani_lane(
     for name in removed {
         command.env_remove(name);
     }
-    command.envs(env.iter().copied());
+    command
+        .env("GIT_CEILING_DIRECTORIES", lane.dir())
+        .envs(env.iter().copied());
     lane.run_within(command, LIMIT)
 }
 
@@ -81,8 +83,10 @@ fn cancelled_kani_step_leaves_no_process() {
     env.extend([
         ("CARGO_BUILD_JOBS", OsStr::new("")),
         ("KANI_JOBS", OsStr::new("")),
+        ("GIT_CEILING_DIRECTORIES", lane.dir().as_os_str()),
     ]);
-    let left = cancel(&lane, "kani", commands().get("kani"), top(), &env);
+    let root = private_top(&lane);
+    let left = cancel(&lane, "kani", commands().get("kani"), &root, &env);
     assert_eq!(left, Vec::new());
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
     let pins = lane.read("evidence/pins.txt");
@@ -102,6 +106,7 @@ fn cancelled_kani_step_leaves_no_process() {
 #[test]
 fn a_kani_setup_that_stopped_after_extracting_its_bundle_is_run_again() {
     let lane = Lane::new();
+    let top = private_top(&lane);
     for broken in ["complete", "toolchain"] {
         let env = kani_toolchain(&lane);
         let root = lane.path(&format!("home/.cache/kestrike-kani/{KANI}"));
@@ -128,7 +133,7 @@ fn a_kani_setup_that_stopped_after_extracting_its_bundle_is_run_again() {
         env.push(("STUB_RUN", run.as_os_str()));
         let step = kani_lane(
             &lane,
-            top(),
+            &top,
             &["kani", "pr"],
             &env,
             &["CARGO_BUILD_JOBS", "KANI_JOBS"],
@@ -175,7 +180,7 @@ fn a_cold_kani_provision_builds_cargo_kani_without_ambient_overrides() {
     env.push(("STUB_ENV_DUMP", dump.as_os_str()));
     let step = kani_lane(
         &lane,
-        top(),
+        &private_top(&lane),
         &["kani", "pr"],
         &env,
         &["CARGO_BUILD_JOBS", "KANI_JOBS"],
@@ -459,7 +464,8 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     words.extend(harnesses.iter().map(String::as_str));
     let mut first = env.clone();
     first.push(("CARGO_BUILD_JOBS", OsStr::new("4")));
-    let step = kani_lane(&lane, top(), &words, &first, &removed);
+    let root = private_top(&lane);
+    let step = kani_lane(&lane, &root, &words, &first, &removed);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let target = lane.path("kani-target").display().to_string();
     let head: Vec<String> = [
@@ -514,7 +520,7 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     assert!(failure.contains("the comparison refused"), "{failure}");
     assert!(failure.contains("compare-without.json"), "{failure}");
     fs::remove_file(evidence.join("failure.txt")).expect("the failure is removed");
-    let step = kani_lane(&lane, top(), &["kani-compare"], &env, &removed);
+    let step = kani_lane(&lane, &root, &["kani-compare"], &env, &removed);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(
         read_file(&evidence.join("failure.txt"))
@@ -560,7 +566,7 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
     ]);
     let step = kani_lane(
         &lane,
-        top(),
+        &private_top(&lane),
         &["kani", "pr"],
         &env,
         &["CARGO_BUILD_JOBS", "KANI_JOBS"],

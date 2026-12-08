@@ -1,6 +1,7 @@
 //! The cases of the checker lanes of `scripts/rust-lane.sh`: `tlc`, `genmc`, `kani`, `kani-compare`
 //! and `rc11`. Each case but one builds a [`Lane`] and starts the lane script from the checkout's top
-//! or from a fixture tree under the `Lane`'s scratch directory, with stand-ins in that directory
+//! (the TLC and rc11 cases), from a [`private_top`] (the GenMC and Kani cases) or from a fixture tree
+//! under the `Lane`'s scratch directory, with stand-ins in that directory
 //! ahead of the host's `PATH`; the Kani deadline case runs the script's `seconds_of` alone under
 //! `bash -c`. The lane script starts `python3` for its judges and its inline programs: the host's,
 //! or in the TLC and lock cases a stand-in that answers the judge commands and starts the host's for
@@ -22,6 +23,7 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Integer, Object, Value};
@@ -31,12 +33,24 @@ use kestrike_tools::text::Text;
 
 use crate::fis_support::absent;
 use crate::pre_push_checks::push::{Run, top};
+use crate::restart::bounded;
 use crate::rust_lane::Lane;
 use crate::rust_lane_workflows::workflow::{
     HARDWARE_WORKFLOW, Keyed, WORKFLOW, lane_commands, read,
 };
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
+
+/// The paths a lane run from a [`private_top`] reads relative to its top: the lane script and the
+/// judges, the declarations, the Kani crate's sources and the manifests and lock the judges digest.
+const COPIED: [&str; 6] = [
+    "scripts",
+    "verification",
+    "crates/kestrike",
+    "crates/spdk-sys/Cargo.toml",
+    "Cargo.toml",
+    "Cargo.lock",
+];
 
 /// `commands` reads the two workflows as one text, so a lane's step in either is found.
 fn commands() -> Keyed {
@@ -188,4 +202,33 @@ fn cleared(path: &Path) {
         }
         _ => {}
     }
+}
+
+/// `private_top` copies each file that Git tracks under [`COPIED`] from the checkout to the same
+/// relative path under `lane.path("top")` and returns that directory. A lane started there writes
+/// to the same relative paths as a lane started from the checkout's top.
+///
+/// # Panics
+///
+/// `private_top` panics where `git ls-files` fails or a listed file cannot be copied.
+fn private_top(lane: &Lane) -> PathBuf {
+    let root = lane.path("top");
+    let mut listing = Command::new("git");
+    listing
+        .args(["ls-files", "-z", "--"])
+        .args(COPIED)
+        .current_dir(top());
+    let listed = bounded(listing, Duration::from_secs(60));
+    assert!(listed.status.success(), "{listed:?}");
+    for name in listed.stdout.split(|byte| *byte == 0) {
+        if name.is_empty() {
+            continue;
+        }
+        let relative = Path::new(OsStr::from_bytes(name));
+        let to = root.join(relative);
+        made(to.parent().expect("a tracked file has a directory"));
+        fs::copy(top().join(relative), &to)
+            .unwrap_or_else(|error| panic!("{}: {error}", relative.display()));
+    }
+    root
 }
