@@ -58,6 +58,8 @@ const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs
 const SUITE: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.rs";
 /// The committed test inventory, whose presence at a tip runs the test selection's check there.
 const INVENTORY: &str = "scripts/test-inventory.json";
+
+pub(super) const ADMISSION: &str = "crates/kestrike-tools/src/verify_receipts/arguments.rs";
 /// The root of the TLC runner's library module, whose presence at a tip says the tip holds the module's
 /// unit cases.
 const TLA_CHECK: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
@@ -78,10 +80,10 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Admit,
-        argv: &["python3", "scripts/verify-receipts.py", "admit"],
-        held: None,
+        argv: &["bash", "scripts/tool.sh", "verify-receipts", "admit"],
+        held: Some(ADMISSION),
         tools_target: false,
-        image: false,
+        image: true,
     },
     Row {
         check: Check::Reconcile,
@@ -247,17 +249,15 @@ impl Check {
 pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
-/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`] and [`QUINT_CHECK_PREFIX`].
-const SELECTION_INPUTS: [&str; 15] = [
+/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`QUINT_CHECK_PREFIX`] and
+/// [`VERIFIER_PREFIXES`].
+const SELECTION_INPUTS: [&str; 12] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
     "verification/obligations.json",
     "verification/control-less.json",
     ".github/workflows/agent-checks.yml",
-    "scripts/verify-receipts.py",
-    "scripts/test-verify-receipts.py",
-    "scripts/run-receipt-selftests.py",
     "scripts/scan-tag-compare.py",
     "scripts/classify-atomics.py",
     "verification/atomics/census.json",
@@ -271,6 +271,11 @@ const INTAKE_PREFIX: &str = "verification/intake/";
 const SELECTOR_PREFIX: &str = "crates/kestrike-tools/src/selector/";
 
 const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
+
+const VERIFIER_PREFIXES: [&str; 2] = [
+    "crates/kestrike-tools/src/verify_receipts/",
+    "crates/kestrike-tools/src/control_text/",
+];
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
 /// the match may end before one final line feed.
@@ -442,6 +447,9 @@ pub(super) fn selection_input(path: &str) -> bool {
         || path.starts_with(INTAKE_PREFIX)
         || path.starts_with(SELECTOR_PREFIX)
         || at_or_under(&[QUINT_CHECK_PREFIX], path)
+        || VERIFIER_PREFIXES
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
 }
 
 /// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`], a change to which runs the
@@ -506,6 +514,7 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
     pub select_tests: bool,
+    pub admit: bool,
     pub judges: bool,
     pub replay: bool,
     pub gameday: bool,
@@ -518,6 +527,7 @@ impl Default for Held {
     fn default() -> Self {
         Self {
             select_tests: true,
+            admit: true,
             judges: true,
             replay: false,
             gameday: true,
@@ -556,7 +566,9 @@ pub fn checks_for<S: AsRef<str>>(
         if held.select_tests {
             checks.push(Check::SelectTests);
         }
-        checks.push(Check::Admit);
+        if held.admit {
+            checks.push(Check::Admit);
+        }
     }
     let named = |members: Option<&Members>, path: &str| members.is_some_and(|set| set.holds(path));
     if (!paths.is_empty() && sources.is_none())

@@ -17,7 +17,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
     let argvs: Vec<&[&str]> = ORDER.iter().map(|row| row.argv).collect();
     let expected: [&[&str]; 12] = [
         &["bash", "scripts/tool.sh", "select-tests", "check"],
-        &["python3", "scripts/verify-receipts.py", "admit"],
+        &["bash", "scripts/tool.sh", "verify-receipts", "admit"],
         &["python3", "scripts/judge-verus.py", "reconcile"],
         &["bash", "scripts/tool.sh", "model-links", "check"],
         &[
@@ -104,7 +104,10 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         assert_eq!(row.check as usize, at);
         assert_eq!(
             row.image,
-            matches!(row.check, Check::SelectTests | Check::Links | Check::Replay),
+            matches!(
+                row.check,
+                Check::SelectTests | Check::Admit | Check::Links | Check::Replay
+            ),
             "{:?}",
             row.check
         );
@@ -349,7 +352,7 @@ fn each_held_path_names_a_regular_file_of_the_checkout() {
     let regular =
         |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
     let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
-    assert_eq!(held.len(), 10, "{held:?}");
+    assert_eq!(held.len(), 11, "{held:?}");
     for path in held {
         assert!(regular(path), "{path}");
     }
@@ -364,7 +367,10 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
         held,
         [
             (Check::SelectTests, Some("scripts/test-inventory.json")),
-            (Check::Admit, None),
+            (
+                Check::Admit,
+                Some("crates/kestrike-tools/src/verify_receipts/arguments.rs"),
+            ),
             (Check::Reconcile, None),
             (
                 Check::Links,
@@ -413,9 +419,6 @@ fn each_admission_input_runs_its_checks() {
         "verification/obligations.json",
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
-        "scripts/verify-receipts.py",
-        "scripts/test-verify-receipts.py",
-        "scripts/run-receipt-selftests.py",
         "scripts/scan-tag-compare.py",
         "scripts/classify-atomics.py",
         "verification/atomics/census.json",
@@ -433,6 +436,19 @@ fn each_admission_input_runs_its_checks() {
         let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
         assert_eq!(checks, both, "{path:?}");
     }
+    for path in [
+        "crates/kestrike-tools/src/verify_receipts/catalog.rs",
+        "crates/kestrike-tools/src/control_text/walk.rs",
+    ] {
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, Held::default());
+        assert!(
+            both.iter().all(|check| checks.contains(check)),
+            "{path:?}: {checks:?}"
+        );
+    }
+    let outside = "crates/kestrike-tools/src/verify_receiptsx/catalog.rs";
+    let checks = checks_for(&[outside], Some(&none), Some(&none), false, Held::default());
+    assert!(!checks.contains(&Check::Admit), "{checks:?}");
     let inventory = selected(
         &["verification/verus/inventory.json"],
         Some(&none),
