@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::*;
+use crate::chaos_judges::core::evidence_support::object;
 use crate::fixtures::tests::script;
 use crate::json;
 use crate::paths::tests::Scratch;
@@ -25,10 +26,7 @@ const RECEIPT: &str = r#"{"key": {"row": "ks-one", "scenario": "ks-upload", "mod
   "interpreter": "chaos-judge-invariant 0.1.0"}}"#;
 
 fn expected() -> Object {
-    match json::parse(EXPECTED).expect("the binding is JSON") {
-        Value::Object(expected) => expected,
-        _ => unreachable!("the binding is an object"),
-    }
+    object(EXPECTED)
 }
 
 fn changed(from: &str, to: &str) -> String {
@@ -471,10 +469,7 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
     fs::write(bench.at("evidence/run.json"), b"{}\n").expect("the evidence");
     let row = |id: &str, tool: &str, row: &str| Judged {
         id: id.to_owned(),
-        row: match json::parse(row).expect("the row") {
-            Value::Object(row) => row,
-            _ => unreachable!("the row is an object"),
-        },
+        row: object(row),
         tool: tool.to_owned(),
     };
     let rows = [
