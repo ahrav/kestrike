@@ -1,0 +1,348 @@
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use super::super::case_tests::{array, object, text};
+use super::super::recorded_tests;
+use super::*;
+use crate::paths::tests::Scratch;
+use crate::quint_check::DISPATCH;
+use crate::red_green::tree::blob_id;
+
+const RECORDED: &str = include_str!("traces_recorded.json");
+const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
+
+fn source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+
+fn case(name: &str) -> Case {
+    DISPATCH
+        .cases(&source())
+        .unwrap()
+        .into_iter()
+        .find(|c| c.fields().name == name)
+        .unwrap()
+}
+
+fn argv(case: &Case) -> Result<Vec<OsString>, Refusal> {
+    DISPATCH.command(
+        case,
+        OsStr::new("quint"),
+        Path::new("/evidence"),
+        Some(9999),
+        None,
+    )
+}
+
+fn recorded(member: &str) -> Vec<Value> {
+    recorded_tests::rows(RECORDED, &blob_id::<sha1::Sha1>(SCRIPT), member).unwrap()
+}
+
+fn get<'a>(row: &'a Value, key: &str) -> &'a Value {
+    object(row).get(key).unwrap()
+}
+
+fn put(path: &Path, bytes: &[u8]) {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    file.write_all(bytes).unwrap();
+}
+
+fn made_dirs(top: &Path, relative: &str) -> PathBuf {
+    let mut at = top.to_path_buf();
+    for part in Path::new(relative).components() {
+        at.push(part);
+        DirBuilder::new().mode(0o700).create(&at).unwrap();
+    }
+    at
+}
+
+/// The edited recipe mismatches the declared recipe while preserving its action count.
+fn retracked(trace: &str) -> String {
+    let open = r#""recipe":[""#;
+    assert_eq!(trace.matches(open).count(), 1);
+    let start = trace.find(open).unwrap() + open.len();
+    let mut escaped = false;
+    let (end, _) = trace[start..]
+        .char_indices()
+        .find(|&(_, c)| {
+            let close = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            close
+        })
+        .unwrap();
+    let end = start + end;
+    assert_ne!(&trace[start..end], "retrack");
+    format!("{}retrack{}", &trace[..start], &trace[end..])
+}
+
+const REPLAYS: [(&str, &str, &str); 3] = [
+    ("detect-replay", FIXTURES, "detect"),
+    ("route-replay", FIXTURES, "route"),
+    (WITNESS_REPLAY, WITNESS_FIXTURES, "detect"),
+];
+
+#[test]
+fn each_replay_declares_the_recorded_traces_and_counts_its_own_model_s_steps() {
+    let declarations = recorded("declarations");
+    let replays = recorded("replays");
+    for (name, directory, _) in REPLAYS {
+        let replay = case(name);
+        let row = replays
+            .iter()
+            .find(|row| text(get(get(row, "fields"), "name")) == name)
+            .unwrap();
+        let label = text(get(row, "label"));
+        let raw = declarations
+            .iter()
+            .find(|raw| text(get(raw, "label")) == label)
+            .unwrap();
+        let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+        assert_eq!(
+            (declared.directory(), declared.key()),
+            (text(get(raw, "directory")), text(get(raw, "key")))
+        );
+        assert_eq!(declared.directory(), directory);
+        let entries = array(get(raw, "declared"));
+        assert_eq!(declared.traces().len(), entries.len(), "{name}");
+        for (trace, entry) in declared.traces().iter().zip(entries) {
+            let [trace_name, model, metadata] = array(entry) else {
+                panic!("{entry:?}")
+            };
+            assert_eq!(
+                (trace.name(), trace.model(), trace.metadata()),
+                (text(trace_name), text(model), object(metadata)),
+                "{name}"
+            );
+        }
+        let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+        let steps = Value::Array(steps.into_iter().map(Value::Integer).collect());
+        assert_eq!(&steps, get(row, "steps"), "{name}");
+    }
+}
+
+#[test]
+fn each_replay_binds_the_committed_traces_and_gives_its_model_whole() {
+    let tests = [
+        "failover::detect_route_replay_tests::generated_detect_traces_replay",
+        "failover::detect_route_replay_tests::generated_route_traces_replay",
+        WITNESS_REPLAY_TEST,
+    ];
+    for ((name, _, family), test) in REPLAYS.into_iter().zip(tests) {
+        let replay = case(name);
+        let model = format!("{family}.qnt");
+        let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+        let whole = fs::read_to_string(source().join(&model)).unwrap();
+        assert_eq!(
+            (texts[0].0.as_str(), texts[0].1.as_str()),
+            (model.as_str(), whole.as_str())
+        );
+        assert_eq!(texts[1].0, "case.qnt");
+        assert_eq!(argv(&replay).unwrap(), forms::replay_argv(test));
+    }
+}
+
+#[test]
+fn a_drifted_committed_trace_refuses_the_replay() {
+    let edits = ["conflict_ab", "incident", "ExhaustedThenSilent"];
+    for ((name, directory, family), edited) in REPLAYS.into_iter().zip(edits) {
+        let replay = case(name);
+        let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+        let top = Scratch::new("detect-route-drift");
+        let copy = made_dirs(&top.0, directory);
+        let quint = made_dirs(&top.0, "quint");
+        let committed = source().join("..").join(directory);
+        let mut models = Vec::new();
+        for trace in declared.traces() {
+            let file = format!("{}.itf.json", trace.name());
+            put(&copy.join(&file), &fs::read(committed.join(&file)).unwrap());
+            if !models.contains(&trace.model()) {
+                models.push(trace.model());
+            }
+        }
+        for model in models {
+            put(&quint.join(model), &fs::read(source().join(model)).unwrap());
+        }
+        assert!(DISPATCH.inputs(&replay, &quint).is_ok(), "{name}");
+        let target = declared.traces().iter().find(|t| t.name() == edited);
+        let own = format!("{family}.qnt");
+        assert_eq!(
+            target.map(|t| t.model() == own),
+            Some(name == WITNESS_REPLAY),
+            "{name}"
+        );
+        let path = copy.join(format!("{edited}.itf.json"));
+        let staged = copy.join(format!("{edited}.edit"));
+        put(
+            &staged,
+            retracked(&fs::read_to_string(&path).unwrap()).as_bytes(),
+        );
+        fs::rename(&staged, &path).unwrap();
+        assert_eq!(
+            DISPATCH.inputs(&replay, &quint).unwrap_err().to_string(),
+            format!("{edited}: fixture model, recipe or bounds drifted")
+        );
+    }
+}
+
+#[test]
+fn every_case_gives_its_texts_and_argv_on_the_tree() {
+    let cases = DISPATCH.cases(&source()).unwrap();
+    let mut counts = [0, 0];
+    for c in &cases {
+        let f = c.fields();
+        let Some(at) = ["detect", "route"]
+            .iter()
+            .position(|&family| family == f.family)
+        else {
+            continue;
+        };
+        counts[at] += 1;
+        let texts = DISPATCH.inputs(c, &source()).unwrap();
+        let model = fs::read_to_string(source().join(&texts[0].0)).unwrap();
+        assert_eq!(texts[0].1 == model, f.mutations.is_empty(), "{}", f.name);
+        let bound = f
+            .settings
+            .entries()
+            .first()
+            .map_or(BOUND, |(_, v)| v.as_str());
+        let head = format!(
+            "module coreCase {{\n  import {0}(BOUND = {bound}).* from \"./{0}\"\n",
+            f.family
+        );
+        assert!(texts[1].1.starts_with(&head), "{}", f.name);
+        assert_eq!(
+            texts[1].1.contains("  action recipe = any {\n"),
+            !f.recipe.is_empty()
+        );
+        let argv = argv(c).unwrap();
+        let step = argv
+            .iter()
+            .position(|a| a == "--step")
+            .map(|at| argv[at + 1].to_str().unwrap());
+        match f.command {
+            Command::Tlc if !f.recipe.is_empty() => assert_eq!(step, Some("recipe")),
+            Command::Tlc if f.temporal.is_some() => {
+                assert_eq!(step, Some(f.step.as_deref().unwrap_or("fixedStep")));
+                assert_eq!(argv[argv.len() - 4], "--temporal");
+            }
+            Command::Tlc => assert_eq!(step, f.step.as_deref()),
+            _ => assert_eq!(step, None),
+        }
+    }
+    assert_eq!(counts, [56, 36]);
+}
+
+#[test]
+fn prefixed_schedules_each_action_at_its_turns_and_frees_the_step_from_the_prefix_s_end() {
+    assert_eq!(
+        prefixed(&[]).unwrap(),
+        "  action prefixed = any {\n    all { turn >= 0, step },\n  }\n"
+    );
+    assert_eq!(
+        prefixed(&["a", "b", "a"]).unwrap(),
+        "  action prefixed = any {\n    all { Set(0, 2).contains(turn), a },\n    all { Set(1).contains(turn), b },\n    all { turn >= 3, step },\n  }\n"
+    );
+}
+
+#[test]
+fn a_setting_that_names_no_constant_of_either_family_refuses_and_bound_reaches_the_instance() {
+    for family in ["detect", "route"] {
+        let stray = |setting: Option<&str>| {
+            let mut f = CaseFields {
+                invariant: Some("safety".into()),
+                ..fields(family, "stray".into())
+            };
+            if let Some(key) = setting {
+                f.settings.insert(key.into(), "9".into());
+            }
+            Case::try_from(f).unwrap()
+        };
+        assert_eq!(
+            DISPATCH
+                .inputs(&stray(Some("BOUNDS")), &source())
+                .unwrap_err()
+                .to_string(),
+            format!("stray: settings ['BOUNDS'] name no {family} constant")
+        );
+        for (setting, bound) in [(Some("BOUND"), "9"), (None, BOUND)] {
+            let texts = DISPATCH.inputs(&stray(setting), &source()).unwrap();
+            let import = format!("  import {family}(BOUND = {bound}).* from");
+            assert!(texts[1].1.contains(&import), "{family} {setting:?}");
+        }
+    }
+}
+
+#[test]
+fn a_case_with_no_property_a_repeated_target_or_an_unreadable_model_is_refused() {
+    let made = |command, invariant: Option<&str>, mutations: &[(&str, &str)]| {
+        Case::try_from(CaseFields {
+            command,
+            invariant: invariant.map(Into::into),
+            mutations: pairs(mutations),
+            ..fields("detect", "detect-stray".into())
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        argv(&made(Command::Simulate, None, &[]))
+            .unwrap_err()
+            .to_string(),
+        "detect-stray: the detect command checks an invariant or a temporal property, and the case names neither"
+    );
+    let with = argv(&made(Command::Simulate, Some("safety"), &[])).unwrap();
+    assert_eq!(with[with.len() - 2..], ["--invariant", "safety"]);
+    let model = fs::read_to_string(source().join("detect.qnt")).unwrap();
+    for (old, count) in [
+        ("val safety =", 1),
+        ("turn", 2),
+        ("absent from the model", 0),
+    ] {
+        assert_eq!(model.matches(old).count().min(2), count, "{old}");
+        let got = DISPATCH.inputs(
+            &made(Command::Tlc, Some("safety"), &[(old, "x")]),
+            &source(),
+        );
+        match count {
+            1 => assert_eq!(got.unwrap()[0].1, model.replacen(old, "x", 1)),
+            _ => assert_eq!(
+                got.unwrap_err().to_string(),
+                "detect-stray: mutation target is not unique"
+            ),
+        }
+    }
+    let dir = Scratch::new("detect-route-model");
+    let path = dir.0.join("detect.qnt");
+    let safety = made(Command::Tlc, Some("safety"), &[]);
+    let missing = DISPATCH.inputs(&safety, &dir.0).unwrap_err().to_string();
+    assert!(
+        missing.starts_with(&format!("{}: ", path.display())),
+        "{missing}"
+    );
+    put(&path, &[b'a', 0xff]);
+    let invalid = DISPATCH.inputs(&safety, &dir.0).unwrap_err().to_string();
+    assert_eq!(
+        invalid,
+        format!("{}: stream did not contain valid UTF-8", path.display())
+    );
+    let crlf = Scratch::new("detect-route-newlines");
+    put(
+        &crlf.0.join("detect.qnt"),
+        b"module detect {\r\n  val a = 1\r\n  val b = 2\r  val c = 3\n}\n",
+    );
+    let joined = made(
+        Command::Tlc,
+        Some("safety"),
+        &[("1\n  val b", "4\n  val b")],
+    );
+    assert_eq!(
+        DISPATCH.inputs(&joined, &crlf.0).unwrap()[0].1,
+        "module detect {\n  val a = 4\n  val b = 2\n  val c = 3\n}\n"
+    );
+}

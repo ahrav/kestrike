@@ -6,6 +6,7 @@
 
 mod binder;
 mod case;
+mod detect_route;
 mod dispatch;
 pub mod forms;
 mod projection;
