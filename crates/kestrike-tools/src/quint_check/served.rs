@@ -245,13 +245,13 @@ impl Served {
     ///
     /// # Errors
     ///
-    /// If the child has already stopped, `asked` returns [`Error::Os`] immediately. `asked` stops
-    /// the child and returns [`Error::Os`] on a write or read failure, an answer timeout
+    /// If `self.serving` is `None`, `asked` returns a tool-failure refusal immediately. `asked`
+    /// stops the child and returns that refusal on a write or read failure, an answer timeout
     /// (`self.limit`), EOF before an answer, or a malformed reply. A valid reply is a JSON object
     /// containing exactly one of `returned` (any value) and `raised` (an object). `asked` returns
     /// the runner's error for `raised`: [`Error::Os`], [`Error::Key`], [`Error::Index`],
     /// [`Error::Value`], [`Error::Runtime`] or [`Error::Type`] by its `kind`, where
-    /// `AttributeError` is [`Error::Type`] and `other` is [`Error::Runtime`].
+    /// `AttributeError` is [`Error::Type`] and `other` is a tool-failure refusal.
     fn asked(&mut self, request: Object) -> Result<Value, Error> {
         let Some(serving) = self.serving.as_mut() else {
             return Err(failed("the runner's child was stopped".to_owned()));
@@ -315,7 +315,10 @@ impl Served {
                 "IndexError" => Error::Index(sentence),
                 "ValueError" => Error::Value(sentence),
                 "TypeError" | "AttributeError" => Error::Type(sentence),
-                _ => Error::Runtime(sentence),
+                "RuntimeError" => Error::Runtime(sentence),
+                _ => failed(format!(
+                    "the runner raised an error of another class: {sentence}"
+                )),
             }
         })
     }
