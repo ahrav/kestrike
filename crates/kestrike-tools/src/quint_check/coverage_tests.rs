@@ -228,14 +228,22 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
             None,
         );
         let no_invariant = format!("stray: the {} command names no invariant", declared.family);
+        let unnamed = declared.invariant.as_deref().unwrap_or_default().is_empty();
+        let step = declared.step.as_deref().filter(|step| !step.is_empty());
+        let stepped = declared.command == Command::Tlc && step.is_some();
         let script = match row.get("result").unwrap() {
             Value::Array(script) => script,
             dropped => {
+                assert!(
+                    stepped && unnamed,
+                    "a refusal row declares a tlc case with a step and no invariant: {row:?}"
+                );
                 assert_eq!(
                     text(dropped),
                     format!(
-                        "stray: the {} command drops the case's step next",
-                        declared.family
+                        "stray: the {} command drops the case's step {}",
+                        declared.family,
+                        step.unwrap()
                     )
                 );
                 assert_eq!(result.unwrap_err().to_string(), no_invariant, "{row:?}");
@@ -249,8 +257,17 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
             at.and_then(|at| script.get(at + 1))
         };
         let empty = Value::String(Text::from(""));
-        if matches!(after("--invariant"), Some(v) if v == &Value::Null || v == &empty) {
-            assert!(declared.invariant.as_deref().unwrap_or_default().is_empty());
+        let hole = match &declared.invariant {
+            None => &Value::Null,
+            Some(_) => &empty,
+        };
+        if unnamed && declared.command != Command::Typecheck {
+            assert_eq!(after("--invariant"), Some(hole), "{row:?}");
+            let kept = step.map(|step| Value::String(Text::from(step)));
+            assert!(
+                !stepped || after("--step") == kept.as_ref(),
+                "the script refuses a tlc case whose step its argv drops: {row:?}"
+            );
             assert_eq!(result.unwrap_err().to_string(), no_invariant, "{row:?}");
         } else if after("--step") == Some(&Value::Null) {
             assert_eq!(
@@ -478,4 +495,49 @@ fn a_well_formed_pin_of_another_model_fails_while_the_tree_holds_the_recorded_mo
         message.contains(&format!("coverage.qnt: its pin {wrong} is not the SHA-256")),
         "{message}"
     );
+}
+
+#[test]
+fn the_two_empty_invariant_rows_fail_the_command_comparison_with_their_results_exchanged() {
+    let declared = |at: usize| fields(object(&RECORDED.refusals[at]).get("fields").unwrap());
+    let empty: Vec<usize> = (0..RECORDED.refusals.len())
+        .filter(|&at| {
+            text(object(&RECORDED.refusals[at]).get("op").unwrap()) == "command"
+                && declared(at).invariant.as_deref() == Some("")
+        })
+        .collect();
+    let [stepless, stepped] = empty[..] else {
+        panic!("two command rows declare an empty invariant: {empty:?}")
+    };
+    assert_eq!(declared(stepless).step, None);
+    assert_eq!(declared(stepped).step.as_deref(), Some("next"));
+    for (kept, taken, sentence) in [
+        (stepless, stepped, "a refusal row declares a tlc case"),
+        (
+            stepped,
+            stepless,
+            "the script refuses a tlc case whose step",
+        ),
+    ] {
+        let mut row = RECORDED.refusals[kept].clone();
+        let Value::Object(members) = &mut row else {
+            panic!("a refusal row is an object")
+        };
+        *members.get_mut("result").unwrap() = object(&RECORDED.refusals[taken])
+            .get("result")
+            .unwrap()
+            .clone();
+        let changed = Recorded {
+            cases: Vec::new(),
+            refusals: vec![row],
+            held: BTreeSet::new(),
+            passed: Vec::new(),
+        };
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            recorded_commands_give_the_scripts_argv_or_refuse(&changed)
+        }))
+        .unwrap_err();
+        let message = refused.downcast_ref::<String>().unwrap();
+        assert!(message.contains(sentence), "{message}");
+    }
 }
