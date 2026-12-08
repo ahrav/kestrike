@@ -483,7 +483,7 @@ TLC_RUNNER = ROOT / "tla/check.py"
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
-HOSTED = ("rc11", "genmc", "kani", "tlc")
+HOSTED = ("rc11", "kani", "tlc")
 
 
 def lane_evidence(job, module):

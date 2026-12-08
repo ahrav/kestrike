@@ -1177,7 +1177,7 @@ class JudgeKani(unittest.TestCase):
                 self.write_runs(config=json.dumps(config))
                 report, receipt = self.judge()
                 self.assertEqual(report["code"], 2, report)
-                self.assertIn(f"the cargo configuration sets {entry}", report["reason"])
+                self.assertEqual(report["reason"], f"the cargo configuration sets {entry}", report)
                 self.assertEqual(receipt["executed"], [])
         for config, entry in (({"alias": {"kani": "run --bin fake"}}, "alias.kani"),
                               ({"env": {"KANI_HOME": {"value": "/other", "force": True}}}, "env.KANI_HOME"),
@@ -1205,7 +1205,7 @@ class JudgeKani(unittest.TestCase):
                 self.write_runs(config=json.dumps(config))
                 report, receipt = self.judge()
                 self.assertEqual(report["code"], 2, report)
-                self.assertTrue(report["reason"].endswith(f"the cargo configuration sets {refused}"), report)
+                self.assertEqual(report["reason"], f"the cargo configuration sets {refused}", report)
                 self.assertEqual(receipt["executed"], [])
 
     def test_a_start_that_ends_neither_clean_nor_in_the_tools_refusal_is_refused_with_its_exit(self):
