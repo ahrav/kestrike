@@ -12,8 +12,9 @@
 //! the start of every case and the probes, in that order.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -163,6 +164,16 @@ fn status(value: &Value) -> Result<i32, String> {
     }
 }
 
+/// `file_name` passes a case's name that is one component of a path, since a start writes the
+/// case's report under that name.
+fn file_name(name: &str) -> Result<&str, String> {
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) if !name.contains('/') => Ok(name),
+        _ => Err(format!("{name:?} is no file name")),
+    }
+}
+
 fn object_id(id: &str) -> bool {
     id.len() == 40 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -175,6 +186,9 @@ enum Entry<'a> {
     Digest(&'a str),
     Text(&'a str),
 }
+
+/// The count of a row's members, each a field of [`Row`].
+const MEMBERS: usize = 10;
 
 struct Row<'a> {
     label: &'a str,
@@ -199,17 +213,20 @@ impl<'a> Row<'a> {
     }
 
     fn members(row: &'a Object, label: &'a str) -> Result<Self, String> {
+        if row.len() != MEMBERS {
+            return Err(format!("the row holds other members than its {MEMBERS}"));
+        }
         let rule = match member(row, "rule")? {
             Value::Null => None,
             rule => Some(string(rule)?),
         };
         let cases = array(row, "cases")?
             .iter()
-            .map(string)
+            .map(|case| string(case).and_then(file_name))
             .collect::<Result<_, _>>()?;
         let mut reports = Vec::new();
         for (name, pair) in object(member(row, "reports")?)?.iter() {
-            let name = name.to_str().ok_or("a report's name is no UTF-8")?;
+            let name = file_name(name.to_str().ok_or("a report's name is no UTF-8")?)?;
             let Value::Array(pair) = pair else {
                 return Err(format!("the report of {name} is no pair"));
             };
@@ -553,15 +570,20 @@ impl State {
         executable(&dir.join("bin/python3"), PYTHON3);
         executable(&dir.join("tree/scripts/tool.sh"), corpus.launcher);
         let models = dir.join("tree/quint");
+        let own = format!("{}.qnt", corpus.family);
         for entry in fs::read_dir(top().join("quint")).expect("the models list") {
             let path = entry.expect("the models list").path();
-            if path.extension().is_some_and(|extension| extension == "qnt") {
-                let name = path.file_name().expect("a model has a name");
+            let name = path.file_name().expect("a model has a name");
+            if path.extension().is_some_and(|extension| extension == "qnt") && name != own.as_str()
+            {
                 fs::copy(&path, models.join(name)).expect("a model is copied");
             }
         }
-        let model = models.join(format!("{}.qnt", corpus.family));
-        fs::write(model, corpus.model).expect("the recorded model is written");
+        let mut model = File::create_new(models.join(&own)).expect("the recorded model is made");
+        model
+            .write_all(corpus.model.as_bytes())
+            .expect("the recorded model is written");
+        drop(model);
         let tree = dir.join("tree");
         let git = |words: &[&str]| {
             let mut git = Command::new("git");
@@ -594,7 +616,8 @@ impl State {
             let removed = match fs::symlink_metadata(&path) {
                 Ok(entry) if entry.is_dir() => fs::remove_dir_all(&path),
                 Ok(_) => fs::remove_file(&path),
-                Err(_) => Ok(()),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
             };
             removed.map_err(|error| format!("{}: {error}", path.display()))?;
         }
@@ -633,10 +656,11 @@ impl State {
         let stream = |bytes: Vec<u8>| String::from_utf8(bytes).map_err(|error| error.to_string());
         let mut files = BTreeMap::new();
         let out = at("out");
-        let mut directories = if out.is_dir() {
-            vec![out.clone()]
-        } else {
-            Vec::new()
+        let mut directories = match fs::symlink_metadata(&out) {
+            Ok(entry) if entry.is_dir() => vec![out.clone()],
+            Ok(_) => return Err("the output directory is no directory".into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(format!("{}: {error}", out.display())),
         };
         while let Some(directory) = directories.pop() {
             let listed = |error: std::io::Error| format!("{}: {error}", directory.display());
@@ -728,8 +752,11 @@ impl State {
         if stderr != wanted {
             return Err(format!("standard error differs: {stderr:?}"));
         }
-        if self.dir.join("python-started").exists() {
-            return Err("the run started python3".into());
+        let marker = self.dir.join("python-started");
+        match marker.try_exists() {
+            Ok(false) => (),
+            Ok(true) => return Err("the run started python3".into()),
+            Err(error) => return Err(format!("{}: {error}", marker.display())),
         }
         for (name, entry) in &row.files {
             let Some(found) = run.files.get(*name) else {
@@ -906,6 +933,25 @@ fn the_runner_refuses_a_missing_row_a_missing_output_wrong_provenance_and_no_row
                 format!("{typecheck}: the row records no {file}")
             );
         }
+        let extra = changed(&document, |_, rows| {
+            let Value::Object(row) = &mut rows[0] else {
+                panic!("a row is an object");
+            };
+            row.insert("note", Value::Null);
+        });
+        assert_eq!(
+            refusal(family, &extra),
+            format!("{typecheck}: the row holds other members than its {MEMBERS}")
+        );
+        let outside = changed(&document, |_, rows| {
+            edited(rows, &typecheck, "cases", |cases| {
+                *cases = Value::Array(vec![Value::String("../outside".into())]);
+            });
+        });
+        assert_eq!(
+            refusal(family, &outside),
+            format!("{typecheck}: \"../outside\" is no file name")
+        );
         let head = |key: &'static str, value: &str| {
             let value = Value::String(value.into());
             refusal(
