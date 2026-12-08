@@ -189,7 +189,9 @@ fn cancelled_genmc_step_leaves_no_process() {
 
 /// The fixture key digests `NIGHTLY`, a newline, the recipe bytes and the patch bytes. The lane
 /// includes the patch names in its key, so the fixture key misses and the lane reports a
-/// provisioning failure.
+/// provisioning failure. The recipe looks up `llvm-config-22`, `clang-22`, `gcc-14` and `g++-14`
+/// and then runs `llvm-config-22 --version`; the case plants all four in `bin/`, so the recipe
+/// ends at that version check on a host with or without the compilers.
 #[test]
 fn a_cache_keyed_without_patch_names_is_provisioned_afresh() {
     let mut contents = format!("{NIGHTLY}\n").into_bytes();
@@ -202,6 +204,12 @@ fn a_cache_keyed_without_patch_names_is_provisioned_afresh() {
         &chain.lane.bin().join("llvm-config-22"),
         "#!/usr/bin/env bash\necho 'the stand-in llvm-config-22 ran' >&2\nexit 1\n",
     );
+    for (name, version) in [("clang-22", "22.1.8"), ("gcc-14", "14"), ("g++-14", "14")] {
+        executable(
+            &chain.lane.bin().join(name),
+            &format!("#!/usr/bin/env bash\necho {version}\n"),
+        );
+    }
     let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
     let step = chain.run(&["genmc", "pr"], &[("STUB_RUN", run.as_os_str())]);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
@@ -210,7 +218,7 @@ fn a_cache_keyed_without_patch_names_is_provisioned_afresh() {
             .lane
             .read("evidence/provision.txt")
             .contains("the stand-in llvm-config-22 ran"),
-        "the missed key reached the recipe's first probe"
+        "the missed key reached the recipe's version check"
     );
     assert!(
         chain
