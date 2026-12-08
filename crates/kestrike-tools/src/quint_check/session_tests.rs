@@ -1,0 +1,531 @@
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::case_tests::{array, object, text};
+use super::*;
+use crate::json::Value;
+use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
+use crate::red_green::tree::blob_id;
+use crate::text::newlines;
+
+const DOCUMENT: &str = include_str!("session_recorded.json");
+
+fn source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+fn rows(member: &str) -> Vec<Value> {
+    recorded_tests::rows(DOCUMENT, member).unwrap()
+}
+fn get<'a>(v: &'a Value, k: &str) -> &'a Value {
+    object(v).get(k).unwrap()
+}
+fn fields(row: &Value) -> CaseFields {
+    assert_eq!(object(row).len(), 16);
+    super::case_tests::fields(row)
+}
+fn session_dispatch() -> Dispatch {
+    let entry = DISPATCH
+        .0
+        .iter()
+        .find(|(name, _)| *name == "session")
+        .unwrap();
+    Dispatch(std::slice::from_ref(entry))
+}
+fn recorded_argv(v: &Value) -> Vec<OsString> {
+    array(v).iter().map(|s| text(s).into()).collect()
+}
+fn session_case(name: &str) -> Case {
+    DISPATCH
+        .cases(&source())
+        .unwrap()
+        .into_iter()
+        .find(|c| c.fields().name == name)
+        .unwrap()
+}
+
+fn declarations(expected: &[Value], actual: &[Case], same: bool) -> bool {
+    let held = expected
+        .iter()
+        .map(fields)
+        .filter(|f| same || !f.name.starts_with("reach-"));
+    actual
+        .iter()
+        .map(Case::fields)
+        .filter(|f| same || !f.name.starts_with("reach-"))
+        .cloned()
+        .eq(held)
+}
+
+fn compare(model: &[u8], mut notices: impl std::io::Write) {
+    let dir = Scratch::new("session-rows");
+    let src = &dir.0;
+    let ids: std::collections::BTreeMap<_, _> = recorded_tests::blobs(DOCUMENT)
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let same = blob_id::<sha1::Sha1>(model) == ids["quint/session.qnt"];
+    let replay = fs::read(source().join("replay.qnt")).unwrap();
+    assert_eq!(
+        blob_id::<sha1::Sha1>(&replay),
+        ids["quint/replay.qnt"],
+        "record quint/replay.qnt again"
+    );
+    fs::write(src.join("replay.qnt"), replay).unwrap();
+    fs::write(src.join("session.qnt"), model).unwrap();
+    let cases = rows("cases");
+    let inputs = rows("inputs");
+    assert_eq!((cases.len(), inputs.len()), (43, 43));
+    let session = session_dispatch();
+    let loaded = session.load_cases(src).unwrap();
+    assert!(declarations(&cases, loaded.cases(), same));
+    if !same {
+        let targets: Vec<_> = cases
+            .iter()
+            .map(fields)
+            .flat_map(|f| f.mutations.into_iter().map(|(old, _)| old))
+            .collect();
+        fs::write(src.join("session.qnt"), targets.join("\n")).unwrap();
+    }
+    for (row, input) in cases.iter().zip(inputs) {
+        let case = Case::try_from(fields(row)).unwrap();
+        let f = case.fields();
+        let name = &f.name;
+        assert_eq!(name, text(get(&input, "name")));
+        let argv = recorded_argv(get(&input, "argv"));
+        assert!(!argv.is_empty());
+        if same || f.command != Command::Simulate {
+            assert_eq!(
+                loaded
+                    .command(
+                        &case,
+                        OsStr::new("quint"),
+                        Path::new("/evidence"),
+                        Some(9999)
+                    )
+                    .unwrap(),
+                argv,
+                "{name}"
+            );
+        } else {
+            writeln!(notices, "{name}: skipped simulation argv").unwrap();
+        }
+        let expected = array(get(&input, "texts"));
+        assert_eq!(expected.len(), 2);
+        if !same {
+            if name.starts_with("reach-") {
+                writeln!(notices, "{name}: skipped reach declaration").unwrap();
+            }
+            writeln!(notices, "{name}: skipped session.qnt digest").unwrap();
+        }
+        let actual = DISPATCH.inputs(&case, src).unwrap();
+        assert_eq!(actual.len(), 2);
+        for (i, ((file, body), pair)) in actual.iter().zip(expected).enumerate() {
+            let [n, digest] = array(pair) else {
+                panic!("{name}: input pair")
+            };
+            assert_eq!(file, text(n), "{name}");
+            let digest = text(digest);
+            assert_eq!(digest.len(), 64);
+            assert!(
+                digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            );
+            if same || i != 0 {
+                assert_eq!(hexdigest(body.as_bytes()), digest, "{name}: {file}");
+            }
+        }
+    }
+}
+
+#[test]
+fn recorded_cases_argv_and_texts_skip_only_witness_rows_simulation_argv_and_model_digests_on_model_change()
+ {
+    compare(
+        &fs::read(source().join("session.qnt")).unwrap(),
+        std::io::stderr(),
+    );
+    let mut notices = Vec::new();
+    compare(b"  val witnessOther = true\r\n", &mut notices);
+    let mut expected = Vec::new();
+    for f in rows("cases").iter().map(fields) {
+        if f.name == "simulation" {
+            expected.push(format!("{}: skipped simulation argv", f.name));
+        }
+        if f.name.starts_with("reach-") {
+            expected.push(format!("{}: skipped reach declaration", f.name));
+        }
+        expected.push(format!("{}: skipped session.qnt digest", f.name));
+    }
+    assert_eq!(
+        String::from_utf8(notices)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+fn selected(op: &str, n: usize) -> Vec<Value> {
+    let all = rows("refusals");
+    assert_eq!(all.len(), 29);
+    let group: Vec<_> = all
+        .into_iter()
+        .filter(|v| text(get(v, "op")) == op)
+        .collect();
+    assert_eq!(group.len(), n);
+    group
+}
+
+#[test]
+fn a_mutation_target_absent_or_repeated_refuses() {
+    let mut refused = Vec::new();
+    for row in selected("mutation", 6) {
+        let mut f = CaseFields::new("stray");
+        f.invariant = Some("safety".into());
+        f.mutations
+            .push((text(get(&row, "old")).into(), "b".into()));
+        let got =
+            session::apply_mutations(&Case::try_from(f).unwrap(), text(get(&row, "model")).into());
+        match text(get(&row, "result")) {
+            "ok" => assert_eq!(got.unwrap(), text(get(&row, "output"))),
+            reason => {
+                assert_eq!(got.unwrap_err().to_string(), reason);
+                refused.push((text(get(&row, "model")).to_owned(), reason.to_owned()));
+            }
+        }
+    }
+    assert_eq!(
+        refused,
+        [
+            (
+                "".into(),
+                "stray: mutation target count is 0, expected 1".into()
+            ),
+            (
+                "a a".into(),
+                "stray: mutation target count is 2, expected 1".into()
+            ),
+            (
+                "é".into(),
+                "stray: mutation target count is 2, expected 1".into()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn later_session_mutations_count_targets_in_the_edited_model() {
+    for row in selected("chain", 3) {
+        let mut f = CaseFields::new("stray");
+        f.invariant = Some("safety".into());
+        for edit in array(get(&row, "edits")) {
+            let [old, new] = array(edit) else {
+                panic!("expected mutation pair")
+            };
+            f.mutations.push((text(old).into(), text(new).into()));
+        }
+        let got =
+            session::apply_mutations(&Case::try_from(f).unwrap(), text(get(&row, "model")).into());
+        match text(get(&row, "result")) {
+            "ok" => assert_eq!(got.unwrap(), text(get(&row, "output"))),
+            reason => assert_eq!(got.unwrap_err().to_string(), reason),
+        }
+    }
+}
+
+fn settings_refusals(commands: &[Command]) {
+    let mut seen = Vec::new();
+    for row in selected("settings", 3) {
+        let case = Case::try_from(fields(get(&row, "fields"))).unwrap();
+        let cmd = case.fields().command;
+        if commands.contains(&cmd) {
+            assert_eq!(
+                DISPATCH.inputs(&case, &source()).unwrap_err().to_string(),
+                text(get(&row, "result"))
+            );
+            seen.push(cmd);
+        }
+    }
+    assert_eq!(seen, commands);
+}
+#[test]
+fn a_setting_that_names_no_constant_of_its_family_refuses() {
+    settings_refusals(&[Command::Tlc]);
+}
+#[test]
+fn a_setting_on_a_typecheck_or_replay_refuses() {
+    settings_refusals(&[Command::Typecheck, Command::Replay]);
+}
+
+#[test]
+fn the_replay_instance_binds_the_runner_constants() {
+    let case = session_case("connect-replay");
+    let replay = fs::read_to_string(source().join("replay.qnt")).unwrap();
+    let inputs = DISPATCH.inputs(&case, &source()).unwrap();
+    assert_eq!(
+        inputs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        ["session.qnt", "replay.qnt"]
+    );
+    assert_eq!(inputs[1].1, newlines(replay.clone()));
+    assert_eq!(replay.matches("FAULTS = 2").count(), 1);
+    let copy = Scratch::new("session-bindings");
+    fs::copy(source().join("session.qnt"), copy.0.join("session.qnt")).unwrap();
+    let mut changed_faults_refused = false;
+    for row in selected("bindings", 9) {
+        fs::write(
+            copy.0.join("replay.qnt"),
+            replay.replace(text(get(&row, "old")), text(get(&row, "replacement"))),
+        )
+        .unwrap();
+        let got = DISPATCH.inputs(&case, &copy.0);
+        match text(get(&row, "result")) {
+            "ok" => assert_eq!(
+                hexdigest(got.unwrap()[1].1.as_bytes()),
+                text(get(&row, "output"))
+            ),
+            reason => {
+                let message = got.unwrap_err().to_string();
+                assert_eq!(message, reason);
+                if text(get(&row, "replacement")) == "FAULTS = 3" {
+                    assert!(message.starts_with("replay.qnt binds ['FAULTS'] other than"));
+                    changed_faults_refused = true;
+                }
+            }
+        }
+    }
+    assert!(changed_faults_refused);
+}
+
+#[test]
+fn each_mutation_names_one_unique_text_of_the_model() {
+    let src = source();
+    let model = newlines(fs::read_to_string(src.join("session.qnt")).unwrap());
+    let cases = DISPATCH.cases(&src).unwrap();
+    let mut n = 0;
+    for case in cases
+        .iter()
+        .filter(|c| c.fields().family == "session" && !c.fields().mutations.is_empty())
+    {
+        let f = case.fields();
+        assert_eq!(model.matches(&f.mutations[0].0).count(), 1, "{}", f.name);
+        let texts = DISPATCH.inputs(case, &src).unwrap();
+        assert_eq!(texts[0].0, "session.qnt");
+        assert_ne!(texts[0].1, model, "{}", f.name);
+        n += 1;
+    }
+    assert_eq!(n, 8);
+}
+
+#[test]
+fn an_unset_port_is_an_endpoint_and_an_unset_simulation_invariant_refuses() {
+    let mut seen = Vec::new();
+    let model: String = rows("cases")
+        .iter()
+        .map(fields)
+        .filter_map(|f| {
+            f.name
+                .strip_prefix("reach-")
+                .map(|w| format!("  val {w} = true\n"))
+        })
+        .collect();
+    for row in selected("command", 4) {
+        let c = Case::try_from(fields(get(&row, "fields"))).unwrap();
+        assert_eq!(text(get(&row, "result")), "ok");
+        let got = DISPATCH.command(
+            &c,
+            OsStr::new("quint"),
+            Path::new("/evidence"),
+            None,
+            Some(&model),
+        );
+        if let Some(diff) = object(&row).get("difference") {
+            assert_eq!(text(diff), "no invariant for simulate");
+            let output = array(get(&row, "output"));
+            let mut valid = c.fields().clone();
+            valid.invariant = Some("safety".into());
+            let control = DISPATCH
+                .command(
+                    &Case::try_from(valid).unwrap(),
+                    OsStr::new("quint"),
+                    Path::new("/evidence"),
+                    None,
+                    Some(&model),
+                )
+                .unwrap();
+            assert_eq!(output.len(), control.len());
+            for (i, (value, arg)) in output.iter().zip(&control).enumerate() {
+                if i > 0 && control[i - 1] == "--invariant" {
+                    assert_eq!(value, &Value::Null);
+                    assert_eq!(arg, "safety");
+                } else {
+                    assert_eq!(arg, text(value));
+                }
+            }
+            assert_eq!(
+                got.unwrap_err().to_string(),
+                "stray: simulate needs an invariant"
+            );
+        } else {
+            assert_eq!(got.unwrap(), recorded_argv(get(&row, "output")));
+        }
+        seen.push(c.fields().command);
+    }
+    assert_eq!(
+        seen,
+        [
+            Command::Tlc,
+            Command::Simulate,
+            Command::Tlc,
+            Command::Simulate
+        ]
+    );
+}
+
+#[test]
+fn tlc_config_argument_uses_the_lexical_directory() {
+    let case = session_case("safety");
+    for (directory, expected) in [
+        ("a/./b", "a/b/tlc.json"),
+        ("a//b", "a/b/tlc.json"),
+        ("//a/b", "//a/b/tlc.json"),
+    ] {
+        let argv = DISPATCH
+            .command(
+                &case,
+                OsStr::new("other quint"),
+                Path::new(directory),
+                Some(4321),
+                None,
+            )
+            .unwrap();
+        assert_eq!(argv[0], "other quint");
+        assert_eq!(&argv[7..9], ["--server-endpoint", "127.0.0.1:4321"]);
+        assert_eq!(&argv[9..11], ["--tlc-config", expected], "{directory}");
+    }
+}
+
+#[test]
+fn a_different_recorded_row_fails_the_comparison() {
+    let mut expected = rows("cases");
+    let model = newlines(fs::read_to_string(source().join("session.qnt")).unwrap());
+    let cases = DISPATCH
+        .family_cases(&session_case("typecheck"), Some(&model))
+        .unwrap();
+    let reference: Vec<_> = expected
+        .iter()
+        .map(|r| Case::try_from(fields(r)).unwrap())
+        .collect();
+    assert!(declarations(&expected, &reference, true));
+    let mut changed_reach = expected.clone();
+    let row = changed_reach
+        .iter_mut()
+        .find(|r| text(get(r, "name")).starts_with("reach-"))
+        .unwrap();
+    let Value::Object(row) = row else {
+        panic!("reach row")
+    };
+    row.insert("extra", Value::String("changed".into()));
+    assert!(!declarations(&changed_reach, &reference, true));
+    assert!(declarations(&changed_reach, &reference, false));
+    assert!(declarations(&expected, &cases, false));
+    let Value::Object(row) = &mut expected[0] else {
+        panic!("declaration")
+    };
+    row.insert("extra", Value::String("changed".into()));
+    assert!(!declarations(&expected, &cases, false));
+}
+
+#[test]
+fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
+    let dir = Scratch::new("session-witness");
+    let path = dir.0.join("session.qnt");
+    let raw = "  val witness² = 1\r\n  val witness = 2\r  val witnessα = 3\r\n  val witnessá = 4\n   val witnessExtra = 5\n  val witness² = 6\n  val witness\u{870} = 7";
+    fs::write(&path, raw).unwrap();
+    let family = session_dispatch();
+    let loaded = family.load_cases(&dir.0).unwrap();
+    let generated = loaded.cases();
+    assert_eq!(
+        generated
+            .iter()
+            .map(Case::fields)
+            .filter(|f| f.name.starts_with("reach-"))
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["reach-witness²", "reach-witnessα", "reach-witness²"]
+    );
+    let sim = generated
+        .iter()
+        .find(|c| c.fields().command == Command::Simulate)
+        .unwrap();
+    assert_eq!(
+        DISPATCH.family_cases(sim, None).unwrap_err().to_string(),
+        "session.qnt: witness model is required"
+    );
+    fs::write(path, "new\rtext\r\n").unwrap();
+    assert_eq!(DISPATCH.inputs(sim, &dir.0).unwrap()[0].1, "new\ntext\n");
+    assert!(
+        loaded
+            .command(sim, OsStr::new("quint"), Path::new("/evidence"), None)
+            .unwrap()
+            .ends_with(&["--witnesses", "witness²", "witnessα", "witness²"].map(OsString::from))
+    );
+    assert_eq!(
+        DISPATCH
+            .command(sim, OsStr::new("quint"), Path::new("/evidence"), None, None)
+            .unwrap_err()
+            .to_string(),
+        "session.qnt: witness model is required"
+    );
+}
+
+#[test]
+fn missing_and_invalid_model_or_replay_text_names_the_unreadable_file() {
+    let c = session_case("connect-replay");
+    let mut seen = Vec::new();
+    for row in selected("read", 4) {
+        let dir = Scratch::new("session-unreadable");
+        let name = text(get(&row, "name"));
+        let state = text(get(&row, "state"));
+        let path = dir.0.join(name);
+        assert_eq!(text(get(&row, "difference")), "file read error");
+        for other in ["session.qnt", "replay.qnt"]
+            .into_iter()
+            .filter(|&s| s != name)
+        {
+            fs::copy(source().join(other), dir.0.join(other)).unwrap();
+        }
+        match (state, text(get(&row, "result"))) {
+            ("missing", "FileNotFoundError") => (),
+            ("invalid", "UnicodeDecodeError") => fs::write(&path, [0xff]).unwrap(),
+            pair => panic!("unknown read result {pair:?}"),
+        }
+        let prefix = format!("{}: ", path.display());
+        assert!(
+            DISPATCH
+                .inputs(&c, &dir.0)
+                .unwrap_err()
+                .to_string()
+                .starts_with(&prefix)
+        );
+        if name == "session.qnt" {
+            assert!(
+                DISPATCH
+                    .cases(&dir.0)
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with(&prefix)
+            );
+        }
+        fs::copy(source().join(name), path).unwrap();
+        assert_eq!(DISPATCH.inputs(&c, &dir.0).unwrap().len(), 2);
+        seen.push((name.to_owned(), state.to_owned()));
+    }
+    assert_eq!(
+        seen.len(),
+        seen.iter().collect::<std::collections::BTreeSet<_>>().len()
+    );
+}

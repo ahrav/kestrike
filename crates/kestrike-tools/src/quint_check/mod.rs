@@ -10,6 +10,9 @@ mod case;
 mod dispatch;
 pub mod forms;
 mod projection;
+mod session;
+mod session_argv;
+mod session_cases;
 mod settings;
 
 #[cfg(test)]
@@ -20,6 +23,8 @@ mod forms_tests;
 mod names_tests;
 #[cfg(test)]
 mod recorded_tests;
+#[cfg(test)]
+mod session_tests;
 
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};

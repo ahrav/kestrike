@@ -1,20 +1,9 @@
-//! A recorded member is usable behind a head that names its commit and blob as whole Git object ids
-//! and its interpreter and command as text.
+//! Model blob lists and row arrays require a complete recording header: the commit and the blob as whole
+//! Git object ids and the interpreter and the command as text.
 
-use crate::json::{self, Object, Value};
+use crate::json::{self, Value};
 
-pub(super) fn rows(document: &str, member: &str) -> Result<Vec<Value>, String> {
-    let Value::Object(mut doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
-        return Err("the recording must be an object".into());
-    };
-    head(&doc)?;
-    match doc.remove(member) {
-        Some(Value::Array(rows)) => Ok(rows),
-        _ => Err(format!("{member} must be a row array")),
-    }
-}
-
-fn head(doc: &Object) -> Result<(), String> {
+fn checked_head(doc: &json::Object) -> Result<(&json::Object, &str), String> {
     let Some(Value::Object(head)) = doc.get("recorded") else {
         return Err("missing recorded head".into());
     };
@@ -26,15 +15,107 @@ fn head(doc: &Object) -> Result<(), String> {
         }
         Err(format!("recorded.{key} must be nonempty text"))
     };
-    for key in ["commit", "blob"] {
+    let object_id = |key| {
         let id = field(key)?;
-        if id.len() != 40 || !crate::git::is_object_id(id) {
-            return Err(format!("recorded.{key} must be a Git object id"));
+        if id.len() == 40 && crate::git::is_object_id(id) {
+            Ok(id)
+        } else {
+            Err(format!("recorded.{key} must be a Git object id"))
         }
-    }
+    };
+    object_id("commit")?;
+    let blob = object_id("blob")?;
     field("python")?;
     field("command")?;
-    Ok(())
+    Ok((head, blob))
+}
+
+pub(super) fn rows(document: &str, member: &str) -> Result<Vec<Value>, String> {
+    let Value::Object(mut doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
+        return Err("the recording must be an object".into());
+    };
+    checked_head(&doc)?;
+    match doc.remove(member) {
+        Some(Value::Array(rows)) => Ok(rows),
+        _ => Err(format!("{member} must be a row array")),
+    }
+}
+
+pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
+    let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
+        return Err("the recording must be an object".into());
+    };
+    let (head, _) = checked_head(&doc)?;
+    let Some(Value::Object(blobs)) = head.get("blobs") else {
+        return Err("recorded.blobs must be an object".into());
+    };
+    blobs
+        .iter()
+        .map(|(name, id)| {
+            let path = name
+                .to_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("expected a nonempty blob path")?;
+            if let Value::String(id) = id
+                && let Some(id) = id.to_str()
+                && id.len() == 40
+                && crate::git::is_object_id(id)
+            {
+                Ok((path.to_owned(), id.to_owned()))
+            } else {
+                Err(format!(
+                    "recorded.blobs[{path}] must be a SHA-1 Git object id"
+                ))
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn recorded_blobs_pair_distinct_paths_with_full_lowercase_object_ids() {
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let doc = |map: &str| {
+        format!(
+            r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{map}}}}}"#
+        )
+    };
+    let map = format!(r#"{{"b":"{ID}","a":"{ID}"}}"#);
+    assert_eq!(
+        blobs(&doc(&map)).unwrap(),
+        [("b".into(), ID.into()), ("a".into(), ID.into())]
+    );
+    assert_eq!(
+        blobs(&doc(&map).replace("blobs", "other")).unwrap_err(),
+        "recorded.blobs must be an object"
+    );
+    assert!(blobs(&doc("[]")).is_err());
+    assert!(blobs(&doc(&map.replace(r#""b""#, r#""a""#))).is_err());
+    assert!(blobs(&doc(&map.replace(r#""b""#, r#""""#))).is_err());
+    assert!(blobs(&doc(r#"{"a":true}"#)).is_err());
+    for invalid in [
+        "a".repeat(39),
+        "0".repeat(64),
+        "A".repeat(40),
+        "g".repeat(40),
+    ] {
+        assert!(blobs(&doc(&map.replace(ID, &invalid))).is_err());
+    }
+}
+
+#[test]
+fn model_blob_lists_require_all_four_header_fields() {
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let doc = format!(
+        r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{{"model.qnt":"{ID}"}}}}}}"#
+    );
+    assert_eq!(blobs(&doc).unwrap(), [("model.qnt".into(), ID.into())]);
+    for key in ["commit", "blob", "python", "command"] {
+        let missing = doc.replace(&format!(r#""{key}":"#), r#""other":"#);
+        assert_eq!(
+            blobs(&missing).unwrap_err(),
+            format!("recorded.{key} must be nonempty text")
+        );
+    }
 }
 
 #[test]
