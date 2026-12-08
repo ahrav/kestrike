@@ -1,3 +1,4 @@
+use super::held::{Held, held};
 use super::lane::{Case, Error};
 use super::role::{Execution, Halt};
 use super::supervise::{Ended, Start};
@@ -14,7 +15,10 @@ impl Execution<'_> {
     /// `supervised_case` returns `Ok(None)` if it reads a recorded signal after appending `start`
     /// and before calling `lane.supervise`. An append failure or a supervision refusal returns `Err`.
     /// For a started case, `Ok(Some(status))` carries the exit code or negated signal of an exit,
-    /// `None` for a close, and the leader's status behind a kill.
+    /// `None` for a close, and the leader's status behind a kill. Where the entry holds `stop`,
+    /// `reaped` records the wait status of an ended leader, including one that a held group keeps
+    /// unreaped. `supervised_case` removes the group's marker when every post-start step succeeds
+    /// and the lane holds no row for the group.
     #[expect(clippy::too_many_arguments)]
     pub(super) fn supervised_case(
         &mut self,
@@ -90,20 +94,25 @@ impl Execution<'_> {
                 lane.kill(case, entry, &mut supervised, controller.as_ref(), seconds)
             }
             Ok(Ended::Dumped(_)) => (None, Ok(())),
-            Err(error) => (None, Err(Error::Panicked(Text::from(error.to_string())))),
+            Err(error) => (None, Err(Error::refused(Text::from(error.to_string())))),
         };
         let ended = lane.end(&mut supervised, entry);
+        let pid = supervised.pid();
         let reaped = supervised.reaped();
         if matches!(supervised.ended(), Ok(Ended::Kill)) && status.is_some() {
             status = reaped.or(status);
         }
+        let read = reaped.or_else(|| match held(pid) {
+            Ok(Held::Ended(status)) if ended.is_ok() => Some(status),
+            _ => None,
+        });
         if entry.get("stop").is_some()
-            && let Some(reaped) = reaped
+            && let Some(read) = read
         {
-            entry.insert("reaped", super::case::integer(i64::from(reaped)));
+            entry.insert("reaped", super::case::integer(i64::from(read)));
         }
-        let pid = supervised.pid();
-        if ended.is_ok() && lane.held().iter().all(|(group, _)| *group != pid) {
+        let passed = acted.is_ok() && ended.is_ok();
+        if passed && lane.held().iter().all(|(group, _)| *group != pid) {
             unmark_custody(&lane.directory, pid);
         }
         if let Err(error) = acted.and(ended) {

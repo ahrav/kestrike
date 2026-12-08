@@ -3,8 +3,10 @@
 //! whether the case fails the role.
 
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::entry::object;
@@ -59,7 +61,10 @@ impl Execution<'_> {
         entry: &mut Object,
     ) -> Result<(), Halt> {
         let cause = match self.rows.get_text(id) {
-            Some(Value::Object(row)) => row.get("cause").cloned().unwrap_or(Value::Null),
+            Some(Value::Object(row)) => match row.get("cause") {
+                Some(cause) => cause.clone(),
+                None => return Err(self.faulted(Text::from("KeyError: 'cause'"))),
+            },
             _ => return Err(self.faulted(text!("KeyError: ", id.repr()))),
         };
         entry.insert("registry_cause", cause);
@@ -113,9 +118,10 @@ impl Execution<'_> {
             } else {
                 -1
             };
-            entry.insert(name, integer(listed));
             counts.push(integer(listed));
         }
+        entry.insert("listed", counts[0].clone());
+        entry.insert("ignored", counts[1].clone());
         if counts
             .iter()
             .any(|count| !crate::python::equal(count, &expected))
@@ -157,20 +163,19 @@ impl Execution<'_> {
         {
             let path =
                 value_of(&environment, &evidence).unwrap_or_else(|| Text::from("/nonexistent"));
-            let opened = path.to_os().map(PathBuf::from).and_then(|path| {
-                File::open(&path)
-                    .ok()
-                    .filter(|file| file.metadata().is_ok_and(|status| status.is_file()))
-            });
-            let Some(mut file) = opened else {
-                let unrun = text!("no abrupt-death evidence named by ", &evidence);
-                entry.insert("unrun", Value::String(unrun.clone()));
-                self.fail(text!(id, " unrun: ", unrun));
-                return Ok(());
+            let mut file = match evidence_file(&path) {
+                Ok(Some(file)) => file,
+                Ok(None) => {
+                    let unrun = text!("no abrupt-death evidence named by ", &evidence);
+                    entry.insert("unrun", Value::String(unrun.clone()));
+                    self.fail(text!(id, " unrun: ", unrun));
+                    return Ok(());
+                }
+                Err(error) => return Err(self.faulted(unread(&path, &error))),
             };
             let mut bytes = Vec::new();
             if let Err(error) = std::io::Read::read_to_end(&mut file, &mut bytes) {
-                return Err(self.faulted(Text::from(error.to_string())));
+                return Err(self.faulted(unread(&path, &error)));
             }
             let digest = crate::python::hexdigest(&bytes);
             let mut named = Object::new();
@@ -277,7 +282,9 @@ impl Execution<'_> {
             Ok(checked) => checked,
             Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
         };
-        if let Some(Value::String(after)) = role.get("after") {
+        if let Some(Value::String(after)) = role.get("after")
+            && !after.is_empty()
+        {
             let wait = std::time::Duration::from_secs_f64(self.prepared.wait);
             let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
             let ack = match lane.wait_after(&checked, wait) {
@@ -421,7 +428,11 @@ impl Execution<'_> {
             .filter(|line| line.starts_with(&prefix))
             .collect();
         entry.insert("summary", names(&summary));
-        let parsed = parse_summaries(&Text::join("\n", &summary)).unwrap_or_default();
+        let parsed = match parse_summaries(&Text::join("\n", &summary)) {
+            Ok(parsed) => parsed,
+            Err(crate::selector::Error::Refused(_)) => Vec::new(),
+            Err(crate::selector::Error::Fault(fault)) => return Err(self.faulted(fault)),
+        };
         let counts = match parsed.as_slice() {
             [(_, only)] if only.lines() == 1 => Some(only),
             _ => None,
@@ -537,6 +548,40 @@ impl Execution<'_> {
 
 fn value_text(value: &Value) -> Text {
     string(value)
+}
+
+/// `evidence_file` returns `Ok(None)` if `path.to_os()` fails. Otherwise it attempts one nonblocking
+/// open, and the digest reads through the returned descriptor. `evidence_file` returns `Ok(None)`
+/// for an opened nonregular file; a nonblocking FIFO read-open completes without waiting for a
+/// writer. After an open error, `evidence_file` returns `Ok(None)` if the metadata lookup by path
+/// fails or identifies a nonregular file.
+///
+/// # Errors
+///
+/// `evidence_file` returns the open error if metadata by path identifies a regular file. After a
+/// successful open, it propagates any error reading the opened file's metadata.
+fn evidence_file(path: &Text) -> io::Result<Option<File>> {
+    let Some(path) = path.to_os().map(PathBuf::from) else {
+        return Ok(None);
+    };
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&path);
+    match opened {
+        Ok(file) => Ok(file.metadata()?.is_file().then_some(file)),
+        Err(error) if std::fs::metadata(&path).is_ok_and(|status| status.is_file()) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+fn unread(path: &Text, error: &io::Error) -> Text {
+    text!(
+        "the evidence file ",
+        path.repr(),
+        " cannot be read: ",
+        error.to_string()
+    )
 }
 
 fn count(text: &Text, needle: &Text) -> usize {
