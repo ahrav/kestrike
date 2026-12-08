@@ -96,10 +96,10 @@ jobs:
         run: bash scripts/ci-scan-weakened-tests.sh --base "$SCAN_BASE"
       # The range of a pull request is its test merge, judged against its first
       # parent; the range of a push is the commits the push adds to `main`.
+      # On any other event the range starts at `origin/main`.
       - name: Python rise
-        if: github.event_name == 'pull_request' || github.event_name == 'push'
         env:
-          RISE_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          RISE_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
           RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
         run: bash scripts/tool.sh python-rise --base "$RISE_BASE"
 

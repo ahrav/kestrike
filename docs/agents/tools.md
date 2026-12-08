@@ -981,7 +981,8 @@ row files' place, their form and the line count once, and the case reads the che
 The job `comment-policy` of `.github/workflows/agent-checks.yml` runs the tool in its step
 `Python rise`: on a pull request with `HEAD^1` as the base, the first parent of the test merge, so the
 range is that one merge and holds the pull request's net change; on a push to `main` with the commit
-before the push as the base, so each commit the push adds to the first-parent line is judged. Two
+before the push as the base, so each commit the push adds to the first-parent line is judged; on any
+other event with `origin/main` as the base. Two
 kinds of change get no run of the step: a pull request from a fork, which the job's condition leaves
 out, and a push to `main` whose run GitHub replaces while it waits behind a running one of the
 workflow's concurrency group, since the run of the later push starts at its own base. The landing gate

@@ -499,12 +499,12 @@ fn the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the
 }
 
 /// The step's text in `.github/workflows/agent-checks.yml`: its range on a pull request is the
-/// test merge against its first parent, and on a push the commits behind the commit before it.
-const RISE_STEP: &str = "      - name: Python rise\n        if: github.event_name == \
-                         'pull_request' || github.event_name == 'push'\n        env:\n          \
+/// test merge against its first parent, on a push the commits behind the commit before it, and
+/// on any other event the commits behind `origin/main`.
+const RISE_STEP: &str = "      - name: Python rise\n        env:\n          \
                          RISE_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || \
-                         github.event.before }}\n          RUSTUP_TOOLCHAIN: ${{ env.STABLE \
-                         }}\n        run: bash scripts/tool.sh python-rise --base \
+                         github.event.before || 'origin/main' }}\n          RUSTUP_TOOLCHAIN: \
+                         ${{ env.STABLE }}\n        run: bash scripts/tool.sh python-rise --base \
                          \"$RISE_BASE\"\n";
 
 #[test]
