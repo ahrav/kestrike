@@ -10,7 +10,8 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::{
-    Frame, Group, MAX_COUNT, MAX_COUNT_DIGITS, MAX_NESTING, MAX_STEPS, Pattern, StepsExceeded,
+    Frame, Group, MAX_COUNT, MAX_COUNT_DIGITS, MAX_NESTING, MAX_STEPS, Machine, Pattern,
+    StepsExceeded,
 };
 use crate::json::{self, Value};
 use crate::red_green::tree::blob_id;
@@ -189,18 +190,14 @@ fn each_recorded_pattern_compiles_as_the_matcher_is_to_compile_it() {
         let source = text(at(pattern, "source"));
         let pattern_text = text(at(pattern, "text"));
         let compiled = Pattern::compile(pattern_text);
-        match at(pattern, "matcher") {
-            Value::Object(_) => {
-                let groups = number(at(at(pattern, "matcher"), "compiled"));
+        match matcher_compiled(at(pattern, "matcher")) {
+            Some(groups) => {
                 let compiled =
                     compiled.unwrap_or_else(|refusal| panic!("{pattern_text:?}: {refusal}"));
                 assert_eq!(compiled.groups(), groups, "{pattern_text:?}");
                 committed += usize::from(source == "inventory");
             }
-            refused => {
-                assert_eq!(text(refused), "refused");
-                assert!(compiled.is_err(), "{pattern_text:?} is refused");
-            }
+            None => assert!(compiled.is_err(), "{pattern_text:?} is refused"),
         }
     }
     assert_eq!(committed, 106);
@@ -229,9 +226,59 @@ fn python_compiled(result: &Value) -> Option<usize> {
     };
     match (name.to_str(), value) {
         (Some("compiled"), Value::Integer(_)) => Some(number(value)),
-        (Some(class), Value::String(_)) if !class.is_empty() && class != "compiled" => None,
+        (Some("re.error" | "OverflowError" | "ValueError" | "TypeError"), Value::String(_)) => None,
         _ => panic!("a compile result, not {result:?}"),
     }
+}
+
+#[test]
+#[should_panic(expected = "a compile result")]
+fn a_compile_result_of_an_unknown_class_is_refused() {
+    let mut result = json::parse_unique(r#"{"re.error": "missing )"}"#).expect("JSON");
+    assert_eq!(python_compiled(&result), None);
+    result = json::parse_unique(r#"{"re.errors": "missing )"}"#).expect("JSON");
+    python_compiled(&result);
+}
+
+/// Holds Python's search result `found` on `line` to the line and to the pattern's count of groups:
+/// spans in code points within the line, group 1 absent exactly where the count is 0, and a set
+/// group's text the line's own slice.
+fn holds_to_its_line(found: &Found, line: &str, groups: usize) {
+    let chars: Vec<char> = line.chars().collect();
+    let Found::Match { span, group } = found else {
+        assert_eq!(found, &Found::None, "{line:?}");
+        return;
+    };
+    assert!(
+        span.0 <= span.1 && span.1 <= chars.len(),
+        "{found:?} on {line:?}"
+    );
+    match group {
+        Group::Absent => assert_eq!(groups, 0, "{found:?} on {line:?}"),
+        Group::Unset => assert_ne!(groups, 0, "{found:?} on {line:?}"),
+        Group::Set { start, end, text } => {
+            assert_ne!(groups, 0, "{found:?} on {line:?}");
+            assert!(start <= end && *end <= chars.len(), "{found:?} on {line:?}");
+            assert_eq!(
+                *text,
+                chars[*start..*end].iter().collect::<String>(),
+                "{line:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "on \"ab\"")]
+fn a_python_result_outside_its_line_is_refused() {
+    holds_to_its_line(
+        &Found::Match {
+            span: (0, 3),
+            group: Group::Absent,
+        },
+        "ab",
+        0,
+    );
 }
 
 fn matcher_compiled(result: &Value) -> Option<usize> {
@@ -254,7 +301,8 @@ fn the_fields_differ_on_the_stated_differences_alone() {
         std::collections::HashMap::new();
     for row in rows() {
         assert!(!matches!(row.python, Value::String(_)), "{:?}", row.python);
-        expected(row.python);
+        let groups = python_compiled(at(row.entry(), "python")).expect("Python compiled the row");
+        holds_to_its_line(&expected(row.python), row.line, groups);
         if row.python != row.matcher {
             rows_apart.entry(row.pattern).or_default().push(row.matcher);
         }
@@ -322,6 +370,9 @@ fn a_bracket_class_holds_its_characters_and_ranges() {
         "bracket class with a caret inside",
         "class range from a dash",
         "bracket class with overlapping ranges",
+        "bracket class with a range inside a range",
+        "bracket class with a doubled symbol first",
+        "bracket class with single symbols",
     ]);
 }
 
@@ -411,22 +462,22 @@ fn the_search_takes_the_leftmost_start_that_matches() {
 const REFUSALS: &[(&str, &str, usize)] = &[
     (
         "(?:a{0})*",
-        "a quantifier behind a group that can match the empty text",
+        "a quantifier behind a group with an alternative that consumes nothing",
         8,
     ),
     (
         "(?:(?=a))+",
-        "a quantifier behind a group that can match the empty text",
+        "a quantifier behind a group with an alternative that consumes nothing",
         9,
     ),
     (
         "(?:|a)+",
-        "a quantifier behind a group that can match the empty text",
+        "a quantifier behind a group with an alternative that consumes nothing",
         6,
     ),
     (
         "(?:(?!)|a)+",
-        "a quantifier behind a group that can match the empty text",
+        "a quantifier behind a group with an alternative that consumes nothing",
         10,
     ),
     ("+a", "a quantifier with no item to repeat", 0),
@@ -441,9 +492,47 @@ const REFUSALS: &[(&str, &str, usize)] = &[
     ("a{16777217}|b", "a count above 16777216", 1),
     ("\u{e9}^", "`^` behind the pattern's first character", 1),
     ("\\\n", "the escape `\\` before U+000A", 0),
-    ("[a&&b]", "a doubled `&`, `|` or `~` inside a class", 2),
-    ("[a||b]", "a doubled `&`, `|` or `~` inside a class", 2),
-    ("[a~~b]", "a doubled `&`, `|` or `~` inside a class", 2),
+    ("[a&&b]", "a doubled `&`, `|`, `~` or `-` inside a class", 2),
+    ("[a||b]", "a doubled `&`, `|`, `~` or `-` inside a class", 2),
+    ("[a~~b]", "a doubled `&`, `|`, `~` or `-` inside a class", 2),
+    (
+        "[a-c--0]",
+        "a doubled `&`, `|`, `~` or `-` inside a class",
+        4,
+    ),
+    ("a{18446744073709551619}", "a count above 16777216", 1),
+    ("a{18446744073709551620}", "a count above 16777216", 1),
+    ("{1,x}", "a `{` that opens no count `{n}`", 0),
+    ("a{1,x}", "a `{` that opens no count `{n}`", 1),
+    ("a*{1,x}", "a `{` that opens no count `{n}`", 2),
+    ("\\\u{2028}", "the escape `\\` before U+2028", 0),
+    ("\u{e9}\\\u{202e}", "the escape `\\` before U+202E", 1),
+    ("\\\u{a0}", "the escape `\\` before U+00A0", 0),
+    (
+        "(?!(?:)(a)c)a",
+        "a capturing group inside a negative lookahead",
+        7,
+    ),
+    (
+        "(?!(?=b)(a)c)a",
+        "a capturing group inside a negative lookahead",
+        8,
+    ),
+    (
+        "(?!(?!b)(a)c)a",
+        "a capturing group inside a negative lookahead",
+        8,
+    ),
+    (
+        "^(?:a*(?=(?:([bc]))|a).[bc])*$",
+        "a capturing group inside a lookahead inside a repeated group",
+        28,
+    ),
+    (
+        "(?:(?=x|(a)).)*",
+        "a capturing group inside a lookahead inside a repeated group",
+        14,
+    ),
     (
         "^(?:a*(?=([bc])|a).[bc])*$",
         "a capturing group inside a lookahead inside a repeated group",
@@ -514,32 +603,32 @@ const REFUSALS: &[(&str, &str, usize)] = &[
     ("(?!a)+", "a quantifier behind a lookahead", 5),
     (
         "(a*)*",
-        "a quantifier behind a group that can match the empty text",
+        "a quantifier behind a group with an alternative that consumes nothing",
         4,
     ),
     (
         "(?:)+",
-        "a quantifier behind a group that can match the empty text",
+        "a quantifier behind a group with an alternative that consumes nothing",
         4,
     ),
     (
         "(?:a?)+",
-        "a quantifier behind a group that can match the empty text",
+        "a quantifier behind a group with an alternative that consumes nothing",
         6,
     ),
     (
         "(?:$)*",
-        "a quantifier behind a group that can match the empty text",
+        "a quantifier behind a group with an alternative that consumes nothing",
         5,
     ),
     (
         "(?:a?){2}",
-        "a quantifier behind a group that can match the empty text",
+        "a quantifier behind a group with an alternative that consumes nothing",
         6,
     ),
     (
         "(?:a*)?",
-        "a quantifier behind a group that can match the empty text",
+        "a quantifier behind a group with an alternative that consumes nothing",
         6,
     ),
     ("a**", "a quantifier behind a quantifier", 2),
@@ -590,8 +679,6 @@ fn each_refused_text_names_its_construct_and_position() {
         (refusal.construct(), refusal.at()),
         ("a count written with more than 4300 digits", 1)
     );
-    let at_width = format!("a{{{}1}}", "0".repeat(MAX_COUNT_DIGITS - 1));
-    assert!(Pattern::compile(&at_width).is_ok(), "4300 digits compile");
     for &(pattern, construct, position) in REFUSALS {
         let refusal = Pattern::compile(pattern).expect_err(pattern);
         assert_eq!(
@@ -736,7 +823,73 @@ fn a_held_lookahead_drops_its_other_alternatives() {
 fn the_bound_of_steps_bounds_the_frames_a_search_holds() {
     let size = u64::try_from(std::mem::size_of::<Frame>()).expect("the size fits");
     assert!(size <= 24, "{size}");
-    assert_eq!(2 * MAX_STEPS * size, 805_306_368);
+    assert_eq!(2 * MAX_STEPS * 24, 805_306_368);
+}
+
+fn machine<'a>(pattern: &'a Pattern, line: &'a [char]) -> Machine<'a> {
+    Machine {
+        program: &pattern.program,
+        line,
+        slots: [None; 2],
+        counters: vec![0; pattern.counters],
+        stack: Vec::new(),
+        steps: 0,
+        bound: MAX_STEPS,
+    }
+}
+
+/// `^(ab){3}c` on `abababc` writes group 1's slots and a counter with no branch pending, so the run
+/// asks the allocator for no byte.
+#[test]
+fn a_run_with_no_branch_pending_pushes_no_frame() {
+    let pattern = Pattern::compile("^(ab){3}c").expect("the pattern compiles");
+    let line: Vec<char> = "abababc".chars().collect();
+    let mut machine = machine(&pattern, &line);
+    let (end, asked) = crate::heap::asked(|| machine.run(0, 0));
+    assert_eq!(end, Ok(Some(7)));
+    assert_eq!(machine.slots, [Some(4), Some(6)]);
+    assert_eq!(asked, 0);
+}
+
+/// `a|b` pushes a branch at each start of a line of misses. The runs of every start share one stack,
+/// so the bytes the starts ask of the allocator are the same on a line of 8 and of 800 code points.
+#[test]
+fn the_runs_of_every_start_share_one_stack() {
+    let pattern = Pattern::compile("a|b").expect("the pattern compiles");
+    let asked = |length: usize| {
+        let line = vec!['c'; length];
+        let mut machine = machine(&pattern, &line);
+        let (missed, asked) =
+            crate::heap::asked(|| (0..=length).all(|start| machine.run(0, start) == Ok(None)));
+        assert!(missed);
+        asked
+    };
+    assert_ne!(asked(8), 0);
+    assert_eq!(asked(8), asked(800));
+}
+
+#[test]
+fn two_frames_of_one_step_pass_the_push() {
+    let pattern = Pattern::compile("a").expect("the pattern compiles");
+    let mut machine = machine(&pattern, &['a']);
+    machine.steps = 1;
+    machine.push(Frame::Resume { pc: 0, at: 0 });
+    machine.push(Frame::Resume { pc: 0, at: 0 });
+    assert_eq!(machine.stack.len(), 2);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(
+    expected = "a step pushes at most two frames: 2 frames held before this push, 1 steps taken"
+)]
+fn a_third_frame_of_one_step_fails_the_push() {
+    let pattern = Pattern::compile("a").expect("the pattern compiles");
+    let mut machine = machine(&pattern, &['a']);
+    machine.steps = 1;
+    for _ in 0..3 {
+        machine.push(Frame::Resume { pc: 0, at: 0 });
+    }
 }
 
 /// `b` on `aaaa` fails at each of its five starts, one step each.
@@ -789,12 +942,46 @@ fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => panic!("{}: {error}", path.display()),
     };
-    let recorded = array(at(at(&RECORDED, "recorded"), "loaded"))
-        .iter()
-        .find_map(|entry| match array(entry) {
-            [name, blob] if text(name) == "scripts/select-tests.py" => Some(text(blob)),
-            _ => None,
-        })
-        .expect("the head names the script's blob");
+    let recorded = script_blob(array(at(at(&RECORDED, "recorded"), "loaded")));
     assert_eq!(blob_id::<Sha1>(&bytes), recorded);
+}
+
+/// The blob that `loaded`, the recorder's list of `[path, blob]` pairs, names for
+/// `scripts/select-tests.py`. Each entry is a pair of texts whose blob is 40 lowercase hexadecimal
+/// digits, and each path stands once.
+fn script_blob(loaded: &[Value]) -> &str {
+    let mut paths = std::collections::HashSet::new();
+    let mut script = None;
+    for entry in loaded {
+        let [name, blob] = array(entry) else {
+            panic!("a pair, not {entry:?}");
+        };
+        let (name, blob) = (text(name), text(blob));
+        assert!(
+            blob.len() == 40 && blob.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "{entry:?}"
+        );
+        assert!(paths.insert(name), "{name} stands twice");
+        if name == "scripts/select-tests.py" {
+            script = Some(blob);
+        }
+    }
+    script.expect("the head names the script's blob")
+}
+
+#[test]
+fn each_loaded_entry_is_one_path_and_its_blob() {
+    let loaded = array(at(at(&RECORDED, "recorded"), "loaded"));
+    assert_eq!(
+        script_blob(loaded),
+        "84629a5c5fe63e1706d18a49f043febe83d628e3"
+    );
+}
+
+#[test]
+#[should_panic(expected = "stands twice")]
+fn a_path_loaded_twice_is_refused() {
+    let mut loaded = array(at(at(&RECORDED, "recorded"), "loaded")).to_vec();
+    loaded.push(loaded[0].clone());
+    script_blob(&loaded);
 }

@@ -5,12 +5,14 @@
 //! The grammar: `^` as the pattern's first character; `$`; a literal, which is any character but
 //! `\ ^ $ . [ ] ( ) { } | * + ?`; the escapes `\.`, `\[`, `\]`, `\{` and `\}` as literals and `\S`,
 //! `\d` and `\w` as classes; `.`; a bracket class of single characters and ranges `a-b`, with `-` as
-//! its last item a literal, where the parser rejects an initial `^`, an escape, `[`, a range ending
-//! in `-`, and a doubled `&`, `|` or `~` behind the class's first item; a capturing group `(...)`, a
+//! its last item a literal and `-` as a range's start, where the parser rejects an initial `^` or
+//! `]`, an escape, `[`, a `-` that neither opens a range nor stands last, a range ending in `-`, and
+//! a doubled `&`, `|`, `~` or `-` behind the class's first item; a capturing group `(...)`, a
 //! group `(?:...)`, a lookahead `(?=...)` and a negative lookahead `(?!...)`, inside which
 //! `Parser::group` refuses a capturing group, nested to at most [`MAX_NESTING`]; alternation `|`,
-//! with empty alternatives; and the greedy quantifiers `*`, `+`, `?` and `{n}`, with `n` at most
-//! [`MAX_COUNT`], behind a literal, an escape, `.`, a class or a group. A quantified group needs, in
+//! with empty alternatives; and the greedy quantifiers `*`, `+`, `?` and `{n}`, with `n` written in
+//! one to [`MAX_COUNT_DIGITS`] ASCII digits and at most [`MAX_COUNT`], behind a literal, an escape,
+//! `.`, a class or a group. A quantified group needs, in
 //! each alternative, an item that consumes a character each time it runs, and holds no capturing
 //! group inside a lookahead.
 //!
@@ -28,26 +30,27 @@ use std::sync::LazyLock;
 
 use crate::classes::{Class, NONSPACE};
 use crate::python::{DIGIT, WORD};
+use crate::text::Text;
 
 /// The most steps one call of [`Pattern::search`] takes over all its start positions, where a step is
-/// one instruction of the compiled pattern run at one position, a jump and the final match aside. If
-/// another step would exceed the bound, the matcher stops the search and returns [`StepsExceeded`].
-/// A step pushes at most two backtracking frames of 24 bytes each, so a search holds at most
-/// 805,306,368 bytes of frames. On the lines of the recorded rows, the patterns of the test inventory
-/// and of its self-test take at most 3,183 steps.
+/// one instruction of the compiled pattern run at one position, jumps and match instructions aside.
+/// If another step would exceed the bound, the matcher stops the search and returns
+/// [`StepsExceeded`]. A step pushes at most two backtracking frames of at most 24 bytes each, so the
+/// live frames of a search hold at most 805,306,368 bytes. On the lines of the recorded rows, the
+/// patterns of the test inventory and of its self-test take at most 3,183 steps.
 pub const MAX_STEPS: u64 = 16_777_216;
 
 /// The deepest nesting of groups and lookaheads that [`Pattern::compile`] reads. A search calls itself
 /// once for each lookahead it enters, so this bound also bounds the depth of those calls.
 pub const MAX_NESTING: usize = 32;
 
-/// The largest `n` of a count `{n}`. A repeat that runs its count takes at least `n` steps, so a count
-/// above [`MAX_STEPS`] could never complete.
+/// The largest `n` of a count `{n}`. A repeat that runs its count takes at least `2n + 2` steps, so
+/// completing a count above [`MAX_COUNT`] would take more than [`MAX_STEPS`] steps.
 pub const MAX_COUNT: u64 = MAX_STEPS;
 
-/// The maximum number of decimal digits in `{n}`, including leading zeros. Above this limit,
-/// `Pattern::compile` refuses the count whatever its value.
-pub const MAX_COUNT_DIGITS: usize = 4300;
+/// The most decimal digits of `{n}`, leading zeros included, which is Python's default limit on the
+/// digits `int` reads. Above it, `Pattern::compile` refuses the count whatever its value.
+pub const MAX_COUNT_DIGITS: usize = crate::json::MAX_INTEGER_DIGITS;
 
 static DIGITS: LazyLock<Class> = LazyLock::new(|| Class::new(&DIGIT));
 static WORDS: LazyLock<Class> = LazyLock::new(|| Class::new(&WORD));
@@ -153,17 +156,22 @@ enum Set {
 }
 
 impl Set {
-    /// Sorts `ranges` and joins each range that overlaps or adjoins the one ahead of it.
+    /// Sorts `ranges` and joins, in place, each range that overlaps or adjoins the one ahead of it.
     fn ranges(mut ranges: Vec<(char, char)>) -> Self {
         ranges.sort_unstable();
-        let mut joined: Vec<(char, char)> = Vec::with_capacity(ranges.len());
-        for (low, high) in ranges {
-            match joined.last_mut() {
+        let mut kept = 0_usize;
+        for at in 0..ranges.len() {
+            let (low, high) = ranges[at];
+            match kept.checked_sub(1).map(|last| &mut ranges[last]) {
                 Some(last) if u32::from(low) <= u32::from(last.1) + 1 => last.1 = last.1.max(high),
-                _ => joined.push((low, high)),
+                _ => {
+                    ranges[kept] = (low, high);
+                    kept += 1;
+                }
             }
         }
-        Set::Ranges(joined)
+        ranges.truncate(kept);
+        Set::Ranges(ranges)
     }
 
     fn contains(&self, c: char) -> bool {
@@ -275,7 +283,8 @@ impl Pattern {
     /// that found no match: an anchored search tries position 0 alone, and an unanchored one tries
     /// every position through the line's end. One call copies the line as code points, four bytes
     /// each, before its first step, so its time and memory grow with the line beside the bound of
-    /// steps.
+    /// steps. An allocation that fails during a search (the line's copy, the counters, the stack of
+    /// frames or group 1's text) ends the process, below the bound of steps as well.
     pub fn search(&self, line: &str) -> Result<Option<Match>, StepsExceeded> {
         self.search_within(line, MAX_STEPS).map(|(found, _)| found)
     }
@@ -381,10 +390,10 @@ impl Parser {
             '(' => self.group(at, depth),
             '\\' => self.escape(at),
             '*' | '+' | '?' => Err(self.refusal(at, "a quantifier with no item to repeat")),
-            '{' if self.count(at)?.is_some() => {
+            '{' => {
+                self.count(at)?;
                 Err(self.refusal(at, "a quantifier with no item to repeat"))
             }
-            '{' => Err(self.refusal(at, "a `{` that opens no count `{n}`")),
             ']' => Err(self.refusal(at, "a `]` outside a class")),
             '}' => Err(self.refusal(at, "a `}` that closes no count")),
             c => Ok(Node::Test(Test::Char(c))),
@@ -398,10 +407,11 @@ impl Parser {
             Some('d') => Ok(Node::Test(Test::Set(Set::Digit))),
             Some('w') => Ok(Node::Test(Test::Set(Set::Word))),
             Some('S') => Ok(Node::Test(Test::Set(Set::NonSpace))),
-            Some(c) if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => Err(self.refusal(
-                at,
-                &format!("the escape `\\` before U+{:04X}", u32::from(c)),
-            )),
+            Some(c) if !Text::from(&*c.encode_utf8(&mut [0; 4])).is_printable() => Err(self
+                .refusal(
+                    at,
+                    &format!("the escape `\\` before U+{:04X}", u32::from(c)),
+                )),
             Some(c) => Err(self.refusal(at, &format!("the escape `\\{c}`"))),
         }
     }
@@ -424,8 +434,8 @@ impl Parser {
                 ']' => return Ok(Node::Test(Test::Set(Set::ranges(ranges)))),
                 '\\' => return Err(self.refusal(here, "an escape inside a class")),
                 '[' => return Err(self.refusal(here, "a `[` inside a class")),
-                '&' | '|' | '~' if !ranges.is_empty() && self.peek() == Some(low) => {
-                    return Err(self.refusal(here, "a doubled `&`, `|` or `~` inside a class"));
+                '&' | '|' | '~' | '-' if !ranges.is_empty() && self.peek() == Some(low) => {
+                    return Err(self.refusal(here, "a doubled `&`, `|`, `~` or `-` inside a class"));
                 }
                 _ if self.peek() == Some('-')
                     && !matches!(self.chars.get(self.at + 1), None | Some(']')) =>
@@ -510,10 +520,10 @@ impl Parser {
             Some('*') => (Quantifier::Star, 1),
             Some('+') => (Quantifier::Plus, 1),
             Some('?') => (Quantifier::Optional, 1),
-            Some('{') => match self.count(at)? {
-                Some((times, width)) => (Quantifier::Count(times), width),
-                None => return Ok(item),
-            },
+            Some('{') => {
+                let (times, width) = self.count(at)?;
+                (Quantifier::Count(times), width)
+            }
             _ => return Ok(item),
         };
         match item {
@@ -530,7 +540,7 @@ impl Parser {
             _ if nullable(&item) => {
                 return Err(self.refusal(
                     at,
-                    "a quantifier behind a group that can match the empty text",
+                    "a quantifier behind a group with an alternative that consumes nothing",
                 ));
             }
             _ => {}
@@ -539,7 +549,8 @@ impl Parser {
         match self.peek() {
             Some('?') => Err(self.refusal(self.at, "a lazy quantifier")),
             Some('*' | '+') => Err(self.refusal(self.at, "a quantifier behind a quantifier")),
-            Some('{') if self.count(self.at)?.is_some() => {
+            Some('{') => {
+                self.count(self.at)?;
                 Err(self.refusal(self.at, "a quantifier behind a quantifier"))
             }
             _ => Ok(Node::Repeat {
@@ -549,9 +560,9 @@ impl Parser {
         }
     }
 
-    /// The count `{n}` whose `{` stands at `at`, with its width in characters, or `None` where the
-    /// text there is no count.
-    fn count(&self, at: usize) -> Result<Option<(u64, usize)>, GrammarRefusal> {
+    /// The count `{n}` whose `{` stands at `at`, with its width in characters. A `{` that opens
+    /// neither a count nor a range `{m,n}` is refused as one that opens no count.
+    fn count(&self, at: usize) -> Result<(u64, usize), GrammarRefusal> {
         let digits = &self.chars[at + 1..];
         let width = digits.iter().take_while(|c| c.is_ascii_digit()).count();
         match digits.get(width) {
@@ -562,8 +573,15 @@ impl Parser {
                 ));
             }
             Some('}') if width > 0 => {}
-            Some(',') => return Err(self.refusal(at, "a count range `{m,n}`")),
-            _ => return Ok(None),
+            Some(',') => {
+                let high = &digits[width + 1..];
+                let high_width = high.iter().take_while(|c| c.is_ascii_digit()).count();
+                if high.get(high_width) == Some(&'}') {
+                    return Err(self.refusal(at, "a count range `{m,n}`"));
+                }
+                return Err(self.refusal(at, "a `{` that opens no count `{n}`"));
+            }
+            _ => return Err(self.refusal(at, "a `{` that opens no count `{n}`")),
         }
         let times = digits[..width].iter().fold(0_u64, |times, c| {
             times
@@ -573,7 +591,7 @@ impl Parser {
         if times > MAX_COUNT {
             return Err(self.refusal(at, &format!("a count above {MAX_COUNT}")));
         }
-        Ok(Some((times, width + 2)))
+        Ok((times, width + 2))
     }
 }
 
@@ -744,17 +762,15 @@ impl Machine<'_> {
     fn run(&mut self, mut pc: usize, mut at: usize) -> Result<Option<usize>, StepsExceeded> {
         let program = self.program;
         let base = self.stack.len();
-        let mut resumes = 0_usize;
         let end = loop {
-            let held = match &program[pc] {
-                Op::Test(test) => {
-                    self.step()?;
-                    self.test(test, &mut at)
-                }
+            let op = &program[pc];
+            if !matches!(op, Op::Jump(_) | Op::Match) {
+                self.step()?;
+            }
+            let held = match op {
+                Op::Test(test) => self.test(test, &mut at),
                 Op::Split(first, second) => {
-                    self.step()?;
                     self.push(Frame::Resume { pc: *second, at });
-                    resumes += 1;
                     pc = *first;
                     continue;
                 }
@@ -763,13 +779,11 @@ impl Machine<'_> {
                     continue;
                 }
                 Op::Save(slot) => {
-                    self.step()?;
-                    self.write_slot(resumes, *slot, Some(at));
+                    self.write_slot(base, *slot, Some(at));
                     true
                 }
                 Op::CountStart(counter) => {
-                    self.step()?;
-                    self.write_counter(resumes, *counter, 0);
+                    self.write_counter(base, *counter, 0);
                     true
                 }
                 Op::Count {
@@ -777,27 +791,25 @@ impl Machine<'_> {
                     times,
                     exit,
                 } => {
-                    self.step()?;
                     let count = self.counters[*counter];
                     if count == *times {
                         pc = *exit;
                         continue;
                     }
-                    self.write_counter(resumes, *counter, count + 1);
+                    self.write_counter(base, *counter, count + 1);
                     true
                 }
-                // A nested run returns at `Op::Match` with its slot changes intact. For a held
-                // positive lookahead, `write_slot` records the old value of each slot it changed on
-                // this run's stack while `resumes` is above 0.
+                // A nested run returns at `Op::Match` with its slot changes intact. When the body
+                // matches, `write_slot` writes those changes again under this run's undo rule; a
+                // negative lookahead's capture-free body leaves the slots as they were.
                 Op::Look { negative, next } => {
-                    self.step()?;
                     let before = self.slots;
                     let found = self.run(pc + 1, at)?.is_some();
                     let after = self.slots;
                     self.slots = before;
-                    if found && !*negative {
+                    if found {
                         for (slot, value) in after.into_iter().enumerate() {
-                            self.write_slot(resumes, slot, value);
+                            self.write_slot(base, slot, value);
                         }
                     }
                     if found != *negative {
@@ -815,7 +827,6 @@ impl Machine<'_> {
             let Some((resumed, from)) = self.backtrack(base) else {
                 break None;
             };
-            resumes -= 1;
             pc = resumed;
             at = from;
         };
@@ -836,17 +847,17 @@ impl Machine<'_> {
         None
     }
 
-    fn write_slot(&mut self, resumes: usize, slot: usize, value: Option<usize>) {
+    fn write_slot(&mut self, base: usize, slot: usize, value: Option<usize>) {
         let old = self.slots[slot];
-        if resumes > 0 && old != value {
+        if self.stack.len() > base && old != value {
             self.push(Frame::Slot { slot, old });
         }
         self.slots[slot] = value;
     }
 
-    fn write_counter(&mut self, resumes: usize, counter: usize, value: u64) {
+    fn write_counter(&mut self, base: usize, counter: usize, value: u64) {
         let old = self.counters[counter];
-        if resumes > 0 && old != value {
+        if self.stack.len() > base && old != value {
             self.push(Frame::Counter { counter, old });
         }
         self.counters[counter] = value;
@@ -855,7 +866,9 @@ impl Machine<'_> {
     fn push(&mut self, frame: Frame) {
         debug_assert!(
             u64::try_from(self.stack.len()).is_ok_and(|held| held < 2 * self.steps),
-            "a step pushes at most two frames"
+            "a step pushes at most two frames: {} frames held before this push, {} steps taken",
+            self.stack.len(),
+            self.steps
         );
         self.stack.push(frame);
     }
