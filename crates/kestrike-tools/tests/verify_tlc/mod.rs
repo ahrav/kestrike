@@ -154,6 +154,15 @@ fn builder(fixture: &Fixture, label: &str, tool: Option<&str>, body: &str) -> Pa
 /// The child's standard output and standard error are pipes. [`bounded`] runs the child in a process
 /// group of its own and stops that group past [`VERIFIER_WITHIN`].
 fn credit(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Ran {
+    let output = bounded(credit_command(fixture, label, bin), VERIFIER_WITHIN);
+    Ran {
+        code: output.status.code(),
+        stdout: output.stdout,
+        stderr: output.stderr,
+    }
+}
+
+fn credit_command(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Command {
     let temp = fixture.scratch(&format!("tmp-{label}"));
     made(&temp);
     let receipt = fixture.evidence.join("receipt.json");
@@ -183,12 +192,7 @@ fn credit(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Ran {
         }
         command.env("PATH", path);
     }
-    let output = bounded(command, VERIFIER_WITHIN);
-    Ran {
-        code: output.status.code(),
-        stdout: output.stdout,
-        stderr: output.stderr,
-    }
+    command
 }
 
 fn tlc_records() -> Vec<String> {
@@ -262,6 +266,70 @@ fn a_failed_build_of_the_tool_is_the_verifier_s_crash() {
         crash(&ran),
         format!("Crash: the tools binary is not built: {line}")
     );
+}
+
+/// `stopped` starts the verifier on a stand-in build that writes its process id and sleeps 8
+/// seconds, waits for the id, sends `number` to the verifier it holds unreaped, reaps it, and
+/// returns whether the stand-in's process stands then.
+fn stopped(number: libc::c_int) -> bool {
+    let fixture = judged_scheduled();
+    let label = format!("stopped-{number}");
+    let marker = fixture.scratch(&format!("{label}.pid"));
+    let bin = builder(
+        &fixture,
+        &label,
+        None,
+        &format!("echo $$ > {}\nexec sleep 8", shell_word(&marker)),
+    );
+    let mut command = credit_command(&fixture, &label, Some(&bin));
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::restart::waitable().unwrap_or_else(|reason| panic!("no verifier starts: {reason}"));
+    let mut child = command.spawn().expect("the verifier starts");
+    let deadline = std::time::Instant::now() + VERIFIER_WITHIN;
+    let pid = loop {
+        if let Some(pid) = fs::read_to_string(&marker)
+            .ok()
+            .and_then(|text| text.trim().parse::<libc::pid_t>().ok())
+        {
+            break pid;
+        }
+        if std::time::Instant::now() >= deadline || child.try_wait().ok().flatten().is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the stand-in build writes no process id");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let verifier = libc::pid_t::try_from(child.id()).expect("a process id");
+    // SAFETY: `verifier` is the id of `child`, which this process holds unreaped.
+    assert_eq!(
+        unsafe { libc::kill(verifier, number) },
+        0,
+        "the signal is sent"
+    );
+    child.wait().expect("the verifier is reaped");
+    // SAFETY: a signal of 0 checks that `pid` names a process and sends nothing.
+    let standing = unsafe { libc::kill(pid, 0) } == 0;
+    while std::time::Instant::now() < deadline
+        // SAFETY: a signal of 0 checks that `pid` names a process and sends nothing.
+        && unsafe { libc::kill(pid, 0) } == 0
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    standing
+}
+
+/// A verifier handling SIGTERM or SIGINT during a build kills the build's process group and reaps
+/// the launcher, so the stand-in is gone once the verifier is; the control arm ends the verifier by
+/// SIGKILL, which no handler sees, and finds the stand-in standing.
+#[test]
+fn a_verifier_ended_by_sigterm_or_sigint_stops_its_build_and_one_killed_leaves_it() {
+    assert!(!stopped(libc::SIGTERM), "SIGTERM");
+    assert!(!stopped(libc::SIGINT), "SIGINT");
+    assert!(stopped(libc::SIGKILL), "SIGKILL");
 }
 
 #[test]

@@ -603,12 +603,32 @@ def scan_tool_binary():
         atexit.register(lambda maker=os.getpid(): os.getpid() == maker and shutil.rmtree(built, ignore_errors=True))
         with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "judge-tlc",
                                                                 "-h"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
-            group = done.pid
+            group, maker = done.pid, os.getpid()
+
+            def stop():
+                if os.getpid() == maker and done.poll() is None:
+                    os.killpg(group, signal.SIGKILL)
+                    try:
+                        done.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        pass
+
+            def ended(number, frame):
+                stop()
+                signal.signal(number, held[number])
+                os.kill(os.getpid(), number)
+
+            atexit.register(stop)
+            held = {number: signal.signal(number, ended) or signal.SIG_DFL for number in (signal.SIGTERM, signal.SIGINT)
+                    if signal.getsignal(number) is not signal.SIG_IGN}
             try:
                 done.wait(timeout=getattr(scan_tool_binary, "seconds", 900))
             except subprocess.TimeoutExpired:
                 os.killpg(group, signal.SIGKILL)
                 done.wait()
+            finally:
+                for number, prior in held.items():
+                    signal.signal(number, prior)
             log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
             tail = log.read()
         binary = next(built.glob("*/debug/kestrike-tools"), None)
