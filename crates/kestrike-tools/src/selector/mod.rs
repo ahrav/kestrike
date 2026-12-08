@@ -1,18 +1,22 @@
-//! The selector returns an input file's text, a `--list` listing's targets with their test names, a
-//! libtest run's summary counts and case names, the ignore registry's rows by key, the policy gaps of its
-//! `flaky-quarantine` rows on a given [`Day`], and the judgment of an `--ignored` listing's tests against
-//! the rows, or an error: a refusal with its code and reason, or a fault with its sentence.
+//! The selector returns an input file's text, a `--list` listing's targets with their test names, and a
+//! libtest run's summary counts and case names, or a refusal with its code and reason, and the reasons
+//! the fleet catalog's run lines disagree with their row. It returns the ignore registry's rows by key,
+//! the policy gaps of its `flaky-quarantine` rows on a given [`Day`], and the judgment of an `--ignored`
+//! listing's tests against the rows, or an error: a refusal with its code and reason, or a fault with
+//! its sentence.
 //!
 //! [`read`] reads one file, and [`load_registry`] reads the registry's file through [`read`]. Each other
 //! function computes its result from its arguments alone.
 
 mod day;
+mod fleet_scenarios;
 mod input;
 mod listing;
 mod registry;
 mod summaries;
 
 pub use day::Day;
+pub use fleet_scenarios::judge_fleet_scenarios;
 pub use input::{READ_BYTES, read};
 pub use listing::parse_listing;
 pub use registry::{
