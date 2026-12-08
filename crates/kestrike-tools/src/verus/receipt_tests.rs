@@ -324,6 +324,35 @@ fn an_input_or_a_report_the_judge_cannot_use_exits_2_without_a_report() {
     assert!(document(&report, "receipt.json").is_none());
 }
 
+/// A link planted at `report.json` or at `receipt.json` ends `judge` with exit 2 and the writer's
+/// refusal, and the link and the file it names stay as they were.
+#[test]
+fn a_judge_output_through_a_link_is_refused_by_the_writer_and_leaves_the_target() {
+    for name in ["report.json", "receipt.json"] {
+        let placed = placed(row("credit-complete-run"));
+        let target = placed.evidence().join("kept.target");
+        fs::write(&target, "kept\n").expect("the target is written");
+        std::os::unix::fs::symlink(&target, placed.evidence().join(name))
+            .expect("the link is made");
+        let args = ["judge", "--evidence", "{evidence}", "--revision", "r"];
+        let ended = ran(&placed, &args, &Environ::new());
+        assert_eq!(ended.exit, 2, "{name}: {}", ended.stderr);
+        assert!(
+            ended
+                .stderr
+                .contains("names an existing entry that is not a regular file"),
+            "{name}: {}",
+            ended.stderr
+        );
+        assert_eq!(
+            fs::read_to_string(&target).expect("the target reads"),
+            "kept\n"
+        );
+        let link = fs::symlink_metadata(placed.evidence().join(name)).expect("the link stands");
+        assert!(link.file_type().is_symlink(), "{name}");
+    }
+}
+
 /// Without `--revision`, `judge` takes the commit `HEAD` names under the top, and null where the top is
 /// no repository.
 #[test]

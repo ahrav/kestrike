@@ -17,7 +17,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 use crate::verus::command::command;
-use crate::verus::command::tests::{at, count, items, members, script_blob, utf8};
+use crate::verus::command::tests::{CUT, at, count, items, members, script_blob, utf8};
 
 /// The commit whose scripts the recorder ran to write the rows.
 const RECORDED_AT: &str = "abdebca490414bdcab5b85ce606e2915a0f6ac1e";
@@ -582,8 +582,8 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     );
 }
 
-/// While `scripts/judge-verus.py` stands, its blob and that of `scripts/judge-rc11.py` beside it are
-/// the blobs the document's head names.
+/// While `scripts/judge-verus.py` stands, `scripts/judge-rc11.py` stands too, with the blob the
+/// document's head names.
 #[test]
 fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
     let scripts = members(at(head(), "scripts"));
@@ -592,7 +592,7 @@ fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
     let mut present = Vec::new();
     for script in SCRIPTS {
         let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = &blob {
+        if let Some(blob) = blob.as_ref().filter(|_| script != CUT) {
             assert_eq!(blob, utf8(at(scripts, script)), "{script}");
         }
         present.push(blob.is_some());

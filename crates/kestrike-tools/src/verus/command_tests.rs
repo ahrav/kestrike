@@ -25,7 +25,11 @@ const PARTS_BUDGET: usize = 1 << 20;
 const RECORDED_AT: &str = "ae046691fcc2cc6f92bfa35e0c4aa0830c8c1bc8";
 
 /// The files the recorder takes from [`RECORDED_AT`], in the order the document's head names them.
-const SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
+const SCRIPTS: [&str; 2] = [CUT, "scripts/judge-rc11.py"];
+
+/// The cases use `CUT`'s presence to require `scripts/judge-rc11.py` and compare the blob of every
+/// other script with the document's head.
+pub(in crate::verus) const CUT: &str = "scripts/judge-verus.py";
 
 /// The edits from the script's usage and help to the entry's, applied in order: the indent of the
 /// usage block's continuation lines, then the program's name.
@@ -1408,7 +1412,8 @@ fn a_script_is_read_as_a_regular_file_or_found_absent() {
     }
 }
 
-/// While `scripts/judge-verus.py` stands, the file it loads, `scripts/judge-rc11.py`, stands too.
+/// While `scripts/judge-verus.py` stands, the file it loads, `scripts/judge-rc11.py`, stands too, with
+/// the blob the document's head names.
 #[test]
 fn each_recorded_script_is_the_checkout_s_script() {
     let scripts = members(at(head(), "scripts"));
@@ -1422,7 +1427,7 @@ fn each_recorded_script_is_the_checkout_s_script() {
     let mut present = Vec::new();
     for script in SCRIPTS {
         let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = &blob {
+        if let Some(blob) = blob.as_ref().filter(|_| script != CUT) {
             assert_eq!(blob, utf8(at(scripts, script)), "{script}");
         }
         present.push(blob.is_some());

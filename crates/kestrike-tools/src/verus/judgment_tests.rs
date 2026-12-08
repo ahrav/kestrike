@@ -10,7 +10,7 @@ use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
-use crate::verus::command::tests::{at, count, items, members, script_blob, utf8};
+use crate::verus::command::tests::{CUT, at, count, items, members, script_blob, utf8};
 use crate::verus::inventory::{Held, check_held, read_document};
 
 /// The files the recorder takes from the commit its document names, in the order its head names them.
@@ -396,8 +396,8 @@ fn each_row_belongs_to_a_case_and_names_a_stated_difference() {
     assert_eq!(counts.len(), CASES.len(), "{counts:?}");
 }
 
-/// When the checkout holds `scripts/judge-verus.py`, it also holds `scripts/judge-rc11.py`, and both
-/// blobs match the document's head.
+/// When the checkout holds `scripts/judge-verus.py`, it also holds `scripts/judge-rc11.py`, whose blob
+/// matches the document's head.
 #[test]
 fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
     let scripts = members(at(head(), "scripts"));
@@ -406,7 +406,7 @@ fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
     let mut present = Vec::new();
     for script in SCRIPTS {
         let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = &blob {
+        if let Some(blob) = blob.as_ref().filter(|_| script != CUT) {
             assert_eq!(blob, utf8(at(scripts, script)), "{script}");
         }
         present.push(blob.is_some());

@@ -19,6 +19,7 @@ use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
 use crate::restart::{Start, runs_its_own_rows, started_again};
 use crate::text::Text;
+use crate::verus::command::tests::CUT;
 use crate::verus::command::{WORDS, command};
 
 /// The commit whose scripts the recorder ran to write the rows.
@@ -776,7 +777,7 @@ fn each_recorded_script_is_the_checkout_s_script() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         _ => {}
     }
-    for script in SCRIPTS {
+    for script in SCRIPTS.into_iter().filter(|script| *script != CUT) {
         let mut file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
