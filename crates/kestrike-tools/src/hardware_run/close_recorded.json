@@ -1,9 +1,24 @@
 {
  "recorded": {
-  "commit": "04b143d843a23450d71120aa60df7e1cd2470d64",
-  "blob": "1e353d5d2597a7036225570dbe0c15c9662eb969",
-  "python": "3.9.25",
-  "command": "python3 -I -B record.py > close_recorded.json"
+  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+  "blobs": {
+   "scripts/hardware-lane.py": "1e353d5d2597a7036225570dbe0c15c9662eb969",
+   "scripts/reproduce-test.py": "628a70ce01803ebde8059e9edd6e02b53981e88a",
+   "scripts/select-tests.py": "84629a5c5fe63e1706d18a49f043febe83d628e3"
+  },
+  "interpreter": "3.9.25",
+  "machine": "aarch64",
+  "command": "python3 -I -B close-recorder.py COMMIT CHECKOUT > close_recorded.json",
+  "in_source": {
+   "blank": "a controller of blanks alone: the script's start refuses it before a lane stands, and its close path would start the request's verb as a program",
+   "silenced": "the sentence the lane adds to an unanswered request about the controller's end",
+   "rejects": "the refusals of an ineligible close handle, a state the script's close cannot be called in",
+   "late-member": "the custody line of a member that stands after the acknowledged SIGKILL",
+   "brief-member": "the survivor row without its custody, for a member that leaves ahead of the hold",
+   "close_requested": "the rows hold the word clock, and the case gives its own clock's reading",
+   "errno": "the script's text of a start that fails is replaced by the system's text of that error"
+  },
+  "recorder": "# The recorder captures case entries and controller replies from the hardware lane at COMMIT.\n# Usage: python3 -I -B close-recorder.py COMMIT CHECKOUT > close_recorded.json\n# COMMIT selects the three scripts; CHECKOUT identifies the repository containing COMMIT.\n# The recorder copies the script blobs into a scratch directory with git --no-replace-objects cat-file\n# and loads the scripts from that directory, so the results reflect the blobs at COMMIT.\nimport argparse, hashlib, importlib.util, json, os, platform, re, signal, subprocess, sys, tempfile, time\n\nCOMMIT, CHECKOUT = sys.argv[1], sys.argv[2]\nPATHS = [\"scripts/hardware-lane.py\", \"scripts/reproduce-test.py\", \"scripts/select-tests.py\"]\n\n\ndef git(*words):\n    return subprocess.run([\"git\", \"--no-replace-objects\", \"-C\", CHECKOUT, *words], capture_output=True, check=True).stdout\n\n\nROOT = tempfile.mkdtemp(prefix=\"close-recorder-\")\nos.mkdir(os.path.join(ROOT, \"scripts\"))\nBLOBS = {}\nfor path in PATHS:\n    data = git(\"cat-file\", \"blob\", f\"{COMMIT}:{path}\")\n    BLOBS[path] = hashlib.sha1(b\"blob %d\\0\" % len(data) + data).hexdigest()\n    assert BLOBS[path] == git(\"rev-parse\", \"--verify\", f\"{COMMIT}:{path}\").decode().strip(), path\n    with open(os.path.join(ROOT, path), \"wb\") as out:\n        out.write(data)\nspec = importlib.util.spec_from_file_location(\"hardware_lane\", os.path.join(ROOT, PATHS[0]))\nlane_file = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(lane_file)\n\n# The case leads its own session and reports through the file `armed` that its SIGTERM disposition stands.\n# The survivor modes leave one group member that ignores SIGTERM alive after the leader exits.\nCASE = r'''\nimport os, signal, subprocess, sys, time\nmode, armed = sys.argv[1], sys.argv[2]\nif mode in (\"survivor\", \"natural-survivor\"):\n    subprocess.Popen([\"/bin/sh\", \"-c\", \"trap '' TERM; exec /bin/sleep 60\"], stdin=subprocess.DEVNULL,\n                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n    time.sleep(0.2)\nleave = lambda code: lambda *_: os._exit(code)\nsignal.signal(signal.SIGTERM, {\"clean\": leave(0), \"survivor\": leave(0), \"failed\": leave(7),\n                               \"slow\": signal.SIG_IGN}.get(mode, signal.SIG_DFL))\nopen(armed, \"w\").close()\nif mode.startswith(\"natural-\"):\n    os._exit(0)\ntime.sleep(60)\n'''\n\n# The controller varies its standard output and its end independently: refusal and signalled print the\n# acknowledging reply despite ending with exit status 7 and SIGKILL, respectively.\nCONTROLLER = r'''case \"$1\" in\nack) printf ' contained the::case\\n';;\nwrong) printf 'contained other';;\nnear) printf 'contained the::case extra';;\nrefusal) printf 'contained the::case'; exit 7;;\nsignalled) printf 'contained the::case'; kill -KILL $$;;\nbytes) printf 'x\\377';;\ntimeout) sleep 15;;\nesac\n'''\nwith open(os.path.join(ROOT, \"controller\"), \"w\") as out:\n    out.write(CONTROLLER)\n\n\ndef controller(mode):\n    if mode is None or mode == \"\":\n        return mode\n    if mode == \"missing\":\n        return \"/nonexistent-1826-controller\"\n    return f\"/bin/sh {ROOT}/controller {mode}\"\n\n\ndef a_lane(mode, seconds):\n    lane = lane_file.Lane.__new__(lane_file.Lane)\n    lane.args = argparse.Namespace(episode=\"e1\", profile=\"host-pair\", role=\"owner\", controller=controller(mode),\n                                   controller_seconds=seconds, custody=os.path.join(ROOT, \"custody\"))\n    lane.held, lane.receipt = [], {\"hardware\": {\"first_failure\": None}}\n    return lane\n\n\n# Row fields: the case's mode, closes_on_sigterm, whether the entry holds `ready`, the grace in seconds,\n# the controller's mode and the controller's window in seconds.\nCLOSE = {\n    \"clean\": (\"clean\", True, True, 5.0, \"ack\", 5.0),\n    \"failed\": (\"failed\", True, True, 5.0, \"ack\", 5.0),\n    \"survivor\": (\"survivor\", True, True, 5.0, None, 5.0),\n    \"slow\": (\"slow\", True, True, 0.125, \"wrong\", 5.0),\n    \"disabled\": (\"plain\", False, True, 5.0, \"ack\", 5.0),\n    \"unready\": (\"plain\", True, False, 5.0, \"ack\", 5.0),\n    \"no-controller\": (\"plain\", False, True, 5.0, None, 5.0),\n    \"empty-controller\": (\"plain\", False, True, 5.0, \"\", 5.0),\n    \"not-stopped\": (\"plain\", False, True, 5.0, \"ack\", 5.0),\n    \"wrong\": (\"plain\", False, True, 5.0, \"wrong\", 5.0),\n    \"near\": (\"plain\", False, True, 5.0, \"near\", 5.0),\n    \"nonzero\": (\"plain\", False, True, 5.0, \"refusal\", 5.0),\n    \"signalled\": (\"plain\", False, True, 5.0, \"signalled\", 5.0),\n    \"timeout\": (\"plain\", False, True, 5.0, \"timeout\", 0.1),\n    \"delivered\": (\"plain\", False, True, 5.0, \"timeout\", 5.0),\n    \"missing\": (\"plain\", False, True, 5.0, \"missing\", 5.0),\n    \"natural-survivor\": (\"natural-survivor\", False, True, 5.0, \"ack\", 5.0),\n    \"natural-clean\": (\"natural-clean\", False, True, 5.0, \"ack\", 5.0),\n}\n\n\ndef close_row(name):\n    mode, closes, ready, grace, answer, seconds = CLOSE[name]\n    lane = a_lane(answer, seconds)\n    case = {\"id\": \"the::case\", \"closes_on_sigterm\": closes, \"grace\": grace, \"restoration\": [\"repair\", None]}\n    entry = {\"id\": \"the::case\"}\n    if ready:\n        entry[\"ready\"] = None\n    armed = os.path.join(ROOT, f\"armed-{name}\")\n    process = subprocess.Popen([sys.executable, \"-I\", \"-B\", \"-c\", CASE, mode, armed], stdin=subprocess.DEVNULL,\n                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)\n    try:\n        while not os.path.exists(armed):\n            time.sleep(0.01)\n        if name == \"not-stopped\":\n            # The stand-in stop proof reports the leader as running at the end of the stop window.\n            proof, lane_file.stopped = lane_file.stopped, lambda pgid, limit: [pgid]\n        if mode.startswith(\"natural-\"):\n            process.wait()\n            lane.survivors(case, entry, process)\n        else:\n            assert lane.close(case, entry, process) is None\n        if name == \"not-stopped\":\n            lane_file.stopped = proof\n    finally:\n        try:\n            os.killpg(process.pid, signal.SIGKILL)\n        except ProcessLookupError:\n            pass\n        process.wait()\n    if \"close_requested\" in entry:\n        assert isinstance(entry[\"close_requested\"], float)\n        entry[\"close_requested\"] = \"clock\"\n    held = [custody for _, custody in lane.held]\n    assert held == ([entry[\"custody\"]] if \"custody\" in entry else []), name\n    assert lane.receipt[\"hardware\"][\"first_failure\"] is None, name\n    return json.loads(re.sub(rf\"\\b{process.pid}\\b\", \"456789\", json.dumps(entry)))\n\n\n# Row fields: the controller's mode and its window in seconds.\nASK = {\"ack\": 5.0, \"wrong\": 5.0, \"near\": 5.0, \"refusal\": 5.0, \"signalled\": 5.0, \"bytes\": 5.0, \"missing\": 5.0,\n       \"timeout\": 0.1}\n\ndocument = {\n    \"recorded\": {\n        \"commit\": git(\"rev-parse\", \"--verify\", f\"{COMMIT}^{{commit}}\").decode().strip(),\n        \"blobs\": BLOBS,\n        \"interpreter\": platform.python_version(),\n        \"machine\": platform.machine(),\n        \"command\": \"python3 -I -B close-recorder.py COMMIT CHECKOUT > close_recorded.json\",\n        \"in_source\": {\n            \"blank\": \"a controller of blanks alone: the script's start refuses it before a lane stands, and \"\n                     \"its close path would start the request's verb as a program\",\n            \"silenced\": \"the sentence the lane adds to an unanswered request about the controller's end\",\n            \"rejects\": \"the refusals of an ineligible close handle, a state the script's close cannot be called in\",\n            \"late-member\": \"the custody line of a member that stands after the acknowledged SIGKILL\",\n            \"brief-member\": \"the survivor row without its custody, for a member that leaves ahead of the hold\",\n            \"close_requested\": \"the rows hold the word clock, and the case gives its own clock's reading\",\n            \"errno\": \"the script's text of a start that fails is replaced by the system's text of that error\",\n        },\n        \"recorder\": open(__file__).read(),\n    },\n    \"close\": {name: close_row(name) for name in CLOSE},\n    \"ask\": {name: list(a_lane(name, seconds).ask(\"contain\", {})) for name, seconds in ASK.items()},\n}\njson.dump(document, sys.stdout, indent=1)\nprint()\n"
  },
  "close": {
   "clean": {
@@ -144,6 +159,28 @@
    },
    "custody": "held: process group 456789 stopped until an operator contains it"
   },
+  "empty-controller": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "no controller"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
+  },
   "not-stopped": {
    "id": "the::case",
    "ready": null,
@@ -155,6 +192,50 @@
     "answer": "not asked: the group had not stopped"
    },
    "custody": "unknown: members [456789] of process group 456789 still ran after SIGSTOP; the group is left for an operator"
+  },
+  "wrong": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "exit 0: contained other"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
+  },
+  "near": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "exit 0: contained the::case extra"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
   },
   "nonzero": {
    "id": "the::case",
@@ -175,6 +256,28 @@
     },
     "acknowledged": false,
     "answer": "exit 7: contained the::case"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
+  },
+  "signalled": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "exit -9: contained the::case"
    },
    "custody": "held: process group 456789 stopped until an operator contains it"
   },
@@ -200,6 +303,28 @@
    },
    "custody": "held: process group 456789 stopped until an operator contains it"
   },
+  "delivered": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "no answer within 5.0 s"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
+  },
   "missing": {
    "id": "the::case",
    "ready": null,
@@ -221,6 +346,31 @@
     "answer": "unavailable: [Errno 2] No such file or directory: '/nonexistent-1826-controller'"
    },
    "custody": "held: process group 456789 stopped until an operator contains it"
+  },
+  "natural-survivor": {
+   "id": "the::case",
+   "ready": null,
+   "descendants": "left running after the case exited",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": true,
+    "answer": "exit 0: contained the::case"
+   }
+  },
+  "natural-clean": {
+   "id": "the::case",
+   "ready": null
   }
  },
  "ask": {
@@ -232,8 +382,16 @@
    0,
    "contained other"
   ],
+  "near": [
+   0,
+   "contained the::case extra"
+  ],
   "refusal": [
    7,
+   "contained the::case"
+  ],
+  "signalled": [
+   -9,
    "contained the::case"
   ],
   "bytes": [
