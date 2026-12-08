@@ -197,7 +197,12 @@ fn the_standbys_cases_equal_their_rows() {
     let recorded = case_rows(&Value::Array(member("cases")));
     assert_eq!(recorded.len(), 252);
     assert_eq!(family_cases().unwrap(), recorded);
-    let listed = DISPATCH.cases(&source()).unwrap();
+    let listed: Vec<_> = DISPATCH
+        .cases(&source())
+        .unwrap()
+        .into_iter()
+        .filter(|case| case.fields().family == "standbys")
+        .collect();
     assert_eq!(listed, recorded);
     let made_rows = refusals("cases");
     assert_eq!(made_rows.len(), 6);
