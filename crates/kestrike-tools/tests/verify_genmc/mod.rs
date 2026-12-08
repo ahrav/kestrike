@@ -1,7 +1,8 @@
 //! These cases start `python3` on `scripts/verify-receipts.py` over synthetic GenMC evidence and read
 //! the one JSON report the verifier writes to its standard output. The tools binary's
-//! `judge-genmc judge` writes the evidence's report and receipt. [`bounded`] runs every start with
-//! [`LIMIT`], reads both streams through pipes and kills the started process group at the deadline.
+//! `judge-genmc judge` writes the evidence's report and receipt. [`bounded`] runs each start of the
+//! judge, the verifier and a stand-in with [`LIMIT`], reads both streams through pipes and kills the
+//! started process group at the deadline.
 //! Each verifier start unsets `GITHUB_STEP_SUMMARY`, which keeps the enclosing workflow's step summary
 //! unchanged.
 #![cfg(target_os = "linux")]
@@ -17,6 +18,7 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use kestrike_tools::genmc::case::check_line;
+use kestrike_tools::genmc::check_names;
 use kestrike_tools::genmc::identity::{pin_lines, tree};
 use kestrike_tools::json::{self, Object, Value, parse_unique};
 use kestrike_tools::python::hexdigest;
@@ -35,8 +37,9 @@ const LDD: &str =
     "#!/bin/sh\nprintf '\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n";
 
 /// `profile` lists the cases of the profile `name`: the `pr` cases and those of `name`, sorted and
-/// deduplicated.
+/// deduplicated. It panics on an invalid declared case name before any caller joins a name to a path.
 fn profile(name: &str) -> Vec<String> {
+    check_names(&EXPECTED).unwrap_or_else(|error| panic!("{error}"));
     let profiles = member(&EXPECTED, "profiles");
     let mut cases: Vec<String> = ["pr", name]
         .iter()
@@ -77,6 +80,20 @@ fn sha256(path: &Path) -> String {
 
 fn shown(path: &Path) -> &str {
     path.to_str().expect("a scratch path of UTF-8")
+}
+
+/// `patch_names` lists the sorted `.patch` names of `verification/genmc/patches`, matched on bytes
+/// before decoding.
+fn patch_names() -> Vec<String> {
+    let directory = ROOT.join("verification/genmc/patches");
+    let mut names: Vec<String> = fs::read_dir(&directory)
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
+        .map(|entry| entry.expect("the patches list").file_name())
+        .filter(|name| name.as_encoded_bytes().ends_with(b".patch"))
+        .map(|name| name.into_string().expect("a patch name of UTF-8"))
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 /// `with` copies the object `value` and sets `key` to `member`, in place where the key exists.
@@ -143,6 +160,12 @@ impl Host {
         self.dir.join("genmc-bin/ldd")
     }
 
+    fn sysroot(&self) -> PathBuf {
+        self.dir.join(format!(
+            "rust/toolchains/{NIGHTLY}-x86_64-unknown-linux-gnu"
+        ))
+    }
+
     /// `env` is the lane's environment beside the caller's: the `ldd` stand-in's directory first on
     /// `PATH`, and `STUB_LDD_LIBLLVM` set to the library path the `ldd` stand-in reports.
     fn env(&self) -> [(&'static str, OsString); 2] {
@@ -164,15 +187,8 @@ impl Host {
         compiler.insert("toolchain", text(shown(sysroot)));
         compiler.insert("sha256", text(&sha256(rustc)));
         let directory = ROOT.join("verification/genmc/patches");
-        let mut names: Vec<String> = fs::read_dir(&directory)
-            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
-            .map(|entry| entry.expect("the patches list").file_name())
-            .map(|name| name.into_string().expect("a patch name of UTF-8"))
-            .filter(|name| name.ends_with(".patch"))
-            .collect();
-        names.sort_unstable();
         let mut patches = Object::new();
-        for name in names {
+        for name in patch_names() {
             patches.insert(name.as_str(), text(&sha256(&directory.join(&name))));
         }
         let file = |path: &Path| {
@@ -209,14 +225,11 @@ impl Host {
     /// calls overwrite files at matching paths.
     fn judged(&self, profile_name: &str, outputs: &[(&str, String)]) -> PathBuf {
         let evidence = self.evidence();
-        made(&evidence);
         let (binary, std) = (self.dir.join("genmc-bin/genmc"), self.dir.join("genmc-std"));
         put(&binary, "genmc\n");
         put(&self.library(), "libLLVM\n");
         put(&std.join("src/lib.rs"), "pub use std::*;\n");
-        let sysroot = self.dir.join(format!(
-            "rust/toolchains/{NIGHTLY}-x86_64-unknown-linux-gnu"
-        ));
+        let sysroot = self.sysroot();
         let rustc = sysroot.join("bin/rustc");
         made(&sysroot.join("bin"));
         executable(&rustc, &rustc_text());
@@ -325,14 +338,12 @@ impl Host {
             "--module",
             profile_name,
             "--receipt",
-        ];
-        args.extend([
             shown(&receipt),
             "--evidence",
             shown(evidence),
             "--revision",
             REVISION,
-        ]);
+        ];
         if read_only {
             args.push("--read-only");
         }
@@ -412,11 +423,12 @@ fn aggregated(lanes: &Path, event: &str, lane: &str) -> Value {
         event,
         "--revision",
         REVISION,
+        "--run",
+        "7",
+        "--run-attempt",
+        "1",
     ];
-    let verdict = verified(
-        &[&args[..], &["--run", "7", "--run-attempt", "1"]].concat(),
-        &[],
-    );
+    let verdict = verified(&args, &[]);
     let entries = match object(&verdict.report).get("lanes") {
         Some(entries) => array(entries),
         None => panic!("the aggregate lists no lanes: {}", verdict.text),
