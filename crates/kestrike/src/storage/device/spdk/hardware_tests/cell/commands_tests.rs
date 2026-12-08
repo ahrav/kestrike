@@ -8029,12 +8029,53 @@ fn the_digest_child_marks_the_unwind_once_and_accepts_a_match_without_a_mark() {
     }
 }
 
+fn read_kept_stream(mut kept: &std::fs::File) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind, Read, Seek};
+
+    kept.rewind()?;
+    let mut bytes = Vec::new();
+    kept.take(ERR_BYTES + 1).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap() > ERR_BYTES {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!("the kept stream exceeds {ERR_BYTES} bytes"),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|why| Error::new(ErrorKind::InvalidData, why))
+}
+
+#[test]
+fn digest_capture_reads_at_most_one_byte_past_its_limit() {
+    use std::io::{Seek, Write};
+
+    let scratch = Scratch::new();
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(scratch.path().join("err"))
+        .unwrap();
+    let accepted = "x".repeat(usize::try_from(ERR_BYTES).unwrap());
+    file.write_all(accepted.as_bytes()).unwrap();
+    assert!(read_kept_stream(&file).unwrap() == accepted);
+    file.write_all(&[0xff, 0xff]).unwrap();
+    let why = read_kept_stream(&file).unwrap_err();
+    assert_eq!(
+        why.to_string(),
+        format!("the kept stream exceeds {ERR_BYTES} bytes")
+    );
+    assert_eq!(
+        file.stream_position().unwrap(),
+        ERR_BYTES + 1,
+        "read stops at the first byte over the limit"
+    );
+}
+
 fn confirmed_in_child_behind(
     case: &str,
     loaded: &str,
     behind: impl FnOnce(&Path),
 ) -> Option<(String, String, String)> {
-    use std::io::{Read, Seek};
     if let Some(marker) = std::env::var_os(DIGEST_LAUNCH) {
         let root = Path::new(&marker);
         match root.is_absolute().then(|| root.symlink_metadata()) {
@@ -8051,7 +8092,7 @@ fn confirmed_in_child_behind(
     let mut created = std::fs::OpenOptions::new();
     let created = created.read(true).write(true).create_new(true);
     let err = created.open(scratch.path().join("err")).unwrap();
-    let mut kept = err.try_clone().unwrap();
+    let kept = err.try_clone().unwrap();
     let (status, out) = child_read(
         case,
         |child| {
@@ -8060,11 +8101,7 @@ fn confirmed_in_child_behind(
         true,
     );
     behind(scratch.path());
-    let size = kept.metadata().unwrap().len();
-    assert!(size <= ERR_BYTES, "{case}: {size} bytes of error stream");
-    let mut err = String::new();
-    kept.rewind().unwrap();
-    kept.read_to_string(&mut err).unwrap();
+    let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
     assert!(status.success(), "{case}: {status}\n{err}");
     let [ended] = lines_of(&out, ENDED)[..] else {
         panic!("{case}: one {ENDED} line: {out}\n{err}")
