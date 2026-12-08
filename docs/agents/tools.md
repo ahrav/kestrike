@@ -1331,8 +1331,12 @@ The stated differences from the script the tool replaced, beside those of
 - Files and streams read as UTF-8 where the script read by the locale's encoding; `\r\n` and a lone
   `\r` read as `\n`, as the script read them. `select` prints the executable's path as its bytes.
 - A refused write names the path as a text, `--output '…'`, where the script named a `PosixPath`.
-- A number, an offset or a sum outside the signed 128-bit range, and a list of more than 65,536
-  bytes, refuse the site; a decimal literal of more than 4,300 digits names no immediate on every
+- A number, an offset or a sum outside the signed 128-bit range refuses the site, and so does a
+  register's list, a repeat or a tile of more than 65,536 bytes; the joined lists of `extr`, `ccmp`
+  and `ccmn` and a `movk` splice are built whole, as the script built them, before the write
+  checks the register's list. A list count below the signed 64-bit minimum raises `OverflowError`,
+  which ends the command with exit 1. A decimal literal of more than 4,300 digits names no
+  immediate on every
   host, and an index or arrangement count past that limit raises `ValueError` with the library's
   statement. `Mask::Immediate` sign-extends a parsed 128-bit operand. A shift of a vector immediate
   at or past its element's bits gives an empty pattern.
