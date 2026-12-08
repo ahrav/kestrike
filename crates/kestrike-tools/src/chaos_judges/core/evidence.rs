@@ -274,7 +274,8 @@ impl Evidence {
     }
 
     /// `judged_as` runs `body` with `run` as the run record and, where `status` is given, with it as the
-    /// answer of [`Evidence::status`], and then puts the read record back.
+    /// answer of [`Evidence::status`]; a call without one keeps the answer an enclosing call gave. It
+    /// restores the record when `body` returns, and the previous answer where the call gave one.
     pub fn judged_as<T>(
         &mut self,
         run: Object,
@@ -282,10 +283,12 @@ impl Evidence {
         body: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let read = std::mem::replace(&mut self.run, run);
-        self.status = status;
+        let outer = status.map(|status| self.status.replace(status));
         let result = body(self);
         self.run = read;
-        self.status = None;
+        if let Some(outer) = outer {
+            self.status = outer;
+        }
         result
     }
 }

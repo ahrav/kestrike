@@ -114,6 +114,40 @@ fn a_record_that_an_ordering_check_refuses_makes_the_run_invalid() {
 }
 
 #[test]
+fn a_status_given_by_an_enclosing_judgement_is_the_one_judged_and_stays_given() {
+    let (_run, mut evidence) = sweep("{}", "{}", "");
+    let read = evidence.status().expect("the status reads");
+    let record = evidence.run().clone();
+    let mut given = |changes: &str| {
+        let given = merged(&read, &object(changes));
+        let inside = evidence.judged_as(record.clone(), Some(given.clone()), |evidence| {
+            let decided = Validity
+                .decide(&Object::new(), &scenario(), evidence)
+                .map(|(code, _)| code)
+                .map_err(|verdict| told(&verdict));
+            (decided, evidence.status())
+        });
+        assert_eq!(
+            inside.1.map_err(|verdict| told(&verdict)),
+            Ok(given),
+            "{changes}"
+        );
+        inside.0
+    };
+    let sentence =
+        "the totals carry the flags ['no_window'], and the sweep of a valid run exits 0 with none";
+    assert_eq!(
+        given(r#"{"no_window": ["order-1"]}"#),
+        Err((INVALID, sentence.to_owned()))
+    );
+    assert_eq!(given(r#"{"note": "given"}"#), Ok(HELD));
+    assert_eq!(
+        evidence.status().map_err(|verdict| told(&verdict)),
+        Ok(read)
+    );
+}
+
+#[test]
 fn the_judge_names_the_scenarios_section() {
     assert_eq!(Validity.section(), Section::Scenarios);
 }
