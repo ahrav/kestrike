@@ -262,7 +262,9 @@ worktrees, names on standard error each one it could not remove or could not
 list, and exits 128 plus the signal number without a score. A signal that
 lands once the run has begun to write its score ends nothing: the run
 finishes with its score and its own exit. A signal the run inherited as
-ignored stays ignored. A Git command that runs when the signal arrives gets
+ignored stays ignored, and a proof rerun, which leads a session of its own,
+starts with SIGTERM at its default action, so the SIGTERM the run sends it
+stops it whatever the run inherited. A Git command that runs when the signal arrives gets
 SIGKILL and a wait of at most 10 s; a worktree add, a child's start,
 the removals of the proof's worktree and of an
 archive's target directory, and the cleanup each run whole first. A progress

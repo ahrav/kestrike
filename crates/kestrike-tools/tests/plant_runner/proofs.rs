@@ -637,7 +637,7 @@ fn a_proof_or_profile_that_no_process_takes_as_an_argument_is_rejected_before_an
 }
 
 /// A head rerun that ends by a signal (exit 4) and one whose test the listing does not name (exit 2)
-/// each leave their own proof with no verdict; the proof between them still reruns and is judged.
+/// each leave their own proof with no verdict; the proof behind both still reruns and is judged.
 #[test]
 fn a_head_rerun_that_crashes_leaves_only_its_own_proof_with_no_verdict() {
     let mut fx = Fixture::new();
@@ -658,7 +658,7 @@ fn a_head_rerun_that_crashes_leaves_only_its_own_proof_with_no_verdict() {
     fx.commit("three proofs");
     let done = fx.run(
         &["p-miss", "p-bproof", "p-third"],
-        &[("STANDIN_HEAD_PROOFS", r#"{"b::test": 4, "c::test": 2}"#)],
+        &[("STANDIN_HEAD_PROOFS", r#"{"b::test": 4, "a::test": 2}"#)],
     );
     assert_eq!(done.code, 3, "{}", done.stderr);
     fx.verdict(
@@ -667,11 +667,15 @@ fn a_head_rerun_that_crashes_leaves_only_its_own_proof_with_no_verdict() {
         "the rerun of the proof b::test exited 4; its verdict is in proof/head-0.out",
     );
     fx.verdict(
-        "p-third",
+        "p-miss",
         "no verdict",
-        "the rerun of the proof c::test exited 2; its verdict is in proof/head-2.out",
+        "the rerun of the proof a::test exited 2; its verdict is in proof/head-1.out",
     );
-    let record = fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
+    let record = fx.verdict(
+        "p-third",
+        "missed",
+        "each expected profile reached 300 runs",
+    );
     assert_eq!(shown(record.get("proof_exits")), r#"{"head":0,"plant":1}"#);
     assert_eq!(
         fx.proof_tests(|mode| mode == "base"),
