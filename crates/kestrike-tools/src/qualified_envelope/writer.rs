@@ -8,7 +8,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::python::type_name;
 use crate::text::{Text, newlines, text};
 
-use super::deadline::{FACTORS, deadline_gaps};
+use super::deadline::{deadline_gaps, factor};
 use super::host::{guest_resource_gaps, host_gaps};
 use super::measurement::{Basis, Domain};
 use super::records::{
@@ -48,6 +48,7 @@ pub enum Accel {
 }
 
 impl Accel {
+    pub(super) const ALL: [Self; 2] = [Self::Kvm, Self::Tcg];
     pub const fn name(self) -> &'static str {
         match self {
             Self::Kvm => "kvm",
@@ -56,9 +57,7 @@ impl Accel {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Kvm, Self::Tcg]
-            .into_iter()
-            .find(|accel| accel.name() == name)
+        Self::ALL.into_iter().find(|accel| accel.name() == name)
     }
 }
 
@@ -127,13 +126,7 @@ pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Resul
         Args::Qemu(_) => Domain::Qemu,
     };
     let value = read_json(measurement, "measurement")?;
-    let basis = Basis::new(&value, domain).map_err(|gaps| {
-        let gap = gaps
-            .into_iter()
-            .next()
-            .expect("a refused basis holds a gap");
-        Refusal::Sentence(text!(measurement, ": ", gap))
-    })?;
+    let basis = Basis::at(&value, domain, measurement)?;
     let mut written = match args {
         Args::Asan(args) => asan_envelope(args, top, run, &basis)?,
         Args::Qemu(args) => qemu_envelope(args, top, run, &basis, &value)?,
@@ -144,8 +137,9 @@ pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Resul
 
 /// `envelope_text` matches `json.dumps(envelope, indent=2, sort_keys=True)`. Its output ends at the
 /// final JSON token, and it renders a non-finite float as `NaN`, `Infinity` or `-Infinity`.
-pub fn envelope_text(envelope: &Value) -> String {
-    json::indented_by_nonfinite(envelope, 2)
+/// A reservation failure reaches the caller before it writes any part of the envelope.
+pub fn envelope_text(envelope: &Value) -> Result<String, json::Unfit> {
+    json::try_indented_by_nonfinite(envelope, 2)
 }
 
 /// Each domain supplies `Shared` from its run's arguments.
@@ -218,16 +212,12 @@ fn core(shared: Shared<'_>, top: &Path, run: &Run, basis: &Basis<'_>) -> Result<
 }
 
 /// `deadlines` pairs `minutes` with the deadline names in the domain's order and looks up each name
-/// in [`FACTORS`]. If [`deadline_gaps`] reports gaps, `deadlines` returns the first as
+/// in [`super::FACTORS`]. If [`deadline_gaps`] reports gaps, `deadlines` returns the first as
 /// `Refusal::Sentence`.
 fn deadlines(basis: &Basis<'_>, minutes: [&Integer; 2], top: &Path) -> Result<Value, Refusal> {
     let mut written = Object::new();
     for (name, minutes) in basis.domain().deadlines().into_iter().zip(minutes) {
-        let factor = FACTORS
-            .iter()
-            .find(|(deadline, _)| *deadline == name)
-            .map(|(_, factor)| *factor)
-            .expect("FACTORS holds a factor for each name of DEADLINES");
+        let factor = factor(name);
         written.insert(format!("{name}_minutes"), Value::Integer(minutes.clone()));
         written.insert(
             format!("{name}_factor"),
