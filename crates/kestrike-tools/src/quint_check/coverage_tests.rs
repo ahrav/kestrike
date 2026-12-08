@@ -16,7 +16,7 @@ use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest as hex;
 use crate::red_green::tree::blob_id;
-use crate::text::Text;
+use crate::text::{Text, newlines};
 
 pub(in crate::quint_check) struct Recorded {
     pub(in crate::quint_check) cases: Vec<Value>,
@@ -31,6 +31,20 @@ pub(in crate::quint_check) fn source() -> PathBuf {
 
 fn is_digest(pin: &str) -> bool {
     pin.len() == 64 && pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn copied_unmutated(cases: &[Value], name: &str, tree: &[u8]) -> bool {
+    let Ok(model) = std::str::from_utf8(tree) else {
+        return false;
+    };
+    let digest = hex(newlines(model.to_owned()).as_bytes());
+    cases.iter().map(object).any(|row| {
+        let declared = object(row.get("fields").unwrap());
+        array(declared.get("mutations").unwrap()).is_empty()
+            && array(row.get("texts").unwrap()).iter().any(|pair| {
+                matches!(array(pair), [file, copy] if text(file) == name && text(copy) == digest)
+            })
+    })
 }
 
 pub(in crate::quint_check) fn recorded(document: &str, module: &[u8], models: &[&str]) -> Recorded {
@@ -54,19 +68,25 @@ pub(in crate::quint_check) fn recorded(document: &str, module: &[u8], models: &[
         })
         .collect();
     assert_eq!(names, models, "the recording pins other models");
+    let cases = rows("cases");
     let mut held = BTreeSet::new();
     let mut passed = Vec::new();
     for (name, model) in names.into_iter().zip(&pins) {
         let digest = text(&array(model)[1]);
         assert!(is_digest(digest), "{name}: its pin is no SHA-256: {digest}");
-        if hex(&std::fs::read(source().join(name)).unwrap()) == digest {
+        let tree = std::fs::read(source().join(name)).unwrap();
+        if hex(&tree) == digest {
             held.insert(name.to_owned());
-        } else {
-            passed.push(name.to_owned());
+            continue;
         }
+        assert!(
+            !copied_unmutated(&cases, name, &tree),
+            "{name}: its pin {digest} is not the SHA-256 of the tree's model, whose text a row without mutations holds"
+        );
+        passed.push(name.to_owned());
     }
     Recorded {
-        cases: rows("cases"),
+        cases,
         refusals: rows("refusals"),
         held,
         passed,
@@ -425,4 +445,37 @@ fn a_pin_is_sixty_four_lowercase_hexadecimal_digits() {
     .unwrap_err();
     let message = refused.downcast_ref::<String>().unwrap();
     assert!(message.contains("its pin is no SHA-256"), "{message}");
+}
+
+#[test]
+fn a_well_formed_pin_of_another_model_fails_while_the_tree_holds_the_recorded_model() {
+    if !RECORDED.held.contains("coverage.qnt") {
+        println!(
+            "coverage.qnt: the tree's digest differs from the recording; the pin control is passed over"
+        );
+        return;
+    }
+    let document = include_str!("coverage_recorded.json");
+    let row = document
+        .lines()
+        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .unwrap();
+    let wrong = hex(b"model");
+    assert!(is_digest(&wrong));
+    let pinned = hex(&std::fs::read(source().join("coverage.qnt")).unwrap());
+    assert!(row.contains(&pinned) && pinned != wrong);
+    let changed = document.replacen(row, &row.replace(&pinned, &wrong), 1);
+    let refused = std::panic::catch_unwind(|| {
+        recorded(
+            &changed,
+            include_bytes!("../../../../quint/coverage_check.py"),
+            &["coverage.qnt"],
+        );
+    })
+    .unwrap_err();
+    let message = refused.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains(&format!("coverage.qnt: its pin {wrong} is not the SHA-256")),
+        "{message}"
+    );
 }
