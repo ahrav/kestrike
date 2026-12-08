@@ -15,6 +15,8 @@ mod kill;
 mod lifecycle;
 mod log;
 mod recovery;
+#[cfg(target_os = "linux")]
+mod run;
 
 #[cfg(test)]
 pub(crate) mod recorded_support;
@@ -37,3 +39,5 @@ pub use log::{
     Location, Section, ends_with, listed, outcomes, parsed, state_counts, steps, takes_step,
     uncovered,
 };
+#[cfg(target_os = "linux")]
+pub use run::{RunFailure, run_case};

@@ -1,0 +1,591 @@
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+
+use super::*;
+use crate::paths::tests::Scratch;
+use crate::tla_check::recorded_support::{case_of, named, object_of, rows, text_of, top};
+
+pub(in crate::tla_check) fn directory(path: &Path) {
+    DirBuilder::new().mode(0o700).create(path).unwrap();
+}
+
+pub(in crate::tla_check) fn java(path: &Path, script: &str) -> Environ {
+    crate::fixtures::tests::script(&path.join("java"), script);
+    vec![("PATH".into(), path.as_os_str().to_owned())]
+}
+
+pub(in crate::tla_check) fn printed_line(line: &str) -> String {
+    if let Some((name, time)) = line.split_once(" (")
+        && name.starts_with("PASS ")
+        && time
+            .strip_suffix("s)\n")
+            .and_then(|value| value.split_once('.'))
+            .is_some_and(|(whole, fraction)| {
+                !whole.is_empty()
+                    && (1..=2).contains(&fraction.len())
+                    && whole
+                        .bytes()
+                        .chain(fraction.bytes())
+                        .all(|byte| byte.is_ascii_digit())
+            })
+    {
+        format!("{name} (<seconds>s)\n")
+    } else {
+        line.to_owned()
+    }
+}
+
+pub(in crate::tla_check) fn java_pid(path: &Path) -> Option<libc::pid_t> {
+    let bytes = crate::process_support::marker(path).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?.strip_suffix('\n')?;
+    let pid = text.parse::<libc::pid_t>().ok()?;
+    (pid > 0 && pid.to_string() == text).then_some(pid)
+}
+
+pub(in crate::tla_check) fn plant_sources(root: &Path, files: &Object) {
+    assert!(files.iter().all(|(name, _)| {
+        name.to_str()
+            .is_some_and(|name| crate::paths::single(OsStr::new(name)))
+    }));
+    for (file, data) in files.iter() {
+        new_file(&root.join(file.to_str().unwrap()), text_of(data).as_bytes()).unwrap();
+    }
+}
+
+fn failure(error: &RunFailure, output: &Path) -> Object {
+    let sentence = error
+        .to_string()
+        .replace(output.to_str().unwrap(), "<output>");
+    let sentence = match sentence.split_once("tlc.log is not UTF-8 (") {
+        Some((before, behind)) => {
+            let (_, rest) = behind.split_once("); see").unwrap();
+            format!("{before}tlc.log is not UTF-8 (<decoder>); see{rest}")
+        }
+        None => sentence,
+    };
+    let mut result = Object::new();
+    result.insert("class", string(error.class()));
+    result.insert("sentence", string(sentence));
+    result
+}
+
+#[test]
+fn each_recorded_run_matches_its_result_progress_and_retained_files() {
+    let recording = rows("run_recorded.json", include_str!("run_recorded.json"));
+    assert!(!recording.is_empty());
+    for row in recording {
+        assert_eq!(row.function, "run_case");
+        let [name, replaced, script, Value::Integer(workers), files @ ..] = &row.arguments[..]
+        else {
+            panic!("a case run holds the case, stand-in, workers and optional source files");
+        };
+        let scratch = Scratch::new("tlc-run");
+        let output = scratch.0.join("output");
+        directory(&output);
+        let (case, source) = match files {
+            [files] => {
+                let source = scratch.0.join("source");
+                directory(&source);
+                plant_sources(&source, object_of(files));
+                (case_of(object_of(replaced)), source)
+            }
+            [] => (named(&[name.clone(), replaced.clone()]), top().join("tla")),
+            _ => panic!("a case run has at most one source map"),
+        };
+        let mut out = Vec::new();
+        let result = run_case(
+            &case,
+            &source,
+            &output,
+            Path::new("recording.jar"),
+            workers,
+            &java(&scratch.0, text_of(script)),
+            &mut out,
+        );
+        let result = match result {
+            Ok(mut result) => {
+                result.insert("seconds", Value::Null);
+                result
+            }
+            Err(error) => failure(&error, &output),
+        };
+        let kept = fs::read_dir(output.join(&case.name))
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let file = entry.file_name().into_string().unwrap();
+                let bytes = fs::read(entry.path()).unwrap();
+                let text = if file.ends_with(".tla") {
+                    python::hexdigest(&bytes)
+                } else {
+                    python::hex(&bytes)
+                };
+                (file, text)
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut files = Object::new();
+        for (file, text) in kept {
+            files.insert(file, string(text));
+        }
+        let mut found = Object::new();
+        found.insert("result", Value::Object(result));
+        found.insert(
+            "stdout",
+            string(
+                String::from_utf8(out)
+                    .unwrap()
+                    .split_inclusive('\n')
+                    .map(printed_line)
+                    .collect::<String>(),
+            ),
+        );
+        found.insert("files", Value::Object(files));
+        assert_eq!(
+            Ok(Value::Object(found)),
+            row.result,
+            "{}: {script:?}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn a_java_deadline_retains_only_the_files_reached_before_it() {
+    for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
+        let scratch = Scratch::new("tlc-deadline");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(&source.join("M.tla"), b"---- MODULE M ----\n====\n").unwrap();
+        new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
+        let program = format!(
+            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 5; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
+            stalled.unwrap_or("control"),
+            super::super::COMPLETED
+        );
+        let short = Duration::from_millis(500);
+        let limits = Limits {
+            sany: if stalled == Some("tla2sany.SANY") {
+                short
+            } else {
+                LIMITS.sany
+            },
+            tlc: if stalled == Some("tlc2.TLC") {
+                short
+            } else {
+                LIMITS.tlc
+            },
+            ..LIMITS
+        };
+        let mut out = Vec::new();
+        let began = Instant::now();
+        let result = run_with(
+            &case,
+            Paths {
+                source: &source,
+                output: &output,
+                jar: Path::new("made.jar"),
+            },
+            &Integer::from(1_u64),
+            &java(&scratch.0, &program),
+            &mut out,
+            limits,
+            None,
+        );
+        let case_dir = output.join("bounded");
+        assert!(began.elapsed() < Duration::from_secs(4));
+        assert!(case_dir.join("model.cfg").is_file());
+        match stalled {
+            None => {
+                result.unwrap();
+                assert!(case_dir.join("tlc.log").is_file());
+            }
+            Some(name) => {
+                assert!(
+                    matches!(result, Err(RunFailure::Limit(ref text)) if text.contains(name)),
+                    "{result:?}"
+                );
+                let pid = java_pid(&case_dir.join("java.pid"))
+                    .expect("the Java stand-in records its PID");
+                assert!(
+                    matches!(fs::metadata(format!("/proc/{pid}")), Err(error) if error.kind() == io::ErrorKind::NotFound)
+                );
+                let reached_tlc = name == "tlc2.TLC";
+                let expected = format!(
+                    "bounded: {name} did not end within 0.5 seconds{}",
+                    if reached_tlc {
+                        format!("; see {}", case_dir.join("tlc.log").display())
+                    } else {
+                        String::new()
+                    }
+                );
+                assert_eq!(result.unwrap_err().to_string(), expected);
+                assert_eq!(case_dir.join("sany.log").is_file(), reached_tlc);
+                assert_eq!(case_dir.join("tlc.log").is_file(), reached_tlc);
+                assert_eq!(
+                    out,
+                    if reached_tlc {
+                        b"RUN  bounded\n".as_slice()
+                    } else {
+                        b""
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn copying_refuses_a_link_and_an_over_bound_model_before_configuration() {
+    for changed in [None, Some("link"), Some("length")] {
+        let scratch = Scratch::new("tlc-model");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let model = source.join("M.tla");
+        if changed == Some("link") {
+            new_file(&scratch.0.join("target"), b"---- MODULE M ----\n====\n").unwrap();
+            std::os::unix::fs::symlink(scratch.0.join("target"), model).unwrap();
+        } else {
+            new_file(&model, b"---- MODULE M ----\n====\n").unwrap();
+        }
+        let limit = if changed == Some("length") {
+            4
+        } else {
+            LIMITS.model
+        };
+        let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
+        let result = run_with(
+            &case,
+            Paths {
+                source: &source,
+                output: &output,
+                jar: Path::new("made.jar"),
+            },
+            &Integer::from(1_u64),
+            &java(
+                &scratch.0,
+                "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' 'Model checking completed. No error has been found.';; *) exit 98;; esac\n",
+            ),
+            &mut Vec::new(),
+            Limits {
+                model: limit,
+                ..LIMITS
+            },
+            None,
+        );
+        match changed {
+            None => {
+                result.unwrap();
+            }
+            Some("link") => assert!(
+                matches!(result, Err(RunFailure::IoAt { ref path, ref error }) if path == &source.join("M.tla") && error.raw_os_error() == Some(libc::ELOOP))
+            ),
+            Some("length") => assert!(
+                matches!(result, Err(RunFailure::Limit(ref text)) if text == "M.tla is larger than 4 bytes")
+            ),
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            output.join("bounded/model.cfg").is_file(),
+            changed.is_none()
+        );
+    }
+}
+
+#[test]
+fn a_log_over_its_bound_cannot_supply_a_case_result() {
+    for (log, refusal, kept) in [
+        (16, Some("SANY output"), false),
+        (32, Some("tlc.log"), true),
+        (64, Some("tlc.log"), true),
+        (512, None, true),
+    ] {
+        let scratch = Scratch::new("tlc-log-bound");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(&source.join("M.tla"), b"---- MODULE M ----\n====\n").unwrap();
+        new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
+        let script = format!(
+            "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}' '{}';; *) exit 98;; esac\n",
+            super::super::COMPLETED,
+            "x".repeat(96)
+        );
+        let result = run_with(
+            &case,
+            Paths {
+                source: &source,
+                output: &output,
+                jar: Path::new("made.jar"),
+            },
+            &Integer::from(1_u64),
+            &java(&scratch.0, &script),
+            &mut Vec::new(),
+            Limits { log, ..LIMITS },
+            None,
+        );
+        if let Some(name) = refusal {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("{name} is larger than {log} bytes")
+            );
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(output.join("bounded/sany.log").is_file(), kept);
+        assert_eq!(output.join("bounded/tlc.log").is_file(), kept);
+    }
+}
+
+#[test]
+fn a_mutation_writes_only_the_inode_created_for_the_copy() {
+    for replaced in [false, true] {
+        let scratch = Scratch::new("tlc-copy-identity");
+        let target = scratch.0.join("model.tla");
+        let moved = scratch.0.join("original.tla");
+        let mut copy = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&target)
+            .unwrap();
+        copy.write_all(b"initial contents").unwrap();
+        let original = copy.metadata().unwrap().ino();
+        if replaced {
+            fs::rename(&target, &moved).unwrap();
+            new_file(&target, b"second file").unwrap();
+        }
+        let result = rewrite_copy(&target, &copy, b"edited");
+        if replaced {
+            assert!(
+                matches!(result, Err(RunFailure::Invalid(ref text)) if text.ends_with("is not the copied mutation target"))
+            );
+            assert_eq!(fs::read(&target).unwrap(), b"second file");
+            assert_eq!(fs::read(&moved).unwrap(), b"initial contents");
+            assert_eq!(fs::metadata(&moved).unwrap().ino(), original);
+        } else {
+            result.unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"edited");
+            assert_eq!(fs::metadata(&target).unwrap().ino(), original);
+        }
+    }
+}
+
+#[test]
+fn a_changed_case_is_validated_before_creating_evidence() {
+    let scratch = Scratch::new("tlc-unchecked-case");
+    let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[])
+        .checked()
+        .unwrap();
+    for bad in [false, true] {
+        let output = scratch.0.join(if bad { "bad" } else { "control" });
+        directory(&output);
+        let mut case = case.clone();
+        case.liveness = true;
+        if bad {
+            case.ends.push("Done".to_owned());
+        }
+        let error = run_case(
+            &case,
+            &scratch.0,
+            &output,
+            Path::new("made.jar"),
+            &Integer::from(1_u64),
+            &Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        if bad {
+            assert_eq!(error.class(), "ValueError");
+            assert_eq!(
+                error.to_string(),
+                "bounded: ends names a last step, and a temporal counterexample is a lasso"
+            );
+        }
+        assert_eq!(output.join("bounded").is_dir(), !bad);
+    }
+}
+
+#[test]
+fn the_retained_tlc_log_decides_the_verdict_and_digest() {
+    for invalid in [true, false] {
+        let scratch = Scratch::new("tlc-retained-log");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let case = Case::new("kept", "M.cfg", "M", "M.tla", &[]);
+        let good = super::super::COMPLETED;
+        let content = if invalid { "Error: TLC failed." } else { good };
+        let script = format!(
+            "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' 'previous open stream'; /usr/bin/mv tlc.log original.log; printf '%s\\n' '{content}' > tlc.log;; *) exit 98;; esac\n"
+        );
+        let mut written = Vec::new();
+        let result = run_case(
+            &case,
+            &source,
+            &output,
+            Path::new("made.jar"),
+            &Integer::from(1_u64),
+            &java(&scratch.0, &script),
+            &mut written,
+        );
+        let path = output.join("kept/tlc.log");
+        let kept = format!("{content}\n");
+        assert_eq!(fs::read(&path).unwrap(), kept.as_bytes());
+        assert_eq!(
+            fs::read(output.join("kept/original.log")).unwrap(),
+            b"previous open stream\n"
+        );
+        if invalid {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!(
+                    "kept: unexpected TLC outcome or exit 0; see {}",
+                    path.display()
+                )
+            );
+            assert_eq!(written, b"RUN  kept\n");
+        } else {
+            let result = result.unwrap();
+            let logs = object_of(result.get("logs").unwrap());
+            assert_eq!(
+                logs.get("tlc.log"),
+                Some(&string(python::hexdigest(kept.as_bytes())))
+            );
+            assert!(String::from_utf8(written).unwrap().contains("PASS kept ("));
+        }
+    }
+}
+
+#[test]
+fn exclusive_log_creation_keeps_a_regular_placeholder() {
+    for occupied in [None, Some("sany.log"), Some("tlc.log")] {
+        let scratch = Scratch::new("tlc-occupied-log");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let case = Case::new("kept", "M.cfg", "M", "M.tla", &[]);
+        let standin = format!(
+            "#!/bin/sh\ncase $5 in tla2sany.SANY) {} printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
+            occupied.map_or(String::new(), |file| format!("printf old > {file};")),
+            super::super::COMPLETED
+        );
+        let result = run_case(
+            &case,
+            &source,
+            &output,
+            Path::new("made.jar"),
+            &Integer::from(1_u64),
+            &java(&scratch.0, &standin),
+            &mut Vec::new(),
+        );
+        if let Some(file) = occupied {
+            let path = output.join("kept").join(file);
+            assert!(
+                matches!(result, Err(RunFailure::IoAt { path: failed, error }) if failed == path && error.kind() == io::ErrorKind::AlreadyExists)
+            );
+            assert_eq!(fs::read(path).unwrap(), b"old");
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
+fn the_post_start_cutoff_accepts_only_timely_observations() {
+    let start = Instant::now();
+    let limit = Duration::from_secs(1);
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit,
+        interrupt: None,
+        expiry: "deadline",
+    };
+    assert!(job.completed_by(start, start + limit).is_ok());
+    assert!(
+        matches!(job.completed_by(start, start + limit + Duration::from_nanos(1)), Err(RunFailure::Limit(text)) if text == "deadline")
+    );
+}
+
+#[test]
+fn replay_masks_only_a_valid_seconds_token_and_preserves_line_endings() {
+    assert_eq!(
+        printed_line("PASS case (0.01s)\n"),
+        printed_line("PASS case (12.3s)\n")
+    );
+    for changed in [
+        "PASS case (0.01s)",
+        "PASS case (0.01s)\r\n",
+        "PASS case (0.111s)\n",
+    ] {
+        assert_eq!(printed_line(changed), changed);
+        assert_ne!(printed_line(changed), printed_line("PASS case (0.01s)\n"));
+    }
+}
+
+#[test]
+fn a_non_leaf_recorded_name_refuses_the_entire_file_map() {
+    let scratch = Scratch::new("tlc-plant-name");
+    let source = scratch.0.join("source");
+    directory(&source);
+    for bad in [scratch.0.join("outside").to_str().unwrap(), "../outside"] {
+        let mut files = Object::new();
+        files.insert("valid.tla", string("would be written"));
+        files.insert(bad, string("outside"));
+        assert!(std::panic::catch_unwind(|| plant_sources(&source, &files)).is_err());
+        assert!(!source.join("valid.tla").exists());
+        assert!(!scratch.0.join("outside").exists());
+    }
+    let mut valid = Object::new();
+    valid.insert("valid.tla", string("would be written"));
+    plant_sources(&source, &valid);
+    assert_eq!(
+        fs::read(source.join("valid.tla")).unwrap(),
+        b"would be written"
+    );
+}
+
+#[test]
+fn the_writer_reports_a_close_error_after_writing_the_bytes() {
+    let scratch = Scratch::new("tlc-close");
+    let path = scratch.0.join("witness");
+    assert!(matches!(write_with_close(&path, b"kept", |file| {
+        close(file)?;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }), Err(RunFailure::IoAt { path: failed, error }) if failed == path && error.raw_os_error() == Some(libc::EIO)));
+    assert_eq!(fs::read(&path).unwrap(), b"kept");
+}
+
+#[test]
+fn an_overflowing_capture_does_not_wait_for_java_to_exit() {
+    let scratch = Scratch::new("tlc-pipe-overrun");
+    let env = java(
+        &scratch.0,
+        "#!/bin/sh\nprintf 'abcde'; exec /usr/bin/sleep 5\n",
+    );
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(10),
+        interrupt: None,
+        expiry: "deadline",
+    };
+    let began = Instant::now();
+    let error = job.captured(4, "made output").unwrap_err();
+    assert_eq!(error.to_string(), "made output is larger than 4 bytes");
+    assert!(began.elapsed() < Duration::from_secs(4));
+}
