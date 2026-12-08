@@ -133,12 +133,7 @@ fn usage(help: &str) -> &str {
 /// the catalog that no argument names stand under `top`. `judge` writes its receipt to the file an
 /// `--output` names that is neither empty nor exactly `--`, and `run` returns the command's exit.
 ///
-/// A write of a standard stream past the soft file size limit returns `EFBIG` where the process
-/// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and `run` returns
-/// 120; under SIGXFSZ's default action that write ends the process. The Rust runtime opens
-/// `/dev/null` for a standard stream closed at the process's start, so `run` writes that stream's
-/// text there and returns the command's exit. An attached `--`, as in `--main=--`, is the value
-/// `--`, and `-h=` is a usage fault with exit 2.
+/// `schedule` rejects `--main=--` and `--candidate=--` during revision validation.
 ///
 /// `run` writes each stream's text as its UTF-8 bytes. Each help text is fixed whatever the
 /// terminal's width: each usage, the description and each option's help stand on a line of their own.
@@ -251,10 +246,13 @@ fn scheduled(
         )));
     }
     let (main, candidate) = (given("--main"), given("--candidate"));
-    if !revisions(
-        &Value::String(main.clone()),
-        &Value::String(candidate.clone()),
-    ) {
+    if main == "--"
+        || candidate == "--"
+        || !revisions(
+            &Value::String(main.clone()),
+            &Value::String(candidate.clone()),
+        )
+    {
         return Err(Refusal::refused(Text::from(
             "the schedule needs distinct main and candidate revisions",
         )));
