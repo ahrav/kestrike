@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use super::{Judged, dep_paths, judge};
 use crate::genmc::refusal::Error;
-use crate::json::{self, Integer, Object, Value};
+use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 use crate::verus::command::tests::script_blob;
@@ -87,7 +87,7 @@ fn relative(name: &Text) -> PathBuf {
 /// scratch directory. In a recorded text, `{top}` names the row's tree and `{parent}` names the
 /// directory that holds `top` and `evidence`.
 struct Placed {
-    scratch: Scratch,
+    _scratch: Scratch,
     parent: PathBuf,
 }
 
@@ -205,7 +205,10 @@ fn placed(row: &Object) -> Placed {
         .0
         .canonicalize()
         .expect("the scratch directory resolves");
-    let placed = Placed { scratch, parent };
+    let placed = Placed {
+        _scratch: scratch,
+        parent,
+    };
     for directory in [placed.top(), placed.evidence()] {
         DirBuilder::new()
             .mode(0o700)
