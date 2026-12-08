@@ -514,7 +514,9 @@ impl Case {
             "suite-with-selection-",
             crate::scratch_support::scratch_root(),
         )
-        .expect("the case's directory is made");
+        .expect("the case's directory is made")
+        .canonicalize()
+        .expect("the case's directory resolves");
         for name in ["bin", "tmp", "caller"] {
             DirBuilder::new()
                 .mode(0o700)
