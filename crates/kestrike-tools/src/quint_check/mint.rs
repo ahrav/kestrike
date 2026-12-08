@@ -5,16 +5,12 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 use super::dispatch::{DISPATCH, Family, InputTexts, Module};
 use super::{Case, CaseFields, Command, Depth, Expected, Refusal, Settings, forms};
 use crate::fixtures::case::{module, turned};
 use crate::json::Integer;
 use crate::text::newlines;
-use crate::{classes, python};
 
 #[cfg(test)]
 #[path = "mint_tests.rs"]
@@ -35,9 +31,6 @@ pub(super) const FAMILY: Family = Family {
     },
     binds_traces: false,
 };
-
-static WITNESS: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(&format!(r"(?m)^  val (witness{}+) =", *python::WORD)));
 
 /// `outcome` must hold after the last action in `recipe` when the run begins from `starts`.
 struct Run {
@@ -207,8 +200,8 @@ pub(super) fn cases_with(
         extra: format!("  val BoundCutsNoHistory = turn <= {bound}\n"),
         ..declaration("mint-bound".into())
     })?);
-    for found in WITNESS.captures_iter(model) {
-        let mut reach = forms::reach("mint", &found[1])?.fields().clone();
+    for name in forms::witnesses(model) {
+        let mut reach = forms::reach("mint", name)?.fields().clone();
         reach.after = Some(Integer::from(1u64));
         cases.push(Case::try_from(reach)?);
     }

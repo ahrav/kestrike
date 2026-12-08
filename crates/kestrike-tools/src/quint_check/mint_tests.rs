@@ -117,10 +117,7 @@ fn a_reached_run_trace_holds_the_whole_recipe_and_a_witness_trace_stays_inside_t
         assert_eq!(reached.recipe, run.recipe, "{}", run.name);
         assert_eq!(named(run.name).trace, None);
     }
-    let witnesses: Vec<_> = WITNESS
-        .captures_iter(&model())
-        .map(|m| m[1].to_owned())
-        .collect();
+    let witnesses: Vec<_> = forms::witnesses(&model()).map(str::to_owned).collect();
     assert_eq!(witnesses.len(), 9);
     for witness in witnesses {
         let reach = cases
