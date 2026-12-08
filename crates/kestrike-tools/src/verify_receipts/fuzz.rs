@@ -403,21 +403,21 @@ fn log_gaps(evidence: &Path, targets: &[(&str, &Object)]) -> Result<Vec<Text>, F
 }
 
 /// `fuzz_completion` returns the first matching outcome: `Violation` with the crash inputs
-/// [`retained`] lists; `Timeout` for an interrupted `exit_code`, with a nonempty `failure` or
+/// `retained` lists; `Timeout` for an interrupted `exit_code`, with a nonempty `failure` or
 /// `the fuzz run exited {exit_code}`; `ToolFailure` with `failure` when supplied, then with
 /// `the fuzz run exited {exit_code}` for a nonzero code; `Skipped` where no `fuzz.json` stands;
-/// `ToolFailure` with the first of the record's [`shape_gap`], `the run reported no executions`
+/// `ToolFailure` with the first of the record's `shape_gap`, `the run reported no executions`
 /// for a missing `runs` member, `the campaign run did not finish` for a missing `campaign`,
 /// `the parser runs did not finish` for parsers other than `record` and `wire`, the
-/// [`blocked_rows`], the [`unmet_checkpoints`] and the [`log_gaps`]; and `Completed` with no
+/// `blocked_rows`, the `unmet_checkpoints` and the `log_gaps`; and `Completed` with no
 /// detail. Each entry in `rows` has `id`, `target`, `executions` and `seconds`.
 ///
 /// # Errors
 ///
-/// `fuzz_completion` returns a fault when a status check fails or [`retained`] fails to list
+/// `fuzz_completion` returns a fault when a status check fails or `retained` fails to list
 /// crash inputs, where `fuzz.json` stands and [`read_json`] cannot read it, where `rows` is no
 /// list of objects with the members a rule reads and numbers for its bounds, and where a log is
-/// a link to a file, is no regular file once opened, holds more than [`FUZZ_LOG_BYTES`] bytes or
+/// a link to a file, is no regular file once opened, holds more than `FUZZ_LOG_BYTES` bytes or
 /// cannot be opened.
 pub fn fuzz_completion(
     evidence: &Path,

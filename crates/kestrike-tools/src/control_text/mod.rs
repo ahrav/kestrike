@@ -5,6 +5,10 @@ mod cfg;
 mod cfg_tests;
 mod declarations;
 #[cfg(test)]
+mod item_tests;
+mod items;
+mod reader;
+#[cfg(test)]
 pub(crate) mod recorded_tests;
 mod roots;
 #[cfg(test)]
@@ -15,5 +19,7 @@ mod walk_tests;
 
 pub(crate) use cfg::name_of;
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth};
+pub use reader::control_text;
+pub(crate) use roots::crate_roots;
 pub(crate) use walk::{Input, walk};
 pub use walk::{Scope, module_scopes};
