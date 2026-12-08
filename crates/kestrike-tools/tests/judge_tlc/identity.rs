@@ -235,8 +235,18 @@ fn held(path: &Path) -> String {
 fn assert_written(ran: &Ran, evidence: &Path, expected: &[String; 2]) {
     let streams = (ran.code, ran.out(), ran.err());
     assert_eq!(streams, (Some(0), String::new(), String::new()), "{ran}");
-    assert_eq!(held(&evidence.join("identity.json")), expected[0]);
-    assert_eq!(held(&evidence.join("pins.txt")), expected[1]);
+    let identity = held(&evidence.join("identity.json"));
+    let pins = held(&evidence.join("pins.txt"));
+    assert_eq!(identity, expected[0]);
+    assert_eq!(pins, expected[1]);
+    let written = json::parse(&identity).expect("the identity is JSON");
+    let runner = kestrike_tools::judges::digest("tla_check").expect("the runner is enrolled");
+    assert_eq!(
+        super::fixture::member(super::fixture::member(&written, "models"), "tla_check"),
+        &text(runner)
+    );
+    let pin = format!("- crates/kestrike-tools/src/tla_check sha256 {runner}");
+    assert!(pins.lines().any(|line| line == pin));
 }
 
 fn assert_refused(ran: &Ran, line: &str) {
