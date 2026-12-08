@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -279,6 +279,61 @@ fn a_run_ends_at_an_evidence_directory_that_holds_shards() {
             assert_eq!(read(&evidence.join(name)), "the join's\n", "{row}: {name}");
         }
     }
+}
+
+#[test]
+fn every_exit_behind_the_refusals_leaves_no_record_of_an_earlier_run() {
+    for (words, selects, declared) in [
+        (&["quint"][..], "", "{"),
+        (&["quint", "1"], "", "{"),
+        (&["quint", "1"], "refused", DECLARATION),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let evidence = lane.path("evidence");
+        earlier(&evidence);
+        written(&root.join("verification/quint/expected.json"), declared);
+        let mut command = quint(&lane, &root, words);
+        command.env("STUB_SELECTS", selects);
+        let step = lane.run(command);
+        let row = format!("{words:?} {selects}");
+        assert_eq!(step.code, Some(1), "{row}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{row}");
+        cleared(&evidence, &row);
+        let failure = lane.read("evidence/failure.txt");
+        if selects.is_empty() {
+            assert!(
+                failure.starts_with("rust-lane.sh failed at line "),
+                "{row}: {failure}"
+            );
+        } else {
+            assert_eq!(failure, "could not select Quint shard 1\n", "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_directory_the_lane_cannot_remove_keeps_no_record_beside_it() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let evidence = lane.path("evidence");
+    earlier(&evidence);
+    let held = evidence.join("quint");
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o500)).expect("the mode is set");
+    let step = lane.run(quint(&lane, &root, &["quint"]));
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    assert_eq!(read(&held.join("results.json")), "earlier\n");
+    for name in &EARLIER[..6] {
+        assert!(absent(&evidence.join(name)), "{name}");
+    }
+    let failure = lane.read("evidence/failure.txt");
+    assert!(
+        failure.starts_with("rust-lane.sh failed at line "),
+        "{failure}"
+    );
+    assert!(failure.contains("rm -rf"), "{failure}");
 }
 
 #[test]

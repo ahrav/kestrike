@@ -470,10 +470,10 @@ class LaneCancellation(unittest.TestCase):
         self.assertFalse((behind / "exit.txt").exists() or (behind / "report.json").exists())
 
     def test_the_judge_holds_a_host_shards_start_to_the_lanes_runner_deadline(self):
-        """The join uses the lane's runner deadline. The producer clears old output ahead of the tools step, the
-        first step that can fail, so a failed step leaves no earlier result beside a new identity."""
+        """The join uses the lane's runner deadline. The producer refuses an evidence directory it may not clear, then
+        removes an earlier run's records ahead of every later step, so no step that fails leaves one beside its failure."""
         lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nquint() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertRegex(lane, r'\n  prefix=\$\(quint_prefix\)\n  rm -rf "\$EVIDENCE/quint"\n  rm -f "\$EVIDENCE"/\{results\.json,quint\.exit,quint\.argv,report\.json,receipt\.json,exit\.txt,failure\.txt\}\n  step quinttools quint_tools\n(?s:.*)\n  step identity [^\n]*\n(?:    [^\n]*\n)*(?:  (?:\[|changed=)[^\n]*\n(?:    [^\n]*\n)*)*  step quint-tools deadline 30m bash scripts/tool\.sh binder_fixtures --help\n  argv=')
+        self.assertRegex(lane, r'\n  \[ ! -L "\$EVIDENCE" \] \|\| fail [^\n]*\n(?s:.*)\n  rm -rf "\$EVIDENCE/quint" "\$EVIDENCE"/\{results\.json,quint\.exit,quint\.argv,report\.json,receipt\.json,exit\.txt,failure\.txt\}\n  if \[ -n "\$shard" \]; then\n(?s:.*)\n  prefix=\$\(quint_prefix\)\n  step quinttools quint_tools\n(?s:.*)\n  step identity [^\n]*\n(?:    [^\n]*\n)*(?:  (?:\[|changed=|hidden=)[^\n]*\n(?:    [^\n]*\n)*)*  step quint-tools deadline 30m bash scripts/tool\.sh binder_fixtures --help\n  argv=')
         judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
         self.assertEqual(re.findall(r"\n  (?:step [\w-]+ )?deadline (\d+)m ", lane), ["30", str(judge.SHARD_DEADLINE_MINUTES)])
 

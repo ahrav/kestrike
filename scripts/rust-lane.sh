@@ -2001,6 +2001,7 @@ quint() {
     [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
     fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
   fi
+  rm -rf "$EVIDENCE/quint" "$EVIDENCE"/{results.json,quint.exit,quint.argv,report.json,receipt.json,exit.txt,failure.txt}
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
@@ -2011,8 +2012,6 @@ quint() {
     identity=(--shard "$shard")
   fi
   prefix=$(quint_prefix)
-  rm -rf "$EVIDENCE/quint"
-  rm -f "$EVIDENCE"/{results.json,quint.exit,quint.argv,report.json,receipt.json,exit.txt,failure.txt}
   step quinttools quint_tools
   if [ -n "$shard" ]; then
     prefix=$(cd "$prefix" && pwd -P)
