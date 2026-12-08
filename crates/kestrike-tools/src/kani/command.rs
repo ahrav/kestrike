@@ -12,6 +12,7 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::compare::compare;
@@ -21,7 +22,7 @@ use super::judge::{committed, derive, malformed};
 use super::run::{Clock, HostClock, Record, git_revision, record_run};
 use super::surface::check_inventory;
 use super::{ACTIONS, EXPECTED};
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, unrecognized};
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::genmc::refusal::{Error, lookup, read_json, tool_failure};
 use crate::hit_gate::write_receipt;
 use crate::json::{self, Object, Value};
@@ -31,20 +32,39 @@ use crate::text::Text;
 
 const TOOL: &str = "judge-kani";
 const STREAM_FAILED: u8 = 120;
-const COMMANDS: [&str; 13] = [
-    "cases",
-    "batches",
-    "arguments",
-    "identity",
-    "inventory",
-    "judge",
-    "record",
-    "compare",
-    "bands",
-    "profiles",
-    "evidence-files",
-    "committed",
-    "derive",
+
+#[derive(Clone, Copy)]
+enum Command {
+    Cases,
+    Batches,
+    Arguments,
+    Identity,
+    Inventory,
+    Judge,
+    Record,
+    Compare,
+    Bands,
+    Profiles,
+    EvidenceFiles,
+    Committed,
+    Derive,
+}
+
+/// The command words in the order the help and the invalid-choice refusal list them.
+const COMMANDS: [(&str, Command); 13] = [
+    ("cases", Command::Cases),
+    ("batches", Command::Batches),
+    ("arguments", Command::Arguments),
+    ("identity", Command::Identity),
+    ("inventory", Command::Inventory),
+    ("judge", Command::Judge),
+    ("record", Command::Record),
+    ("compare", Command::Compare),
+    ("bands", Command::Bands),
+    ("profiles", Command::Profiles),
+    ("evidence-files", Command::EvidenceFiles),
+    ("committed", Command::Committed),
+    ("derive", Command::Derive),
 ];
 
 const HELP: &str = concat!(
@@ -131,8 +151,8 @@ pub(crate) fn command(
     err: &mut dyn Write,
 ) -> u8 {
     let reader = Reader::new(TOOL, usage(HELP), HELP, Prefixes::Select, &OPTIONS);
-    let (values, extras) = match reader.parse_known(args) {
-        Parsed::Run(parsed) => parsed,
+    let values = match reader.parse_known(args) {
+        Parsed::Run((values, _)) => values,
         Parsed::Help(text) => return printed(out, err, text.as_bytes()),
         Parsed::Refused { code, text } => return refusal(err, code, &text),
     };
@@ -142,91 +162,100 @@ pub(crate) fn command(
             .map(|value| value.to_string_lossy().into_owned())
     };
     let word = spelled("command").unwrap_or_default();
-    if !COMMANDS.contains(&word.as_str()) {
-        return refused_usage(&reader, err, choice("command", &word, &COMMANDS));
-    }
-    let action = match extras.as_slice() {
-        [] => None,
-        [one] => {
+    let Some(&(_, chosen)) = COMMANDS.iter().find(|(name, _)| *name == word) else {
+        let names: Vec<&str> = COMMANDS.iter().map(|(name, _)| *name).collect();
+        return refused_usage(&reader, err, choice("command", &word, &names));
+    };
+    let (action, rest) = split_action(&reader, args);
+    let action = match action {
+        Some(one) => {
             let one = one.to_string_lossy().into_owned();
             if !ACTIONS.contains(&one.as_str()) {
                 return refused_usage(&reader, err, choice("action", &one, &ACTIONS));
             }
             Some(one)
         }
-        [_, rest @ ..] => return refused_usage(&reader, err, unrecognized(rest)),
+        None => None,
     };
+    if !rest.is_empty() {
+        return refused_usage(&reader, err, unrecognized(&rest));
+    }
     if let Some(action) = &action
-        && word != "record"
+        && !matches!(chosen, Command::Record)
     {
         let words = format!("{word} takes no action; {action} is an action of record");
         return refused_usage(&reader, err, words);
     }
     let given = |name: &str| spelled(name).filter(|value| !value.is_empty());
+    let path = |name: &str| {
+        values
+            .get(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
     let profile = spelled("--profile");
     let needs = |words: &str| Err(Fault::Usage(words.to_owned()));
-    let done: Result<Done, Fault> = (|| {
-        let evidence = given("--evidence");
-        match word.as_str() {
-            "cases" => return lines(profile_cases(&declaration(top, true)?, profile.as_deref())?),
-            "batches" => {
-                let cut = batches(&declaration(top, true)?, profile.as_deref())?;
-                return lines(cut.iter().map(|batch| batch.join(" ")).collect());
-            }
-            "arguments" => return lines(declaration(top, false)?.cbmc),
-            "bands" => return bands(top),
-            "profiles" => return profiles(top),
-            "committed" => return committed_document(top),
-            "evidence-files" => {
-                return lines(evidence_files(
-                    &declaration(top, true)?,
-                    profile.as_deref(),
-                )?);
-            }
-            _ => {}
+    let evidence =
+        || path("--evidence").ok_or_else(|| Fault::Usage(format!("{word} needs --evidence")));
+    let done: Result<Done, Fault> = (|| match chosen {
+        Command::Cases => lines(profile_cases(&declaration(top, true)?, profile.as_deref())?),
+        Command::Batches => {
+            let cut = batches(&declaration(top, true)?, profile.as_deref())?;
+            lines(cut.iter().map(|batch| batch.join(" ")).collect())
         }
-        let Some(evidence) = evidence else {
-            return needs(&format!("{word} needs --evidence"));
-        };
-        let evidence = PathBuf::from(evidence);
-        match word.as_str() {
-            "compare" => {
-                let (text, code) = compare(top, &evidence)?;
-                Ok(Done::Exit(text.into_bytes(), code))
-            }
-            "identity" => {
-                let (Some(home), Some(cargo)) = (given("--kani-home"), given("--cargo-kani"))
-                else {
-                    return needs("identity needs --kani-home and --cargo-kani");
-                };
-                let line = identity(top, Path::new(&home), Path::new(&cargo), &evidence)?;
-                Ok(Done::Exit(line, 0))
-            }
-            "inventory" => {
-                let expected = declaration(top, true)?;
-                check_inventory(&expected, &read_json(&evidence.join("kani-list.json"))?)?;
-                Ok(Done::Exit(Vec::new(), 0))
-            }
-            "record" => record(top, &evidence, action.as_deref(), &spelled, clock),
-            "derive" => derive_document(top, &evidence, given("--revision"), profile.as_deref()),
-            _ => {
-                let (Some(profile), Some(home), Some(cargo)) = (
-                    given("--profile"),
-                    given("--kani-home"),
-                    given("--cargo-kani"),
-                ) else {
-                    return needs("judge needs --profile, --kani-home and --cargo-kani");
-                };
-                let revision = match given("--revision") {
-                    Some(revision) => Some(revision),
-                    None => git_revision(top)?,
-                };
-                let host = Host::Lane {
-                    kani_home: Some(Path::new(&home)),
-                    cargo_kani: Some(Path::new(&cargo)),
-                };
-                judged(top, &evidence, revision.as_deref(), &profile, &host)
-            }
+        Command::Arguments => lines(declaration(top, false)?.cbmc),
+        Command::Bands => bands(top),
+        Command::Profiles => profiles(top),
+        Command::Committed => committed_document(top),
+        Command::EvidenceFiles => lines(evidence_files(
+            &declaration(top, true)?,
+            profile.as_deref(),
+        )?),
+        Command::Derive => {
+            let (Some(evidence), Some(revision), Some(profile)) =
+                (path("--evidence"), given("--revision"), given("--profile"))
+            else {
+                return needs("derive needs --evidence, --revision and --profile");
+            };
+            derive_document(top, &evidence, &revision, &profile)
+        }
+        Command::Compare => {
+            let (text, code) = compare(top, &evidence()?)?;
+            Ok(Done::Exit(text.into_bytes(), code))
+        }
+        Command::Identity => {
+            let evidence = evidence()?;
+            let (Some(home), Some(cargo)) = (path("--kani-home"), path("--cargo-kani")) else {
+                return needs("identity needs --kani-home and --cargo-kani");
+            };
+            let line = identity(top, &home, &cargo, &evidence)?;
+            Ok(Done::Exit(line, 0))
+        }
+        Command::Inventory => {
+            let evidence = evidence()?;
+            let expected = declaration(top, true)?;
+            check_inventory(&expected, &read_json(&evidence.join("kani-list.json"))?)?;
+            Ok(Done::Exit(Vec::new(), 0))
+        }
+        Command::Record => record(top, &evidence()?, action.as_deref(), &spelled, clock),
+        Command::Judge => {
+            let evidence = evidence()?;
+            let (Some(profile), Some(home), Some(cargo)) = (
+                given("--profile"),
+                path("--kani-home"),
+                path("--cargo-kani"),
+            ) else {
+                return needs("judge needs --profile, --kani-home and --cargo-kani");
+            };
+            let revision = match given("--revision") {
+                Some(revision) => Some(revision),
+                None => git_revision(top)?,
+            };
+            let host = Host::Lane {
+                kani_home: Some(&home),
+                cargo_kani: Some(&cargo),
+            };
+            judged(top, &evidence, revision.as_deref(), &profile, &host)
         }
     })();
     match done {
@@ -286,11 +315,18 @@ fn document(value: &Value) -> Result<Done, Fault> {
     ))
 }
 
-/// `bands` writes each band file the declaration renders, replacing the file whole.
+/// `bands` writes each band file the declaration renders, in the order rendered, through the path:
+/// the write follows a link and keeps an existing file's inode and mode. A failed write ends the
+/// command and leaves the files written before it.
 fn bands(top: &Path) -> Result<Done, Fault> {
     for (path, text) in band_sources(&read_json(&top.join(EXPECTED))?)? {
-        write_receipt(&top.join(path), &text)
-            .map_err(|refusal| tool_failure(refusal.to_string()))?;
+        let path = top.join(path);
+        std::fs::write(&path, &text).map_err(|error| {
+            Error::Os(io::Error::new(
+                error.kind(),
+                format!("{}: {error}", path.display()),
+            ))
+        })?;
     }
     Ok(Done::Exit(Vec::new(), 0))
 }
@@ -320,10 +356,10 @@ fn committed_document(top: &Path) -> Result<Done, Fault> {
 fn derive_document(
     top: &Path,
     evidence: &Path,
-    revision: Option<String>,
-    profile: Option<&str>,
+    revision: &str,
+    profile: &str,
 ) -> Result<Done, Fault> {
-    let (report, receipt) = derive(top, evidence, revision.as_deref(), profile, &Host::Away)?;
+    let (report, receipt) = derive(top, evidence, Some(revision), Some(profile), &Host::Away)?;
     let mut object = Object::new();
     object.insert("report", report);
     object.insert("receipt", receipt);
@@ -394,7 +430,7 @@ fn record(
         };
         return Err(Fault::Usage(format!("record {action} needs --index{also}")));
     }
-    let (workers, cap, total) = (given("--workers"), given("--cap"), given("--total"));
+    let (workers, cap, total) = (spelled("--workers"), given("--cap"), spelled("--total"));
     let options = Record {
         action,
         profile: profile.as_deref(),
@@ -420,6 +456,54 @@ fn choice(what: &str, word: &str, choices: &[&str]) -> String {
         Text::from(word).repr(),
         choices.join(", ")
     )
+}
+
+/// `split_action` reads `args` as `reader` does and returns the record action and the other
+/// leftovers, in command-line order. An option of the table without `=` takes the next argument
+/// where that argument reads as a value. The command is the first remaining value and the action the
+/// second, with options allowed between them; every argument after the first `--` is a value. The
+/// first `--` drops out where it stands directly before or behind the command or the action.
+fn split_action(reader: &Reader, args: &[OsString]) -> (Option<OsString>, Vec<OsString>) {
+    let mut left: Vec<(usize, bool)> = Vec::new();
+    let mut end = None;
+    let mut at = 0;
+    while at < args.len() {
+        let here = at;
+        at += 1;
+        if end.is_some() {
+            left.push((here, true));
+            continue;
+        }
+        match reader.reads(&args[here]) {
+            Ok(Reads::End) => {
+                end = Some(here);
+                left.push((here, false));
+            }
+            Ok(Reads::Option) => {
+                let explicit = args[here].as_bytes().contains(&b'=');
+                let next = args.get(at).map(|next| reader.reads(next));
+                if !explicit && matches!(next, Some(Ok(Reads::Value))) {
+                    at += 1;
+                }
+            }
+            Ok(Reads::Value) => left.push((here, true)),
+            Ok(Reads::Unknown) | Err(_) => left.push((here, false)),
+        }
+    }
+    let mut values = left.iter().filter(|(_, value)| *value).map(|(at, _)| *at);
+    let (command, action) = (values.next(), values.next());
+    let beside = |at: usize, of: Option<usize>| of.is_some_and(|of| at + 1 == of || of + 1 == at);
+    let dropped = |at: usize| {
+        Some(at) == command
+            || Some(at) == action
+            || (Some(at) == end && (beside(at, command) || beside(at, action)))
+    };
+    let rest = left
+        .iter()
+        .filter(|(at, _)| !dropped(*at))
+        .map(|(at, _)| args[*at].clone())
+        .collect();
+    (action.map(|at| args[at].clone()), rest)
 }
 
 fn fault_words(error: &Error) -> String {
@@ -463,3 +547,7 @@ fn refused_usage(reader: &Reader, err: &mut dyn Write, words: String) -> u8 {
 fn refused(err: &mut dyn Write, exit: u8, words: &str) -> u8 {
     refusal(err, exit, &format!("{TOOL}: {words}\n"))
 }
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;
