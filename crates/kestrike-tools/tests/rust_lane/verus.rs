@@ -279,7 +279,12 @@ fn the_verus_lane_records_the_dep_info_of_this_checks_library_artifact() {
     assert!(
         verus
             .failure()
-            .contains("the Verus judgment refused: unreadable evidence: "),
+            .contains("the Verus judgment refused: unreadable "),
+        "{}",
+        verus.failure()
+    );
+    assert!(
+        verus.failure().contains("evidence/identity.json: "),
         "{}",
         verus.failure()
     );
