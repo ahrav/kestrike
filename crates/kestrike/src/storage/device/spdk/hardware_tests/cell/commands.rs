@@ -1443,10 +1443,9 @@ pub(crate) fn prelaunch<T>(
     Err(why)
 }
 
-pub(crate) fn opened_by(
-    opened: Result<Option<(Opening, String)>, String>,
-    out: &mut impl Write,
-) -> Result<(), Option<String>> {
+type OpenResult = Result<Option<(Opening, String)>, String>;
+
+pub(crate) fn opened_by(opened: OpenResult, out: &mut impl Write) -> Result<(), Option<String>> {
     match opened {
         Ok(Some((opening, line))) => match tagged(out, "OPEN", line.trim_end()) {
             Ok(()) if opening.open != Opened::Refused => Ok(()),
@@ -1633,7 +1632,7 @@ pub(crate) fn launched(
             return failed(&reason);
         }
     };
-    let unopened = submitted(
+    let unopened = submit_bound(
         var,
         binder,
         (base, ordinal, &executable, workload_sha256),
@@ -1655,17 +1654,38 @@ pub(crate) fn exit_told(unopened: Result<(), Vec<String>>) -> i32 {
     1
 }
 
+pub(crate) fn submit_bound(
+    var: Var<'_>,
+    binder: &dyn Owner,
+    given: (&Base, u64, &str, &str),
+    admitted: &Recorded,
+    units: &mut impl Runner,
+    clock: &dyn Fn() -> Option<u64>,
+) -> Result<(), Vec<String>> {
+    let write_open = |opened| opened_by(opened, &mut std::io::stdout().lock());
+    let release = |limit| {
+        released(
+            binder,
+            admitted.serial(),
+            Some(admitted),
+            (&mut || clock(), limit),
+        )
+    };
+    submitted(var, binder, given, units, clock, write_open, release)
+}
+
 /// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
 /// record.
 pub(crate) fn submitted(
     var: Var<'_>,
     binder: &dyn Owner,
     (base, ordinal, executable, workload_sha256): (&Base, u64, &str, &str),
-    admitted: &Recorded,
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
+    write_open: impl FnOnce(OpenResult) -> Result<(), Option<String>>,
+    release: impl FnOnce(u64) -> bool,
 ) -> Result<(), Vec<String>> {
-    let (dir, serial) = (base.state.as_path(), admitted.serial());
+    let dir = base.state.as_path();
     let mut env = unit_env(var, ordinal);
     env.extend(binder.passed());
     if no_iommu_allowed() {
@@ -1681,11 +1701,10 @@ pub(crate) fn submitted(
             let clock: Clock<'_> = (&mut || clock(), limit);
             awaited((dir, base, ordinal), workload_sha256, units, clock)
         });
-    let Err(unopened) = opened_by(opened, &mut std::io::stdout().lock()) else {
+    let Err(unopened) = write_open(opened) else {
         return Ok(());
     };
     let ceasing = ceasing(ran.as_ref().err(), || units.shows(&unit, dir, ordinal));
-    let release = |limit| released(binder, serial, Some(admitted), (&mut || clock(), limit));
     let unwound = unwound(ceasing, (units, base, ordinal), &mut || clock(), release);
     Err(unopened.into_iter().chain(unwound.err()).collect())
 }

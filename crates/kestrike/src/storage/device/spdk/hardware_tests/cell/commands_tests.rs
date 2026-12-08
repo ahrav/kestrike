@@ -6899,6 +6899,69 @@ fn start_reads_opened_only_for_a_warm_or_cold_open_whose_line_it_printed() {
 }
 
 #[test]
+fn a_refused_open_has_no_failure_reason_and_start_exits_1() {
+    let mut out = Vec::new();
+    let mut released = 0;
+    let failure = submit_open_for_case(Opened::Refused, &mut out, |_| {
+        released += 1;
+        true
+    });
+    let out = String::from_utf8(out).unwrap();
+    let [line] = open_lines(&out)[..] else {
+        panic!("one OPEN line: {out}");
+    };
+    assert_eq!(
+        Opening::parse(&format!("{line}\n")).unwrap().open,
+        Opened::Refused
+    );
+    assert_eq!(released, 1);
+    assert_eq!(failure, Err(Vec::new()));
+    assert_eq!(
+        exit_told(failure),
+        1,
+        "a refusal with no reasons is still a failure"
+    );
+    assert_eq!(exit_told(Ok(())), 0);
+}
+
+fn submit_open_for_case(
+    open: Opened,
+    out: &mut impl std::io::Write,
+    release: impl FnOnce(u64) -> bool,
+) -> Result<(), Vec<String>> {
+    use super::binding::{Binder, Host, INSTANCE};
+    use super::commands::submitted;
+    let scratch = Scratch::new();
+    let state = scratch.path();
+    let base = base(state);
+    let host = Host::rooted(&state.join("host"), INSTANCE, BOOT);
+    let binder = Binder::new(host, state.to_owned());
+    let vars = vars(state);
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let digest = loaded_digest();
+    started(state, 1);
+    if open != Opened::Refused {
+        readied(&base, 1, &digest).unwrap();
+    }
+    let line = open_record(&base, 1, &opened(open));
+    state::publish(state, &record_name("open", 1), line.as_bytes()).unwrap();
+    let mut units = Recording::new(&|| Ok(()));
+    let now = std::cell::Cell::new(0);
+    let result = submitted(
+        &var,
+        &binder,
+        (&base, 1, EXECUTABLE, &digest),
+        &mut units,
+        &|| stepped(&now),
+        |open| opened_by(open, out),
+        release,
+    );
+    assert_eq!(units.ran.len(), 1);
+    assert_eq!(units.stopped, [LAUNCHED]);
+    result
+}
+
+#[test]
 fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_publish() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
@@ -7432,7 +7495,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
         "letadmitted=matchprelaunch(bound,custody,release){Ok(admitted)=>admitted,Err(reason)=>{drop(cycle);returnfailed(&reason);}};",
-        "letunopened=submitted(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,);drop(cycle);exit_told(unopened)",
+        "letunopened=submit_bound(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,);drop(cycle);exit_told(unopened)",
     ];
     assert!(launched.ends_with(order[6]), "{launched}");
     let places: Vec<usize> = order.iter().map(|text| at(text)).collect();
@@ -7731,17 +7794,23 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let submitted = &source[source.find("\npub(crate) fn submitted(").unwrap()..];
     let submitted = tokens(&submitted[..submitted.find("\n}\n").unwrap()]);
     let behind = &submitted[submitted.find("letran=units.run(&words);").unwrap()..];
-    let ends =
-        "letErr(unopened)=opened_by(opened,&mutstd::io::stdout().lock())else{returnOk(());};";
+    let ends = "letErr(unopened)=write_open(opened)else{returnOk(());};";
     let unwinding = concat!(
         "letceasing=ceasing(ran.as_ref().err(),||units.shows(&unit,dir,ordinal));",
-        "letrelease=|limit|released(binder,serial,Some(admitted),(&mut||clock(),limit));",
         "letunwound=unwound(ceasing,(units,base,ordinal),&mut||clock(),release);",
         "Err(unopened.into_iter().chain(unwound.err()).collect())",
     );
     assert!(behind.ends_with(&format!("{ends}{unwinding}")), "{behind}");
-    assert_eq!(behind.matches("release").count(), 3, "{behind}");
-    assert_eq!(behind.matches("opened_by(").count(), 1, "{behind}");
+    assert_eq!(behind.matches("release").count(), 1, "{behind}");
+    assert_eq!(behind.matches("write_open(").count(), 1, "{behind}");
+    let bound = &source[source.find("\npub(crate) fn submit_bound(").unwrap()..];
+    let bound = tokens(&bound[..bound.find("\n}\n").unwrap()]);
+    let passed = concat!(
+        "letwrite_open=|opened|opened_by(opened,&mutstd::io::stdout().lock());",
+        "letrelease=|limit|{released(binder,admitted.serial(),Some(admitted),(&mut||clock(),limit),)};",
+        "submitted(var,binder,given,units,clock,write_open,release)",
+    );
+    assert!(bound.ends_with(passed), "{bound}");
     assert_eq!(behind.matches("return").count(), 1, "{behind}");
     assert_eq!(submitted.matches("told(").count(), 0, "{submitted}");
     let told = &source[source.find("\npub(crate) fn exit_told(").unwrap()..];
@@ -7867,7 +7936,7 @@ fn launched_on<'h>(
     launch: &'h dyn Fn() -> Result<(), Unlaunched>,
     clock: &dyn Fn() -> Option<u64>,
 ) -> (i32, Recording<'h>) {
-    use super::commands::submitted;
+    use super::commands::submit_bound;
     let (base, binding) = admitted_on(bound);
     let vars = vars(&bound.state);
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
@@ -7875,7 +7944,9 @@ fn launched_on<'h>(
     let mut units = Recording::new(launch);
     let snapshot = loaded_digest();
     let given = (&base, 1, EXECUTABLE, snapshot.as_str());
-    let exit = exit_told(submitted(&var, &binder, given, &binding, &mut units, clock));
+    let exit = exit_told(submit_bound(
+        &var, &binder, given, &binding, &mut units, clock,
+    ));
     (exit, units)
 }
 
@@ -8854,7 +8925,7 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
 #[test]
 fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
     use super::binding::{Binder, Host};
-    use super::commands::{Owner, start_by, submitted};
+    use super::commands::{Owner, start_by, submit_bound};
     use super::units::OWNER_CASE;
     let host = Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
@@ -8891,7 +8962,7 @@ fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
                 let now = std::cell::Cell::new(0);
                 let given = (&base, 1, EXECUTABLE, workload_sha256);
                 let clock = || stepped(&now);
-                let unopened = submitted(&var, owner, given, &binding, &mut units, &clock);
+                let unopened = submit_bound(&var, owner, given, &binding, &mut units, &clock);
                 ran = units.ran;
                 exit_told(unopened)
             },
