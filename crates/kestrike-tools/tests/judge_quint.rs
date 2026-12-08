@@ -317,10 +317,11 @@ fn model_files_prints_the_librarys_listing_with_the_judges_sources_behind_it() {
         .collect();
     assert_eq!(printed, listed);
     assert!(printed.contains(&"quint/session.qnt"));
-    assert_eq!(
-        printed.last(),
-        Some(&"crates/kestrike-tools/src/judge_quint/view.rs")
-    );
+    for file in kestrike_tools::judge_quint::judge_files() {
+        let file = file.to_str().expect("a UTF-8 path");
+        assert!(printed.contains(&file), "{file}");
+    }
+    assert!(printed.contains(&"crates/kestrike-tools/src/judge_quint/view.rs"));
 }
 
 #[test]
