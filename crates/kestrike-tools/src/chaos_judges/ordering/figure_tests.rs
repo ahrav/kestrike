@@ -550,9 +550,9 @@ fn the_figure_reads_counts_and_floors_of_2_to_the_64_as_the_script_does() {
 fn a_weighted_sweep_list_gives_a_line_and_a_run_count_for_each_of_its_names() {
     let reference = r#"{"load": {"reference": "order-1,order-2,order-1; the controls"}}"#;
     let weighted = merged(&scenario(), &object(reference));
-    let judged = |range: &str, status: &str, line: &str| {
+    let judged = |range: &str, status: &str, line: &str, label: &str| {
         let record = format!(
-            r#"{{"profiles": ["order-1", "order-2", "order-1"], "runs": {{"order-1": {range}}},
+            r#"{{{label}"profiles": ["order-1", "order-2", "order-1"], "runs": {{"order-1": {range}}},
                 "commands": {{"sweep": ["/c", "sweep", "--root", "/roots/r", "--archive", "/a",
                     "--campaign", "r-one", "--profiles", "order-1,order-2,order-1", "--workers", "2",
                     "--batch", "5", "--for", "10", "--set", "restarts=3"]}}}}"#
@@ -567,15 +567,23 @@ fn a_weighted_sweep_list_gives_a_line_and_a_run_count_for_each_of_its_names() {
         };
         (decided, figure.key())
     };
-    let ((code, detail), key) = judged("{}", "{}", "{}");
+    let ((code, detail), key) = judged("{}", "{}", "{}", "");
     assert_eq!(code, HELD, "{detail}");
     assert!(
         detail.contains(", over 10, 8 and 10 runs each, "),
         "{detail}"
     );
-    assert_eq!(lines(&key).len(), 3);
+    let figure = lines(&key);
+    assert_eq!(figure.len(), 3);
+    assert!(figure[0] == figure[2] && figure[0] != figure[1]);
     let runs = member(key.get("scope").expect("a scope"), "runs");
     assert_eq!(*runs, value(r#"{"order-1": 10, "order-2": 8}"#));
+    let label = r#""mode": "control", "defect": "order-1-plant", "#;
+    let ((code, detail), key) = judged("{}", "{}", "{}", label);
+    let sentence = "the control run's label 'order-1-plant' begins with the name of no one control of the \
+                    scenario, so it names no control its build leaves uncaught";
+    assert_eq!((code, detail.as_str()), (INVALID, sentence));
+    assert!(key.is_empty());
     let last = "9".repeat(4300);
     let range = format!(r#"{{"next": {last}}}"#);
     let status = format!(
@@ -583,7 +591,7 @@ fn a_weighted_sweep_list_gives_a_line_and_a_run_count_for_each_of_its_names() {
             "controls": {{"runs": 18446744073709551615}}}}"#
     );
     let line = format!(r#"{{"runs": {range}}}"#);
-    let ((code, detail), key) = judged(&range, &status, &line);
+    let ((code, detail), key) = judged(&range, &status, &line, "");
     let sentence = format!(
         "order-1 has {last} runs, and the lower bound's arithmetic is checked up to 10000000"
     );
