@@ -7258,8 +7258,10 @@ class CensusTool(unittest.TestCase):
                 (census, needs), seen = self.judged(code, document)
                 self.assertEqual(needs, reported)
                 self.assertEqual(census, [{"code": "census", "record": "storage/gate word", "reason": "dangling-check: r"}] if refusals else [])
-                self.assertEqual(seen["command"][:4], ["bash", str(ROOT / "scripts/tool.sh"), "classify-atomics", "check"])
-                self.assertEqual((seen["command"][4], seen["command"][6], seen["stdin"]), ("--catalog", "--inventory", subprocess.DEVNULL))
+                self.assertEqual(seen["command"][:10], ["bash", str(ROOT / "scripts/tool.sh"), "bounded-start", "--seconds", "60", "--bytes",
+                                                       str(1 << 20), "--", "classify-atomics", "check"])
+                self.assertEqual((seen["command"][10], seen["command"][12]), ("--catalog", "--inventory"))
+                self.assertIsInstance(seen["stdin"], int)
                 first = CATALOG["records"][0]
                 staged = {"id": first["id"], "job": first["job"], "tests": first["tests"], "controls": [{"test": c["test"]} for c in first["controls"]]}
                 self.assertIn("property", first)

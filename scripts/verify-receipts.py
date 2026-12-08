@@ -1251,6 +1251,10 @@ def census_judgment(catalog, inventory):
     return refusals, document["reported"]
 
 
+TOOL_SECONDS = 60
+TOOL_BYTES = 1 << 20
+
+
 def tool_document(tool, words, inputs):
     """Return the JSON object that `bash scripts/tool.sh <tool> <words>` of this checkout writes on standard output,
     with `--<name> FILE` for each member of `inputs`, FILE a new file of a new private directory that holds the
@@ -1274,11 +1278,16 @@ def tool_document(tool, words, inputs):
                 with open(path, "x", encoding="utf-8") as file:
                     file.write(json.dumps(value))
                 arguments += [f"--{name}", path]
-            command = ["bash", str(ROOT / "scripts/tool.sh"), tool, *words, *arguments]
+            command = ["bash", str(ROOT / "scripts/tool.sh"), "bounded-start", "--seconds", str(TOOL_SECONDS),
+                       "--bytes", str(TOOL_BYTES), "--", tool, *words, *arguments]
+            requester, held = os.pipe()
             try:
-                run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+                run = subprocess.run(command, stdin=requester, capture_output=True, check=False)
             except OSError as error:
                 raise Crash(f"{shown} cannot start: {error}") from error
+            finally:
+                os.close(requester)
+                os.close(held)
         finally:
             if directory is not None:
                 shutil.rmtree(directory, ignore_errors=True)

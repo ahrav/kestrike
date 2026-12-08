@@ -2499,7 +2499,8 @@ change. A skipped proof lane is not proof credit.
 ### The census tool behind admit and credit
 
 Each start of `scripts/verify-receipts.py` that judges the atomic-site census, `admit` and every `credit`,
-starts `bash scripts/tool.sh classify-atomics check` of its own checkout, with the catalog cut to its
+starts `bash scripts/tool.sh classify-atomics check` of its own checkout through the tool `bounded-start`, under
+60 seconds and 1 MiB of standard output, with the catalog cut to its
 shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
 path. The start needs `rustup` with the workflow's pinned stable, so the `rc11` and `quint` jobs install it
 ahead of their credit step; without it the launcher exits 127 and the verifier reports a crash with the
