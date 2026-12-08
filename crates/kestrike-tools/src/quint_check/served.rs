@@ -16,7 +16,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::environ::Environ;
-use crate::genmc::refusal::Error;
+use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{self, Integer, Object, Value};
 use crate::process::spawned;
 use crate::text::Text;
@@ -169,7 +169,7 @@ pub struct Served {
 }
 
 fn failed(words: String) -> Error {
-    Error::Os(io::Error::other(words))
+    tool_failure(words)
 }
 
 impl Served {
@@ -310,7 +310,7 @@ impl Served {
             };
             let sentence = text("sentence");
             match text("kind").as_str() {
-                "OSError" => failed(sentence),
+                "OSError" => Error::Os(io::Error::other(sentence)),
                 "KeyError" => Error::Key(sentence),
                 "IndexError" => Error::Index(sentence),
                 "ValueError" => Error::Value(sentence),

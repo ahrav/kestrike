@@ -412,12 +412,15 @@ join reads the shard from, and `host-run` a host run's name. `judge --evidence D
 `report.json` and `receipt.json`, and for a join `quint-shards.json` and `pins.txt`, in the evidence directory,
 prints the report as one line and exits with the report's code, 0 to 3; `pins --evidence DIR [--revision SHA]`
 prints the `cases` entries of a run it credits with the registry's `cases` map unread, or its refusal with the
-report's code. Five words print one document on standard output and write no file, each refusal exit 2:
+report's code. On every word an error of class `Refusal`, `Os` or `Key` is one line on standard error and exit
+2, and an error of class `Type`, `Value`, `Runtime`, `Index` or `Loop` is one line and exit 1 with no report or
+document written, so `judge`'s exit 1 is the report's code only where `report.json` stands. Five words print one
+document on standard output and write no file:
 `derive --evidence=DIR [--revision=SHA] [--profile=NAME]`, one JSON object of `receipt` and `report` at exit 0
 whatever the report's code, with the join's run read from `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` or
 `QUINT_HOST_RUN`; `model-files`, each path a receipt binds, one a line, the judge's own sources behind the
 models; `blocked-cases`, the registry's blocked mapping with the registry's digest; `outcomes`, each case's
-outcome text by name; and `properties FILE`, the properties the passing cases of a model check with the
+`expected` word with its `invariant` and `temporal` properties by name; and `properties FILE`, the properties the passing cases of a model check with the
 digest of the model text read. The judgment words read the runner's cases from `quint-check cases` and each
 case's command, inputs, constants and log judgment from one child that loads `quint/check.py`
 (`crates/kestrike-tools/src/quint_check/served.rs`), a start that ends with the change that deletes

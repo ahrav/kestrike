@@ -128,7 +128,10 @@ fn an_answer_past_the_limit_stops_the_child_for_every_later_request() {
         .expect("the child starts");
     for _ in 0..2 {
         match late.case("safety") {
-            Err(Error::Os(error)) => assert!(error.to_string().contains("the runner's child")),
+            Err(Error::Refusal(refusal)) => {
+                assert_eq!(refusal.code().exit(), 2);
+                assert!(refusal.reason().contains("the runner's child"));
+            }
             other => panic!("{other:?}"),
         }
     }

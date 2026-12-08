@@ -4,9 +4,12 @@
 //! <words>` ending in one line feed on standard error, and a write to standard output that returns
 //! an error returns 120.
 //!
-//! `judge` and `pins` exit with the report's code, 0 to 3. `derive`, `model-files`, `blocked-cases`,
-//! `outcomes` and `properties` write one document exclusively to standard output at exit 0;
-//! each of their refusals is exit 2.
+//! `judge` and `pins` exit with the report's code, 0 to 3, once a report stands. On every word an error
+//! of class `Refusal`, `Os` or `Key` selects exit code 2, and an error of class `Type`, `Value`,
+//! `Runtime`, `Index` or `Loop` selects exit code 1. The command writes only the diagnostic and returns
+//! the selected code if the write and flush succeed, or 120 if either fails. `derive`, `model-files`,
+//! `blocked-cases`, `outcomes` and `properties` write one document exclusively to standard output at
+//! exit 0.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
