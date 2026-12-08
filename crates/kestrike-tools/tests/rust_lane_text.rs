@@ -114,7 +114,7 @@ fn total(values: &[i128]) -> i128 {
 /// # Panics
 ///
 /// `function` panics with `name` when `script` holds no `\n<name>() {`.
-fn function<'s>(script: &'s str, name: &str) -> &'s str {
+pub(crate) fn function<'s>(script: &'s str, name: &str) -> &'s str {
     let (_, rest) = script
         .split_once(&format!("\n{name}() {{"))
         .unwrap_or_else(|| panic!("{LANE_SCRIPT} defines no function {name} at column 0"));
@@ -141,14 +141,38 @@ fn second(budgets: &[i128], job: &str) -> i128 {
     })
 }
 
-fn measured_run(script: &str, lane: &str) -> i128 {
-    int(&matched(
-        &format!(r"(?m)((?:^#.*\n)+){lane}_MEASURED_SECONDS=(\d+)$"),
-        script,
-    )[2])
+/// `measured_run` is the count of seconds in the line `<LANE>_MEASURED_SECONDS=<digits>` of
+/// `script` that a run of comment lines precedes.
+///
+/// # Panics
+///
+/// `measured_run` panics where `script` holds no such line.
+pub(crate) fn measured_run(script: &str, lane: &str) -> i128 {
+    int(&measure(script, lane)[2])
 }
 
-fn tlc_allowance(script: &str) -> i128 {
+/// `measured_comment` is the run of comment lines directly above the line
+/// `<LANE>_MEASURED_SECONDS=<digits>` that [`measured_run`] reads.
+#[cfg(target_os = "linux")]
+pub(crate) fn measured_comment(script: &str, lane: &str) -> String {
+    measure(script, lane)[1].to_owned()
+}
+
+fn measure<'h>(script: &'h str, lane: &str) -> Captures<'h> {
+    matched(
+        &format!(r"(?m)((?:^#.*\n)+){lane}_MEASURED_SECONDS=(\d+)$"),
+        script,
+    )
+}
+
+/// `tlc_allowance` is the TLC lane's allowance in seconds: the factor of the line
+/// `allowance=$((<factor> * TLC_MEASURED_SECONDS))` of `script` times [`measured_run`] of `TLC`.
+///
+/// # Panics
+///
+/// `tlc_allowance` panics where `script` holds no such line ahead of the run's `limit` and
+/// `deadline` lines, and where the product leaves `i128`.
+pub(crate) fn tlc_allowance(script: &str) -> i128 {
     let factor = int(&matched(
         r#"\n  allowance=\$\(\((\d+) \* TLC_MEASURED_SECONDS\)\)\n  limit=\$\(\(allowance - began\)\)s\n  deadline "\$limit" "\$\{argv\[@\]\}" > "\$EVIDENCE/tlc\.txt""#,
         script,
@@ -987,6 +1011,214 @@ fn the_asan_options_read_alike_in_the_lane_the_hardware_cases_and_the_guide() {
         guide.contains(&sentence),
         "{sentence} not found in docs/agents/ci.md"
     );
+}
+
+#[test]
+fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_the_census_and_the_contract()
+ {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let named: Vec<_> = compiled(&format!(r"step ({NONSPACE}+) deadline (\d+)m "))
+        .captures_iter(lane)
+        .map(|row| (row[1].to_owned(), int(&row[2])))
+        .collect();
+    let listing = find_all(r"LIST=\(deadline (\d+)m ", lane);
+    let judgment = find_all(r"judge (\d+)m --cfg ordinary", lane);
+    assert_eq!((listing.len(), judgment.len()), (1, 1), "{lane}");
+    assert_eq!(
+        named
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "fmt",
+            "check",
+            "clippy",
+            "build-worker",
+            "build-net",
+            "build-failover",
+            "build-library",
+            "build",
+            "census",
+            "contract",
+        ]
+    );
+    let recorded = |name| {
+        format!(
+            r#"  step {name} deadline \d+m env PEAK_RSS_RECORD="\$EVIDENCE/{name}-peak\.txt" "\$\{{built\[@\]\}}" "#
+        )
+    };
+    let selection = r#""\$\{STABLE_CARGO\[@\]\}" test --locked --workspace"#;
+    let build_and_list = [
+        r"\n  step clippy [^\n]*\n(?:  #[^\n]*\n)*",
+        r"  built=\(python3 scripts/peak-rss\.py run ",
+        selection,
+        r" --no-run\)\n",
+        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n"#,
+        &recorded("build-worker"), r"--test sim_worker\n",
+        &recorded("build-net"), r"--test net_unit\n",
+        &recorded("build-failover"), r"--test failover_unit\n",
+        &recorded("build-library"), r"--lib \\\n",
+        r"    --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \\\n",
+        r"    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\n",
+        &recorded("build"), r"--message-format=json-render-diagnostics\n",
+        r"  compiler_bound build-worker build-net build-failover build-library build\n",
+        r#"  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
+        r#"  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"#,
+        r#"  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"#,
+        r"  LIST=\(deadline \d+m ",
+        selection,
+        r"\)\n  listings --cfg ordinary\n",
+    ].concat();
+    assert!(
+        compiled(&build_and_list).is_match(lane),
+        "the ordered build and listing commands changed: {lane}"
+    );
+    let manifest = read("crates/kestrike/Cargo.toml");
+    assert_eq!(
+        find_all(
+            &format!(r#"(?m)^name = "({WORD}+)"\npath = "src/{WORD}+\.rs"$"#),
+            &manifest
+        ),
+        ["sim_worker", "net_unit", "failover_unit"]
+    );
+    assert!(lane.contains("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n"));
+    assert!(bounded(&compiled(r"deadline \d+s "), lane).is_empty());
+    assert_eq!(
+        bounded(&compiled(r"deadline \d+m "), lane).len(),
+        named.len() + 1,
+        "workspace minute deadlines belong to a named step or the listing template"
+    );
+    let mut seconds = Vec::new();
+    for name in ["unheld_case", "suite_hold"] {
+        let helper = function(&script, name);
+        let found = bounded(&compiled(r"deadline (\d+)s "), helper);
+        assert_eq!(found.len(), 1, "{name} sets one deadline in seconds");
+        assert!(
+            bounded(&compiled(r"deadline \d+m "), helper).is_empty(),
+            "{name} sets no deadline in minutes"
+        );
+        seconds.push(int(&found[0][1]));
+    }
+    assert!(compiled(r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ").is_match(lane));
+    let (_, contract) = lane
+        .split_once("  step contract ")
+        .expect("workspace runs the contract step");
+    for mark in [
+        r#"RUSTFLAGS="--cfg protocol_contract""#,
+        r#"CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract""#,
+        r#"-- --exact "$CONTRACT_CASE""#,
+        r#"grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt""#,
+    ] {
+        assert!(contract.contains(mark), "contract step is missing {mark:?}");
+    }
+    let cases = find_all(&format!(r"(?m)^CONTRACT_CASE=({NONSPACE}+)$"), &script);
+    assert_eq!(cases.len(), 1, "{cases:?}");
+    assert!(read("crates/kestrike/src/worker_contract.rs").contains(&format!("\"{}\"", cases[0])));
+    let nested: Vec<_> = named
+        .iter()
+        .map(|(_, minutes)| *minutes)
+        .chain([int(listing[0]), int(listing[0]), int(judgment[0])])
+        .collect();
+    let spent = times(total(&nested), 60)
+        .checked_add(total(&seconds))
+        .expect("the total fits in i128");
+    let budgets = budgets(&job("workspace"));
+    let margin = times(second(&budgets, "workspace"), 60)
+        .checked_sub(spent)
+        .expect("the margin fits in i128");
+    assert!(
+        margin >= 5 * 60,
+        "workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn assert_usage(argument: &str, expected: &str) {
+    let lane = crate::rust_lane::Lane::new();
+    let step = lane.run(lane.lane(top(), Path::new(LANE_SCRIPT), &[argument]));
+    assert_eq!(step.code, Some(2), "{step:?}");
+    assert!(step.stderr.contains(expected), "{step:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_usage_names_the_quint_shards_and_the_join() {
+    assert_usage("no-such-lane", "|quinttools|quint [0|1|join]|");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_usage_names_the_plants_lane_and_its_selection_rule() {
+    assert_usage(
+        "unknown",
+        "|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|",
+    );
+}
+
+#[test]
+fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
+    use crate::rust_lane_workflows::workflow::lane_calls;
+
+    let workflow = read(WORKFLOW);
+    let jobs = workflow_jobs(&workflow);
+    let body = jobs.get("rc11");
+    assert_eq!(
+        lane_calls(body).collect::<Vec<_>>(),
+        ["herdtools", "rc11", "summary"]
+    );
+    let timeout = compiled(r"--kill-after=(\d+)s (\d+)m");
+    let limits: Vec<_> = timeout
+        .captures_iter(body)
+        .map(|pair| (pair.get(1).unwrap().as_str(), pair.get(2).unwrap().as_str()))
+        .collect();
+    assert_eq!(limits, [("60", "25"), ("60", "15")]);
+    for mark in [
+        "timeout-minutes: 50",
+        "if: >-\n      github.event_name != 'pull_request' ||\n      github.event.pull_request.head.repo.full_name == github.repository",
+        "- name: Summary\n        if: always()\n        run: bash scripts/rust-lane.sh summary rc11",
+        "- name: Obligation receipt and credit\n        if: always()\n        run: >-\n          python3 scripts/verify-receipts.py credit --job rc11\n          --receipt evidence/receipt.json --evidence evidence",
+        "- name: Evidence\n        if: always()",
+        "if-no-files-found: error",
+    ] {
+        assert!(body.contains(mark), "RC11 job is missing {mark:?}");
+    }
+    assert!(workflow.contains("HERDTOOLS7: \"7.58\""));
+    assert!(!body.contains("continue-on-error"));
+    let needs = matched(r"needs: \[([^\]]+)\]", jobs.get("rust-gate"));
+    assert!(needs[1].split(", ").any(|name| name == "rc11"));
+
+    let script = read(LANE_SCRIPT);
+    let checker = script
+        .split_once("herdtools() {")
+        .expect("herdtools is defined")
+        .1
+        .split_once("\nfuzz() {")
+        .expect("fuzz follows RC11")
+        .0;
+    assert!(bounded(&compiled(r"(?:sudo|apt-get|opam|eval)"), checker).is_empty());
+    assert!(checker.contains(r#"deadline 1m "${argv[@]}""#));
+    let expected = document("verification/rc11/expected.json");
+    assert_eq!(member(&expected, "herd7"), &Value::String("7.58".into()));
+    let Value::Object(tests) = member(&expected, "tests") else {
+        panic!("the RC11 declaration names a tests object");
+    };
+    assert!(
+        tests.len() >= 23,
+        "the declaration holds {} tests",
+        tests.len()
+    );
+    let directory = top().join("verification/rc11/litmus");
+    let mut names: Vec<_> = std::fs::read_dir(&directory)
+        .expect("RC11 litmus directory lists")
+        .map(|entry| entry.expect("RC11 litmus entry lists").path())
+        .filter(|path| file_name(path).as_encoded_bytes().ends_with(b".litmus"))
+        .map(|path| Text::from_os(path.file_stem().expect("a litmus file has a stem")))
+        .collect();
+    let mut declared: Vec<_> = tests.iter().map(|(name, _)| name.clone()).collect();
+    names.sort_unstable();
+    declared.sort_unstable();
+    assert_eq!(names, declared);
 }
 
 fn guarded<'h>(regex: &Regex, literal: &str, text: &'h str) -> Vec<&'h str> {

@@ -19,7 +19,7 @@ use crate::python::{equal, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
 /// The registry's path below the checkout's top.
-const REGISTRY: &str = "verification/quint/expected.json";
+pub(super) const REGISTRY: &str = "verification/quint/expected.json";
 
 const NULL: &Value = &Value::Null;
 
@@ -75,7 +75,7 @@ pub(super) fn trees_by(
     Ok(())
 }
 
-fn digest_error(error: DigestError) -> Error {
+pub(super) fn digest_error(error: DigestError) -> Error {
     let kind = match &error {
         DigestError::Walk { error, .. } => error.kind(),
         DigestError::Entry(entry) => entry.error().kind(),
