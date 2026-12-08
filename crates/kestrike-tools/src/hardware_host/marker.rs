@@ -10,10 +10,10 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::custody::{boot_id, pure, read_through};
+use super::custody::{boot_id, pure};
 use super::observer::nesting;
 use crate::fis_controller::SystemError;
-use crate::fixtures::close;
+use crate::fixtures::{close, drained};
 use crate::json::{self, Integer, Object, Value};
 use crate::text::{Text, text};
 
@@ -235,7 +235,7 @@ pub(super) fn too_deep(value: &Value) -> bool {
 /// The text `case` of the sentinel at `path`, or none where the sentinel cannot be read, is no regular
 /// file, is no UTF-8 or no JSON, is no object, or holds a `case` of another type.
 fn sentinel_case(path: &Path) -> Option<Text> {
-    let bytes = read_through(opened(path, OpenOptions::new().read(true)).ok()?).ok()?;
+    let bytes = drained(opened(path, OpenOptions::new().read(true)).ok()?, close).ok()?;
     let Value::Object(record) = json::parse(&String::from_utf8(bytes).ok()?).ok()? else {
         return None;
     };

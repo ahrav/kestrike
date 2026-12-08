@@ -396,6 +396,7 @@ import atexit
 import collections
 import hashlib
 import importlib.util
+import io
 import itertools
 import json
 import math
@@ -432,7 +433,6 @@ REFUSALS = {
     "missing-result", "wrong-violation", "missing-provenance", "uncovered-lane", "incomplete", "unsupported-event", "lane-result", "unqualified", TIMEOUT, EXHAUSTED, UNSUPPORTED, SKIPPED, "tool-failure", "correspondence-drift", "census", "intake", "control-ratchet", "contract-change",
 }
 ADMITTED, REFUSED, CRASHED = 0, 1, 2
-# The guest lane's run record, written by scripts/guest-binder.py.
 GUEST_RECORD = "guest.json"
 # The output of the workspace lane's run, outside the hold, of the one case that mounts, as rust-lane.sh's
 # `unheld_case` writes it in every run of the lane.
@@ -529,7 +529,7 @@ ENVELOPE = {
 # The run records a domain's receipt carries beside its envelope: the receipt field and the evidence file.
 DOMAIN_RECORDS = {"qemu": ("guest", GUEST_RECORD)}
 # The reports a guest run's qualified pass holds in order, and the harness's name for that outcome, as
-# scripts/guest-binder.py writes them.
+# `guest-binder` writes them.
 GUEST_REPORTS = ("default refused", "substituted file refused", "other block node refused", "holder refused", "claimed", "bound", "released")
 GUEST_PASS = "qualified pass"
 ASSUMPTIONS = {
@@ -3275,6 +3275,8 @@ def build_receipt(select, job, module, evidence, revision):
         **({"controls": control_runs(evidence)} if job == "miri" else {}),
         "job": job, "module": module, "lane": lane, "revision": revision,
         "inputs": inputs,
+        # Stored qemu receipts name scripts/guest-binder.py, and aggregation and a saved receipt's import compare
+        # every field, `tool.name` included.
         "tool": {"name": "cargo fuzz" if job in FUZZ else {"miri": "cargo miri test", "sweep": "cargo miri test", "asan": "cargo test -Zbuild-std -Zsanitizer=address", "qemu": "scripts/guest-binder.py"}.get(job, "cargo test"), "provenance": pins},
         "assumptions": assumptions,
         "bounds": {"targets": basis.get("targets", {}), "exit": exit_code},
@@ -3404,32 +3406,130 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
     return records, refusals
 
 
+PREFIX = "guest-binder: "
+GUEST_EXIT_CODE = re.compile(r"-?[0-9]{1,3}")
+CONSOLE_BYTES = 64 << 20
+LINE_CHARS = 64 << 10
+REPORT_BOUND = 256
+NAMESPACE_CASES = json.loads((Path(__file__).resolve().with_name("test-inventory.json")).read_text())["qemu"]["namespace_cases"]
+NAMESPACE_REPORTS = [f"namespace {case['id']} passed" for case in NAMESPACE_CASES]
+PASSING = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;"
+
+
+def namespace_gaps(reports):
+    """Require the tools and every exact namespace result once after binder release."""
+    members = [report for report in reports if report.startswith("namespace ")]
+    expected = ["namespace tools ready", *NAMESPACE_REPORTS]
+    if collections.Counter(members) != collections.Counter(expected):
+        return [f"namespace witnesses differ: expected {expected}, got {members}"]
+    if "released" not in reports or reports.index("released") > min(reports.index(report) for report in expected):
+        return ["namespace witnesses must follow binder release"]
+    return []
+
+
+def kind(report, ready):
+    """Classify `report`, a console line's text after `PREFIX`: `"ready"` for the handshake, which is the first
+    `ready` report alone (`ready` tells whether one came before), `"exit"` for the guest's exit report, and
+    `"report"` for every other, which counts toward `REPORT_BOUND`; the record keeps the first `REPORT_BOUND`
+    of them."""
+    word = report.split()[:1]
+    if word == ["ready"] and not ready:
+        return "ready"
+    return "exit" if word == ["exit"] else "report"
+
+
+def console_lines(text):
+    """The console lines the tool `guest-binder`'s reader reads from logged console `text`: the pieces `readline(LINE_CHARS)` returns,
+    each ending at a newline or after `LINE_CHARS` characters, without its newline."""
+    stream = io.StringIO(text, newline="\n")
+    return [piece.removesuffix("\n") for piece in iter(lambda: stream.readline(LINE_CHARS), "")]
+
+
+def console_entries(lines):
+    """Each report console `lines` hold with its `kind`, in order, as the tool `guest-binder`'s reader classifies them."""
+    ready = False
+    for line in lines:
+        if PREFIX in line:
+            report = line.split(PREFIX, 1)[1]
+            found = kind(report, ready)
+            ready = ready or found == "ready"
+            yield found, report
+
+
+def exit_code(report):
+    """The code an `exit` report states, or "" when it holds other than one word after `exit`."""
+    words = report.split()
+    return words[1] if len(words) == 2 else ""
+
+
+def summary_line(line):
+    """Whether the tool `guest-binder`'s reader keeps console `line` in the run's summary."""
+    return line.startswith("test result: ") or line == "running 1 test"
+
+
+def passing_summary(summary):
+    """Whether `summary`, the kept summary lines, is one passing test."""
+    return len(summary) == 2 and summary[0] == "running 1 test" and summary[1].startswith(PASSING)
+
+
+def console_reports(lines):
+    """The reports console `lines` hold that count toward `REPORT_BOUND`, in order: every report but the
+    handshake and the exit reports. A record keeps the first `REPORT_BOUND` of them, and
+    `verify-receipts.py credit` compares the two on the lane's copy of the logged console."""
+    return [report for found, report in console_entries(lines) if found == "report"]
+
+
+def console_ready(lines):
+    """The facts of the console's handshake, the first `ready` report, as the tool `guest-binder`'s reader records them, or None."""
+    return next((report[len("ready"):].strip() for found, report in console_entries(lines) if found == "ready"), None)
+
+
+def console_exit(lines):
+    """The guest's exit code as console `lines` report it, by the rule the tool `guest-binder`'s reader records it: the code of the one
+    `exit` report when it is well formed, or None when the console holds none, several or a malformed one.
+    `verify-receipts.py credit` reads the guest's exit from the lane's copy of the logged console with it."""
+    codes = [exit_code(report) for found, report in console_entries(lines) if found == "exit"]
+    return int(codes[0]) if len(codes) == 1 and GUEST_EXIT_CODE.fullmatch(codes[0]) else None
+
+
+def console_summary(lines):
+    """The libtest lines console `lines` hold that the tool `guest-binder`'s reader keeps as the run's summary: the first four that
+    `summary_line` admits."""
+    return [line for line in lines if summary_line(line)][:4]
+
+
+def overflowed(lines):
+    """Whether console `lines` hold more reports than `REPORT_BOUND`, the count a record keeps.
+    `verify-receipts.py credit` calls this on the lane's copy of the logged console, so the overflow it
+    refuses is the console's own."""
+    return len(console_reports(lines)) > REPORT_BOUND
+
+
 def console_gaps(receipt, evidence):
-    """Why the QEMU lane's bound console, run.txt after its Cargo header line, framed by guest-binder.py's
-    `console_lines` as the live harness reads it, does not support the guest record: namespace witnesses out of
+    """Why the QEMU lane's bound console, run.txt after its Cargo header line, framed by `console_lines` as the tool
+    `guest-binder` reads it, does not support the guest record: namespace witnesses out of
     order, more reports than the record keeps, a log at its byte bound, reports other than the record's, a handshake
     missing or other than the record's ready facts, other than one exit 0 report or a guest_exit other than the
     integer 0, or a summary other than one passing test. A missing console is an empty one."""
-    harness = load_script("guest_binder", ROOT / "scripts/guest-binder.py")
     console = Path(evidence) / "run.txt"
     log = (console.read_text() if console.exists() else "").partition("\n")[2]
-    lines = harness.console_lines(log)
+    lines = console_lines(log)
     guest = dict_of(receipt.get("guest"))
-    gaps = harness.namespace_gaps([report for _, report in harness.console_entries(lines)])
-    if harness.overflowed(lines):
-        gaps.append(f"the report count exceeded its bound of {harness.REPORT_BOUND}")
-    if len(log) >= harness.CONSOLE_BYTES:
-        gaps.append(f"the log reached its bound of {harness.CONSOLE_BYTES} characters")
-    if harness.console_reports(lines)[:harness.REPORT_BOUND] != (guest.get("reports") or []):
+    gaps = namespace_gaps([report for _, report in console_entries(lines)])
+    if overflowed(lines):
+        gaps.append(f"the report count exceeded its bound of {REPORT_BOUND}")
+    if len(log) >= CONSOLE_BYTES:
+        gaps.append(f"the log reached its bound of {CONSOLE_BYTES} characters")
+    if console_reports(lines)[:REPORT_BOUND] != (guest.get("reports") or []):
         gaps.append("the console's reports differ from the guest record")
-    if (ready := harness.console_ready(lines)) is None or ready != guest.get("ready"):
+    if (ready := console_ready(lines)) is None or ready != guest.get("ready"):
         gaps.append(f"the console's handshake {ready!r} differs from the guest record's ready facts")
-    exited = harness.console_exit(lines)
+    exited = console_exit(lines)
     if exited != 0:
         gaps.append(f"the guest reports exit {exited!r}, not one exit 0")
     elif type(guest.get("guest_exit")) is not int or guest["guest_exit"] != exited:
         gaps.append("the guest record's exit differs from the console's")
-    if not harness.passing_summary(ran := harness.console_summary(lines)):
+    if not passing_summary(ran := console_summary(lines)):
         gaps.append(f"the guest's test summary {ran} is not one passing test")
     return gaps
 
@@ -3700,7 +3800,7 @@ def guest_gaps(receipt, envelope):
     found = [reports.index(report) for report in GUEST_REPORTS if report in reports]
     if len(found) != len(GUEST_REPORTS) or found != sorted(found):
         gaps.append(f"the guest reports {reports} lack the ordered witnesses {list(GUEST_REPORTS)}")
-    gaps += load_script("guest_binder", ROOT / "scripts/guest-binder.py").namespace_gaps(reports)
+    gaps += namespace_gaps(reports)
     overflow = guest.get("reports_overflow")
     if overflow is not False:
         gaps.append("the guest report count exceeded its bound" if overflow is True
