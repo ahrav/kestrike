@@ -1,17 +1,20 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io;
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
 use std::net::{TcpListener, UdpSocket};
-use std::path::Path;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use crate::environ::Environ;
+use super::{Case, Command, End, Expected, LoadedCases, Refused, SessionModel, judge};
+use crate::environ::{self, Environ};
+use crate::json::{Integer, Object, Value};
 use crate::process::{self, GroupStop, GroupStopped, Interrupt, Leader, POLL};
 use crate::python;
 use crate::shell;
 use crate::test_run::{Stop, start_opened};
-use crate::text::Text;
+use crate::text::{Text, newlines};
 
 #[cfg(test)]
 #[path = "run_tests.rs"]
@@ -191,4 +194,285 @@ fn claim_drawn(draw: &mut dyn FnMut() -> io::Result<u16>) -> io::Result<(u16, Ud
             Err(error) => return Err(error),
         }
     }
+}
+
+/// The seconds of a case that declares no deadline, or a deadline of 0.
+pub(crate) const CASE_SECONDS: u64 = 1100;
+/// The grace between the stop's SIGTERM and its closing SIGKILL.
+pub(crate) const KILL_GRACE: Duration = Duration::from_secs(10);
+const WORKING_LOG_BOUND: u64 = 256 << 20;
+const WORKING_INPUT_BOUND: u64 = 64 << 20;
+const SHIM_MODE: u32 = 0o755;
+
+pub(crate) struct Runner<'a> {
+    pub(crate) environ: &'a Environ,
+    pub(crate) interrupt: &'a Interrupt,
+    pub(crate) seconds: u64,
+    pub(crate) grace: Duration,
+}
+
+/// `run_case` makes `<output>/<name>`, writes the case's input texts and `tlc.json` into it, runs
+/// the case's command under [`run_bounded`] with `quint.log` as both streams and writes
+/// `RUN  <name>` to `out`. Incomplete cases return `End::Incomplete` before `PASS`. After writing
+/// `PASS <name> (<seconds>s)`, `run_case` returns `End::Passed` if record construction succeeds or
+/// `End::Failed` if it fails. A signal leaves the directory and the log as the stop left them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_case(
+    runner: &Runner<'_>,
+    loaded: &LoadedCases<'_>,
+    case: &Case,
+    source: &Path,
+    output: &Path,
+    quint: &OsStr,
+    workers: &Integer,
+    out: &mut dyn Write,
+) -> End {
+    let made = Made {
+        runner,
+        loaded,
+        case,
+        name: &case.fields().name,
+    };
+    made.run(source, output, quint, workers, out)
+        .unwrap_or_else(End::Failed)
+}
+
+struct Made<'a> {
+    runner: &'a Runner<'a>,
+    loaded: &'a LoadedCases<'a>,
+    case: &'a Case,
+    name: &'a str,
+}
+
+impl Made<'_> {
+    fn failed(&self, path: &Path, error: &dyn std::fmt::Display) -> String {
+        format!("{}: {}: {error}", self.name, path.display())
+    }
+
+    fn said(&self, out: &mut dyn Write, line: &str) -> Result<(), String> {
+        out.write_all(line.as_bytes())
+            .and_then(|()| out.flush())
+            .map_err(|error| format!("{}: standard output: {error}", self.name))
+    }
+
+    fn run(
+        &self,
+        source: &Path,
+        output: &Path,
+        quint: &OsStr,
+        workers: &Integer,
+        out: &mut dyn Write,
+    ) -> Result<End, String> {
+        let (name, dispatch) = (self.name, self.loaded.dispatch());
+        let directory = output.join(name);
+        fs::create_dir(&directory).map_err(|error| self.failed(&directory, &error))?;
+        let texts = dispatch
+            .inputs(self.case, source)
+            .map_err(|r| r.to_string())?;
+        let mut paths = Vec::with_capacity(texts.len());
+        for (file, text) in &texts {
+            let path = within(&directory, file)
+                .ok_or_else(|| format!("{name}: the input name {file:?} is no file name"))?;
+            created(&path, text.as_bytes(), None).map_err(|error| self.failed(&path, &error))?;
+            paths.push((file, path));
+        }
+        let settings = directory.join("tlc.json");
+        let workers_text = format!("{{\"workers\": {workers}}}\n");
+        created(&settings, workers_text.as_bytes(), None)
+            .map_err(|error| self.failed(&settings, &error))?;
+        let tlc = self.case.fields().command == Command::Tlc;
+        let (port, claim) = if tlc {
+            let (port, claim) =
+                claim_port().map_err(|error| format!("{name}: no port can be claimed: {error}"))?;
+            (Some(port), Some(claim))
+        } else {
+            (None, None)
+        };
+        let argv = self.loaded.command(self.case, quint, &directory, port);
+        let argv = argv.map_err(|refusal| refusal.to_string())?;
+        let (environ, cwd) = self.start(source, quint, &directory)?;
+        let started = Instant::now();
+        self.said(out, &format!("RUN  {name}\n"))?;
+        let log_path = directory.join("quint.log");
+        let log = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&log_path)
+            .map_err(|error| self.failed(&log_path, &error))?;
+        let limits = (deadline(self.case, self.runner.seconds), self.runner.grace);
+        let interrupt = self.runner.interrupt;
+        let ended = run_bounded(&argv, &cwd, &environ, &log, limits.0, limits.1, interrupt);
+        let closed = crate::fixtures::close(log);
+        drop(claim);
+        let status = match ended.map_err(|sentence| format!("{name}: {sentence}"))? {
+            Bounded::Signalled(signal) => {
+                let code = u8::try_from(128 + signal).unwrap_or(u8::MAX);
+                return Ok(End::Stopped(code));
+            }
+            Bounded::Expired => 124,
+            Bounded::Exited(status) => status,
+        };
+        closed.map_err(|error| self.failed(&log_path, &error))?;
+        self.cleared(&directory.join("_apalache-out"))?;
+        if status < 0 || [124, 130, 137, 143].contains(&status) {
+            return Ok(End::Incomplete(format!(
+                "{name}: incomplete command exit {status}"
+            )));
+        }
+        let read = bounded_read(&log_path, WORKING_LOG_BOUND)
+            .map_err(|error| self.failed(&log_path, &error))?;
+        let log = String::from_utf8(read).map_err(|e| self.failed(&log_path, &e))?;
+        let model = self.loaded.model("session").unwrap_or_default();
+        let session = SessionModel::new(model).map_err(|refusal| refusal.to_string())?;
+        let returncode = Value::Integer(Integer::from(u64::from(status.unsigned_abs())));
+        let facts = match judge(dispatch, self.case, &newlines(log), &returncode, &session) {
+            Ok(facts) => facts,
+            Err(Refused::Incomplete(sentence)) => return Ok(End::Incomplete(sentence)),
+            Err(Refused::Mismatch(s) | Refused::Value(s) | Refused::Key(s)) => return Err(s),
+        };
+        let seconds = python::round(&Value::Float(started.elapsed().as_secs_f64()), 2);
+        let seconds = seconds.expect("a float rounds to a float");
+        let Value::Float(shown) = seconds else {
+            unreachable!("a float rounds to a float")
+        };
+        let shown = python::repr_float(shown);
+        self.said(out, &format!("PASS {name} ({shown}s)\n"))?;
+        let mut result = Object::new();
+        result.insert("case", Value::String(Text::from(name)));
+        let words = argv
+            .iter()
+            .skip(1)
+            .map(|word| Value::String(Text::from_os(word)));
+        result.insert("command", Value::Array(words.collect()));
+        let expected = match self.case.fields().expected {
+            Expected::Ok => "ok",
+            Expected::Violation => "violation",
+        };
+        result.insert("expected", Value::String(Text::from(expected)));
+        result.insert("returncode", returncode);
+        result.insert("seconds", seconds);
+        let port = port.map_or(Value::Null, |port| {
+            Value::Integer(Integer::from(u64::from(port)))
+        });
+        result.insert("port", port);
+        let constants = dispatch.constants(self.case).map_err(|r| r.to_string())?;
+        let mut values = Object::new();
+        for (key, value) in constants.entries() {
+            values.insert(key.as_str(), Value::String(Text::from(value.as_str())));
+        }
+        result.insert("constants", Value::Object(values));
+        for (key, value) in facts.into_members() {
+            result.insert(key, value);
+        }
+        let mut digests = Object::new();
+        for (file, path) in paths {
+            let bytes = bounded_read(&path, WORKING_INPUT_BOUND)
+                .map_err(|error| self.failed(&path, &error))?;
+            let digest = Value::String(Text::from(python::hexdigest(&bytes)));
+            digests.insert(file.as_str(), digest);
+        }
+        result.insert("inputs", Value::Object(digests));
+        Ok(End::Passed(Value::Object(result)))
+    }
+
+    /// A replay starts in `source.parent().unwrap_or(source)` with `<directory>/bin` ahead of the
+    /// runner's `PATH` and `TMPDIR` removed; every other command starts in `directory` with the
+    /// runner's environment.
+    fn start(
+        &self,
+        source: &Path,
+        quint: &OsStr,
+        directory: &Path,
+    ) -> Result<(Environ, PathBuf), String> {
+        let mut environ = self.runner.environ.clone();
+        if self.case.fields().command != Command::Replay {
+            return Ok((environ, directory.to_owned()));
+        }
+        let bin = directory.join("bin");
+        fs::create_dir(&bin).map_err(|error| self.failed(&bin, &error))?;
+        let session = self.case.fields().family == "session";
+        let shim = if session {
+            session_shim(quint)
+        } else {
+            family_shim(quint)
+        };
+        let path = bin.join("quint");
+        created(&path, shim.as_encoded_bytes(), Some(SHIM_MODE))
+            .map_err(|error| self.failed(&path, &error))?;
+        let Some(old) = environ::get(&environ, "PATH") else {
+            return Err(format!("{}: the environment holds no PATH", self.name));
+        };
+        let mut joined = bin.into_os_string();
+        joined.push(":");
+        joined.push(old);
+        environ::set(&mut environ, "PATH", joined);
+        environ::remove(&mut environ, "TMPDIR");
+        Ok((environ, source.parent().unwrap_or(source).to_owned()))
+    }
+
+    fn cleared(&self, path: &Path) -> Result<(), String> {
+        match fs::symlink_metadata(path) {
+            Ok(status) if status.file_type().is_symlink() => {
+                Err(self.failed(path, &"a link stands at the name"))
+            }
+            Ok(status) if status.is_dir() => {
+                fs::remove_dir_all(path).map_err(|error| self.failed(path, &error))
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(self.failed(path, &error)),
+            Ok(_) | Err(_) => Ok(()),
+        }
+    }
+}
+
+/// `deadline` reads a deadline below 0 as zero seconds and an unset or zero one as `seconds`.
+fn deadline(case: &Case, seconds: u64) -> Duration {
+    let zero = Integer::from(0u64);
+    match &case.fields().deadline {
+        Some(declared) if *declared < zero => Duration::ZERO,
+        Some(declared) if *declared > zero => {
+            Duration::from_secs(declared.to_string().parse().unwrap_or(u64::MAX))
+        }
+        _ => Duration::from_secs(seconds),
+    }
+}
+
+fn within(directory: &Path, name: &str) -> Option<PathBuf> {
+    let mut parts = Path::new(name).components();
+    let plain = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
+    (plain && !name.contains('/')).then(|| directory.join(name))
+}
+
+fn created(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Some(mode) = mode {
+        file.set_permissions(Permissions::from_mode(mode))?;
+    }
+    let wrote = file.write_all(bytes);
+    wrote.and(crate::fixtures::close(file))
+}
+
+/// `bounded_read` opens `path` once, rejects a symlink at its name, and reads up to `bound + 1`
+/// bytes of the regular file it opened, refusing a file of more than `bound`.
+fn bounded_read(path: &Path, bound: u64) -> io::Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let status = file.metadata()?;
+    let over = || io::Error::other(format!("the file holds more than {bound} bytes"));
+    if !status.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
+    }
+    if status.len() > bound {
+        return Err(over());
+    }
+    let mut bytes = Vec::new();
+    (&file).take(bound + 1).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > bound {
+        return Err(over());
+    }
+    crate::fixtures::close(file)?;
+    Ok(bytes)
 }

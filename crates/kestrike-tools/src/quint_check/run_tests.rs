@@ -14,6 +14,9 @@ use crate::quint_check::case_tests::{object, text};
 use crate::quint_check::recorded_tests;
 use crate::red_green::tree::blob_id;
 
+#[path = "run_case_tests.rs"]
+mod cases;
+
 const SHIMS: &str = include_str!("run_shims_recorded.json");
 const SHORT: Duration = Duration::from_secs(1);
 const LONG: Duration = Duration::from_secs(60);
@@ -320,13 +323,14 @@ fn a_start_that_fails_is_a_sentence_with_the_program() {
 
 #[test]
 fn a_free_port_is_one_no_socket_holds() {
-    let port = free_port().unwrap();
-    assert_ne!(port, 0);
-    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = held.local_addr().unwrap().port();
     for _ in 0..20 {
-        assert_ne!(free_port().unwrap(), port);
+        let drawn = free_port().unwrap();
+        assert_ne!(drawn, 0);
+        assert_ne!(drawn, port);
     }
-    drop(listener);
+    drop(held);
 }
 
 #[test]
@@ -338,7 +342,13 @@ fn a_claimed_port_makes_the_next_claim_draw_again_and_a_closed_claim_frees_it() 
     assert_ne!(other, port);
     drop(second);
     drop(claim);
-    let (again, third) = claim_drawn(&mut || Ok(port)).unwrap();
+    let mut once = Some(port);
+    let mut redraw = || {
+        Ok(once
+            .take()
+            .expect("the freed number is claimed at its first draw"))
+    };
+    let (again, third) = claim_drawn(&mut redraw).unwrap();
     assert_eq!(again, port);
     drop(third);
 }

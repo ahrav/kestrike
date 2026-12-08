@@ -134,6 +134,11 @@ impl LoadedCases<'_> {
         &self.cases
     }
 
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(super) fn dispatch(&self) -> &Dispatch {
+        self.dispatch
+    }
+
     /// `model` returns the normalized witness text this load read for the group that holds `family`, or
     /// `None` where no registered group holds `family` or its group names no witness model.
     pub fn model(&self, family: &str) -> Option<&str> {
