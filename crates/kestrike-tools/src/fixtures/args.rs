@@ -1,8 +1,8 @@
 //! The fixture writer's command line requires `--quint` and `--output`. A writer can also declare a required
 //! [`Choice`] before `--output` or an optional [`Flag`] after it in the usage and help.
 //!
-//! `--quint` and `--output` accept a value in the next argument or after `=`, where any text is the value,
-//! the empty string and `--` included. A unique long-option prefix selects the matching option, and a
+//! `--quint` and `--output` accept a value in the next argument or after `=`. The `=` form also accepts
+//! option-like values such as `--`. A unique long-option prefix selects the matching option, and a
 //! repeated option keeps its last value. The text of [`Parsed::Refused`] is the usage line and
 //! `<tool>: error: <message>`, and its code is 2.
 //!

@@ -64,6 +64,8 @@ pub enum Style {
     /// `<name>: recipe stopped before its final action` when the trace's state count differs from the count
     /// the recipe requires.
     Recipe,
+    /// Runs a recipe in `main` and keeps Quint's output. Adds the recipe record at `key` in Quint's
+    /// `#meta` object. A missing or non-object `#meta` is refused.
     Kept {
         key: &'static str,
         main: &'static str,
