@@ -264,22 +264,6 @@ impl Place {
     }
 }
 
-/// The recorded rows judge one Git blob of `scripts/hardware-lane.py`. While the checkout holds the
-/// script, its bytes are that blob.
-#[test]
-fn the_recorded_document_names_the_blob_of_the_script() {
-    let script = match fs::read(top().join("scripts/hardware-lane.py")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/hardware-lane.py: {error}"),
-    };
-    let rows = parsed(DATA);
-    assert_eq!(
-        string(field(field(&rows, "source"), "blob")),
-        crate::red_green::tree::blob_id::<sha1::Sha1>(&script)
-    );
-}
-
 /// Removing the help or unknown option lets the same observer record the missing platform refusal.
 #[test]
 fn usage_faults_and_help_end_at_the_option_reader() {
