@@ -1,0 +1,1 @@
+macro_closure: cannot read the pattern ^(WANT_.**)$: a '*' behind another construct than '.' at character 9

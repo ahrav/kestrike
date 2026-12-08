@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT)$
+sh
+-c
+cat >/dev/null; printf 'one\r\ntwo\rthree\n' >&2; exit 1
