@@ -93,7 +93,6 @@ if [ -n "${STUB_ENV:-}" ]; then
 fi
 case " $* " in
   *" config get "*) echo "${STUB_CARGO_CONFIG:-{\}}"; exit 0 ;;
-  *" kani list "*) [ -z "${STUB_LISTING:-}" ] || { cp "$STUB_LISTING" kani-list.json; exit 0; } ;;&
   *" tree "*) echo "loom v$LOOM"; exit 0 ;;
   *" fuzz --version "*) echo "cargo-fuzz $CARGO_FUZZ"; exit 0 ;;
   *" miri setup "*) exit 0 ;;
@@ -370,8 +369,6 @@ class LaneCancellation(unittest.TestCase):
             '  *" -vV "*) echo "rustc ${1#+} (stub)"; echo "LLVM version: 22.1.8" ;;\n'
             '  *) echo "rustc ${1#+} (stub)" ;;\nesac\n')
         (stub / "rustc").chmod(0o755)
-        (stub / "ldd").write_text('#!/usr/bin/env bash\nprintf \'\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n\' "$STUB_LDD_LIBLLVM"\n')
-        (stub / "ldd").chmod(0o755)
         self.pids = self.dir / "pids"
         # Where a long command of a cancel case records the stop signal it handles, by its process ID.
         self.stopped = Path(f"{self.pids}.stopped")
