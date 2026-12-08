@@ -367,6 +367,12 @@ class JudgeVerus(unittest.TestCase):
         with self.assertRaisesRegex(judge.Refusal, r"proof\.rs.*proof::commented_only"):
             judge.check_inventory(dict(EXPECTED, tests={**EXPECTED["tests"], "proof::commented_only": "claim"}))
 
+    def test_a_source_or_trusted_file_outside_utf8_is_refused(self):
+        package, rows = self.sandbox()
+        proof = package / "src/proof.rs"
+        proof.write_bytes(proof.read_bytes() + b'\nconst E: &str = "\xe9";\n')
+        self.assertEqual(self.refused(2, "not UTF-8")["completion"], "tool failure")
+
     def test_declaration_fields_have_the_types_used_to_credit_items(self):
         command = EXPECTED["command"]
         for field, value, reason in (
@@ -434,6 +440,20 @@ class JudgeVerus(unittest.TestCase):
                 self.assertEqual(receipt["completion"], "tool failure")
                 self.assertNotIn("crates/absent.rs", receipt["inputs"])
                 self.assertIn("verification/verus/inventory.json", receipt["inputs"])
+
+    def test_a_malformed_identity_record_or_inventory_is_refused(self):
+        recorded = self.identity
+        assert isinstance(recorded, dict)
+        for binary in ({"path": 7}, {"path": ""}, {}, None):
+            with self.subTest(binary=binary):
+                self.identity = dict(recorded, binary=binary, z3_path="z3")
+                self.refused(2, "the identity record names no verifier path")
+        for path in ("verus", "bin/verus"):
+            with self.subTest(path=path):
+                self.identity = dict(recorded, binary={"path": path}, z3_path=str(Path(path).parent / "z3"))
+                self.refused(2, "is not absolute")
+        self.identity = []
+        self.assertEqual(self.refused(2, "identity record must be a JSON object")["completion"], "tool failure")
 
     def test_a_tested_source_off_its_inventoried_digest_earns_no_credit(self):
         package, rows = self.sandbox()

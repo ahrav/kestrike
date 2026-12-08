@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
@@ -7,8 +7,12 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{check_inventory, read_document, source_digests};
+use super::{
+    Document, digested, named as source_named, read_document, scanned_sources, shape,
+    source_digests, text as source_held, trusted,
+};
 use crate::environ::Environ;
+use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -22,6 +26,8 @@ const RECORDED_AT: &str = "abdebca490414bdcab5b85ce606e2915a0f6ac1e";
 const SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
 
 const DECLARATION: &str = "verification/verus/expected.json";
+const INVENTORY: &str = "verification/verus/inventory.json";
+const OWNERS: &str = "verification/verus/src/owners.rs";
 
 /// The largest file a row's `parts` spell, in bytes.
 const PARTS_BUDGET: usize = 1 << 20;
@@ -377,153 +383,71 @@ fn held(row: &Object, entry: &Ended) -> bool {
 }
 
 /// `mismatch` returns the row's name with the entry's result where it departs from the recorded result
-/// beyond what the row's `differs` value permits.
+/// beyond what the row's `differs` value permits. Where [`OPENS_MODE_000`] holds, a row that sets a
+/// mode prints a note and passes, since the recorded refusal of its read needs a process that a mode
+/// of 000 stops.
 fn mismatch(row: &Object) -> Option<String> {
+    let moded = files(row)
+        .iter()
+        .any(|(_, spec)| matches!(spec, Value::Object(spec) if spec.get("mode").is_some()));
+    if moded && *OPENS_MODE_000 {
+        eprintln!(
+            "{}: this process opens a file of mode 000",
+            utf8(at(row, "name"))
+        );
+        return None;
+    }
     let entry = entered(row);
     (!held(row, &entry)).then(|| format!("{}: {entry:?}", utf8(at(row, "name"))))
 }
 
-/// `RULES` pairs each rule's case with its rows; a name that ends in `*` stands for every row whose
-/// name starts with the text ahead of it.
-const RULES: &[(&str, &[&str])] = &[
-    ("the_inventory_has_its_shape", &["shape-*"]),
-    (
-        "each_declared_source_has_a_digest_and_each_digest_a_row",
-        &[
-            "rows-declared-source-without-a-digest",
-            "rows-least-undigested-declared-source",
-            "rows-digest-no-row-names",
-            "rows-least-orphaned-digest",
-            "reads-dotted-name-undigested",
-        ],
-    ),
-    (
-        "each_digested_source_is_a_regular_file_of_its_digest",
-        &[
-            "inventory-*",
-            "rows-stale-digest-of-the-trusted-source",
-            "reads-dotted-name-stale",
-            "reads-digested-source-a-looping-link",
-            "reads-absolute-digested-name",
-            "utf8-digested-source-no-row-scans",
-            "names-digested-*",
-            "reads-digested-source-unreadable",
-            "reads-declaration-with-*",
-        ],
-    ),
-    (
-        "each_row_has_a_known_class_and_a_digested_source",
-        &[
-            "rows-trusted-unknown-class",
-            "rows-row-names-an-undigested-source",
-            "rows-class-checked-ahead-of-the-digest",
-            "rows-each-class-passes",
-            "rows-class-in-another-case",
-            "rows-class-unassigned",
-        ],
-    ),
-    (
-        "a_trusted_quote_names_one_occurrence_of_its_text",
-        &[
-            "rows-trusted-quotes-*",
-            "quotes-text-occurs-twice",
-            "quotes-one-of-two-escapes-quoted",
-            "quotes-the-one-occurrence-passes",
-            "quotes-occurrences-counted-without-overlap",
-            "quotes-a-quote-across-lines-and-a-crlf",
-            "quotes-a-quote-that-holds-a-surrogate",
-            "quotes-span-of-another-source-exempts-nothing",
-        ],
-    ),
-    (
-        "a_span_counts_code_points_of_the_decoded_text",
-        &["quotes-span-counts-*"],
-    ),
-    (
-        "every_escape_form_outside_a_trusted_row_is_refused",
-        &["forms-*"],
-    ),
-    (
-        "a_strict_form_is_refused_inside_a_trusted_quote",
-        &[
-            "quotes-package-*",
-            "quotes-nested-*",
-            "quotes-production-*",
-            "words-strict-*",
-            "words-quoted-form-at-the-end-of-the-text",
-        ],
-    ),
-    (
-        "comments_are_no_code_and_literals_keep_their_reading",
-        &["comments-*", "literals-*", "returns-*"],
-    ),
-    (
-        "an_escape_stands_at_a_word_boundary_of_python_3_9",
-        &[
-            "words-letter-*",
-            "words-underscore-ahead",
-            "words-digit-ahead",
-            "words-accented-letter-ahead",
-            "words-superscript-*",
-            "words-combining-*",
-            "words-refused-candidate-resumes-behind-its-start",
-        ],
-    ),
-    (
-        "white_space_is_that_of_python",
-        &[
-            "words-no-break-space-inside-axiom-fn",
-            "words-file-separator-ahead-of-the-bracket",
-            "words-line-separator-inside-not",
-            "words-zero-width-space-is-no-space",
-            "words-next-line-inside-verifier",
-            "words-line-stripped-of-next-lines",
-        ],
-    ),
-    (
-        "a_source_outside_utf8_is_refused_by_its_joined_path",
-        &[
-            "utf8-scanned-source",
-            "utf8-trusted-source",
-            "utf8-production-source",
-            "utf8-trusted-source-ahead-of-a-stale-text",
-            "reads-dotted-name-outside-utf8",
-        ],
-    ),
-    ("the_declaration_is_checked_first", &["declaration-*"]),
-    (
-        "the_credited_names_are_checked_over_the_scanned_texts",
-        &["names-absent-function", "names-missing-module", "map-*"],
-    ),
-    (
-        "the_scanned_sources_are_the_package_s_and_the_declared_ones",
-        &[
-            "reads-dotted-name-passes",
-            "reads-declared-*",
-            "reads-package-*",
-            "reads-absolute-declared-name-scanned",
-            "reads-walk-*",
-            "names-package-source-byte-outside-utf8",
-        ],
-    ),
-    ("the_checks_refuse_in_the_script_s_order", &["order-*"]),
-    (
-        "spans_and_sources_are_keyed_by_the_resolved_path",
-        &["keys-*"],
-    ),
-    (
-        "a_document_nested_past_256_levels_is_refused",
-        &["nesting-*"],
-    ),
-    (
-        "a_matching_tree_passes_with_one_line_on_standard_output",
-        &[
-            "inventory-base-tree-passes",
-            "inventory-digested-declaration-read-once-passes",
-            "rows-each-class-passes",
-        ],
-    ),
-];
+/// `OPENS_MODE_000` is whether this process opens for reading a file it made with mode 000, as a
+/// process of root or with `CAP_DAC_OVERRIDE` does.
+static OPENS_MODE_000: LazyLock<bool> = LazyLock::new(|| {
+    let scratch = Scratch::new("verus-inventory-mode");
+    let path = scratch.0.join("closed");
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o000)
+        .open(&path)
+        .expect("the file is made");
+    fs::File::open(&path).is_ok()
+});
+
+macro_rules! rules {
+    ($($case:ident: [$($pattern:literal),* $(,)?],)*) => {
+        const RULES: &[(&str, &[&str])] = &[$((stringify!($case), &[$($pattern),*])),*];
+        $(
+            #[test]
+            fn $case() {
+                holds(stringify!($case));
+            }
+        )*
+    };
+}
+
+rules! {
+    the_inventory_has_its_shape: ["shape-*"],
+    each_declared_source_has_a_digest_and_each_digest_a_row: ["rows-declared-source-without-a-digest", "rows-least-undigested-declared-source", "rows-digest-no-row-names", "rows-least-orphaned-digest", "reads-dotted-name-undigested"],
+    each_digested_source_is_a_regular_file_of_its_digest: ["inventory-stale-*", "inventory-digested-source-*", "rows-stale-digest-of-the-trusted-source", "reads-dotted-name-stale", "reads-digested-source-a-looping-link", "reads-absolute-digested-name", "utf8-digested-source-no-row-scans", "names-digested-*", "reads-digested-source-unreadable", "reads-declaration-with-*"],
+    each_row_has_a_known_class_and_a_digested_source: ["rows-trusted-unknown-class", "rows-row-names-an-undigested-source", "rows-class-checked-ahead-of-the-digest", "rows-class-in-another-case", "rows-class-unassigned"],
+    a_trusted_quote_names_one_occurrence_of_its_text: ["rows-trusted-quotes-*", "quotes-text-occurs-twice", "quotes-one-of-two-escapes-quoted", "quotes-the-one-occurrence-passes", "quotes-occurrences-counted-without-overlap", "quotes-a-quote-across-lines-and-a-crlf", "quotes-a-quote-that-holds-a-surrogate", "quotes-span-of-another-source-exempts-nothing", "quotes-unquoted-escape-ahead-of-a-quoted-one", "quotes-ending-inside-an-escape", "quotes-starting-inside-an-escape"],
+    a_span_counts_code_points_of_the_decoded_text: ["quotes-span-counts-*"],
+    every_escape_form_outside_a_trusted_row_is_refused: ["forms-*"],
+    a_strict_form_is_refused_inside_a_trusted_quote: ["quotes-package-*", "quotes-nested-*", "quotes-production-*", "words-strict-*", "words-quoted-form-at-the-end-of-the-text"],
+    comments_are_no_code_and_literals_keep_their_reading: ["comments-*", "literals-*", "returns-*", "lexer-*"],
+    an_escape_stands_at_a_word_boundary_of_python_3_9: ["words-letter-*", "words-underscore-ahead", "words-digit-ahead", "words-accented-letter-ahead", "words-superscript-*", "words-combining-*", "words-refused-candidate-resumes-behind-its-start", "words-refused-candidate-holds-a-standing-form"],
+    white_space_is_that_of_python: ["words-no-break-space-inside-axiom-fn", "words-file-separator-ahead-of-the-bracket", "words-line-separator-inside-not", "words-zero-width-space-is-no-space", "words-next-line-inside-verifier", "words-line-stripped-of-next-lines", "words-left-to-right-mark-inside-verifier-passes", "words-right-to-left-mark-inside-axiom-fn-passes", "words-space-inside-verifier"],
+    a_source_outside_utf8_is_refused_by_its_joined_path: ["utf8-scanned-source", "utf8-trusted-source", "utf8-production-source", "utf8-trusted-source-ahead-of-a-stale-text", "reads-dotted-name-outside-utf8", "names-declared-by-surrogates-outside-utf8"],
+    the_declaration_is_checked_first: ["declaration-*"],
+    the_credited_names_are_checked_over_the_scanned_texts: ["names-absent-function", "names-missing-module", "map-*", "names-package-root-absent", "names-a-prefix-of-a-function"],
+    the_scanned_sources_are_the_package_s_and_the_declared_ones: ["reads-dotted-name-passes", "reads-declared-*", "reads-package-*", "reads-absolute-declared-name-scanned", "reads-walk-*", "names-package-source-byte-outside-utf8"],
+    the_checks_refuse_in_the_script_s_order: ["order-*"],
+    spans_and_sources_are_keyed_by_the_resolved_path: ["keys-*"],
+    a_document_nested_past_256_levels_is_refused: ["nesting-*", "deep-*"],
+    a_matching_tree_passes_with_one_line_on_standard_output: ["inventory-base-tree-passes", "inventory-digested-declaration-read-once-passes", "rows-each-class-passes"],
+}
 
 fn named(pattern: &str) -> Vec<&'static Object> {
     let found: Vec<&'static Object> = match pattern.strip_suffix('*') {
@@ -550,101 +474,6 @@ fn holds(name: &str) {
 }
 
 #[test]
-fn the_inventory_has_its_shape() {
-    holds("the_inventory_has_its_shape");
-}
-
-#[test]
-fn each_declared_source_has_a_digest_and_each_digest_a_row() {
-    holds("each_declared_source_has_a_digest_and_each_digest_a_row");
-}
-
-#[test]
-fn each_digested_source_is_a_regular_file_of_its_digest() {
-    holds("each_digested_source_is_a_regular_file_of_its_digest");
-}
-
-#[test]
-fn each_row_has_a_known_class_and_a_digested_source() {
-    holds("each_row_has_a_known_class_and_a_digested_source");
-}
-
-#[test]
-fn a_trusted_quote_names_one_occurrence_of_its_text() {
-    holds("a_trusted_quote_names_one_occurrence_of_its_text");
-}
-
-#[test]
-fn a_span_counts_code_points_of_the_decoded_text() {
-    holds("a_span_counts_code_points_of_the_decoded_text");
-}
-
-#[test]
-fn every_escape_form_outside_a_trusted_row_is_refused() {
-    holds("every_escape_form_outside_a_trusted_row_is_refused");
-}
-
-#[test]
-fn a_strict_form_is_refused_inside_a_trusted_quote() {
-    holds("a_strict_form_is_refused_inside_a_trusted_quote");
-}
-
-#[test]
-fn comments_are_no_code_and_literals_keep_their_reading() {
-    holds("comments_are_no_code_and_literals_keep_their_reading");
-}
-
-#[test]
-fn an_escape_stands_at_a_word_boundary_of_python_3_9() {
-    holds("an_escape_stands_at_a_word_boundary_of_python_3_9");
-}
-
-#[test]
-fn white_space_is_that_of_python() {
-    holds("white_space_is_that_of_python");
-}
-
-#[test]
-fn a_source_outside_utf8_is_refused_by_its_joined_path() {
-    holds("a_source_outside_utf8_is_refused_by_its_joined_path");
-}
-
-#[test]
-fn the_declaration_is_checked_first() {
-    holds("the_declaration_is_checked_first");
-}
-
-#[test]
-fn the_credited_names_are_checked_over_the_scanned_texts() {
-    holds("the_credited_names_are_checked_over_the_scanned_texts");
-}
-
-#[test]
-fn the_scanned_sources_are_the_package_s_and_the_declared_ones() {
-    holds("the_scanned_sources_are_the_package_s_and_the_declared_ones");
-}
-
-#[test]
-fn the_checks_refuse_in_the_script_s_order() {
-    holds("the_checks_refuse_in_the_script_s_order");
-}
-
-#[test]
-fn spans_and_sources_are_keyed_by_the_resolved_path() {
-    holds("spans_and_sources_are_keyed_by_the_resolved_path");
-}
-
-#[test]
-fn a_document_nested_past_256_levels_is_refused() {
-    holds("a_document_nested_past_256_levels_is_refused");
-}
-
-#[test]
-fn a_matching_tree_passes_with_one_line_on_standard_output() {
-    holds("a_matching_tree_passes_with_one_line_on_standard_output");
-}
-
-#[test]
 fn every_row_stands_in_a_rule_and_every_rule_has_a_case() {
     let names: BTreeSet<&str> = rows().map(|row| utf8(at(row, "name"))).collect();
     assert_eq!(
@@ -658,13 +487,6 @@ fn every_row_stands_in_a_rule_and_every_rule_has_a_case() {
         .map(|row| utf8(at(row, "name")))
         .collect();
     assert_eq!(ruled, names);
-    let source = include_str!("inventory_tests.rs");
-    for (name, _) in RULES {
-        assert!(
-            source.contains(&format!("#[test]\nfn {name}() {{\n    holds(\"{name}\");")),
-            "{name} has a case"
-        );
-    }
 }
 
 fn altered(name: &str, changes: &[(&str, Value)]) -> Object {
@@ -760,17 +582,31 @@ fn the_document_names_its_recording_and_each_stated_difference() {
         .collect();
     assert_eq!(scripts, SCRIPTS);
     assert!(utf8(at(head, "recorder")).contains("--no-replace-objects"));
+    assert!(utf8(at(head, "annotator")).contains("doc[\"recorded\"][\"differs\"]"));
     assert!(utf8(at(head, "invocation")).starts_with("env -i /usr/bin/python3 -I -B RECORDER"));
+    assert!(utf8(at(head, "invocation")).contains(" ANNOTATOR RAW > DOCUMENT"));
     let letters: Vec<&str> = members(at(head, "differs"))
         .iter()
         .map(|(letter, _)| letter.to_str().expect("UTF-8"))
         .collect();
     assert_eq!(letters, ["o", "w", "t", "r", "v"]);
+    let mut counts = BTreeMap::new();
     for row in rows() {
-        if let Some(letter) = row.get("differs") {
-            assert!(letters.contains(&utf8(letter)), "{row:?}");
-        }
+        let letter = row.get("differs").map_or("", utf8);
+        assert!(letter.is_empty() || letters.contains(&letter), "{row:?}");
+        *counts.entry(letter).or_insert(0_usize) += 1;
     }
+    assert_eq!(
+        counts.into_iter().collect::<Vec<_>>(),
+        [
+            ("", 298),
+            ("o", 7),
+            ("r", 2),
+            ("t", 24),
+            ("v", 20),
+            ("w", 9)
+        ]
+    );
 }
 
 /// While `scripts/judge-verus.py` stands, its blob and that of `scripts/judge-rc11.py` beside it are
@@ -791,31 +627,92 @@ fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
     assert!(!present[0] || present[1], "{SCRIPTS:?}: {present:?}");
 }
 
-/// Replacing the declaration after `read_document` returns preserves the successful check of the
-/// original bytes. After a fresh read, `check_inventory` rejects the replacement because its digest
-/// differs from the reviewed digest.
+/// `digested` takes the declaration's digest from the bytes its `Document` holds, and `trusted` and
+/// `text` take a kept source's text from the bytes `digested` read. After both files are replaced, a
+/// second `digested` over the same documents passes the declaration and refuses the changed trusted
+/// source, and `trusted` still finds the quote the first read held. The control arm keeps no bytes, so
+/// `trusted` reads the replaced source and refuses its quote.
 #[test]
-fn the_declaration_s_digest_is_of_the_bytes_its_one_read_parsed() {
+fn each_digest_quote_and_scan_is_of_the_bytes_of_one_read() {
     let placed = placed(row("inventory-base-tree-passes"));
     let top = placed.scratch.0.join("top");
-    let path = top.join(DECLARATION);
-    let declaration = read_document(&path).expect("the declaration reads");
-    let replaced = fs::read_to_string(&path)
-        .expect("the declaration reads")
-        .replace("\"verified\": 1", "\"verified\": 2");
-    fs::remove_file(&path).expect("the declaration is removed");
-    place(
-        &top,
-        &Text::from(DECLARATION),
-        &text(&replaced),
-        &top,
-        &placed.scratch.0,
-    );
-    assert!(check_inventory(&top, &declaration).is_ok());
-    let again = read_document(&path).expect("the declaration reads");
+    let declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
+    let inventory = read_document(&top.join(INVENTORY)).expect("the inventory reads");
+    let (digests, rows) = shape(inventory.value()).expect("the inventory has its shape");
+    let names: HashSet<&Text> = digests.iter().map(|(name, _)| name).collect();
+    let documents = [&declaration, &inventory];
+    let mut texts = digested(&top, digests, &documents, |_| true).expect("the digests match");
+    let mut unkept = digested(&top, digests, &documents, |_| false).expect("the digests match");
+    for (name, replacement) in [
+        (
+            DECLARATION,
+            declaration
+                .text
+                .replace("\"verified\": 1", "\"verified\": 2"),
+        ),
+        (OWNERS, "pub fn handoff() {}\n".to_owned()),
+    ] {
+        fs::remove_file(top.join(name)).expect("the file is removed");
+        place(
+            &top,
+            &Text::from(name),
+            &text(&replacement),
+            &top,
+            &placed.scratch.0,
+        );
+    }
+    let changed = |name: &str| {
+        Err(format!(
+            "inventory source {name} changed since its digest was reviewed"
+        ))
+    };
+    let again = |documents: &[&Document]| {
+        digested(&top, digests, documents, |_| true)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(again(&documents), changed(OWNERS));
+    let fresh = read_document(&top.join(DECLARATION)).expect("the declaration reads");
+    assert_eq!(again(&[&fresh, &inventory]), changed(DECLARATION));
+    assert!(trusted(&top, &names, &rows, &mut texts).is_ok());
+    let owners = source_named(&top, &Text::from(OWNERS)).expect("the name encodes");
     assert_eq!(
-        check_inventory(&top, &again).map_err(|error| error.to_string()),
-        Err("inventory source verification/verus/expected.json changed since its digest was reviewed".to_owned())
+        source_held(&mut texts, &owners).expect("the text is held"),
+        "#[verifier::external]\npub fn handoff() {}\n"
+    );
+    assert_eq!(
+        trusted(&top, &names, &rows, &mut unkept)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        Err(format!(
+            "trusted row owners::handoff quotes text absent from {OWNERS}"
+        ))
+    );
+}
+
+/// Where `Document::regular` is false, `digested` looks the declaration's name up under `top` again,
+/// and with the file removed it refuses the digest. The control arm, the same document with `regular`
+/// true as read, passes.
+#[test]
+fn a_document_gives_its_bytes_only_from_a_regular_file() {
+    let placed = placed(row("inventory-base-tree-passes"));
+    let top = placed.scratch.0.join("top");
+    let mut declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
+    let inventory = read_document(&top.join(INVENTORY)).expect("the inventory reads");
+    let (digests, _) = shape(inventory.value()).expect("the inventory has its shape");
+    fs::remove_file(top.join(DECLARATION)).expect("the declaration is removed");
+    let checked = |declaration: &Document| {
+        digested(&top, digests, &[declaration, &inventory], |_| true)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(checked(&declaration), Ok(()));
+    declaration.regular = false;
+    assert_eq!(
+        checked(&declaration),
+        Err(format!(
+            "inventory source {DECLARATION} changed since its digest was reviewed"
+        ))
     );
 }
 
@@ -854,30 +751,47 @@ fn source_digests_reads_the_digests_of_the_document_it_is_handed() {
     let top = placed.scratch.0.join("top");
     let inventory =
         read_document(&top.join("verification/verus/inventory.json")).expect("the inventory reads");
-    let names: Vec<String> = source_digests(&inventory)
+    let names: Vec<(String, String)> = source_digests(&inventory)
         .expect("the inventory has its shape")
         .iter()
-        .map(|(name, _)| name.to_string())
+        .map(|(name, digest)| (name.to_string(), utf8(digest).to_owned()))
+        .collect();
+    let recorded = members(at(row("inventory-base-tree-passes"), "files"));
+    let recorded = json::parse(utf8(at(recorded, "verification/verus/inventory.json")))
+        .expect("the recorded inventory is JSON");
+    let spelled: Vec<(String, String)> = members(at(members(&recorded), "sources"))
+        .iter()
+        .map(|(name, digest)| (name.to_string(), utf8(digest).to_owned()))
         .collect();
     assert_eq!(
-        names,
+        names
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
         [
             DECLARATION,
             "verification/verus/src/lib.rs",
             "verification/verus/src/proof.rs",
-            "verification/verus/src/owners.rs",
+            OWNERS,
             "crates/kestrike/src/arithmetic.rs",
         ]
     );
-    let path = top.join("verification/verus/inventory.json");
+    assert_eq!(names, spelled);
+    let path = top.join(INVENTORY);
     fs::remove_file(&path).expect("the inventory is removed");
     place(
         &top,
-        &Text::from("verification/verus/inventory.json"),
+        &Text::from(INVENTORY),
         &text("[]\n"),
         &top,
         &placed.scratch.0,
     );
+    let kept: Vec<(String, String)> = source_digests(&inventory)
+        .expect("the inventory has its shape")
+        .iter()
+        .map(|(name, digest)| (name.to_string(), utf8(digest).to_owned()))
+        .collect();
+    assert_eq!(kept, spelled);
     let listed = read_document(&path).expect("the inventory reads");
     assert_eq!(
         source_digests(&listed)
@@ -885,4 +799,53 @@ fn source_digests_reads_the_digests_of_the_document_it_is_handed() {
             .map_err(|error| error.to_string()),
         Err("the inventory needs a sources map of digests and a rows list".to_owned())
     );
+}
+
+/// `scanned_sources` lists the package sources in Python's order of paths and then the declared names,
+/// sorted, a repeated name twice and a package source again where the declaration names it.
+#[test]
+fn scanned_sources_lists_the_package_and_then_the_sorted_declared_names() {
+    let placed = placed(row("inventory-base-tree-passes"));
+    let top = placed.scratch.0.join("top");
+    let declared = json::parse(
+        r#"{"sources": ["crates/b.rs", "verification/verus/src/proof.rs", "crates/a.rs", "crates/b.rs"]}"#,
+    )
+    .expect("JSON");
+    let listed: Vec<String> = scanned_sources(&top, &declared)
+        .expect("the sources list")
+        .into_iter()
+        .map(|(path, spelled)| {
+            assert_eq!(Text::from_os(path.as_os_str()), spelled);
+            path.strip_prefix(&top)
+                .expect("under the top")
+                .to_str()
+                .expect("UTF-8")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "verification/verus/src/lib.rs",
+            OWNERS,
+            "verification/verus/src/proof.rs",
+            "crates/a.rs",
+            "crates/b.rs",
+            "crates/b.rs",
+            "verification/verus/src/proof.rs",
+        ]
+    );
+}
+
+/// A declared name that holds a surrogate outside U+DC80 to U+DCFF encodes to no bytes, and
+/// `scanned_sources` refuses it with [`Error::Value`].
+#[test]
+fn scanned_sources_refuses_a_declared_name_that_encodes_to_no_bytes() {
+    let placed = placed(row("inventory-base-tree-passes"));
+    let top = placed.scratch.0.join("top");
+    let declared = json::parse(r#"{"sources": ["\ud800.rs"]}"#).expect("JSON");
+    match scanned_sources(&top, &declared) {
+        Err(Error::Value(words)) => assert_eq!(words, "'\\ud800.rs' names no file"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
 }

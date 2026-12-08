@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::declaration::check_declaration;
-use super::inventory::{check_inventory, read_document};
+use super::inventory::check_inventory;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::environ::Environ;
 use crate::genmc::refusal::{Error, read_json};
@@ -76,15 +76,18 @@ fn usage(help: &str) -> &str {
 ///
 /// - 0 with the help text, the declared command or the line of a matching `reconcile` on standard
 ///   output and nothing on standard error;
-/// - 2 with a usage fault, or with the one line `judge-verus: <words>` of a refused declaration, on
+/// - 2 with a usage fault, or with the diagnostic `judge-verus: <words>` of a refused declaration, on
 ///   standard error, and for `reconcile` also with that line for a refused inventory and an error of
 ///   the operating system;
-/// - 1 with one line `judge-verus: <statement>` on standard error for any [`Error`] outside
+/// - 1 with the diagnostic `judge-verus: <statement>` on standard error for any [`Error`] outside
 ///   `Error::Refusal`, `Error::Os` and `Error::Key`, as for a declaration nested past the reader's
 ///   bound;
 /// - 120 where a write to standard output returns an error or makes no progress, or a write to
 ///   standard error returns an error. `run` writes the error of a failed write to standard output to
 ///   standard error, and the result of that write leaves the exit at 120.
+///
+/// A diagnostic ends in one line feed, and a name, an item or a path it writes keeps any line feed it
+/// holds.
 ///
 /// A write to a pipe that has no reader returns `EPIPE`, and `run` returns 120, where the writing
 /// thread ignores, blocks or catches SIGPIPE with a handler that returns; under SIGPIPE's default
@@ -105,9 +108,9 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     )
 }
 
-/// `command` returns 0 with the help or the command's output on `out`, 2 with a usage fault or the line
-/// of a refusal, an operating-system error or a missing key on `err`, and 1 with one line on `err` for
-/// an [`Error`] of another variant. A failed
+/// `command` returns 0 with the help or the command's output on `out`, 2 with a usage fault or the
+/// diagnostic of a refusal, an operating-system error or a missing key on `err`, and 1 with a diagnostic
+/// on `err` for an [`Error`] of another variant. A failed
 /// write to `out` puts its error on `err`, and `command` returns 120 if a write to either stream fails.
 pub(crate) fn command(
     top: &Path,
@@ -125,9 +128,7 @@ pub(crate) fn command(
         }
     };
     let result = if values.get("command").unwrap_or_default() == "reconcile" {
-        read_document(&top.join(EXPECTED))
-            .and_then(|declaration| check_inventory(top, &declaration))
-            .map(|()| MATCHED.to_vec())
+        check_inventory(top).map(|()| MATCHED.to_vec())
     } else {
         declared(top)
     };
