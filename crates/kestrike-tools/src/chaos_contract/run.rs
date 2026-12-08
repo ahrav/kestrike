@@ -4,6 +4,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chaos_contract::Checker;
+use crate::chaos_contract::checker::given;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::scenarios::judge_words;
 use crate::chaos_contract::values::{
@@ -80,7 +81,8 @@ impl Run {
     }
 
     /// `usable` holds where [`Checker::run_of`] found the receipts agreeing, formed and fresh; a later
-    /// check of the run's evidence can clear it.
+    /// check of the run's evidence, an earlier usable live run of the same history, or the
+    /// `incomplete-receipts` finding of [`Checker::receipts`] can clear it.
     pub fn usable(&self) -> bool {
         self.usable
     }
@@ -315,7 +317,7 @@ impl Checker {
                 "its judge digests leave out the script that judged it",
             )));
         }
-        if !self.args.root.as_ref().is_some_and(|root| !root.is_empty()) {
+        if given(&self.args.root).is_none() {
             return Ok(None);
         }
         for kind in ["judge", "harness"] {

@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use crate::chaos_contract::Checker;
+use crate::chaos_contract::checker::given;
 use crate::chaos_contract::reads::{Refusal, read_text, resolved};
 use crate::chaos_contract::values::{
     Rows, as_dict, as_list, get, inside, is_string, number, one_of, text, under,
@@ -158,7 +159,7 @@ impl Checker {
     ///
     /// The refusals of [`resolved`], for `path` first and then for the root.
     pub fn relative(&self, path: &Text) -> Result<Text, Refusal> {
-        if !self.args.root.as_ref().is_some_and(|root| !root.is_empty()) {
+        if given(&self.args.root).is_none() {
             return Ok(Text::new());
         }
         let nul = |bytes: &[u8]| bytes.contains(&0);

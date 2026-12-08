@@ -25,6 +25,10 @@ pub struct Arguments {
     pub frozen: Option<Text>,
 }
 
+pub(super) fn given(value: &Option<Text>) -> Option<&Text> {
+    value.as_ref().filter(|value| !value.is_empty())
+}
+
 #[derive(Debug)]
 pub struct Checker {
     pub(super) doc: Object,
@@ -48,10 +52,7 @@ pub struct Checker {
 
 impl Checker {
     pub fn new(doc: Object, args: Arguments) -> Self {
-        let root = args
-            .root
-            .as_ref()
-            .filter(|root| !root.is_empty())
+        let root = given(&args.root)
             .and_then(Text::to_os)
             .map(|root| PathBuf::from(OsString::from_vec(pure_os(root.as_bytes()))));
         let invariants = rows_by_id(get(&doc, "invariants"));

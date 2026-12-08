@@ -10,6 +10,8 @@ pub mod receipts;
 pub mod run;
 pub mod scenarios;
 pub mod status;
+#[cfg(test)]
+mod support_tests;
 pub mod values;
 
 pub use checker::{Arguments, Checker};

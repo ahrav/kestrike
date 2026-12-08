@@ -1,8 +1,12 @@
-//! The checker compares each scenario's status with its live runs and writes the scenario's summary. A
-//! build's break stays on record until a later build has at least `bar` held runs, with `bar` computed
-//! from the broken build's readings.
+//! The checker compares each scenario's status with its live runs and writes the scenario's summary.
+//! Each other build that broke sets a bar from its readings, and the largest bar names its build in the
+//! summary. The status `fixed` asks for held runs at the latest build that number at least the larger of
+//! `runs_required` and that bar, and for no broken run there.
+
+use std::collections::{HashMap, HashSet};
 
 use crate::chaos_contract::Checker;
+use crate::chaos_contract::checker::given;
 use crate::chaos_contract::receipts::{detail, valid};
 use crate::chaos_contract::run::{Reading, Run};
 use crate::chaos_contract::values::{as_dict, get, is_string, names, one_of, text};
@@ -27,22 +31,23 @@ fn bar(group: &[Reading]) -> usize {
 }
 
 impl Checker {
-    /// `status` compares the status of the scenario `ident` with the usable live runs of `runs`, in
-    /// their order, and keeps the scenario's summary on the checker unless two builds share the latest
-    /// start.
-    pub fn status(&mut self, ident: &Text, row: &Object, runs: &[Run]) {
+    /// `status` compares the status of the scenario `ident` with its live runs among `runs` and keeps
+    /// the scenario's summary on the checker unless two builds share the latest start. `runs` is the
+    /// usable list of [`Checker::receipts`]: runs with a receipt for their scenario and each listed
+    /// invariant, ordered by `started`, control runs included.
+    pub(super) fn status(&mut self, ident: &Text, row: &Object, runs: &[&Run]) {
         let status = get(row, "status").clone();
         let scenario = Value::String(ident.clone());
         let live: Vec<&Run> = runs
             .iter()
+            .copied()
             .filter(|run| is_string(&run.mode, "live") && equal(&run.scenario, &scenario))
             .collect();
-        let mut latest: Vec<Text> = Vec::new();
+        let mut latest: HashSet<Text> = HashSet::new();
         if let Some(last) = live.last() {
             for run in &live {
-                let build = str_of(&run.system_build);
-                if equal(&run.started, &last.started) && !latest.contains(&build) {
-                    latest.push(build);
+                if equal(&run.started, &last.started) {
+                    latest.insert(str_of(&run.system_build));
                 }
             }
         }
@@ -50,7 +55,7 @@ impl Checker {
             let last = live.last().expect("a run");
             let detail = text!(
                 "live runs of ",
-                latest.len().to_string(),
+                latest.len(),
                 " builds started at ",
                 str_of(&last.started),
                 ", the latest start, so no build is the latest and no status stands"
@@ -58,91 +63,98 @@ impl Checker {
             self.add(Some(ident), "latest-build-ambiguous", detail);
             return;
         }
-        let build = live.last().map(|run| run.system_build.clone());
-        let at_build = |run: &&&Run| {
-            build
-                .as_ref()
-                .is_some_and(|build| equal(&run.system_build, build))
-        };
-        let current: Vec<&Run> = live.iter().filter(at_build).copied().collect();
-        let verdicts: Vec<Reading> = current.iter().map(|run| Self::verdict(row, run)).collect();
+        let readings: Vec<Reading> = live.iter().map(|run| Self::verdict(row, run)).collect();
+        let build = live.last().map(|run| &run.system_build);
+        let mut verdicts: Vec<Reading> = Vec::new();
+        let mut counted: Vec<&Run> = Vec::new();
         let mut others: Vec<(Text, Vec<Reading>)> = Vec::new();
-        for run in live.iter().filter(|run| !at_build(run)) {
+        let mut places: HashMap<Text, usize> = HashMap::new();
+        for (run, &reading) in live.iter().zip(&readings) {
+            if build.is_some_and(|build| equal(&run.system_build, build)) {
+                verdicts.push(reading);
+                if reading == Reading::Held {
+                    counted.push(run);
+                }
+                continue;
+            }
             let name = str_of(&run.system_build);
-            let reading = Self::verdict(row, run);
-            match others.iter_mut().find(|(other, _)| *other == name) {
-                Some((_, group)) => group.push(reading),
-                None => others.push((name, vec![reading])),
+            match places.get(&name) {
+                Some(&at) => others[at].1.push(reading),
+                None => {
+                    places.insert(name.clone(), others.len());
+                    others.push((name, vec![reading]));
+                }
             }
         }
-        let broke: Vec<&(Text, Vec<Reading>)> = others
-            .iter()
-            .filter(|(_, group)| group.contains(&Reading::Broken))
-            .collect();
         let (held, broken) = (
             count(&verdicts, Reading::Held),
             count(&verdicts, Reading::Broken),
         );
-        let past: Vec<Reading> = broke
-            .iter()
-            .flat_map(|(_, group)| group.iter().copied())
-            .collect();
-        let broke_before = count(&past, Reading::Broken);
-        let decided_before = count(&past, Reading::Held) + broke_before;
-        let mut most: Option<(&Text, &Vec<Reading>, usize)> = None;
-        for (name, group) in &broke {
+        let (mut broke_before, mut decided_before) = (0, 0);
+        let mut most: Option<(&Text, usize, usize, usize)> = None;
+        for (name, group) in &others {
+            let broke = count(group, Reading::Broken);
+            if broke == 0 {
+                continue;
+            }
+            let decided = count(group, Reading::Held) + broke;
+            broke_before += broke;
+            decided_before += decided;
             let needed = bar(group);
-            if most.is_none_or(|(_, _, best)| needed > best) {
-                most = Some((name, group, needed));
+            // A later build replaces the one named only with a larger bar, so of two equal bars the
+            // build that stands first in `others` is named.
+            if most.is_none_or(|(.., best)| needed > best) {
+                most = Some((name, broke, decided, needed));
             }
         }
-        let unsound: Vec<Object> = live
+        let mut unsound = live
             .iter()
-            .filter(|run| Self::verdict(row, run) == Reading::Broken && !valid(run))
-            .map(|run| run.receipt(ident).cloned().unwrap_or_default())
-            .collect();
-        let on_invalid = match unsound.first() {
-            Some(receipt) => {
-                let why = receipt
-                    .get("detail")
+            .zip(&readings)
+            .filter(|(run, reading)| **reading == Reading::Broken && !valid(run))
+            .map(|(run, _)| run);
+        let on_invalid = match unsound.next() {
+            Some(run) => {
+                let why = run
+                    .receipt(ident)
+                    .and_then(|receipt| receipt.get("detail"))
                     .map_or_else(|| Text::from("no validity detail"), str_3_9);
                 text!(
                     "; ",
-                    unsound.len().to_string(),
+                    1 + unsound.count(),
                     " of the broken runs were no valid run of the scenario, the first because: ",
                     first(&why, 160)
                 )
             }
             None => Text::new(),
         };
-        let summary = if live.is_empty() {
-            Text::from("no live run")
-        } else {
-            let mut summary = text!(
-                held.to_string(),
-                " held, ",
-                broken.to_string(),
-                " broken and ",
-                (verdicts.len() - held - broken).to_string(),
-                " without a verdict of ",
-                verdicts.len().to_string(),
-                " live runs of build ",
-                first(&build.as_ref().map(str_of).unwrap_or_default(), 12)
-            );
-            if let Some((name, group, _)) = most {
-                let decided = count(group, Reading::Held) + count(group, Reading::Broken);
-                summary = text!(
-                    summary,
-                    "; build ",
-                    first(name, 12),
-                    " broke ",
-                    count(group, Reading::Broken).to_string(),
-                    " of ",
-                    decided.to_string(),
-                    " runs, the most a fix has to outweigh"
+        let summary = match build {
+            None => Text::from("no live run"),
+            Some(build) => {
+                let mut summary = text!(
+                    held,
+                    " held, ",
+                    broken,
+                    " broken and ",
+                    verdicts.len() - held - broken,
+                    " without a verdict of ",
+                    verdicts.len(),
+                    " live runs of build ",
+                    first(&str_of(build), 12)
                 );
+                if let Some((name, broke, decided, _)) = most {
+                    summary = text!(
+                        summary,
+                        "; build ",
+                        first(name, 12),
+                        " broke ",
+                        broke,
+                        " of ",
+                        decided,
+                        " runs, the most a fix has to outweigh"
+                    );
+                }
+                text!(summary, on_invalid)
             }
-            text!(summary, on_invalid)
         };
         match self.summaries.iter_mut().find(|(name, _)| name == ident) {
             Some(slot) => slot.1 = summary,
@@ -152,18 +164,18 @@ impl Checker {
         if !one_of(&status, &["held", "broken", "fixed"]) {
             if broken > 0 {
                 let detail = text!(
-                    broken.to_string(),
+                    broken,
                     " of ",
-                    verdicts.len().to_string(),
+                    verdicts.len(),
                     " live runs of the latest build broke an invariant; the status is broken",
                     on_invalid
                 );
                 self.add(Some(ident), "broken-run-not-recorded", detail);
             } else if broke_before > 0 {
                 let detail = text!(
-                    broke_before.to_string(),
+                    broke_before,
                     " of ",
-                    decided_before.to_string(),
+                    decided_before,
                     " live runs of another build broke an invariant; the status is broken until the latest \
                      build has the held runs that fixed needs",
                     on_invalid
@@ -172,21 +184,20 @@ impl Checker {
             }
             return;
         }
-        if current.is_empty() {
+        let Some(build) = build.filter(|_| !verdicts.is_empty()) else {
             let detail = text!("status ", shown_status, " has no usable live run");
             self.add(Some(ident), "status-without-receipts", detail);
             return;
-        }
+        };
         let holds = one_of(&status, &["held", "fixed"]);
-        let given = |value: &Option<Text>| value.clone().filter(|value| !value.is_empty());
-        let build_text = build.as_ref().map(str_of).unwrap_or_default();
+        let build_text = str_of(build);
         if let Some(wanted) = given(&self.args.build) {
-            if build_text != wanted && !is_string(&status, "broken") {
+            if build_text != *wanted && !is_string(&status, "broken") {
                 let detail = text!(
                     "the latest live run is of build ",
                     first(&build_text, 12),
                     "; no status stands for build ",
-                    first(&wanted, 12)
+                    first(wanted, 12)
                 );
                 self.add(Some(ident), "build-without-runs", detail);
             }
@@ -226,9 +237,9 @@ impl Checker {
         }
         if broken > 0 {
             let detail = text!(
-                broken.to_string(),
+                broken,
                 " of ",
-                verdicts.len().to_string(),
+                verdicts.len(),
                 " runs of the same build broke an invariant; a scenario that breaks in some runs is broken",
                 on_invalid
             );
@@ -241,9 +252,9 @@ impl Checker {
         let held_count = Integer::from(held);
         if is_string(&status, "held") && broke_before > 0 {
             let detail = text!(
-                broke_before.to_string(),
+                broke_before,
                 " of ",
-                decided_before.to_string(),
+                decided_before,
                 " live runs of another build broke an invariant; a hold after a break is the status fixed, \
                  which needs more held runs"
             );
@@ -256,20 +267,19 @@ impl Checker {
                                   no other build has a broken receipt";
                     self.add(Some(ident), "fixed-without-broken", Text::from(detail));
                 }
-                Some((name, group, needed)) => {
+                Some((name, broke, decided, needed)) => {
                     let needed = required.clone().max(Integer::from(needed));
                     if held_count < needed {
-                        let decided = count(group, Reading::Held) + count(group, Reading::Broken);
                         let detail = text!(
-                            count(group, Reading::Broken).to_string(),
+                            broke,
                             " of ",
-                            decided.to_string(),
+                            decided,
                             " runs of build ",
                             first(name, 12),
                             " were broken, so a fix needs ",
                             needed,
                             " held runs and no broken one; there are ",
-                            held.to_string()
+                            held
                         );
                         self.add(Some(ident), "too-few-held-runs-for-fix", detail);
                     }
@@ -278,34 +288,20 @@ impl Checker {
         }
         if held_count < required {
             let detail = text!(
-                held.to_string(),
+                held,
                 " valid held runs of the latest build; the row requires ",
                 required
             );
             self.add(Some(ident), "too-few-held-runs", detail);
         }
-        self.held_runs(ident, row, runs, &current, &verdicts);
+        self.held_runs(ident, row, runs, &counted);
     }
 
     /// `held_runs` holds the held runs of the latest build to one judge and harness map, each listed
     /// invariant's witness text, and, for an invariant whose control was rejected, one control run under
     /// the same judge and harness digests as a held run for that invariant.
-    fn held_runs(
-        &mut self,
-        ident: &Text,
-        row: &Object,
-        runs: &[Run],
-        current: &[&Run],
-        verdicts: &[Reading],
-    ) {
-        let counted: Vec<&Run> = current
-            .iter()
-            .zip(verdicts)
-            .filter(|(_, reading)| **reading == Reading::Held)
-            .map(|(run, _)| *run)
-            .collect();
-        let mut signatures: Vec<String> = Vec::new();
-        for run in &counted {
+    fn held_runs(&mut self, ident: &Text, row: &Object, runs: &[&Run], counted: &[&Run]) {
+        let signature = |run: &Run| {
             let mut maps = Object::new();
             for (stem, receipt) in run.receipts.iter() {
                 let pair = vec![
@@ -314,58 +310,52 @@ impl Checker {
                 ];
                 maps.insert(stem.clone(), Value::Array(pair));
             }
-            let signature = json::line_sorted(&Value::Object(maps));
-            if !signatures.contains(&signature) {
-                signatures.push(signature);
-            }
-        }
-        if signatures.len() > 1 {
+            json::line_sorted(&Value::Object(maps))
+        };
+        let mut signatures = counted.iter().map(|run| signature(run));
+        if let Some(head) = signatures.next()
+            && signatures.any(|other| other != head)
+        {
             let detail = "the held runs were produced under different judge or harness digests";
             self.add(Some(ident), "receipts-differ", Text::from(detail));
         }
+        let empty = Object::new();
         let code = |run: &Run, name: &Text| {
-            let receipt = run.receipt(name).cloned().unwrap_or_default();
+            let receipt = run.receipt(name).unwrap_or(&empty);
             let pair = vec![
-                get(&receipt, "judge").clone(),
-                get(&receipt, "harness").clone(),
+                get(receipt, "judge").clone(),
+                get(receipt, "harness").clone(),
             ];
             json::line_sorted(&Value::Array(pair))
         };
         for name in names(get(row, "invariants")) {
-            let expect =
-                self.invariants
-                    .get(name)
-                    .map_or(Value::String(Text::new()), |invariant| {
-                        let witness = as_dict(get(invariant, "witness"));
-                        witness
-                            .get("expect")
-                            .cloned()
-                            .unwrap_or(Value::String(Text::new()))
-                    });
-            let missing = text(&expect)
-                && counted.iter().any(|run| {
-                    let receipt = run.receipt(name).cloned().unwrap_or_default();
-                    !detail(&receipt).contains(&str_3_9(&expect))
-                });
-            if missing {
-                let detail = text!(
-                    "a held receipt for ",
-                    name,
-                    " lacks the witness text ",
-                    repr_3_9(&expect)
-                );
-                self.add(Some(ident), "witness-not-in-receipt", detail);
-            }
-            let met: Vec<&Run> = if self.invariants.contains(name) {
-                self.controls(name, runs).met
-            } else {
-                Vec::new()
+            let Some(invariant) = self.invariants.get(name) else {
+                continue;
             };
-            let held: Vec<String> = counted.iter().map(|run| code(run, name)).collect();
-            let controls: Vec<String> = met.iter().map(|run| code(run, name)).collect();
-            if !met.is_empty()
-                && !held.is_empty()
-                && !held.iter().any(|code| controls.contains(code))
+            let expect = get(as_dict(get(invariant, "witness")), "expect").clone();
+            if text(&expect) {
+                let wanted = str_3_9(&expect);
+                let missing = counted
+                    .iter()
+                    .any(|run| !detail(run.receipt(name).unwrap_or(&empty)).contains(&wanted));
+                if missing {
+                    let detail = text!(
+                        "a held receipt for ",
+                        name,
+                        " lacks the witness text ",
+                        repr_3_9(&expect)
+                    );
+                    self.add(Some(ident), "witness-not-in-receipt", detail);
+                }
+            }
+            let met = self.controls(name, runs).met;
+            if met.is_empty() || counted.is_empty() {
+                continue;
+            }
+            let controls: HashSet<String> = met.iter().map(|run| code(run, name)).collect();
+            if !counted
+                .iter()
+                .any(|run| controls.contains(&code(run, name)))
             {
                 let detail = text!(
                     "the control for ",

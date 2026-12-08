@@ -2,16 +2,12 @@ use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::{LAST_DAY, Reading, seconds, since_epoch};
+use crate::chaos_contract::support_tests::{fixed, object};
 use crate::chaos_contract::{Arguments, Checker};
 use crate::chaos_judges::core::row_digest;
-use crate::json::{self, Object, Text, Value};
+use crate::json::{Object, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-
-/// 2026-11-20T22:58:00Z.
-fn fixed() -> i64 {
-    1_795_215_480
-}
 
 fn last_day() -> i64 {
     LAST_DAY
@@ -19,13 +15,6 @@ fn last_day() -> i64 {
 
 fn string(text: &str) -> Value {
     Value::String(Text::from(text))
-}
-
-fn object(source: &str) -> Object {
-    let Value::Object(object) = json::parse(source).expect("JSON") else {
-        panic!("an object");
-    };
-    object
 }
 
 const LEDGER: &str = r#"{"scenarios": [{"id": "s", "judge": "j.py", "invariants": ["i"]}],
