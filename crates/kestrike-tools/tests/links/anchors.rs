@@ -983,13 +983,19 @@ fn an_unclosed_comment_names_the_citation_as_written() {
     points.extend([0xdcc3, 0xdca9]);
     points.extend(".rs".chars().map(u32::from));
     let path = Text::from_code_points(points).expect("the registry path is a text");
-    let label = append(&tree, "CAbandon", anchor_at(Value::String(path), "fn x(", None));
+    let label = append(
+        &tree,
+        "CAbandon",
+        anchor_at(Value::String(path), "fn x(", None),
+    );
     let Outcome::Ended(line) = tree.check() else {
         panic!("the block comment ends the check");
     };
     assert_eq!(
         line.to_string(),
-        format!("{label}: docs/\\udcc3\\udca9.rs cannot be read: docs/\\udcc3\\udca9.rs:2 opens a block comment that never closes")
+        format!(
+            "{label}: docs/\\udcc3\\udca9.rs cannot be read: docs/\\udcc3\\udca9.rs:2 opens a block comment that never closes"
+        )
     );
 }
 
