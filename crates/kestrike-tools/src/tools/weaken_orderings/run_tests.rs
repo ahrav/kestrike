@@ -8,8 +8,8 @@ use super::super::execute::{Launch, execute, seconds};
 use super::super::halt::Halt;
 use super::super::runner::{Failure, Runner, Source, recorded, replaying};
 use super::{
-    Recorded, Report, Scoped, announce, checked_catalog, plant_of, publish_report, report_through,
-    rows, selected_from, settled,
+    JUDGING, Recorded, Report, Scoped, announce, checked_catalog, plant_of, publish_report,
+    report_through, rows, selected_from, settled,
 };
 use crate::json::{self, Text, Value};
 use crate::orderings::check::{CATALOG, Models};
@@ -1646,5 +1646,37 @@ fn a_catalog_and_a_declaration_with_carriage_returns_are_selected_as_with_line_f
     assert!(!fed.1.is_empty() && !fed.2.is_empty() && !fed.3.is_empty());
     for (catalog, declaration) in [("\r\n", "\r\n"), ("\r", "\r")] {
         assert_eq!(selected(catalog, declaration), fed, "{catalog:?}");
+    }
+}
+
+#[test]
+fn the_quint_identity_binds_each_file_the_launcher_builds_the_tool_from() {
+    let read = |path: &str| match fs::read_to_string(top().join(path)) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{path}: {error}"),
+    };
+    let scripts = (
+        read("scripts/judge-quint.py"),
+        read("scripts/judge-kani.py"),
+    );
+    let (Some(quint), Some(kani)) = scripts else {
+        return;
+    };
+    let listed = |text: &str, opening: &str| -> Vec<String> {
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with(opening))
+            .collect();
+        assert_eq!(lines.len(), 1, "{opening}");
+        let names = lines[0].split('"').skip(1).step_by(2);
+        names.map(str::to_owned).collect()
+    };
+    assert_eq!(quint.matches("kani.compiled_sources(WRITER)").count(), 1);
+    assert_eq!(kani.matches("return [*MANIFESTS, *sorted(").count(), 1);
+    let mut bound = listed(&quint, "WRITER = tuple(ROOT / name for name in (");
+    bound.extend(listed(&kani, "MANIFESTS = ("));
+    for path in JUDGING {
+        assert!(bound.iter().any(|name| name == path), "{path}: {bound:?}");
     }
 }
