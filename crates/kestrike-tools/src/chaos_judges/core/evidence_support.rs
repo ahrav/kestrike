@@ -34,6 +34,24 @@ pub(crate) fn scenario() -> Object {
     )
 }
 
+/// `merged` sets each member of `changes` in `base`, object into object at every depth; a `null` change
+/// removes its member.
+pub(crate) fn merged(base: &Object, changes: &Object) -> Object {
+    let mut merged = base.clone();
+    for (key, change) in changes.iter() {
+        let name = key.to_str().expect("a case's member name is UTF-8");
+        match (merged.get(name), change) {
+            (_, Value::Null) => drop(merged.remove(name)),
+            (Some(Value::Object(inner)), Value::Object(change)) => {
+                let inner = super::evidence_support::merged(inner, change);
+                merged.insert(name, Value::Object(inner));
+            }
+            _ => merged.insert(name, change.clone()),
+        }
+    }
+    merged
+}
+
 /// A run directory `<scratch>/<id>` that the case fills, removed with its scratch directory.
 pub(crate) struct Run {
     scratch: Scratch,
@@ -114,6 +132,50 @@ impl Run {
             }
         }
         record
+    }
+
+    /// `status` is the status of a sweep of [`scenario`] whose eight runs of `alpha` passed covered.
+    pub(crate) fn status(&self) -> Object {
+        let mut status = object(
+            r#"{"counts": {"restarts": 3},
+                "profiles": {"alpha": {"control": false, "runs": 8, "pass": 8, "covered": 8,
+                    "caught": 0, "replays": 1, "missed": 0, "next": 8, "suspects": 0,
+                    "suspect_keys": {}, "uncredited": {}, "reached": {}}},
+                "controls": {"profiles": 0, "runs": 0, "caught": 0, "missed": 0, "no_effect": 0,
+                             "other": 0}}"#,
+        );
+        status.insert("campaign", Value::String(Text::from(self.id.as_str())));
+        status
+    }
+
+    /// `history` is the history line of `profile` for [`Run::record`], with a line feed.
+    pub(crate) fn history(&self, profile: &str, next: u64) -> String {
+        format!(
+            r#"{{"profile": "{profile}", "campaign": "{}", "counts": {{"restarts": 3}}, "build": "{}", "runs": {{"first": 0, "next": {next}}}}}
+"#,
+            self.id,
+            "a".repeat(64)
+        )
+    }
+
+    /// `suspect` is a suspect line of this campaign, build and counts, with a line feed.
+    pub(crate) fn suspect(&self, profile: &str, key: &str, class: &str, run: u64) -> String {
+        format!(
+            r#"{{"key": "{key}", "profile": "{profile}", "class": "{class}", "run": {run}, "seed": 5, "campaign": "{}", "build": "{}", "counts": {{"restarts": 3}}}}
+"#,
+            self.id,
+            "a".repeat(64)
+        )
+    }
+
+    /// `fill` writes the copies of a sweep beside the record: the status, the history, the suspects and
+    /// a findings document.
+    pub(crate) fn fill(&self, status: &Object, history: &str, suspects: &str, findings: &str) {
+        let status = crate::json::line(&Value::Object(status.clone()));
+        self.write("sweep-status.json", status.as_bytes());
+        self.write("history.jsonl", history.as_bytes());
+        self.write("suspects.jsonl", suspects.as_bytes());
+        self.write("findings.json", findings.as_bytes());
     }
 
     pub(crate) fn write_record(&self, record: &Object) {

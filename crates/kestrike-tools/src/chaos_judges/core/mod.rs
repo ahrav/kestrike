@@ -1,5 +1,6 @@
-//! The judges' shared core: the verdict forms, available on every target, and the bounded file read,
-//! which opens through `openat` and builds on Linux.
+//! The judges' shared core: the verdict forms and the row forms, available on every target, and the
+//! bounded file read, the evidence directory and the run record's readers, which open through `openat`
+//! and build on Linux.
 
 #[cfg(target_os = "linux")]
 pub mod evidence;
@@ -7,9 +8,13 @@ pub mod evidence;
 pub(crate) mod evidence_support;
 pub mod forms;
 #[cfg(target_os = "linux")]
+pub mod listing;
+#[cfg(target_os = "linux")]
 pub mod read;
 #[cfg(target_os = "linux")]
 pub mod record;
+#[cfg(target_os = "linux")]
+pub mod recorded;
 pub mod rows;
 pub mod values;
 
@@ -21,8 +26,12 @@ pub use forms::{
     row_digest, rule_digest, same, stamp, warn, without_wall_clock,
 };
 #[cfg(target_os = "linux")]
+pub use listing::{Declared, Kinds, declaration, kinds};
+#[cfg(target_os = "linux")]
 pub use read::{ReadError, read_regular};
 #[cfg(target_os = "linux")]
 pub use record::recorded_exit;
+#[cfg(target_os = "linux")]
+pub use recorded::recorded;
 pub use rows::{distinct, minimum, scenario_counts, scenario_profiles};
 pub use values::{count, counted};
