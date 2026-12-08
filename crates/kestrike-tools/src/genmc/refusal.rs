@@ -114,7 +114,7 @@ impl fmt::Display for Refusal {
 /// and displays the key as Python's `repr` writes it. `Type` is a value of another JSON type than a
 /// rule reads. `Runtime` is JSON nesting past
 /// [`MAX_DEPTH`](crate::json::MAX_DEPTH), links nested past [`crate::paths::DEPTH`] and directories
-/// nested past [`crate::genmc::WALK_DEPTH`]. `Loop` is a path lookup that meets a link loop. `Index` is
+/// nested past [`crate::genmc::WALK_DEPTH`]. `Loop` means path resolution met a link loop. `Index` is
 /// a binding whose `matching` count leaves no occurrence to read.
 #[derive(Debug)]
 pub enum Error {

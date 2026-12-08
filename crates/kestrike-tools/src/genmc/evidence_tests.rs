@@ -421,7 +421,7 @@ fn a_refused_command_names_the_manifest_in_its_normal_form() {
 }
 
 #[test]
-fn a_graph_path_that_loops_is_a_runtime_error() {
+fn a_graph_path_that_loops_is_a_loop_error() {
     let scratch = Scratch::new("check-command-loop");
     let evidence = &scratch.0;
     let graph = evidence.join("genmc-join-production.dot");
