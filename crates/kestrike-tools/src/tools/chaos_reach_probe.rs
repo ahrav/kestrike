@@ -30,5 +30,5 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     use std::io::Write;
     let _ = std::io::stderr().write_all(b"chaos-reach-probe: the probe runs on Linux alone\n");
-    1
+    2
 }

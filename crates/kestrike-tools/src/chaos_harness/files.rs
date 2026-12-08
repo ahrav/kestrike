@@ -11,7 +11,7 @@ use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
 
-use crate::chaos_judges::core::{ParseError, parse};
+use crate::chaos_judges::core::{LEVELS, ParseError, parse};
 use crate::chaos_replay::opened_at;
 use crate::fixtures::close;
 use crate::json::{Text, Value};
@@ -141,19 +141,50 @@ pub fn parsed(data: &[u8]) -> Result<Value, ParseError> {
 /// `unparsed` separates the parse errors a reader of the harness words from the one it lets pass: a
 /// failed reservation of memory is the fault `MemoryError` with no words.
 pub(super) fn unparsed(error: ParseError) -> Result<ParseError, Fault> {
-    match error {
-        ParseError::Memory(_) => Err(Fault::Shape("MemoryError", Text::new())),
-        caught => Ok(caught),
+    match error.memory() {
+        true => Err(Fault::Shape("MemoryError", Text::new())),
+        false => Ok(error),
     }
+}
+
+/// `raised` gives the class and the words of `error`, which [`parse`] returned for `data`. Nesting
+/// past [`LEVELS`] is the interpreter's `RecursionError`, worded for the array or the object whose
+/// opening first exceeds [`LEVELS`]. For `ParseError::Deep` with all openings within [`LEVELS`],
+/// `raised` returns `("RecursionError", "maximum recursion depth exceeded")`.
+pub(super) fn raised(data: &[u8], error: &ParseError) -> (&'static str, String) {
+    if !matches!(error, ParseError::Deep) {
+        return (error.class(), error.to_string());
+    }
+    let head = "maximum recursion depth exceeded";
+    let (mut open, mut quoted, mut escaped) = (0_usize, false, false);
+    for &byte in data {
+        match (quoted, byte) {
+            (true, _) if escaped => escaped = false,
+            (true, b'\\') => escaped = true,
+            (_, b'"') => quoted = !quoted,
+            (false, b'[' | b'{') if open >= LEVELS => {
+                let kind = if byte == b'[' { "array" } else { "object" };
+                let words = format!("{head} while decoding a JSON {kind} from a unicode string");
+                return ("RecursionError", words);
+            }
+            (false, b'[' | b'{') => open = open.saturating_add(1),
+            (false, b']' | b'}') => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    ("RecursionError", head.to_owned())
 }
 
 /// `read_bounded` refuses an absent, linked, special or unreadable file and one of more than
 /// `bound` bytes. A directory is the system fault of [`open_regular`].
 pub fn read_bounded(path: &Path, bound: u64) -> Result<Vec<u8>, Fault> {
-    let file = open_regular(None, path)?.ok_or_else(|| absent(path))?;
+    let mut file = open_regular(None, path)?.ok_or_else(|| absent(path))?;
     let mut data = Vec::new();
-    let read = file.take(bound.saturating_add(1)).read_to_end(&mut data);
-    read.map_err(|error| unread(path, &os_words(&error, None)))?;
+    let read = (&mut file)
+        .take(bound.saturating_add(1))
+        .read_to_end(&mut data);
+    let closed = close(file).and(read.map(drop));
+    closed.map_err(|error| unread(path, &os_words(&error, None)))?;
     if u64::try_from(data.len()).map_or(true, |length| length > bound) {
         let bound = bound.to_string();
         return Err(RunError(text!(path, " holds more than ", bound, " bytes")).into());
@@ -172,8 +203,8 @@ pub fn read_json(path: &Path, bound: u64) -> Result<Value, Fault> {
     let data = read_bounded(path, bound)?;
     parsed(&data).or_else(|error| {
         let error = unparsed(error)?;
-        let words: String = error.to_string().chars().take(200).collect();
-        let class = error.class();
+        let (class, words) = raised(&data, &error);
+        let words: String = words.chars().take(200).collect();
         Err(RunError(text!("cannot read ", path, ": ", class, ": ", words)).into())
     })
 }

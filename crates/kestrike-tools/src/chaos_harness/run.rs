@@ -28,7 +28,7 @@ use crate::python;
 use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
-use super::files::{at, replace_file, sha256};
+use super::files::{at, quoted, replace_file, sha256};
 use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, result};
 use super::settings::{Judge, Settings};
 use super::stopper::{self, POLL, STOP_WAIT, Stopper};
@@ -224,7 +224,7 @@ fn taken(path: &Path) -> Result<bool, Refused> {
         Err(error) if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
             Ok(false)
         }
-        Err(error) => Err(failed(error)),
+        Err(error) => Err(failed(Fault::Named(error, quoted(path)))),
     }
 }
 
@@ -437,17 +437,13 @@ fn harness(
     };
     let Some(run_id) = id(&run_id) else {
         let rule = " is no id: lowercase letters and digits joined by single hyphens";
-        return Err(Refused(text!(
-            "run id ",
-            Text::from_os(&run_id).repr(),
-            rule
-        )));
+        return Err(Refused(text!("run id ", quoted(Path::new(&run_id)), rule)));
     };
     let control = given("--control");
     let Some(defect) = control.map_or(Some(String::new()), id) else {
         let rule = " is no profile name or label: lowercase letters and digits joined by single \
                     hyphens";
-        let shown = Text::from_os(control.unwrap_or_default()).repr();
+        let shown = quoted(Path::new(control.unwrap_or_default()));
         return Err(Refused(text!("defect ", shown, rule)));
     };
     let top = resolve(start.top).map_err(failed)?;
@@ -561,11 +557,15 @@ impl Run<'_> {
             refusal
         };
         let above = |path: &Path| path.parent().unwrap_or(path).to_owned();
-        let (receipts, evidence) = (self.receipts, &plan.out);
-        let made = at(fs::create_dir_all(above(receipts)), &above(receipts))
-            .and_then(|()| at(fs::create_dir(receipts), receipts))
-            .and_then(|()| at(fs::create_dir_all(above(evidence)), &above(evidence)))
-            .and_then(|()| at(fs::create_dir(evidence), evidence))
+        let fresh = |path: &Path| match fs::create_dir(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                at(fs::create_dir_all(above(path)), &above(path))?;
+                at(fs::create_dir(path), path)
+            }
+            made => at(made, path),
+        };
+        let made = fresh(self.receipts)
+            .and_then(|()| fresh(&plan.out))
             .and_then(|()| {
                 let scratch = fs::DirBuilder::new().mode(0o700).create(&plan.scratch);
                 at(scratch, &plan.scratch)

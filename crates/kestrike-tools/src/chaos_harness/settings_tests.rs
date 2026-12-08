@@ -177,6 +177,24 @@ fn a_ledger_that_cannot_be_read_is_refused_with_its_class() {
         refused("[]"),
         format!("{head}TypeError: the ledger is no JSON object")
     );
+    let nested = |arrays: usize, inner: &str| {
+        let (open, close) = ("[".repeat(arrays), "]".repeat(arrays));
+        refused(&format!("{open}{inner}{close}"))
+    };
+    let deep = "RecursionError: maximum recursion depth exceeded while decoding a JSON";
+    assert_eq!(
+        nested(992, ""),
+        format!("{head}TypeError: the ledger is no JSON object"),
+        "the script reads 992 nested arrays at its ledger read"
+    );
+    assert_eq!(
+        nested(993, ""),
+        format!("{head}{deep} array from a unicode string")
+    );
+    assert_eq!(
+        nested(992, r#"{"a": 1}"#),
+        format!("{head}{deep} object from a unicode string")
+    );
     assert_eq!(
         refused(r#"{"a": 1, "a": 2}"#),
         format!("{head}ValueError: the member 'a' stands twice in one object")

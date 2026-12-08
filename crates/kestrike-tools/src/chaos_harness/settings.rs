@@ -10,7 +10,7 @@ use crate::json::{Integer, Object, Text, Value};
 use crate::python;
 use crate::text::{strip_str, text};
 
-use super::files::{parsed, read_bounded, unparsed};
+use super::files::{parsed, raised, read_bounded, unparsed};
 use super::sweep::Fault;
 
 /// A judge tool the harness may start, with the digest a receipt of that judge names.
@@ -229,7 +229,10 @@ impl Settings {
             fault => failed(fault),
         })?;
         let parsed = parsed(&data).map_err(|error| match unparsed(error) {
-            Ok(error) => unread((error.class(), Text::from(error.to_string()))),
+            Ok(error) => {
+                let (class, words) = raised(&data, &error);
+                unread((class, Text::from(words)))
+            }
             Err(fault) => failed(fault),
         })?;
         let Value::Object(ledger) = parsed else {

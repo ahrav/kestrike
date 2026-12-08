@@ -196,6 +196,10 @@ impl Judges<'_> {
         let Some((program, leading)) = self.program.split_first() else {
             return Err(unrun(io::Error::from(io::ErrorKind::InvalidInput).into()));
         };
+        if let Err(refusal) = process::refuse_ignored_sigchld() {
+            let head = text!("run_scenario: cannot run the judge of ", name, ": ");
+            return Err(text!(head, refusal));
+        }
         let mut command = Command::new(program);
         command.args(leading).args([&row.tool, name, "--evidence"]);
         command.arg(places.evidence).arg("--receipt");
