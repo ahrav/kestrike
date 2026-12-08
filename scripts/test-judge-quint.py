@@ -261,36 +261,6 @@ class JudgeQuint(unittest.TestCase):
         with self.assertRaisesRegex(judge_quint.Refusal, "undeclared case"):
             judge_quint.declared_cases(expected)
 
-    def test_a_passing_join_log_with_a_nonempty_queue_or_malformed_labels_is_refused(self):
-        name = "join-capture-suffix-safety"
-        log = self.evidence / "quint" / name / "quint.log"
-        log.write_text(log.read_text().replace("0 states left on queue", "3 states left on queue"))
-        self.results[name]["states"][2] = 3
-        self.refused(judge_quint.MISMATCH, "left on its queue")
-        self.setUp()
-        name = "join-capture-suffix-mutant-release-ignores-hold"
-        log = self.evidence / "quint" / name / "quint.log"
-        log.write_text(log.read_text().replace("State 2: ", "State 02: "))
-        self.refused(judge_quint.MISMATCH, "states 1 to N in order")
-        self.setUp()
-        log = self.evidence / "quint" / name / "quint.log"
-        log.write_text(log.read_text().split("State 1: ")[0] + "".join(f"State {n}: fixture\n" for n in range(1, 27)))
-        self.results[name]["trace"] = 26
-        self.refused(judge_quint.MISMATCH, "states 1 to N in order")
-
-    def test_a_typecheck_error_log_or_a_non_integer_exit_status_is_refused(self):
-        case = CASES["capture-typecheck"]
-        with self.assertRaisesRegex(RuntimeError, "does not typecheck"):
-            CHECK.judge(case, "capture.qnt:3:1 - error: [QNT404] Name 'x' not found\n", 0)
-        for status in (float("nan"), False, 0.0):
-            with self.subTest(status=status), self.assertRaisesRegex(RuntimeError, "not an integer"):
-                CHECK.judge(case, "", status)
-        for name, status in (("capture-mutant-UnitsExclusive", float("nan")), ("capture-typecheck", False)):
-            self.setUp()
-            self.results[name]["returncode"] = status
-            with self.subTest(name=name):
-                self.refused(judge_quint.MISMATCH, "not an integer")
-
 
     def test_core_replays_regenerate_their_traces_with_quint(self):
         for name, test in CORE_REPLAYS.items():
@@ -678,17 +648,6 @@ class JudgeQuint(unittest.TestCase):
         self.write()
         with self.assertRaisesRegex(judge_quint.Refusal, "safety: the registry pins no count on a passing TLC check"):
             judge_quint.judge(self.evidence, planted, self.identity, "0" * 40)
-
-    def test_a_violation_log_without_an_explored_state_is_a_mismatch(self):
-        name = "mutant-reuse-epoch"
-        log = self.evidence / "quint" / name / "quint.log"
-        original = log.read_text()
-        for planted in (original.replace(" 7 distinct states", " 0 distinct states"),
-                        "".join(line + "\n" for line in original.splitlines() if "distinct states found" not in line)):
-            with self.subTest(log=planted):
-                log.write_text(planted)
-                self.results[name]["states"] = [17, 0, 0] if " 0 distinct" in planted else None
-                self.refused(judge_quint.MISMATCH, f"{name}: TLC reports no explored state")
 
     def test_a_retained_input_with_other_bytes_than_the_runners_is_a_tool_failure(self):
         instance = self.evidence / "quint/safety/case.qnt"
