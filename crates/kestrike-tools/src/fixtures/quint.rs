@@ -48,7 +48,7 @@ impl fmt::Display for Failure {
                 )?;
                 match status {
                     Ok(Some(status)) => write!(f, "; child ended with {status}"),
-                    Ok(None) => f.write_str("; child still running; caller must stop it"),
+                    Ok(None) => f.write_str("; child still running after the refused signal"),
                     Err(error) => write!(f, "; checking the child failed: {error}"),
                 }
             }

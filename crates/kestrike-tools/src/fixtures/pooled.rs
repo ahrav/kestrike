@@ -91,6 +91,12 @@ fn executable(quint: &OsStr, path: Option<&OsStr>) -> Result<PathBuf, String> {
     if quint.as_bytes().contains(&b'/') {
         return paths::resolve(Path::new(quint)).map_err(at(Path::new(quint)));
     }
+    if path.is_some_and(OsStr::is_empty) {
+        return Err(format!(
+            "{}: no executable of that name on PATH",
+            Path::new(quint).display()
+        ));
+    }
     #[cfg(target_os = "linux")]
     let candidates = crate::process::candidates(quint, path)
         .map_err(at(Path::new(quint)))?

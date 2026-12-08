@@ -311,6 +311,11 @@ pub(crate) fn generate_closing(
             .ok_or_else(|| format!("{}: 'states' has no length", file.display()))?;
         check_length(trace, count)?;
         rewrite(&mut data, trace).map_err(at(&file))?;
+        let count = data
+            .get("states")
+            .and_then(python::len)
+            .ok_or_else(|| format!("{}: the rewritten 'states' has no length", file.display()))?;
+        check_length(trace, count)?;
         // Quint's other `#meta` fields record the time of the run, so the written trace replaces them with
         // the writer's record, which depends on the model and the trace alone.
         let mut meta = Object::new();

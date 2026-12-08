@@ -35,7 +35,7 @@ use crate::host_stop_controller::script::{Token, tokens};
 const MAKERS: [(&str, &str); 34] = [
     ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
-    ("src/fixtures/quint.rs", "run"),
+    ("src/fixtures/quint.rs", "start"),
     ("src/fis_controller/aws.rs", "child"),
     ("src/guest_binder/check.rs", "version"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
