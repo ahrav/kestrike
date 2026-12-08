@@ -24,8 +24,9 @@ pub fn prefixed(prefix: &[String], step: Option<&str>) -> String {
         .map(|(at, action)| format!("    all {{ turn == {at}, {action} }},\n"))
         .collect();
     let after = prefix.len();
+    let prefix_action = format!("  action prefix = any {{\n{picks}  }}\n");
     format!(
-        "  action prefix = any {{\n{picks}  }}\n  action prefixed = any {{ prefix, all {{ turn >= {after}, {step} }} }}\n"
+        "{prefix_action}  action prefixed = any {{ prefix, all {{ turn >= {after}, {step} }} }}\n"
     )
 }
 
@@ -101,7 +102,7 @@ fn reached(
 ) -> Result<[Case; 2], Refusal> {
     let len = recipe.len();
     let witness = format!("  val runWitness = not(turn == {len} and ({end}))\n");
-    let reached = directed(
+    let witnessed = directed(
         format!("{name}-reached"),
         "runWitness",
         recipe,
@@ -109,7 +110,7 @@ fn reached(
         &witness,
     );
     let run = directed(name, invariant, recipe, mutations.to_vec(), extra);
-    Ok([Case::try_from(run)?, violated(reached)?])
+    Ok([Case::try_from(run)?, violated(witnessed)?])
 }
 
 pub fn arm_root_cases(
@@ -119,8 +120,8 @@ pub fn arm_root_cases(
     witnesses: &[&str],
     mutants: &[ArmRootMutant],
 ) -> Result<Vec<Case>, Refusal> {
-    let bound = root.len() + turns;
-    let extra = prefixed(root, Some("takeoverStep"));
+    let bound = bounded("tenure-takeover-afterArmReport1", root.len(), turns)?;
+    let extra = prefixed(root, Some(TAKEOVER_STEP.step));
     let constants: Vec<(String, String)> = constants.iter().copied().map(pair).collect();
     let mut cases = Vec::new();
     for (name, invariant) in [
@@ -150,6 +151,13 @@ pub fn arm_root_cases(
         cases.push(beyond(searched(f, bound, extra.clone()), root.len())?);
     }
     Ok(cases)
+}
+
+fn bounded(case: &str, prefix: usize, turns: usize) -> Result<usize, Refusal> {
+    let bound = prefix
+        .checked_add(turns)
+        .filter(|&bound| bound < usize::MAX);
+    bound.ok_or_else(|| Refusal(format!("{case}: its bound overflows")))
 }
 
 fn run<'t>(runs: &'t [ReclaimRun], case: &str, name: &str) -> Result<&'t ReclaimRun, Refusal> {
@@ -183,7 +191,8 @@ pub fn reclaim_cases(
     );
     let mut cases = Vec::new();
     for (name, prefix, turns) in roots {
-        let bound = prefix.len() + turns;
+        let bound = bounded(&format!("tenure-reclaim-{name}-h3"), prefix.len(), *turns)?;
+        let extra = format!("{RECLAIM_INIT}{}{safety}", prefixed(prefix, None));
         for n in [3, 4] {
             let mutations = if n > 3 { vec![hosts(n)] } else { Vec::new() };
             let f = declared(
@@ -191,8 +200,7 @@ pub fn reclaim_cases(
                 "reclaimSafety",
                 mutations,
             );
-            let extra = format!("{RECLAIM_INIT}{}{safety}", prefixed(prefix, None));
-            cases.push(passing(searched(f, bound, extra), bound)?);
+            cases.push(passing(searched(f, bound, extra.clone()), bound)?);
         }
     }
     for (name, recipe, end, mutations) in runs {
@@ -224,7 +232,14 @@ pub fn reclaim_cases(
     Ok(cases)
 }
 
-type Control<'t> = (&'t str, &'t str, &'t str, Ending, bool, (&'t str, &'t str));
+type Control<'t> = (&'t str, &'t str, &'t str, Ending, Model, (&'t str, &'t str));
+
+/// Whether a control's edit applies to the run's own model edits or to the plain model.
+#[derive(Clone, Copy)]
+enum Model {
+    Run,
+    Plain,
+}
 
 #[derive(Clone, Copy)]
 enum Ending {
@@ -235,11 +250,14 @@ enum Ending {
 
 fn control(
     runs: &[ReclaimRun],
-    &(name, suffix, invariant, end, keeps, edit): &Control<'_>,
+    &(name, suffix, invariant, end, model, edit): &Control<'_>,
 ) -> Result<Case, Refusal> {
     let at = format!("tenure-run-{name}-{suffix}");
     let (_, recipe, run_end, mutations) = run(runs, &at, name)?;
-    let kept = if keeps { mutations.clone() } else { Vec::new() };
+    let kept = match model {
+        Model::Run => mutations.clone(),
+        Model::Plain => Vec::new(),
+    };
     let extra = match end {
         Ending::Run => ending(invariant, recipe.len(), run_end),
         Ending::Of(end) => ending(invariant, recipe.len(), end),
@@ -302,28 +320,33 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         "val issuerRegistered = true",
     );
     #[rustfmt::skip]
-    let controls = [
-        ("preemptAfterOwnKeyRemovedRefuses", "ignores-issuer", "refusedEnd", Ending::Of(UNREGISTERED_END), false,
-         registered),
-        ("preemptAfterOwnKeyRemovedRefuses", "names-later-key", "NoPreemptOfForeignKey", Ending::Bare, false, later),
-        ("selfPreemptAfterOwnKeyRemovedRefuses", "ignores-issuer", "refusedEnd", Ending::Of(SELF_PREEMPT_END), false,
-         kept),
-        ("nonHolderSelfPreemptEndsOwnRegistration", "keeps-registration", "preemptedEnd", Ending::Run, true,
-         (SELF_PREEMPT_UNREGISTERS, "rc' = if (issuerKept and unregisters)")),
-        ("unregisteringSelfPreemptAfterOwnKeyRemovedRefuses", "releases-unheld", "refusedEnd", Ending::Run, false,
-         (SELF_PREEMPT_RELEASES, "val releases = unregisters")),
-        ("unregisteringSelfPreemptByNonHolderKeepsHolder", "releases-unheld", "heldEnd", Ending::Run, true,
-         (SELF_PREEMPT_RELEASES, "val releases = issuerKept and unregisters")),
-        ("drainingReportRecordsAbsence", "active-alone", "absentEnd", Ending::Run, false, (RECORDED, active)),
-        ("armPreemptAfterOwnKeyRemovedRefuses", "ignores-issuer", "refusedEnd", Ending::Run, true, issuer),
-        ("armPreemptAfterOwnKeyRemovedRefuses", "names-unshown-key", "NoPreemptOfForeignKey", Ending::Bare, true,
-         unshown),
-        ("armOwnKeyRemovedAfterReport1Refuses", "reads-table", "refusedEnd", Ending::Run, true, REGISTER_READS_TABLE),
-        ("pollSupersededAtLaterE", "judges", "supersededEnd", Ending::Run, false, superseded),
-        ("designationRacesEndAfterCas", "skips-reread", "rereadEnd", Ending::Run, false,
+    let before_rejudged = [
+        ("preemptAfterOwnKeyRemovedRefuses", "ignores-issuer", "refusedEnd", Ending::Of(UNREGISTERED_END),
+         Model::Plain, registered),
+        ("preemptAfterOwnKeyRemovedRefuses", "names-later-key", "NoPreemptOfForeignKey", Ending::Bare,
+         Model::Plain, later),
+        ("selfPreemptAfterOwnKeyRemovedRefuses", "ignores-issuer", "refusedEnd", Ending::Of(SELF_PREEMPT_END),
+         Model::Plain, kept),
+        ("nonHolderSelfPreemptEndsOwnRegistration", "keeps-registration", "preemptedEnd", Ending::Run,
+         Model::Run, (SELF_PREEMPT_UNREGISTERS, "rc' = if (issuerKept and unregisters)")),
+        ("unregisteringSelfPreemptAfterOwnKeyRemovedRefuses", "releases-unheld", "refusedEnd", Ending::Run,
+         Model::Plain, (SELF_PREEMPT_RELEASES, "val releases = unregisters")),
+        ("unregisteringSelfPreemptByNonHolderKeepsHolder", "releases-unheld", "heldEnd", Ending::Run,
+         Model::Run, (SELF_PREEMPT_RELEASES, "val releases = issuerKept and unregisters")),
+        ("drainingReportRecordsAbsence", "active-alone", "absentEnd", Ending::Run, Model::Plain, (RECORDED, active)),
+    ];
+    #[rustfmt::skip]
+    let after_rejudged = [
+        ("armPreemptAfterOwnKeyRemovedRefuses", "ignores-issuer", "refusedEnd", Ending::Run, Model::Run, issuer),
+        ("armPreemptAfterOwnKeyRemovedRefuses", "names-unshown-key", "NoPreemptOfForeignKey", Ending::Bare,
+         Model::Run, unshown),
+        ("armOwnKeyRemovedAfterReport1Refuses", "reads-table", "refusedEnd", Ending::Run, Model::Run,
+         REGISTER_READS_TABLE),
+        ("pollSupersededAtLaterE", "judges", "supersededEnd", Ending::Run, Model::Plain, superseded),
+        ("designationRacesEndAfterCas", "skips-reread", "rereadEnd", Ending::Run, Model::Plain,
          (TENURE_CHECK, tenure_check.as_str())),
     ];
-    for row in &controls[..7] {
+    for row in &before_rejudged {
         cases.push(control(runs, row)?);
     }
 
@@ -341,7 +364,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         &extra,
         REJUDGED_HOLDER_END,
     )?);
-    for row in &controls[7..] {
+    for row in &after_rejudged {
         cases.push(control(runs, row)?);
     }
 
@@ -376,9 +399,10 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
     )?;
     let len = recipe.len();
     let refuses = vec![pair(*REFUSES_ENDED_HOLDER)];
-    let stops = format!(
-        "  val stopsShort = turn == {len} implies (procs.get(3).phase == \"refused\" \
-         and preempts == Set() and not(fb.keys().contains(3)))\n"
+    let stops = ending(
+        "stopsShort",
+        len,
+        "procs.get(3).phase == \"refused\" and preempts == Set() and not(fb.keys().contains(3))",
     );
     cases.push(Case::try_from(directed(
         name,
@@ -404,7 +428,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
     for (witness, root_name, unended) in bounds {
         let at = format!("tenure-reach-{witness}");
         let (_, prefix, turns) = root(roots, &at, root_name)?;
-        let bound = prefix.len() + turns;
+        let bound = bounded(&at, prefix.len(), *turns)?;
         let extra = format!(
             "{RECLAIM_INIT}{}  val unreached = not({witness})\n",
             prefixed(prefix, None)

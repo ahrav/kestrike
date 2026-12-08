@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::json::{Integer, Value};
-use crate::quint_check::case_tests::{array, fields, text, texts};
+use crate::quint_check::case_tests::{array, fields, object, text, texts};
 use crate::quint_check::recorded_tests;
 use crate::quint_check::{Case, Depth, Expected, Refusal};
 use crate::red_green::tree::blob_id;
@@ -18,7 +18,10 @@ static SCRIPT_BLOB: LazyLock<String> =
 fn recorded(member: &str) -> Vec<Case> {
     let rows = recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, member).unwrap();
     rows.iter()
-        .map(|row| Case::try_from(fields(row)).unwrap())
+        .map(|row| {
+            assert_eq!(object(row).len(), 16, "{row:?}");
+            Case::try_from(fields(row)).unwrap()
+        })
         .collect()
 }
 
@@ -168,13 +171,102 @@ fn a_missing_run_root_or_action_is_refused_and_yields_no_case() {
         refusal(&*RECLAIM_ROOTS, &cut),
         "tenure-mutant-reclaim-takeover-refuses-ended-holder: its recipe holds no action takeoverReport1(3)"
     );
-    let roots: Vec<ReclaimRoot> = RECLAIM_ROOTS
-        .iter()
-        .filter(|root| root.0 != "ended")
-        .cloned()
-        .collect();
+    for (root, case) in [
+        ("takenOver", "tenure-reach-witnessFourthEntry"),
+        ("ended", "tenure-reach-witnessFourthAttach"),
+    ] {
+        let roots: Vec<ReclaimRoot> = RECLAIM_ROOTS
+            .iter()
+            .filter(|r| r.0 != root)
+            .cloned()
+            .collect();
+        assert_eq!(
+            refusal(&roots, &*RECLAIM_RUNS),
+            format!("{case}: the reclaim roots hold no root {root}")
+        );
+    }
+    let mut far = RECLAIM_ROOTS.to_vec();
+    far[0].2 = usize::MAX;
     assert_eq!(
-        refusal(&roots, &*RECLAIM_RUNS),
-        "tenure-reach-witnessFourthAttach: the reclaim roots hold no root ended"
+        refusal(&far, &*RECLAIM_RUNS),
+        "tenure-reclaim-serving-h3: its bound overflows"
+    );
+    let refused = arm_root_cases(
+        ARM_ROOT,
+        usize::MAX,
+        &ARM_CONSTANTS,
+        &ARM_WITNESSES,
+        &*ARM_ROOT_MUTANTS,
+    );
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "tenure-takeover-afterArmReport1: its bound overflows"
+    );
+}
+
+#[test]
+fn a_cut_ends_at_the_first_position_of_its_action() {
+    let mut twice = RECLAIM_RUNS.to_vec();
+    let at = twice
+        .iter()
+        .position(|run| run.0 == "endedPredecessorFreshHostRecovers")
+        .unwrap();
+    twice[at].1.push("takeoverReport1(3)".into());
+    let recipe = twice[at].1.clone();
+    let first = recipe
+        .iter()
+        .position(|a| a == "takeoverReport1(3)")
+        .unwrap();
+    assert!(first + 1 < recipe.len());
+    let cases = reclaim_cases(&*RECLAIM_ROOTS, &twice, &*RECLAIM_MUTANTS).unwrap();
+    let name = "tenure-mutant-reclaim-takeover-refuses-ended-holder";
+    let cut = cases
+        .iter()
+        .find(|case| case.fields().name == name)
+        .unwrap();
+    assert_eq!(cut.fields().recipe, recipe[..=first]);
+}
+
+#[test]
+fn each_builder_reads_the_tables_it_is_given() {
+    let one = &RECLAIM_MUTANTS[..1];
+    let runs = &RECLAIM_RUNS[..];
+    let unread = runs
+        .iter()
+        .position(|run| run.0 == "fourthAttachTakesOver")
+        .unwrap();
+    let fewer = [&runs[..unread], &runs[unread + 1..]].concat();
+    let cases = reclaim_cases(&RECLAIM_ROOTS[..], &fewer, one).unwrap();
+    assert_eq!(cases.len(), 8 + 106 + 1 + 35);
+    assert_eq!(
+        cases[114].fields().name,
+        format!("tenure-mutant-{}", one[0].0)
+    );
+    assert!(
+        !names(&cases)
+            .iter()
+            .any(|name| name.contains("fourthAttachTakesOver"))
+    );
+    let root = &ARM_ROOT[..3];
+    let cases = arm_root_cases(root, 1, &[], &["w"], &[]).unwrap();
+    assert_eq!(
+        names(&cases),
+        [
+            "tenure-takeover-afterArmReport1",
+            "tenure-takeover-ArmFbConfirmed",
+            "tenure-takeover-afterArmReport1-reach-w"
+        ]
+    );
+    for case in &cases {
+        assert_eq!((bound(case), case.fields().mutations.len()), (4, 0));
+        assert!(
+            case.fields()
+                .extra
+                .contains("all { turn >= 3, takeoverStep }")
+        );
+    }
+    assert_eq!(
+        cases[0].fields().depth,
+        Some(Depth::from(Integer::from(5u64)))
     );
 }
