@@ -242,13 +242,52 @@ fn a_start_is_refused_with_exit_2_for_each_argument_run_id_and_ledger_it_cannot_
     let mut bare = Bench::new();
     for program in [Vec::new(), vec![OsString::from("judge")]] {
         bare.program = program;
+        let (code, out, err) = bare.harness(&["ks-upload", "run-1", "--dry-run"]);
+        let line = "ks-upload: would sweep upload into chaos/runs/run-1\n";
         assert_eq!(
-            refusal(&bare, &["ks-upload", "run-1", "--dry-run"]),
-            "run_scenario: the judges' program is no path: its caller gives a first word that holds \
-             a slash\n"
+            (code, out.as_str(), err.as_str()),
+            (0, line, ""),
+            "the script refuses no dry run for the judges' program"
         );
     }
     let bench = Bench::new();
+    let (code, out, err) = bench.harness(&["--help"]);
+    let help = "usage: chaos-run-scenario [-h] [--control DEFECT] [--archive ARCHIVE]\n\
+                \x20                         [--campaign CAMPAIGN] [--roots ROOTS]\n\
+                \x20                         [--cgroup-root CGROUP_ROOT] [--dry-run]\n\
+                \x20                         scenario run-id\n\
+                \n\
+                Run one chaos scenario as one campaign sweep and judge it.\n\
+                \n\
+                positional arguments:\n\
+                \x20 scenario\n\
+                \x20 run-id\n\
+                \n\
+                optional arguments:\n\
+                \x20 -h, --help            show this help message and exit\n\
+                \x20 --control DEFECT      run as a control of this defect\n\
+                \x20 --archive ARCHIVE     the simulation archive that campaign sim archive wrote\n\
+                \x20 --campaign CAMPAIGN   the campaign binary\n\
+                \x20 --roots ROOTS         the directory the new sweep root <roots>/<run-id> and\n\
+                \x20                       the harness's directory <roots>/<run-id>.harness are\n\
+                \x20                       made in; neither may exist\n\
+                \x20 --cgroup-root CGROUP_ROOT\n\
+                \x20                       the delegated cgroup root; default:\n\
+                \x20                       $CAMPAIGN_CGROUP_ROOT\n\
+                \x20 --dry-run             check the ledger, the scenario and the run id, then\n\
+                \x20                       stop\n";
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (2, help, ""),
+        "the script's argument reader prints this help for a tool of this name"
+    );
+    let (code, out, err) = bench.harness(&[]);
+    let usage = help.split("\n\n").next().expect("the usage block");
+    let rule = "chaos-run-scenario: error: the following arguments are required: scenario, run-id";
+    assert_eq!(
+        (code, out.as_str(), err),
+        (2, "", format!("{usage}\n{rule}\n"))
+    );
     let (code, out, _) = bench.harness(&["ks-upload", "--dry-run", "--", "run-1"]);
     let line = "ks-upload: would sweep upload into chaos/runs/run-1\n";
     assert_eq!(
@@ -270,8 +309,7 @@ fn a_start_is_refused_with_exit_2_for_each_argument_run_id_and_ledger_it_cannot_
         "run_scenario: defect 'K9' is no profile name or label: lowercase letters and digits joined by \
          single hyphens\n"
     );
-    let usage = "usage: chaos-run-scenario <scenario-id> <run-id> [--control DEFECT] (--archive DIR \
-                 --campaign PATH --roots DIR [--cgroup-root DIR] | --dry-run)\n";
+    let usage = format!("{usage}\n");
     let error = |words: &str| format!("{usage}chaos-run-scenario: error: {words}\n");
     assert_eq!(
         dry(&[]),
@@ -297,7 +335,7 @@ fn a_start_is_refused_with_exit_2_for_each_argument_run_id_and_ledger_it_cannot_
     let (code, out, err) = bench.harness(&["--help"]);
     assert_eq!(
         (code, out.as_str(), err.as_str()),
-        (2, usage, ""),
+        (2, help, ""),
         "a request for help is exit 2"
     );
     assert_eq!(

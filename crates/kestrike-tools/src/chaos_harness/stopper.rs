@@ -11,8 +11,10 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::environ::{self, Environ};
@@ -20,13 +22,66 @@ use crate::json::{Integer, Text};
 use crate::process::{self, Environment, Interrupt};
 use crate::text::text;
 
-use super::files::{RunError, create_new};
+use super::files::{RunError, at, create_new};
+use super::sweep::Fault;
 
 /// The time from the SIGTERM of a stopped campaign command to its SIGKILL.
 pub const STOP_WAIT: Duration = Duration::from_secs(120);
 /// The script's `POLL_S`, which the run record names. [`Stopper::run`] looks at a running command at
 /// pauses of at most [`process::POLL`].
 pub const POLL: Duration = Duration::from_millis(500);
+
+/// The number of the last stop signal a handler of [`record_last`] received, 0 before the first.
+static LAST: AtomicI32 = AtomicI32::new(0);
+
+/// `record_last` adds to each of SIGINT, SIGTERM and SIGHUP that has a handler an action that
+/// stores the signal's number in [`LAST`]. A run calls it once, behind
+/// `process::install_handlers`, from its only thread.
+///
+/// # Errors
+///
+/// Reading a disposition or adding an action fails.
+pub(super) fn record_last() -> io::Result<()> {
+    for signal in process::SIGNALS {
+        // SAFETY: zero is a valid value of `current`, and the query writes the disposition into it.
+        let handler = unsafe {
+            let mut current: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(signal, std::ptr::null(), &mut current) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            current.sa_sigaction
+        };
+        if handler == libc::SIG_IGN || handler == libc::SIG_DFL {
+            continue;
+        }
+        // SAFETY: the action stores one integer in an atomic of a static, which takes no lock and
+        // allocates nothing, so the action is async-signal-safe.
+        unsafe { signal_hook::low_level::register(signal, move || store_last(signal)) }?;
+    }
+    Ok(())
+}
+
+fn store_last(signal: i32) {
+    LAST.store(signal, Ordering::SeqCst);
+}
+
+/// `close_inherited` makes the child close every descriptor above 2 at its `execve`, so the
+/// child starts with the three standard streams alone.
+pub(super) fn close_inherited(command: &mut Command) {
+    const FIRST: libc::c_uint = 3;
+    // SAFETY: the hook runs in the forked child before `exec` and makes one `close_range` system
+    // call with three integers, which is async-signal-safe and reads no memory of the caller; the
+    // error path reads `errno` alone.
+    unsafe {
+        command.pre_exec(|| {
+            let flags = libc::CLOSE_RANGE_CLOEXEC;
+            match libc::syscall(libc::SYS_close_range, FIRST, libc::c_uint::MAX, flags) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
+    }
+}
 
 /// `Stopper` stops the campaign commands of one run at the run's deadline and at a stop signal
 /// recorded in `interrupt`. It starts no command once the run has stopped, and it holds each command
@@ -71,9 +126,10 @@ impl<'a> Stopper<'a> {
         }
     }
 
-    /// The first stop signal the run received.
     pub fn signal(&self) -> Option<i32> {
-        self.interrupt.recorded()
+        let last = LAST.load(Ordering::SeqCst);
+        let recorded = self.interrupt.recorded()?;
+        Some(if last == 0 { recorded } else { last })
     }
 
     pub fn deadline_fired(&self) -> bool {
@@ -139,11 +195,12 @@ impl<'a> Stopper<'a> {
     ///
     /// # Errors
     ///
-    /// `run` returns `cannot start <word>: <error>` for an empty `argv`, an ignored SIGCHLD, a
-    /// capture file it cannot
-    /// create and a start that fails, and `cannot stop <word>: <error>` when `followed` returns an
-    /// error. On a `followed` error other than `ECHILD`, `run` attempts SIGKILL on the group and
-    /// then on `child`. If `child.kill()` succeeds, `run` calls `child.wait()`.
+    /// `run` returns `cannot start <word>: <error>` for an ignored SIGCHLD, a capture file it
+    /// cannot create and a start that fails, the error naming the file or the program. An empty
+    /// `argv` is a system fault, and a deadline too large for a float is the fault `OverflowError`.
+    /// When `followed` returns an error, `run` returns it as a system fault; unless the error is
+    /// `ECHILD`, `run` first attempts SIGKILL on the group and on `child` and then calls
+    /// `child.wait()`.
     pub fn run(
         &mut self,
         argv: &[OsString],
@@ -151,7 +208,7 @@ impl<'a> Stopper<'a> {
         cwd: &Path,
         out: &Path,
         err: &Path,
-    ) -> Result<Option<i32>, RunError> {
+    ) -> Result<Option<i32>, Fault> {
         self.late();
         if self.stopped() {
             return Ok(None);
@@ -160,22 +217,27 @@ impl<'a> Stopper<'a> {
             .get(1)
             .map_or_else(Text::new, |word| Text::from_os(word));
         let unstarted =
-            |error: io::Error| RunError::new(text!("cannot start ", word, ": ", error.to_string()));
+            |fault: Fault| RunError::new(text!("cannot start ", word, ": ", fault.words()));
         let Some((program, arguments)) = argv.split_first() else {
-            return Err(unstarted(io::ErrorKind::InvalidInput.into()));
+            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
         };
         process::refuse_ignored_sigchld()
             .map_err(|refusal| RunError::new(text!("cannot start ", word, ": ", refusal)))?;
         if self.deadline.is_none() {
-            let limit = match self.deadline_s.to_string().parse() {
+            let shown = self.deadline_s.to_string();
+            if shown.parse::<f64>().is_ok_and(f64::is_infinite) {
+                let words = Text::from("int too large to convert to float");
+                return Err(Fault::Shape("OverflowError", words));
+            }
+            let limit = match shown.parse() {
                 Ok(seconds) => Some(Duration::from_secs(seconds)),
                 Err(_) if self.deadline_s < Integer::from(0_u64) => Some(Duration::ZERO),
                 Err(_) => None,
             };
             self.deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
         }
-        let stdout = create_log(out).map_err(unstarted)?;
-        let stderr = create_log(err).map_err(unstarted)?;
+        let stdout = at(create_log(out), out).map_err(unstarted)?;
+        let stderr = at(create_log(err), err).map_err(unstarted)?;
         self.late();
         if self.stopped() {
             return Ok(None);
@@ -185,20 +247,22 @@ impl<'a> Stopper<'a> {
         command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
         environ::give(&mut command, environ);
         process::session(&mut command);
+        close_inherited(&mut command);
         let started = environ::check(environ)
             .and_then(|()| process::exec_last(&mut command, Environment::Cleared))
             .and_then(|()| command.spawn());
         drop(command);
-        let mut child = started.map_err(unstarted)?;
-        let status = self.followed(&mut child).map_err(|error| {
-            let reaped_elsewhere = error.raw_os_error() == Some(libc::ECHILD);
-            let ended = match reaped_elsewhere {
-                true => Ok(()),
-                false => Self::kill(&mut child).and_then(|()| child.wait().map(drop)),
-            };
-            let cause = ended.err().unwrap_or(error).to_string();
-            RunError::new(text!("cannot stop ", word, ": ", cause))
-        })?;
+        let mut child = at(started, Path::new(program)).map_err(unstarted)?;
+        let status = match self.followed(&mut child) {
+            Ok(status) => status,
+            Err(error) => {
+                if error.raw_os_error() != Some(libc::ECHILD) {
+                    let _ = Self::kill(&mut child);
+                    let _ = child.wait();
+                }
+                return Err(Fault::Os(error));
+            }
+        };
         self.late();
         Ok(Some(process::exit_code(status)))
     }
@@ -217,12 +281,14 @@ impl<'a> Stopper<'a> {
             }
             let now = Instant::now();
             let deliveries = self.interrupt.deliveries();
-            if deliveries > seen || (self.kill_at.is_none() && self.late()) {
+            if deliveries > seen {
                 seen = deliveries;
                 self.terminate(child)?;
             }
-            if self.kill_at.is_some_and(|kill_at| now >= kill_at) {
-                Self::kill(child)?;
+            if self.kill_at.is_none() && self.late() {
+                self.terminate(child)?;
+            } else if self.kill_at.is_some_and(|kill_at| now >= kill_at) {
+                let _ = Self::kill(child);
             }
             let until = self.kill_at.or(self.deadline);
             let left = until.map_or(process::POLL, |until| until.saturating_duration_since(now));

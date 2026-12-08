@@ -15,7 +15,8 @@ mod harness {
 
     use super::NAME;
     use crate::chaos_harness::{Judge, Start, run_scenario};
-    use crate::stream::{catch_file_size_signal, emit};
+    use crate::process::ignore_file_size_signal;
+    use crate::stream::emit;
     use crate::{judges, tools};
 
     /// The judge tools a ledger row's `judge` may name.
@@ -28,13 +29,14 @@ mod harness {
         tools::chaos_judge_validity::NAME,
     ];
 
-    /// `run` catches SIGXFSZ, so a write past the soft file size limit fails with `EFBIG`, and a
-    /// program the harness starts takes the signal at its default action after `execve`. The harness
-    /// starts each judge as `current_exe` with the resolved `top` and the judge tool's name.
+    /// `run` ignores SIGXFSZ, as the script's interpreter does, so a write past the soft file size
+    /// limit fails with `EFBIG`. The harness starts each campaign command and each judge with the
+    /// signal at its default action, and each judge as `current_exe` with the resolved `top` and
+    /// the judge tool's name.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
         let refused = |line: String| emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
-        if let Err(error) = catch_file_size_signal() {
-            return refused(format!("{NAME}: SIGXFSZ cannot be caught: {error}\n"));
+        if let Err(error) = ignore_file_size_signal() {
+            return refused(format!("{NAME}: SIGXFSZ cannot be ignored: {error}\n"));
         }
         let (top, program) = match (top.canonicalize(), std::env::current_exe()) {
             (Ok(top), Ok(program)) => (top, program),

@@ -18,11 +18,14 @@ use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::json::Text;
+use crate::json::{Text, Value};
 use crate::paths::realpath;
+use crate::python;
+use crate::python_errors::unicode_decode_text;
 use crate::text::text;
 
-use super::files::{RunError, open_at, open_regular};
+use super::files::{RunError, open_at, open_regular, os_words, quoted};
+use super::sweep::Fault;
 
 /// The two child groups `campaign` makes under a delegated root.
 pub const RESERVED_GROUPS: [&str; 2] = ["controller", "sweep"];
@@ -31,10 +34,8 @@ pub const RESERVED_GROUPS: [&str; 2] = ["controller", "sweep"];
 pub const LOCK_HELD: &str =
     "another command holds the lock on the sweep group, so the harness left its groups alone";
 const DIRECTORY: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
-/// The most bytes of one `cgroup.procs` the harness counts.
+/// The most bytes of one `cgroup.procs` the harness reads for its count.
 const PROCS_BYTES: u64 = 1 << 24;
-/// The deepest nesting of groups a walk enters below one of its starting groups.
-const DEPTH: usize = 256;
 
 struct Group {
     handle: Rc<File>,
@@ -47,35 +48,51 @@ fn reserved(name: &Text) -> bool {
     RESERVED_GROUPS.iter().any(|group| *name == *group)
 }
 
-/// `on_cgroup2` holds when the device of `directory` is the device of a `cgroup2` line of
-/// `/proc/self/mountinfo`.
-pub fn on_cgroup2(directory: &File) -> bool {
+/// `on_mount` holds when the device of `directory` is the device of a `cgroup2` line of
+/// `/proc/self/mountinfo`. A status or a table that cannot be read gives `Ok(false)`.
+///
+/// # Errors
+///
+/// `on_mount` returns the sentence of a harness failure for a mount table that is invalid UTF-8.
+fn on_mount(directory: &File) -> Result<bool, Text> {
     let (Ok(status), Ok(mounts)) = (directory.metadata(), fs::read("/proc/self/mountinfo")) else {
-        return false;
+        return Ok(false);
     };
     let device = format!(
         "{}:{}",
         libc::major(status.dev()),
         libc::minor(status.dev())
     );
-    mounted(&mounts, &device)
+    match std::str::from_utf8(&mounts) {
+        Ok(table) => Ok(mounted(table, &device)),
+        Err(_) => {
+            let words = unicode_decode_text(&mounts).unwrap_or_default();
+            Err(text!("the harness failed: UnicodeDecodeError: ", words))
+        }
+    }
+}
+
+/// `on_cgroup2` holds when the device of `directory` is the device of a `cgroup2` line of
+/// `/proc/self/mountinfo`, and gives `false` for a mount table that is invalid UTF-8.
+pub fn on_cgroup2(directory: &File) -> bool {
+    on_mount(directory).unwrap_or(false)
 }
 
 /// `mounted` holds when a line of the mount table `mounts` names the device `device`, as
 /// `<major>:<minor>`, in its third field and `cgroup2` as the file system type behind ` - `.
-fn mounted(mounts: &[u8], device: &str) -> bool {
-    let spaced = |byte: &u8| matches!(byte, b' ' | b'\t'..=b'\r');
-    mounts.split(|&byte| byte == b'\n').any(|line| {
-        let at = line.windows(3).position(|window| window == b" - ");
-        let (fields, tail) = at.map_or((line, &b""[..]), |at| (&line[..at], &line[at + 3..]));
-        let kind = tail.split(|&byte| byte == b' ').next();
-        let mut words = fields.split(spaced).filter(|word| !word.is_empty());
-        kind == Some(b"cgroup2") && words.nth(2) == Some(device.as_bytes())
+/// `mounted` splits lines and fields by the script interpreter's rules for text.
+fn mounted(mounts: &str, device: &str) -> bool {
+    Text::from(mounts).splitlines().iter().any(|line| {
+        let line = line.to_str().unwrap_or_default();
+        let (fields, tail) = line.split_once(" - ").unwrap_or((line, ""));
+        let words = Text::from(fields).split();
+        tail.split(' ').next() == Some("cgroup2")
+            && words.get(2).is_some_and(|word| *word == device)
     })
 }
 
-/// `children` lists the child directories of `directory` with their inodes, in code point order of
-/// the names.
+/// `children` lists the child directories of `directory` with their inodes, in the directory's
+/// order.
 fn children(directory: &File) -> io::Result<Vec<(Text, u64)>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))? {
@@ -84,33 +101,44 @@ fn children(directory: &File) -> io::Result<Vec<(Text, u64)>> {
             found.push((Text::from_os(&entry.file_name()), entry.ino()));
         }
     }
-    found.sort();
     Ok(found)
+}
+
+fn unlisted(directory: &File, error: &io::Error) -> Text {
+    os_words(error, Some(&directory.as_raw_fd().to_string()))
 }
 
 fn named(name: &Text) -> PathBuf {
     PathBuf::from(name.to_os().unwrap_or_default())
 }
 
+fn repr(name: &Text) -> String {
+    python::repr_3_9(&Value::String(name.clone()))
+}
+
 /// `groups_under` opens the group `name` under `parent` and every group under it, and appends them
-/// to `found`, each descendant before its ancestor. The walk skips a group if opening it or reading
-/// its metadata returns `NotFound`. It records other failures in `errors` and goes on. A group at
-/// [`DEPTH`] ends that branch: the walk records an error and appends the group.
+/// to `found`, each descendant before its ancestor, a group's children in the directory's order.
+/// The walk skips a group if opening it returns `NotFound`. It records other failures in `errors`
+/// and goes on.
 fn groups_under(
     parent: &Rc<File>,
     name: &Text,
     device: u64,
-    depth: usize,
     found: &mut Vec<Group>,
     errors: &mut Vec<Text>,
 ) {
-    let opened = open_at(Some(parent.as_fd()), &named(name), DIRECTORY)
-        .and_then(|handle| Ok((handle.metadata()?, handle)));
-    let (status, handle) = match opened {
-        Ok(opened) => opened,
+    let handle = match open_at(Some(parent.as_fd()), &named(name), DIRECTORY) {
+        Ok(handle) => handle,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return,
         Err(error) => {
-            let cause = error.to_string();
+            let cause = os_words(&error, Some(&repr(name)));
+            return errors.push(text!("cannot open the group ", name, ": ", cause));
+        }
+    };
+    let status = match handle.metadata() {
+        Ok(status) => status,
+        Err(error) => {
+            let cause = os_words(&error, None);
             return errors.push(text!("cannot open the group ", name, ": ", cause));
         }
     };
@@ -119,27 +147,13 @@ fn groups_under(
         return errors.push(text!("the group ", name, rule));
     }
     let handle = Rc::new(handle);
-    let below = match children(&handle) {
-        Ok(below) if depth >= DEPTH && !below.is_empty() => {
-            let bound = DEPTH.to_string();
-            errors.push(text!(
-                "the group ",
-                name,
-                " nests deeper than ",
-                bound,
-                " groups"
-            ));
-            Vec::new()
-        }
-        Ok(below) => below,
-        Err(error) => {
-            let cause = error.to_string();
-            errors.push(text!("cannot list the group ", name, ": ", cause));
-            Vec::new()
-        }
-    };
+    let below = children(&handle).unwrap_or_else(|error| {
+        let cause = unlisted(&handle, &error);
+        errors.push(text!("cannot list the group ", name, ": ", cause));
+        Vec::new()
+    });
     for (child, _) in &below {
-        groups_under(&handle, child, device, depth + 1, found, errors);
+        groups_under(&handle, child, device, found, errors);
     }
     found.push(Group {
         handle,
@@ -149,46 +163,43 @@ fn groups_under(
     });
 }
 
-/// `processes_in` counts the process ids `group` lists. A group counts as zero if `cgroup.procs` is
-/// missing and the group's name under its parent is absent or names a different inode.
+/// `processes_in` counts the process ids in the first [`PROCS_BYTES`] bytes of the `cgroup.procs`
+/// of `group`. A group counts as zero if `cgroup.procs` is missing and the group's name under its
+/// parent is absent or names a different inode.
 ///
 /// # Errors
 ///
-/// `processes_in` returns an error for a `cgroup.procs` it cannot read, for one of more than
-/// [`PROCS_BYTES`] bytes, and for a group that stands under its parent without one.
-fn processes_in(group: &Group) -> Result<u64, RunError> {
+/// `processes_in` returns an error for a `cgroup.procs` it cannot read and for a group that stands
+/// under its parent without one.
+fn processes_in(group: &Group) -> Result<u64, Fault> {
     let name = &group.name;
     let unread =
         |cause: Text| RunError::new(text!("cannot read the cgroup.procs of ", name, ": ", cause));
-    let opened = open_regular(Some(group.handle.as_fd()), Path::new("cgroup.procs"));
-    let Some(file) = opened.map_err(|error| unread(error.words().clone()))? else {
+    let file = match open_regular(Some(group.handle.as_fd()), Path::new("cgroup.procs")) {
+        Ok(file) => file,
+        Err(Fault::Run(error)) => return Err(unread(error.words().clone()).into()),
+        Err(fault) => return Err(fault),
+    };
+    let Some(file) = file else {
         let through = format!("/proc/self/fd/{}", group.parent.as_raw_fd());
         let standing = match fs::symlink_metadata(Path::new(&through).join(named(name))) {
             Ok(status) => status.ino() == group.inode,
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => {
-                let cause = error.to_string();
-                return Err(RunError::new(text!(
-                    "cannot look up the group ",
-                    name,
-                    ": ",
-                    cause
-                )));
+                let cause = os_words(&error, Some(&repr(name)));
+                let head = text!("cannot look up the group ", name, ": ");
+                return Err(RunError::new(text!(head, cause)).into());
             }
         };
         if standing {
             let rule = " stands and holds no cgroup.procs";
-            return Err(RunError::new(text!("the group ", name, rule)));
+            return Err(RunError::new(text!("the group ", name, rule)).into());
         }
         return Ok(0);
     };
     let mut listed = Vec::new();
-    let read = (file.take(PROCS_BYTES.saturating_add(1))).read_to_end(&mut listed);
-    read.map_err(|error| unread(Text::from(error.to_string())))?;
-    if u64::try_from(listed.len()).map_or(true, |length| length > PROCS_BYTES) {
-        let bound = PROCS_BYTES.to_string();
-        return Err(unread(text!("it holds more than ", bound, " bytes")));
-    }
+    let read = file.take(PROCS_BYTES).read_to_end(&mut listed);
+    read.map_err(|error| unread(os_words(&error, None)))?;
     let spaced = |byte: &u8| matches!(byte, b' ' | b'\t'..=b'\r');
     let ids = listed.split(spaced).filter(|id| !id.is_empty()).count();
     Ok(u64::try_from(ids).unwrap_or(u64::MAX))
@@ -204,27 +215,22 @@ fn kill_group(group: &File) -> io::Result<()> {
 }
 
 /// `walked` returns the groups it opened under `base` for `names`, each descendant before its
-/// ancestor, with the traversal errors. `walked` holds a duplicate of `base` through the walk and
-/// drops it at the walk's end, which leaves a descriptor for each later open of a group's file.
+/// ancestor, with the traversal errors.
 ///
 /// # Errors
 ///
 /// `walked` returns an error, ahead of any open of a group, for a `base` whose metadata it cannot
-/// read or that it cannot duplicate.
-fn walked(base: &Rc<File>, names: &[Text]) -> Result<(Vec<Group>, Vec<Text>), RunError> {
-    let unwalked =
-        |error: io::Error| RunError::new(text!("cannot walk the groups: ", error.to_string()));
-    let device = base.metadata().map_err(unwalked)?.dev();
-    let spare = base.try_clone().map_err(unwalked)?;
+/// read.
+fn walked(base: &Rc<File>, names: &[Text]) -> Result<(Vec<Group>, Vec<Text>), Fault> {
+    let device = base.metadata()?.dev();
     let (mut groups, mut errors) = (Vec::new(), Vec::new());
     for name in names {
-        groups_under(base, name, device, 0, &mut groups, &mut errors);
+        groups_under(base, name, device, &mut groups, &mut errors);
     }
-    drop(spare);
     Ok((groups, errors))
 }
 
-fn processes<'a>(groups: impl IntoIterator<Item = &'a Group>) -> Result<u64, RunError> {
+fn processes<'a>(groups: impl IntoIterator<Item = &'a Group>) -> Result<u64, Fault> {
     groups.into_iter().try_fold(0_u64, |left, group| {
         processes_in(group).map(|count| left.saturating_add(count))
     })
@@ -240,7 +246,7 @@ fn processes<'a>(groups: impl IntoIterator<Item = &'a Group>) -> Result<u64, Run
 /// `made` returns immediately if `walked` fails. Otherwise, the first process-count error takes
 /// precedence over the first group traversal error. `made` calls `kill_group` on every collected
 /// group before returning a count or traversal error.
-fn made(base: &Rc<File>, names: &[Text], counted: &mut BTreeSet<u64>) -> Result<u64, RunError> {
+fn made(base: &Rc<File>, names: &[Text], counted: &mut BTreeSet<u64>) -> Result<u64, Fault> {
     let (groups, errors) = walked(base, names)?;
     counted.extend(groups.iter().map(|group| group.inode));
     let left = processes(&groups);
@@ -249,7 +255,7 @@ fn made(base: &Rc<File>, names: &[Text], counted: &mut BTreeSet<u64>) -> Result<
     }
     match (left, errors.into_iter().next()) {
         (Ok(left), None) => Ok(left),
-        (Ok(_), Some(error)) => Err(RunError::new(error)),
+        (Ok(_), Some(error)) => Err(RunError::new(error).into()),
         (Err(error), _) => Err(error),
     }
 }
@@ -268,6 +274,21 @@ impl Root {
     /// `open` returns a refusal sentence for an empty name, a name that is a link, a directory that
     /// cannot be opened or lies outside a cgroup v2 mount, and each refusal of [`Root::admitted`].
     pub fn open(named: &OsStr) -> Result<Self, Text> {
+        Self::open_on(named, on_mount)
+    }
+
+    /// `open_directory` applies [`Root::open`]'s directory checks to a substitute delegated root on
+    /// any mount.
+    ///
+    /// # Errors
+    ///
+    /// `open_directory` rejects an empty name or a final symlink and propagates path resolution,
+    /// directory-open, and [`Root::admitted`] errors.
+    pub fn open_directory(named: &OsStr) -> Result<Self, Text> {
+        Self::open_on(named, |_| Ok(true))
+    }
+
+    fn open_on(named: &OsStr, mounted: fn(&File) -> Result<bool, Text>) -> Result<Self, Text> {
         let bytes = named.as_bytes();
         let end = bytes.iter().rposition(|&byte| byte != b'/');
         let trimmed = end.map_or(OsStr::new("/"), |end| OsStr::from_bytes(&bytes[..=end]));
@@ -278,17 +299,13 @@ impl Root {
             return Err(Text::from(rule));
         }
         let unopened = |path: &Path, error: &io::Error| {
-            text!(
-                "cannot open the cgroup root ",
-                path,
-                ": ",
-                error.to_string()
-            )
+            let cause = os_words(error, Some(&quoted(path)));
+            text!("cannot open the cgroup root ", path, ": ", cause)
         };
         let path =
             realpath(Path::new(named)).map_err(|error| unopened(Path::new(named), &error))?;
         let handle = open_at(None, &path, DIRECTORY).map_err(|error| unopened(&path, &error))?;
-        if !on_cgroup2(&handle) {
+        if !mounted(&handle)? {
             let rule = " is no directory of the cgroup v2 file system: --cgroup-root names a \
                         delegated cgroup";
             return Err(text!(path, rule));
@@ -312,28 +329,26 @@ impl Root {
         let path = &root.path;
         let unread = |cause: Text| text!("cannot read the cgroup root ", path, ": ", cause);
         let procs = open_regular(Some(root.handle.as_fd()), Path::new("cgroup.procs"));
-        if procs
-            .map_err(|error| unread(error.words().clone()))?
-            .is_none()
-        {
+        if procs.map_err(|fault| unread(fault.words()))?.is_none() {
             let rule = " holds no cgroup.procs: --cgroup-root names a delegated cgroup";
             return Err(text!(path, rule));
         }
         let groups =
-            children(&root.handle).map_err(|error| unread(Text::from(error.to_string())))?;
-        if let Some((other, _)) = groups.iter().find(|(name, _)| !reserved(name)) {
+            children(&root.handle).map_err(|error| unread(unlisted(&root.handle, &error)))?;
+        let others = groups.iter().map(|(name, _)| name);
+        if let Some(other) = others.filter(|name| !reserved(name)).min() {
             let rule = ", which no sweep of this harness made; a confirm of a later run refuses a \
                         group it has no record of";
             let head = text!("the cgroup root ", path, " holds the group ");
-            return Err(text!(head, other.repr(), rule));
+            return Err(text!(head, repr(other), rule));
         }
         let held = root.pens().and_then(|pens| {
             let left: BTreeSet<u64> = pens.into_values().collect();
             root.elsewhere(&left)
         });
-        let held = held.map_err(|error| {
+        let held = held.map_err(|fault| {
             let head = "cannot read the groups under the cgroup root ";
-            text!(head, path, ": ", error.words())
+            text!(head, path, ": ", fault.words())
         })?;
         if held > 0 {
             let rule = " listed in the cgroup.procs files under it, outside the worker groups of an \
@@ -354,21 +369,16 @@ impl Root {
         &self.path
     }
 
-    fn sweep(&self) -> Result<Option<Rc<File>>, RunError> {
+    fn sweep(&self) -> io::Result<Option<Rc<File>>> {
         match open_at(Some(self.handle.as_fd()), Path::new("sweep"), DIRECTORY) {
             Ok(base) => Ok(Some(Rc::new(base))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => {
-                let cause = error.to_string();
-                Err(RunError::new(text!("cannot open the sweep group: ", cause)))
-            }
+            Err(error) => Err(error),
         }
     }
 
-    fn workers(base: &File) -> Result<Vec<(Text, u64)>, RunError> {
-        let listed = children(base).map_err(|error| {
-            RunError::new(text!("cannot list the sweep group: ", error.to_string()))
-        })?;
+    fn workers(base: &File) -> io::Result<Vec<(Text, u64)>> {
+        let listed = children(base)?;
         Ok(listed
             .into_iter()
             .filter(|(name, _)| !reserved(name))
@@ -380,13 +390,17 @@ impl Root {
     ///
     /// # Errors
     ///
-    /// `pens` returns an empty map if `sweep` is missing. It propagates other open errors and
-    /// listing errors.
-    pub fn pens(&self) -> Result<BTreeMap<Text, u64>, RunError> {
-        match self.sweep()? {
-            Some(base) => Ok(Self::workers(&base)?.into_iter().collect()),
-            None => Ok(BTreeMap::new()),
-        }
+    /// `pens` returns an empty map if `sweep` is missing. Any other failed open is a system fault
+    /// that names `'sweep'`, and a failed listing one that names the descriptor's number.
+    pub fn pens(&self) -> Result<BTreeMap<Text, u64>, Fault> {
+        let opened = self.sweep();
+        let Some(base) = opened.map_err(|error| Fault::Named(error, String::from("'sweep'")))?
+        else {
+            return Ok(BTreeMap::new());
+        };
+        let listed = Self::workers(&base);
+        let listed = listed.map_err(|error| Fault::Named(error, base.as_raw_fd().to_string()))?;
+        Ok(listed.into_iter().collect())
     }
 
     /// `restore` counts the processes in the worker groups under `sweep` whose name-inode pairs
@@ -396,28 +410,37 @@ impl Root {
     /// # Errors
     ///
     /// `restore` returns `Ok(Some(0))` if `sweep` is missing and `Ok(None)` if the lock would block.
-    /// It propagates other open and lock errors, listing errors, and process-counting errors. It
-    /// calls `kill_group` on every group it opened before it returns a count or traversal error.
+    /// A failed open is `cannot open the sweep group: <error>`, a failed listing `cannot list the
+    /// sweep group: <error>`, and a lock that fails for another cause a system fault. `restore`
+    /// propagates process-counting errors. It calls `kill_group` on every group `walked` collected
+    /// before it returns a count or traversal error. `restore` visits the selected direct children
+    /// of `sweep` in code point order of their names.
     pub fn restore(
         &self,
         before: &BTreeMap<Text, u64>,
         counted: &mut BTreeSet<u64>,
-    ) -> Result<Option<u64>, RunError> {
-        let Some(base) = self.sweep()? else {
+    ) -> Result<Option<u64>, Fault> {
+        let opened = self.sweep().map_err(|error| {
+            let cause = os_words(&error, Some("'sweep'"));
+            RunError::new(text!("cannot open the sweep group: ", cause))
+        })?;
+        let Some(base) = opened else {
             return Ok(Some(0));
         };
         match base.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Error(error)) => {
-                let cause = error.to_string();
-                return Err(RunError::new(text!("cannot lock the sweep group: ", cause)));
-            }
+            Err(TryLockError::Error(error)) => return Err(Fault::Os(error)),
         }
-        let owned: Vec<Text> = (Self::workers(&base)?.into_iter())
+        let listed = Self::workers(&base).map_err(|error| {
+            let cause = unlisted(&base, &error);
+            RunError::new(text!("cannot list the sweep group: ", cause))
+        })?;
+        let mut owned: Vec<Text> = (listed.into_iter())
             .filter(|(name, inode)| before.get(name) != Some(inode))
             .map(|(name, _)| name)
             .collect();
+        owned.sort();
         made(&base, &owned, counted).map(Some)
     }
 
@@ -430,7 +453,7 @@ impl Root {
     ///
     /// `attempts_left` returns an error if listing the root or counting processes fails. It calls
     /// `kill_group` on every group it opened before it returns a count or traversal error.
-    pub fn attempts_left(&self, counted: &mut BTreeSet<u64>) -> Result<u64, RunError> {
+    pub fn attempts_left(&self, counted: &mut BTreeSet<u64>) -> Result<u64, Fault> {
         let names: Vec<Text> = (self.listed()?.into_iter())
             .filter(|name| !reserved(name))
             .collect();
@@ -439,9 +462,12 @@ impl Root {
 
     fn listed(&self) -> Result<Vec<Text>, RunError> {
         let listed = children(&self.handle).map_err(|error| {
-            RunError::new(text!("cannot list the cgroup root: ", error.to_string()))
+            let cause = unlisted(&self.handle, &error);
+            RunError::new(text!("cannot list the cgroup root: ", cause))
         })?;
-        Ok(listed.into_iter().map(|(name, _)| name).collect())
+        let mut names: Vec<Text> = listed.into_iter().map(|(name, _)| name).collect();
+        names.sort();
+        Ok(names)
     }
 
     /// `elsewhere` counts the processes in every group under the root whose inode `counted` lacks,
@@ -451,14 +477,14 @@ impl Root {
     ///
     /// `elsewhere` returns an error for a root without `cgroup.procs`, a group it cannot open or
     /// list, and a count it cannot make.
-    pub fn elsewhere(&self, counted: &BTreeSet<u64>) -> Result<u64, RunError> {
+    pub fn elsewhere(&self, counted: &BTreeSet<u64>) -> Result<u64, Fault> {
         if open_regular(Some(self.handle.as_fd()), Path::new("cgroup.procs"))?.is_none() {
             let rule = "the cgroup root holds no cgroup.procs at the run's end";
-            return Err(RunError::new(rule));
+            return Err(RunError::new(rule).into());
         }
         let (groups, errors) = walked(&self.handle, &self.listed()?)?;
         if let Some(error) = errors.into_iter().next() {
-            return Err(RunError::new(error));
+            return Err(RunError::new(error).into());
         }
         processes(
             groups

@@ -555,7 +555,8 @@ fn token_scope_reads_one_scope_list_of_the_response_headers() {
 #[test]
 fn arguments_outside_the_three_commands_are_exit_2_with_the_usage_line() {
     let stand = Stand::new();
-    let usage = "reach: usage: reach identity | aws PROBE-ARGUMENTS | token-scope workflow\n";
+    let usage = "reach: usage: reach identity | aws PROBE-ARGUMENTS | token-scope workflow; see the \
+                 file's docstring\n";
     for args in [
         &[][..],
         &["identity", "more"],
@@ -744,7 +745,8 @@ fn a_cause_line_is_redacted() {
         &mut err,
     );
     assert_eq!(code, 2);
-    let usage = "reach: usage: <account> identity | aws PROBE-ARGUMENTS | token-scope workflow\n";
+    let usage = "reach: usage: <account> identity | aws PROBE-ARGUMENTS | token-scope workflow; \
+                 see the file's docstring\n";
     assert_eq!(String::from_utf8(err).expect("the cause line"), usage);
 }
 
