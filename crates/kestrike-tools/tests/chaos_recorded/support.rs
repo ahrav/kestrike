@@ -92,12 +92,17 @@ const MEMBERS: [&str; 10] = [
 
 /// Each recorded file of this directory with its text and the count of its rows. The files named
 /// `*_command_recorded.json` hold rows whose command line starts the script from the tree's top
-/// with relative paths; a case of the built tools replays them.
-pub const DOCUMENTS: [(&str, &str, usize); 13] = [
+/// with relative paths; a case of the built tools replays them. A row of
+/// `harness_stop_command_recorded.json` is one whole run of the harness with a stand-in for the
+/// campaign binary under a delegated cgroup, `<cgroup>`, with the signal the row names sent once
+/// the named file exists. At startup, the harness ignores each signal listed in `ignored`. The
+/// run's times stand as `<time>` and `<seconds>`, the digest of a file the run wrote as
+/// `<sha256:path>`, and a written file above 16,384 bytes as its digest and size.
+pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "contract_recorded.json",
         include_str!("contract_recorded.json"),
-        302,
+        304,
     ),
     (
         "contract_command_recorded.json",
@@ -125,24 +130,29 @@ pub const DOCUMENTS: [(&str, &str, usize); 13] = [
         7,
     ),
     (
+        "harness_stop_command_recorded.json",
+        include_str!("harness_stop_command_recorded.json"),
+        21,
+    ),
+    (
         "judge_core_invariant_recorded.json",
         include_str!("judge_core_invariant_recorded.json"),
-        416,
+        417,
     ),
     (
         "judge_core_validity_recorded.json",
         include_str!("judge_core_validity_recorded.json"),
-        364,
+        367,
     ),
     (
         "judge_ordering_figure_recorded.json",
         include_str!("judge_ordering_figure_recorded.json"),
-        389,
+        391,
     ),
     (
         "judge_ordering_validity_recorded.json",
         include_str!("judge_ordering_validity_recorded.json"),
-        335,
+        337,
     ),
     (
         "judge_reach_reach_recorded.json",
@@ -152,7 +162,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 13] = [
     (
         "judge_reach_validity_recorded.json",
         include_str!("judge_reach_validity_recorded.json"),
-        353,
+        354,
     ),
     (
         "judges_command_recorded.json",
@@ -888,40 +898,25 @@ pub fn found(
 }
 
 /// `replayed` builds each row's tree, calls `run` on it and compares the outcome with the row.
-/// It returns the count of rows it ran. `differing` names the rows known to differ from the
-/// library entry.
+/// It returns the count of rows it ran.
 ///
 /// # Panics
 ///
-/// `replayed` panics with each difference of a row outside `differing`, and with each row of
-/// `differing` that agrees or that the document lacks.
+/// `replayed` panics with each row that differs and its differences.
 pub fn replayed(
     document: &Document,
-    differing: &[&str],
     run: &dyn Fn(&Tree, &Object) -> Outcome,
     adapt: Adapt<'_>,
 ) -> usize {
     let mut executed = 0;
     let mut faults = Vec::new();
-    let mut met = BTreeSet::new();
     for row in document.rows() {
         let id = text_of(row, "id");
         let found = found(document, row, run, adapt);
         executed += 1;
-        let listed = differing.contains(&id);
-        if listed {
-            met.insert(id);
-        }
-        if listed && found.is_empty() {
-            faults.push(format!("{id} agrees and stands among the differing rows"));
-        } else if !listed && !found.is_empty() {
+        if !found.is_empty() {
             faults.push(format!("{id}: {}", found.join("; ")));
         }
-    }
-    for id in differing.iter().filter(|id| !met.contains(*id)) {
-        faults.push(format!(
-            "{id} stands among the differing rows and in no row"
-        ));
     }
     assert!(
         faults.is_empty(),

@@ -153,13 +153,6 @@ fn receipt(row: &Object, recorded: &str, gave: &[u8], since: &str) -> Result<Str
     Ok(owed)
 }
 
-/// The Rust judge and the script give different answers for these rules. When a run record's
-/// numeric `scenario` equals a ledger row's `id`, the Rust judge finds no matching scenario row.
-/// The script finds the matching ledger row but fails to report it. The script's argument reader
-/// takes `-h` as an unrecognized argument; the Rust judge treats `-h` as a request for help.
-/// `replay` requires each matching row to differ from its recorded answer.
-const STATED: [&str; 2] = ["ledger scenario id a number equal", "form short help"];
-
 /// `adapter` returns a closure that computes the expected text for each recorded part, for a
 /// replay that started at `since`.
 fn adapter(since: &str) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<String, String> {
@@ -177,14 +170,7 @@ fn adapter(since: &str) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<S
 fn replay(name: &'static str) {
     let (document, rows) = document(name);
     let since = now();
-    let stated = |row: &&Object| STATED.contains(&text_of(row, "rule"));
-    let stated: Vec<&str> = document
-        .rows()
-        .filter(stated)
-        .map(|row| text_of(row, "id"))
-        .collect();
-    assert_eq!(stated.len(), STATED.len(), "{name}: {stated:?}");
-    let executed = replayed(&document, &stated, &judged, &adapter(&since));
+    let executed = replayed(&document, &judged, &adapter(&since));
     assert_eq!(executed, rows);
 }
 

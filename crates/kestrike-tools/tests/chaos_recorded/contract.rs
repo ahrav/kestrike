@@ -192,7 +192,7 @@ fn every_finding_code_stands_in_a_row() {
 #[test]
 fn the_validator_gives_each_recorded_row() {
     let (document, rows) = document("contract_recorded.json");
-    assert_eq!(replayed(&document, &[], &validated, &adapted), rows);
+    assert_eq!(replayed(&document, &validated, &adapted), rows);
 }
 
 #[test]

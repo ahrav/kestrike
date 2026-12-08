@@ -121,7 +121,7 @@ fn run_scenario_gives_each_recorded_dry_run_and_refusal() {
     for row in document.rows() {
         assert_eq!(text_of(row, "tool"), "chaos/harness/run_scenario.py");
     }
-    assert_eq!(replayed(&document, &[], &swept, &adapted), rows);
+    assert_eq!(replayed(&document, &swept, &adapted), rows);
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn the_fence_probe_gives_each_recorded_row() {
     for row in document.rows() {
         assert_eq!(text_of(row, "tool"), "chaos/harness/reach.py");
     }
-    assert_eq!(replayed(&document, &[], &probed, &adapted), rows);
+    assert_eq!(replayed(&document, &probed, &adapted), rows);
 }
 
 #[test]
