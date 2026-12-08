@@ -1043,6 +1043,35 @@ fn a_short_trace_exits_1_naming_the_trace_and_keeps_quints_bytes() {
 }
 
 #[test]
+fn a_short_recipe_trace_exits_1_naming_its_recipe_and_keeps_quints_bytes() {
+    let writer = &WRITERS[10];
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let short = |trace: &Committed| {
+        let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
+            panic!("a reply parses as an object");
+        };
+        if let Some(Value::Array(states)) = data.get_mut("states") {
+            states.pop();
+        }
+        json::text(&Value::Object(data))
+    };
+    let quint = stand_in(&scratch.0, writer, &output, short);
+    let result = write_traces(writer, &quint, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        "binder_fixtures: campaign: recipe stopped before its final action\n"
+    );
+    let raw = fs::read(output.join("campaign.itf.json")).expect("Quint's trace stays");
+    assert_eq!(
+        raw,
+        fs::read(scratch.0.join("replies/campaign.reply")).expect("the reply reads")
+    );
+    assert!(!output.join("lock_gap_prefix").exists());
+}
+
+#[test]
 fn a_long_trace_exits_1_naming_the_trace() {
     let writer = &WRITERS[2];
     let scratch = Scratch::new();
