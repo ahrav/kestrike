@@ -609,19 +609,30 @@ SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(1 << 20))
 
 def scan_tool_document(tool, words, accepted=(0,), limits=SCAN_TOOL_LIMITS, shared=False):
     done, last = None, ""
+    label = f"{tool} {' '.join(words)}" if tool == "tla-check" else tool
     try:
         start = ["bash", str(ROOT / "scripts/tool.sh")] if shared else [str(scan_tool_binary()), str(ROOT)]
-        with subprocess.Popen([*start, "bounded-start", *limits, "--", tool, *words],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done:
-            out, err = done.stdout.read(), done.stderr.read()
-            done.wait()
+        portable = tool == "tla-check" and sys.platform != "linux"
+        command = [*start, *([] if portable else ["bounded-start", *limits, "--"]), tool, *words]
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(command, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=errors) as done:
+            try:
+                out = done.communicate(timeout=int(limits[1]))[0] if portable else done.stdout.read()
+                done.wait()
+            except subprocess.TimeoutExpired as error:
+                done.kill()
+                raise Crash(f"{label} exited 125: the document deadline elapsed") from error
+            errors.seek(0)
+            err = errors.read()
+        if portable and len(out) + len(err) > int(limits[-1]):
+            raise Crash(f"{label} exited {done.returncode}: the document exceeded the byte limit")
         last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
         if done.returncode in accepted and not err and (tool != "tla-check" or out.endswith(b"\n") and b"\n" not in out[:-1]):
             return done.returncode, (strict_json if tool == "tla-check" else json.loads)(out.decode("utf-8"))
     except (OSError, ValueError, RecursionError) as error:
         status = f" (exit {getattr(done, 'returncode', None)})" if tool == "tla-check" else ""
-        raise Crash(f"{tool} gave no JSON document{status}: {error}; {last}") from error
-    raise Crash(f"{tool} exited {done.returncode}: {last}")
+        raise Crash(f"{label} gave no JSON document{status}: {error}; {last}") from error
+    raise Crash(f"{label} exited {done.returncode}: {last}")
 
 
 def tla_document(word, *args):
@@ -696,13 +707,7 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
 
 
 def credited_modules(job, module):
-    """Return the modules whose records a receipt for `module` credits.
-
-    A GenMC, Kani or TLC run judges every test of `profile_cases(module)`, so its receipt also credits each profile
-    whose declared tests that run judges: a `scheduled` receipt credits the `pr` records, and a `pr` receipt
-    never credits the scheduled domain. A TLC profile that the runner defines and the declaration omits credits the
-    declared tiers whose cases that run judges. Every other lane credits its own module.
-    """
+    """Credit each declared tier whose cases the profiled run covers; other lanes credit their own module."""
     if job not in PROFILED:
         return {module}
     expected = checker_declaration(job)
@@ -1176,16 +1181,11 @@ def control_text(test, job=None, crate="*"):
     one per line.
     A TLC control is a runner case, and its text is the outcome the case
     declares; a Quint control's is its declared outcome and the property
-    it checks, which the control's violation text must equal. A TLC runner whose load raises an `Exception`, or a
-    Quint runner its judge refuses, is a crash. The text comes from committed sources, so one process reads
-    each control once however many records cite it.
+    it checks. One process reads each control once.
     """
     if job in ("tlc", "quint"):
-        cases = runner_cases(job)
-        if test not in cases:
-            return ""
-        case = cases[test]
-        return case if job == "tlc" else f"{case.expected} {case.invariant or case.temporal}"
+        case = runner_cases(job).get(test)
+        return "" if case is None else case if job == "tlc" else f"{case.expected} {case.invariant or case.temporal}"
     if job in TAG_COMPARE:
         return next((site.get("flags", "") for site in read_json(CHECKER_JOBS[job])["sites"] if site["site"] == test), "")
     name = test.rsplit("::", 1)[-1]
@@ -1198,14 +1198,11 @@ def control_text(test, job=None, crate="*"):
 
 
 # The cases of each checker runner that the running `admit` pass has read, keyed by job, or None outside a pass.
-# The sources stay unchanged for the length of a pass, so a pass loads each runner at most once. A later pass loads
-# a runner only for a control that the process-wide `control_text` cache has yet to answer.
 PASS_CASES = None
 
 
 def runner_cases(job):
-    """Return the cases of checker lane `job`'s runner keyed by name, read at most once per `admit` pass and on
-    every call outside one. Callers read the map and its cases. A runner load that raises an `Exception` is a `Crash`."""
+    """Return the cases by name, cached for one admission pass."""
     if PASS_CASES is not None and job in PASS_CASES:
         return PASS_CASES[job]
     cases = (tla_document("cases") if job == "tlc" else
@@ -2133,11 +2130,8 @@ def quint_properties(file, text):
 
 @cache
 def model_properties(model):
-    """Return the properties the runner checks for the model file `model`, a path `<root>/<file>` of a `.tla` file
-    of `tla/` or a `.qnt` file of `quint/`, in a case that passes on the committed text; None when `model` names no
-    such file. A definition a case adds, a reachability witness a case expects to be violated, a property only a
-    mutated or reduced copy is checked against, and a definition no passing case checks are no properties. A cited
-    file that cannot be read as UTF-8 text raises Unreadable; a runner that cannot list its cases is a crash."""
+    """Return properties of the committed model checked by passing cases, or None for a name outside the model set.
+    Unreadable model bytes raise Unreadable; an invalid runner response is a crash."""
     parts = Path(model).parts if repo_relative(model) else ()
     if len(parts) != 2 or parts[0] not in MODEL_SUFFIXES or Path(parts[1]).suffix != MODEL_SUFFIXES[parts[0]]:
         return None
@@ -4037,6 +4031,11 @@ def rejudged(select, catalog, inventory, receipt, evidence, expected, seconds=No
     if seconds is not None and seconds <= 0:
         return [{"code": "unbound-input", "record": None, "reason": f"the aggregate's {AGGREGATE_SECONDS} s ran out before the lane was judged"}]
     try:
+        if receipt.get("job") == "tlc":
+            began = time.monotonic()
+            scan_tool_binary()
+            if seconds is not None and (seconds := seconds - (time.monotonic() - began)) <= 0:
+                raise Crash("the aggregate deadline ran out while building the TLC verifier tool")
         return contained(lambda: recredit(select, catalog, inventory, receipt, evidence, expected), f"judging {evidence.name}",
                          None if seconds is None else min(REJUDGE_SECONDS, seconds))
     except Crash as error:
@@ -4140,7 +4139,6 @@ def aggregate(lanes, event, expected, inventory):
 
 
 def aggregate_command(lanes, event, expected):
-    scan_tool_binary()
     select = load_select_tests()
     inventory = select.load_inventory(select.INVENTORY)
     complete, entries, other = aggregate(lanes, event, expected, inventory)
@@ -4174,6 +4172,7 @@ def emit(command, refusals, extra=None):
 
 
 def main(argv=None):
+    global TLC_SHARED
     parser = argparse.ArgumentParser(
         description="Admit obligation records and credit them from lane receipts.",
         formatter_class=partial(argparse.HelpFormatter, width=78),
@@ -4192,6 +4191,7 @@ def main(argv=None):
     parser.add_argument("--read-only", action="store_true")
     parser.add_argument("--base")
     args = parser.parse_args(argv)
+    TLC_SHARED = args.command not in ("credit", "aggregate")
     if args.base is not None and args.command != "admit":
         parser.error("--base names the commit admit compares the catalog with")
     if args.command == "gate":
@@ -4325,5 +4325,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    TLC_SHARED = sys.argv[1:2] not in (["credit"], ["aggregate"])
     sys.exit(main())
