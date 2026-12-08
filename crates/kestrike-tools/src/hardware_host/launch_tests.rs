@@ -655,9 +655,12 @@ fn the_mappings_facts_read_the_keys_the_binder_writes() {
         .collect();
     assert_eq!(keys, ["nvme.bdf", "eni.bdf", "nvme.volume", "eni.ipv4"]);
     for key in keys {
-        let listed = format!("    \"{key}\",\n");
+        let listed = format!("    \"{key}\",");
         assert_eq!(
-            BINDER_MAPPINGS.matches(&listed).count(),
+            BINDER_MAPPINGS
+                .lines()
+                .filter(|line| *line == listed)
+                .count(),
             1,
             "the binder lists {key} once"
         );

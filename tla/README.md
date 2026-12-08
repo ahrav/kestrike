@@ -211,8 +211,9 @@ invariant bodies, and the conjuncts under `uncontrolled` rest on their
 baselines alone. A change that edits a model and the registry together passes
 the static contract, and the registry diff shows it to the reviewer.
 
-A pull request's checks apply the static contract, which checks that each
-completing entry holds a positive integer count and compares it with no run;
+The static contract checks that each completing entry holds a positive
+integer count and compares it with no run, and no job applies the contract on
+a pull request;
 the TLC lane runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge

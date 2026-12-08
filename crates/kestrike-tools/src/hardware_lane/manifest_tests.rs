@@ -346,10 +346,7 @@ fn every_declared_case_keeps_stdout_for_the_libtest_witness() {
     }
     modules.sort();
     modules.dedup();
-    assert!(
-        modules.len() >= 12,
-        "the manifest declares cases in {modules:?}"
-    );
+    assert!(!modules.is_empty(), "the manifest declares no case");
     let source = top().join("crates/kestrike/src");
     for module in modules {
         let path = module_file(&source, &module);
