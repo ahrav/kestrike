@@ -5,9 +5,10 @@
 //!
 //! The supervisor's standard input is a pipe whose write end this process alone holds, and
 //! through which it writes nothing, from the start until both of the supervisor's streams are
-//! read to their end and the supervisor is reaped or its state is unknown. The supervisor stops
-//! the tool's session when that pipe closes, so the end of this process ends the tool it started.
-//! A start waits for the supervisor itself for the limit's seconds and [`SLACK`] more.
+//! read to their end and the supervisor is reaped, its state is unknown, or [`Starts::run`]
+//! ends the start early. The supervisor stops the tool's session when that pipe closes, so the
+//! end of this process ends the tool it started. A start waits for the supervisor itself for
+//! the limit's seconds and [`SLACK`] more.
 //!
 //! [`Starts::run`] ends a start early at a signal that [`Terminations::recorded`] returns and at
 //! the end of that wait. It then closes the write end of the supervisor's standard input, waits
@@ -37,6 +38,7 @@ const SUPERVISOR: &str = "bounded-start";
 
 /// The wait for the supervisor behind the limit's seconds: the supervisor's reap of the tool's
 /// session, which it bounds by [`REAP`], and as long again for its start and its writes.
+/// `stopped` waits as long for the supervisor's exit after closing its standard input.
 pub const SLACK: Duration = Duration::from_secs(2 * REAP.as_secs());
 
 /// The bounds of one start: the whole seconds the tool may run and the most bytes of its standard
@@ -141,16 +143,16 @@ impl Starts {
     ///   reports a refused start this way.
     /// - A signal ends the supervisor.
     /// - The supervisor passes on more than `limit.bytes()` of standard output.
-    /// - [`Terminations::recorded`] returns a signal: before the launch, where `run` then starts
-    ///   nothing, or at a poll of [`followed`].
-    /// - [`followed`] returns [`Cut::Late`] after `limit.seconds()` seconds plus [`SLACK`].
-    /// - [`followed`] returns [`Cut::Readers`].
+    /// - `Terminations::recorded` returns a signal: before the launch, where `run` then starts
+    ///   nothing, or at a poll of `followed`.
+    /// - `followed` returns `Cut::Late` after `limit.seconds()` seconds plus [`SLACK`].
+    /// - `followed` returns `Cut::Readers`.
     /// - A poll of the supervisor fails. `run` then closes the write end of the supervisor's
     ///   standard input and returns immediately, so a supervisor that still runs stays unreaped
     ///   and stops its tool at that close.
     ///
-    /// When [`followed`] returns [`Cut::Signal`], [`Cut::Late`], or [`Cut::Readers`], `run`
-    /// calls [`stopped`], and the crash also says where [`stopped`] left the supervisor unreaped
+    /// When `followed` returns `Cut::Signal`, `Cut::Late`, or `Cut::Readers`, `run`
+    /// calls `stopped`, and the crash also says where `stopped` left the supervisor unreaped
     /// or failed.
     pub fn run(
         &self,
