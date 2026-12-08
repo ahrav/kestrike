@@ -183,7 +183,7 @@ fn os(error: io::Error) -> Error {
 ///
 /// # Errors
 ///
-/// `scanned_sources` returns the errors of [`walk`] through [`os`] and of [`named`].
+/// `scanned_sources` returns the errors of [`walk`] through [`os`] and of [`named`], and [`Error::Os`] under a link's path where the lookup of its target fails outside `ENOENT`, `ENOTDIR`, `EBADF` and `ELOOP`.
 pub fn scanned_sources(top: &Path, expected: &Value) -> Result<Vec<(PathBuf, Text)>, Error> {
     Ok(sources(top, expected)?
         .into_iter()
@@ -192,8 +192,17 @@ pub fn scanned_sources(top: &Path, expected: &Value) -> Result<Vec<(PathBuf, Tex
 }
 
 fn sources(top: &Path, expected: &Value) -> Result<Vec<Source>, Error> {
-    let mut found: Vec<Source> = walk(&top.join(SRC))
-        .map_err(os)?
+    let walked = walk(&top.join(SRC)).map_err(os)?;
+    for path in walked.iter().filter(|path| path.is_symlink()) {
+        match std::fs::metadata(path).map_err(|error| (error.raw_os_error(), error)) {
+            Err((Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP), _)) | Ok(_) => {}
+            Err((_, error)) => {
+                let shown = format!("{}: {error}", Text::from_os(path.as_os_str()));
+                return Err(Error::Os(io::Error::new(error.kind(), shown)));
+            }
+        }
+    }
+    let mut found: Vec<Source> = walked
         .into_iter()
         .filter(|path| path.as_os_str().as_bytes().ends_with(b".rs"))
         .map(|path| Source {
@@ -348,7 +357,7 @@ fn checked(top: &Path, declaration: &Document, inventory: &Document) -> Result<(
     })?;
     let spans = trusted(top, &digested_names, &rows, &mut texts)?;
     let mut scanned = Sources::new();
-    for source in listed? {
+    for source in sources(top, expected)? {
         let text = text(&mut texts, &source)?;
         let resolved = resolve_spelled_text(&source.spelled).map_err(os)?;
         let code = code_text(text, &source.path).map_err(|error| {
@@ -458,7 +467,7 @@ fn digested<'d>(
                             Err(error)
                                 if error.error().raw_os_error() == Some(libc::EWOULDBLOCK) =>
                             {
-                                leased(&source.path).map_err(|error| failed(&error))?
+                                leased(&source.path).map_err(|error| failed(error.error()))?
                             }
                             other => other.map_err(|error| failed(error.error()))?,
                         };
@@ -518,31 +527,20 @@ fn spelled_os(source: &Source, error: &io::Error) -> Error {
     ))
 }
 
-/// After a non-blocking open meets a write lease, `leased` follows links to check the target's type.
-/// Where the target is a regular file, `leased` opens it blocking and checks the descriptor's type; a
-/// FIFO that replaces `path` between the lookup and the open makes that open wait for a writer.
+/// After a non-blocking open meets a write lease, `leased` calls [`open_regular`] again every 10 ms
+/// until the open gives another result.
 ///
 /// # Errors
 ///
-/// `leased` returns the error of the metadata lookup, the blocking open or the descriptor's check.
-fn leased(path: &Path) -> io::Result<Opened> {
-    match std::fs::metadata(path) {
-        Ok(status) if status.is_file() => {}
-        Ok(_) => return Ok(Opened::Other),
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                || matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) =>
-        {
-            return Ok(Opened::Absent);
+/// `leased` returns the first error of [`open_regular`] other than `EWOULDBLOCK`.
+fn leased(path: &Path) -> Result<Opened, crate::ownership::PathError> {
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        match open_regular(path) {
+            Err(error) if error.error().raw_os_error() == Some(libc::EWOULDBLOCK) => {}
+            other => return other,
         }
-        Err(error) => return Err(error),
     }
-    let file = File::open(path)?;
-    Ok(if file.metadata()?.is_file() {
-        Opened::File(file)
-    } else {
-        Opened::Other
-    })
 }
 
 /// `trusted` checks each row in order, that its class is one of [`CLASSES`] and its source is a name of

@@ -271,8 +271,8 @@ fn raised(name: &str) -> &'static str {
 /// The escape the script's `repr` writes for U+0378, which Unicode 13.0 leaves unassigned.
 const UNASSIGNED: &str = "\\u0378";
 
-/// `held` uses the row's `differs` value to compare `entry` with the recorded result: `o` compares the
-/// converted OS error; `w` requires both lines to start with `kept` and the entry's standard error to
+/// `held` uses the row's `differs` value to compare `entry` with the recorded result: `o` and `l`
+/// compare the converted OS error; `w` requires both lines to start with `kept` and the entry's standard error to
 /// equal `line`; `t` requires a recorded traceback that ends in the exception [`raised`] names and the
 /// entry's standard error equal to `line`, both with exit 1 and empty standard output; `n` requires
 /// that traceback with exit 1 and the entry's refusal `line` with exit 2; `v` requires the row's
@@ -296,7 +296,7 @@ fn held(row: &Object, entry: &Ended) -> bool {
     };
     match row.get("differs").map(utf8) {
         None => *entry == recorded,
-        Some("o") => {
+        Some("o" | "l") => {
             recorded.exit == 2
                 && recorded.stdout.is_empty()
                 && system(&recorded.stderr).is_some_and(|line| *entry == refused(line))
@@ -562,7 +562,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
         .iter()
         .map(|(letter, _)| letter.to_str().expect("UTF-8"))
         .collect();
-    assert_eq!(letters, ["o", "w", "t", "r", "n", "v"]);
+    assert_eq!(letters, ["o", "w", "t", "r", "n", "v", "l"]);
     let mut counts = BTreeMap::new();
     for row in rows() {
         let letter = row.get("differs").map_or("", utf8);
@@ -573,6 +573,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
         counts.into_iter().collect::<Vec<_>>(),
         [
             ("", 307),
+            ("l", 1),
             ("n", 4),
             ("o", 8),
             ("r", 2),
@@ -793,6 +794,74 @@ fn checked_takes_the_declaration_s_digest_from_its_one_read() {
     assert_eq!(
         check_inventory(&top).map_err(|error| error.to_string()),
         Err("inventory source verification/verus/expected.json changed since its digest was reviewed".to_owned())
+    );
+}
+
+/// The write lease on `crates/kestrike/src/arithmetic.rs`, the first digested name that `checked`
+/// opens, holds `checked` at that open until the case makes `late.rs` under the package and drops the
+/// lease, so `late.rs` stands in the package's listing for the scan and in none made before the open.
+/// The lease stands 100 ms past `late.rs`, ten retries of `leased`, so `checked` passes only by
+/// opening the file again. `F_SETOWN` with owner 0 suppresses lease-break signal delivery.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_scan_lists_the_package_again_behind_a_digest_s_wait() {
+    use std::os::fd::AsRawFd;
+    let placed = placed(row("inventory-base-tree-passes"));
+    let top = placed.scratch.0.join("top");
+    let declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
+    let inventory = read_document(&top.join(INVENTORY)).expect("the inventory reads");
+    let held =
+        fs::File::open(top.join("crates/kestrike/src/arithmetic.rs")).expect("the source opens");
+    let fd = held.as_raw_fd();
+    // SAFETY: `fd` is the open descriptor of `held`, which outlives each `fcntl` call on it.
+    unsafe {
+        assert_eq!(
+            libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK),
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(
+            libc::fcntl(fd, libc::F_SETOWN, 0),
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let result = std::thread::scope(|scope| {
+        let checking = scope
+            .spawn(|| checked(&top, &declaration, &inventory).map_err(|error| error.to_string()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // SAFETY: `fd` is the open descriptor of `held`, which outlives this `fcntl` call.
+        while unsafe { libc::fcntl(fd, libc::F_GETLEASE) } == libc::F_WRLCK {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the open breaks the lease within 10 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        place(
+            &top,
+            &Text::from("verification/verus/src/late.rs"),
+            &text("fn late() { assume(false); }\n"),
+            &top,
+            &placed.scratch.0,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // SAFETY: `fd` is the open descriptor of `held`, which outlives this `fcntl` call.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETLEASE, libc::F_UNLCK) },
+            0
+        );
+        checking.join().expect("the check returns")
+    });
+    drop(held);
+    assert_eq!(
+        result,
+        Err(format!(
+            "{}/verification/verus/src/late.rs:1 escapes verification outside the trust inventory: fn late() {{ assume(false); }}",
+            top.display()
+        ))
     );
 }
 
