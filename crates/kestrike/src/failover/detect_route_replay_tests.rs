@@ -691,6 +691,42 @@ fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
     assert!(!out.exists(), "the scratch directory is removed on drop");
 }
 
+/// Three processes run the case. The first starts the second from the temporary directory with
+/// `TMPDIR=.`. The second issues a start and runs the case a third time, and the third claims
+/// that start at an absolute path through the same relative `TMPDIR`.
+#[test]
+fn a_start_issued_under_a_relative_temporary_directory_is_claimed() {
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    use restart::{Start, started_again};
+    use std::time::{Duration, Instant};
+
+    const CASE: &str = "failover::detect_route_replay_tests::a_start_issued_under_a_relative_temporary_directory_is_claimed";
+    const START: &str = "KESTRIKE_RELATIVE_TEMPORARY_START";
+    // Quoted expansion of `TMPDIR` preserves non-UTF-8 path bytes.
+    const FROM_THE_TEMPORARY_DIRECTORY: &str = r#"cd -- "${TMPDIR:-/tmp}" && TMPDIR=. exec "$@""#;
+    if !is_child(CASE) {
+        let shell = ["-c", FROM_THE_TEMPORARY_DIRECTORY, "sh"];
+        let child = ExactChild::spawn_under("sh", &shell, CASE, &[]).expect("the child starts");
+        let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+        assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+        return;
+    }
+    if let Some(place) = started_again(START) {
+        assert!(place.is_absolute(), "{}", place.display());
+        assert!(place.is_dir(), "{}", place.display());
+        return;
+    }
+    assert!(
+        std::env::temp_dir().is_relative(),
+        "the start is issued under a relative temporary directory"
+    );
+    let start = Start::of(START);
+    let child = ExactChild::spawn(CASE, &[start.env()]).expect("the child starts");
+    let outcome = child.finish(Instant::now() + Duration::from_secs(30));
+    start.expect_taken();
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+}
+
 #[path = "../restart/mod.rs"]
 mod restart;
 mod witness;

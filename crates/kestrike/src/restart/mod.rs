@@ -11,6 +11,18 @@ use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "test-start";
 
+/// When `TMPDIR` is relative, `absolute_temp_dir` resolves it against the calling process's
+/// working directory.
+///
+/// # Panics
+///
+/// `absolute_temp_dir` panics if `TMPDIR` is empty or if it is relative and the process cannot
+/// read its working directory.
+fn absolute_temp_dir() -> PathBuf {
+    let named = std::env::temp_dir();
+    std::path::absolute(&named).unwrap_or_else(|error| panic!("{}: {error}", named.display()))
+}
+
 pub(crate) fn started_again(variable: &str) -> Option<PathBuf> {
     token::answered(false, variable, || {
         let name = std::env::var_os(variable)?;
@@ -19,7 +31,7 @@ pub(crate) fn started_again(variable: &str) -> Option<PathBuf> {
         {
             return None;
         }
-        token::claimed(std::env::temp_dir().join(name).into_os_string())
+        token::claimed(absolute_temp_dir().join(name).into_os_string())
     })
 }
 
@@ -32,7 +44,7 @@ pub(crate) struct Start {
 
 impl Start {
     pub(crate) fn of(variable: &'static str) -> Self {
-        let place = crate::scratch::own_dir(&std::env::temp_dir(), PREFIX, 0o700);
+        let place = crate::scratch::own_dir(&absolute_temp_dir(), PREFIX, 0o700);
         let own = own::Own::of(&place);
         let start = Self {
             variable,
