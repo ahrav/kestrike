@@ -51,20 +51,23 @@ fn source() -> PathBuf {
 static TREE: LazyLock<String> =
     LazyLock::new(|| newlines(fs::read_to_string(source().join("tenure.qnt")).unwrap()));
 
-static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
-    let recorded = blobs(RECORDED).unwrap();
+fn model_gate(document: &str, source: &Path) -> bool {
+    let recorded = blobs(document).unwrap();
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
-    let other = other_blob(&source().join("tenure.qnt"), recorded);
+    let other = other_blob(&source.join("tenure.qnt"), recorded);
     if let Some(tree) = &other {
         let notice = format!("{MODEL} is blob {tree}, recorded {recorded}");
         writeln!(
             std::io::stderr(),
-            "{notice}: the comparisons that read it are passed over"
+            "{notice}: passed over are the digest of the model's copy, the prune rows that read it and \
+             the refused inputs rows that read it"
         )
         .unwrap();
     }
     other.is_none()
-});
+}
+
+static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| model_gate(RECORDED, &source()));
 
 fn passes_over(same: bool, case: &str, what: &str, row: &Value) -> bool {
     if same {
@@ -312,7 +315,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         let label = "every_tenure_case_gives_its_recorded_argv_and_texts";
         let same = !passed_over(label, "the tenure.qnt digest", row);
         let case = named(text(name));
-        texts_hold(case, &pairs(recorded), &source(), "tenure.qnt", same).unwrap();
+        row_holds(case, &pairs(recorded), &source(), same).unwrap();
     }
     let replay = DISPATCH.inputs(named("tenure-replay"), &source());
     assert_eq!(
@@ -478,11 +481,18 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
 
 #[test]
 fn cases_builds_from_the_rows_it_is_given() {
-    const MADE: &[Replacement] = &[("made old", "made new")];
-    let made = vec![("made old".to_owned(), "made new".to_owned())];
+    const MADE: &[Replacement] = &[("made old", "made new"), ("second old", "second new")];
+    let made: Vec<(String, String)> = MADE
+        .iter()
+        .map(|&(old, new)| (old.to_owned(), new.to_owned()))
+        .collect();
     let mut runs = RUNS.to_vec();
     let unregisters = |run: &&mut Run| run.0 == "midTenureResetUnregisters";
     runs.iter_mut().find(unregisters).unwrap().2 = "madeEnd";
+    let rerun = |run: &&mut Run| run.0 == "recordedRefusalRerun";
+    let rerun = runs.iter_mut().find(rerun).unwrap();
+    rerun.1.insert(0, "madeAction".to_owned());
+    let rerun = rerun.1.clone();
     let mut edits = RUN_MUTATIONS.to_vec();
     let reused = |row: &&mut RunEdits| row.0 == "reusedAttachmentKey";
     edits.iter_mut().find(reused).unwrap().1 = MADE;
@@ -490,22 +500,72 @@ fn cases_builds_from_the_rows_it_is_given() {
     let drops = |m: &&mut ModelMutant| m.name() == "restart-drops-report-2";
     let dropped = mutants.iter_mut().find(drops).unwrap();
     *dropped = mutant(dropped.name(), dropped.invariant(), MADE);
+    const READ: &[Replacement] = &[("read old", "read new"), ("read second", "read third")];
+    let read: Vec<(String, String)> = READ.iter().copied().map(edit).collect();
+    let activates = |m: &&mut ModelMutant| m.name() == "target-activates-on-read";
+    let on_read = mutants.iter_mut().find(activates).unwrap();
+    *on_read = mutant(on_read.name(), on_read.invariant(), READ);
     let built = cases(&runs, &edits, &mutants).unwrap();
     let named = |cases: &'_ [Case], name: &str| -> crate::quint_check::CaseFields {
         let case = cases.iter().find(|c| c.fields().name == name);
         case.unwrap().fields().clone()
     };
-    for name in [
-        "tenure-run-reusedAttachmentKey",
-        "tenure-run-midTenureReset-drop-report-2",
-        "tenure-mutant-restart-drops-report-2",
+    for (name, supplied) in [
+        ("tenure-run-reusedAttachmentKey", &made[..]),
+        ("tenure-run-midTenureReset-drop-report-2", &made[..1]),
+        ("tenure-mutant-restart-drops-report-2", &made[..]),
     ] {
-        assert_eq!(named(&built, name).mutations, made, "{name}");
-        assert_ne!(named(&ALL, name).mutations, made, "{name}");
+        assert_eq!(named(&built, name).mutations, supplied, "{name}");
+        assert_ne!(named(&ALL, name).mutations, supplied, "{name}");
     }
+    let retires = "tenure-run-reusedAttachmentKey-poll-retires";
+    let own = |row: &&(&str, Replacement, usize)| row.0 == "reusedAttachmentKey-poll-retires";
+    let own = REUSED_KEY_CONTROLS.iter().find(own).unwrap().1;
+    let derived = [&made[..], &[edit(own)]].concat();
+    assert_eq!(named(&built, retires).mutations, derived);
+    assert_ne!(named(&ALL, retires).mutations, derived);
     let keeps = "tenure-run-midTenureResetUnregisters-keeps-registration";
     assert!(named(&built, keeps).extra.ends_with(" implies (madeEnd)\n"));
     assert!(!named(&ALL, keeps).extra.contains("madeEnd"));
+    let unregisters = "tenure-run-midTenureResetUnregisters";
+    assert!(
+        named(&built, unregisters)
+            .extra
+            .ends_with(" implies madeEnd)\n")
+    );
+    assert!(!named(&ALL, unregisters).extra.contains("madeEnd"));
+    let reach = "tenure-reach-witnessRerunAfterRecordedRefusal";
+    for name in ["tenure-run-recordedRefusalRerun", reach] {
+        assert_eq!(named(&built, name).recipe, rerun, "{name}");
+        assert_eq!(named(&ALL, name).recipe, rerun[1..], "{name}");
+    }
+    let later =
+        |cases: &[Case]| crate::python::repr(&Value::Integer(named(cases, reach).trace.unwrap()));
+    let (ours, supplied): (usize, usize) =
+        (later(&ALL).parse().unwrap(), later(&built).parse().unwrap());
+    assert_eq!(supplied, ours + 1);
+    let serves = "tenure-mutant-handoff-target-serves-on-read";
+    let confirmed = CONFIRMED.replace("rec.e == q.n + 1))\n", "rec.e == q.n))\n");
+    assert_ne!(confirmed, CONFIRMED);
+    let supplied = [
+        ("tenure-mutant-target-activates-on-read", read.clone()),
+        (
+            "tenure-run-armPreemptsBeforeBump",
+            vec![edit(EMAX_FOUR), read[0].clone(), edit(ON_READ)],
+        ),
+        (
+            serves,
+            vec![
+                read[0].clone(),
+                edit(ON_READ),
+                (CONFIRMED.to_owned(), confirmed),
+            ],
+        ),
+    ];
+    for (name, mutations) in &supplied {
+        assert_eq!(named(&built, name).mutations, *mutations, "{name}");
+        assert_ne!(named(&ALL, name).mutations, *mutations, "{name}");
+    }
 }
 
 #[test]
@@ -661,12 +721,71 @@ fn equal_model_blobs_hold_a_row_to_its_model_digest_and_other_blobs_pass_it_over
         row_holds(&case, &wrong_model, &source.0, same),
         Err("stray: tenure.qnt differs from its recorded digest".into())
     );
-    let same = other_blob(&file, &another).is_none();
-    assert_eq!(row_holds(&case, &wrong_model, &source.0, same), Ok(()));
+    let changed = MADE.replace("used(): int = 1", "used(): int = 3");
+    let changed = made_source("tenure-blobs-changed", &changed);
     assert_eq!(
-        row_holds(&case, &wrong(&row, "case.qnt"), &source.0, same),
+        DISPATCH.inputs(&case, &changed.0).unwrap_err().to_string(),
+        "stray: mutation target is not unique"
+    );
+    let same = other_blob(&changed.0.join("tenure.qnt"), &recorded).is_none();
+    assert!(!same);
+    assert_eq!(row_holds(&case, &wrong_model, &changed.0, same), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong(&row, "case.qnt"), &changed.0, same),
         Err("stray: case.qnt differs from its recorded digest".into())
     );
     let skipped = |same| passes_over(same, "control", "the digest", &Value::Null);
     assert_eq!((skipped(true), skipped(false)), (false, true));
+}
+
+#[test]
+fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_text() {
+    let mutations = r#"{"mutations": [["def used(): int = 1", "def used(): int = 2"]]}"#;
+    let case = stray(&crate::json::parse_unique(mutations).unwrap(), "tenure");
+    let recorded = made_source("tenure-held", MADE);
+    let row = digests(&DISPATCH.inputs(&case, &recorded.0).unwrap());
+    let changed = MADE.replace("used(): int = 1", "used(): int = 3");
+    let changed = made_source("tenure-held-changed", &changed);
+    assert_eq!(
+        DISPATCH.inputs(&case, &changed.0).unwrap_err().to_string(),
+        "stray: mutation target is not unique"
+    );
+    assert_eq!(row_holds(&case, &row, &changed.0, false), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong(&row, "case.qnt"), &changed.0, false),
+        Err("stray: case.qnt differs from its recorded digest".into())
+    );
+    assert_eq!(
+        row_holds(&case, &row, &changed.0, true),
+        Err("stray: mutation target is not unique".into())
+    );
+    let full = r#"{"mutations": [["def used(): int = 1", "def used(): int = 2"]], "settings": {"BOUND": "2"},
+        "recipe": ["init", "step"], "extra": "  val other = used()\n"}"#;
+    let full = stray(&crate::json::parse_unique(full).unwrap(), "tenure");
+    let full_row = digests(&DISPATCH.inputs(&full, &recorded.0).unwrap());
+    assert_ne!(full_row[1], row[1]);
+    assert_eq!(row_holds(&full, &full_row, &changed.0, false), Ok(()));
+    assert_eq!(
+        row_holds(&full, &row, &changed.0, false),
+        Err("stray: case.qnt differs from its recorded digest".into())
+    );
+}
+
+#[test]
+fn the_model_gate_reads_true_on_the_recorded_model_and_false_with_one_byte_changed() {
+    let tree = fs::read_to_string(source().join("tenure.qnt")).unwrap();
+    let recorded = blobs(RECORDED).unwrap();
+    let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
+    let holds = blob_id::<sha1::Sha1>(tree.as_bytes()) == *recorded;
+    assert_eq!(
+        (*RECORDED_MODEL, model_gate(RECORDED, &source())),
+        (holds, holds)
+    );
+    let changed = format!("{tree}\n");
+    let copy = made_source("tenure-gate", &changed);
+    assert!(!model_gate(RECORDED, &copy.0));
+    let other = blob_id::<sha1::Sha1>(changed.as_bytes());
+    let document = RECORDED.replacen(recorded.as_str(), &other, 1);
+    assert!(model_gate(&document, &copy.0));
+    assert!(!model_gate(&document, &source()));
 }

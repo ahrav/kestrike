@@ -122,6 +122,18 @@ fn a_recording_s_script_blobs_are_held_to_the_bytes_given_for_their_paths() {
         script_blobs_hold(&doc, &[("b.py", script)]),
         Err("recorded.blobs names no b.py".into())
     );
+    let second = b"import json\n";
+    let (first_id, second_id) = (blob_id::<sha1::Sha1>(script), blob_id::<sha1::Sha1>(second));
+    let two = format!(
+        r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{{"a.py":"{first_id}","b.py":"{second_id}"}}}}}}"#
+    );
+    let both: [(&str, &[u8]); 2] = [("a.py", script), ("b.py", second)];
+    assert_eq!(script_blobs_hold(&two, &both), Ok(()));
+    let moved: [(&str, &[u8]); 2] = [("a.py", script), ("b.py", script)];
+    assert_eq!(
+        script_blobs_hold(&two, &moved),
+        Err(format!("b.py is blob {first_id}, recorded {second_id}"))
+    );
 }
 
 pub(super) fn unmutated(case: &Case) -> Result<Case, Refusal> {
@@ -151,6 +163,27 @@ pub(super) fn texts_hold(
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_row_with_another_file_name_or_another_count_of_files_does_not_hold() {
+    let case = forms::safety("burst").unwrap();
+    let texts = DISPATCH.inputs(&case, &tree()).unwrap();
+    let row: Vec<(String, String)> = texts
+        .iter()
+        .map(|(file, body)| (file.clone(), hexdigest(body.as_bytes())))
+        .collect();
+    assert_eq!(row.len(), 2);
+    let held = |row: &[(String, String)]| texts_hold(&case, row, &tree(), "burst.qnt", true);
+    assert_eq!(held(&row), Ok(()));
+    let differs = Err("burst-safety: the input texts differ in name".to_owned());
+    let mut renamed = row.clone();
+    renamed[1].0 = "other.qnt".into();
+    assert_eq!(held(&renamed), differs);
+    let mut longer = row.clone();
+    longer.push(row[1].clone());
+    assert_eq!(held(&longer), differs);
+    assert_eq!(held(&row[..1]), differs);
 }
 
 #[test]
