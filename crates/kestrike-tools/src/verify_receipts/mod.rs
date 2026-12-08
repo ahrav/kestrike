@@ -5,6 +5,7 @@
 
 mod arguments;
 mod entry;
+mod evidence;
 mod fault;
 mod gate;
 mod items;
@@ -14,7 +15,9 @@ mod report;
 mod results;
 mod shapes;
 mod shared;
+mod values;
 mod views;
+mod workspace;
 
 pub use entry::run;
 pub use fault::Fault;
@@ -28,6 +31,7 @@ pub use shared::{
     same_json,
 };
 pub use views::{Views, rust_views};
+pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 
 #[cfg(test)]
 mod delivery_tests;
@@ -53,3 +57,5 @@ mod table_tests;
 mod test_support;
 #[cfg(test)]
 mod views_tests;
+#[cfg(test)]
+mod workspace_tests;
