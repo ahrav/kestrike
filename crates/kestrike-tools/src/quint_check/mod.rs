@@ -5,6 +5,7 @@
 //! its recording stale until registration brings that family's generated names into the comparison.
 
 mod case;
+mod detect_route;
 mod dispatch;
 pub mod forms;
 mod projection;
