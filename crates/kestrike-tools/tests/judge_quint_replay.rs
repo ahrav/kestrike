@@ -15,6 +15,9 @@
 //! differ from [`ROWS`] or [`NAMES`], respectively, and a word with zero replayed rows. The replay
 //! prints a message and skips a `properties` row when the checkout's model digest differs from the
 //! recorded digest.
+//!
+//! Every other row is compared strictly, so a change that moves the registry's cases removes the
+//! rows that rest on them in the same change and names them with the reason.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -46,12 +49,12 @@ const ROWS: [(&str, usize); 6] = [
     ("pins", 85),
     ("derive", 83),
     ("outcomes", 1),
-    ("properties", 47),
+    ("properties", 48),
 ];
 
 /// [`held`] compares `NAMES` with the SHA-256 hex digest of the document's `<word> <name>` lines,
 /// one per row in document order.
-const NAMES: &str = "dbeb302cd19b81bcb3d72670daed843f19dc864ed00343b036fdd5c7ece70a37";
+const NAMES: &str = "ce0648f2114458c9279411ece887d523a5ecf76aa82da98efa9d9ba9fdf20c72";
 
 /// `LANE` lists the lane's file names in an evidence directory and in a shard's directory.
 const LANE: [&str; 9] = [
@@ -938,11 +941,14 @@ struct Given {
     other: Vec<String>,
 }
 
-/// `normalized` returns `text` as the document holds it: the row's directory as `<scratch>`, the
-/// checkout's HEAD as `<head>` in a row that gives no revision, the checkout's bound files
-/// collapsed, and each digest of `digests` as its token.
+/// `normalized` returns `text` as the document holds it: the row's directory as `<scratch>`, then
+/// the checkout's top as `<checkout>`, the checkout's HEAD as `<head>` in a row that gives no
+/// revision, the checkout's bound files collapsed, and each digest of `digests` as its token. The
+/// row's directory stands below the checkout's top, so its path is replaced first.
 fn normalized(text: &str, scratch: &Path, row: &Row, digests: &[(String, String)]) -> String {
-    let mut text = text.replace(scratch.to_str().expect("a UTF-8 path"), "<scratch>");
+    let mut text = text
+        .replace(scratch.to_str().expect("a UTF-8 path"), "<scratch>")
+        .replace(top().to_str().expect("a UTF-8 path"), "<checkout>");
     if row.head {
         text = text.replace(head(), "<head>");
     }
