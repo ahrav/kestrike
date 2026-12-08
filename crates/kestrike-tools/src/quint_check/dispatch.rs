@@ -97,6 +97,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("gate", &super::gate::FAMILY),
     ("grace", &super::grace::FAMILY),
     ("lookup", &super::lookup::FAMILY),
+    ("loss", &super::loss::LOSS),
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
     ("route", &super::detect_route::FAMILY),
