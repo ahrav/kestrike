@@ -127,10 +127,10 @@ args = sys.argv[1:]
 if "config" in args:
     print("{}")
     sys.exit(0)
-spec = importlib.util.spec_from_file_location("judge_kani", Path(os.environ["STUB_ROOT"]) / "scripts/judge-kani.py")
-judge = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(judge)
-expected = judge.declaration()
+spec = json.loads((Path(os.environ["STUB_ROOT"]) / "verification/kani/expected.json").read_text())
+harnesses = {name: covers for name, covers in spec["singles"].items()}
+harnesses.update({f"{family['module']}::{name}_units_{lo}_{hi}": family["covers"] for name, family in spec["families"].items() for lo, hi in family["bands"]})
+expected = {"harnesses": {name: {"covers": covers, "unreachable": spec.get("unreachable", {}).get(name, 0)} for name, covers in harnesses.items()}}
 if args[:2] == ["kani", "list"]:
     if os.environ.get("STUB_NO_LISTING"):
         sys.exit(0)
@@ -297,6 +297,11 @@ def measured_run(lane):
     that runs it, with the comment that stands above the declaration."""
     found = matched(rf"(?m)((?:^#.*\n)+){lane}_MEASURED_SECONDS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text())
     return int(found[2]), found[1]
+
+
+def kani_plan(profile):
+    """The batches `bash scripts/tool.sh judge-kani batches --profile PROFILE` prints, each a list of harness names, and each batch's file names by kind: `kani.KIND` for one batch, `kani-N.KIND` for batch N of several."""
+    return (batches := [line.split(" ") for line in subprocess.run(["bash", "scripts/tool.sh", "judge-kani", "batches", "--profile", profile], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()]), [{kind: f"{stem}.{kind}" for kind in ("argv", "txt", "exit")} for stem in (["kani"] if len(batches) == 1 else [f"kani-{index}" for index in range(1, len(batches) + 1)])]
 
 
 def default_sigint():
@@ -3036,7 +3041,7 @@ class LaneCancellation(unittest.TestCase):
         (toolchain / "bin/cargo").chmod(0o755)
         (bundle / "toolchain").symlink_to(toolchain)
         (root / "home/complete").write_text("")
-        self.env.update(HOME=str(self.dir / "home"), KANI="0.68.0", KANI_PROFILE="pr")
+        self.env.update(HOME=str(self.dir / "home"), KANI="0.68.0", KANI_PROFILE="pr", RUSTUP_HOME=os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"), CARGO_HOME=os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"))
 
     def test_cancelled_kani_step_leaves_no_process(self):
         self.kani_toolchain()
@@ -4604,8 +4609,10 @@ class LaneCancellation(unittest.TestCase):
         # Run the real wrapper and judge against one batch per profile in an isolated tree.
         fixture = self.dir / "worker-fixture"
         (fixture / "scripts").mkdir(parents=True)
-        for script in ("rust-lane.sh", "judge-kani.py", "judge-genmc.py", "judge-rc11.py", "judge-verus.py", "hit-gate.py"):
+        for script in ("rust-lane.sh", "judge-genmc.py", "judge-rc11.py", "judge-verus.py", "hit-gate.py"):
             shutil.copyfile(ROOT / "scripts" / script, fixture / "scripts" / script)
+        subprocess.run(["bash", "scripts/tool.sh", "judge-kani", "-h"], cwd=ROOT, capture_output=True, check=True)
+        (fixture / "scripts/tool.sh").write_text(f'#!/usr/bin/env bash\nexec {shlex.quote(str(next((ROOT / "target/tools").glob("*/debug/kestrike-tools"))))} {shlex.quote(str(fixture))} "$@"\n')
         (fixture / "crates/kestrike").mkdir(parents=True)
         (fixture / "Cargo.lock").write_text("")
         cbmc = json.loads((ROOT / "verification/kani/expected.json").read_text())["cbmc"]
@@ -4665,8 +4672,8 @@ class LaneCancellation(unittest.TestCase):
                 self.assertEqual(list(evidence.glob("kani*.argv")), [], "a refused worker count recorded a batch")
 
     def kani_refusal(self, profile, **env):
-        """Run the Kani lane for `profile` with the batch stub `cargo` and a `python3` that refuses, with exit 2 and a
-        planted reason, each judge-kani.py command STUB_REFUSE names, and answers each one STUB_ANSWER names with exit 0
+        """Run the Kani lane for `profile` with the batch stub `cargo` and a `bash` that refuses, with exit 2 and a
+        planted reason, each `scripts/tool.sh judge-kani` command STUB_REFUSE names, and answers each one STUB_ANSWER names with exit 0
         and STUB_LINE as its whole output, nothing where that is empty; returns the step and the lane's failure record."""
         self.kani_toolchain()
         root = self.dir / "home/.cache/kestrike-kani/0.68.0"
@@ -4675,14 +4682,14 @@ class LaneCancellation(unittest.TestCase):
         stub.mkdir(exist_ok=True)
         (stub / "cargo").write_text(KANI_STUB)
         (stub / "cargo").chmod(0o755)
-        (stub / "python3").write_text(
-            "#!/usr/bin/env bash\n"
-            "if [ \"${1:-}\" = scripts/judge-kani.py ] && [ -n \"${STUB_REFUSE:-}\" ] && [[ \" ${*:2} \" == *\" $STUB_REFUSE \"* ]]; then\n"
+        (stub / "bash").write_text(
+            f"#!{shutil.which('bash')}\n"
+            "if [ \"${1:-} ${2:-}\" = \"scripts/tool.sh judge-kani\" ] && [ -n \"${STUB_REFUSE:-}\" ] && [[ \" ${*:3} \" == *\" $STUB_REFUSE \"* ]]; then\n"
             "  echo \"judge-kani: planted refusal of $STUB_REFUSE\" >&2\n  exit 2\nfi\n"
-            "if [ \"${1:-}\" = scripts/judge-kani.py ] && [ -n \"${STUB_ANSWER:-}\" ] && [[ \" ${*:2} \" == *\" $STUB_ANSWER \"* ]]; then\n"
+            "if [ \"${1:-} ${2:-}\" = \"scripts/tool.sh judge-kani\" ] && [ -n \"${STUB_ANSWER:-}\" ] && [[ \" ${*:3} \" == *\" $STUB_ANSWER \"* ]]; then\n"
             "  [ -z \"${STUB_LINE:-}\" ] || echo \"$STUB_LINE\"\n  exit 0\nfi\n"
-            f"exec {shlex.quote(sys.executable)} \"$@\"\n")
-        (stub / "python3").chmod(0o755)
+            f"exec {shlex.quote(shutil.which('bash'))} \"$@\"\n")
+        (stub / "bash").chmod(0o755)
         try:
             step = subprocess.run(["bash", "scripts/rust-lane.sh", "kani", profile], cwd=ROOT,
                                   env=dict(self.env, PATH=f"{stub}:{self.env['PATH']}", RUNNER_TEMP=str(self.dir), STUB_ROOT=str(ROOT),
@@ -4694,12 +4701,12 @@ class LaneCancellation(unittest.TestCase):
         return step, failure.read_text() if failure.exists() else ""
 
     def test_a_judge_command_that_refuses_fails_the_kani_lane_with_its_own_reason(self):
-        """Each judge-kani.py command whose output the Kani lane reads fails the lane with the judge's reason when it
+        """Each `scripts/tool.sh judge-kani` command whose output the Kani lane reads fails the lane with the judge's reason when it
         refuses, and a profile the declaration lacks fails before Kani is provisioned."""
         step, failure = self.kani_refusal("schedule")
         self.assertEqual(step.returncode, 1, step.stderr)
         self.assertIn("profile 'schedule' is not declared", failure)
-        self.assertIn("scripts/judge-kani.py batches --profile schedule refused: ", failure)
+        self.assertIn("bash scripts/tool.sh judge-kani batches --profile schedule refused: ", failure)
         self.assertFalse((self.dir / "evidence" / "provision.txt").exists(), "the lane provisioned Kani for an undeclared profile")
         for command, words in (("arguments", "arguments"), ("remaining", f"record remaining --evidence {self.dir / 'evidence'}")):
             with self.subTest(command=command):
@@ -4707,7 +4714,7 @@ class LaneCancellation(unittest.TestCase):
                 step, failure = self.kani_refusal("pr", STUB_REFUSE=command)
                 self.assertEqual(step.returncode, 1, step.stderr)
                 self.assertIn(f"judge-kani: planted refusal of {command}", failure)
-                self.assertIn(f"scripts/judge-kani.py {words} refused: ", failure)
+                self.assertIn(f"bash scripts/tool.sh judge-kani {words} refused: ", failure)
                 self.assertFalse((self.dir / "evidence" / "kani-1.argv").exists(), "the lane ran a batch after a refusal")
 
     def test_an_answer_of_record_remaining_that_is_no_deadline_fails_the_kani_lane_before_a_batch_starts(self):
@@ -4789,9 +4796,9 @@ class LaneCancellation(unittest.TestCase):
 
     @staticmethod
     def tree_changed():
-        """Whether the Kani judge's own tree predicate finds the checkout other than HEAD: a tracked file that differs
-        in the working tree or the index, or an assume-unchanged or skip-worktree flag that hides one."""
-        return not load("judge_kani", ROOT / "scripts/judge-kani.py").tree_state()[1]
+        """Whether a tracked file differs from HEAD in the working tree or the index, or an assume-unchanged or skip-worktree flag (an `ls-files -v` tag other than H) hides one."""
+        status, flags = (subprocess.run(["git", "-C", str(ROOT), *words], capture_output=True, check=True).stdout for words in (("status", "--porcelain", "--untracked-files=no"), ("ls-files", "-v", "-z")))
+        return status != b"" or any(entry[:1] != b"H" for entry in flags.split(b"\0") if entry)
 
     def assert_credited_unless_changed(self, step, report):
         """A run on a tree whose tracked files match HEAD credits; on a changed tree the judge refuses it for that alone."""
@@ -4805,18 +4812,16 @@ class LaneCancellation(unittest.TestCase):
         profile's argument array and the batch's harnesses, writes kani-N files for each batch of these profiles of
         several batches, and records each batch in kani-run.json; a batch that fails does not stop the batches after
         it. The one-batch form, kani.KIND, is the per-job worker bound's test."""
-        judge = load("judge_kani", ROOT / "scripts/judge-kani.py")
-        expected = judge.declaration()
         for profile in ("pr", "scheduled"):
             with self.subTest(profile=profile):
-                planned = judge.batches(expected, profile)
+                planned, files = kani_plan(profile)
                 shutil.rmtree(self.dir / "home", ignore_errors=True)
                 step, ran, report = self.kani_batches(profile)
                 self.assertEqual(ran, planned)
                 evidence = self.dir / "evidence"
-                present = sorted(path.name for path in evidence.iterdir() if judge.BATCH_FILE.fullmatch(path.name))
-                self.assertEqual(present, sorted(name for files in judge.batch_files(len(planned)) for name in files.values()))
-                run = json.loads((evidence / judge.RUN_RECORD).read_text())
+                present = sorted(path.name for path in evidence.iterdir() if re.fullmatch(r"kani(?:-.*)?\.(?:argv|txt|exit)", path.name))
+                self.assertEqual(present, sorted(name for kinds in files for name in kinds.values()))
+                run = json.loads((evidence / "kani-run.json").read_text())
                 self.assertEqual(([entry["harnesses"] for entry in run["runs"]], run["count"], run["complete"], run["timeout"]),
                                  (planned, len(planned), True, None))
                 lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nkani() {", 1)[1].split("\n}\n", 1)[0]
@@ -4827,11 +4832,11 @@ class LaneCancellation(unittest.TestCase):
                 scheduled = min(4, int(self.env.get("CARGO_BUILD_JOBS", "4")))
                 self.assertEqual((run["workers"], run["total"]),
                                  (2, 60 * minutes[0]) if profile == "pr" else (scheduled, 2 * measured_run("KANI")[0]))
-                for entry, files in zip(run["runs"], judge.batch_files(len(planned))):
-                    self.assertEqual(entry["digests"], {kind: hashlib.sha256((evidence / name).read_bytes()).hexdigest() for kind, name in files.items()})
+                for entry, kinds in zip(run["runs"], files):
+                    self.assertEqual(entry["digests"], {kind: hashlib.sha256((evidence / name).read_bytes()).hexdigest() for kind, name in kinds.items()})
                     self.assertLessEqual(entry["start"], entry["end"])
                 self.assert_credited_unless_changed(step, report)
-        planned = judge.batches(expected, "scheduled")
+        planned, _ = kani_plan("scheduled")
         shutil.rmtree(self.dir / "home", ignore_errors=True)
         step, ran, report = self.kani_batches("scheduled", STUB_FAIL=planned[0][0])
         self.assertEqual(ran, planned, "a failed batch stopped the batches after it")
@@ -4839,7 +4844,7 @@ class LaneCancellation(unittest.TestCase):
         if not self.tree_changed():
             self.assertEqual(report["code"], 1, report)
             self.assertIn(f"(batch 1 of {len(planned)})", report["reason"])
-        self.assertTrue(json.loads((self.dir / "evidence" / judge.RUN_RECORD).read_text())["complete"])
+        self.assertTrue(json.loads((self.dir / "evidence" / "kani-run.json").read_text())["complete"])
 
     def test_the_kani_lane_states_what_each_batch_and_the_run_took_beside_their_limits(self):
         """A Kani batch is no `step`: its exit status is the record's and the judge's to read and its output stays in
@@ -4858,8 +4863,7 @@ class LaneCancellation(unittest.TestCase):
         what the total left it, so no limit is above the total or above the limit before it, and the limits fall
         by the first batch's two seconds. The run's line holds those two seconds and names the total as the lane
         was given it."""
-        judge = load("judge_kani", ROOT / "scripts/judge-kani.py")
-        planned = judge.batches(judge.declaration(), "scheduled")
+        planned, _ = kani_plan("scheduled")
         total = 2 * measured_run("KANI")[0]
         step, ran, _ = self.kani_batches("scheduled", STUB_SLOW=planned[0][0])
         self.assertEqual(ran, planned)
@@ -4871,7 +4875,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertGreaterEqual(seconds[0], 2, "the first batch's figure holds its two seconds")
         self.assertLessEqual(sum(seconds[:-1]), seconds[-1], "a batch states its own seconds")
         # The record holds a start and an end in seconds since `begin`, each rounded to a millisecond.
-        recorded = json.loads((self.dir / "evidence" / judge.RUN_RECORD).read_text())["runs"]
+        recorded = json.loads((self.dir / "evidence" / "kani-run.json").read_text())["runs"]
         self.assertEqual([entry["index"] for entry in recorded], list(range(1, len(planned) + 1)))
         self.assertEqual([(entry["index"], spent, entry["start"], entry["end"]) for spent, entry in zip(seconds, recorded)
                           if spent >= entry["end"] - entry["start"] + 1.001], [],
@@ -4893,18 +4897,16 @@ class LaneCancellation(unittest.TestCase):
         deadline holds of its build. The total is read where it acts: the run record of a scheduled run, which the
         judge reads the total from, holds twice the measure. The comment above the measure names the class the
         measure is of, and that class is the one the workflow's job runs on."""
-        judge = load("judge_kani", ROOT / "scripts/judge-kani.py")
         measure, said = measured_run("KANI")
         self.kani_batches("scheduled")
-        self.assertEqual(json.loads((self.dir / "evidence" / judge.RUN_RECORD).read_text())["total"], 2 * measure)
+        self.assertEqual(json.loads((self.dir / "evidence" / "kani-run.json").read_text())["total"], 2 * measure)
         self.assert_names_the_class_of("kani", said)
 
     def test_a_kani_total_that_runs_out_in_a_later_batch_credits_nothing_and_leaves_no_process(self):
         """The total is shared: batch 1 takes two seconds of it, batch 2 is given no more than what remained when batch
         1 ended, and a batch cut off by the total, with the batches after it, reads as a timeout. No child of the run
         survives, and nothing of an earlier run with more batches or its credit stays in the evidence."""
-        judge = load("judge_kani", ROOT / "scripts/judge-kani.py")
-        planned = judge.batches(judge.declaration(), "scheduled")
+        planned, _ = kani_plan("scheduled")
         evidence = self.dir / "evidence"
         evidence.mkdir()
         earlier = [f"kani-{index}.{kind}" for index in range(1, len(planned) + 3) for kind in ("argv", "txt", "exit")]
@@ -4926,14 +4928,14 @@ class LaneCancellation(unittest.TestCase):
         # The total is shared: batch 2 was given at most the whole seconds left when batch 1 ended, after batch 1 took
         # its two seconds. A total each batch got whole would give batch 2 all 20.
         given = int(matched(r"deadline: cargo passed (\d+); stopping it", (evidence / "kani-2.txt").read_text()).group(1))
-        first = json.loads((evidence / judge.RUN_RECORD).read_text())["runs"][0]
+        first = json.loads((evidence / "kani-run.json").read_text())["runs"][0]
         self.assertGreaterEqual(first["end"] - first["start"], 2, first)
         self.assertLessEqual(given, int(20 - first["end"]), first)
         self.assertGreater(given, 0)
-        present = sorted(path.name for path in evidence.iterdir() if judge.BATCH_FILE.fullmatch(path.name))
+        present = sorted(path.name for path in evidence.iterdir() if re.fullmatch(r"kani(?:-.*)?\.(?:argv|txt|exit)", path.name))
         self.assertEqual(present, sorted(f"kani-{index}.{kind}" for index in (1, 2) for kind in ("argv", "txt", "exit")))
         self.assertEqual((evidence / "kani-2.exit").read_text(), "124\n")
-        run = json.loads((evidence / judge.RUN_RECORD).read_text())
+        run = json.loads((evidence / "kani-run.json").read_text())
         self.assertEqual((len(run["runs"]), run["timeout"], run["complete"]), (2, 2, False))
         self.assertFalse((evidence / "credit.json").exists(), "an earlier credit stayed beside the timed-out run")
         self.assertTrue((evidence / "kani-target").is_dir() and (evidence / "kani-baseline.md").is_file(), "the cleanup removed a file of no batch")
@@ -4942,8 +4944,7 @@ class LaneCancellation(unittest.TestCase):
     def test_the_kani_run_record_holds_each_batch_as_its_child_exits(self):
         """While batch 2 runs, the record holds batch 1 alone with the digests of its files and is not complete; a
         stop of the lane then leaves exit 143, no child and no credit."""
-        judge = load("judge_kani", ROOT / "scripts/judge-kani.py")
-        planned = judge.batches(judge.declaration(), "scheduled")
+        planned, batches = kani_plan("scheduled")
         self.kani_toolchain()
         root = self.dir / "home/.cache/kestrike-kani/0.68.0"
         (root / "bin/cargo-kani").write_text("#!/usr/bin/env bash\necho 'Kani Rust Verifier 0.68.0 (cargo plugin)'\necho 'CBMC 6.11.0'\n")
@@ -4962,9 +4963,9 @@ class LaneCancellation(unittest.TestCase):
                 self.assertIsNone(lane.poll(), "the lane exited before batch 2 started")
                 self.assertLess(time.monotonic(), deadline, "batch 2 never started")
                 time.sleep(0.05)
-            run = json.loads((evidence / judge.RUN_RECORD).read_text())
+            run = json.loads((evidence / "kani-run.json").read_text())
             self.assertEqual(([entry["index"] for entry in run["runs"]], run["complete"], run["timeout"]), ([1], False, None))
-            files = judge.batch_files(len(planned))[0]
+            files = batches[0]
             self.assertEqual(run["runs"][0]["digests"], {kind: hashlib.sha256((evidence / name).read_bytes()).hexdigest() for kind, name in files.items()})
             self.assertEqual(run["runs"][0]["harnesses"], planned[0])
             os.killpg(lane.pid, signal.SIGTERM)
@@ -4986,8 +4987,7 @@ class LaneCancellation(unittest.TestCase):
         it SIGINT_GRACE seconds behind the first, so the case keeps those seconds as its deadline. The stop's own
         lines took 0.1 s on an idle 16-core host and 0.2 s beside 400 busy loops, and a host loses the room where
         the lane's shell takes the 7.5 seconds to kill the group and write its exit record."""
-        judge = load("judge_kani", ROOT / "scripts/judge-kani.py")
-        planned = judge.batches(judge.declaration(), "scheduled")
+        planned, _ = kani_plan("scheduled")
         stub = self.dir / "kani-bin"
         stub.mkdir()
         (stub / "cargo").write_text(KANI_STUB)

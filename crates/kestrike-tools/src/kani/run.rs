@@ -12,12 +12,12 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use super::declaration::{BatchFiles, Declaration, batch_files, batches, declaration};
 use super::{KINDS, RUN_RECORD, WORKERS, is_batch_file, located_batch};
 use crate::decimal::nearest_double;
-use crate::environ::{Environ, give};
+use crate::environ::Environ;
 use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, listed, lookup, member, read_json};
 use crate::git::is_object_id;
 use crate::json::{Integer, Object, Value, indented};
@@ -513,12 +513,16 @@ pub fn read_batch(
 }
 
 fn git(environ: &Environ, args: &[&OsStr]) -> Result<Output, Error> {
-    let mut command = Command::new("git");
-    command.args(args).env_clear().stdin(Stdio::inherit());
-    give(&mut command, environ);
-    command
-        .output()
-        .map_err(|error| os(Path::new("git"), error))
+    crate::git::spawned(environ, "git", |command| {
+        command
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .and_then(std::process::Child::wait_with_output)
+    .map_err(|error| os(Path::new("git"), error))
 }
 
 fn decoded(output: &Output) -> Result<String, Error> {

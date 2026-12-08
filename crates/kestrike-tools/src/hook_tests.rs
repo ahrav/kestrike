@@ -128,6 +128,7 @@ fn a_judge_script_change_runs_selection_checks() {
         ("scripts/judge-kani.py", true),
         ("scripts/judge-kani.py\n", true),
         ("scripts/judge-kani.py\n\n", false),
+        ("crates/kestrike-tools/src/kani/judge.rs", true),
         ("scripts/judge-caf\u{e9}.py", true),
         ("scripts/judge-\u{663}.py", true),
         ("scripts/judge-.py", false),

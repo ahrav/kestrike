@@ -533,6 +533,7 @@ pub fn checks_for<S: AsRef<str>>(
         || any(&|path| {
             SELECTION_INPUTS.contains(&path)
                 || SELECTION_PATTERN.is_match(path)
+                || path.starts_with("crates/kestrike-tools/src/kani/")
                 || path.starts_with(INTAKE_PREFIX)
         })
     {

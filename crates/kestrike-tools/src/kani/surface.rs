@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
@@ -71,16 +71,20 @@ static KANITOOL: LazyLock<Regex> = LazyLock::new(|| compiled("kanitool"));
 /// lists a name that holds invalid UTF-8.
 pub fn compiled_sources(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let roots: Vec<PathBuf> = COMPILED.iter().map(|root| top.join(root)).collect();
-    let listed = Command::new("git")
-        .arg("-C")
-        .arg(top)
-        .args(["ls-files", "-z", "--"])
-        .args(&roots)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|error| unlisted(&started(&error)))?;
+    let environ = std::env::vars_os().collect();
+    let listed = crate::git::spawned(&environ, "git", |command| {
+        command
+            .arg("-C")
+            .arg(top)
+            .args(["ls-files", "-z", "--"])
+            .args(&roots)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .and_then(Child::wait_with_output)
+    .map_err(|error| unlisted(&started(&error)))?;
     if !listed.status.success() {
         return Err(unlisted(&format!(
             "Command '{}' {}",

@@ -9,7 +9,7 @@
 
 use std::fs::{self, DirBuilder};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Stdio};
 
 use super::declaration::Declaration;
 use super::output::{cbmc_versions, listed};
@@ -66,12 +66,17 @@ pub fn identity(
 ) -> Result<Vec<u8>, Error> {
     let expected = declaration(top, true)?;
     let home = bundle(kani_home, &expected.kani);
-    let reported = Command::new(cargo_kani)
-        .args(["kani", "--version"])
-        .stdin(Stdio::inherit())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(Error::Os)?;
+    let environ = std::env::vars_os().collect();
+    let reported = crate::git::spawned(&environ, cargo_kani, |command| {
+        command
+            .args(["kani", "--version"])
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .and_then(Child::wait_with_output)
+    .map_err(Error::Os)?;
     let reported = String::from_utf8_lossy(&reported.stdout).into_owned();
     let shown = home.display();
     let toolchain = home.join("rust-toolchain-version");

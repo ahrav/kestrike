@@ -585,7 +585,8 @@ when the step's test selection or the nightly pin changes.
   shard a volume record names, at weight 1, the profile held 48 harnesses,
   and the three new ones sorted into the first batch. No budget kept four
   batches there: from 42 to 50 one batch held three proofs of weight 14,
-  which `scripts/test-judge-kani.py` refuses, and at 40 and 41 the fourth
+  which `each_profile_runs_in_the_batches_its_weights_cut_from_its_sorted_harnesses`
+  of `crates/kestrike-tools/src/kani/declaration_tests.rs` refuses, and at 40 and 41 the fourth
   of five batches held the ownership round-trip proof beside the
   inverted-role control. The budget of 39 cut five batches
   of 17, 4, 2, 13 and 12, with two proofs of weight 14 in a batch at most
@@ -638,7 +639,7 @@ when the step's test selection or the nightly pin changes.
   it runs alone in a `scheduled` batch; the `pr` budget is larger, and a `pr`
   batch can hold several such harnesses beside weight-1 ones. Measure both
   from the CBMC command Kani prints for the harness under the lane's own
-  CBMC arguments, which `python3 scripts/judge-kani.py arguments` prints:
+  CBMC arguments, which `bash scripts/tool.sh judge-kani arguments` prints:
   `cargo kani -p kestrike --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
   with `--cbmc-args` and its arguments last. The `[Kani] Running: cbmc ...`
   line names the command, which holds those arguments and ends with
@@ -652,13 +653,13 @@ when the step's test selection or the nightly pin changes.
   writes `kani.argv`, `kani.txt` and `kani.exit`; a profile of several
   writes `kani-N.argv`, `kani-N.txt` and `kani-N.exit` for batch N. The
   lane writes `kani-run.json` as the batches run, and
-  `scripts/judge-kani.py` credits the profile only when every batch credits
+  the tool `judge-kani` credits the profile only when every batch credits
   on its own against that record. A change that adds a Kani harness
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
   argument omitted and once under it, each with `--export-json`, records
-  both commands and has `scripts/judge-kani.py compare` compare the two
+  both commands and has `bash scripts/tool.sh judge-kani compare` compare the two
   runs. The
   harness meets the comparison when every check reported under the argument
   appears without it with the same function, category, description, place
@@ -670,8 +671,8 @@ when the step's test selection or the nightly pin changes.
   time. The judge refuses a declared harness that is in neither list or in
   both. A comparison holds for the harness and the code it reached when it
   was made; a paired run of both arms over the lane covers a later change
-  of either. A change that alters a key or a row that the rule in the
-  docstring of `subject_faults` in `scripts/test-judge-kani.py` gives
+  of either. A change that alters a key or a row that the subject list's
+  rule gives
   changes `verification/kani/subjects.json` in the same change. Adding,
   removing or renaming a harness file, adding a Rust file below a module
   directory whose files a row holds, and changing a path or an include that
@@ -689,7 +690,7 @@ when the step's test selection or the nightly pin changes.
   memory. The argument reaches every harness and disables no check. Where it
   lets symbolic execution decide a loop exit, CBMC states no unwinding
   assertion for that loop, so a harness's check total can fall: the
-  ownership round-trip proof reports one check fewer. `scripts/judge-kani.py`
+  ownership round-trip proof reports one check fewer. The tool `judge-kani`
   refuses a run with another list. The list holds for the Kani release and
   the size under which every harness of the `compared` list met that
   comparison, 0.68.0 with CBMC 6.11.0 at size 128. On 2026-11-24 that was

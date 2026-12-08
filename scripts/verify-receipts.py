@@ -166,7 +166,7 @@ checker lanes through `--receipt`, and the GenMC judge's `correspondence
 drift`, a kernel that no longer transcribes production, refuses credit as
 `correspondence-drift`. The RC11, GenMC, Verus, Kani, TLC and Quint
 lanes are checker lanes: `scripts/judge-rc11.py`, `scripts/judge-genmc.py`,
-`scripts/judge-verus.py`, `scripts/judge-kani.py`, `scripts/judge-tlc.py` and
+`scripts/judge-verus.py`, the tool `judge-kani`, `scripts/judge-tlc.py` and
 `scripts/judge-quint.py` write their receipts, and their tests are the litmus
 names, case names, verified items or harness names each declaration lists. A GenMC, Kani or TLC
 record and receipt name a profile as their module, as a Loom one names its module, and a record cites only its
@@ -216,7 +216,7 @@ lane receipt also names one for the evidence its counts come from (`run.txt`,
 `report.json` and `pins.txt` for a cargo lane, `unheld.txt` as well for the workspace lane,
 and `controls.txt` and each control's `control-N.txt` as well
 for the Miri lane, `kani-run.json` and each declared batch's command, output and exit code for a Kani
-profile, as `scripts/judge-kani.py` names them, `fuzz.json`, `pins.txt`, `exit.txt`, each target's log and
+profile, as the tool `judge-kani` names them, `fuzz.json`, `pins.txt`, `exit.txt`, each target's log and
 `campaign-control.txt` for the fuzz lanes, a qualified test lane a cargo
 lane judged under the `qualified` cfg for its own lane, and `list.txt`, `ignored.txt` and `exit.txt` as well for every
 lane whose report `select-tests.py` writes, and `contract.txt`, the output of its protocol contract step, and
@@ -491,7 +491,7 @@ def lane_evidence(job, module):
     profile also the run record and every batch's command, output and exit code, as its judge declares them, and for
     the Miri lane each inventory control's log `control-N.txt`."""
     if job == "kani" and module in checker_declaration("kani")["profiles"]:
-        return (*LANE_EVIDENCE[job], *judge_call("kani", lambda judge: judge.evidence_files(judge.declaration(), module)))
+        return (*LANE_EVIDENCE[job], *kani_tool("evidence-files", "--profile", module).splitlines())
     if job == "miri":
         controls = read_json(COMMITTED[0])["miri"]["controls"]
         return (*LANE_EVIDENCE[job], *(control_log(index) for index in range(1, len(controls) + 1)))
@@ -601,11 +601,7 @@ def load_tlc_runner(fault=Crash):
 
 
 def judge_call(job, call):
-    """Return `call(judge)` for the loaded judge of checker lane `job`.
-
-    Each judge's `Refusal` derives from `Exception` alone, so it is raised here as `Crash`, which `main` reports as
-    a JSON crash report; the refusal is caught against the class of the same load that raised it.
-    """
+    """Return `call(judge)` for the loaded judge of checker lane `job`; a judge's `Refusal`, caught against the class of the same load that raised it, is raised as `Crash`, which `main` reports as a JSON crash report."""
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
     try:
         return call(judge)
@@ -613,28 +609,37 @@ def judge_call(job, call):
         raise Crash(str(error)) from error
 
 
+def kani_run(*words):
+    """Return the standard output of `bash scripts/tool.sh judge-kani WORDS`; another exit than 0, or a byte on standard error, is a `Crash`."""
+    done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "judge-kani", *words], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    if done.returncode or done.stderr:
+        raise Crash(f"bash scripts/tool.sh judge-kani {' '.join(words)} exits {done.returncode}: {done.stderr.strip()[-2000:]}")
+    return done.stdout
+kani_tool = cache(kani_run)
+
+
 def load_select_tests():
     return load_script("select_tests", ROOT / "scripts/select-tests.py")
 
 
 def checker_declaration(job):
-    """Return a checker lane's declaration; the Kani judge expands its band families into harnesses."""
+    """Return a checker lane's declaration; for Kani, the profiles the tool `judge-kani` expands from it."""
     if job == "kani":
-        return judge_call("kani", lambda judge: judge.declaration())
+        return {"profiles": json.loads(kani_tool("profiles"))}
     return read_json(CHECKER_JOBS[job])
 
 
 def derive_checker_receipt(job, module, evidence, revision, ci=None):
-    """Return the receipt the checker lane's judge derives from the evidence directory, and whether the lane's
-    `report.json` is the report that judgment produces.
+    """Return the receipt the checker lane's judge derives from the evidence directory, and whether the lane's `report.json` is the report that judgment produces.
 
-    A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away
-    from the lane's host on import and at aggregation alike: a `HOSTED` judge runs no tool and reads no file that
-    the evidence's identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and takes the lane's recorded paths by their names under its checkout and evidence
-    directory. The toolchain files are checked by the lane's own judge step, on the host that ran them. The quint join
-    judges the shard runs of `ci`, the run and attempt the caller expects, and with no `ci` those of the run the
+    A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away from the lane's host on import and at aggregation alike: a `HOSTED` judge, and the tool `judge-kani`'s `derive`,
+    run no tool and read no file that the evidence's identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and take the lane's recorded paths by their names under its checkout and evidence
+    directory. The toolchain files are checked by the lane's own judge step, on the host that ran them. The quint join judges the shard runs of `ci`, the run and attempt the caller expects, and with no `ci` those of the run the
     environment names, a GitHub run and attempt or a host run.
     """
+    if job == "kani":
+        derived = json.loads(kani_run("derive", "--evidence", str(evidence), *(["--revision", revision] if revision else []), "--profile", module))
+        return derived["receipt"], same_json(derived["report"], read_json(Path(evidence) / "report.json"))
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
     report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
                                    **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
@@ -655,7 +660,7 @@ def credited_modules(job, module):
     if module not in expected["profiles"] and not (
             job == "tlc" and module in load_tlc_runner().PROFILES):
         return {module}
-    judged = set(judge_call(job, lambda judge: judge.profile_cases(expected, module)))
+    judged = set(kani_tool("cases", "--profile", module).splitlines() if job == "kani" else judge_call(job, lambda judge: judge.profile_cases(expected, module)))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
 
@@ -704,18 +709,13 @@ def checker_inputs(job):
     production sources its `#[path]` attributes include, and the production
     sources the declaration lists as transcribed. A Verus lane's judge names
     its inputs: the declaration, the trust inventory, the package sources and
-    the production sources the declaration lists. A Kani lane's judge names
-    its inputs: the declaration, the Verus declaration and trust inventory its
-    gap closures are checked against, the workspace and package manifests, which
-    can configure Kani, and every tracked file of `kestrike` and its path
-    dependency `spdk-sys`, which the harness build compiles. A TLC lane binds
-    its declaration and every model, configuration and the runner under `tla/`,
-    and a Quint lane its declaration, the model and the runner under `quint/`,
-    and the manifests and tracked package files the Kani judge lists, which its
-    replay cases compile.
+    the production sources the declaration lists. A Kani lane binds the tool's committed list: the declarations, the manifests,
+    the tracked files of the compiled packages and the judge's own hashed sources. A TLC lane binds
+    its declaration and every model, configuration and the runner under `tla/`, and a Quint lane its declaration, the model and the runner under `quint/`,
+    and the manifests and tracked package files the Kani judge lists, which its replay cases compile.
     """
     if job in ("verus", "kani"):
-        return judge_call(job, lambda judge: judge.committed())
+        return [ROOT / path for path in json.loads(kani_tool("committed"))] if job == "kani" else judge_call(job, lambda judge: judge.committed())
     if job in ("tlc", "quint"):
         return [CHECKER_JOBS[job], *judge_call(job, lambda judge: judge.model_files())]
     if job in TAG_COMPARE:

@@ -91,5 +91,11 @@ pub fn located_batch(number: usize, count: usize) -> String {
 }
 
 #[cfg(test)]
+#[path = "configuration_tests.rs"]
+mod configuration;
+#[cfg(test)]
+#[path = "facts_tests.rs"]
+mod facts;
+#[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;

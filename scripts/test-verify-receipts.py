@@ -895,10 +895,8 @@ class VerifyReceipts(unittest.TestCase):
         for job, name, read in (("tlc", "profile_cases", lambda: verify.credited_modules("tlc", "pr")),
                                 ("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
                                 ("genmc", "profile_cases", lambda: verify.lane_domains("schedule", INVENTORY)),
-                                ("kani", "declaration", lambda: verify.credited_modules("kani", "pr")),
                                 ("tlc", "model_files", lambda: verify.checker_inputs("tlc")),
                                 ("quint", "model_files", lambda: verify.checker_inputs("quint")),
-                                ("kani", "committed", lambda: verify.checker_inputs("kani")),
                                 ("verus", "committed", lambda: verify.checker_inputs("verus")),
                                 ("genmc", "declared_sources", lambda: verify.checker_inputs("genmc"))):
             judge = verify.load_script(f"judge_{job}", verify.CHECKER_JUDGES[job])
@@ -2104,24 +2102,6 @@ class VerifyReceipts(unittest.TestCase):
                                        "--evidence", str(evidence), "--revision", REVISION, "--read-only", env=self.genmc_env)
         self.assertEqual((code, report["refusals"]), (0, []), report)
         self.assertFalse(marker.exists(), "the import ran a program its receipt's identity names")
-        fixture = load("kani_judge_fixture", ROOT / "scripts/test-judge-kani.py")
-        case = fixture.JudgeKani("test_complete_runs_credit_the_profile")
-        case.setUp()
-        self.addCleanup(case.temp.cleanup)
-        case.identify()
-        case.write_runs("pr")
-        case.write_record("pr", revision=REVISION)
-        evidence = case.evidence
-        judged = subprocess.run([sys.executable, str(ROOT / "scripts/judge-kani.py"), "judge", "--profile", "pr", "--kani-home",
-                                 str(case.home), "--cargo-kani", str(case.cargo_kani), "--evidence",
-                                 str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False)
-        self.assertEqual(judged.returncode, 0, judged.stderr)
-        identity = read_json(evidence / "identity.json")
-        for member in ("cargo_kani", "bundle"):
-            self.remove(Path(identity[member]["path"]))
-        code, report = credit_in_process("credit", "--job", "kani", "--module", "pr", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION, "--read-only")
-        self.assertEqual((code, report["refusals"]), (0, []), report)
 
     def test_a_kani_receipt_binds_the_root_manifest_as_a_repository_input(self):
         self.assertIn("Cargo.lock", verify.LANE_EVIDENCE["kani"], "a completed Kani receipt must bind the lock file its build resolved")
@@ -2136,81 +2116,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertNotIn("Cargo.toml changed since the receipt or is missing", reasons())
         receipt["inputs"]["Cargo.toml"] = "0" * 64
         self.assertIn("Cargo.toml changed since the receipt or is missing", reasons())
-
-    def test_a_kani_receipt_that_lacks_one_batchs_digest_reads_as_an_unbound_input(self):
-        """A completed Kani receipt binds the run record and every file of every declared batch; one batch's output
-        left unbound refuses the receipt as an unbound input."""
-        judge = verify.load_script("judge_kani", ROOT / "scripts/judge-kani.py")
-        expected = judge.declaration()
-        files = judge.evidence_files(expected, "scheduled")
-        self.assertGreater(len(judge.batches(expected, "scheduled")), 1)
-        self.assertEqual(set(verify.lane_evidence("kani", "scheduled")), {*verify.LANE_EVIDENCE["kani"], *files})
-        self.assertEqual(set(verify.lane_evidence("kani", "pr")), {*verify.LANE_EVIDENCE["kani"], *judge.evidence_files(expected, "pr")})
-        for name in files:
-            (self.dir / name).write_text(f"{name}\n")
-        receipt = {"job": "kani", "module": "scheduled", "revision": REVISION, "completion": "completed",
-                   "inputs": {name: verify.sha256(self.dir / name) for name in files}, "selection": {"credited": True}}
-
-        def reasons():
-            return [r["reason"] for r in verify.credit(CATALOG, receipt, "kani", "scheduled", REVISION, str(self.dir), INVENTORY)[1]
-                    if r["code"] == "unbound-input"]
-        self.assertFalse([reason for reason in reasons() if any(name in reason for name in files)], reasons())
-        del receipt["inputs"]["kani-2.txt"]
-        self.assertIn("the receipt binds no digest for kani-2.txt", reasons())
-
-    def test_an_imported_kani_receipt_of_several_batches_credits_only_when_every_batch_derives_it(self):
-        """The workflow's import path: a judged scheduled run of several batches credits the pr and scheduled records.
-        After the last batch fails as the lane records a failing batch, its output, exit code and record entry
-        rewritten to match, the import's own judgment, away from the host, refuses that batch by name; a credited
-        receipt kept over it, its every input digest rewritten to the current bytes, is then refused as differing from
-        the receipt the evidence derives, by its verdict alone."""
-        fixture = load("kani_judge_fixture", ROOT / "scripts/test-judge-kani.py")
-        case = fixture.JudgeKani("test_complete_runs_credit_the_profile")
-        case.setUp()
-        self.addCleanup(case.temp.cleanup)
-        case.identify()
-        case.write_runs("scheduled")
-        case.write_record("scheduled", revision=REVISION)
-        evidence = case.evidence
-
-        def judged():
-            return subprocess.run([sys.executable, str(ROOT / "scripts/judge-kani.py"), "judge", "--profile", "scheduled", "--kani-home",
-                                 str(case.home), "--cargo-kani", str(case.cargo_kani), "--evidence",
-                                   str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False).returncode
-        self.assertEqual(judged(), 0)
-        code, report = self.run_script("credit", "--job", "kani", "--module", "scheduled", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        kani = {r["id"] for r in CATALOG["records"] if r["job"] == "kani"}
-        self.assertEqual(set(report["obligations"]), kani)
-        credited = (evidence / "receipt.json").read_text()
-        planned = fixture.judge_kani.batches(fixture.EXPECTED, "scheduled")
-        last = len(planned)
-        name = planned[-1][0]
-        failing = [line.replace(" ** 0 of", " ** 1 of", 1).replace("SUCCESSFUL", "FAILED") for line in fixture.verified(name)]
-        (evidence / f"kani-{last}.txt").write_text(fixture.run_text(planned[-1], {name: failing}))
-        (evidence / f"kani-{last}.exit").write_text("1\n")
-        case.write_record("scheduled", revision=REVISION)
-        self.assertEqual(judged(), 1)
-        # The import judges the evidence itself, away from the host, and sees the last batch's mismatch by name.
-        derived, reported = verify.derive_checker_receipt("kani", "scheduled", str(evidence), REVISION)
-        self.assertTrue(reported)
-        self.assertEqual((derived["completion"], derived["selection"]["credited"], derived["executed"]), ("completed", False, []))
-        self.assertIn(f"{name} fails 1 of ", derived["detail"])
-        self.assertTrue(derived["detail"].endswith(f"(batch {last} of {last})"), derived["detail"])
-        # The forged receipt binds every input it names at its current bytes, so only the derived verdict differs.
-        forged = json.loads(credited)
-        forged["inputs"] = {key: verify.sha256(evidence / key) if (evidence / key).is_file() else verify.sha256(ROOT / key)
-                            for key in forged["inputs"]}
-        self.assertEqual(forged["inputs"], derived["inputs"])
-        differing = sorted(key for key in derived if key != "ci" and forged.get(key) != derived[key])
-        self.assertEqual(differing, ["bounds", "detail", "executed", "executions", "selection"])
-        (evidence / "forged.json").write_text(json.dumps(forged))
-        code, report = self.run_script("credit", "--job", "kani", "--module", "scheduled", "--receipt", str(evidence / "forged.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION)
-        self.assertEqual(code, 1, report)
-        self.assertIn({"code": "unbound-input", "record": None, "reason": "the imported receipt differs from the receipt derived from the evidence"},
-                      report["refusals"])
 
     def test_a_quint_receipt_binds_the_sources_its_replays_compile(self):
         inputs = verify.checker_inputs("quint")
@@ -3452,9 +3357,8 @@ class CheckerRejudge(unittest.TestCase):
         write_receipt, so a link planted at either name in a reused evidence directory refuses the write and keeps the
         file it names."""
         flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root)),
-                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani")),
                  "judge-tlc": ("--profile", "pr")}
-        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint", "judge-verus",
+        for script in ("judge-rc11", "judge-genmc", "judge-tlc", "judge-quint", "judge-verus",
                        "scan-tag-compare"):
             for name in ("report.json", "receipt.json"):
                 with self.subTest(script=script, name=name):
