@@ -4716,12 +4716,21 @@ class Aggregate(unittest.TestCase):
         self.heavy("scheduled")
         self.barriers()
         path = self.lanes / "evidence-barriers-7-1"
-        for ci, read in (("7", {"refused": "the receipt's ci is str, not dict"}), (None, {"receipt": {"job": "barriers", "module": None, "ci": {}}, "refusals": None})):
+        for ci, read in (("7", {"refused": "the receipt's ci is str, not dict", "barrier": True}), (None, {"receipt": {"job": "barriers", "module": None, "ci": {}}, "refusals": None})):
             (path / "report.json").write_text(json.dumps({**(report := read_json(path / "report.json")), "identity": {**report["identity"], "ci": ci}}))
             self.assertEqual(verify.ingest(path, expected("1"), False), read)
         (path / "report.json").write_text(json.dumps({**report, "identity": {**report["identity"], "ci": "7"}}))
         complete, lanes, _ = self.verdict("schedule")
-        self.assertEqual((complete, lanes["workspace"]["complete"], lanes["barriers"].get("pending")), (True, True, True))
+        self.assertEqual((complete, lanes["workspace"]["complete"], lanes["barriers"]["reason"]), (False, True, "an artifact for barriers, which the schedule event does not select, is left unread: evidence-barriers-7-1: the receipt's ci is str, not dict"))
+
+    def test_an_unselected_barrier_artifact_reached_after_the_time_ran_out_is_the_barriers_row_s_refusal(self):
+        self.fast()
+        self.barriers()
+        with mock.patch.object(verify, "AGGREGATE_SECONDS", 0):
+            complete, entries, _ = verify.aggregate(self.lanes, "pull_request", expected("1"), self.INVENTORY)
+        rows = [entry for entry in entries if entry["lane"] == "barriers"]
+        self.assertEqual((complete, len(rows)), (False, 1))
+        self.assertIn("is left unread: evidence-barriers-7-1: the aggregate's 0 s ran out before the artifact was read", rows[0]["reason"])
 
     def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
         self.fast()
