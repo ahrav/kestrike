@@ -6,6 +6,7 @@
 
 mod case;
 mod dispatch;
+pub mod endbind;
 pub mod forms;
 mod projection;
 mod session;
