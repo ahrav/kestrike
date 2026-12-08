@@ -3,11 +3,14 @@
 #![cfg(target_os = "linux")]
 
 mod checks;
+mod corpus;
 mod errors;
 mod fixture;
 mod group;
 mod hold;
 mod raw;
+mod recorder;
+mod replay;
 mod roles;
 mod runs;
 mod start;
