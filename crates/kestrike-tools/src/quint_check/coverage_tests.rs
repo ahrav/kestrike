@@ -222,6 +222,7 @@ pub(in crate::quint_check) fn holds_recording(
 
 pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
     recorded: &Recorded,
+    family: &str,
 ) -> usize {
     let mut count = 0;
     for row in recorded.refusals.iter().map(object) {
@@ -230,6 +231,10 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
         }
         count += 1;
         let declared = fields(row.get("fields").unwrap());
+        assert_eq!(
+            declared.family, family,
+            "a command row declares the family {family}: {row:?}"
+        );
         let case = Case::try_from(declared.clone()).unwrap();
         let result = DISPATCH.command(
             &case,
@@ -238,7 +243,7 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
             Some(1),
             None,
         );
-        let no_invariant = format!("stray: the {} command names no invariant", declared.family);
+        let no_invariant = format!("stray: the {family} command names no invariant");
         let unnamed = declared.invariant.as_deref().unwrap_or_default().is_empty();
         let step = declared.step.as_deref().filter(|step| !step.is_empty());
         let stepped = declared.command == Command::Tlc && step.is_some();
@@ -252,8 +257,7 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
                 assert_eq!(
                     text(dropped),
                     format!(
-                        "stray: the {} command drops the case's step {}",
-                        declared.family,
+                        "stray: the {family} command drops the case's step {}",
                         step.unwrap()
                     )
                 );
@@ -283,7 +287,7 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
         } else if after("--step") == Some(&Value::Null) {
             assert_eq!(
                 result.unwrap_err().to_string(),
-                format!("stray: the {} command names no step", declared.family),
+                format!("stray: the {family} command names no step"),
                 "{row:?}"
             );
         } else {
@@ -315,7 +319,7 @@ fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_whi
 #[test]
 fn a_command_without_its_invariant_refuses_where_the_script_leaves_a_hole() {
     assert_eq!(
-        recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED),
+        recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED, "coverage"),
         9
     );
 }
@@ -526,6 +530,41 @@ fn a_model_that_differs_from_the_recorded_one_in_line_ends_alone_is_passed_over(
 }
 
 #[test]
+fn a_command_row_of_another_family_fails_the_command_comparison() {
+    let mut row = RECORDED
+        .refusals
+        .iter()
+        .find(|row| {
+            let declared = fields(object(row).get("fields").unwrap());
+            declared.command == Command::Simulate && declared.invariant.is_none()
+        })
+        .unwrap()
+        .clone();
+    let Value::Object(members) = &mut row else {
+        panic!("a refusal row is an object")
+    };
+    let Some(Value::Object(declared)) = members.get_mut("fields") else {
+        panic!("a refusal row holds its fields")
+    };
+    *declared.get_mut("family").unwrap() = Value::String(Text::from("loss"));
+    let changed = Recorded {
+        cases: Vec::new(),
+        refusals: vec![row],
+        held: BTreeSet::new(),
+        passed: Vec::new(),
+    };
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        recorded_commands_give_the_scripts_argv_or_refuse(&changed, "coverage")
+    }))
+    .unwrap_err();
+    let message = refused.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("a command row declares the family"),
+        "{message}"
+    );
+}
+
+#[test]
 fn the_two_empty_invariant_rows_fail_the_command_comparison_with_their_results_exchanged() {
     let declared = |at: usize| fields(object(&RECORDED.refusals[at]).get("fields").unwrap());
     let empty: Vec<usize> = (0..RECORDED.refusals.len())
@@ -562,7 +601,7 @@ fn the_two_empty_invariant_rows_fail_the_command_comparison_with_their_results_e
             passed: Vec::new(),
         };
         let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            recorded_commands_give_the_scripts_argv_or_refuse(&changed)
+            recorded_commands_give_the_scripts_argv_or_refuse(&changed, "coverage")
         }))
         .unwrap_err();
         let message = refused.downcast_ref::<String>().unwrap();
