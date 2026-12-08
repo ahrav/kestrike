@@ -21,7 +21,8 @@ use crate::text::text;
 /// The harness reads at most the last `TAIL_BYTES` bytes of a command's capture file.
 pub const TAIL_BYTES: u64 = 8000;
 
-/// A record the run needs is unreadable. The run ends incomplete and is judged.
+/// A record the run needs is unreadable. `RunError` holds the sentence that names the record and
+/// the cause.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunError(Text);
 
@@ -62,6 +63,9 @@ pub fn open_at(
     path: &Path,
     flags: libc::c_int,
 ) -> io::Result<File> {
+    if flags & libc::O_CREAT != 0 || flags & libc::O_TMPFILE == libc::O_TMPFILE {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let Some(directory) = directory else {
         let access = flags & libc::O_ACCMODE;
         let mut options = File::options();
@@ -89,7 +93,7 @@ pub fn open_regular(
     directory: Option<BorrowedFd<'_>>,
     path: &Path,
 ) -> Result<Option<File>, RunError> {
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
     let file = match open_at(directory, path, flags) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -177,22 +181,36 @@ pub fn create_new(path: &Path, mode: u32) -> io::Result<File> {
 ///
 /// # Errors
 ///
-/// The errors of [`create_new`], of the write and of the close.
+/// The errors of [`create_new`], of the write and of the close. A write past the soft file size
+/// limit can return `EFBIG` if the writing thread blocks `SIGXFSZ` or the process ignores the signal
+/// or handles it and resumes.
 pub fn write_new(path: &Path, text: &str) -> io::Result<()> {
     let mut file = create_new(path, 0o644)?;
     file.write_all(text.as_bytes())?;
     close(file)
 }
 
-/// `replace_file` writes `text` whole to the new file `.<name>.new` beside `path`, syncs it and
-/// renames it over `path`, so a stop during the write leaves the earlier version of `path`.
+/// `replace_file` writes `text` whole to the new file `.<name>.new` beside `path`, syncs it, renames
+/// it over `path` and syncs the directory, so a process that stops during the write leaves the
+/// earlier version of `path`.
+///
+/// One caller at a time may replace a path: `replace_file` removes an entry at `.<name>.new`
+/// before it creates its own, so a second call that overlaps the first can have its unfinished file
+/// renamed over `path` by the first.
 ///
 /// # Errors
 ///
-/// The error of the removal of an entry at `.<name>.new`, of the write, the sync or the rename.
+/// `InvalidInput` for a `path` without a file name, ahead of any change. Else the error of the
+/// removal of an entry at `.<name>.new`, of the exclusive create, the write, the sync, the close,
+/// the rename or the directory's sync. A write past the soft file size limit can return `EFBIG`
+/// if the writing thread blocks `SIGXFSZ` or the process ignores the signal or handles it and
+/// resumes.
 pub fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+    let Some(file_name) = path.file_name() else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
     let mut name = std::ffi::OsString::from(".");
-    name.push(path.file_name().unwrap_or_default());
+    name.push(file_name);
     name.push(".new");
     let beside = path.with_file_name(name);
     match fs::remove_file(&beside) {
@@ -203,7 +221,11 @@ pub fn replace_file(path: &Path, text: &str) -> io::Result<()> {
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     close(file)?;
-    fs::rename(&beside, path)
+    fs::rename(&beside, path)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    File::open(parent.unwrap_or(Path::new(".")))?.sync_all()
 }
 
 /// `text_of` returns the last 2,000 code points of the last [`TAIL_BYTES`] bytes of a capture file,

@@ -7,3 +7,7 @@ pub use files::{
     RunError, TAIL_BYTES, create_new, open_at, open_regular, read_bounded, read_json, replace_file,
     sha256, text_of, write_new,
 };
+
+#[cfg(test)]
+#[path = "support_tests.rs"]
+pub(crate) mod tests;

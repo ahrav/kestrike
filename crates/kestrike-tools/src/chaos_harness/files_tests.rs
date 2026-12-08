@@ -25,6 +25,23 @@ fn words<T: std::fmt::Debug>(result: Result<T, RunError>) -> String {
     result.expect_err("the read is refused").to_string()
 }
 
+/// Runs `body` on a thread of its own and panics unless it returns within ten seconds. An open of a
+/// FIFO that waits for a writer fails the case in place of hanging the test executable.
+fn bounded<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || drop(sender.send(body())));
+    let limit = std::time::Duration::from_secs(10);
+    receiver
+        .recv_timeout(limit)
+        .expect("the call returns without a writer on the FIFO")
+}
+
+fn umask() -> u32 {
+    let status = fs::read_to_string("/proc/self/status").expect("the status record");
+    let line = status.lines().find_map(|line| line.strip_prefix("Umask:"));
+    u32::from_str_radix(line.expect("the Umask line").trim(), 8).expect("an octal mask")
+}
+
 #[test]
 fn open_regular_gives_none_for_no_entry_and_refuses_a_link_a_fifo_and_a_directory() {
     let (_scratch, directory) = scratch();
@@ -55,8 +72,9 @@ fn open_regular_gives_none_for_no_entry_and_refuses_a_link_a_fifo_and_a_director
     );
     let pipe = directory.join("fifo");
     fifo(&pipe);
+    let opened = pipe.clone();
     assert_eq!(
-        words(open_regular(None, &pipe)),
+        words(bounded(move || open_regular(None, &opened))),
         format!("{} is no regular file", pipe.display())
     );
     assert_eq!(
@@ -103,6 +121,15 @@ fn open_regular_opens_a_name_relative_to_a_held_directory() {
         created.expect_err("a creating open").kind(),
         io::ErrorKind::InvalidInput
     );
+    for flags in [
+        libc::O_WRONLY | libc::O_CREAT,
+        libc::O_RDWR | libc::O_TMPFILE,
+    ] {
+        let created = open_at(None, &directory.join("made"), flags);
+        let kind = created.expect_err("a creating open by a path").kind();
+        assert_eq!(kind, io::ErrorKind::InvalidInput);
+    }
+    assert!(!directory.join("made").exists() && !directory.join("held/made").exists());
 }
 
 #[test]
@@ -199,11 +226,7 @@ fn create_new_and_write_new_leave_an_existing_entry_as_it_is() {
     let file = directory.join("file");
     write_new(&file, "first\n").expect("a new file");
     let mode = fs::metadata(&file).expect("the file").permissions().mode() & 0o777;
-    assert_eq!(
-        mode & !0o644,
-        0,
-        "the mode is 0644 less the umask: {mode:o}"
-    );
+    assert_eq!(mode, 0o644 & !umask(), "the mode is 0644 less the umask");
     let taken = |path: &Path| {
         let error = write_new(path, "second\n").expect_err("an entry stands at the path");
         assert_eq!(
@@ -222,7 +245,9 @@ fn create_new_and_write_new_leave_an_existing_entry_as_it_is() {
         "the write followed the link"
     );
     fifo(&directory.join("fifo"));
-    taken(&directory.join("fifo"));
+    let pipe = directory.join("fifo");
+    let error = bounded(move || write_new(&pipe, "second\n")).expect_err("a FIFO stands");
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     let log = create_new(&directory.join("log"), 0o600).expect("a new file");
     assert_eq!(
         log.metadata().expect("the log").permissions().mode() & 0o077,
@@ -258,6 +283,28 @@ fn replace_file_swaps_the_whole_file_and_takes_the_place_of_a_stale_copy() {
 }
 
 #[test]
+fn replace_file_refuses_a_path_without_a_file_name_ahead_of_any_change() {
+    let (_scratch, directory) = scratch();
+    fs::create_dir(directory.join("below")).expect("the directory");
+    let sentinel = directory.join("..new");
+    fs::write(&sentinel, b"kept").expect("a file at the name an empty file name would give");
+    for path in [
+        directory.join("below/.."),
+        PathBuf::from("/"),
+        PathBuf::new(),
+    ] {
+        let refused = replace_file(&path, "text\n").expect_err("no file name");
+        assert_eq!(
+            refused.kind(),
+            io::ErrorKind::InvalidInput,
+            "{}",
+            path.display()
+        );
+    }
+    assert_eq!(fs::read(&sentinel).expect("the sentinel"), b"kept");
+}
+
+#[test]
 fn text_of_gives_the_last_2000_code_points_of_the_last_8000_bytes() {
     let (_scratch, directory) = scratch();
     let file = directory.join("capture");
@@ -284,8 +331,19 @@ fn text_of_gives_the_last_2000_code_points_of_the_last_8000_bytes() {
     assert_eq!(text_of(&file), "ok \u{fffd}\u{fffd} end");
     fifo(&directory.join("fifo"));
     let pipe = directory.join("fifo");
+    let opened = pipe.clone();
     assert_eq!(
-        text_of(&pipe),
+        bounded(move || text_of(&opened)),
         format!("unreadable: {} is no regular file", pipe.display()).as_str()
     );
+}
+
+#[test]
+fn text_of_reads_the_tail_of_a_file_far_larger_than_memory_holds() {
+    let (_scratch, directory) = scratch();
+    let file = directory.join("sparse");
+    let sparse = File::create(&file).expect("the file");
+    sparse.set_len(1 << 44).expect("a sparse file of 16 TiB");
+    let tail = bounded(move || text_of(&file));
+    assert_eq!(tail, "\0".repeat(2000).as_str());
 }

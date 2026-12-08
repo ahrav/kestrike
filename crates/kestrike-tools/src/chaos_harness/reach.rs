@@ -10,10 +10,11 @@
 //! The probe exits with 0 when the call went through, the dry run answered `DryRunOperation` or the
 //! token holds the scope, and with 1 when AWS refused the operation or the token lacks the scope.
 //! The probe applies [`redact`] to the refusal line before writing it and exiting with 1. The probe
-//! exits with 2 and writes one line `reach: <cause>` of at most 400 code points for refused
-//! arguments, a set `GH_TOKEN` or `GITHUB_TOKEN`, a command that fails to start, unreadable output,
-//! either output stream exceeding [`LIMIT`] bytes, or an expired [`DEADLINE`]. The probe exits with
-//! 120 if it cannot write an answer line.
+//! exits with 2, writes one line `reach: <cause>` of at most 400 code points and writes no answer
+//! line for refused arguments, a set `GH_TOKEN` or `GITHUB_TOKEN` ahead of a `gh` call, a command
+//! that fails to start, unreadable output, either output stream exceeding [`LIMIT`] bytes, an
+//! expired [`DEADLINE`], or an AWS or github.com response the probe cannot classify as granting or
+//! denying access. The probe exits with 120 if it cannot write an answer line.
 //!
 //! Each command leads a session of its own with standard input on the null device. The probe reads
 //! both output streams to their end before it waits for the command, so the command stays unreaped
@@ -22,6 +23,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
+use std::os::unix::process::ExitStatusExt as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -33,7 +35,8 @@ use crate::process::{self, Environment};
 use crate::python::is_word;
 use crate::text::{is_space, strip_str};
 
-/// All commands of one probe share this time. The probe's caller ends the probe after 120 seconds.
+/// All commands of one probe share this time, counted from the call of [`probe`]. The probe's
+/// caller ends the probe after 120 seconds.
 pub const DEADLINE: Duration = Duration::from_secs(100);
 /// The most bytes the probe takes of one output stream of a command.
 pub const LIMIT: usize = 65_536;
@@ -58,7 +61,12 @@ const PINNED: [(&str, &str); 5] = [
 /// `gh` and Git's credential helper prefer a token from `TOKENS` over the stored credential, whose
 /// scopes the probe reads.
 const TOKENS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
+/// The name of the response header that lists a token's OAuth scopes, with its colon.
+const SCOPES: &str = "x-oauth-scopes:";
 
+/// One probe from `chaos/ledger.json`: the AWS CLI argument template and the operation it calls.
+/// The instance id `self` stands for the worker's own instance, which the probe takes from the
+/// session name of its role.
 pub struct Fence {
     pub arguments: &'static [&'static str],
     pub operation: &'static str,
@@ -236,6 +244,29 @@ fn ended(child: &mut Child) -> io::Result<()> {
     sent
 }
 
+/// `unended` ends a command whose wait returned a status with no exit code and no signal: a stop
+/// under a tracer, which leaves the command alive but suspended. `unended` sends SIGKILL to the
+/// command's group and waits for the command by its id until the kernel reports its end.
+fn unended(child: &Child) -> io::Result<()> {
+    let id = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
+    // SAFETY: `killpg` takes two integers and reads no memory of the caller.
+    if unsafe { libc::killpg(id, libc::SIGKILL) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    loop {
+        let mut status = 0;
+        // SAFETY: `status` is writable storage for one integer and outlives the call.
+        let reaped = unsafe { libc::waitpid(id, &mut status, 0) };
+        if reaped == id && (libc::WIFEXITED(status) || libc::WIFSIGNALED(status)) {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if reaped < 0 && error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// `drained` reads `stream` to its end and keeps its first [`LIMIT`] + 1 bytes.
 fn drained(mut stream: impl Read) -> io::Result<Vec<u8>> {
     let mut kept = Vec::new();
@@ -245,27 +276,28 @@ fn drained(mut stream: impl Read) -> io::Result<Vec<u8>> {
     Ok(kept)
 }
 
-struct Probe<'a> {
+struct Probe {
     start: Instant,
     deadline: Duration,
-    inherited: &'a Environ,
+    tokens: Vec<&'static str>,
     environ: Environ,
 }
 
-impl<'a> Probe<'a> {
-    fn new(inherited: &'a Environ, deadline: Duration) -> Self {
+impl Probe {
+    fn new(inherited: &Environ, deadline: Duration) -> Self {
         let dropped = |name: &OsString| {
             (DROPPED.iter()).any(|prefix| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
         };
-        let mut environ: Environ = environ::first_of_each(inherited.clone());
+        let mut environ = inherited.clone();
         environ.retain(|(name, _)| !dropped(name));
         for (name, value) in PINNED {
             environ::set(&mut environ, name, OsString::from(value));
         }
+        let set = |name: &&str| environ::get(inherited, name).is_some();
         Self {
             start: Instant::now(),
             deadline,
-            inherited,
+            tokens: TOKENS.into_iter().filter(set).collect(),
             environ,
         }
     }
@@ -303,46 +335,51 @@ impl<'a> Probe<'a> {
             child.stdout.take().map(|stream| Box::new(stream) as _),
             child.stderr.take().map(|stream| Box::new(stream) as _),
         ];
+        let late = || format!("{program} ran past the probe's {seconds} s");
+        let cut = |child: &mut Child, cause: String| match ended(child) {
+            Ok(()) => cause,
+            Err(error) => stopped(&error),
+        };
         for (at, stream) in streams.into_iter().enumerate() {
             let sender = sender.clone();
             let reader = move || drop(sender.send((at, stream.map_or(Ok(Vec::new()), drained))));
             if let Err(error) = thread::Builder::new().spawn(reader) {
-                return Err(stopped(&ended(&mut child).err().unwrap_or(error)));
+                return Err(cut(&mut child, stopped(&error)));
             }
         }
         drop(sender);
-        let late = || format!("{program} ran past the probe's {seconds} s");
         let mut outputs = [Vec::new(), Vec::new()];
         for _ in 0..outputs.len() {
             let left = cutoff.saturating_duration_since(Instant::now());
-            let read = match receiver.recv_timeout(left) {
+            let cause = match receiver.recv_timeout(left) {
                 Ok((at, Ok(bytes))) => {
-                    let _: () = outputs[at] = bytes;
-                    Ok(())
+                    outputs[at] = bytes;
+                    continue;
                 }
-                Ok((_, Err(error))) => Err(stopped(&error)),
-                Err(mpsc::RecvTimeoutError::Timeout) => Err(late()),
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    Err(String::from("stopped by OSError"))
-                }
+                Ok((_, Err(error))) => stopped(&error),
+                Err(mpsc::RecvTimeoutError::Timeout) => late(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => String::from("stopped by OSError"),
             };
-            if let Err(cause) = read {
-                return Err(ended(&mut child).map_or_else(|error| stopped(&error), |()| cause));
-            }
+            return Err(cut(&mut child, cause));
         }
         let status = match process::exited_by(&mut child, Some(cutoff)) {
             Ok(Some(status)) => status,
-            Ok(None) => {
-                return Err(ended(&mut child).map_or_else(|error| stopped(&error), |()| late()));
-            }
+            Ok(None) => return Err(cut(&mut child, late())),
             Err(error) => return Err(stopped(&error)),
+        };
+        let Some(code) = status
+            .code()
+            .or_else(|| status.signal().map(|signal| -signal))
+        else {
+            let cause = format!("{program} stopped under a tracer with no exit");
+            return Err(unended(&child).map_or_else(|error| stopped(&error), |()| cause));
         };
         if outputs.iter().any(|bytes| bytes.len() > LIMIT) {
             return Err(format!("{program} printed more than {LIMIT} bytes"));
         }
         let [out, err] = outputs.map(String::from_utf8);
         match (out, err) {
-            (Ok(out), Ok(err)) => Ok((process::exit_code(status), out, err)),
+            (Ok(out), Ok(err)) => Ok((code, out, err)),
             _ => Err(String::from("stopped by UnicodeDecodeError")),
         }
     }
@@ -350,14 +387,11 @@ impl<'a> Probe<'a> {
     /// `gh_api` runs `gh api` on github.com with the stored credential, which a push takes when no
     /// variable of [`TOKENS`] is set.
     fn gh_api(&self, arguments: &[&str]) -> Result<(i32, String, String), String> {
-        let set: Vec<&str> = (TOKENS.into_iter())
-            .filter(|name| environ::get(self.inherited, name).is_some())
-            .collect();
-        if !set.is_empty() {
+        if !self.tokens.is_empty() {
             return Err(format!(
                 "{} set in the environment, where gh and git's credential helper take that token in \
                  place of the stored credential; unset it and run the probe again",
-                set.join(" and ")
+                self.tokens.join(" and ")
             ));
         }
         self.run(&[&["gh", "api", "--hostname", HOST], arguments].concat())
@@ -444,8 +478,8 @@ impl<'a> Probe<'a> {
             ));
         };
         let named = |line: &&str| {
-            let name = line.as_bytes().get(..15);
-            name.is_some_and(|name| name.eq_ignore_ascii_case(b"x-oauth-scopes:"))
+            let name = line.as_bytes().get(..SCOPES.len());
+            name.is_some_and(|name| name.eq_ignore_ascii_case(SCOPES.as_bytes()))
         };
         let fields: Vec<&str> = (head.split('\n').skip(1).filter(named))
             .filter_map(|line| line.split_once(':'))
@@ -482,6 +516,11 @@ fn unlisted() -> String {
 
 /// `probe` runs the probe `args` name, as `tool` started with the variables of `environ`, and returns
 /// its exit. The answer line goes to `out` and a cause line to `err`.
+///
+/// The caller must be the sole waiter of the probe's commands, and SIGCHLD must keep its default
+/// disposition or a handler, with `SA_NOCLDWAIT` clear, while `probe` runs: `probe` refuses a start
+/// under any other SIGCHLD disposition with exit 2. A write to `out` past the soft file size limit
+/// returns its error, and so exit 120, only when the caller ignores or catches SIGXFSZ.
 pub fn probe(
     tool: &str,
     args: &[OsString],
@@ -501,12 +540,13 @@ fn probe_within(
     err: &mut dyn Write,
 ) -> u8 {
     let probe = Probe::new(environ, deadline);
-    let answered = match args {
-        [command] if command == "identity" => probe.identity(),
-        [command, arguments @ ..] if command == "aws" && !arguments.is_empty() => {
+    let answered = match (process::refuse_ignored_sigchld(), args) {
+        (Err(sentence), _) => Err(sentence),
+        (Ok(()), [command]) if command == "identity" => probe.identity(),
+        (Ok(()), [command, arguments @ ..]) if command == "aws" && !arguments.is_empty() => {
             probe.aws(arguments)
         }
-        [command, scope] if command == "token-scope" => probe.token_scope(scope),
+        (Ok(()), [command, scope]) if command == "token-scope" => probe.token_scope(scope),
         _ => Err(format!(
             "usage: {tool} identity | aws PROBE-ARGUMENTS | token-scope workflow"
         )),
@@ -519,13 +559,16 @@ fn probe_within(
         let _ = err.write_all(format!("{line}\n").as_bytes());
     };
     match answered {
-        Ok((code, answer)) => match out.write_all(format!("{answer}\n").as_bytes()) {
-            Ok(()) => code,
-            Err(error) => {
-                failed(err, &format!("cannot write the answer: {}", class(&error)));
-                120
+        Ok((code, answer)) => {
+            let written = out.write_all(format!("{answer}\n").as_bytes());
+            match written.and_then(|()| out.flush()) {
+                Ok(()) => code,
+                Err(error) => {
+                    failed(err, &format!("cannot write the answer: {}", class(&error)));
+                    120
+                }
             }
-        },
+        }
         Err(cause) => {
             failed(err, &cause);
             2
