@@ -679,3 +679,74 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
         Err(fault) => crashed(&command, &fault, String::new()),
     }
 }
+
+/// `Rejudges` answers the aggregate's second judgment of a lane from this checkout: a checker
+/// lane's receipt by its judge's `derive`, and the lane's credit by [`credit`] with an empty
+/// `LaneRun::ci` object. A checkout whose committed inputs cannot be read answers every credit
+/// with that fault.
+pub(super) struct Rejudges<'a> {
+    checkout: Result<Checkout<'a>, Fault>,
+    starts: Starts,
+}
+
+impl<'a> Rejudges<'a> {
+    pub(super) fn new(top: &'a Path) -> Self {
+        Self {
+            checkout: Checkout::read(top),
+            starts: Starts::own(top),
+        }
+    }
+}
+
+impl super::rejudge::LaneJudges for Rejudges<'_> {
+    fn derive(
+        &self,
+        checker: &Checker,
+        module: Option<&Text>,
+        evidence: &Path,
+        revision: &Text,
+        run: &super::checker::Run,
+    ) -> Result<(Value, bool), Crash> {
+        let profile = module.and_then(Text::to_os);
+        let revision = revision.to_os();
+        let derived = derive_checker_receipt(
+            &self.starts,
+            REJUDGE,
+            checker,
+            profile.as_deref(),
+            evidence,
+            revision.as_deref(),
+            Some(run),
+        )?;
+        let reported = derived.reported();
+        Ok((derived.into_receipt(), reported))
+    }
+
+    fn credit(
+        &self,
+        receipt: &Value,
+        job: &Text,
+        module: Option<&Text>,
+        revision: &Text,
+        evidence: &Path,
+    ) -> Result<Vec<Refused>, Fault> {
+        let checkout = self.checkout.as_ref().map_err(Clone::clone)?;
+        let ci = Object::new();
+        let run = LaneRun {
+            top: checkout.top,
+            inventory: &checkout.inventory,
+            job,
+            module,
+            revision,
+            ci: &ci,
+        };
+        let raw = read_json(&spelled(&checkout.top.join(INVENTORY)))?;
+        let (_, refusals) = credited(checkout, &run, &self.starts, evidence, &raw, receipt)?;
+        Ok(refusals)
+    }
+}
+
+pub fn child(top: &Path, args: &[OsString], out: &mut dyn std::io::Write) -> u8 {
+    let judges = Rejudges::new(top);
+    super::children::serve_child(top, args, &Starts::own(top), &judges, out)
+}
