@@ -640,6 +640,24 @@ impl Drop for ReplayScratch {
 /// removes its directory.
 #[test]
 fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    use crate::restart::{Start, started_again};
+    use std::time::{Duration, Instant};
+
+    const CASE: &str = "failover::detect_route_replay_tests::a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop";
+    const START: &str = "KESTRIKE_REPLAY_SCRATCH_START";
+    if !is_child(CASE) {
+        let start = Start::of(START);
+        let child = ExactChild::spawn(CASE, &[start.env()]).expect("the child starts");
+        let outcome = child.finish(Instant::now() + Duration::from_secs(30));
+        start.expect_taken();
+        assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+        return;
+    }
+
+    started_again(START).expect("the child claims its parent's token");
+    // SAFETY: Only the child calls `umask`, so the process-wide mask change stays in the child.
+    unsafe { libc::umask(0) };
     let earlier = ReplayScratch::create("detect-route-own");
     std::fs::create_dir(earlier.0.join("kept")).unwrap();
     let scratch = ReplayScratch::create("detect-route-own");
@@ -656,9 +674,9 @@ fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
         &std::fs::metadata(&scratch.0).unwrap().permissions(),
     );
     assert_eq!(
-        mode & 0o077,
-        0,
-        "the scratch directory is the test account's alone"
+        mode & 0o777,
+        0o700,
+        "the scratch directory is created with mode 0700 under umask 000"
     );
     let out = scratch.0.clone();
     drop(scratch);
