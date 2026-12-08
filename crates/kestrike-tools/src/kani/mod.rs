@@ -1,4 +1,4 @@
-//! The Kani judge's library code.
+//! The Kani judge uses this module to list the sources a `kestrike` build compiles.
 
 #[cfg(target_os = "linux")]
 mod surface;
