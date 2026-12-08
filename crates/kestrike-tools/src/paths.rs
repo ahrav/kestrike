@@ -25,17 +25,28 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
-use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use crate::text::Text;
 
 /// The deepest chain of links whose targets `resolve` and `realpath` follow, one link inside the target of
 /// the next.
 pub const DEPTH: usize = 993;
+
+pub(crate) fn executable(path: &Path) -> bool {
+    let Ok(status) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: access reads the NUL-terminated name for this call and keeps no pointer.
+    (unsafe { libc::access(name.as_ptr(), libc::X_OK) }) == 0 && !status.is_dir()
+}
 
 /// `resolve` walks a path as `Path.resolve()` of Python 3.9.23 and of each later release of Python
 /// 3.9 walks it: with the steps of `os.path.realpath` and one lookup of the result. Up to Python
