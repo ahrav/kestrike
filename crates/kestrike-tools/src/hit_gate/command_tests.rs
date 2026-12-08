@@ -1759,25 +1759,18 @@ fn a_campaign_the_two_readers_read_apart_gives_the_entrys_outcome() {
 }
 
 #[test]
+fn an_end_marker_is_refused_as_a_schedule_revision_at_the_tool_entry() {
+    let name = "a main revision that is the end marker";
+    let expected = row(name);
+    let arranged = Arranged::of(expected);
+    let found = ran_at_tool_entry(&arranged);
+    compare_replay(&found, &arranged.after(), expected)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert_eq!((found.exit, found.out.as_str()), (2, ""));
+}
+
+#[test]
 fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
-    let (found, recorded) = apart("a main revision that is the end marker");
-    assert_eq!(recorded.exit, 2);
-    let key = format!(
-        "{}/--/{CANDIDATE}",
-        python::hexdigest(document_text("filled").as_bytes())
-    );
-    let seed = u64::from_str_radix(&python::hexdigest(key.as_bytes())[..16], 16)
-        .expect("sixteen hexadecimal digits are a u64");
-    let head = format!("{{\"campaign\": \"hit-gate-{seed:016x}\", \"seed\": {seed}}}\n");
-    assert!(found.out.starts_with(&head), "{}", found.out);
-    assert_eq!(
-        found,
-        Ran {
-            exit: 0,
-            out: printed_schedule("--"),
-            err: String::new(),
-        }
-    );
     for (name, help, tool) in [
         ("an empty attachment to -h", HELP, "hit-gate"),
         (
