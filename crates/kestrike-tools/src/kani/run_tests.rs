@@ -29,7 +29,7 @@ fn declared_in(top: &Path) -> Declaration {
         fs::create_dir_all(path.parent().expect("a declared file has a directory")).expect("mkdir");
         fs::write(path, text).expect("the declaration is written");
     }
-    declaration(top, true).expect("the declaration loads")
+    declaration(top).expect("the declaration loads")
 }
 
 fn names(items: &[&str]) -> Vec<String> {
@@ -1068,7 +1068,7 @@ fn the_record_follows_the_lane_batch_by_batch_and_the_judge_reads_it() {
     let files = batch_files(2);
     check_batch_files(&Evidence::new(&evidence), "scheduled", &files)
         .expect("the batch files match");
-    let expected = declaration(&lane.top(), true).expect("the declaration loads");
+    let expected = declaration(&lane.top()).expect("the declaration loads");
     let planned = batches(&expected, Some("scheduled")).expect("the profile cuts");
     let codes: Vec<Option<u64>> = entries
         .iter()

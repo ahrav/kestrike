@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use super::{compare, compared_runs, exported};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{Value, parse};
-use crate::kani::declaration::declaration;
+use crate::kani::declaration::declaration_with_unlisted;
 use crate::kani::{EXPECTED, INVENTORY, VERUS};
 use crate::paths::tests::Scratch;
 
@@ -563,7 +563,7 @@ fn a_declared_release_the_record_does_not_compare_is_a_key_error() {
     let comparison = Comparison::new();
     let all = base();
     comparison.record(&[("m::a", "Success", &all)], &[("m::a", "Success", &all)]);
-    let mut expected = declaration(&comparison.top, false).expect("the declaration loads");
+    let mut expected = declaration_with_unlisted(&comparison.top).expect("the declaration loads");
     expected.kani = "0.69.0".to_owned();
     let path = PathBuf::from(comparison.export_path("with"));
     match exported(&path, &expected) {
@@ -741,7 +741,7 @@ fn an_export_spelled_in_another_form_of_its_path_is_the_same_export() {
         format!("{evidence}/./compare-{arm}.json")
     });
     let doubled = PathBuf::from(format!("{evidence}//"));
-    let expected = declaration(&comparison.top, false).expect("the declaration loads");
+    let expected = declaration_with_unlisted(&comparison.top).expect("the declaration loads");
     let (names, without, under) =
         compared_runs(&doubled, &expected).expect("the recorded runs read");
     assert_eq!(

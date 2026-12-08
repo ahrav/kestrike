@@ -16,7 +16,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::compare::compare;
-use super::declaration::{band_sources, batches, declaration, evidence_files, profile_cases};
+use super::declaration::{
+    band_sources, batches, declaration, declaration_with_unlisted, evidence_files, profile_cases,
+};
 use super::identity::{Host, identity};
 use super::judge::{committed, derive, malformed};
 use super::run::{Clock, HostClock, Record, git_revision, record_run};
@@ -198,19 +200,16 @@ pub(crate) fn command(
     let evidence =
         || path("--evidence").ok_or_else(|| Fault::Usage(format!("{word} needs --evidence")));
     let done: Result<Done, Fault> = (|| match chosen {
-        Command::Cases => lines(profile_cases(&declaration(top, true)?, profile.as_deref())?),
+        Command::Cases => lines(profile_cases(&declaration(top)?, profile.as_deref())?),
         Command::Batches => {
-            let cut = batches(&declaration(top, true)?, profile.as_deref())?;
+            let cut = batches(&declaration(top)?, profile.as_deref())?;
             lines(cut.iter().map(|batch| batch.join(" ")).collect())
         }
-        Command::Arguments => lines(declaration(top, false)?.cbmc),
+        Command::Arguments => lines(declaration_with_unlisted(top)?.cbmc),
         Command::Bands => bands(top),
         Command::Profiles => profiles(top),
         Command::Committed => committed_document(top),
-        Command::EvidenceFiles => lines(evidence_files(
-            &declaration(top, true)?,
-            profile.as_deref(),
-        )?),
+        Command::EvidenceFiles => lines(evidence_files(&declaration(top)?, profile.as_deref())?),
         Command::Derive => {
             let (Some(evidence), Some(revision), Some(profile)) =
                 (path("--evidence"), given("--revision"), given("--profile"))
@@ -233,7 +232,7 @@ pub(crate) fn command(
         }
         Command::Inventory => {
             let evidence = evidence()?;
-            let expected = declaration(top, true)?;
+            let expected = declaration(top)?;
             check_inventory(&expected, &read_json(&evidence.join("kani-list.json"))?)?;
             Ok(Done::Exit(Vec::new(), 0))
         }
@@ -332,7 +331,7 @@ fn bands(top: &Path) -> Result<Done, Fault> {
 }
 
 fn profiles(top: &Path) -> Result<Done, Fault> {
-    let expected = declaration(top, true)?;
+    let expected = declaration(top)?;
     let mut object = Object::new();
     for (name, members) in &expected.profiles {
         object.insert(name.as_str(), strings(members));

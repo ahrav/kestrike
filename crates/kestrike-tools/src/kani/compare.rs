@@ -15,7 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::compared;
-use super::declaration::{Declaration, declaration};
+use super::declaration::{Declaration, declaration_with_unlisted};
 use crate::genmc::refusal::{Error, read_json, tool_failure};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::pure_bytes;
@@ -457,7 +457,7 @@ fn compared_run(
 /// `compare` propagates the errors of `declaration`, [`compared_runs`] and [`exported`], and gives
 /// a tool failure where the exports hold other harnesses than the argv name.
 pub fn compare(top: &Path, evidence: &Path) -> Result<(String, u8), Error> {
-    let expected = declaration(top, false)?;
+    let expected = declaration_with_unlisted(top)?;
     let (names, without_path, under_path) = compared_runs(evidence, &expected)?;
     let without = exported(&without_path, &expected)?;
     let under = exported(&under_path, &expected)?;
