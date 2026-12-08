@@ -27,6 +27,7 @@ mod shared;
 mod source;
 mod values;
 mod views;
+mod witnesses;
 mod workspace;
 mod world_tests;
 
@@ -58,6 +59,7 @@ pub use shared::{
 };
 pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
 pub use views::{Views, rust_views};
+pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, tree_targets, witness_sources};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 pub use world_tests::rule_texts;
 
@@ -102,5 +104,7 @@ mod table_tests;
 mod test_support;
 #[cfg(test)]
 mod views_tests;
+#[cfg(test)]
+mod witnesses_tests;
 #[cfg(test)]
 mod workspace_tests;

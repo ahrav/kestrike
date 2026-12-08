@@ -1,0 +1,312 @@
+//! The selection judge uses libtest targets rooted in the library's module tree, each target's
+//! root text and module directory, diagnostics for required witnesses that name no source test,
+//! and the lane's compiled test listings. Each crate, target, module and test name stays inside
+//! the directory it is joined to.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::evidence::read_open;
+use super::fault::Fault;
+use super::lane::{Arch, LaneRoot};
+use super::shared::{READ_LIMIT, spelled};
+use super::values::listed;
+use crate::classes::{WORD, compiled, is_word};
+use crate::control_text::{crate_roots, module_scopes};
+use crate::json::Value;
+use crate::ownership;
+use crate::python;
+use crate::text::{Text, newlines, text};
+
+/// `TREE_TARGET` captures the name from matching `name` and `path` lines in any manifest table.
+static TREE_TARGET: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r#"(?m)^name = "({WORD}+)"\npath = "src/{WORD}+\.rs"$"#
+    ))
+});
+
+/// `component` requires a name for a single directory entry.
+///
+/// # Errors
+///
+/// `component` returns a `ValueError` fault if `name` is empty, equals `.` or `..`, or contains
+/// `/` or NUL.
+fn component<'n>(name: &'n str, what: &str) -> Result<&'n str, Fault> {
+    if matches!(name, "" | "." | "..") || name.contains(['/', '\0']) {
+        let shown = python::repr_3_9(&Value::String(Text::from(name)));
+        return Err(Fault::new(
+            "ValueError",
+            format!("the {what} {shown} names no entry of its directory"),
+        ));
+    }
+    Ok(name)
+}
+
+/// `source_text` follows symbolic links, reads the file once, and converts `\r\n` and `\r` to
+/// `\n`.
+///
+/// # Errors
+///
+/// `source_text` returns a system fault if opening `path` fails, an unread fault if reading
+/// fails or the file is nonregular or holds more than [`READ_LIMIT`] bytes, and a
+/// `UnicodeDecodeError` fault for bytes outside UTF-8.
+fn source_text(path: &Path) -> Result<String, Fault> {
+    let path = spelled(path);
+    let file = File::open(&path).map_err(|error| Fault::system(&path, &error))?;
+    String::from_utf8(read_open(file, &path, READ_LIMIT)?)
+        .map(newlines)
+        .map_err(|error| {
+            Fault::new(
+                "UnicodeDecodeError",
+                text!(path, ": ", error.utf8_error().to_string()),
+            )
+        })
+}
+
+/// `tree_targets` collects names from `crates/<crate>/Cargo.toml` wherever a matching `name`
+/// line directly precedes a `path` line for a file `src/<word>.rs`. Such a target compiles the
+/// library's module tree under its own root.
+///
+/// # Errors
+///
+/// `tree_targets` propagates manifest read faults and returns a `ValueError` if `krate` is
+/// empty, equals `.` or `..`, or contains `/` or NUL.
+pub fn tree_targets(top: &Path, krate: &str) -> Result<BTreeSet<String>, Fault> {
+    let manifest = top
+        .join("crates")
+        .join(component(krate, "crate")?)
+        .join("Cargo.toml");
+    let text = source_text(&manifest)?;
+    Ok(TREE_TARGET
+        .captures_iter(&text)
+        .map(|found| found[1].to_owned())
+        .collect())
+}
+
+/// `LibtestRoot` uses `directory` for module resolution and `listed` for the source name in
+/// Cargo's `Running` header.
+pub struct LibtestRoot {
+    text: String,
+    directory: PathBuf,
+    source: PathBuf,
+    target: String,
+    listed: String,
+}
+
+impl LibtestRoot {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn lane(&self) -> LaneRoot<'_> {
+        LaneRoot::new(&self.text, &self.directory, &self.source)
+    }
+
+    /// `listings` returns the target's `--list` and `--list --ignored` output, respectively.
+    /// The first lists `names` followed by `ignored`; the second lists `ignored`.
+    pub fn listings(&self, names: &[String], ignored: &[String]) -> (String, String) {
+        let header = format!(
+            "     Running {} (target/debug/deps/{}-0123abcd)",
+            self.listed, self.target
+        );
+        let listing = |names: &mut dyn Iterator<Item = &String>| {
+            let mut text = format!("{header}\n");
+            let mut count = 0_usize;
+            for name in names {
+                text.push_str(name);
+                text.push_str(": test\n");
+                count += 1;
+            }
+            let plural = if count == 1 { "" } else { "s" };
+            text.push_str(&format!("\n{count} test{plural}, 0 benchmarks\n"));
+            text
+        };
+        (
+            listing(&mut names.iter().chain(ignored)),
+            listing(&mut ignored.iter()),
+        )
+    }
+}
+
+/// The library target, the crate's name with `_` for each `-`, and a target of [`tree_targets`]
+/// root in the crate's first root, `lib.rs` ahead of `main.rs`, with each sibling `include!`
+/// spliced, and resolve their modules under `crates/<crate>/src`. Any other target is
+/// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`.
+///
+/// # Errors
+///
+/// `libtest_root` propagates manifest and source read faults. It returns `IndexError` if a
+/// library or tree target lacks a crate root file, and `ValueError` if `krate` or `target` is
+/// empty, equals `.` or `..`, or contains `/` or NUL.
+pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot, Fault> {
+    let package = top.join("crates").join(component(krate, "crate")?);
+    let target = component(target, "target")?;
+    let library = target == krate.replace('-', "_");
+    let tree = !library && tree_targets(top, krate)?.contains(target);
+    let (text, directory, source, listed) = if library || tree {
+        let (name, text) = crate_roots(&package)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
+        let directory = package.join("src");
+        let listed = if library {
+            "unittests src/lib.rs".to_owned()
+        } else {
+            format!("src/{target}.rs")
+        };
+        (text, directory.clone(), directory.join(name), listed)
+    } else {
+        let directory = package.join("tests");
+        let source = directory.join(format!("{target}.rs"));
+        let listed = format!("tests/{target}.rs");
+        (source_text(&source)?, directory, source, listed)
+    };
+    Ok(LibtestRoot {
+        text,
+        directory,
+        source,
+        target: target.to_owned(),
+        listed,
+    })
+}
+
+/// `rust_files` returns all entries under `directory` whose names end in `.rs`, at any depth, in
+/// path order. The walk descends only into entries whose own file type is a directory.
+fn rust_files(directory: &Path) -> Result<Vec<PathBuf>, Fault> {
+    let mut found = Vec::new();
+    let mut pending = vec![directory.to_owned()];
+    while let Some(directory) = pending.pop() {
+        let failed = |error| Fault::system(&directory, &error);
+        for entry in fs::read_dir(&directory).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|error| Fault::system(&path, &error))?;
+            if kind.is_dir() {
+                pending.push(path.clone());
+            }
+            if entry.file_name().as_bytes().ends_with(b".rs") {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+fn holds_test(file: &Path) -> Result<bool, Fault> {
+    Ok(ownership::is_file(file)? && source_text(file)?.contains("#[test]"))
+}
+
+fn declares(scope: &str, function: &str) -> bool {
+    scope
+        .match_indices(&format!("fn {function}("))
+        .any(|(at, _)| !scope[..at].chars().next_back().is_some_and(is_word))
+}
+
+/// `witness_sources` returns diagnostics for required `modules` and `tests` of library target
+/// `target` of the crate `krate`, the modules first and then the tests, each in the given order:
+/// `<crate>/<target>: required module <module> holds no #[test] in its sources` where
+/// `crates/<crate>/src/<module path>` is a directory with no `*.rs` file at any depth that holds
+/// the text `#[test]`. For a non-directory `path`, the same diagnostic applies if
+/// `path.with_extension("rs")` does not name a file containing `#[test]`. The second diagnostic
+/// is `<crate>/<target>: required test <id> names no fn of its module's scope` where the first
+/// scope the walk reaches for the id holds no `fn <name>(` at a word edge. For a directory,
+/// `witness_sources` checks `.rs` paths in sorted order and stops at the first file containing
+/// `#[test]`.
+///
+/// # Errors
+///
+/// `witness_sources` propagates directory-listing, file-read, and scope-walk faults and returns
+/// a `ValueError` if `krate` or a module name is empty, equals `.` or `..`, or contains `/` or
+/// NUL.
+pub fn witness_sources(
+    top: &Path,
+    krate: &str,
+    target: &str,
+    modules: &[&str],
+    tests: &[&str],
+) -> Result<Vec<String>, Fault> {
+    let source = top
+        .join("crates")
+        .join(component(krate, "crate")?)
+        .join("src");
+    let mut problems = Vec::new();
+    for module in modules {
+        let mut path = source.clone();
+        for name in module.split("::") {
+            path.push(component(name, "module name")?);
+        }
+        let files = if ownership::is_dir(&path)? {
+            rust_files(&path)?
+        } else {
+            vec![path.with_extension("rs")]
+        };
+        let mut held = false;
+        for file in &files {
+            if holds_test(file)? {
+                held = true;
+                break;
+            }
+        }
+        if !held {
+            problems.push(format!(
+                "{krate}/{target}: required module {module} holds no #[test] in its sources"
+            ));
+        }
+    }
+    for test in tests {
+        let scopes = module_scopes(top, test, OsStr::new(krate))?;
+        let scope = scopes.first().map_or("", |scope| scope.text.as_str());
+        let function = test.rsplit("::").next().unwrap_or(test);
+        if !declares(scope, function) {
+            problems.push(format!(
+                "{krate}/{target}: required test {test} names no fn of its module's scope"
+            ));
+        }
+    }
+    Ok(problems)
+}
+
+/// `compiled_ignores` returns `None` when `compiled` and `declared` contain the same names in
+/// the same order. Otherwise, it returns:
+/// `<crate>/<target> on <arch>: the sources compile the ignores <compiled>, and the inventory declares <declared>`,
+/// with Python-style lists. [`LaneRoot::lane_ignores`] supplies `compiled` for the tests the
+/// registry ignores for the target.
+pub fn compiled_ignores(
+    krate: &str,
+    target: &str,
+    arch: Arch,
+    compiled: &[String],
+    declared: &[&str],
+) -> Option<String> {
+    if compiled
+        .iter()
+        .map(String::as_str)
+        .eq(declared.iter().copied())
+    {
+        return None;
+    }
+    let compiled: Vec<Text> = compiled
+        .iter()
+        .map(|name| Text::from(name.as_str()))
+        .collect();
+    let declared: Vec<Text> = declared.iter().map(|&name| Text::from(name)).collect();
+    Some(format!(
+        "{krate}/{target} on {}: the sources compile the ignores {}, and the inventory declares {}",
+        arch.name(),
+        listed(&compiled),
+        listed(&declared)
+    ))
+}
