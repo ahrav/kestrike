@@ -2020,7 +2020,7 @@ quint() {
   changed=$(git status --porcelain -z --untracked-files=all -- crates/kestrike-tools crates/kept-threads \
     crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
   [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
-  deadline 30m bash scripts/tool.sh binder_fixtures --help > "$EVIDENCE/quint-tools.txt" 2>&1 || fail "the tools binary did not build before the runner; see quint-tools.txt"
+  step quint-tools deadline 30m bash scripts/tool.sh binder_fixtures --help
   argv=(python3 quint/check.py --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then

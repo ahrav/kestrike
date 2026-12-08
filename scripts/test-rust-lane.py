@@ -477,9 +477,9 @@ class LaneCancellation(unittest.TestCase):
         """The join uses the lane's runner deadline. The producer clears old output ahead of the tools step, the
         first step that can fail, so a failed step leaves no earlier result beside a new identity."""
         lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nquint() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertRegex(lane, r'\n  prefix=\$\(quint_prefix\)\n  rm -rf "\$EVIDENCE/quint"\n  rm -f "\$EVIDENCE"/\{results\.json,quint\.exit,quint\.argv,report\.json,receipt\.json,exit\.txt,failure\.txt\}\n  step quinttools quint_tools\n(?s:.*)\n  step identity [^\n]*\n(?:    [^\n]*\n)*(?:  (?:\[|changed=)[^\n]*\n(?:    [^\n]*\n)*)*  deadline 30m bash scripts/tool\.sh binder_fixtures --help[^\n]*\n  argv=')
+        self.assertRegex(lane, r'\n  prefix=\$\(quint_prefix\)\n  rm -rf "\$EVIDENCE/quint"\n  rm -f "\$EVIDENCE"/\{results\.json,quint\.exit,quint\.argv,report\.json,receipt\.json,exit\.txt,failure\.txt\}\n  step quinttools quint_tools\n(?s:.*)\n  step identity [^\n]*\n(?:    [^\n]*\n)*(?:  (?:\[|changed=)[^\n]*\n(?:    [^\n]*\n)*)*  step quint-tools deadline 30m bash scripts/tool\.sh binder_fixtures --help\n  argv=')
         judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
-        self.assertEqual(re.findall(r"\n  deadline (\d+)m ", lane), ["30", str(judge.SHARD_DEADLINE_MINUTES)])
+        self.assertEqual(re.findall(r"\n  (?:step [\w-]+ )?deadline (\d+)m ", lane), ["30", str(judge.SHARD_DEADLINE_MINUTES)])
 
     def test_a_process_that_leaves_between_two_reads_of_it_is_not_listed(self):
         """`tracked` reads three files of a process under /proc, and a process can leave between two of the reads, as
@@ -3417,7 +3417,7 @@ class LaneCancellation(unittest.TestCase):
         archives = re.findall(r'\("\w+", "[\w.]+"\)', install)
         fetch = [int(m) for m in re.findall(r"step fetch deadline (\d+)m ", install)]
         npm = [int(m) for m in re.findall(r"step npm deadline (\d+)m ", install)]
-        run = [int(m) for m in re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])]
+        run = [int(m) for m in re.findall(r"\n  (?:step [\w-]+ )?deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])]
         self.assertEqual((len(archives), len(fetch), len(npm), len(run)), (4, 1, 1, 2), (archives, fetch, npm, run))
         nested = [*fetch * len(archives), *npm, *run]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())[RUNNERS["quint"]])]
