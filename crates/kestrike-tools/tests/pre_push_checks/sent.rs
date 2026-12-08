@@ -443,7 +443,7 @@ fn a_new_branch_pushed_by_a_url_is_bounded_by_main_in_a_clone_of_the_project_and
     fx.git(&["config", "remote.team/fork.url", "elsewhere"]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     let (project, other) = spellings();
-    for to in ["team/fork", "https://[2001:db8::1]/blotter.git"] {
+    for to in ["team/fork", "https://[2001:db8::1]/elsewhere.git"] {
         fx.git(&["config", "remote.origin.url", &project[0]]);
         let run = pushed_to(&fx, to, &[(&head, ZERO)]);
         assert_eq!(run.code, Some(0), "{to}: {}", run.stderr);
