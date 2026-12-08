@@ -20,9 +20,11 @@ mod results;
 mod rows;
 mod shapes;
 mod shared;
+mod source;
 mod values;
 mod views;
 mod workspace;
+mod world_tests;
 
 pub use contract::{
     Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
@@ -44,8 +46,10 @@ pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
     same_json,
 };
+pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
 pub use views::{Views, rust_views};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
+pub use world_tests::rule_texts;
 
 #[cfg(all(test, target_os = "linux"))]
 mod contract_tests;
@@ -73,6 +77,8 @@ mod rows_tests;
 mod shapes_tests;
 #[cfg(test)]
 mod shared_tests;
+#[cfg(test)]
+mod source_tests;
 #[cfg(test)]
 mod table_tests;
 #[cfg(test)]
