@@ -24,6 +24,7 @@ case $EVIDENCE in
     ;;
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
+while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other

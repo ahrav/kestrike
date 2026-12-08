@@ -186,6 +186,8 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
         ("tracked", &["quint", "1"]),
         ("alias", &["quint"]),
         ("named", &["quint", "1"]),
+        ("slash", &["quint"]),
+        ("dot", &["quint", "1"]),
     ] {
         let lane = Lane::new();
         let root = rooted(&lane, false);
@@ -198,11 +200,16 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
         };
         earlier(&held);
         let (named, reason) = match arm {
-            "link" => {
+            "link" | "slash" | "dot" => {
                 let link = lane.path("link");
                 symlink(&held, &link).expect("the link is made");
                 let reason = format!("{lead} {} is a symbolic link\n", link.display());
-                (link, reason)
+                let ending = match arm {
+                    "slash" => "/",
+                    "dot" => "/.",
+                    _ => "",
+                };
+                (PathBuf::from(format!("{}{ending}", link.display())), reason)
             }
             "step" => {
                 let spelled = lane.path("evidence/../held");
@@ -226,12 +233,9 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
             "named" => {
                 git(&lane, &root, &["add", "verification/quint/expected.json"]);
                 symlink("verification", root.join("v")).expect("the link is made");
-                let spelled = PathBuf::from(format!("{}/v/", root.display()));
-                let reason = format!(
-                    "{lead} Git tracks verification/quint/expected.json under {}\n",
-                    spelled.display()
-                );
-                (spelled, reason)
+                let link = root.join("v");
+                let reason = format!("{lead} {} is a symbolic link\n", link.display());
+                (PathBuf::from(format!("{}/", link.display())), reason)
             }
             _ => {
                 git(&lane, &root, &["add", "held/quint.argv"]);
@@ -376,6 +380,23 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
     assert_eq!(calls(&lane), "judge\n");
     assert!(absent(&evidence.join("failure.txt")));
     assert_eq!(lane.read("evidence/exit.txt"), "0\n");
+    let link = lane.path("link");
+    symlink(&evidence, &link).expect("the link is made");
+    for ending in ["/", "/."] {
+        let mut command = quint(&lane, &root, &["quint", "join"]);
+        command.env("EVIDENCE", format!("{}{ending}", link.display()));
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{ending}: {}", shown(&step));
+        assert_eq!(calls(&lane), "judge\n", "{ending}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!(
+                "the Quint join reads EVIDENCE as it is named, and {} is a symbolic link\n",
+                link.display()
+            ),
+            "{ending}"
+        );
+    }
 }
 
 #[test]
