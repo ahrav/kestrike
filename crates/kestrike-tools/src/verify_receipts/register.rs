@@ -11,6 +11,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use super::fault::Fault;
 use super::shared::{
     NUMBER_BYTES, READ_DEPTH, bounded_read, depth, longest_number, spelled, system,
 };
@@ -226,10 +227,6 @@ fn names(directory: &File) -> io::Result<Vec<CString>> {
     Ok(names)
 }
 
-fn quoted(name: &OsStr) -> String {
-    python::repr_3_9(&Value::String(Text::from_os(name)))
-}
-
 /// `open_directory` opens the directory `name`. It resolves relative names from `parent` when
 /// supplied and from the working directory otherwise. It reports a link to `refuse` under `record`
 /// with `LINK`. If the status read or the open fails, it reports the failure under `record` with
@@ -251,7 +248,7 @@ fn open_directory(
         Ok(None) => refuse(record.into(), LINK.into()),
         Err(error) => refuse(
             record.into(),
-            text!(UNLISTED, system(&error, Some(&quoted(name)))),
+            text!(UNLISTED, Fault::system(Path::new(name), &error).reason()),
         ),
     }
     None
@@ -262,9 +259,9 @@ fn open_directory(
 /// text with [`strict_json`]. `object_of` returns `Ok(None)` for a parsed JSON value of any type
 /// other than object.
 fn object_of(directory: &File, name: &CStr) -> Result<Option<Object>, String> {
-    let shown = || quoted(OsStr::from_bytes(name.to_bytes()));
+    let named = Path::new(OsStr::from_bytes(name.to_bytes()));
     let file = open_at(Some(directory), name, libc::O_NONBLOCK)
-        .map_err(|error| system(&error, Some(&shown())))?;
+        .map_err(|error| Fault::system(named, &error).reason().to_string())?;
     let bytes = bounded_read(file, REGISTER_BYTES).map_err(|unread| unread.to_string())?;
     let text = str::from_utf8(&bytes).map_err(|error| error.to_string())?;
     Ok(match strict_json(text)? {
@@ -300,8 +297,8 @@ fn read_register(directory: &File, prefix: &str, refuse: &mut Sink<'_>) -> (File
         let kind = match kind_at(Some(directory), &name) {
             Ok(kind) => kind,
             Err(error) => {
-                let shown = quoted(OsStr::from_bytes(name.to_bytes()));
-                let reason = text!("cannot be read: ", system(&error, Some(&shown)));
+                let named = Path::new(OsStr::from_bytes(name.to_bytes()));
+                let reason = text!("cannot be read: ", Fault::system(named, &error).reason());
                 refuse(record, reason);
                 continue;
             }

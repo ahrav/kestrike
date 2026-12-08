@@ -1,0 +1,476 @@
+//! A `cfg` on the way to a test decides the architectures whose build compiles it. Each kind of
+//! fault names its cause. Module traversal reports a fault when the path reaches depth 128 or the
+//! scope count exceeds the supplied limit.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Write};
+use std::process::Stdio;
+
+use super::fault::Fault;
+use super::lane::{
+    Arch, LANE_VALUES, LaneRoot, attributes_hold, cfg_holds, lane_values, no_scope, unweighed,
+};
+use crate::environ::Environ;
+use crate::paths::tests::Scratch;
+use crate::process::spawned;
+
+fn written(scratch: &Scratch, files: &[(&str, &[u8])]) {
+    for (name, bytes) in files {
+        let mut file = File::create_new(scratch.0.join(name)).unwrap();
+        file.write_all(bytes).unwrap();
+    }
+}
+
+fn told(fault: &Fault) -> (&str, &str) {
+    (fault.class(), fault.reason().to_str().unwrap())
+}
+
+fn both<T>(answer: impl Fn(Arch) -> Result<T, Fault>) -> (T, T) {
+    let [x86_64, aarch64] = Arch::LANE.map(|arch| answer(arch).unwrap());
+    (x86_64, aarch64)
+}
+
+#[test]
+fn a_cfg_predicate_is_read_under_the_lane_s_tables_and_any_other_name_is_refused() {
+    let held = [
+        (
+            "all(test, debug_assertions, not(miri), not(loom))",
+            (true, true),
+        ),
+        ("target_os = \"macos\"", (false, false)),
+        ("target_has_atomic = \"128\"", (false, true)),
+        ("any(miri, target_arch = \"x86_64\")", (true, false)),
+        ("all(target_pointer_width = \"64\", r#test,)", (true, true)),
+    ];
+    for (predicate, expected) in held {
+        assert_eq!(
+            both(|arch| cfg_holds(predicate, arch)),
+            expected,
+            "{predicate}"
+        );
+    }
+    let refused = [
+        (
+            "any(test, kani)",
+            "ValueError",
+            "cfg(any(test, kani)) names kani, which the workspace lane's build declares no value for",
+        ),
+        (
+            "feature  =  \"wide\"",
+            "ValueError",
+            "cfg(feature  =  \"wide\") names feature, which the workspace lane's build declares no value for",
+        ),
+        (
+            "target_os",
+            "ValueError",
+            "cfg(target_os) names target_os, which the workspace lane's build declares no value for",
+        ),
+        (
+            "all(test  miri)",
+            "Unparsed",
+            "cfg(all(test miri)) does not parse",
+        ),
+        ("", "Unparsed", "cfg() does not parse"),
+    ];
+    for (predicate, class, reason) in refused {
+        let fault = cfg_holds(predicate, Arch::Aarch64).unwrap_err();
+        assert_eq!(told(&fault), (class, reason));
+        assert!(unweighed(&fault) && !no_scope(&fault));
+    }
+    let deep = format!("{}test{}", "not(".repeat(65), ")".repeat(65));
+    let fault = cfg_holds(&deep, Arch::X86_64).unwrap_err();
+    assert_eq!(fault.class(), "ValueError");
+    let reason = fault.reason().to_str().unwrap();
+    assert!(reason.ends_with(" nests deeper than 64 parentheses"));
+}
+
+#[test]
+fn an_attribute_that_is_no_cfg_and_names_the_architecture_or_applies_a_cfg_is_refused() {
+    let holds = |text: &str| both(|arch| attributes_hold(text, arch));
+    assert_eq!(holds("#[test]\n#[allow(dead_code)]\n"), (true, true));
+    assert_eq!(
+        holds("#[cfg(test)]\n#[cfg(any(miri, target_arch = \"aarch64\"))]\n"),
+        (false, true)
+    );
+    assert_eq!(holds("#![cfg( not ( test ) )]"), (false, false));
+    let refused = [
+        (
+            "#[cfg_attr(test,\n  cfg(target_os = \"linux\"))]\n#[test]\n",
+            "an attribute that is no cfg applies one: #[cfg_attr(test, cfg(target_os = \"linux\"))] #[test]",
+        ),
+        (
+            "#[cfg(test)]\n#[doc = \"target_arch\"]\n",
+            "an attribute that is no cfg names target_arch: #[cfg(test)] #[doc = \"target_arch\"]",
+        ),
+        (
+            "#[cfg(kani)]\n#[cfg_attr(a, cfg(b))]",
+            "cfg(kani) names kani, which the workspace lane's build declares no value for",
+        ),
+        ("#[cfg(all(test)", "cfg(all(test) does not parse"),
+        ("#[cfg(", "cfg() does not parse"),
+    ];
+    for (text, reason) in refused {
+        let fault = attributes_hold(text, Arch::X86_64).unwrap_err();
+        assert_eq!(told(&fault).1, reason, "{text}");
+        assert!(unweighed(&fault));
+    }
+    // The scanner skips the `cfg(` inside the quoted value and the `cfg(` inside `precfg()`:
+    // the preceding `e` prevents a word boundary.
+    assert_eq!(
+        holds("#[cfg(any(test, target_os = \"#[cfg(test)\"))] precfg()"),
+        (true, true)
+    );
+}
+
+const ROOT: &str = "\
+#[cfg(all(test, target_os = \"linux\", any(miri, not(target_arch = \"aarch64\"))))]
+mod scripted;
+mod inner;
+#[cfg(all(test, target_arch = \"x86_64\"))]
+mod twice;
+#[cfg(all(test, target_arch = \"aarch64\"))]
+mod twice;
+mod ghost;
+#[path = \"scripted.rs\"]
+mod split;
+#[path = \"inner.rs\"]
+mod split;
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = \"aarch64\")]
+    #[test]
+    fn gated() {}
+    #[test]
+    fn free() {}
+    impl Shape {
+        fn method(&self) {
+            #![cfg(target_arch = \"aarch64\")]
+        }
+        fn free(&self) {}
+        fn method_alone(&self) {}
+    }
+    mod deeper {
+        #![cfg(target_arch = \"x86_64\")]
+
+        #[test]
+        fn held() {}
+    }
+    #[cfg(feature = \"wide\")]
+    #[test]
+    fn wide() {}
+    #[cfg_attr(test, cfg(target_arch = \"x86_64\"))]
+    #[test]
+    fn applied() {}
+}
+";
+
+fn planted(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    written(
+        &scratch,
+        &[
+            ("scripted.rs", b"#[test]\nfn held() {}\n"),
+            (
+                "inner.rs",
+                b"#![cfg(not(target_arch = \"x86_64\"))]\n\n#[test]\nfn held() {}\n",
+            ),
+            ("twice.rs", b"#[test]\nfn held() {}\n"),
+        ],
+    );
+    scratch
+}
+
+#[test]
+fn a_cfg_on_the_way_to_a_test_keeps_it_from_the_architecture_it_excludes() {
+    let scratch = planted("lane-way");
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(ROOT, &scratch.0, &source);
+    let compiled = [
+        ("scripted::held", false, (true, false)),
+        ("inner::held", false, (false, true)),
+        ("twice::held", false, (true, true)),
+        ("tests::gated", false, (false, true)),
+        ("tests::free", false, (true, true)),
+        ("tests::deeper::held", false, (true, false)),
+        ("tests::deeper", true, (true, false)),
+        ("inner", true, (false, true)),
+        ("tests", true, (true, true)),
+    ];
+    for (test, module, expected) in compiled {
+        let answer = both(|arch| root.lane_compiles(test, arch, module));
+        assert_eq!(answer, expected, "{test}");
+    }
+}
+
+#[test]
+fn a_name_no_scope_declares_and_a_cfg_no_table_weighs_are_two_kinds_of_fault() {
+    let scratch = planted("lane-kinds");
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(ROOT, &scratch.0, &source);
+    let scopeless = [
+        (
+            "ghost::held",
+            false,
+            "the module path 'ghost' resolves to 0 module scopes",
+        ),
+        (
+            "split::held",
+            false,
+            "the module path 'split' resolves to 2 module scopes",
+        ),
+        (
+            "tests::absent",
+            false,
+            "tests declares no fn absent for tests::absent",
+        ),
+        (
+            "tests::method_alone",
+            false,
+            "tests declares no fn method_alone for tests::method_alone",
+        ),
+        (
+            "nowhere::held",
+            false,
+            "the crate root declares no mod nowhere for nowhere::held",
+        ),
+        (
+            "tests::free",
+            true,
+            "tests declares no mod free for tests::free",
+        ),
+        ("", false, "the crate root declares no fn  for "),
+    ];
+    for (test, module, reason) in scopeless {
+        let fault = root.lane_compiles(test, Arch::Aarch64, module).unwrap_err();
+        assert_eq!(told(&fault).1, reason, "{test}");
+        assert!(no_scope(&fault) && !unweighed(&fault), "{test}");
+    }
+    let unweighable = [
+        (
+            "tests::wide",
+            "cfg(feature = \"wide\") names feature, which the workspace lane's build declares no value for",
+        ),
+        (
+            "tests::applied",
+            "an attribute that is no cfg names target_arch: #[cfg_attr(test, cfg(target_arch = \"x86_64\"))] #[test]",
+        ),
+    ];
+    for (test, reason) in unweighable {
+        let fault = root.lane_compiles(test, Arch::X86_64, false).unwrap_err();
+        assert_eq!(told(&fault).1, reason, "{test}");
+        assert!(unweighed(&fault) && !no_scope(&fault), "{test}");
+    }
+}
+
+const LISTED: &str = "\
+mod alpha {
+    mod empty {}
+    #[cfg(any())]
+    #[test]
+    fn never() {}
+    fn helper() {}
+    #[cfg(feature = \"wide\")]
+    #[test]
+    fn wide() {}
+    #[cfg(target_arch = \"aarch64\")]
+    #[test]
+    fn arm() {}
+    mod nested;
+    #[test]
+    fn late() {}
+}
+#[cfg(target_arch = \"x86_64\")]
+mod gated {
+    #[test]
+    fn only() {}
+}
+mod bare {
+    macro_tests! { fn generated() {} }
+}
+mod below {
+    mod nested;
+}
+";
+
+#[test]
+fn a_witness_is_the_first_test_the_build_compiles_and_a_listing_names_each_once() {
+    let scratch = Scratch::new("lane-listing");
+    std::fs::create_dir(scratch.0.join("alpha")).unwrap();
+    std::fs::create_dir(scratch.0.join("below")).unwrap();
+    written(
+        &scratch,
+        &[
+            ("alpha/nested.rs", b"#[test]\nfn deep() {}\n"),
+            ("below/nested.rs", b"#[test]\nfn deep() {}\n"),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(LISTED, &scratch.0, &source);
+    let name = |test: &str| Some(test.to_owned());
+    let witness = |module: &str| both(|arch| root.lane_witness(module, arch));
+    assert_eq!(witness("alpha"), (name("alpha::late"), name("alpha::arm")));
+    assert_eq!(witness("gated"), (name("gated::only"), None));
+    let deep = name("below::nested::deep");
+    assert_eq!(witness("below"), (deep.clone(), deep));
+    assert_eq!(witness("bare"), (None, None));
+    assert_eq!(witness("absent"), (None, None));
+    let tests = ["alpha::late", "gated::only", "alpha::arm"];
+    let modules = ["alpha", "gated", "bare"];
+    let listing = |tests: &[&str], modules: &[&str], unbuilt: &[&str], arch| {
+        root.lane_listing(tests, modules, unbuilt, arch)
+    };
+    assert_eq!(
+        listing(&tests, &modules, &[], Arch::X86_64).unwrap(),
+        ["alpha::late", "gated::only"]
+    );
+    assert_eq!(
+        listing(&tests, &modules, &["gated"], Arch::Aarch64).unwrap(),
+        ["alpha::late", "alpha::arm"]
+    );
+    assert_eq!(
+        listing(&[], &["below"], &["gated", "alpha"], Arch::X86_64).unwrap(),
+        ["below::nested::deep", "gated::only", "alpha::late"]
+    );
+    let fault = listing(&tests, &modules, &["bare"], Arch::Aarch64).unwrap_err();
+    assert!(unweighed(&fault));
+    assert_eq!(
+        told(&fault).1,
+        "the build for aarch64 compiles the module bare, declared unbuilt for it, and the reader finds no test under it: gate the module, since a test a macro declares is not read"
+    );
+    let ignored = ["alpha::arm", "alpha::late", "gated::only"];
+    assert_eq!(
+        both(|arch| root.lane_ignores(&ignored, arch)),
+        (
+            vec!["alpha::late".to_owned(), "gated::only".to_owned()],
+            vec!["alpha::arm".to_owned(), "alpha::late".to_owned()]
+        )
+    );
+    let fault = root
+        .lane_ignores(&["alpha::missing"], Arch::X86_64)
+        .unwrap_err();
+    assert!(no_scope(&fault));
+    let fault = listing(&["alpha::wide"], &[], &[], Arch::X86_64).unwrap_err();
+    assert!(unweighed(&fault));
+}
+
+#[test]
+fn a_module_file_the_walk_cannot_read_is_a_fault_of_neither_kind() {
+    let scratch = Scratch::new("lane-faults");
+    written(
+        &scratch,
+        &[
+            ("broken.rs", b"#[test]\nfn held() {}\n\xff\xfe"),
+            (
+                "open.rs",
+                b"fn early() {}\n/* never closes\n#[test]\nfn hidden() {}\n",
+            ),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new("mod broken;\nmod open;\n", &scratch.0, &source);
+    let neither = |fault: &Fault| !unweighed(fault) && !no_scope(fault);
+    let fault = root
+        .lane_compiles("broken::held", Arch::X86_64, false)
+        .unwrap_err();
+    assert!(neither(&fault), "{fault}");
+    let reason = fault.reason().to_str().unwrap();
+    assert!(reason.contains("broken.rs"), "{fault}");
+    let fault = root.lane_witness("broken", Arch::X86_64).unwrap_err();
+    assert!(neither(&fault), "{fault}");
+    for read in [
+        root.lane_compiles("open::hidden", Arch::Aarch64, false)
+            .map(|_| ()),
+        root.lane_witness("open", Arch::Aarch64).map(|_| ()),
+        root.lane_listing(&[], &["open"], &[], Arch::Aarch64)
+            .map(|_| ()),
+    ] {
+        let fault = read.unwrap_err();
+        assert_eq!(
+            told(&fault),
+            ("Crash", "open:2 opens a block comment that never closes")
+        );
+    }
+}
+
+#[test]
+fn a_module_tree_that_includes_itself_ends_at_a_bound() {
+    let scratch = Scratch::new("lane-bounds");
+    written(
+        &scratch,
+        &[
+            ("chain.rs", b"#[path = \"chain.rs\"]\nmod chain;\n"),
+            (
+                "fork.rs",
+                b"#[path = \"fork.rs\"]\nmod left;\n#[path = \"fork.rs\"]\nmod right;\n",
+            ),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new("mod chain;\nmod fork;\n", &scratch.0, &source);
+    let fault = root.lane_witness("chain", Arch::X86_64).unwrap_err();
+    assert!(!unweighed(&fault) && !no_scope(&fault), "{fault}");
+    let reason = fault.reason().to_str().unwrap();
+    assert!(
+        reason.contains("module path reaches the depth limit of 128"),
+        "{reason}"
+    );
+    let fault = root.witness_within("fork", Arch::X86_64, 7).unwrap_err();
+    assert_eq!(
+        told(&fault),
+        ("Crash", "the module fork holds more than 7 module scopes")
+    );
+    let nested = LaneRoot::new("mod a {\nmod b {\nmod c {}\n}\n}\n", &scratch.0, &source);
+    assert_eq!(nested.witness_within("a", Arch::X86_64, 4).unwrap(), None);
+    assert!(nested.witness_within("a", Arch::X86_64, 3).is_err());
+}
+
+/// The case prints one line and returns where `PATH` holds no `rustc`.
+#[test]
+fn the_lane_values_are_the_ones_rustc_prints_for_each_architecture() {
+    let environ: Environ = std::env::vars_os().collect();
+    for arch in Arch::LANE {
+        let target = format!("{}-unknown-linux-gnu", arch.name());
+        let started = spawned(OsStr::new("rustc"), &environ, &mut |command| {
+            command
+                .args(["--print", "cfg", "--target", &target])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            Ok(())
+        });
+        let child = match started {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                println!("PATH holds no rustc: the lane values are not compared");
+                return;
+            }
+            started => started.expect("rustc starts"),
+        };
+        let output = child.wait_with_output().expect("rustc ends");
+        let printed = String::from_utf8(output.stdout).expect("rustc prints UTF-8");
+        assert!(
+            output.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let values = |key: &str| -> BTreeSet<&str> {
+            printed
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .filter(|(name, _)| *name == key)
+                .map(|(_, value)| value.trim_matches('"'))
+                .collect()
+        };
+        assert_eq!(
+            values("target_arch"),
+            BTreeSet::from([arch.name()]),
+            "{target}"
+        );
+        for (key, _) in LANE_VALUES {
+            let held: BTreeSet<&str> = lane_values(key, arch).unwrap().into_iter().collect();
+            assert_eq!(held, values(key), "{target}: {key}");
+        }
+    }
+    assert!(lane_values("target_arch", Arch::X86_64).is_none());
+}
