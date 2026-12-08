@@ -6,15 +6,11 @@ use super::*;
 use crate::json::{Integer, Value};
 use crate::quint_check::case_tests::{array, object, pairs, text, texts};
 use crate::quint_check::recorded_tests;
-use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("runs_recorded.json");
 
-static SCRIPT_BLOB: LazyLock<String> =
-    LazyLock::new(|| blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py")));
-
 static VALUES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
-    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "values")
+    recorded_tests::rows(DOCUMENT, "values")
         .unwrap()
         .iter()
         .map(|row| {
@@ -34,7 +30,7 @@ static VALUES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
 });
 
 static RECORDED_RUNS: LazyLock<Vec<(String, Vec<String>, String)>> = LazyLock::new(|| {
-    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "runs")
+    recorded_tests::rows(DOCUMENT, "runs")
         .unwrap()
         .iter()
         .map(|row| {
