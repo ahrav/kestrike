@@ -12,14 +12,17 @@
 mod day;
 mod fleet_scenarios;
 mod input;
+mod lane;
 mod listing;
 mod pattern;
 mod registry;
+mod report;
 mod summaries;
 
 pub use day::Day;
 pub use fleet_scenarios::judge_fleet_scenarios;
 pub use input::{READ_BYTES, read};
+pub use lane::{members_of, selection_of};
 pub use listing::parse_listing;
 pub use pattern::{
     GrammarRefusal, Group, MAX_COUNT, MAX_COUNT_DIGITS, MAX_NESTING, MAX_STEPS, Match, Pattern,
@@ -28,6 +31,9 @@ pub use pattern::{
 pub use registry::{
     CLASSES, Key, MAX_QUARANTINE_DAYS, MAX_REGISTRY_DEPTH, QUARANTINE_FIELDS, Registry, Row,
     judge_registry, load_registry, policy_gaps,
+};
+pub use report::{
+    CREDITED, Identities, Identity, Listing, Reported, ZERO_SELECTION, count, identity_of,
 };
 pub use summaries::{
     EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,
