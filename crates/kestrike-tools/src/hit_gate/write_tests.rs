@@ -241,7 +241,7 @@ fn call(row: &Object, watch: &[&str]) -> Called {
     printable(&top);
     build(&top, member(row, "steps"));
     let before = tree(&top);
-    let mut watches: Vec<_> = watch.iter().map(|dir| Opens::of(&top.join(dir))).collect();
+    let mut watches: Vec<_> = watch.iter().map(|dir| Opens::own(&top.join(dir))).collect();
     let argument = placed(text(member(row, "argument")).expect("an argument"), &top)
         .to_os()
         .expect("the argument encodes");
@@ -273,7 +273,7 @@ fn call(row: &Object, watch: &[&str]) -> Called {
         std::env::current_dir().expect("the caller's directory reads"),
         cwd_before
     );
-    let opened = watches.iter_mut().flat_map(Opens::opened).collect();
+    let opened = watches.iter_mut().flat_map(Opens::present).collect();
     let after = tree(&top);
     Called {
         scratch,
@@ -386,7 +386,14 @@ fn creates(name: &str) {
 /// receipt at a path without the step.
 #[test]
 fn a_receipt_whose_path_holds_a_parent_step_is_refused_before_anything_is_created() {
-    let watch = ["tree/actual/reports", "tree/reports"];
+    let watch = [
+        ".",
+        "tree",
+        "tree/actual",
+        "tree/actual/child",
+        "tree/actual/reports",
+        "tree/reports",
+    ];
     for name in [
         "parent_step_absolute_through_link",
         "parent_step_relative_through_link",
