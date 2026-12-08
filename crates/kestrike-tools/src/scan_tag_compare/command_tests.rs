@@ -456,6 +456,31 @@ fn derive_refuses_an_unreadable_committed_input_and_faults_on_extents_that_are_n
 }
 
 #[test]
+fn select_prints_the_executable_path_as_its_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("tag-select-bytes");
+    let executable = scratch.0.join(OsStr::from_bytes(b"test-\xff"));
+    fs::write(&executable, "").unwrap();
+    let quoted = json::text(&Value::String(crate::text::Text::from_os(
+        executable.as_os_str(),
+    )));
+    let messages = scratch.0.join("build.json");
+    fs::write(
+        &messages,
+        format!(
+            r#"{{"reason":"compiler-artifact","executable":{quoted},"profile":{{"test":true}},"target":{{"name":"kestrike","kind":["lib"]}}}}"#
+        ),
+    )
+    .unwrap();
+    let args: Vec<OsString> = vec!["select".into(), "--cargo-json".into(), messages.into()];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = command(&checkout(), &args, &environ(&[]), &mut out, &mut err);
+    let mut expected = executable.as_os_str().as_bytes().to_vec();
+    expected.push(b'\n');
+    assert_eq!((code, out, err), (0, expected, Vec::new()));
+}
+
+#[test]
 fn callers_gaps_prints_the_gaps_for_the_names_given() {
     let scratch = Scratch::new("tag-gaps");
     let evidence = scratch.0.join("evidence");
