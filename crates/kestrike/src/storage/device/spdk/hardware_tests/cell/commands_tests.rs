@@ -8024,7 +8024,13 @@ fn confirmed_in_child_behind(
     behind: impl FnOnce(&Path),
 ) -> Option<(String, String, String)> {
     use std::io::{Read, Seek};
-    if std::env::var_os(DIGEST_LAUNCH).is_some() {
+    if let Some(marker) = std::env::var_os(DIGEST_LAUNCH) {
+        let root = Path::new(&marker);
+        match root.is_absolute().then(|| root.symlink_metadata()) {
+            Some(Ok(meta)) if meta.is_dir() => {}
+            Some(Err(why)) => panic!("{DIGEST_LAUNCH}: inspect scratch directory {root:?}: {why}"),
+            _ => panic!("{DIGEST_LAUNCH}: expected an absolute scratch directory, got {root:?}"),
+        }
         let ended = digest_child_ended(loaded, &|| ());
         super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &ended).unwrap();
         return None;
@@ -8038,7 +8044,7 @@ fn confirmed_in_child_behind(
     let (status, out) = child_read(
         case,
         |child| {
-            child.env(DIGEST_LAUNCH, "1").stderr(err);
+            child.env(DIGEST_LAUNCH, scratch.path()).stderr(err);
         },
         true,
     );

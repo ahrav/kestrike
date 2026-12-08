@@ -277,6 +277,40 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
 }
 
 #[test]
+fn a_digest_case_refuses_a_stale_child_marker_before_reporting_a_result() {
+    use super::commands_tests::{CHILD_LIMIT_S, DIGEST_LAUNCH, ENDED, lines_of};
+
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let missing = scratch.path().join("absent");
+    let rows = [
+        (
+            OsStr::new("stale"),
+            "expected an absolute scratch directory",
+        ),
+        (missing.as_os_str(), "inspect scratch directory"),
+    ];
+    for id in [DIGEST_MISMATCH, DIGEST_MATCH, DIGEST_HELD] {
+        for (marker, reason) in rows {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", id, "--test-threads=1"])
+                .env(DIGEST_LAUNCH, marker)
+                .stderr(Stdio::null());
+            let mut clock = super::measure::clock_us;
+            let limit = clock()
+                .unwrap()
+                .checked_add(CHILD_LIMIT_S * 1_000_000)
+                .unwrap();
+            let (status, out) = super::units::ran(id, child, true, (&mut clock, limit)).unwrap();
+            assert!(!status.success(), "{id} accepted {marker:?}:\n{out}");
+            assert!(out.contains(&format!("{DIGEST_LAUNCH}: {reason}")), "{out}");
+            assert!(lines_of(&out, ENDED).is_empty(), "{out}");
+        }
+    }
+}
+
+#[test]
 fn a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself() {
     if !ignored(libc::SIGCHLD) {
         return;
