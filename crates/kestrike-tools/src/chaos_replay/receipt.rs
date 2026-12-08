@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+use crate::chaos_contract::tools::judge_tool;
 use crate::environ;
 use crate::json::{self, Value};
 use crate::ownership::PathError;
@@ -109,6 +110,8 @@ fn get<'a>(value: &'a Value, name: &str) -> Result<Option<&'a Value>, Text> {
         )),
     }
 }
+
+const IMAGE: &str = "/proc/self/exe";
 
 pub(super) struct Judging<'a> {
     pub(super) top: &'a Top,
@@ -391,6 +394,14 @@ pub(super) fn replay(
     let [tool, word] = words.as_slice() else {
         return Err(text!("the judge ", judge.repr(), " is not two words").into());
     };
+    if judging.program == Path::new(IMAGE) && !judge_tool(tool) {
+        return Err(text!(
+            "the judge ",
+            judge.repr(),
+            " names no judge tool of this binary"
+        )
+        .into());
+    }
     judging.top.stands().map_err(Failed::Scratch)?;
     judging
         .top

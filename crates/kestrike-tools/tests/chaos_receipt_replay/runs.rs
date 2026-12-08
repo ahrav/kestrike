@@ -14,7 +14,8 @@ fn place(tree: &Tree) -> PathBuf {
 
 /// A ledger judge whose first word names a tool of the binary starts that binary's judge when the
 /// replay's `argv[0]` is the binary's own path: the receipt records the tool's name as its command.
-/// The control arm names a judge word that no tool holds, and the binary refuses it.
+/// The control arm names a judge word that no judge tool holds, and the replay refuses it before it
+/// starts a judge.
 #[test]
 fn a_judge_word_that_names_a_tool_starts_the_binary_s_own_judge() {
     for (word, written) in [
@@ -48,8 +49,7 @@ fn a_judge_word_that_names_a_tool_starts_the_binary_s_own_judge() {
             );
         } else {
             assert!(
-                run.stdout
-                    .contains("has no receipt of its judge to compare with"),
+                run.stdout.contains("names no judge tool of this binary"),
                 "{}",
                 run.stdout
             );
