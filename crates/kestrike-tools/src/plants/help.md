@@ -46,32 +46,44 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
 1. checks with `git apply --check --index` that the patch applies; one that
    Git refuses (exit 1) is `does not apply` and no miss, and a check that
    fails otherwise leaves no verdict;
-2. reruns the plant's `proof` with `scripts/reproduce-test.py --package
-   kestrike --target lib --test PROOF --attempts 1` of the head, with the
+2. reruns the plant's `proof` with the tool `reproduce-test
+   --package=kestrike --target=lib --attempts=1 --test PROOF
+   --artifacts=<work>/proof/artifacts/<label>` of the running image, which
+   the run starts as `/proc/self/exe` with the proof's worktree as its top
+   and its working directory, with the
    record's `target` in the place of `lib` where it holds one, once on
    the head and once on the plant, in one more worktree of the head under
    `<work>/proof/` with the run's `Cargo.lock`, which Cargo resolves from
    (`CARGO_RESOLVER_LOCKFILE_PATH`) and which the run writes there or, where
    the head tracks a regular `Cargo.lock` of exactly those bytes that the
    run can read, leaves as it stands, and with a Cargo target directory of
-   its own.
-   Both reruns run the head's `reproduce-test.py` and `select-tests.py` from
-   copies under `<work>/proof/scripts/`, outside the tree a patch changes.
-   Each rerun starts the copy of the helper by its name with the first
-   `python3` on `PATH`; a run in which no patch applies starts none. The
+   its own. `--test` and the proof stay two words, so `reproduce-test` reads
+   a proof that reads as an option as an option and ends that rerun with its
+   usage and exit 2 before it starts Cargo; this tool then records no verdict
+   for the plant.
+   Both reruns start the image that runs this tool, so a patch of the tree
+   that changes a source of the tools crate or the launcher leaves the
+   `reproduce-test` they start as it is; Cargo builds the proof's test from
+   the tree each rerun runs in. `reproduce-test` gives Cargo `--locked`, so
+   a rerun in a tree that holds the run's `Cargo.lock` where that lock does
+   not satisfy the tree's manifests ends as rejected input, exit 2; a tree
+   without the run's lock is the run's own check, below. A run in which no patch applies starts
+   no rerun. The
    run first reruns on the head the proof of each plant whose patch applies,
    then applies each such plant there in turn, reruns its proof and resets
    the tree. A rerun counts when the tree still holds a regular `Cargo.lock`
    of the run's bytes after it and the last line of its output, once white
    space is stripped from both ends of the whole output, opens with the
    verdict text this tool holds for its exit of 0 or 1, `not reproduced` or
-   `reproduced`, whatever text the head's helper gives that exit. A plant
+   `reproduced`, the words `reproduce-test` prints for those exits. A plant
    whose proof's reruns both count, and do not exit 0
    on the head and 1 on the plant, is `not live`: `n` does not count it. Any
    other ending leaves the plant with no verdict: a build failure (3), a
    crash (4), a watchdog expiry (6), a rejected test ID (2), an exit of 0 or
-   1 without its verdict line, a changed or missing `Cargo.lock`, a patch
-   that changes a `Cargo.lock` the head tracks, or a helper
+   1 without its verdict line, any other exit (a fault or argument
+   error of `reproduce-test`, 2, its panic, 101, and a verdict it cannot
+   write, 120, among them), a changed or missing `Cargo.lock`, a patch
+   that changes a `Cargo.lock` the head tracks, or a rerun
    that cannot start or prints no UTF-8 text. The lockfile is checked after a
    rerun whose output is UTF-8 text; a rerun that prints no UTF-8 text gets
    that no verdict before the check, so the next rerun on the head still
@@ -79,7 +91,7 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    left without the run's `Cargo.lock` gets the no verdict of a patch that
    changes it, and its own rerun is skipped. A build failure on the head
    gives every proof of the same target not yet rerun there that reason. A setup of the proof's
-   worktree or of the helper's copies that fails, an apply or a reset there
+   worktree that fails, an apply or a reset there
    that fails, or a rerun whose check finds the `Cargo.lock` changed, leaves that plant
    and every later one with no verdict; a `Cargo.lock` that already stands in
    the worktree and is no regular file of the run's bytes that the run can
@@ -187,7 +199,7 @@ that judged the run, and the plants `--plant` selected (null for the whole
 store). A run with `--plant` writes a score over the selected plants alone.
 For each plant it holds `id`, `row`, `fix`, `files` and `proof` from its
 record, and `target` where the record holds one, the result and its reason, the proof's exits on the head and on the
-plant (`proof_exits`), where the helper's record of each of those two reruns
+plant (`proof_exits`), where the record `reproduce-test` left of each of those two reruns
 stands (`proof_logs`), the planted commit and tree, the archive's
 build digest, the campaign, the profiles, the counts, each profile's runs,
 `next`, run range, passes and suspects, the root's control and history
@@ -219,6 +231,12 @@ credits and what a credit does not hold. The lane `plants` of
 from the record `proof_logs` names and refuses a score whose `proof_exits`
 that record does not state; it credits a run that writes false records, since
 the run writes the records' names and digests too.
+
+Where the first argument is the word `roots`, the tool prints the root Cargo
+names for each test target of one crate of a tree and starts no run:
+`plant-runner roots --help` gives its arguments, the form of its line and its
+exits. `plants-due` of `scripts/rust-lane.sh` calls it for the checkout and
+for the merge base's tree.
 
 Exit 0: every plant is caught or missed and every miss has its cause. Exit 1:
 a miss has no `miss_cause`. Exit 3: no miss lacks its cause, and a plant has
@@ -253,7 +271,11 @@ worktrees, names on standard error each one it could not remove or could not
 list, and exits 128 plus the signal number without a score. A signal that
 lands once the run has begun to write its score ends nothing: the run
 finishes with its score and its own exit. A signal the run inherited as
-ignored stays ignored. A Git command that runs when the signal arrives gets
+ignored stays ignored, and a proof rerun, which leads a session of its own,
+starts with SIGINT and SIGTERM at their default actions, so the SIGTERM the
+run sends it stops it whatever the run inherited, and the rerun's Cargo and
+test start with SIGINT at its default action, as under the script; SIGHUP
+stays as inherited. A Git command that runs when the signal arrives gets
 SIGKILL and a wait of at most 10 s; a worktree add, a child's start,
 the removals of the proof's worktree and of an
 archive's target directory, and the cleanup each run whole first. A progress
