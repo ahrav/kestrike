@@ -13,11 +13,10 @@
 //! past the soft file size limit ends the process, and a receipt created by then stays on file.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsFd as _;
-use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::fixtures::close;
@@ -27,7 +26,7 @@ use crate::python;
 use crate::text::text;
 
 use super::evidence::{Evidence, STATUS_FRAME};
-use super::read::{class_of, entry_of};
+use super::read::{class_of, created_under, removed_under};
 use super::receipt::{Judged, KEY, LIBRARY, Start, receipt_for, receipt_place, stamp_now};
 use super::values::{cut, fault, held, named, object, quoted, shown, string};
 use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, Verdict, parse, read_regular};
@@ -396,18 +395,13 @@ pub(super) fn ascii(text: &Text) -> String {
     out
 }
 
-/// `filed` creates the receipt `name` in `folder` exclusively, records the created path in `created`,
+/// `filed` resolves a relative `name` from `folder` and an absolute `name` from the root. After
+/// exclusive creation, `filed` sets `*created` to `true`,
 /// writes `text` followed by a line feed and closes the file. If both operations fail, `filed` returns
 /// the write error.
-fn filed(folder: &File, name: &OsStr, text: &str, created: &mut Option<PathBuf>) -> io::Result<()> {
-    let path = entry_of(folder.as_fd()).join(name);
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .mode(0o644)
-        .open(&path)?;
-    *created = Some(path);
+fn filed(folder: &File, name: &OsStr, text: &str, created: &mut bool) -> io::Result<()> {
+    let mut file = created_under(folder.as_fd(), name)?;
+    *created = true;
     let written = file.write_all(format!("{text}\n").as_bytes());
     let closed = close(file);
     written.and(closed)
@@ -562,7 +556,7 @@ fn judge_hashed(
         }
         json::indented_by_nonfinite(&Value::Object(receipt), 2)
     });
-    let mut created: Option<PathBuf> = None;
+    let mut created = false;
     let filed = match folder.as_ref().zip(receipt.as_deref()) {
         Some(_) if matches!(rehashed, Some(Err(_))) => Ok(()),
         Some(((folder, name), text)) => filed(folder, name, text, &mut created),
@@ -586,8 +580,8 @@ fn judge_hashed(
         }
     };
     if let Err(class) = reported {
-        if let Some(path) = created {
-            let _ = fs::remove_file(path);
+        if let Some((folder, name)) = folder.as_ref().filter(|_| created) {
+            let _ = removed_under(folder.as_fd(), name);
         }
         warn(text!(row_id, ": cannot report the verdict: ", class));
         return INVALID.exit();

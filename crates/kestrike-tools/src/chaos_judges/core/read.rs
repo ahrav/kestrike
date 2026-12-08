@@ -1,4 +1,4 @@
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _};
@@ -103,16 +103,56 @@ pub(super) fn opened_under(
     name: &Path,
     flags: libc::c_int,
 ) -> io::Result<File> {
-    if name.as_os_str().is_empty() {
+    open_at(directory, name.as_os_str(), libc::O_RDONLY | flags, 0)
+}
+
+/// `created_under` opens a new file for writing. A relative `name` resolves from `directory`; an
+/// absolute `name` resolves from the root. The process umask can restrict the requested permissions
+/// of `0o644`.
+///
+/// # Errors
+///
+/// `created_under` returns `ENOENT` for an empty `name`, `EINVAL` for an embedded NUL byte, and the
+/// `openat` error on failure, including `EEXIST` if the final entry already exists.
+pub(super) fn created_under(directory: BorrowedFd<'_>, name: &OsStr) -> io::Result<File> {
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+    open_at(directory, name, flags, 0o644)
+}
+
+/// `removed_under` resolves a relative `name` from `directory` and an absolute `name` from the root.
+/// If the final entry is a symlink, the function unlinks the symlink itself.
+///
+/// # Errors
+///
+/// `removed_under` returns `EINVAL` if `name` contains a NUL byte; otherwise, it propagates any
+/// `unlinkat` error.
+pub(super) fn removed_under(directory: BorrowedFd<'_>, name: &OsStr) -> io::Result<()> {
+    let name =
+        CString::new(name.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: `directory` is an open descriptor and `name` a NUL-terminated string, both live for
+    // the call.
+    match unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn open_at(
+    directory: BorrowedFd<'_>,
+    name: &OsStr,
+    flags: libc::c_int,
+    mode: libc::c_uint,
+) -> io::Result<File> {
+    if name.is_empty() {
         return Err(io::Error::from_raw_os_error(libc::ENOENT));
     }
-    let name = CString::new(name.as_os_str().as_bytes())
-        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
-    let flags = libc::O_RDONLY | libc::O_CLOEXEC | flags;
+    let name =
+        CString::new(name.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let flags = libc::O_CLOEXEC | flags;
     loop {
         // SAFETY: `directory` is an open descriptor and `name` a NUL-terminated string, both live for
         // the call.
-        let opened = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
+        let opened = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode) };
         if opened >= 0 {
             // SAFETY: `opened` is a new open descriptor that this call alone owns.
             return Ok(unsafe { File::from_raw_fd(opened) });
