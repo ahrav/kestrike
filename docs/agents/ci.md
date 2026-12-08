@@ -942,7 +942,8 @@ when the step's test selection or the nightly pin changes.
   runs under its quota the 32 cases before `safety` took 0.7 to 0.8 times
   their workstation seconds, and `quint/README.md` records the rate `safety`
   reached there. The lane step holds five ten-minute tool-install deadlines, the
-  run deadline, and ten minutes of margin; the job adds the toolchain step and
+  thirty-minute build of the tools binary, the run deadline, and ten minutes of
+  margin; the job adds the toolchain step and
   fifteen minutes. Re-measure on the runner at the lane's first complete run
   and whenever the suite grows, and resize the three limits together. The 407
   cases of the board, mempool, custody, episode, claims, window, watermark,
