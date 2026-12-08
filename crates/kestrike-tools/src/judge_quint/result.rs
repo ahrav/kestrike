@@ -119,7 +119,8 @@ fn mismatch(reason: String) -> Error {
 /// [`finite`] refuses. Invalid UTF-8 in `quint.log` yields [`Error::Value`], and so do a path
 /// containing a NUL and a name of `inputs` that is no relative path of plain names. A failed
 /// reservation of a read's buffer is [`Error::Os`] of kind [`io::ErrorKind::OutOfMemory`] with no
-/// system error code; every other error of a read, a leased file's `EWOULDBLOCK` among them, takes
+/// system error code; every other error of a read that is no [`Error::Value`], a leased file's
+/// `EWOULDBLOCK` among them, takes
 /// the prefix `<name> retains no <file>: ` for an input or `<name>: raw evidence refused: ` for
 /// `quint.log`. A lookup of a shard's entry that fails with an error other than `ENOENT`,
 /// `ENOTDIR`, `EBADF`, `ELOOP` or a NUL's refusal yields [`Error::Os`]. `common_checks` propagates

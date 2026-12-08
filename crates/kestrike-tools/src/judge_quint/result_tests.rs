@@ -139,12 +139,15 @@ fn made(scratch: &Path, files: &Value) {
             links.iter().all(|link| !Path::new(name).starts_with(link)),
             "{name} stands below a link"
         );
+        assert!(entry.get("mode").is_none(), "{name} carries a mode");
         if string(get(entry, "kind")) == "link" {
             let target = filled(string(get(entry, "target")), scratch);
-            assert!(
-                Path::new(&target).starts_with(scratch),
-                "{target} lies outside the scratch directory"
-            );
+            let inside = Path::new(&target).strip_prefix(scratch).is_ok_and(|below| {
+                below
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+            });
+            assert!(inside, "{target} lies outside the scratch directory");
             links.push(name);
         }
     }
@@ -329,7 +332,9 @@ impl RunnerView for Recorded<'_> {
             .join("quint")
             .join(case.fields().name.as_str())
             .join("quint.log");
-        fs::write(&log, "rewritten after the judgment\n").expect("the log is written again");
+        let rewritten = "rewritten after the judgment\n";
+        crate::fixtures::fits(rewritten.len()).expect("the soft RLIMIT_FSIZE admits the log");
+        fs::write(&log, rewritten).expect("the log is written again");
         self.answer(call, |facts| object(facts).clone())
     }
 
