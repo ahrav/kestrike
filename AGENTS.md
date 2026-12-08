@@ -136,6 +136,11 @@ Apply these rules to every commit and PR.
   the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them; `docs/DECISIONS.md`, under "What is committed", names the
   records that are none of these. A benchmark enters only as an end-to-end measure that a decision there names with the reason the project cannot do without it,
   with its harness and baseline. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
+  The pre-push hook runs the research-artifact scan ([its classes](docs/agents/tools.md#the-research-artifact-scan)) on each commit a pushed tip reaches that
+  neither the old tip the destination reports for that ref nor, in a clone whose `origin` is this repository, `origin/main` reaches (in any other clone the
+  destination's remote-tracking refs, which can be stale, bound the range in `origin/main`'s place), and refuses a push whose range it cannot bound or that
+  holds more than 200 such commits ([the pre-push checks](docs/agents/ci.md#pre-push-checks)); `verification/end-to-end-benchmarks.json` admits an
+  end-to-end benchmark with its reason. The scan reads no research note or log; that rule stays the reviewer's.
 - Ship one implementation per mechanism. Do not add a fallback, a second
   backend, or a runtime switch between approaches without a specific reason
   recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature
@@ -150,6 +155,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
+- Write every new script, helper and tool in Rust: a tool of `crates/kestrike-tools` run through `scripts/tool.sh`, or a test of its crate. `bash scripts/tool.sh python-rise --base <base commit>` checks each commit on the first-parent line after the base by itself, so a later commit does not mend an earlier one; the hosted job runs it on pull requests and on pushes to `main` ([the Python rise check](docs/agents/tools.md#the-python-rise-check)). A commit needs an exception to add a `.py` file, to add more lines to a `.py` file than it removes, to add a Python row file or raise its count, to add a shell file (a `.sh` file, or a file whose first line names a shell), or to raise the count of lines that start a Python interpreter in a `.sh` file, a workflow or action file under `.github/` or a file whose first line is a `#!` line that starts a program. The exception is an entry of `verification/python-exceptions.json` that names the path, the reason in one sentence, the heading of the entry of `docs/DECISIONS.md` that rules it, the issue that tracks the file's deletion and the date by which the file leaves. The check reads that file as the base commit holds it, so the entry lands on `main` in an earlier pull request than the change that uses it, and a reviewer reports every pull request that adds or changes one. The reason says why the work cannot be Rust now; that Python or shell is quicker to write is none. A Python file that stays until its port is under the same rule: a commit that grows it needs its entry first and sets the file's row file to the file's count in the same commit. No entry admits a file that is no `.py` file and whose first line names a Python interpreter. A new helper written into an existing shell file breaks this rule as well; the check does not read that, and it stays the reviewer's.
 
 ## Documentation
 
