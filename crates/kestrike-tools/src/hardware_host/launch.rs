@@ -245,6 +245,15 @@ fn opened_bytes(mut file: File) -> Option<Vec<u8>> {
     Some(data)
 }
 
+/// The keys of a mappings file whose values are the bound PCI functions.
+const MAPPED_FUNCTIONS: [&str; 2] = ["nvme.bdf", "eni.bdf"];
+
+/// The key of a mappings file whose value is the bound volume.
+const MAPPED_VOLUME: &str = "nvme.volume";
+
+/// The key of a mappings file whose value is the bound address.
+const MAPPED_ADDRESS: &str = "eni.ipv4";
+
 /// The facts of a mappings file whose bytes are `data`, recorded under `path`, as [`mappings_facts`]
 /// states them.
 fn facts(path: &OsStr, data: &[u8]) -> Object {
@@ -263,7 +272,7 @@ fn facts(path: &OsStr, data: &[u8]) -> Object {
         .collect();
     let mut functions: Vec<Text> = pairs
         .iter()
-        .filter(|(key, _)| ["nvme.bdf", "eni.bdf"].contains(key))
+        .filter(|(key, _)| MAPPED_FUNCTIONS.contains(key))
         .map(|(_, value)| Text::from(*value))
         .collect();
     functions.sort();
@@ -282,8 +291,8 @@ fn facts(path: &OsStr, data: &[u8]) -> Object {
         "functions",
         Value::Array(functions.into_iter().map(Value::String).collect()),
     );
-    facts.insert("volume", or_null(first("nvme.volume")));
-    facts.insert("address", or_null(first("eni.ipv4")));
+    facts.insert("volume", or_null(first(MAPPED_VOLUME)));
+    facts.insert("address", or_null(first(MAPPED_ADDRESS)));
     facts
 }
 
