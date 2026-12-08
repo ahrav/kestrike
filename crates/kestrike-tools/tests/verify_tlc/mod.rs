@@ -15,7 +15,7 @@ use kestrike_tools::python;
 use crate::judge_tlc::fixture::{
     BINARY, Fixture, REVISION, Ran, checkout, int, member, parsed, ran, text, texts,
 };
-use crate::restart::{bounded, executable};
+use crate::restart::{bounded, executable, shell_word};
 
 /// The bytes a planted link's target holds before `judge` runs.
 const PLANTED: &[u8] = b"bytes the link's target holds\n";
@@ -138,7 +138,7 @@ fn builder(fixture: &Fixture, label: &str, tool: Option<&str>, body: &str) -> Pa
         executable(&path, &format!("#!/bin/sh\n{tool}\n"));
         script.push_str(&format!(
             "mkdir -m 700 \"$3/host\" \"$3/host/debug\" && ln -s {} \"$3/host/debug/kestrike-tools\" || exit 1\n",
-            quoted(&path)
+            shell_word(&path)
         ));
     }
     script.push_str(body);
@@ -189,13 +189,6 @@ fn credit(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Ran {
         stdout: output.stdout,
         stderr: output.stderr,
     }
-}
-
-/// `quoted` panics where `path` holds a single quote, which would end the shell's quoted word.
-fn quoted(path: &Path) -> String {
-    let path = path.to_str().expect("UTF-8");
-    assert!(!path.contains('\''), "{path} holds no single quote");
-    format!("'{path}'")
 }
 
 fn tlc_records() -> Vec<String> {
@@ -274,7 +267,7 @@ fn a_failed_build_of_the_tool_is_the_verifier_s_crash() {
 #[test]
 fn a_start_credits_only_at_exit_0_with_an_empty_standard_error_and_one_document() {
     let fixture = judged_scheduled();
-    let binary = quoted(Path::new(BINARY));
+    let binary = shell_word(Path::new(BINARY));
     let rows = [
         (
             "byte",
