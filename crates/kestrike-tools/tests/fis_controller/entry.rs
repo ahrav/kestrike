@@ -91,8 +91,9 @@ fn the_default_lane_command_survives_a_space_in_the_interpreter_s_path() {
     assert_eq!(
         words,
         [
-            Text::from("python3"),
-            Text::from("/opt/o'brien tools/checkout/scripts/hardware-lane.py"),
+            Text::from("bash"),
+            Text::from("/opt/o'brien tools/checkout/scripts/tool.sh"),
+            Text::from("hardware-lane"),
         ]
     );
 }

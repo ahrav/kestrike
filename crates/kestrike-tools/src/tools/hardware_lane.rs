@@ -1,10 +1,12 @@
 //! `hardware-lane` runs declared hardware cases by exact ID, once each, and judges their credit:
 //! `run` runs one role of a profile, `sweep` runs the roles a host is provisioned for, and `judge`
-//! credits a profile from its roles' receipts.
+//! credits a profile from its roles' receipts. `platform` exits 0 where the committed manifest holds
+//! the row `KESTRIKE_HARDWARE_PLATFORM` names, and writes the refusal to standard error and exits 1
+//! otherwise.
 
 pub const NAME: &str = "hardware-lane";
 
-const USAGE: &str = "usage: hardware-lane [-h] {run,judge,sweep} ...\n";
+const USAGE: &str = "usage: hardware-lane [-h] {run,judge,sweep,platform} ...\n";
 
 /// `run` ignores SIGXFSZ, so a write of the observer log past the soft file size limit fails as a
 /// write, and runs the command named by `args[0]`. `run` writes standard output in one piece
@@ -72,11 +74,26 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
                 )
             }
             Some("-h" | "--help") => out.write_all(USAGE.as_bytes()).map(|()| 0),
+            Some("platform") => {
+                use crate::hardware_lane::{manifest_path, platform_refusal, read_manifest};
+                let row = std::env::var_os("KESTRIKE_HARDWARE_PLATFORM")
+                    .map(|row| crate::text::Text::from_os(&row));
+                let named = read_manifest(&manifest_path(top)).and_then(|platforms| {
+                    match row.as_ref().and_then(|row| platforms.get_text(row)) {
+                        Some(_) => Ok(()),
+                        None => Err(platform_refusal(row.as_ref(), "KESTRIKE_HARDWARE_PLATFORM")),
+                    }
+                });
+                match named {
+                    Ok(()) => Ok(0),
+                    Err(refusal) => err.write_all(format!("{refusal}\n").as_bytes()).map(|()| 1),
+                }
+            }
             _ => {
                 let shown = crate::text::Text::from_os(command).repr();
                 return refused(format!(
                     "{USAGE}{NAME}: error: argument command: invalid choice: {shown} (choose \
-                     from 'run', 'judge', 'sweep')\n"
+                     from 'run', 'judge', 'sweep', 'platform')\n"
                 ));
             }
         }

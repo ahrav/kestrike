@@ -66,7 +66,7 @@
 //! # Admission
 //!
 //! Each repeat runs as its own lane run under a fresh observer log,
-//! `scripts/hardware-lane.py run --observer DIR --episode <run identity>`: the lane records a case's
+//! a lane `run` with `--observer DIR --episode <run identity>`: the lane records a case's
 //! start event and its `observe:` lines only there, and a sweep qualifies only when `KESTRIKE_EPISODE`
 //! is the run identity and the host runs the package role alone. [`admit`](fn@admit) admits a repeat when the
 //! lane's judgment, which [`run`] takes from

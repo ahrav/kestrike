@@ -50,7 +50,7 @@ fn argument(value: &str) -> Result<(), Error> {
 
 pub(super) fn quoted_lane(lane: &std::path::Path) -> Result<String, Error> {
     Ok(format!(
-        "python3 '{}'",
+        "bash '{}' hardware-lane",
         lane.to_str()
             .ok_or_else(|| Error::Rejected("lane path requires ASCII".into()))?
             .replace('\'', "'\\''")
@@ -256,7 +256,7 @@ impl Target {
                 ))
             },
             custody_pin: None,
-            lane: args.path("--lane", "scripts/hardware-lane.py")?,
+            lane: args.path("--lane", "scripts/tool.sh")?,
             fis: args.path("--fis", "scripts/tool.sh")?,
             roles,
             fleet,

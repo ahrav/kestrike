@@ -248,8 +248,9 @@ fn command(top: &Path, environ: &Environ, word: Word, values: &Values) -> Comman
     let text = |name: &str| values.get(name).map(Text::from_os);
     let scripts = top.join("scripts");
     let lane = shell::join(&[
-        Text::from("python3"),
-        Text::from_os(scripts.join("hardware-lane.py").as_os_str()),
+        Text::from("bash"),
+        Text::from_os(scripts.join("tool.sh").as_os_str()),
+        Text::from("hardware-lane"),
     ]);
     let seconds = |name: &str, default: f64| {
         text(name).map_or(default, |given| {

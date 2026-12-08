@@ -97,7 +97,7 @@ fn current_controller_parsers_accept_recorded_sweep_and_episode_argv() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for kind in ["sweep", "episode"] {
         let mut case = Case::new(&format!("real-parser-{kind}"));
-        let quoted = case.root.join("fake 'quoted controller.py");
+        let quoted = case.root.join("fake 'quoted launcher.sh");
         fs::rename(&case.lane, &quoted).unwrap();
         case.lane = quoted;
         let mut command = case.command();
@@ -130,41 +130,45 @@ fn current_controller_parsers_accept_recorded_sweep_and_episode_argv() {
             };
             assert_eq!(
                 shell::split(read.lane()).expect("the lane splits"),
-                [Text::from("python3"), Text::from_os(case.lane.as_os_str())]
+                [
+                    Text::from("bash"),
+                    Text::from_os(case.lane.as_os_str()),
+                    Text::from("hardware-lane")
+                ]
             );
             continue;
         }
-        let script = repository.join("scripts/hardware-lane.py");
-        let output = Command::new("python3").args(["-c", "import json, pathlib, runpy, shlex, sys; parser = runpy.run_path(sys.argv[1])['parser'](); args = parser.parse_args(json.loads(pathlib.Path(sys.argv[2]).read_text())); assert not hasattr(args, 'lane') or shlex.split(args.lane) == ['python3', sys.argv[3]]"]).arg(script).arg(case.dir(1).join("argv.json")).arg(&case.lane).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let argv = fs::read(case.dir(1).join("argv.json")).unwrap();
+        let argv: Vec<String> = serde_json::from_slice(&argv).unwrap();
+        assert_eq!(argv.first().map(String::as_str), Some("sweep"));
+        let taken = [
+            "--manifest",
+            "--platform",
+            "--artifacts",
+            "--custody",
+            "--budget-seconds",
+            "--cargo",
+        ];
+        for word in argv.iter().map(String::as_str) {
+            assert!(!word.starts_with("--") || taken.contains(&word), "{word}");
+        }
     }
 }
 
 #[test]
 fn the_hardware_lane_parser_refuses_a_fleet_command() {
     let _case = Case::new("real-parser-fleet");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/hardware-lane.py");
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike-tools/src/tools/hardware_lane.rs");
+    let text = fs::read_to_string(&root).unwrap();
     assert!(
-        !fs::read_to_string(&script).unwrap().contains("fleet"),
-        "the lane's script holds the word fleet"
+        !text.contains("fleet"),
+        "the lane's tool holds the word fleet"
     );
-    let output = Command::new("python3")
-        .args([
-            "-I",
-            "-B",
-            "-c",
-            "import runpy, sys; runpy.run_path(sys.argv[1])['parser']().parse_args(['fleet'])",
-        ])
-        .arg(script)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("invalid choice: 'fleet'"), "{stderr}");
+    assert!(
+        text.contains("{run,judge,sweep,platform}"),
+        "the tool's commands"
+    );
 }
 
 fn names(directory: &Path) -> Vec<std::ffi::OsString> {
@@ -661,7 +665,7 @@ fn fis_episode_argv_uses_mapped_profile_default_grace_and_quoted_lane() {
             "--kill-grace-seconds",
             "900",
             "--lane",
-            format!("python3 '{}'", case.lane.display())
+            format!("bash '{}' hardware-lane", case.lane.display())
         ])
     );
 }

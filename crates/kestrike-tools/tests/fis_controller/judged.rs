@@ -67,10 +67,6 @@ fn judged(label: &str) -> Fixture {
 }
 
 fn run_judged(fixture: &mut Fixture) -> Ran {
-    run_counted(fixture, 1)
-}
-
-fn run_counted(fixture: &mut Fixture, registry_calls: usize) -> Ran {
     let before = fixture.logged("host-python3.log").len();
     let mut entries = vec![fixture.at("host-bin")];
     entries.extend(std::env::split_paths(&host_path()));
@@ -84,8 +80,8 @@ fn run_counted(fixture: &mut Fixture, registry_calls: usize) -> Ran {
             fixture.logged("host-python3.log").len(),
             fixture.logged("python3.log")
         ),
-        (before + registry_calls, Vec::new()),
-        "only a checked manifest reaches the host registry"
+        (before, Vec::new()),
+        "the episode starts the host's interpreter for no step"
     );
     ran
 }
@@ -205,8 +201,8 @@ fn lane_plan(changes: Vec<(&str, Value)>) -> Value {
     observe_with(&["timeout", "restored"], changes)
 }
 
-fn unjudged(fixture: &mut Fixture, name: &str, registry_calls: usize, parts: &[&str]) {
-    let ran = run_counted(fixture, registry_calls);
+fn unjudged(fixture: &mut Fixture, name: &str, parts: &[&str]) {
+    let ran = run_judged(fixture);
     assert_eq!(
         verdict(&ran),
         (Some(1), "INCONCLUSIVE".to_owned()),
@@ -298,7 +294,7 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
     for (name, change, reason) in cases {
         fixture.plan(None, Some(lane_plan(vec![change])));
         let rejects = "the hardware judge rejects the case's lane receipt: ";
-        unjudged(&mut fixture, name, 1, &[rejects, &reason]);
+        unjudged(&mut fixture, name, &[rejects, &reason]);
     }
     let valid = fs::read(&fixture.hardware_manifest).expect("the hardware manifest reads");
     let mut mismatch = value(std::str::from_utf8(&valid).expect("a UTF-8 manifest"));
@@ -314,7 +310,6 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
     unjudged(
         &mut fixture,
         "a case missing from the profiles",
-        1,
         &[
             "the profiles and the hardware-privileged registry rows differ: ['storage::device::spdk::hardware_tests::the_spdk_driver_passes_every_outcome_row_on_the_volume']",
         ],
@@ -329,7 +324,7 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
             "cannot be judged against the hardware manifest {}: ",
             fixture.hardware_manifest.display()
         );
-        unjudged(&mut fixture, name, 0, &[&part]);
+        unjudged(&mut fixture, name, &[&part]);
     }
 }
 

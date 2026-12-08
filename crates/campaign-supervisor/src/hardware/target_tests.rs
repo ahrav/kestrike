@@ -315,7 +315,7 @@ fn argv_strings_are_bounded_before_allocation() {
         .insert("--fis-manifest".into(), manifest.to_str().unwrap().into());
     args.values
         .insert("--operator".into(), "/operator.json".into());
-    for (length, accepted) in [(131_060, true), (131_061, false)] {
+    for (length, accepted) in [(131_049, true), (131_050, false)] {
         args.values
             .insert("--lane".into(), format!("/{}", "l".repeat(length)));
         let result = Target::parse(&args);

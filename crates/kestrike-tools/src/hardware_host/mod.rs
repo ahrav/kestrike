@@ -1,6 +1,6 @@
 //! The host-side records of a hardware campaign: the observer log of an episode, the host reservation,
 //! the custody markers that quarantine the host, and the identity of a launch. The FIS controller
-//! starts `scripts/hardware-lane.py`, which writes the same log and markers.
+//! starts the hardware lane, which writes the same log and markers.
 //!
 //! - [`Observer::append`] writes one JSON object and a line feed behind the log's last byte under an
 //!   exclusive `flock`, so the event stands on a line of its own where the log is empty or ends at a

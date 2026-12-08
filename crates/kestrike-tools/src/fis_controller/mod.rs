@@ -1,6 +1,6 @@
 //! The checks the FIS controller makes of its inputs before any call, and the bounds of one episode.
-//! The controller runs each episode's case under the hardware lane, the program
-//! `scripts/hardware-lane.py` that it starts, and reads the lane's seconds and episode names through
+//! The controller runs each episode's case under the hardware lane that it starts, and reads the
+//! lane's seconds and episode names through
 //! [`crate::hardware_lane`].
 //!
 //! Each check and bound is a function of decoded values: the operator contract, the FIS profiles file,
@@ -32,8 +32,8 @@
 //!
 //! What every phase of the FIS controller records and waits on, as a library: the receipt's `fis`
 //! section with its verdict rules, the write of a file whole or not at all, the custody marker, the
-//! marks, the deadline rules and the seam a phase takes. The controller starts
-//! `scripts/hardware-lane.py`, which passes the marks' paths to the case it starts and writes the
+//! marks, the deadline rules and the seam a phase takes. The controller starts the hardware lane,
+//! which passes the marks' paths to the case it starts and writes the
 //! observer log this module appends to; the case waits on the marks.
 //!
 //! - [`Section`] records a failure only while none stands, and its two replacing rules keep the
