@@ -26,7 +26,8 @@ const CATALOG: &str = r#"{"records": [
     {"id": "open", "job": "quint", "tests": ["q1"], "controls": []},
     {"id": "withheld", "job": "quint", "tests": ["q2"], "controls": []},
     {"id": "built", "job": "workspace", "tests": ["w::one"], "controls": []},
-    {"id": "interpreted", "job": "miri", "tests": ["m::one"], "controls": []}
+    {"id": "interpreted", "job": "miri", "tests": ["m::one"], "controls": []},
+    {"id": "unkeyed", "job": "loom", "tests": ["l::one"], "controls": []}
 ]}"#;
 
 const INVENTORY: &str = r#"{
@@ -36,6 +37,7 @@ const INVENTORY: &str = r#"{
 }"#;
 const PINS: &str = "- rustc 1.99.0\n";
 const COMMITTED: &str = "verification/obligations.json";
+const MANIFEST: &str = "[workspace]\n";
 const CONTRACT: &str = "test contract::case ... ok\n";
 const PEAK: &str = "lib-0a\texited\t4194304\n";
 
@@ -81,6 +83,7 @@ impl World {
         let top = Scratch::new(name);
         for (file, bytes) in [
             (COMMITTED, CATALOG),
+            ("Cargo.toml", MANIFEST),
             (
                 "verification/quint/expected.json",
                 r#"{"tests": ["q1", "q2"], "blocked": {"q2": "gate 15"}}"#,
@@ -112,17 +115,18 @@ fn honest(job: &str, module: &str, cfg: &str) -> Value {
     parsed(&format!(
         r#"{{
         "revision": "{REVISION}", "job": "{job}", "module": {module}, "completion": "completed",
-        "inputs": {{"{COMMITTED}": "{}", "report.json": "{}", "pins.txt": "{}",
+        "inputs": {{"{COMMITTED}": "{}", "Cargo.toml": "{}", "report.json": "{}", "pins.txt": "{}",
                     "contract.txt": "{}", "peak-rss.txt": "{}"}},
         "selection": {{"credited": true, "cfg": {cfg}, "module": "{job}", "unbound": [],
                        "report": {{"credited": true, "differs": []}}}},
         "tool": {{"provenance": ["- rustc 1.99.0"]}},
         "executions": 3,
         "executed": ["a::one", "a::control", "a::plant", "g::pr", "g::nightly", "q1", "q2",
-                     "w::one", "m::one"],
+                     "w::one", "m::one", "l::one"],
         "failed": []
     }}"#,
         digest(CATALOG),
+        digest(MANIFEST),
         digest("{}"),
         digest(PINS),
         digest(CONTRACT),
@@ -213,12 +217,15 @@ fn judge(
         revision: &revision,
         evidence: &world.evidence(),
         top: &world.top.0,
-        committed: &texts(&[COMMITTED]),
-        evidence_files: &texts(&["report.json", "pins.txt"]),
+        committed: &texts(&[COMMITTED, "Cargo.toml"]),
+        evidence_files: &match job {
+            "quint" => texts(&["report.json", "pins.txt", "results.json"]),
+            _ => texts(&["report.json", "pins.txt"]),
+        },
         cfg: match job {
             "campaigns" | "search" => Some("qualified"),
             "workspace" => Some("ordinary"),
-            "miri" | "asan" | "qemu" => Some(job),
+            "miri" | "asan" | "qemu" | "loom" => Some(job),
             _ => None,
         },
         qualified: &texts(&["campaigns", "search"]),
@@ -274,7 +281,7 @@ fn a_receipt_off_its_revision_lane_inputs_completion_or_selection_is_refused() {
         format!("the receipt binds '{name}', no committed or declared input of the lane")
     };
     let changed = |name: &str| format!("{name} changed since the receipt or is missing");
-    let cases: [(Edits<'_>, &str, &str); 22] = [
+    let cases: [(Edits<'_>, &str, &str); 26] = [
         (
             &[("revision", r#""ffff""#)],
             "unbound-revision",
@@ -330,6 +337,7 @@ fn a_receipt_off_its_revision_lane_inputs_completion_or_selection_is_refused() {
             "unbound-input",
             &changed("absent.txt"),
         ),
+        (&[("inputs:..", &kept)], "unbound-input", &stray("..")),
         (
             &[("completion", r#""timeout""#), ("detail", r#""ran past""#)],
             "timeout",
@@ -344,6 +352,21 @@ fn a_receipt_off_its_revision_lane_inputs_completion_or_selection_is_refused() {
             &[("completion", r#""odd""#)],
             "tool-failure",
             "completion 'odd'",
+        ),
+        (
+            &[("completion", r#""exhausted""#)],
+            "exhausted",
+            "completion 'exhausted'",
+        ),
+        (
+            &[("completion", r#""unsupported""#)],
+            "unsupported",
+            "completion 'unsupported'",
+        ),
+        (
+            &[("completion", r#""skipped""#)],
+            "skipped",
+            "completion 'skipped'",
         ),
         (&[("completion", "")], "tool-failure", "completion None"),
         (
@@ -388,13 +411,28 @@ fn a_receipt_off_its_revision_lane_inputs_completion_or_selection_is_refused() {
     for (edits, code, reason) in cases {
         assert_eq!(campaigns(&world, edits), one(code, reason), "{edits:?}");
     }
-    assert_eq!(
-        campaigns(&world, &[("tool", "{}")]),
-        one(
-            "missing-provenance",
-            "the receipt names no tool provenance; the lane wrote no pins"
-        )
-    );
+    for tool in ["{}", "0"] {
+        assert_eq!(
+            campaigns(&world, &[("tool", tool)]),
+            one(
+                "missing-provenance",
+                "the receipt names no tool provenance; the lane wrote no pins"
+            ),
+            "{tool}"
+        );
+    }
+    let unbound: Refusals = [COMMITTED, "Cargo.toml", "report.json", "pins.txt"]
+        .iter()
+        .flat_map(|name| {
+            one(
+                "unbound-input",
+                &format!("the receipt binds no digest for {name}"),
+            )
+        })
+        .collect();
+    assert_eq!(campaigns(&world, &[("inputs", "0")]), unbound);
+    // The module of a receipt binds a keyed lane alone.
+    assert_eq!(campaigns(&world, &[("module", r#""other""#)]), []);
 }
 
 #[test]
@@ -480,6 +518,7 @@ fn a_profiled_receipt_credits_each_profile_whose_cases_its_run_judges() {
     let tiers = r#"{"profiles": {"pr": ["c1"], "nightly": ["c3"], "soak": ["c1", "c4"]}}"#;
     let mut runner = Declared::new(tiers, &["c3"]);
     assert_eq!(modules("tlc", "scheduled", &mut runner), ["pr", "nightly"]);
+    assert_eq!(modules("tlc", "undeclared", &mut runner), ["undeclared"]);
     assert_eq!(modules("genmc", "scheduled", &mut runner), ["scheduled"]);
 
     let world = World::new("credit-profiled");
@@ -499,6 +538,16 @@ fn a_profiled_receipt_credits_each_profile_whose_cases_its_run_judges() {
         (vec!["pr-record".into(), "nightly-record".into()], vec![])
     );
     assert_eq!(lane("pr"), (vec!["pr-record".into()], vec![]));
+    for (module, name) in [("undeclared", "genmc undeclared"), ("", "genmc")] {
+        let reason = format!("no record names the lane {name}; nothing to credit");
+        assert_eq!(
+            lane(module),
+            (vec![], vec![under("uncovered-lane", name, &reason)])
+        );
+    }
+    let bare = honest("loom", "null", r#""loom""#);
+    let unkeyed = judge(&world, ("loom", None), &bare, None, &Cell::new(0)).unwrap();
+    assert_eq!(unkeyed, (vec!["unkeyed".into()], vec![]));
     let other = honest("genmc", r#""pr""#, "null");
     let (records, refusals) = judge(
         &world,
@@ -525,7 +574,11 @@ fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
         let receipt = planted(honest("quint", "null", "null"), edits);
         judge(&world, ("quint", None), &receipt, None, &Cell::new(0)).unwrap()
     };
-    assert_eq!(quint(&[]), (vec!["open".into()], vec![]));
+    let single = one(
+        "unbound-input",
+        "the receipt binds no digest for results.json",
+    );
+    assert_eq!(quint(&[]), (vec!["open".into()], single));
     // A Quint join receipt must bind both `quint-shards.json` and `pins.txt` by digest.
     let shards = world.evidence().join("quint-shards.json");
     fs::write(shards, "[]").unwrap();
