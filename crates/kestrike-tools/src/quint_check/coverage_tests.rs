@@ -16,7 +16,7 @@ use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest as hex;
 use crate::red_green::tree::blob_id;
-use crate::text::{Text, newlines};
+use crate::text::Text;
 
 pub(in crate::quint_check) struct Recorded {
     pub(in crate::quint_check) cases: Vec<Value>,
@@ -34,10 +34,10 @@ fn is_digest(pin: &str) -> bool {
 }
 
 fn copied_unmutated(cases: &[Value], name: &str, tree: &[u8]) -> bool {
-    let Ok(model) = std::str::from_utf8(tree) else {
+    if tree.contains(&b'\r') {
         return false;
-    };
-    let digest = hex(newlines(model.to_owned()).as_bytes());
+    }
+    let digest = hex(tree);
     cases.iter().map(object).any(|row| {
         let declared = object(row.get("fields").unwrap());
         array(declared.get("mutations").unwrap()).is_empty()
@@ -48,6 +48,10 @@ fn copied_unmutated(cases: &[Value], name: &str, tree: &[u8]) -> bool {
 }
 
 pub(in crate::quint_check) fn recorded(document: &str, module: &[u8], models: &[&str]) -> Recorded {
+    recorded_from(document, module, models, &source())
+}
+
+fn recorded_from(document: &str, module: &[u8], models: &[&str], source: &Path) -> Recorded {
     let runner = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
     let rows = |member| recorded_tests::rows(document, &runner, member).unwrap();
     let Value::Object(doc) = json::parse_unique(document).unwrap() else {
@@ -74,7 +78,7 @@ pub(in crate::quint_check) fn recorded(document: &str, module: &[u8], models: &[
     for (name, model) in names.into_iter().zip(&pins) {
         let digest = text(&array(model)[1]);
         assert!(is_digest(digest), "{name}: its pin is no SHA-256: {digest}");
-        let tree = std::fs::read(source().join(name)).unwrap();
+        let tree = std::fs::read(source.join(name)).unwrap();
         if hex(&tree) == digest {
             held.insert(name.to_owned());
             continue;
@@ -147,16 +151,23 @@ pub(in crate::quint_check) fn compare(
     Ok(())
 }
 
+fn notices(recorded: &Recorded) -> Vec<String> {
+    let notice = |name| {
+        format!(
+            "{name}: the tree's digest differs from the recording; its copies' digests are passed over"
+        )
+    };
+    recorded.passed.iter().map(notice).collect()
+}
+
 pub(in crate::quint_check) fn holds_recording(
     family: &Family,
     direct: &[Case],
     recorded: &Recorded,
     holds: impl Fn(&str) -> bool + Copy,
 ) {
-    for name in &recorded.passed {
-        println!(
-            "{name}: the tree's digest differs from the recording; its copies' digests are passed over"
-        );
+    for notice in notices(recorded) {
+        println!("{notice}");
     }
     let source = source();
     let evidence = Path::new("/evidence");
@@ -464,30 +475,35 @@ fn a_pin_is_sixty_four_lowercase_hexadecimal_digits() {
     assert!(message.contains("its pin is no SHA-256"), "{message}");
 }
 
-#[test]
-fn a_well_formed_pin_of_another_model_fails_while_the_tree_holds_the_recorded_model() {
-    if !RECORDED.held.contains("coverage.qnt") {
-        println!(
-            "coverage.qnt: the tree's digest differs from the recording; the pin control is passed over"
-        );
-        return;
-    }
+fn recording_of(model: &str) -> String {
     let document = include_str!("coverage_recorded.json");
     let row = document
         .lines()
         .find(|line| line.starts_with("[\"coverage.qnt\""))
         .unwrap();
+    let pinned = row.split('"').nth(3).unwrap();
+    assert!(is_digest(pinned));
+    document.replace(pinned, &hex(model.as_bytes()))
+}
+
+#[test]
+fn a_well_formed_pin_of_another_model_fails_while_the_source_holds_the_recorded_model() {
+    let root = Scratch::new("coverage-pin");
+    let model = "module coverage {}\n";
+    std::fs::write(root.0.join("coverage.qnt"), model).unwrap();
+    let module = include_bytes!("../../../../quint/coverage_check.py");
+    let document = recording_of(model);
+    let held = recorded_from(&document, module, &["coverage.qnt"], &root.0);
+    assert!(held.held.contains("coverage.qnt") && held.passed.is_empty());
     let wrong = hex(b"model");
-    assert!(is_digest(&wrong));
-    let pinned = hex(&std::fs::read(source().join("coverage.qnt")).unwrap());
-    assert!(row.contains(&pinned) && pinned != wrong);
-    let changed = document.replacen(row, &row.replace(&pinned, &wrong), 1);
+    let row = document
+        .lines()
+        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .unwrap();
+    let changed = document.replacen(row, &row.replace(&hex(model.as_bytes()), &wrong), 1);
+    assert_ne!(changed, document);
     let refused = std::panic::catch_unwind(|| {
-        recorded(
-            &changed,
-            include_bytes!("../../../../quint/coverage_check.py"),
-            &["coverage.qnt"],
-        );
+        recorded_from(&changed, module, &["coverage.qnt"], &root.0);
     })
     .unwrap_err();
     let message = refused.downcast_ref::<String>().unwrap();
@@ -495,6 +511,18 @@ fn a_well_formed_pin_of_another_model_fails_while_the_tree_holds_the_recorded_mo
         message.contains(&format!("coverage.qnt: its pin {wrong} is not the SHA-256")),
         "{message}"
     );
+}
+
+#[test]
+fn a_model_that_differs_from_the_recorded_one_in_line_ends_alone_is_passed_over() {
+    let root = Scratch::new("coverage-line-ends");
+    std::fs::write(root.0.join("coverage.qnt"), "module coverage {}\r\n").unwrap();
+    let module = include_bytes!("../../../../quint/coverage_check.py");
+    let document = recording_of("module coverage {}\n");
+    let passed = recorded_from(&document, module, &["coverage.qnt"], &root.0);
+    assert!(passed.held.is_empty());
+    assert_eq!(passed.passed, ["coverage.qnt"]);
+    assert_eq!(notices(&passed).len(), 1);
 }
 
 #[test]
