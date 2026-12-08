@@ -92,13 +92,21 @@ pub struct Family {
 pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
 pub const DISPATCH: Dispatch = Dispatch(&[
+    ("allowance", &super::allowance::FAMILY),
+    ("board", &super::board::FAMILY),
     ("burst", &super::burst::FAMILY),
+    ("capture", &super::capture::FAMILY),
+    ("claims", &super::claims::FAMILY),
     ("coverage", &super::coverage::FAMILY),
+    ("custody", &super::custody::FAMILY),
+    ("escrow", &super::escrow::FAMILY),
     ("gate", &super::gate::FAMILY),
     ("grace", &super::grace::FAMILY),
     ("join", &super::join::FAMILY),
     ("lookup", &super::lookup::FAMILY),
     ("loss", &super::loss::LOSS),
+    ("marklog", &super::marklog::FAMILY),
+    ("mempool", &super::mempool::FAMILY),
     ("prefix", &super::prefix::FAMILY),
     ("preserve", &super::preserve::FAMILY),
     ("reclaim", &super::reclaim::FAMILY),

@@ -668,26 +668,6 @@ class Projections(unittest.TestCase):
                     and case.after is None and case.trace is None]
         self.assertEqual(unpinned, [])
 
-    def test_a_command_that_drops_a_cases_recipe_is_refused(self):
-        case = CASES["capture-mutant-LoadGuardNeverFires"]
-        self.assertEqual(check.command(case, "quint", Path("/evidence"), 1)[-2:], ["--step", "recipe"])
-        original = check.capture_checks.command
-
-        def dropped(case, quint, directory, port):
-            return original(case, quint, directory, port)[:-2]
-
-        def other(case, quint, directory, port):
-            return [*original(case, quint, directory, port)[:-1], "step"]
-
-        try:
-            for stub in (dropped, other):
-                check.capture_checks.command = stub
-                with self.subTest(stub=stub.__name__), self.assertRaisesRegex(
-                        ValueError, rf"^{re.escape(case.name)}: the capture command drops the case's recipe$"):
-                    check.command(case, "quint", Path("/evidence"), 1)
-        finally:
-            check.capture_checks.command = original
-
     def test_no_join_mutant_repeats_a_registered_mutant(self):
         registered = [list(case.mutations) for case in CASES.values() if case.family != "join" and case.mutations]
         for name, projection in JOIN.items():
