@@ -10,8 +10,9 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::fault::Fault;
 use super::register::Files;
-use super::shared::{Crash, nonblank, positive, system};
+use super::shared::{nonblank, positive};
 use crate::json::{Integer, Object, Text, Value};
 use crate::ownership;
 use crate::python;
@@ -91,13 +92,6 @@ pub struct Target {
     pub roots: Vec<PathBuf>,
 }
 
-fn is_file(path: &Path) -> Result<bool, Crash> {
-    ownership::is_file(path).map_err(|error| {
-        let name = python::repr_3_9(&Value::String(Text::from_os(path.as_os_str())));
-        Crash::new(Text::from(system(error.error(), Some(&name))))
-    })
-}
-
 /// `regression_target` looks up a target for `path`, written as `crates/<crate>/src/...` or
 /// `crates/<crate>/tests/...` with four steps or more, where [`repo_file`] finds its file, the
 /// file's canonical name ends in `.rs` behind one byte or more, and `crates/<crate>/Cargo.toml` is
@@ -109,8 +103,9 @@ fn is_file(path: &Path) -> Result<bool, Crash> {
 /// # Errors
 ///
 /// If reading a candidate root's status fails with an error outside [`ownership::ignored`],
-/// `regression_target` returns a `Crash` that holds the system's error and the root's path.
-pub fn regression_target(top: &Path, path: &Value) -> Result<Option<Target>, Crash> {
+/// `regression_target` returns the [`Fault`] of [`ownership::is_file`], which holds the system's
+/// error and the root's path.
+pub fn regression_target(top: &Path, path: &Value) -> Result<Option<Target>, Fault> {
     let (Some(file), Value::String(written)) = (repo_file(top, path, &[]), path) else {
         return Ok(None);
     };
@@ -148,7 +143,7 @@ pub fn regression_target(top: &Path, path: &Value) -> Result<Option<Target>, Cra
     };
     let mut roots = Vec::new();
     for root in candidates {
-        if is_file(&root)? {
+        if ownership::is_file(&root)? {
             roots.push(root);
         }
     }

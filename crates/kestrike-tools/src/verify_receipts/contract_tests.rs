@@ -53,7 +53,7 @@ fn write(top: &Path, name: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-fn crash<T>(result: Result<T, super::shared::Crash>) -> String {
+fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
     match result {
         Ok(_) => panic!("the call returns a crash"),
         Err(crash) => crash.to_string(),
@@ -144,7 +144,7 @@ fn each_changed_record_needs_a_row_that_names_it() {
     );
     assert_eq!(
         crash(contract_judgment(&Value::Null, &rows, &invariants, &held)),
-        "'NoneType' object has no attribute 'get'"
+        "AttributeError: 'NoneType' object has no attribute 'get'"
     );
 }
 
@@ -230,14 +230,14 @@ fn a_base_git_cannot_compare_is_a_crash() {
     commit(top, "head");
     let read = |base: &str, environ: &Environ| crash(base_contract(top, OsStr::new(base), environ));
     let unreadable =
-        |commit: &str, reason: &str| format!("unreadable {CATALOG} at {commit}: {reason}");
+        |commit: &str, reason: &str| format!("Crash: unreadable {CATALOG} at {commit}: {reason}");
     assert_eq!(
         read("nowhere", &environ()),
-        "--base 'nowhere' names no commit of this checkout"
+        "Crash: --base 'nowhere' names no commit of this checkout"
     );
     assert_eq!(
         read("--help", &environ()),
-        "--base '--help' names no commit of this checkout"
+        "Crash: --base '--help' names no commit of this checkout"
     );
     assert_eq!(
         read(&broken, &environ()),
@@ -262,13 +262,13 @@ fn a_base_git_cannot_compare_is_a_crash() {
     git(top, &["checkout", "--quiet", branch.trim()]);
     assert_eq!(
         read("lonely", &environ()),
-        "--base 'lonely' shares no history with HEAD"
+        "Crash: --base 'lonely' shares no history with HEAD"
     );
     let mut pathless = environ();
     set(&mut pathless, "PATH", "/nonexistent".into());
     assert_eq!(
         read("HEAD", &pathless),
-        "git rev-parse cannot run: [Errno 2] No such file or directory: 'git'"
+        "Crash: git rev-parse cannot run: [Errno 2] No such file or directory: 'git'"
     );
 }
 

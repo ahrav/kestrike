@@ -10,6 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, Stdio};
 
+use super::fault::Fault;
 use super::records::records_of;
 use super::register::{Files, register_rows, strict_json};
 use super::report::Refusal;
@@ -77,13 +78,13 @@ pub struct Change {
 ///
 /// # Errors
 ///
-/// `contract_judgment` propagates a [`Crash`] from [`records_of`] for `catalog`.
+/// `contract_judgment` propagates a [`Fault`] from [`records_of`] for `catalog`.
 pub fn contract_judgment(
     catalog: &Value,
     rows: &Files,
     invariants: &HashMap<Text, Value>,
     held: &HashSet<Text>,
-) -> Result<(Vec<Refusal>, Vec<Change>), Crash> {
+) -> Result<(Vec<Refusal>, Vec<Change>), Fault> {
     let added: Vec<(&Text, &Object)> = rows
         .iter()
         .filter(|(name, row)| {
@@ -174,10 +175,10 @@ fn git_read(top: &Path, environ: &Environ, args: &[&OsStr]) -> Result<Option<Vec
     Ok(done.status.success().then_some(done.stdout))
 }
 
-fn commit_of(answer: &[u8]) -> Result<&str, Crash> {
+fn commit_of(answer: &[u8]) -> Result<&str, Fault> {
     str::from_utf8(answer)
         .map(strip_str)
-        .map_err(|error| Crash::new(Text::from(error.to_string())))
+        .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
 }
 
 fn base_invariants(held: &[u8]) -> Result<HashMap<Text, Value>, String> {
@@ -186,7 +187,7 @@ fn base_invariants(held: &[u8]) -> Result<HashMap<Text, Value>, String> {
     }
     let text = str::from_utf8(held).map_err(|error| error.to_string())?;
     let catalog = strict_json(text)?;
-    let records = records_of(&catalog).map_err(|crash| crash.to_string())?;
+    let records = records_of(&catalog).map_err(|fault| fault.reason().to_string())?;
     let mut invariants = HashMap::new();
     for record in records {
         if let Value::Object(record) = record
@@ -207,10 +208,12 @@ fn base_invariants(held: &[u8]) -> Result<HashMap<Text, Value>, String> {
 ///
 /// # Errors
 ///
-/// `base_contract` returns a crash when a Git child cannot run, when `base` names no commit, when
-/// the commit shares no history with `HEAD`, when the tree or the catalog cannot be read, and when
-/// the catalog's bytes exceed the bound, are no UTF-8, fail [`strict_json`] or fail [`records_of`].
-pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base, Crash> {
+/// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
+/// commit, when the commit shares no history with `HEAD`, when the tree or the catalog cannot be
+/// read, and when the catalog exceeds [`READ_LIMIT`] bytes, contains invalid UTF-8, fails
+/// [`strict_json`] or fails [`records_of`]. It returns a `UnicodeDecodeError` [`Fault`] when Git
+/// prints a commit id containing invalid UTF-8.
+pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base, Fault> {
     let shown = || python::repr_3_9(&Value::String(Text::from_os(base)));
     let mut word = base.to_owned();
     word.push("^{commit}");
@@ -291,14 +294,14 @@ pub struct Compared {
 ///
 /// # Errors
 ///
-/// `contract_command` propagates a [`Crash`] from [`base_contract`] and from
+/// `contract_command` propagates a [`Fault`] from [`base_contract`] and from
 /// [`contract_judgment`].
 pub fn contract_command(
     top: &Path,
     catalog: &Value,
     base: Option<&OsStr>,
     environ: &Environ,
-) -> Result<Compared, Crash> {
+) -> Result<Compared, Fault> {
     let mut extra = Object::new();
     let Some(base) = base else {
         extra.insert("contract_base", Value::Null);

@@ -167,16 +167,22 @@ fn a_list_or_a_catalog_that_cannot_be_walked_is_a_crash() {
     };
     let missing = crash(r#"{"records": []}"#);
     assert!(
-        missing.starts_with("unreadable ") && missing.contains("[Errno 2]"),
+        missing.starts_with("Crash: unreadable ") && missing.contains("[Errno 2]"),
         "{missing}"
     );
     fs::write(&path, r#"["a"]"#).unwrap();
-    assert_eq!(crash("[]"), "'list' object has no attribute 'get'");
+    assert_eq!(
+        crash("[]"),
+        "AttributeError: 'list' object has no attribute 'get'"
+    );
     assert_eq!(
         crash(r#"{"records": null}"#),
-        "'NoneType' object is not iterable"
+        "TypeError: 'NoneType' object is not iterable"
     );
-    assert_eq!(crash(r#"{"records": 3}"#), "'int' object is not iterable");
+    assert_eq!(
+        crash(r#"{"records": 3}"#),
+        "TypeError: 'int' object is not iterable"
+    );
     for catalog in ["{}", r#"{"records": "ab"}"#, r#"{"records": {"a": 1}}"#] {
         let catalog = json::parse(catalog).unwrap();
         let (refusals, count) = ratchet_judgment(&catalog, &path, &[]).unwrap();
@@ -190,7 +196,7 @@ fn a_list_or_a_catalog_that_cannot_be_walked_is_a_crash() {
         );
     }
     fs::write(&path, "{").unwrap();
-    assert!(crash("[]").starts_with("unreadable "));
+    assert!(crash("[]").starts_with("Crash: unreadable "));
     fs::write(&path, r#"{"a": 1}"#).unwrap();
     let (refusals, count) = ratchet_judgment(&json::parse("[]").unwrap(), &path, &[]).unwrap();
     assert_eq!((refusals.len(), count), (1, 0));

@@ -2,8 +2,9 @@
 //! catalog shapes: a catalog that is no object, and a `records` member that is null, a boolean or a
 //! number.
 
-use super::shared::Crash;
-use crate::json::{Text, Value};
+use super::fault::Fault;
+use super::values::members;
+use crate::json::Value;
 use crate::python;
 
 /// `records_of` returns the items of the `records` array of `catalog`. A catalog with no `records`,
@@ -11,21 +12,16 @@ use crate::python;
 ///
 /// # Errors
 ///
-/// `records_of` returns a `Crash` that names the value's type for a `catalog` that is no object and
-/// for a `records` that is null, a boolean or a number.
-pub(super) fn records_of(catalog: &Value) -> Result<&[Value], Crash> {
-    let Value::Object(members) = catalog else {
-        return Err(Crash::new(Text::from(format!(
-            "'{}' object has no attribute 'get'",
-            python::type_name(catalog)
-        ))));
-    };
-    match members.get("records") {
+/// `records_of` returns an `AttributeError` [`Fault`] from [`members`] for a `catalog` that is no
+/// object, and a `TypeError` [`Fault`] that names the value's type for a `records` that is null, a
+/// boolean or a number.
+pub(super) fn records_of(catalog: &Value) -> Result<&[Value], Fault> {
+    match members(catalog)?.get("records") {
         Some(Value::Array(records)) => Ok(records),
         None | Some(Value::Object(_) | Value::String(_)) => Ok(&[]),
-        Some(other) => Err(Crash::new(Text::from(format!(
-            "'{}' object is not iterable",
-            python::type_name(other)
-        )))),
+        Some(other) => Err(Fault::new(
+            "TypeError",
+            format!("'{}' object is not iterable", python::type_name(other)),
+        )),
     }
 }

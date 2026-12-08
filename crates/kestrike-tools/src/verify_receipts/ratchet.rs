@@ -6,10 +6,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use super::fault::Fault;
 use super::records::records_of;
 use super::report::Refusal;
 use super::shapes::check_shape;
-use super::shared::{Crash, nonblank, read_json, spelled};
+use super::shared::{nonblank, read_json, spelled};
 use crate::json::{Object, Text, Value};
 use crate::text::text;
 
@@ -35,13 +36,13 @@ fn has_control(record: &Object) -> bool {
 ///
 /// # Errors
 ///
-/// `ratchet_judgment` propagates a [`Crash`] from [`read_json`] for `path` and, if the file
-/// contains an array of texts, a [`Crash`] from [`records_of`] for `catalog`.
+/// `ratchet_judgment` propagates a [`Fault`] from [`read_json`] for `path` and, if the file
+/// contains an array of texts, a [`Fault`] from [`records_of`] for `catalog`.
 pub fn ratchet_judgment(
     catalog: &Value,
     path: &Path,
     fuzz: &[Text],
-) -> Result<(Vec<Refusal>, usize), Crash> {
+) -> Result<(Vec<Refusal>, usize), Fault> {
     let listed = read_json(path)?;
     let file = spelled(path)
         .file_name()
