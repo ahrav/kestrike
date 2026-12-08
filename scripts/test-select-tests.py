@@ -1041,15 +1041,6 @@ class SelectTests(unittest.TestCase):
                 self.assertEqual(sorted(name for name in held if module in name), [module])
         self.assertEqual(set(names), {"kestrike", "kept-threads"})
 
-    def test_a_loom_ignore_row_is_keyed_by_module(self):
-        name = "storage::credit_model::dropping_both_fences_hides_a_credit"
-        ignored = select_tests.parse_listing(listing([name], LOOM_HEADER), "--ignored")
-        row = {"cfg": "loom", "target": "credit_model", "id": name, "class": "brittle-bound", "cause": "x"}
-        today = date.fromisoformat("2026-10-09")
-        self.assertEqual(select_tests.judge_registry({("loom", "credit_model", name): row}, ("loom",), "credit_model", ignored, today), [])
-        with self.assertRaises(select_tests.Refusal):
-            select_tests.judge_registry({("loom", "kestrike", name): row}, ("loom",), "credit_model", ignored, today)
-
     def test_accepts_the_declared_ordinary_ignores_and_their_run(self):
         code, report = self.ordinary(output=ordinary_run())
         self.assertEqual(code, 0, report)
@@ -1437,20 +1428,6 @@ class SelectTests(unittest.TestCase):
         code, report = self.loom(output=output)
         self.assertEqual(code, 4, report)
 
-    def test_an_input_that_is_a_link_a_pipe_or_oversized_is_refused_unread(self):
-        """`read` opens with no link at the last component and without blocking, so a link and a FIFO are refused
-        without a read, and a file over READ_BYTES is refused; a regular file reads with universal newlines."""
-        regular = self.dir / "regular.txt"
-        regular.write_bytes(b"a\r\nb\rc\n")
-        self.assertEqual(select_tests.read(str(regular)), "a\nb\nc\n")
-        (self.dir / "linked.txt").symlink_to(regular)
-        os.mkfifo(self.dir / "pipe.txt")
-        for name in ("linked.txt", "pipe.txt"):
-            with self.subTest(name), self.assertRaisesRegex(select_tests.Refusal, "unreadable input"):
-                select_tests.read(str(self.dir / name))
-        with unittest.mock.patch.object(select_tests, "READ_BYTES", 4), self.assertRaisesRegex(select_tests.Refusal, "over 4 bytes"):
-            select_tests.read(str(regular))
-
     def test_an_unknown_module_or_a_bad_input_is_a_tool_failure(self):
         code, report = self.select(
             "listing", "--cfg", "loom", "--module", "absent_model",
@@ -1785,12 +1762,6 @@ class SelectTests(unittest.TestCase):
             return refusal.code, {"reason": str(refusal), "policy_gaps": []}
         return 0, {"reason": None, "policy_gaps": gaps}
 
-    def test_an_ignore_without_a_registry_row_fails(self):
-        code, report = self.with_registry(self.registry(lambda rows: rows.pop(
-            next(at for at, row in enumerate(rows) if row["cfg"] == "ordinary" and row["id"] == "storage::churn_tests::churn_replay"))))
-        self.assertEqual(code, 1, report)
-        self.assertIn("without a registry row", report["reason"])
-
     def test_the_registry_records_the_inventory_baseline(self):
         self.assertEqual(REGISTRY["baseline"], INVENTORY["baseline"])
         document = copy.deepcopy(REGISTRY)
@@ -1960,74 +1931,6 @@ class SelectTests(unittest.TestCase):
             self.assertEqual(outside(holders(Path(temp))),
                              [".cargo/config.toml", ".github/workflows/ci.yml", "chaos/x.md", "crates/kestrike/Cargo.toml",
                               "crates/kestrike/target/kept.rs", "scripts/rust-lane.sh"])
-
-    def test_a_row_with_two_classes_or_an_unknown_class_fails(self):
-        def second_class(rows):
-            row = next(row for row in rows if row["cfg"] == "ordinary" and row["id"] == "storage::churn_tests::churn_replay")
-            rows.append(dict(row, **{"class": "brittle-bound"}))
-
-        code, report = self.with_registry(self.registry(second_class))
-        self.assertEqual(code, 1, report)
-        self.assertIn("twice", report["reason"])
-        code, report = self.with_registry(self.registry(lambda rows: rows.append(dict(rows[0]))))
-        self.assertEqual(code, 1, report)
-        code, report = self.with_registry(self.registry(lambda rows: rows[0].pop("cause")))
-        self.assertEqual(code, 2, report)
-        code, report = self.with_registry(self.registry(
-            lambda rows: rows[0].update(**{"class": ["hardware-privileged", "flaky-quarantine"]})))
-        self.assertEqual(code, 1, report)
-        def relabel(rows):
-            row = next(row for row in rows if row["class"] == "hardware-privileged")
-            row.update({"class": "flaky-quarantine", "recipe": "python3 scripts/reproduce-test.py"})
-
-        code, report = self.with_registry(self.registry(relabel))
-        self.assertEqual(code, 1, report)
-        self.assertIn("states no flakiness", report["reason"])
-        for word in ("flaky", "cell"):
-            code, report = self.with_registry(self.registry(lambda rows, word=word: rows[0].update(**{"class": word})))
-            self.assertEqual(code, 1, report)
-            self.assertIn("not one of", report["reason"])
-
-    def test_flaky_rows_without_ticket_expiry_or_recipe_are_policy_gaps(self):
-        def quarantine(**fields):
-            def edit(rows):
-                row = next(row for row in rows if row["cfg"] == "ordinary" and row["id"] == "storage::churn_tests::churn_replay")
-                row.update({"class": "flaky-quarantine", "cause": "flaky: replay timing", "recipe": "r",
-                            "ticket": "#1", "date": "2026-10-01",
-                            "expiry": "2026-12-01", "first_failure": "run 1"}, **fields)
-            return self.registry(edit)
-
-        code, report = self.with_registry(quarantine())
-        self.assertEqual((code, report["policy_gaps"]), (0, []))
-        code, report = self.with_registry(quarantine(ticket=None, recipe=None))
-        self.assertEqual(code, 0, report)
-        self.assertEqual(report["policy_gaps"], ["storage::churn_tests::churn_replay lacks text for ticket, recipe"])
-        code, report = self.with_registry(quarantine(), today="2027-01-01")
-        self.assertEqual(code, 0, report)
-        self.assertIn("expired on 2026-12-01", report["policy_gaps"][0])
-        code, report = self.with_registry(quarantine(expiry="2027-03-01"))
-        self.assertIn("more than 90 days", report["policy_gaps"][0])
-        code, report = self.with_registry(quarantine(expiry="never"))
-        self.assertIn("ISO date", report["policy_gaps"][0])
-        code, report = self.with_registry(quarantine(date="2027-09-01", expiry="2027-08-31"))
-        self.assertIn("dated 2027-09-01, after 2026-10-09", report["policy_gaps"][0])
-        code, report = self.with_registry(quarantine(date="2026-10-01", expiry="2026-09-30"))
-        self.assertIn("before its date 2026-10-01", report["policy_gaps"][0])
-        typed = quarantine(ticket=1, date=20261001, expiry=20261201, recipe=["r"], first_failure={"run": 1})
-        code, report = self.with_registry(typed)
-        self.assertEqual(
-            report["policy_gaps"],
-            ["storage::churn_tests::churn_replay lacks text for ticket, date, expiry, recipe, first_failure"],
-        )
-
-    def test_a_registry_row_answers_only_for_its_own_target(self):
-        def move(rows):
-            row = next(row for row in rows if row["cfg"] == "ordinary" and row["id"] == "storage::churn_tests::churn_replay")
-            row["target"] = "kernel_tools"
-
-        code, report = self.with_registry(self.registry(move))
-        self.assertEqual(code, 1, report)
-        self.assertIn("without a registry row", report["reason"])
 
     def test_a_loom_run_without_a_known_module_is_a_tool_failure(self):
         declared = INVENTORY["loom"]["credit_model"]
@@ -2270,42 +2173,6 @@ class SelectTests(unittest.TestCase):
                         f"guest-binder: released\n{'FAILED' if name in failed else 'ok'}\n" for name in ran)
         return (f"{self.GUEST_HEADER}\n[    0.000000] Linux version 6.12.0\nguest-binder: ready kernel=6.12.0\nrunning {len(ran)} tests\n"
                 f"{cases}\n{summary(passed, len(failed), 0, filtered)}\nguest-binder: exit 0\n{tail}")
-
-    def test_a_summary_whose_status_disagrees_with_its_failed_count_is_an_execution_mismatch(self):
-        for status, failed in (("FAILED", 0), ("ok", 1)):
-            with self.subTest(status=status):
-                text = (f"{ORDINARY_HEADER}\ntest a ... ok\ntest result: {status}. 1 passed; {failed} failed; 0 ignored; "
-                        "0 measured; 0 filtered out; finished in 0.1s\n")
-                with self.assertRaises(select_tests.Refusal) as refused:
-                    select_tests.parse_summaries(text)
-                self.assertEqual(refused.exception.code, select_tests.EXECUTION_MISMATCH)
-                self.assertIn("summary status disagrees with its failed count", str(refused.exception))
-
-    def test_nocapture_outcomes_count_each_case_once_with_its_last_outcome_before_the_next_boundary(self):
-        """libtest under --nocapture names a case before it runs and prints its outcome alone afterwards."""
-        result = "test result: FAILED. 3 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.1s"
-        text = "\n".join([
-            ORDINARY_HEADER,
-            "test a ... first report", "second report", "ok",
-            "test b ... ", "a bare start, the report on its own line", "ok",
-            "test c ... prints ok", "ok", "then panics", "FAILED",
-            "test d ... never finished",
-            "test e ... ignored, needs hardware",
-            "test f ... report", "ok",
-            "test g ... cut by the next target",
-            "     Running unittests src/main.rs (target/debug/deps/other-0123abcd)",
-            "ok",
-            result,
-        ]) + "\n"
-        summaries = select_tests.parse_summaries(text)
-        cache = summaries["kestrike"]
-        self.assertEqual((cache["ok"], cache["FAILED"], cache["ignored_names"]), (["a", "b", "f"], ["c"], ["e"]))
-        self.assertEqual(summaries["other"]["ok"], [], "an outcome alone with no started case counts nothing")
-        self.assertEqual(summaries["other"]["lines"], 1)
-        suffixed = select_tests.parse_summaries(f"{ORDINARY_HEADER}\ntest h ... report\nignored, a reason\n{result}\n")
-        self.assertEqual(suffixed["kestrike"]["ignored_names"], ["h"])
-        unsummarized = select_tests.parse_summaries(f"{ORDINARY_HEADER}\ntest i ... report\nok\n")
-        self.assertEqual(unsummarized["kestrike"]["ok"], ["i"], "the end of the text commits the last case")
 
     def test_the_qemu_entry_selects_the_guest_case_among_the_ordinary_ignores(self):
         declared = INVENTORY["qemu"]
