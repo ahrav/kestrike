@@ -20,6 +20,7 @@ use super::inventory::{
     Held, check_held, joined, os, read_document, scanned_sources, source_digests,
 };
 use crate::classes::compiled;
+use crate::genmc::evidence::resolved as genmc_resolved;
 use crate::genmc::refusal::{
     Code, Error, INTERRUPTED, Refusal, lines, read_replaced, tool_failure,
 };
@@ -316,16 +317,8 @@ fn read_once(path: &Path) -> io::Result<(bool, Vec<u8>)> {
 }
 
 /// `resolved` joins `name` to `base` as a POSIX path, an absolute `name` standing for itself, and
-/// resolves the join by [`resolve_spelled_text`].
-///
-/// # Errors
-///
-/// `resolved` returns [`Error::Value`] `embedded null byte` for a `name` that holds a NUL, and the
-/// errors of [`resolve_spelled_text`] through [`os`].
+/// resolves the join by [`resolve_spelled_text`], each component spelled as `name` and `base` spell it.
 fn resolved(base: &Text, name: &Text) -> Result<Text, Error> {
-    if name.code_points().any(|code| code == 0) {
-        return Err(Error::Value("embedded null byte".to_owned()));
-    }
     let mut path = Text::new();
     if !name.starts_with(&Text::from("/")) && !base.is_empty() {
         path.push_text(base);
@@ -338,12 +331,14 @@ fn resolved(base: &Text, name: &Text) -> Result<Text, Error> {
 /// `dep_paths` reads the dependency file at `path` as UTF-8 with each ill-formed sequence as U+FFFD and
 /// splits it into lines as `str.splitlines` does. It skips lines starting with `#`. For each remaining
 /// line containing `:`, it takes the whitespace-separated parts ending in `.rs` after the first `:` as
-/// names. `dep_paths` passes `base` and each name to [`resolved`] in sorted name order and collects the
-/// resulting paths into a set.
+/// names. `dep_paths` joins `base` and each name and resolves the join by `genmc_resolved`, which refuses
+/// a NUL where `Path.resolve()` refuses it, in sorted name order, and collects the resulting paths into
+/// a set.
 ///
 /// # Errors
 ///
-/// `dep_paths` returns [`Error::Os`] for a failed read and the first error of [`resolved`].
+/// `dep_paths` returns [`Error::Os`] if the read fails, and otherwise the first error of
+/// `genmc_resolved` in sorted name order.
 pub fn dep_paths(path: &Path, base: &Path) -> Result<HashSet<Text>, Error> {
     let text = read_replaced(path).map_err(Error::Os)?;
     let mut names = BTreeSet::new();
@@ -355,12 +350,14 @@ pub fn dep_paths(path: &Path, base: &Path) -> Result<HashSet<Text>, Error> {
             names.extend(
                 words(rest)
                     .filter(|part| part.ends_with(".rs"))
-                    .map(Text::from),
+                    .map(str::to_owned),
             );
         }
     }
-    let base = Text::from_os(base.as_os_str());
-    names.iter().map(|name| resolved(&base, name)).collect()
+    names
+        .iter()
+        .map(|name| genmc_resolved(&base.join(name)).map(|path| Text::from_os(path.as_os_str())))
+        .collect()
 }
 
 #[cfg(test)]
