@@ -583,7 +583,7 @@ impl ReplayScratch {
         ReplayScratch(crate::scratch::own_dir(
             &std::env::temp_dir(),
             &format!("{name}-replay"),
-            0o777,
+            0o700,
         ))
     }
 
@@ -651,6 +651,14 @@ fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
     assert!(
         earlier.0.join("kept").exists(),
         "the earlier run's contents stay"
+    );
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(&scratch.0).unwrap().permissions(),
+    );
+    assert_eq!(
+        mode & 0o077,
+        0,
+        "the scratch directory is the test account's alone"
     );
     let out = scratch.0.clone();
     drop(scratch);
