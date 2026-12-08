@@ -586,3 +586,31 @@ fn a_count_reads_ids_between_any_ascii_white_space() {
         Ok(Some(7))
     );
 }
+
+#[test]
+fn a_count_refuses_a_procs_file_past_its_bound_and_kills_the_group() {
+    let name = "a_count_refuses_a_procs_file_past_its_bound_and_kills_the_group";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let tree = Tree::new();
+    tree.group("root/sweep", 0);
+    let root = tree.root().expect("the root");
+    tree.group("root/sweep/pen-1", 0);
+    let most = usize::try_from(PROCS_BYTES).expect("the bound");
+    let procs = tree.path("root/sweep/pen-1/cgroup.procs");
+    fs::write(&procs, "7\n".repeat(most / 2)).expect("procs at the bound");
+    let counted = root.restore(&BTreeMap::new(), &mut BTreeSet::new());
+    assert_eq!(
+        counted,
+        Ok(Some(1 << 23)),
+        "a file of the bound is counted whole"
+    );
+    fs::write(&procs, "7\n".repeat(most / 2) + "8").expect("procs past the bound");
+    fs::write(tree.path("root/sweep/pen-1/cgroup.kill"), b"").expect("the kill file");
+    let refused = root.restore(&BTreeMap::new(), &mut BTreeSet::new());
+    let words = refused.expect_err("a file past the bound").to_string();
+    let rule = "cannot read the cgroup.procs of pen-1: it holds more than 16777216 bytes";
+    assert_eq!(words, rule);
+    assert!(tree.killed("root/sweep/pen-1"));
+}

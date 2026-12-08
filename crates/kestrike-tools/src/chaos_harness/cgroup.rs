@@ -154,8 +154,8 @@ fn groups_under(
 ///
 /// # Errors
 ///
-/// `processes_in` returns an error for a `cgroup.procs` it cannot read and for a group that stands
-/// under its parent without one.
+/// `processes_in` returns an error for a `cgroup.procs` it cannot read, for one of more than
+/// [`PROCS_BYTES`] bytes, and for a group that stands under its parent without one.
 fn processes_in(group: &Group) -> Result<u64, RunError> {
     let name = &group.name;
     let unread =
@@ -183,8 +183,12 @@ fn processes_in(group: &Group) -> Result<u64, RunError> {
         return Ok(0);
     };
     let mut listed = Vec::new();
-    let read = file.take(PROCS_BYTES).read_to_end(&mut listed);
+    let read = (file.take(PROCS_BYTES.saturating_add(1))).read_to_end(&mut listed);
     read.map_err(|error| unread(Text::from(error.to_string())))?;
+    if u64::try_from(listed.len()).map_or(true, |length| length > PROCS_BYTES) {
+        let bound = PROCS_BYTES.to_string();
+        return Err(unread(text!("it holds more than ", bound, " bytes")));
+    }
     let spaced = |byte: &u8| matches!(byte, b' ' | b'\t'..=b'\r');
     let ids = listed.split(spaced).filter(|id| !id.is_empty()).count();
     Ok(u64::try_from(ids).unwrap_or(u64::MAX))

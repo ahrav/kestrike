@@ -1,10 +1,10 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
 use std::time::Duration;
 
 use super::*;
+use crate::chaos_harness::tests::{absent, wait_gone};
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
@@ -607,33 +607,6 @@ fn a_command_that_cannot_start_or_prints_what_the_probe_cannot_read_is_exit_2() 
         "/usr/bin/head -c 300000 /dev/zero | /usr/bin/tr '\\0' a; echo tsw",
     );
     assert_eq!(cause(&stand), "reach: id printed more than 65536 bytes\n");
-}
-
-fn absent(pid: &str) -> bool {
-    match fs::read(Path::new("/proc").join(pid.trim()).join("stat")) {
-        Ok(_) => false,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => true,
-        Err(error) => panic!("the record of process {pid}: {error}"),
-    }
-}
-
-/// Whether the process at `pid` ended: it is absent, or a zombie that its parent has yet to reap.
-fn gone(pid: &str) -> bool {
-    let stat = fs::read(Path::new("/proc").join(pid.trim()).join("stat"));
-    let zombie = |stat: Vec<u8>| {
-        let state = stat.windows(2).rposition(|pair| pair == b") ");
-        state.is_some_and(|at| stat.get(at + 2) == Some(&b'Z'))
-    };
-    absent(pid) || stat.is_ok_and(zombie)
-}
-
-fn wait_gone(pid: &str) -> bool {
-    let cutoff = std::time::Instant::now() + Duration::from_secs(30);
-    while !gone(pid) && std::time::Instant::now() < cutoff {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    gone(pid)
 }
 
 #[test]

@@ -48,7 +48,7 @@ fn unread(path: &Path, error: &io::Error) -> RunError {
     RunError(text!("cannot read ", path, ": ", error.to_string()))
 }
 
-fn absent(path: &Path) -> RunError {
+pub(super) fn absent(path: &Path) -> RunError {
     RunError(text!("cannot read ", path, ": it does not exist"))
 }
 
