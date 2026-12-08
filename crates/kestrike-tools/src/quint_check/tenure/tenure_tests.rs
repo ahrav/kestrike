@@ -489,6 +489,10 @@ fn cases_builds_from_the_rows_it_is_given() {
     let mut runs = RUNS.to_vec();
     let unregisters = |run: &&mut Run| run.0 == "midTenureResetUnregisters";
     runs.iter_mut().find(unregisters).unwrap().2 = "madeEnd";
+    let rerun = |run: &&mut Run| run.0 == "recordedRefusalRerun";
+    let rerun = runs.iter_mut().find(rerun).unwrap();
+    rerun.1.insert(0, "madeAction".to_owned());
+    let rerun = rerun.1.clone();
     let mut edits = RUN_MUTATIONS.to_vec();
     let reused = |row: &&mut RunEdits| row.0 == "reusedAttachmentKey";
     edits.iter_mut().find(reused).unwrap().1 = MADE;
@@ -523,6 +527,23 @@ fn cases_builds_from_the_rows_it_is_given() {
     let keeps = "tenure-run-midTenureResetUnregisters-keeps-registration";
     assert!(named(&built, keeps).extra.ends_with(" implies (madeEnd)\n"));
     assert!(!named(&ALL, keeps).extra.contains("madeEnd"));
+    let unregisters = "tenure-run-midTenureResetUnregisters";
+    assert!(
+        named(&built, unregisters)
+            .extra
+            .ends_with(" implies madeEnd)\n")
+    );
+    assert!(!named(&ALL, unregisters).extra.contains("madeEnd"));
+    let reach = "tenure-reach-witnessRerunAfterRecordedRefusal";
+    for name in ["tenure-run-recordedRefusalRerun", reach] {
+        assert_eq!(named(&built, name).recipe, rerun, "{name}");
+        assert_eq!(named(&ALL, name).recipe, rerun[1..], "{name}");
+    }
+    let later =
+        |cases: &[Case]| crate::python::repr(&Value::Integer(named(cases, reach).trace.unwrap()));
+    let (ours, supplied): (usize, usize) =
+        (later(&ALL).parse().unwrap(), later(&built).parse().unwrap());
+    assert_eq!(supplied, ours + 1);
     let serves = "tenure-mutant-handoff-target-serves-on-read";
     let confirmed = CONFIRMED.replace("rec.e == q.n + 1))\n", "rec.e == q.n))\n");
     assert_ne!(confirmed, CONFIRMED);
