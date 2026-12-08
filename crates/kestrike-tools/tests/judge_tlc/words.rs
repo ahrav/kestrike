@@ -2,15 +2,16 @@
 //! standard output alone, `profile-cases` and `model-files` list the checkout's cases and model files,
 //! and a usage fault exits 2.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs;
-use std::path::Path;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 
 use kestrike_tools::json::{self, Value};
 
 use super::fixture::{
-    Fixture, Ran, checkout, completes, get, int, member, parsed, put, ran, text, texts,
+    Fixture, Ran, checkout, copied, get, int, member, parsed, put, ran, text, texts,
 };
 
 fn run(fixture: &Fixture, words: &[&str]) -> Ran {
@@ -22,21 +23,38 @@ fn evidence(fixture: &Fixture) -> &str {
     fixture.evidence.to_str().expect("UTF-8")
 }
 
-/// `entries` panics where a line of `ran`'s standard output lacks the four-space indent or reads as
-/// no single JSON member.
-fn entries(ran: &Ran) -> Vec<(String, Value)> {
-    let out = ran.out();
-    let body = out.strip_suffix('\n').expect("the output ends a line");
-    body.split(",\n")
+/// `committed` maps each case name of the registry's `cases` to its line in `top`'s
+/// `verification/tlc/expected.json` with any trailing comma removed.
+fn committed(top: &Path) -> BTreeMap<String, String> {
+    let path = top.join("verification/tlc/expected.json");
+    let held = fs::read_to_string(&path).expect("the registry reads");
+    let (_, body) = held
+        .split_once("\n  \"cases\": {\n")
+        .expect("the registry holds its cases");
+    body.lines()
+        .take_while(|line| line.starts_with("    \""))
         .map(|line| {
-            let pair = line.strip_prefix("    ").expect("the line's indent");
-            let Value::Object(object) = parsed(format!("{{{pair}}}").as_bytes()) else {
-                panic!("{pair} reads as a member");
-            };
-            let [(name, entry)] = &object.iter().collect::<Vec<_>>()[..] else {
-                panic!("{pair} holds one member");
-            };
-            (name.to_string(), entry.clone())
+            let line = line.strip_suffix(',').unwrap_or(line);
+            let (name, _) = line[5..].split_once("\": ").expect("the line names a case");
+            (name.to_owned(), line.to_owned())
+        })
+        .collect()
+}
+
+fn printed_pins(lines: &BTreeMap<String, String>) -> String {
+    let names = checkout().names("pr");
+    let listed: Vec<&str> = names.iter().map(|name| lines[name].as_str()).collect();
+    listed.join(",\n") + "\n"
+}
+
+/// `snapshot` records `None` for an entry that `fs::read` fails to read, a directory among them.
+fn snapshot(directory: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+    fs::read_dir(directory)
+        .expect("the directory lists")
+        .map(|entry| {
+            let entry = entry.expect("the directory lists");
+            let name = entry.file_name().to_str().expect("UTF-8").to_owned();
+            (name, fs::read(entry.path()).ok())
         })
         .collect()
 }
@@ -51,29 +69,18 @@ fn listing(directory: &Path) -> BTreeSet<String> {
         .collect()
 }
 
-/// `pins` on a healthy `pr` run prints the registry's entry of each `pr` case in name order, and a
-/// completing case's entry carries the `distinct` count of its `tlc.log`. `pins` prints a count that
-/// differs from the registry's pin, where `judge` refuses that count as a mismatch.
+/// `pins` on a healthy `pr` run prints the committed registry line of each `pr` case in name order, so
+/// the layout of each entry is the registry's own. A completing case's entry carries the `distinct`
+/// count of its `tlc.log`: `pins` prints a count that differs from the registry's pin, where `judge`
+/// refuses that count as a mismatch.
 #[test]
 fn pins_prints_the_registry_entry_of_each_credited_case() {
     let mut fixture = Fixture::new();
     fixture.write();
     let printed = run(&fixture, &["pins", "--evidence", evidence(&fixture)]);
     assert_eq!((printed.code, printed.err()), (Some(0), String::new()));
-    let listed = entries(&printed);
-    let names: Vec<String> = listed.iter().map(|(name, _)| name.clone()).collect();
-    assert_eq!(names, checkout().names("pr"));
-    let declared = member(&checkout().registry, "cases");
-    for (name, entry) in &listed {
-        let pin = get(entry, "distinct");
-        if completes(checkout().case(name)) {
-            assert_eq!(pin, Some(&int(checkout().pinned(name))), "{name}");
-        } else {
-            assert_eq!(pin, None, "{name}");
-        }
-        let sorted = json::line_sorted(member(declared, name));
-        assert_eq!(json::line_sorted(entry), sorted, "{name}");
-    }
+    let mut lines = committed(&checkout().top);
+    assert_eq!(printed.out(), printed_pins(&lines));
     let pinned = checkout().pinned("put");
     fixture.rewrite("put", "tlc.log", |log| {
         log.replacen(
@@ -87,11 +94,11 @@ fn pins_prints_the_registry_entry_of_each_credited_case() {
     fixture.write();
     let printed = run(&fixture, &["pins", "--evidence", evidence(&fixture)]);
     assert_eq!(printed.code, Some(0), "{printed}");
-    let (_, entry) = entries(&printed)
-        .into_iter()
-        .find(|(name, _)| name == "put")
-        .expect("put's entry");
-    assert_eq!(member(&entry, "distinct"), &int(pinned + 1));
+    let line = lines.get_mut("put").expect("put's line");
+    let count = format!("\"distinct\": {pinned}}}");
+    assert!(line.ends_with(&count), "{line}");
+    *line = line.replacen(&count, &format!("\"distinct\": {}}}", pinned + 1), 1);
+    assert_eq!(printed.out(), printed_pins(&lines));
     fixture.judged().refused(1, "the registry pins");
 }
 
@@ -132,7 +139,7 @@ fn pins_refuses_a_run_without_a_profile_or_a_credit() {
 }
 
 fn derived(fixture: &Fixture, words: &[&str]) -> Value {
-    let before = listing(&fixture.evidence);
+    let before = snapshot(&fixture.evidence);
     let printed = run(fixture, words);
     assert_eq!((printed.code, printed.err()), (Some(0), String::new()));
     let pair = parsed(&printed.stdout);
@@ -142,28 +149,119 @@ fn derived(fixture: &Fixture, words: &[&str]) -> Value {
     };
     let keys: Vec<String> = members.iter().map(|(key, _)| key.to_string()).collect();
     assert_eq!(keys, ["receipt", "report"]);
-    assert_eq!(listing(&fixture.evidence), before);
+    assert_eq!(snapshot(&fixture.evidence), before);
     pair
+}
+
+/// `scratch_top` copies the models, the registry and the receipt's committed inputs of the checkout
+/// into `top` under the fixture's root and sets `fixture.top` to that path.
+fn scratch_top(fixture: &mut Fixture) -> PathBuf {
+    let top = fixture.scratch("top");
+    for folder in ["tla", "verification/tlc", "scripts"] {
+        let parent = Path::new(folder).parent().expect("a parent");
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(top.join(parent))
+            .expect("the folder is made");
+        if folder != "tla" {
+            DirBuilder::new()
+                .mode(0o700)
+                .create(top.join(folder))
+                .expect("the folder is made");
+        }
+    }
+    for path in [
+        "tla",
+        "verification/tlc/expected.json",
+        "verification/obligations.json",
+        "scripts/test-inventory.json",
+        "scripts/test-registry.json",
+    ] {
+        copied(&checkout().top.join(path), &top.join(path));
+    }
+    fixture.top = top.clone();
+    top
+}
+
+/// `pins` checks the registry's static contract and derives each case's entry from the runner, so on
+/// a top whose registry drops a case's entry or changes a case's outcome `pins` prints the entry of
+/// every `pr` case, while `judge` on the same top refuses the registry as drift.
+#[test]
+fn pins_leaves_out_the_comparison_with_the_cases_map() {
+    let mut fixture = Fixture::new();
+    let top = scratch_top(&mut fixture);
+    let wanted = printed_pins(&committed(&checkout().top));
+    let registry = top.join("verification/tlc/expected.json");
+    let held = fs::read_to_string(&registry).expect("the registry reads");
+    let lines = committed(&top);
+    let dropped = format!("{},\n", lines["NoPublication"]);
+    let outcome = "\"outcome\": \"Error: Invariant DevNoBlankDevice is violated.\"";
+    let edits = [
+        (
+            "an entry removed",
+            held.replacen(&dropped, "", 1),
+            "the registry's cases omit ['NoPublication'] and add []",
+        ),
+        (
+            "an outcome changed",
+            held.replacen(
+                outcome,
+                "\"outcome\": \"Error: Invariant Other is violated.\"",
+                1,
+            ),
+            "DevNoBlankDevice: the registry declares outcome 'Error: Invariant Other is violated.', \
+             the runner 'Error: Invariant DevNoBlankDevice is violated.'",
+        ),
+    ];
+    for (label, edited, named) in edits {
+        eprintln!("row: {label}");
+        assert_ne!(edited, held, "{label}");
+        fs::write(&registry, &edited).expect("the registry writes");
+        fixture.write();
+        let printed = run(&fixture, &["pins", "--evidence", evidence(&fixture)]);
+        assert_eq!((printed.code, printed.err()), (Some(0), String::new()));
+        assert_eq!(printed.out(), wanted, "{label}");
+        fixture.judged().refused(2, named);
+    }
 }
 
 /// `derive` prints the report and the receipt `judge` writes, on one line with sorted keys, and leaves
 /// the evidence directory's entries as they stand; `judge` on the same evidence adds `report.json` and
-/// `receipt.json`. Without `--revision` the receipt's `revision` is null.
+/// `receipt.json`.
 #[test]
 fn derive_prints_the_judgment_and_leaves_the_evidence_as_it_stands() {
     let mut fixture = Fixture::new();
     fixture.write();
-    let pair = derived(
-        &fixture,
-        &[
-            "derive",
-            "--profile",
-            "pr",
-            "--evidence",
-            evidence(&fixture),
-        ],
-    );
-    assert_eq!(member(member(&pair, "receipt"), "revision"), &Value::Null);
+    let before = snapshot(&fixture.evidence);
+    let path = evidence(&fixture).to_owned();
+    let unrevised = run(&fixture, &["judge", "--evidence", &path, "--revision", "0"]);
+    let usage = unrevised
+        .err()
+        .strip_suffix("judge-tlc: error: judge needs its arguments; see the usage\n")
+        .expect("a usage fault ends with its line")
+        .to_owned();
+    let needs = format!("{usage}judge-tlc: error: derive needs its arguments; see the usage\n");
+    let omitted = ["derive", "--profile", "pr", "--evidence", &path];
+    let empty = [
+        "derive",
+        "--profile",
+        "pr",
+        "--evidence",
+        &path,
+        "--revision",
+        "",
+    ];
+    for words in [&omitted[..], &empty[..]] {
+        let printed = run(&fixture, words);
+        let streams = (printed.code, printed.out(), printed.err());
+        assert_eq!(
+            streams,
+            (Some(2), String::new(), needs.clone()),
+            "{words:?}"
+        );
+        assert_eq!(snapshot(&fixture.evidence), before, "{words:?}");
+    }
     let words = fixture.words("derive");
     let words: Vec<&str> = words
         .iter()
@@ -186,6 +284,10 @@ fn derive_prints_the_judgment_and_leaves_the_evidence_as_it_stands() {
     let report = member(&pair, "report");
     assert_eq!(json::line_sorted(report), json::line_sorted(&judged.report));
     assert_eq!(member(report, "code"), &int(0));
+    for name in ["report.json", "receipt.json"] {
+        fs::write(fixture.evidence.join(name), format!("stale {name}\n")).expect("it writes");
+    }
+    derived(&fixture, &words);
 }
 
 /// `derive` on a run the judgment refuses exits 0 with an empty standard error and prints the refusal
