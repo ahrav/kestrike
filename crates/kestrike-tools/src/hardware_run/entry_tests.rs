@@ -11,7 +11,10 @@ use std::process::Command;
 
 const DATA: &str = include_str!("inputs_recorded.json");
 const PLATFORM: &str = "x86_64-nitro-ebs";
-const END: &str = "rejected input: this library does not run a role past its lane yet\n";
+const REFUSED: &str = "the registry was refused: a fixed answer";
+fn end_line(role: &str) -> String {
+    format!("host-pair/{role}: not credited: {REFUSED}\n")
+}
 const TOKEN: &str = "KESTRIKE_TOOLS_ROLE_PREFLIGHT";
 
 fn top() -> PathBuf {
@@ -179,7 +182,7 @@ impl Place {
                 &top(),
                 args,
                 &host,
-                |_| -> Result<Object, String> { panic!("preflight called the registry") },
+                |_| -> Result<Object, String> { Err(REFUSED.to_owned()) },
                 out,
                 err,
             )
@@ -571,9 +574,9 @@ fn a_prepared_role_ends_before_opening_its_run() {
                 .unwrap(),
             "explicit"
         );
-        assert_eq!(p.call(&args), (2, END.to_owned(), String::new()));
+        assert_eq!(p.call(&args), (2, end_line("client"), String::new()));
         p.end("host-pair", "client");
-        check_refusal_writer("owner", END);
+        check_refusal_writer("owner", &end_line("owner"));
         let after = p
             .unchanged(|| {
                 fs::create_dir(p.at("artifacts/run")).unwrap();

@@ -996,9 +996,11 @@ fn a_leader_that_reads_z_beside_a_stopped_thread_is_held_with_no_member() {
         case.get("stopped"),
         Some(&Value::String(Text::from("an earlier sentence")))
     );
+    let mut members = Object::new();
+    members.insert(pid.to_string(), Value::Integer(Integer::from(START)));
     assert_eq!(
         marker(&scratch, pid).get("members"),
-        Some(&Value::Object(Object::new()))
+        Some(&Value::Object(members))
     );
 }
 
