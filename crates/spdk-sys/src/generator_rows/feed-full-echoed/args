@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT_.)$
+sh
+-c
+f=$(mktemp) || exit 2; trap 'rm -f -- "$f"' EXIT; cat >"$f" || exit 2; if grep -q 'define DROP' "$f"; then cat "$f" >&2; exit 1; fi; printf '"WANT_A" 1\n"WANT_B" 2\n'

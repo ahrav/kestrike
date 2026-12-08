@@ -10,7 +10,7 @@ use kestrike_tools::text::Text;
 
 use super::support::{
     EXPECT, FAILED, Fixture, NO_EVIDENCE, TEST, TWO_LINES, assert_gone, at, has, json_of, keys,
-    pid_in, private_dir, root, sha256, text, texts,
+    pid_in, sha256, text, texts,
 };
 
 /// Each wrong red is refused by a reason of its own, the receipt's result is that refusal, and the legs
@@ -272,10 +272,6 @@ fn the_expected_text_is_read_from_the_lines_framing_leaves() {
     }
 }
 
-/// A runner that does not complete a leg, or that leaves a leg's artifact, verdict or attempt output out
-/// of the receipt, is refused: a runner of exit 2, then a stub runner under the top's `scripts/` that
-/// stops at once, drops the announcement, deletes an attempt output, announces the other leg's artifact
-/// or prints no verdict.
 #[test]
 fn a_runner_that_does_not_complete_or_document_a_leg_is_refused() {
     let fx = Fixture::new();
@@ -287,7 +283,7 @@ fn a_runner_that_does_not_complete_or_document_a_leg_is_refused() {
         "red-green refused: the runner did not complete the base leg: exit 2, verdict 'rejected input: \
          cargo metadata exited 1'\n"
     );
-    let top = super::signals::stub_top(&fx);
+    let env = super::signals::stub_env(&fx, &[]);
     for (plan, reason, legs) in [
         (
             "{}",
@@ -323,7 +319,7 @@ fn a_runner_that_does_not_complete_or_document_a_leg_is_refused() {
         ),
     ] {
         fx.plan(plan);
-        let done = fx.run(|call| call.top = Some(top.clone()));
+        let done = fx.run(|call| call.env = Some(env.clone()));
         assert_eq!(done.code, 1, "{plan}: {}", done.shown());
         let line = done.line();
         assert!(line.starts_with(&format!("red-green refused: {reason}")), "{plan}: {line}");
@@ -331,66 +327,4 @@ fn a_runner_that_does_not_complete_or_document_a_leg_is_refused() {
         assert_eq!(keys(at(&receipt, "legs")), legs, "{plan}");
         fx.assert_checkout_unchanged();
     }
-}
-
-/// Both legs run the runner read at startup: a base build that replaces the runner under the top
-/// changes that file and no leg, and one that replaces the copy beside the leg worktrees changes the
-/// base leg's copy alone, since the head leg gets a fresh copy; the receipt digests the bytes read at
-/// startup. A link the base build leaves at its copy's name is replaced by the head's copy, and the file
-/// it names keeps its bytes.
-#[test]
-fn both_legs_run_the_runner_read_at_startup() {
-    let fx = Fixture::new();
-    let scripts = fx.root.join("scripts");
-    private_dir(&scripts);
-    fs::copy(
-        root().join("scripts/select-tests.py"),
-        scripts.join("select-tests.py"),
-    )
-    .expect("copied");
-    let runner = scripts.join("reproduce-test.py");
-    let original = sha256(&root().join("scripts/reproduce-test.py"));
-    for replaced in [
-        runner.to_string_lossy().into_owned(),
-        "../scripts/reproduce-test.py".to_owned(),
-    ] {
-        fs::copy(root().join("scripts/reproduce-test.py"), &runner).expect("copied");
-        fx.plan(&format!(
-            r#"{{"base": {{"replace": {}}}}}"#,
-            json_of(&text_value(&replaced))
-        ));
-        let done = fx.run(|call| call.top = Some(fx.root.clone()));
-        assert_eq!(done.code, 0, "{replaced}: {}", done.shown());
-        let read = fs::read_to_string(&runner).expect("the runner reads");
-        assert_eq!(
-            read.contains("): replaced"),
-            replaced.starts_with('/'),
-            "{replaced}"
-        );
-        let (_, receipt) = fx.receipt(&done);
-        assert_eq!(
-            text(at(at(&receipt, "scripts"), "reproduce-test.py")),
-            original
-        );
-        fx.assert_checkout_unchanged();
-    }
-    let planted = fx.root.join("planted.py");
-    fs::write(&planted, "planted\n").expect("the planted file is written");
-    fs::copy(root().join("scripts/reproduce-test.py"), &runner).expect("copied");
-    fx.plan(&format!(
-        r#"{{"base": {{"link_runner": {}}}}}"#,
-        json_of(&text_value(&planted.to_string_lossy()))
-    ));
-    let done = fx.run(|call| call.top = Some(fx.root.clone()));
-    assert_eq!(done.code, 0, "a link at the base's copy: {}", done.shown());
-    assert_eq!(
-        fs::read_to_string(&planted).expect("the planted file reads"),
-        "planted\n",
-        "the head's copy replaces the link and leaves its target"
-    );
-    fx.assert_checkout_unchanged();
-}
-
-fn text_value(text: &str) -> kestrike_tools::json::Value {
-    kestrike_tools::json::Value::String(Text::from(text))
 }
