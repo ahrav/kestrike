@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::super::*;
+use super::{gone, unhex};
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
@@ -266,13 +267,6 @@ fn recorded_tree(row: &json::Object) -> Option<Vec<String>> {
     }
 }
 
-fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
-        .collect()
-}
-
 fn compared(name: &str, made: &Made, lines: &str, tree: Option<Vec<String>>) {
     let row = row(name);
     assert_eq!(made.lines, lines, "{name}: lines");
@@ -518,24 +512,6 @@ fn pids(directory: &Path) -> Vec<u32> {
     read.lines().map(|line| line.parse().unwrap()).collect()
 }
 
-fn gone(pid: u32) -> bool {
-    let limit = std::time::Instant::now() + Duration::from_secs(5);
-    while std::time::Instant::now() < limit {
-        match fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Err(_) => return true,
-            Ok(stat)
-                if stat
-                    .rsplit_once(") ")
-                    .is_some_and(|(_, rest)| rest.starts_with('Z')) =>
-            {
-                return true;
-            }
-            Ok(_) => std::thread::sleep(Duration::from_millis(20)),
-        }
-    }
-    false
-}
-
 #[test]
 fn a_case_with_no_deadline_runs_under_the_runner_s_seconds_and_ends_as_the_sentence_with_124() {
     let case = typecheck("deadline", None);
@@ -599,7 +575,7 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let args = marks.0.join("args");
     let quint = format!(
         "#!/bin/sh\nmkdir _apalache-out\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 60 &\nwait\n",
-        args.display()
+        quoted(args.as_os_str()).to_str().unwrap()
     );
     let case = listed("progress");
     let (ran, held) = std::thread::scope(|scope| {
@@ -744,4 +720,58 @@ fn a_read_back_refuses_a_link_and_a_file_past_its_bound() {
         bounded_read(&link, 4).unwrap_err().raw_os_error(),
         Some(libc::ELOOP)
     );
+    let fifo = scratch.0.join("fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    for entry in [fifo, scratch.0.clone()] {
+        let refused = bounded_read(&entry, 4).unwrap_err();
+        assert_eq!(refused.to_string(), "the entry is no regular file");
+    }
+}
+
+#[test]
+fn run_case_reads_the_log_and_each_input_back_under_their_bounds() {
+    let log_bound = 256u64 << 20;
+    let input_bound = 64u64 << 20;
+    let grown = |name: &str, command: &str| {
+        let quint = format!("#!/bin/sh\n{command}\n");
+        own(&typecheck(name, None), &quint, 600, &Interrupt::new())
+    };
+    let log = grown("log", &format!("truncate -s {} quint.log", log_bound + 1));
+    let path = log.output.0.join("log/quint.log");
+    let over = format!("the file holds more than {log_bound} bytes");
+    assert_eq!(
+        log.end,
+        End::Failed(format!("log: {}: {over}", path.display()))
+    );
+    assert_eq!(log.lines, "RUN  log\n");
+    let size = input_bound + 1;
+    let input = grown(
+        "input",
+        &format!("for f in *.qnt; do truncate -s {size} \"$f\"; done"),
+    );
+    let End::Failed(sentence) = &input.end else {
+        panic!("a failed case: {:?}", input.end)
+    };
+    let over = format!(".qnt: the file holds more than {input_bound} bytes");
+    assert!(sentence.ends_with(&over), "{sentence}");
+    assert!(input.lines.starts_with("RUN  input\nPASS input ("));
+    let linked = grown("linked-log", "rm quint.log\nln -s /dev/null quint.log");
+    let End::Failed(sentence) = &linked.end else {
+        panic!("a failed case: {:?}", linked.end)
+    };
+    let path = linked.output.0.join("linked-log/quint.log");
+    assert!(sentence.starts_with(&format!("linked-log: {}: ", path.display())));
+    assert_eq!(linked.lines, "RUN  linked-log\n");
+}
+
+#[test]
+fn the_runner_s_seconds_and_grace_are_the_script_s() {
+    let script = fs::read_to_string(source().join("check.py")).unwrap();
+    assert!(script.contains("\nCASE_SECONDS, KILL_GRACE_SECONDS = 1100, 10\n"));
+    assert_eq!(CASE_SECONDS, 1100);
+    assert_eq!(KILL_GRACE, Duration::from_secs(10));
 }

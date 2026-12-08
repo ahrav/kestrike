@@ -83,7 +83,9 @@ fn gone(pid: u32) -> bool {
     let limit = Instant::now() + Duration::from_secs(5);
     while Instant::now() < limit {
         match fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Err(_) => return true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return true,
+            Err(error) => panic!("/proc/{pid}/stat: {error}"),
             Ok(stat)
                 if stat
                     .rsplit_once(") ")
@@ -334,6 +336,24 @@ fn a_start_that_fails_is_a_sentence_with_the_program() {
         sentence.starts_with("/nonexistent/quint cannot be started: "),
         "{sentence}"
     );
+    let empty = run_bounded(
+        &[],
+        &scratch.0,
+        &Environ::new(),
+        &log,
+        LONG,
+        SHORT,
+        &Interrupt::new(),
+    );
+    let sentence = empty.unwrap_err();
+    assert!(sentence.starts_with(" cannot be started: "), "{sentence}");
+}
+
+#[test]
+fn a_failed_draw_ends_the_claim_with_its_error() {
+    let mut draw = || Err(io::Error::other("no draw"));
+    let claimed = claim_drawn(&mut draw, &Interrupt::new()).unwrap_err();
+    assert_eq!(claimed.to_string(), "no draw");
 }
 
 #[test]
@@ -391,6 +411,11 @@ fn the_log_opens_a_regular_file_of_one_link_and_empties_it() {
     assert!(made.status.success());
     let fifo = log_opened(&log).unwrap_err();
     assert_eq!(fifo.raw_os_error(), Some(libc::ENXIO));
+    fs::remove_file(&log).unwrap();
+    std::os::unix::fs::symlink(&linked, &log).unwrap();
+    let link = log_opened(&log).unwrap_err();
+    assert_eq!(link.raw_os_error(), Some(libc::ELOOP));
+    assert!(!linked.exists());
 }
 
 #[test]

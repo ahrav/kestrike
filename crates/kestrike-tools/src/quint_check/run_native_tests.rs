@@ -17,6 +17,7 @@ use crate::process::Interrupt;
 use crate::quint_check::case_tests::{fields, object, text};
 
 static ENDPOINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"127\.0\.0\.1:[0-9]+").unwrap());
+static PARSED: LazyLock<Value> = LazyLock::new(|| json::parse_unique(DOCUMENT).unwrap());
 
 fn masked(text: &str, scratch: &Path, top: &Path) -> String {
     let real = top.canonicalize().unwrap();
@@ -82,8 +83,7 @@ fn listing(directory: &Path, scratch: &Path, top: &Path) -> Object {
 
 fn native(row: &Object, loaded: &LoadedCases<'_>, source: &Path) -> (End, Evidence) {
     let top = source.parent().unwrap();
-    let parsed = json::parse_unique(DOCUMENT).unwrap();
-    let document = object(&parsed);
+    let document = object(&PARSED);
     let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
     let name = case.fields().name.clone();
     let scratch = Scratch::new("quint-run-native");
