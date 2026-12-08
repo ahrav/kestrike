@@ -2,6 +2,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use crate::rust_lane::{marker, tree::Tree};
@@ -81,7 +82,7 @@ fn handoff(tree: &Tree, root: &Path) -> io::Result<PathBuf> {
     let record = tree
         .optional(Path::new("allocated"), CAMPAIGN_LIMIT)?
         .ok_or_else(|| io::Error::other("missing campaign allocation"))?;
-    let relative = PathBuf::from(String::from_utf8(record).map_err(io::Error::other)?);
+    let relative = PathBuf::from(OsString::from_vec(record));
     same(&required("PLANT_OPERAND")?, &root.join(&relative))?;
     Ok(relative)
 }
@@ -94,8 +95,8 @@ fn stand_in(operation: &str) -> io::Result<()> {
             tree.append(Path::new("cargo-calls"), text("PLANT_LOG")?.as_bytes())?;
             let path = target(&root)?;
             let (parent, leaf) = tree.parent(&path, true)?;
-            parent.replace(&leaf, b"#!/bin/sh\n")?;
-            tree.replace(Path::new("cache-inode"), tree.identity(&path)?.as_bytes())
+            let identity = parent.replace_identified(&leaf, b"#!/bin/sh\n")?;
+            tree.replace(Path::new("cache-inode"), identity.as_bytes())
         }
         "allocate" => allocate(&tree, &root),
         "copy-part" => {

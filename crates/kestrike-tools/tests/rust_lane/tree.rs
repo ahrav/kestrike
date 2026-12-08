@@ -88,11 +88,27 @@ impl Tree {
     }
 
     pub(crate) fn create(&self, name: &Path, contents: &[u8]) -> io::Result<()> {
+        self.create_held(name, contents).map(drop)
+    }
+
+    fn create_held(&self, name: &Path, contents: &[u8]) -> io::Result<File> {
         single(name.as_os_str())?;
-        File::create_new(self.path().join(name))?.write_all(contents)
+        let mut file = File::create_new(self.path().join(name))?;
+        file.write_all(contents)?;
+        Ok(file)
     }
 
     pub(crate) fn replace(&self, name: &Path, contents: &[u8]) -> io::Result<()> {
+        self.replace_held(name, contents).map(drop)
+    }
+
+    pub(crate) fn replace_identified(&self, name: &Path, contents: &[u8]) -> io::Result<String> {
+        let file = self.replace_held(name, contents)?;
+        let info = file.metadata()?;
+        Ok(format!("{}:{}", info.dev(), info.ino()))
+    }
+
+    fn replace_held(&self, name: &Path, contents: &[u8]) -> io::Result<File> {
         single(name.as_os_str())?;
         let path = self.path().join(name);
         match fs::symlink_metadata(&path) {
@@ -101,27 +117,26 @@ impl Tree {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
         }
-        self.create(name, contents)
+        self.create_held(name, contents)
     }
 
     pub(crate) fn append(&self, name: &Path, contents: &[u8]) -> io::Result<()> {
         single(name.as_os_str())?;
-        let at = self.path().join(name);
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(at)?;
-        let info = file.metadata()?;
+        let held = match self.open(name, libc::O_PATH as u64) {
+            Ok(held) => held,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return self.create(name, contents);
+            }
+            Err(error) => return Err(error),
+        };
+        let info = held.metadata()?;
         if !info.is_file() || info.nlink() != 1 {
             return Err(io::Error::other("log is not a private regular file"));
         }
-        file.write_all(contents)
-    }
-
-    pub(crate) fn identity(&self, name: &Path) -> io::Result<String> {
-        let info = self.open(name, libc::O_PATH as u64)?.metadata()?;
-        Ok(format!("{}:{}", info.dev(), info.ino()))
+        OpenOptions::new()
+            .append(true)
+            .open(format!("/proc/self/fd/{}", held.as_raw_fd()))?
+            .write_all(contents)
     }
 
     pub(crate) fn rewrite(&self, name: &Path, identity: &[u8], contents: &[u8]) -> io::Result<()> {

@@ -669,3 +669,52 @@ fn the_plants_allocator_refuses_a_linked_parent_and_a_different_template() {
     assert!(entries(&outside).is_empty());
     assert!(!f.lane.path("allocated").exists());
 }
+
+#[test]
+fn rebuild_refuses_a_replacement_for_the_built_campaign() {
+    let f = Plants::new(&store(), false);
+    let cache = f.lane.dir().join(role::expected_cache());
+    let mut build = plant_role(&f, "build");
+    build
+        .env("CARGO_TARGET_DIR", &cache)
+        .env("PLANT_LOG", "build record\n");
+    let run = f.lane.run(build);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let campaign = cache.join("debug/campaign");
+    let original = cache.join("debug/original");
+    fs::rename(&campaign, &original).unwrap();
+    new_file(&campaign, b"replacement inode");
+    let copy = f.lane.path("tmp/campaign");
+    new_file(&copy, b"handed copy");
+    new_file(&f.lane.path("allocated"), b"tmp/campaign");
+    let mut handoff = plant_role(&f, "handoff");
+    handoff
+        .env("PLANT_OPERAND", &copy)
+        .env("CARGO_TARGET_DIR", &cache)
+        .env("STUB_REBUILT", "new bytes");
+    let run = f.lane.run(handoff);
+    assert_eq!(run.code, Some(101), "{run:?}");
+    assert!(
+        run.stderr
+            .contains("entry is not the private campaign file"),
+        "{run:?}"
+    );
+    assert_eq!(f.lane.read_path(&campaign), "replacement inode");
+    assert_eq!(f.lane.read_path(&original), "#!/bin/sh\n");
+    assert!(!f.lane.path("campaign-ran").exists());
+}
+
+#[test]
+fn handoff_keeps_non_utf8_bytes_in_a_fixture_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Plants::new(&store(), false);
+    let relative = std::ffi::OsStr::from_bytes(b"tmp/campaign-\xff");
+    let file = f.lane.dir().join(relative);
+    new_file(&file, b"handed copy");
+    new_file(&f.lane.path("allocated"), relative.as_encoded_bytes());
+    let mut handoff = plant_role(&f, "handoff");
+    handoff.env("PLANT_OPERAND", &file);
+    let run = f.lane.run(handoff);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(f.lane.read("campaign-ran"), "handed copy");
+}
