@@ -1298,7 +1298,7 @@ account's IAM policy holds through the fault.
 
 The campaign supervisor's episode starts `bash <--fis> fis-controller episode`
 with the controller's options, so `--fis` names the launcher,
-`scripts/tool.sh` by default; a sweep still starts `python3` with the lane.
+`scripts/tool.sh` by default; a sweep starts `bash <--lane> hardware-lane sweep`.
 Once the hardware store opens and admits the earlier runs, a fleet target
 (`--fleet`) is refused with exit 2 before the supervisor allocates a run,
 stages the fleet document or starts a process, because the lane holds no

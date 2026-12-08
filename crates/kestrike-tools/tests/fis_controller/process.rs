@@ -142,10 +142,7 @@ fn the_platform_row_is_admitted_from_the_hardware_manifest_the_case_runs_under()
         "True",
         "the lane holds the host's reservation"
     );
-    assert_eq!(
-        fixture.logged("python3.log").first().map(String::as_str),
-        Some("stand-in")
-    );
+    assert_eq!(fixture.logged("python3.log"), Vec::<String>::new());
 }
 
 #[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]

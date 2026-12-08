@@ -247,11 +247,18 @@ fn command(top: &Path, environ: &Environ, word: Word, values: &Values) -> Comman
     let given = |name: &str| values.get(name).map(OsStr::to_owned);
     let text = |name: &str| values.get(name).map(Text::from_os);
     let scripts = top.join("scripts");
-    let lane = shell::join(&[
-        Text::from("bash"),
-        Text::from_os(scripts.join("tool.sh").as_os_str()),
-        Text::from("hardware-lane"),
-    ]);
+    let lane = match std::env::current_exe() {
+        Ok(program) => shell::join(&[
+            Text::from_os(program.as_os_str()),
+            Text::from_os(top.as_os_str()),
+            Text::from("hardware-lane"),
+        ]),
+        Err(_) => shell::join(&[
+            Text::from("bash"),
+            Text::from_os(scripts.join("tool.sh").as_os_str()),
+            Text::from("hardware-lane"),
+        ]),
+    };
     let seconds = |name: &str, default: f64| {
         text(name).map_or(default, |given| {
             spelled_seconds(&given).expect("the reader admitted the seconds")

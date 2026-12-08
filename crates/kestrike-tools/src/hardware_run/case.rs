@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -137,10 +137,11 @@ impl Execution<'_> {
             ));
             return Ok(());
         }
-        let inputs: Vec<Text> = match case.get("inputs") {
-            Some(Value::Array(names)) => names.iter().map(string).collect(),
-            _ => Vec::new(),
-        };
+        let inputs: Vec<Text> = case
+            .get("inputs")
+            .and_then(crate::python::iterated)
+            .map(|names| names.iter().map(string).collect())
+            .unwrap_or_default();
         let value_of = |environment: &Environ, name: &Text| {
             name.to_str()
                 .and_then(|name| crate::environ::get(environment, name))
@@ -285,7 +286,8 @@ impl Execution<'_> {
         if let Some(Value::String(after)) = role.get("after")
             && !after.is_empty()
         {
-            let wait = std::time::Duration::from_secs_f64(self.prepared.wait);
+            let wait = std::time::Duration::try_from_secs_f64(self.prepared.wait)
+                .unwrap_or(std::time::Duration::MAX);
             let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
             let ack = match lane.wait_after(&checked, wait) {
                 Ok(ack) => ack,
@@ -443,12 +445,21 @@ impl Execution<'_> {
             match (counts, executed) {
                 (None, _) => Value::Null,
                 (Some(_), Some(sum)) => Value::Integer(sum),
-                (Some(_), None) => Value::Null,
+                (Some(_), None) => {
+                    return Err(
+                        self.faulted(Text::from("the executed count passes the integer bound"))
+                    );
+                }
             },
         );
-        let witnesses: Vec<Text> = match case.get("witnesses") {
-            Some(Value::Array(witnesses)) => witnesses.iter().map(string).collect(),
-            _ => Vec::new(),
+        let declared = case.get("witnesses").and_then(crate::python::iterated);
+        let texts =
+            declared.filter(|items| items.iter().all(|item| matches!(item, Value::String(_))));
+        let witnesses: Vec<Text> = match texts {
+            Some(items) => items.iter().map(string).collect(),
+            None => {
+                return Err(self.faulted(text!("the witnesses of ", id, " are no texts")));
+            }
         };
         let mut witness_counts = Object::new();
         let mut missing = Vec::new();
@@ -557,9 +568,12 @@ impl Execution<'_> {
 /// `evidence_file` returns the open error if metadata by path identifies a regular file. After a
 /// successful open, it propagates any error reading the opened file's metadata.
 fn evidence_file(path: &Text) -> io::Result<Option<File>> {
-    let Some(path) = path.to_os().map(PathBuf::from) else {
+    let Some(path) = path.to_os() else {
         return Ok(None);
     };
+    let path = PathBuf::from(OsString::from_vec(crate::paths::pure_bytes(
+        path.as_bytes(),
+    )));
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)

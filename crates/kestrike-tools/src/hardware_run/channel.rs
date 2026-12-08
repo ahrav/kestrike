@@ -43,6 +43,10 @@ pub(super) struct Channel {
     paths: Vec<PathBuf>,
     done: Arc<AtomicBool>,
     relay: JoinHandle<Relayed>,
+    /// Duplicates of the relay's two FIFO descriptors. `close` drops them behind the relay's
+    /// join, so a case's end reads no end of file and gets no `EPIPE` when the relay returns
+    /// before `close`.
+    ends: [File; 2],
 }
 
 #[derive(Default)]
@@ -128,6 +132,17 @@ impl Channel {
             }
         };
         let paths = vec![requests_path, acks_path];
+        let ends = match requests
+            .try_clone()
+            .and_then(|first| Ok([first, acks.try_clone()?]))
+        {
+            Ok(ends) => ends,
+            Err(error) => {
+                drop((requests, acks));
+                removed(&paths);
+                return Err(error);
+            }
+        };
         let gate = Arc::new(Gate::default());
         let done = Arc::new(AtomicBool::new(false));
         let endpoint = match inputs.get(ENDPOINT) {
@@ -161,7 +176,12 @@ impl Channel {
             environ::set(env, name, path.clone().into_os_string());
         }
         lane.gate = gate;
-        Ok(Self { paths, done, relay })
+        Ok(Self {
+            paths,
+            done,
+            relay,
+            ends,
+        })
     }
 
     /// `close` sets `done` and joins the relay, which first reads the frames that stand in the
@@ -189,6 +209,7 @@ impl Channel {
         for left in relayed.left {
             lane.left(left);
         }
+        drop(self.ends);
         for path in self.paths.iter().rev() {
             if let Err(error) = fs::remove_file(path) {
                 lane.fail(text!(

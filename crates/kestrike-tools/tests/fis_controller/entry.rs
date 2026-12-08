@@ -91,8 +91,8 @@ fn the_default_lane_command_survives_a_space_in_the_interpreter_s_path() {
     assert_eq!(
         words,
         [
-            Text::from("bash"),
-            Text::from("/opt/o'brien tools/checkout/scripts/tool.sh"),
+            Text::from_os(std::env::current_exe().expect("the executable").as_os_str()),
+            Text::from("/opt/o'brien tools/checkout"),
             Text::from("hardware-lane"),
         ]
     );

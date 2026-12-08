@@ -1122,3 +1122,57 @@ fn a_kill_role_s_group_that_outlives_its_sigkill_fails_the_case_and_is_held() {
         [format!("{pid}.json"), "killed-e1.json".to_owned()]
     );
 }
+
+#[test]
+fn an_evidence_path_with_a_trailing_slash_or_dot_names_its_regular_file() {
+    for spelling in ["{root}/evidence/", "{root}/evidence/."] {
+        let ran = went(
+            "case-evidence-spelled",
+            evidenced(),
+            &[("KESTRIKE_ABRUPT_DEATH_EVIDENCE", spelling)],
+            |bench| bench.set("evidence", "the owner died\n"),
+        );
+        assert_eq!(
+            (ran.halt, ran.failure.as_deref()),
+            (None, None),
+            "{spelling}"
+        );
+        let digest = crate::python::hexdigest(b"the owner died\n");
+        let path = spelling.replace("{root}", &ran.root);
+        let recorded = parsed(&format!(r#"{{"path":"{path}","sha256":"{digest}"}}"#));
+        assert_eq!(ran.get("evidence"), Value::Object(recorded));
+    }
+}
+
+#[test]
+fn witnesses_declared_as_an_object_count_its_keys_and_a_number_is_a_fault() {
+    let keyed = profile("{}", r#"{"witnesses":{"observe: absent":1}}"#);
+    let ran = went("case-witness-keys", keyed, &[], |_| {});
+    ran.failed("the::case lacks witnesses ['observe: absent']");
+    let absent = Value::Array(vec![text("observe: absent")]);
+    assert_eq!(ran.get("missing_witnesses"), absent);
+    let number = profile("{}", r#"{"witnesses":7}"#);
+    let ran = went("case-witness-number", number, &[], |_| {});
+    assert_eq!(ran.halt, Some(2));
+    assert_eq!(
+        ran.failure.as_deref(),
+        Some("the witnesses of the::case are no texts")
+    );
+}
+
+#[test]
+fn two_summary_counts_whose_sum_passes_the_integer_bound_end_the_role_as_a_fault() {
+    let count = "9".repeat(crate::json::MAX_INTEGER_DIGITS);
+    let ran = went("case-summary-sum", plain(), &[], |bench| {
+        let line = format!(
+            "test result: FAILED. {count} passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; \
+             finished in 0.00s\n"
+        );
+        bench.set("out", &line);
+    });
+    assert_eq!(ran.halt, Some(2));
+    assert_eq!(
+        ran.failure.as_deref(),
+        Some("the executed count passes the integer bound")
+    );
+}
