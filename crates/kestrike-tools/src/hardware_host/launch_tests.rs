@@ -643,6 +643,27 @@ fn the_facts_are_those_of_the_bytes_handed_in() {
     assert!(!path.exists());
 }
 
+const BINDER_MAPPINGS: &str = include_str!("../../../kestrike/src/bind/mappings.rs");
+
+/// Each key under which the facts read a bound PCI function, the bound volume and the bound address
+/// stands in the binder's key lists, on a line of its own, so a key the binder renames fails here.
+#[test]
+fn the_mappings_facts_read_the_keys_the_binder_writes() {
+    let keys: Vec<&str> = super::MAPPED_FUNCTIONS
+        .into_iter()
+        .chain([super::MAPPED_VOLUME, super::MAPPED_ADDRESS])
+        .collect();
+    assert_eq!(keys, ["nvme.bdf", "eni.bdf", "nvme.volume", "eni.ipv4"]);
+    for key in keys {
+        let listed = format!("    \"{key}\",\n");
+        assert_eq!(
+            BINDER_MAPPINGS.matches(&listed).count(),
+            1,
+            "the binder lists {key} once"
+        );
+    }
+}
+
 /// A name of the environment with `=` after its first byte refuses the revision with `InvalidInput`
 /// before git starts, while the same stand-in under a valid name runs and logs its call.
 #[test]

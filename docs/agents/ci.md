@@ -8,7 +8,7 @@ its header; this file holds the policy that chooses what runs where.
 
 Pull requests and pushes to `main` run, in dependency order:
 
-1. Comment policy, script contract tests, hardware smoke checks, lane
+1. Comment policy, script contract tests, lane
    cancellation tests, and pinned stable rustfmt over every tracked Rust file,
    including the Verus, GenMC, and fuzz sources outside the workspace. The
    review workflow's contract cases run in the workspace suite of step 3.
@@ -279,13 +279,7 @@ Pull requests and pushes to `main` run, in dependency order:
 Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
 runner's affinity mask. A CPU-time quota leaves that mask and the count as
 they are; `--workers` lowers the count. Each case may start child processes.
-A failed worker or interrupted pool fails the check. Hardware
-harness tests stay serial because their cancellation scenarios create
-independent process sessions. Pull requests and pushes run the hardware
-harness's mappings, host-fact, readiness, and stop-proof smoke checks; the
-full fault matrix runs on schedule and manual events and on changes to its
-scripts, inputs, or workflow. An unavailable or uncertain change comparison
-selects the full suite.
+A failed worker or interrupted pool fails the check.
 
 ### A landing gate outside the workflow
 
@@ -1244,9 +1238,11 @@ added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 
 `.github/workflows/hardware.yml` starts when a scheduled or manual
 `agent-checks` run completes and runs at that revision only when its
-comment-policy, preflight and workspace succeeded. The comment-policy job runs
-the hardware harness self-tests, so live devices run only a revision whose
-fault matrix passed. All three jobs are outside the gate. The hardware job runs
+comment-policy, preflight and workspace succeeded. The workspace job's suite runs
+the tools crate's cases of the lane's library, under
+`crates/kestrike-tools/src/hardware_host/`,
+`crates/kestrike-tools/src/hardware_lane/` and
+`crates/kestrike-tools/src/hardware_run/`. The jobs of `hardware.yml` are outside the gate. The hardware job runs
 `scripts/hardware-lane.py sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
 names from `scripts/hardware-profiles.json`; the FIS job runs
 `bash scripts/tool.sh fis-controller campaign` over the profiles
@@ -1261,6 +1257,29 @@ so with the checked-in manifest the matrix is covered once the campaigns on
 hosts of each mode together leave every profile with a HELD receipt. The
 header of `scripts/hardware-lane.py`
 states its envelope, custody markers, exit codes, and operator procedure.
+
+Until the change that makes the tool `hardware-lane` startable lands,
+`scripts/hardware-lane.py` stands with no self-test, and no job runs its
+`run`, `sweep` or `judge` over stand-ins. In that span no landing changes the
+script or the `source.blob` member of
+`crates/kestrike-tools/src/hardware_run/inputs_recorded.json`.
+`hardware_run::entry::tests::the_recorded_document_names_the_blob_of_the_script`
+compares the tree's script with that member alone, so a change of both passes
+it with no run of the script, and the rule is one for review. Every other
+recorded document of the lane's library names the commit it was recorded at.
+One rule has no case in the span: the tool `recovery-packages` judging a
+receipt the lane wrote. Two rules of the gate that read product source stand
+as cases of the tools crate:
+`hardware_host::launch::tests::the_mappings_facts_read_the_keys_the_binder_writes`
+holds the mapping keys `nvme.bdf`, `eni.bdf`, `nvme.volume` and `eni.ipv4` of
+`crates/kestrike-tools/src/hardware_host/launch.rs` to the key lists of the
+binder's `crates/kestrike/src/bind/mappings.rs`, and
+`hardware_lane::manifest::tests::every_declared_case_keeps_stdout_for_the_libtest_witness`
+scans the module of each case the manifest declares for `print!` and
+`println!`, which keeps standard output for the libtest pass line; the script's
+own copy of the keys has no case. The FIS cases of
+`scripts/test-rust-lane.py` still call the script's `read_manifest` and
+`platform_refusal` through `bash scripts/rust-lane.sh fis`.
 
 The FIS controller's `episode` exits 0 for HELD, 1 for DISPROVEN or
 INCONCLUSIVE, 2 for INVALID or rejected input, 4 when the case left custody
@@ -1331,8 +1350,10 @@ coverage copy, and the process-kill case kills a device-holding child outside
 the lane's kill custody. They move to `runs` once their tenures recover
 authority and coverage through the restart path on the SPDK driver and that
 kill runs under the lane's kill custody;
-`Lane.test_each_r8gb_size_has_its_own_unsupported_aarch64_row_and_every_profile_a_disposition_there`
-pins the hold. A profile credits only on a row where
+`recovery_packages::packages::tests::new_each_row_of_check_and_gaps_gives_the_recorded_outcome`
+of the tools crate pins the two profiles' dispositions on every row, by its row `the committed manifest` of
+`crates/kestrike-tools/src/recovery_packages/packages_recorded.json`; it checks the manifest and runs no lane.
+A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. A hardware
