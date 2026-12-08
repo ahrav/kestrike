@@ -180,17 +180,27 @@ fn the_run_ranges_the_runs_and_the_history_agree_with_the_run_record() {
     };
     let refused = |sentence: &str| Err((INVALID, sentence.to_owned()));
     assert_eq!(judged("{}", "{}"), Ok(()));
+    let weighted = r#""profiles": ["order-1", "order-2", "order-1"]"#;
+    assert_eq!(judged(&format!("{{{weighted}}}"), "{}"), Ok(()));
     let sentence = format!(
         "scope: the evidence shows root build 'b' and run.json records '{}'",
         "a".repeat(64)
     );
     assert_eq!(judged(r#"{"root_build": "b"}"#, "{}"), refused(&sentence));
+    let repeated = format!(r#"{{"root_build": "b", {weighted}}}"#);
+    assert_eq!(judged(&repeated, "{}"), refused(&sentence));
     let range = judged(r#"{"runs": {"order-1": {"first": 0, "next": 9}}}"#, "{}");
     let sentence = "scope: the evidence shows run range of order-1 {'first': 0, 'next': 10} and run.json records {'first': 0, 'next': 9}";
     assert_eq!(range, refused(sentence));
     let form = judged(r#"{"runs": {"order-1": {"more": 1}}}"#, "{}");
     let sentence = "scope: run.json's run range of order-1 is {'first': 0, 'next': 10, 'more': 1}, which is no pair of run numbers first and next";
     assert_eq!(form, refused(sentence));
+    let later = judged(
+        r#"{"root_build": "b", "runs": {"order-2": {"more": 1}}}"#,
+        "{}",
+    );
+    let sentence = "scope: run.json's run range of order-2 is {'first': 0, 'next': 8, 'more': 1}, which is no pair of run numbers first and next";
+    assert_eq!(later, refused(sentence));
     let end = judged(r#"{"runs": {"order-1": {"next": "x"}}}"#, "{}");
     let sentence = "scope: run.json's run range of order-1 records next as 'x', which is no count";
     assert_eq!(end, refused(sentence));

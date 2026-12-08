@@ -14,7 +14,7 @@ use super::super::core::values::{
     count, counted, cut, fault, held, member, natural, object, shown, string, total,
 };
 use super::super::core::{
-    Evidence, INVALID, SWEEP_FLAGS, Verdict, identity, kinds, scenario_profiles,
+    Evidence, INVALID, SWEEP_FLAGS, Verdict, distinct, identity, kinds, scenario_profiles,
 };
 
 /// The suspect classes of a missed control run.
@@ -205,28 +205,40 @@ fn range(first: u64, next: u64) -> Object {
 /// the profile's runs are that range's length, and each history line names the run's build, campaign,
 /// counts and that range.
 ///
+/// The evidence has passed [`Evidence::check`], which holds the run record's profile list to names.
+///
 /// # Errors
 ///
-/// `ranges` returns `INVALID` for a run range of another form, runs that differ from the range's
-/// length, and the first field on which the evidence and the run record differ.
+/// `ranges` returns `INVALID` unless each run range is an object containing exactly the `first` and
+/// `next` counts. It also returns `INVALID` for invalid `runs` or `next` counts, runs that differ from
+/// the range's length, and the first field on which the evidence and the run record differ; a
+/// malformed range or runs of another length in any profile stand ahead of a field that differs. It
+/// passes on the verdict of [`Evidence::history`].
 pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
     let history = evidence.history()?;
     let run = evidence.run();
     let entries = entries(status)?;
-    let mut fields: Vec<(Text, Value, Value)> = Vec::new();
-    let build = held(run, "system_build").clone();
-    fields.push((
-        Text::from("root build"),
-        held(run, "root_build").clone(),
-        build,
-    ));
-    for profile in evidence.profiles() {
+    let mut differs: Option<Text> = None;
+    let mut hold = |field: &dyn Fn() -> Text, seen: &Value, recorded: &Value| {
+        if differs.is_none() && !python::equal(seen, recorded) {
+            let (seen, recorded) = (shown(seen), shown(recorded));
+            let head = text!("scope: the evidence shows ", field(), " ", seen);
+            differs = Some(cut(&text!(head, " and run.json records ", recorded), 600));
+        }
+    };
+    hold(
+        &|| Text::from("root build"),
+        held(run, "root_build"),
+        held(run, "system_build"),
+    );
+    // A weighted scenario repeats a name, and each repeat holds the same fields.
+    for profile in distinct(&evidence.profiles()) {
         let line = history
             .get(&profile)
             .ok_or_else(|| fault("the history lost a swept profile"))?;
         let entry = held(entries, &profile);
         let what = text!("profile ", profile);
-        let seen = range(0, count(entry, "next", &what)?);
+        let next = count(entry, "next", &what)?;
         let recorded = member(held(run, "runs"), &profile);
         let recorded = span(recorded, &text!("run.json's run range of ", profile))?;
         let listed = span(
@@ -234,44 +246,30 @@ pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
             &text!("history line's run range of ", profile),
         )?;
         let runs = count(entry, "runs", &what)?;
-        let next = natural(held(&seen, "next")).unwrap_or(0);
         if runs != next {
             let detail = format!(
                 "scope: the status counts {runs} runs of {profile}, and its run range holds {next}"
             );
             return Err(Verdict::new(INVALID, detail));
         }
-        let seen = Value::Object(seen);
-        fields.push((
-            text!("run range of ", profile),
-            seen.clone(),
-            Value::Object(recorded),
-        ));
-        let name = text!("history line's run range of ", profile);
-        fields.push((name, Value::Object(listed), seen));
+        let seen = Value::Object(range(0, next));
+        hold(
+            &|| text!("run range of ", profile),
+            &seen,
+            &Value::Object(recorded),
+        );
+        let name = || text!("history line's run range of ", profile);
+        hold(&name, &Value::Object(listed), &seen);
         for (key, member) in [
             ("build", "system_build"),
             ("campaign", "campaign"),
             ("counts", "counts"),
         ] {
-            let name = text!("history line's ", key, " of ", profile);
-            fields.push((name, held(line, key).clone(), held(run, member).clone()));
+            let name = || text!("history line's ", key, " of ", profile);
+            hold(&name, held(line, key), held(run, member));
         }
     }
-    match fields
-        .iter()
-        .find(|(_, shown, recorded)| !python::equal(shown, recorded))
-    {
-        None => Ok(()),
-        Some((field, seen, recorded)) => {
-            let (seen, recorded) = (shown(seen), shown(recorded));
-            let head = text!("scope: the evidence shows ", field, " ", seen);
-            Err(invalid(cut(
-                &text!(head, " and run.json records ", recorded),
-                600,
-            )))
-        }
-    }
+    differs.map_or(Ok(()), |detail| Err(invalid(detail)))
 }
 
 /// `totals` holds the status's totals of missed, no-effect and other-ending control runs to the sums
