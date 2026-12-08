@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::declaration::{check_declaration, source_names};
+use super::declaration::{NESTING, check_declaration, nesting, source_names};
 use super::modules::{Sources, check_items};
 use crate::classes::{SPACE, compiled};
 use crate::genmc::refusal::{Error, parse_json, tool_failure};
@@ -90,7 +90,12 @@ pub fn read_document(path: &Path) -> Result<Document, Error> {
         Ok((regular, text))
     };
     let (regular, text) = read().map_err(|error| unreadable(error.to_string()))?;
-    nested_within(&text, path)?;
+    if nesting(&text) > NESTING {
+        return Err(Error::Runtime(format!(
+            "{} nests deeper than {NESTING} levels",
+            Text::from_os(path.as_os_str())
+        )));
+    }
     let value = match parse_json(&newlines(text.clone())) {
         Err(Error::Value(words)) => return Err(unreadable(words)),
         parsed => parsed?,
@@ -101,47 +106,6 @@ pub fn read_document(path: &Path) -> Result<Document, Error> {
         regular,
         text,
     })
-}
-
-/// `NESTING` is the Verus judge's bound on the nesting of arrays and objects in a document it reads,
-/// the same value as the bound on the declaration of the judge's `identity` word.
-const NESTING: usize = 256;
-
-/// `nested_within` counts the arrays and objects open at each bracket of `text` outside a JSON string,
-/// the outermost as level 1, before any parse, so a value that a repeated key replaces counts.
-///
-/// # Errors
-///
-/// `nested_within` returns [`Error::Runtime`] with `<path> nests deeper than 256 levels` at the first
-/// bracket that opens a level past [`NESTING`].
-fn nested_within(text: &str, path: &Path) -> Result<(), Error> {
-    let (mut level, mut quoted, mut escaped) = (0_usize, false, false);
-    for byte in text.bytes() {
-        if quoted {
-            match byte {
-                _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                b'"' => quoted = false,
-                _ => {}
-            }
-            continue;
-        }
-        match byte {
-            b'"' => quoted = true,
-            b'[' | b'{' => {
-                level += 1;
-                if level > NESTING {
-                    return Err(Error::Runtime(format!(
-                        "{} nests deeper than {NESTING} levels",
-                        Text::from_os(path.as_os_str())
-                    )));
-                }
-            }
-            b']' | b'}' => level = level.saturating_sub(1),
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 /// `joined` joins `name` to `top` as a pure POSIX path: an absolute `name` replaces `top`, two leading

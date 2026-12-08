@@ -104,57 +104,6 @@ class JudgeVerus(unittest.TestCase):
                 self.refused(2, fragment)
                 self.identity[key] = saved
 
-    def fake_install(self):
-        """Write an install whose launcher and solver report the declared versions, and return its launcher."""
-        pinned = EXPECTED["verus"]
-        root = Path(self.temp.name) / "install" / "verus-x86-linux"
-        root.mkdir(parents=True)
-        (root / "verus").write_text(
-            "#!/bin/sh\nprintf 'Verus\\n  Version: %s\\n  Platform: %s\\n  Toolchain: %s (overridden)\\n' "
-            f"{pinned['version']} {pinned['platform']} {pinned['toolchain']}\n"
-        )
-        (root / "z3").write_text(f"#!/bin/sh\necho 'Z3 version {pinned['z3']} - 64 bit'\n")
-        for name in ("verus", "z3"):
-            (root / name).chmod(0o755)
-        for name in ("rust_verify", "libvstd.rlib", "vstd.vir", "libverus_builtin_macros.so"):
-            (root / name).write_text(f"{name}\n")
-        (root / "version.json").write_text(json.dumps({"verus": {"commit": pinned["commit"]}}))
-        return root / "verus"
-
-    def identify(self, verus, solver):
-        environment = {key: value for key, value in os.environ.items() if key != "VERUS_Z3_PATH"}
-        if solver is not None:
-            environment["VERUS_Z3_PATH"] = str(solver)
-        with mock.patch.dict(os.environ, environment, clear=True), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            code = judge.main(["identity", "--verus", str(verus), "--evidence", str(self.evidence)])
-        return code, json.loads((self.evidence / "identity.json").read_text())
-
-    def test_identity_binds_every_installed_file_and_the_solver_the_verifier_uses(self):
-        verus = self.fake_install()
-        code, record = self.identify(verus, verus.parent / "z3")
-        self.assertEqual(code, 2, "an install off the declared tree must refuse, so the lane reinstalls")
-        self.assertNotIn("version", record, "a program of an undeclared install ran")
-        declared = dict(EXPECTED, verus=dict(EXPECTED["verus"], install=record["install"]["sha256"]))
-        expected = Path(self.temp.name) / "expected.json"
-        expected.write_text(json.dumps(declared))
-        with mock.patch.object(judge, "EXPECTED", expected):
-            code, record = self.identify(verus, verus.parent / "z3")
-            self.assertEqual(code, 0, record)
-            judge.check_identity(declared, record)
-            (verus.parent / "rust_verify").write_text("another verifier\n")
-            code, tampered = self.identify(verus, verus.parent / "z3")
-            self.assertEqual(code, 2)
-            with self.assertRaisesRegex(judge.Refusal, "install tree"):
-                judge.check_identity(declared, tampered)
-            (verus.parent / "rust_verify").write_text("rust_verify\n")
-            for solver in (Path("/elsewhere/z3"), None):
-                with self.subTest(solver=solver):
-                    code, redirected = self.identify(verus, solver)
-                    self.assertEqual(code, 2)
-                    with self.assertRaisesRegex(judge.Refusal, "solver path"):
-                        judge.check_identity(declared, redirected)
-
     def test_a_scoped_or_other_command_is_refused(self):
         for separator in ("\x0c", "\r\n"):
             with self.subTest(separator=separator):

@@ -7,27 +7,29 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::declaration::check_declaration;
+use super::declaration::{check_declaration, read_within};
+#[cfg(target_os = "linux")]
+use super::identity::identity;
 use super::inventory::check_inventory;
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
 use crate::environ::Environ;
-use crate::genmc::refusal::{Error, read_json};
+use crate::genmc::refusal::Error;
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
 const TOOL: &str = "judge-verus";
 const STREAM_FAILED: u8 = 120;
 const EXPECTED: &str = "verification/verus/expected.json";
-const WORDS: [&str; 2] = ["command", "reconcile"];
+const WORDS: [&str; 3] = ["command", "identity", "reconcile"];
 const MATCHED: &[u8] = b"judge-verus: the trust inventory matches its sources\n";
 
 const HELP: &str = concat!(
     "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n",
     "                   [--revision REVISION]\n",
-    "                   {command,reconcile}\n\n",
+    "                   {command,identity,reconcile}\n\n",
     "Pin the Verus installation and judge the verification package run.\n\n",
     "positional arguments:\n",
-    "  {command,reconcile}\n\n",
+    "  {command,identity,reconcile}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --verus VERUS\n",
@@ -74,11 +76,12 @@ fn usage(help: &str) -> &str {
 /// process's standard output, standard error and environment. The declaration is
 /// `verification/verus/expected.json` under `top`. `run` returns:
 ///
-/// - 0 with the help text, the declared command or the line of a matching `reconcile` on standard
-///   output and nothing on standard error;
+/// - 0 with the help text, the declared command, the line of `identity` or the line of a matching
+///   `reconcile` on standard output and nothing on standard error;
 /// - 2 with a usage fault, or with the diagnostic `judge-verus: <words>` of a refused declaration, on
-///   standard error, and for `reconcile` also with that line for a refused inventory and an error of
-///   the operating system;
+///   standard error; with that diagnostic also for a refused install or record, a system error and a
+///   `version.json` without `verus` under `identity`, and for a refused inventory and an error of the
+///   operating system under `reconcile`;
 /// - 1 with the diagnostic `judge-verus: <statement>` on standard error for any [`Error`] outside
 ///   `Error::Refusal`, `Error::Os` and `Error::Key`, as for a declaration nested past the reader's
 ///   bound;
@@ -115,7 +118,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 pub(crate) fn command(
     top: &Path,
     args: &[OsString],
-    _environ: &Environ,
+    environ: &Environ,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
@@ -127,6 +130,9 @@ pub(crate) fn command(
             return written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code);
         }
     };
+    if values.get("command").is_some_and(|word| word == "identity") {
+        return identify(top, &values, environ, out, err);
+    }
     let result = if values.get("command").unwrap_or_default() == "reconcile" {
         check_inventory(top).map(|()| MATCHED.to_vec())
     } else {
@@ -142,7 +148,8 @@ pub(crate) fn command(
 }
 
 /// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
-/// the first `--` reads, help or a reader fault, an unknown parsed command and leftover arguments.
+/// the first `--` reads, help or a reader fault, an unknown parsed command, leftover arguments, and for
+/// `identity` an absent or empty `--evidence` and then an absent or empty `--verus`.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     let classified = || {
         args.iter()
@@ -163,6 +170,14 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     }
     if !extras.is_empty() {
         return reader.refuse(unrecognized(&extras));
+    }
+    let given = |name: &str| values.get(name).is_some_and(|value| !value.is_empty());
+    if word == "identity" {
+        for option in ["--evidence", "--verus"] {
+            if !given(option) {
+                return reader.refuse(format!("identity needs {option}"));
+            }
+        }
     }
     Parsed::Run(values)
 }
@@ -204,7 +219,7 @@ fn choice(word: &OsStr) -> String {
 }
 
 fn declared(top: &Path) -> Result<Vec<u8>, Error> {
-    let expected = read_json(&top.join(EXPECTED))?;
+    let expected = read_within(&top.join(EXPECTED))?;
     let argv = check_declaration(&expected)?;
     let mut text = argv.join("\n").into_bytes();
     text.push(b'\n');
@@ -214,6 +229,40 @@ fn declared(top: &Path) -> Result<Vec<u8>, Error> {
 fn written(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
     stream.write_all(bytes)?;
     stream.flush()
+}
+
+#[cfg(target_os = "linux")]
+fn identify(
+    top: &Path,
+    values: &Values,
+    environ: &Environ,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let given = |name: &str| values.get(name).unwrap_or_default();
+    match identity(
+        &top.join(EXPECTED),
+        given("--verus"),
+        given("--evidence"),
+        environ,
+    ) {
+        Ok(line) => printed(out, err, &line),
+        Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
+            refused(err, 2, &error.to_string())
+        }
+        Err(error) => refused(err, 1, &error.to_string()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn identify(
+    _top: &Path,
+    _values: &Values,
+    _environ: &Environ,
+    _out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    refused(err, 2, "identity needs Linux")
 }
 
 /// `printed` writes `bytes` to `out` and returns 0, or writes the write's error to `err` and returns
