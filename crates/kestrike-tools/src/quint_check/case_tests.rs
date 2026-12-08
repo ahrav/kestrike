@@ -53,7 +53,7 @@ pub(super) fn settings(v: &Value) -> Settings {
 fn maybe_text(v: &Value) -> Option<String> {
     (v != &Value::Null).then(|| text(v).into())
 }
-fn count(v: &Value) -> Option<Integer> {
+pub(super) fn count(v: &Value) -> Option<Integer> {
     match v {
         Value::Null => None,
         Value::Integer(n) => Some(n.clone()),
@@ -104,7 +104,7 @@ pub(super) fn fields(v: &Value) -> CaseFields {
     }
     f
 }
-fn projection(v: &Value) -> Projection {
+pub(super) fn projection(v: &Value) -> Projection {
     let obj = object(v);
     let get = |k| obj.get(k).unwrap();
     let constants = get("settings");
