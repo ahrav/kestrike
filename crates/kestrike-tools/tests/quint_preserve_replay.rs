@@ -1,10 +1,28 @@
 #![cfg(target_os = "linux")]
 //! The test compares preserve outcomes from the native CLI with the recorded case and refusal rows.
 
+use kestrike_tools::json::{self, Value};
+
 use crate::quint_family_cli::{Refusal, Sources, check_with};
+
+const DOCUMENT: &str = include_str!("../src/quint_check/preserve_cli_recorded.json");
 
 #[test]
 fn preserve_matches_the_frozen_cli_recording() {
+    check_recording(DOCUMENT);
+}
+
+#[test]
+#[should_panic(expected = "every named CLI outcome is recorded")]
+fn preserve_replay_rejects_an_empty_run() {
+    let Value::Object(mut corpus) = json::parse_unique(DOCUMENT).unwrap() else {
+        panic!("the recording is an object");
+    };
+    corpus.insert("rows", Value::Array(Vec::new()));
+    check_recording(&json::text_sorted(&Value::Object(corpus)));
+}
+
+fn check_recording(document: &str) {
     let rejected = |id| Refusal {
         id,
         exit: 1,
@@ -43,6 +61,6 @@ fn preserve_matches_the_frozen_cli_recording() {
             rejected("initial-violation"),
             rejected("declared-trace"),
         ],
-        include_str!("../src/quint_check/preserve_cli_recorded.json"),
+        document,
     );
 }
