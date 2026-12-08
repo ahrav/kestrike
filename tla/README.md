@@ -72,8 +72,8 @@ an opening parenthesis, or the line's end, or TLC's `Back to state` marker;
 the coverage report's own header and span lines are no candidates. Inside the
 block every line that holds the word `state` is a candidate, so a step whose
 action, field or value names the word reads as no step; in the traces of the
-registered cases the word stands in state headers alone, and the self-test
-pins that no registered case names it in an identifier or a string. The
+registered cases the word stands in state headers alone, since no registered
+case names it in an identifier or a string. The
 checker numbers a
 trace's states from 1 with no gap: a block whose first header is another
 line than `State 1: <Initial predicate>`, whose steps do not carry 2, 3
@@ -107,8 +107,11 @@ conjuncts of each model that defines `Safety` and of no other model,
 `uncontrolled` lists the conjuncts no mutation case kills, and `type_kills`
 lists the mutation cases whose outcome is the `TypeOK` violation. The
 `profiles` lists stay beside the map. The judge applies this static contract
-on every judgment, and its self-test applies it to the committed tree on every
-pull request. It checks in this order and refuses the first breach as drift,
+on every judgment, and the receipt verifier applies it through
+`credited_modules` where it credits a TLC receipt. Both run in the `tlc` job,
+on schedule and on a manual start, and no job applies the contract to the
+committed tree on a pull request. It checks in
+this order and refuses the first breach as drift,
 by case or conjunct name: each runner case named once, in a tier a profile
 runs; an entry per case;
 every `.cfg` the base of a case and every base and mutation target present;
@@ -208,8 +211,9 @@ invariant bodies, and the conjuncts under `uncontrolled` rest on their
 baselines alone. A change that edits a model and the registry together passes
 the static contract, and the registry diff shows it to the reviewer.
 
-A pull request's checks apply the static contract, which checks that each
-completing entry holds a positive integer count and compares it with no run;
+The static contract checks that each completing entry holds a positive
+integer count and compares it with no run, and no job applies the contract on
+a pull request;
 the TLC lane runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
