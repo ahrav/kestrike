@@ -26,7 +26,8 @@ case $EVIDENCE in
 esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
-# The launcher reads its toolchain from the workflow; every other lane and the usage line read STABLE.
+# It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
+# lane and the usage line read STABLE.
 [ "${1:-}" = plants-due ] || STABLE_CARGO=(cargo "+$STABLE")
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
@@ -2637,16 +2638,20 @@ plants() {
 # `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from that target's root, through
 # each `mod` declaration and each `#[path]`, as the compiler looks a module up. A record without a `target` walks
 # from the library's and the binary's roots. The root of a record's `target` is the one Cargo names: the tool
-# `plant-runner roots` (scripts/tool.sh) starts `cargo metadata --no-deps` on the tree's manifest and prints each test
+# `plant-runner roots` (scripts/tool.sh) starts `cargo metadata --no-deps` on the tree's manifest, with the Cargo
+# of the toolchain STABLE names, and prints each test
 # target of the crate with its root, in Git's spelling of the path, and whether the walk starts there: the root
 # is a regular file inside the tree whose path resolves to itself. A changed
 # root of a record's `target` makes its plant due, under the name Cargo gives it in the merge base as under the
 # one it gives it in the checkout, and so does a change of the crate's manifest, which covers every key of a
 # target's table. Where the walk starts at the root in one tree alone or in
 # neither, every change under the crate makes that plant due, and the line says that Cargo names no root file:
-# the launcher or Cargo failed to start, Cargo refused the tree's manifest or listed other test targets alone,
-# or the root is a link, lies behind one, lies outside the tree, or is a directory or absent. For a record whose
-# walk starts at its target's root, the walk uses that root alone; a fault in the lookup of the library's roots
+# Cargo refused the merge base's manifest or listed other test targets alone,
+# or the root is a link, lies behind one, lies outside the tree, or is a directory or absent. Where the tool
+# gives no answer for the checkout, as with STABLE unset, a launcher or a Cargo that failed to start or a
+# manifest Cargo refused, every changed path makes each plant with a `target` due. For a record whose
+# walk starts at its target's root, the walk uses that root alone and reads files of the tree; a walk from the
+# library's roots reads files of the crate, and a fault in the lookup of those roots
 # ends the run for a record that walks from them. If the walk cannot resolve the proof in a tree, `place`
 # returns `None` for that tree's
 # proof file. A record with a `target` whose proof the walk resolves in neither tree is due for every change
@@ -2660,16 +2665,19 @@ plants() {
 # or more in a directory of the store that the checkout no longer holds, as a removed plant's, makes nothing due.
 # A moved file counts under both of its names.
 plants_due() {
-  local base=${1:-origin/main}
+  local base=${1:-origin/main} cargo
   git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
     || { echo "plants-due: $base names no commit" >&2; exit 2; }
-  python3 - "$base" "${PLANTS_STORE_FILES[@]}" <<'PY'
-import importlib.util, io, json, shlex, subprocess, sys, tarfile, tempfile
+  # The Cargo that names the roots is the pinned toolchain's, by the path rustup gives for STABLE. With STABLE
+  # unset, or where rustup gives no such path, the path is empty and the tool answers for neither tree.
+  cargo=$(rustup which --toolchain "${STABLE:-}" cargo 2> /dev/null) || cargo=
+  python3 - "$base" "$cargo" "${PLANTS_STORE_FILES[@]}" <<'PY'
+import importlib.util, io, json, os, shlex, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
-base, store_wide = sys.argv[1], sys.argv[2:]
-changed = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
-                         capture_output=True, text=True, check=True).stdout.split("\0")[:-1]
+base, cargo, store_wide = sys.argv[1], sys.argv[2], sys.argv[3:]
+changed = [os.fsdecode(path) for path in subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
+                                                        capture_output=True, check=True).stdout.split(b"\0")[:-1]]
 root = Path("verification/plants")
 store = {}
 for path in sorted(root.glob("*/plant.json")):
@@ -2687,18 +2695,18 @@ top, library = receipts.ROOT.resolve(), "crates/kestrike"
 
 def named(tree):
     """Each test target of the crate in `tree` as Cargo names it, from the tool: its root and whether the walk starts there."""
-    told = subprocess.run(["bash", "scripts/tool.sh", "plant-runner", "roots", str(tree), library],
+    told = subprocess.run(["bash", "scripts/tool.sh", "plant-runner", "roots", f"--cargo={cargo}", str(tree), library],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, check=False)
-    return json.loads(told.stdout) if told.returncode == 0 else {}
+    return json.loads(told.stdout) if told.returncode == 0 else None
 
 
 def place(plant, tree, roots):
     """The proof's file in `tree`, and for a record with a `target` its root in `tree` and whether the walk starts there."""
     target, held = plant.get("target"), None
-    root, sound = roots.get(target, (None, False)) if isinstance(target, str) else (None, False)
+    root, sound = (roots or {}).get(target, (None, None if roots is None else False)) if isinstance(target, str) else (None, False)
     try:
         held = next((walked for source in ([tree / root] if sound else receipts.target_roots(tree / library))
-                     if (walked := receipts.module_walk(source, plant["proof"].split("::")[:-1], tree / library))), None)
+                     if (walked := receipts.module_walk(source, plant["proof"].split("::")[:-1], tree if sound else tree / library))), None)
     except receipts.Unreadable: pass
     return held and held[0].relative_to(tree).as_posix(), root, sound
 
@@ -2733,7 +2741,7 @@ for path in changed:
     elif parts[:2] == root.parts and (Path(path).exists() or (root / parts[2]).is_dir()):
         whole.append(path)
     for name, plant in store.items():
-        if path in plant["files"] or any(path in found[:2] for found in proofs[name]) or path == f"{library}/Cargo.toml" and plant.get("target") is not None:
+        if path in plant["files"] or any(path in found[:2] for found in proofs[name]) or plant.get("target") is not None and (path == f"{library}/Cargo.toml" or proofs[name][0][2] is None):
             due.setdefault(name, []).append(path)
 for name, change in moved.items():
     due.setdefault(name, [change])

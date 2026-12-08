@@ -12,8 +12,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::plant_runner::repository::{claimed, git_in, write};
-use crate::plant_runner::roots::{cargo_path, toolchain};
+use crate::plant_runner::repository::{claimed, executable, git_in, host_path, write};
+use crate::plant_runner::roots::{pinned_cargo, toolchain};
 
 const NOT_DUE: &str = "not due: base...HEAD changes no plant, no file a plant names, no file of the \
                        runner or its self-tests, and not Cargo.lock";
@@ -117,8 +117,22 @@ impl Checkout {
         }
         write(&scratch.join("gitconfig"), "");
         fs::create_dir(scratch.join("tmp")).expect("the child's temporary directory is made");
+        let standins = scratch.join("standins");
+        fs::create_dir(&standins).expect("the stand-ins' directory is made");
+        let cargo = pinned_cargo();
+        let cargo = cargo.to_str().expect("the Cargo's path is UTF-8");
+        assert!(!cargo.contains('\''), "{cargo} stands in single quotes");
+        let rustup = format!(
+            "#!/bin/sh\n[ \"$*\" = 'which --toolchain pinned cargo' ] || exit 1\necho '{cargo}'\n"
+        );
+        executable(&standins.join("rustup"), &rustup);
+        let mut path = standins.into_os_string();
+        path.push(":");
+        path.push(host_path());
         for (name, value) in [
-            ("PATH", cargo_path()),
+            ("PATH", path),
+            ("STABLE", OsString::from("pinned")),
+            ("PYTHONDONTWRITEBYTECODE", OsString::from("1")),
             ("TMPDIR", scratch.join("tmp").into_os_string()),
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
             (
@@ -761,10 +775,24 @@ fn a_target_cargo_names_no_root_file_for_is_due_for_every_change_of_the_crate() 
     for (name, manifest, files, target, (under, outside)) in rows {
         let checkout = Checkout::prepared(&manifest, target, files);
         let reason = no_root(&format!("\"{target}\""));
+        let (crate_change, other_change) = if outside == 1 {
+            (
+                due_plant("p-target", LIBRARY_ROOT),
+                due_plant("p-target", "docs/note.md"),
+            )
+        } else {
+            (reason, not_due())
+        };
         let elsewhere = checkout.unanswered(under, library);
-        assert_eq!(elsewhere, reason, "{name}: a change of the library's root");
+        assert_eq!(
+            elsewhere, crate_change,
+            "{name}: a change of the library's root"
+        );
         let elsewhere = checkout.unanswered(outside, note);
-        assert_eq!(elsewhere, not_due(), "{name}: a change outside the crate");
+        assert_eq!(
+            elsewhere, other_change,
+            "{name}: a change outside the crate"
+        );
         let proof = checkout.unanswered(under, |checkout| checkout.append(TARGET_PROOF, ITEM));
         assert_eq!(
             proof,
@@ -1018,12 +1046,16 @@ fn a_launcher_that_fails_leaves_each_target_undecided_and_ends_no_run() {
     let said = |trees: usize| "tool.sh: no rustup on PATH\n".repeat(trees);
     let (code, out, err) = checkout.ran(library);
     let lines: Vec<String> = out.lines().map(str::to_owned).collect();
-    assert_eq!((code, lines, err), (Some(0), no_root(UNDECIDED), said(2)));
+    let due = due_plant("p-target", LIBRARY_ROOT);
+    assert_eq!((code, lines, err), (Some(0), due, said(2)));
     let (code, out, err) = checkout.ran(note);
-    assert_eq!((code, out.trim_end(), err), (Some(0), NOT_DUE, said(1)));
+    let lines: Vec<String> = out.lines().map(str::to_owned).collect();
+    let due = due_plant("p-target", "docs/note.md");
+    assert_eq!((code, lines, err), (Some(0), due, said(1)));
     let (code, out, err) = checkout.ran(|checkout| checkout.append(TARGET_ROOT, ITEM));
     let lines: Vec<String> = out.lines().map(str::to_owned).collect();
-    assert_eq!((code, lines, err), (Some(0), no_root(UNDECIDED), said(2)));
+    let due = due_plant("p-target", TARGET_ROOT);
+    assert_eq!((code, lines, err), (Some(0), due, said(2)));
 }
 
 #[test]
@@ -1441,7 +1473,7 @@ fn a_root_where_a_walk_starts_in_one_tree_alone_leaves_its_target_undecided() {
     let answering = |checkout_starts: bool, base_starts: bool| {
         Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
             let launcher = format!(
-                "#!/bin/sh\ncase \"$3\" in\n*/checkout) echo '{{\"failover_unit\": \
+                "#!/bin/sh\ncase \"$4\" in\n*/checkout) echo '{{\"failover_unit\": \
                  [\"{TARGET_ROOT}\", {checkout_starts}]}}' ;;\n*) echo '{{\"failover_unit\": \
                  [\"{TARGET_ROOT}\", {base_starts}]}}' ;;\nesac\n"
             );
@@ -1503,4 +1535,74 @@ fn a_record_without_a_target_is_judged_with_no_manifest_and_no_launcher() {
     let (code, out, _) = checkout.ran(|checkout| touched(checkout, &[&proof]));
     let lines: Vec<String> = out.lines().map(str::to_owned).collect();
     assert_eq!((code, lines), (Some(0), named(&[("r01-caught", &proof)])));
+}
+
+#[test]
+fn a_run_with_no_pinned_toolchain_makes_each_plant_with_a_target_due_for_every_change() {
+    let mut checkout = Checkout::new(MANIFEST, "failover_unit");
+    checkout.env.retain(|(name, _)| name != "STABLE");
+    let unnamed = |trees: usize| "plant-runner roots: the caller names no Cargo\n".repeat(trees);
+    for (name, change, path, trees) in [
+        (
+            "the library's root",
+            library as fn(&Checkout),
+            LIBRARY_ROOT,
+            2,
+        ),
+        (
+            "a file outside the crate",
+            note as fn(&Checkout),
+            "docs/note.md",
+            1,
+        ),
+    ] {
+        let (code, out, err) = checkout.ran(change);
+        let lines: Vec<String> = out.lines().map(str::to_owned).collect();
+        let due = due_plant("p-target", path);
+        assert_eq!((code, lines, err), (Some(0), due, unnamed(trees)), "{name}");
+    }
+}
+
+#[test]
+fn a_proof_module_outside_the_crate_and_a_root_with_a_carriage_return_name_their_plant() {
+    let outer = swapped("src/failover_unit.rs", "../shared/root.rs");
+    let checkout = Checkout::prepared(&outer, "failover_unit", |checkout| {
+        write(&checkout.path("crates/shared/root.rs"), "mod b;\n");
+        write(
+            &checkout.path("crates/shared/b/mod.rs"),
+            "mod unit_tests;\n",
+        );
+        write(
+            &checkout.path("crates/shared/b/unit_tests.rs"),
+            "#[test]\nfn two() {}\n",
+        );
+        write(
+            &checkout.path("verification/plants/p-target/plant.json"),
+            record("p-target", "b::unit_tests::two", Some("failover_unit")),
+        );
+    });
+    let proof = "crates/shared/b/unit_tests.rs";
+    let edited = checkout.due(|checkout| checkout.append(proof, ITEM));
+    assert_eq!(
+        edited,
+        due_plant("p-target", proof),
+        "a proof module outside the crate"
+    );
+    let beside = checkout.due(|checkout| write(&checkout.path("crates/shared/note.rs"), ""));
+    assert_eq!(beside, not_due(), "an unrelated file beside that module");
+
+    let returned = swapped("src/failover_unit.rs", "src/failover\\runit.rs");
+    let root = "crates/kestrike/src/failover\runit.rs";
+    let checkout = Checkout::holding(&returned, "failover_unit", &[(root, "mod a;\n")]);
+    let edited = checkout.due(|checkout| checkout.append(root, ITEM));
+    assert_eq!(
+        edited,
+        due_plant("p-target", root),
+        "a root whose name holds a carriage return"
+    );
+    assert_eq!(
+        checkout.due(library),
+        not_due(),
+        "the library's root beside it"
+    );
 }
