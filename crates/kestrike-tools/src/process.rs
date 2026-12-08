@@ -5,14 +5,16 @@
 //!
 //! The handlers of SIGINT, SIGTERM and SIGHUP record the first of them in [`INTERRUPT`] and count each
 //! delivery; a later signal leaves the first one as it is.
-//! The tools `weaken-orderings`, `plant-runner`, `mutants-diff`, `model-links`, `chaos-receipt-replay`
+//! The tools `bounded-start`, `weaken-orderings`, `plant-runner`, `mutants-diff`, `model-links`,
+//! `chaos-receipt-replay`
 //! and `suite-with-selection` install these handlers, and `red-green` installs handlers of its own that
-//! record into the same value. Each of the seven reads the record between its own steps through
+//! record into the same value. Each of the eight reads the record between its own steps through
 //! [`Interrupt::check`] or [`Interrupt::recorded`]. While a child runs, the following waits check the
 //! record: [`capture`] in `weaken-orderings`; [`captured`] in `weaken-orderings`, `plant-runner`,
 //! `mutants-diff` and `red-green`; [`exited_within`] in `plant-runner`; [`captured_within`] in
 //! `chaos-receipt-replay`; the check that `mutants-diff` passes to [`leader_left_within`] and that the
-//! library module `test_run` passes to [`leader_left_by`]; and a poll of its own in `weaken-orderings`,
+//! library modules `test_run` and `bounded_start` pass to [`leader_left_by`]; and a poll of its own in
+//! `weaken-orderings`,
 //! `suite-with-selection` and `red-green`. Only interrupt-aware waits check the record; [`exited_by`]
 //! passes a predicate that always returns `false`. A signal recorded during startup remains available
 //! when a wait checks for interruption. A wait can return a completed result before that check. An
@@ -385,6 +387,25 @@ pub(crate) fn file_size_signal_default() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// `session` makes the child lead its own session, sets each of SIGINT, SIGTERM and SIGHUP that has a
+/// handler to its default action, keeps an ignored one ignored, unblocks the three, and sets SIGXFSZ to
+/// its default action.
+pub(crate) fn session(command: &mut Command) {
+    let handled = handled_set();
+    // SAFETY: the hook runs in the forked child before `exec` and calls `setsid`, `child_defaults` and
+    // `file_size_signal_default`, which their contracts state are async-signal-safe; the error path
+    // reads `errno` alone. The closure owns its initialized `handled` set.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            child_defaults(&handled)?;
+            file_size_signal_default()
+        });
+    }
 }
 
 /// Whether a command's environment was cleared with `env_clear`, which the standard library's
