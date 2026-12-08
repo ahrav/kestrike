@@ -122,12 +122,10 @@ fn read(path: &Path, bound: u64) -> Result<Entry, Refusal> {
 fn parsed(data: &[u8]) -> Result<Value, ParseError> {
     let text =
         std::str::from_utf8(data).map_err(|error| ParseError::Unicode(error.valid_up_to()))?;
-    let value = json::parse(text).map_err(|error| {
-        if error.reason() == json::DEPTH_REASON {
-            ParseError::Deep
-        } else {
-            ParseError::Syntax(error)
-        }
+    let value = json::parse(text).map_err(|error| match error.reason() {
+        json::DEPTH_REASON => ParseError::Deep,
+        json::DIGITS_REASON => ParseError::Digits(error),
+        _ => ParseError::Syntax(error),
     })?;
     if nesting(&value) > NESTING {
         return Err(ParseError::Deep);

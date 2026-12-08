@@ -7,6 +7,9 @@ use crate::json::{self, Object, Text, UniqueError, Value};
 use crate::python::hexdigest;
 use crate::stream::Unbuffered;
 
+/// The exit of a judge: `Held` and `Broken` decide the row's check on complete evidence, `Invalid` is
+/// evidence that supports no verdict or a fault of the judge, and `Incomplete` is evidence the run left
+/// short.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Code {
     Held = 0,
@@ -74,21 +77,24 @@ impl Verdict {
 /// array or object. It walks with a stack on the heap, so a value of any depth is measured.
 pub fn nesting(value: &Value) -> usize {
     let mut deepest = 0;
-    let mut open = vec![(value, 0)];
+    let mut open = vec![(value, 1)];
     while let Some((value, depth)) = open.pop() {
-        let members: Box<dyn Iterator<Item = &Value>> = match value {
-            Value::Array(items) => Box::new(items.iter()),
-            Value::Object(object) => Box::new(object.iter().map(|(_, member)| member)),
+        match value {
+            Value::Array(items) => open.extend(items.iter().map(|item| (item, depth + 1))),
+            Value::Object(object) => {
+                open.extend(object.iter().map(|(_, member)| (member, depth + 1)));
+            }
             _ => continue,
-        };
-        deepest = deepest.max(depth + 1);
-        open.extend(members.map(|member| (member, depth + 1)));
+        }
+        deepest = deepest.max(depth);
     }
     deepest
 }
 
 /// `row_digest` is the SHA-256, in hexadecimal, of `row` without its top-level `status`, written with
-/// sorted names, `,` and `:` as separators and every code point above ASCII escaped.
+/// sorted names, `,` and `:` as separators and every code point above ASCII escaped. The writer's
+/// recursion depth follows the nesting depth of `row`; [`parse`] limits the values it returns to
+/// [`NESTING`] levels.
 pub fn row_digest(row: &Object) -> String {
     hexdigest(json::text_sorted(&Value::Object(row.without("status"))).as_bytes())
 }
@@ -141,7 +147,8 @@ pub fn stamp(value: &Value) -> bool {
 }
 
 /// `same` compares the two values' texts with sorted names, so `1`, `1.0` and `true` differ, `0.0`
-/// differs from `-0.0`, and `NaN` equals `NaN`.
+/// differs from `-0.0`, and `NaN` equals `NaN`. The writer's recursion depth follows the nesting depth
+/// of each value; [`parse`] limits the values it returns to [`NESTING`] levels.
 pub fn same(left: &Value, right: &Value) -> bool {
     json::line_sorted(left) == json::line_sorted(right)
 }
@@ -152,6 +159,8 @@ pub enum ParseError {
     /// The offset marks the first invalid UTF-8 sequence.
     Unicode(usize),
     Syntax(json::Error),
+    /// An integer holds more than [`json::MAX_INTEGER_DIGITS`] digits.
+    Digits(json::Error),
     /// The member's name stands twice in one object.
     Repeated(Text),
     /// The document nests past [`NESTING`] or past the reader's own limit.
@@ -163,7 +172,7 @@ impl ParseError {
         match self {
             Self::Unicode(_) => "UnicodeDecodeError",
             Self::Syntax(_) => "JSONDecodeError",
-            Self::Repeated(_) | Self::Deep => "ValueError",
+            Self::Repeated(_) | Self::Digits(_) | Self::Deep => "ValueError",
         }
     }
 }
@@ -172,7 +181,7 @@ impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unicode(at) => write!(f, "the bytes are no UTF-8 from offset {at}"),
-            Self::Syntax(error) => error.fmt(f),
+            Self::Syntax(error) | Self::Digits(error) => error.fmt(f),
             Self::Repeated(name) => {
                 let shown = Text::from_code_points(name.code_points().take(80))
                     .expect("the code points of a text");
@@ -190,13 +199,18 @@ impl std::error::Error for ParseError {}
 ///
 /// # Errors
 ///
-/// The checks run in this order: the UTF-8 decoding, the JSON syntax, a member named twice in one object
-/// (judged as that object closes), and the nesting bound [`NESTING`].
+/// UTF-8 decoding runs first over the whole of `data`. The reader then reports the first of a syntax
+/// error, an integer past [`json::MAX_INTEGER_DIGITS`] digits, nesting past its own limit, or a member
+/// named twice in an object that has closed, in the order it meets them. The bound [`NESTING`] is
+/// checked last, on a document the reader took whole.
 pub fn parse(data: &[u8]) -> Result<Value, ParseError> {
     let text =
         std::str::from_utf8(data).map_err(|error| ParseError::Unicode(error.valid_up_to()))?;
     let value = json::parse_unique(text).map_err(|error| match error {
         UniqueError::Syntax(error) if error.reason() == json::DEPTH_REASON => ParseError::Deep,
+        UniqueError::Syntax(error) if error.reason() == json::DIGITS_REASON => {
+            ParseError::Digits(error)
+        }
         UniqueError::Syntax(error) => ParseError::Syntax(error),
         UniqueError::Repeated(name, _) => ParseError::Repeated(name),
     })?;
@@ -246,7 +260,8 @@ pub fn finite(value: &Value) -> bool {
 }
 
 /// `without_wall_clock` copies `value` without the members named in [`WALL_CLOCK_KEYS`] at any depth,
-/// each object's other members in their order.
+/// each object's other members in their order. Its recursion depth follows the nesting depth of
+/// `value`; [`parse`] limits the values it returns to [`NESTING`] levels.
 pub fn without_wall_clock(value: &Value) -> Value {
     match value {
         Value::Object(object) => {
@@ -264,7 +279,10 @@ pub fn without_wall_clock(value: &Value) -> Value {
 }
 
 /// `warn` writes `text` and a line feed to standard error in one `write(2)`, a lone surrogate as
-/// `\udXXX`. A failed or short write loses the rest of the line, and the caller goes on.
+/// `\udXXX`. A failed or short write loses the rest of the line, and the caller goes on. A write past
+/// the soft file size limit raises `SIGXFSZ`, so a caller that goes on there first catches the signal
+/// with [`crate::stream::catch_file_size_signal`], ignores it, or blocks it with
+/// [`crate::stream::block_file_size_signal`].
 pub fn warn(text: &Text) {
     let line = format!("{text}\n");
     let _lost = Unbuffered(std::io::stderr().as_fd()).write(line.as_bytes());
