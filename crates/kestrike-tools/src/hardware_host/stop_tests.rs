@@ -14,7 +14,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{Custody, Leader, Marked, StopError, group_alive, group_running, refused, stopped};
+use super::{
+    Custody, Leader, Marked, StopError, dumping, group_alive, group_dumping, group_running,
+    refused, stop_proved, stopped,
+};
 use crate::hardware_host::marker::tests::{boot, files, listing, parsed, recorded, rows, text};
 use crate::hardware_host::probe::{alone, chosen, finished, sigchld};
 use crate::hardware_host::{Clocks, CustodyError, POLL};
@@ -222,6 +225,63 @@ fn a_member_runs_while_any_of_its_tasks_runs() {
     );
     assert_eq!(group_running(400, &proc).expect("read"), integers(&[400]));
     assert_eq!(group_running(500, &proc).expect("read"), []);
+}
+
+/// A member whose `status` holds `CoreDumping: 1` is at rest once each of its tasks reads `S`, `I`
+/// or a stopped state, and runs while a task reads `D` or `R`; without that line the same sleeping
+/// tasks run. For a member with `CoreDumping: 1`, [`dumping`] returns `Some` of field 52's low
+/// seven bits, or `Some(0)` if the field is absent. With `CoreDumping: 0`, it returns `None`.
+#[test]
+fn a_member_the_kernel_dumps_is_at_rest_once_its_tasks_sleep() {
+    let scratch = Scratch::new("stop-dumping");
+    let proc = scratch.0.join("proc");
+    fs::create_dir_all(&proc).expect("made");
+    for (pid, states, marked) in [
+        (600, ["S", "I"].as_slice(), true),
+        (601, &["S", "D"], true),
+        (602, &["R"], true),
+        (603, &["S", "I"], false),
+    ] {
+        short(&proc, pid, states[0], 600, states);
+        let flag = if marked { 1 } else { 0 };
+        let status = format!("Name:\tcase\nCoreDumping:\t{flag}\n");
+        fs::write(proc.join(pid.to_string()).join("status"), status).expect("written");
+    }
+    assert_eq!(
+        group_running(600, &proc).expect("read"),
+        integers(&[601, 602, 603])
+    );
+    assert_eq!(dumping(600, &proc).expect("read"), Some(0));
+    assert_eq!(dumping(603, &proc).expect("read"), None);
+    assert_eq!(dumping(999, &proc).expect("read"), None);
+    full(&proc, 700, "S", 700, START);
+    let record = fs::read_to_string(proc.join("700/stat")).expect("read");
+    let long = format!("{} {}\n", record.trim_end(), ["0"; 28].join(" ") + " 139");
+    fs::write(proc.join("700/stat"), long).expect("written");
+    fs::write(proc.join("700/status"), "CoreDumping:\t1\n").expect("written");
+    assert_eq!(dumping(700, &proc).expect("read"), Some(11));
+    assert_eq!(group_dumping(700, &proc).expect("read"), integers(&[700]));
+    assert_eq!(group_dumping(600, &proc).expect("read"), []);
+}
+
+#[test]
+fn the_stopped_line_names_the_runners_then_the_dumped_members_then_the_step() {
+    let (runners, dumped) = (integers(&[7, 9]), integers(&[8]));
+    for (running, dumped, line) in [
+        (
+            &runners[..],
+            &dumped[..],
+            "members [7, 9] still running 10.0 s after SIGSTOP",
+        ),
+        (
+            &[],
+            &dumped[..],
+            "every member but [8], whose core the kernel still dumps, stopped before the step",
+        ),
+        (&[], &[], "every member stopped before the step"),
+    ] {
+        assert_eq!(stop_proved(running, dumped, "the step"), Text::from(line));
+    }
 }
 
 #[test]
