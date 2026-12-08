@@ -137,7 +137,7 @@ pub(super) fn document(top: &Path, name: &OsStr, cases: &[Case]) -> Result<Value
     answer.insert("properties", Value::Array(properties));
     answer.insert(
         "sha256",
-        Value::String(Text::from(crate::python::hexdigest(&bytes))),
+        Value::String(crate::python::hexdigest(&bytes).into()),
     );
     Ok(Value::Object(answer))
 }

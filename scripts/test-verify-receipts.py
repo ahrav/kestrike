@@ -667,12 +667,12 @@ class VerifyReceipts(unittest.TestCase):
 
     def test_a_tlc_rejudgment_build_spends_only_its_remaining_budget(self):
         verify.scan_tool_binary.cache_clear()
-        with mock.patch.object(verify.subprocess, "run", side_effect=subprocess.TimeoutExpired("launcher", 1)) as build, mock.patch.object(verify, "contained") as judge:
+        with mock.patch.object(verify.subprocess, "run", side_effect=subprocess.TimeoutExpired("launcher", 1)) as build, mock.patch.object(verify, "contained") as judge, mock.patch.object(verify.tempfile, "mkdtemp", return_value=str(self.dir)), mock.patch.object(verify.atexit, "register", return_value=mock.sentinel.cleanup), mock.patch.object(verify.atexit, "unregister") as detach:
             refusals = verify.rejudged(None, None, None, {"job": "tlc"}, self.dir, {}, 1)
         self.assertEqual([row["code"] for row in refusals], ["unbound-input"])
-        self.assertIn("build exceeded the aggregate deadline", refusals[0]["reason"])
+        self.assertTrue(self.dir.is_dir() and f"build exceeded the aggregate deadline; the build directory is left at {self.dir}" in refusals[0]["reason"])
         self.assertTrue(0 < build.call_args.kwargs["timeout"] <= 1)
-        judge.assert_not_called()
+        self.assertEqual((judge.call_count, detach.call_args_list), (0, [mock.call(mock.sentinel.cleanup)]))
 
     def test_a_judge_refusal_of_cases_or_inputs_is_a_crash(self):
         for job, name, read in (("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),

@@ -752,7 +752,9 @@ or base produces an `unreadable` document. Each document is one JSON line; usage
 errors leave a line on standard error. Receipt admission starts the document through the launcher;
 Linux uses `bounded-start`. macOS starts the document directly and reads its output within the
 byte limit. On hosts other than Linux the starter ends its own child; a process that child started
-is not followed.
+is not followed. An aggregate build timeout also ends the launcher's direct child. Cargo may
+continue after the lane-local refusal. The refusal names the retained build directory so cleanup
+stays clear of the build.
 
 ## The TLC judge
 

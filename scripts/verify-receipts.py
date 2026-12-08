@@ -592,13 +592,14 @@ def load_script(name, path):
 @cache
 def scan_tool_binary():
     built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
-    atexit.register(shutil.rmtree, built, ignore_errors=True)
+    cleanup = atexit.register(lambda: shutil.rmtree(built, ignore_errors=True))
     left = None if TOOL_DEADLINE is None else max(0, TOOL_DEADLINE - time.monotonic())
     try:
         done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "judge-tlc", "-h"],
                               stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=left)
     except subprocess.TimeoutExpired as error:
-        raise Crash("the TLC verifier build exceeded the aggregate deadline") from error
+        atexit.unregister(cleanup)
+        raise Crash(f"the TLC verifier build exceeded the aggregate deadline; the build directory is left at {built}") from error
     binary = next(built.glob("*/debug/kestrike-tools"), None)
     if done.returncode or binary is None:
         raise Crash(f"the tools binary is not built: {(done.stderr.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
@@ -1198,7 +1199,6 @@ def control_text(test, job=None, crate="*"):
     return texts.pop()
 
 
-# The cases of each checker runner that the running `admit` pass has read, keyed by job, or None outside a pass.
 PASS_CASES = None
 
 
