@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsString, c_int};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::process::CommandExt;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::process::{Command, Stdio};
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -39,16 +39,24 @@ use std::{format, thread};
 
 include!("pattern.rs");
 
-/// The most bytes `stream` discards from a stream past its bound.
+/// The most bytes `read_both` discards from a pipe past its bound.
 const DRAIN: u64 = 1 << 32;
-const SIGKILL: c_int = 9;
+const POLLIN: i16 = 1;
 const SIGXFSZ: c_int = 25;
 const SIG_DFL: usize = 0;
 const SIG_ERR: usize = usize::MAX;
 
+/// The record `poll` reads and writes for one descriptor, in the layout of `struct pollfd`.
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+
 unsafe extern "C" {
     fn signal(signal: c_int, handler: usize) -> usize;
-    safe fn kill(pid: c_int, signal: c_int) -> c_int;
+    fn poll(fds: *mut PollFd, count: u64, timeout: c_int) -> c_int;
 }
 
 #[cfg(not(test))]
@@ -231,50 +239,54 @@ fn preprocessed(cpp: &[OsString], input: &[u8], limit: u64) -> Result<String, St
         return Err("cannot start the preprocessor: the command is empty".into());
     };
     let mut command = Command::new(program);
-    // SAFETY: the closure runs in the forked child ahead of `exec` and makes one call of
-    // `signal`, which POSIX lists as async-signal-safe, with the handler `SIG_DFL`.
-    unsafe {
-        command.pre_exec(|| match signal(SIGXFSZ, SIG_DFL) {
-            SIG_ERR => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        })
-    };
-    let mut child = command
+    command
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            let program = one_line(&shown(program));
-            format!("cannot start the preprocessor {program}: {error}")
-        })?;
-    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    // `child` stays unreaped up to `child.wait()` below, so `pid` names it at each `kill`.
-    let pid = child.id().cast_signed();
-    let stop = move || match kill(pid, SIGKILL) {
-        0 => Ok(()),
-        _ => Err(format!(
-            "cannot stop the preprocessor: {}",
-            io::Error::last_os_error()
-        )),
+        .stderr(Stdio::piped());
+    // SAFETY: `SIG_DFL` selects the kernel's default action for SIGXFSZ.
+    let inherited = unsafe { signal(SIGXFSZ, SIG_DFL) };
+    let spawned = match inherited {
+        SIG_ERR => Err(io::Error::last_os_error()),
+        _ => command.spawn(),
     };
-    // `feed` writes on its own thread while two threads read `stdout` and `stderr`, so a
-    // child that fills one pipe before it drains another makes progress. Each closure owns
-    // its pipe and drops it on return, ahead of `child.wait()`.
-    let (fed, stdout, stderr) = thread::scope(|scope| {
+    // SAFETY: the guard excludes `SIG_ERR`, so `inherited` is a disposition `signal` returned
+    // for SIGXFSZ and a valid one to pass back to it.
+    let restored = (inherited != SIG_ERR).then(|| unsafe { signal(SIGXFSZ, inherited) });
+    let unrestored = (restored == Some(SIG_ERR)).then(io::Error::last_os_error);
+    let mut child = spawned.map_err(|error| {
+        let program = one_line(&shown(program));
+        format!("cannot start the preprocessor {program}: {error}")
+    })?;
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let pipes = [
+        stdout.map(|pipe| File::from(OwnedFd::from(pipe))),
+        stderr.map(|pipe| File::from(OwnedFd::from(pipe))),
+    ];
+    // `feed` writes on its own thread while `read_both` polls `stdout` and `stderr`, so a child
+    // that fills one pipe before it drains another makes progress. `feed` and `read_both` drop
+    // their pipes before `child.wait()`.
+    let (fed, [stdout, stderr]) = thread::scope(|scope| {
         let fed = thread::Builder::new().spawn_scoped(scope, move || feed(stdin, input));
-        let stderr = thread::Builder::new()
-            .spawn_scoped(scope, move || stream(stderr, "standard error", limit, stop));
-        let stdout = stream(stdout, "standard output", limit, stop);
-        (joined(fed), stdout, joined(stderr))
+        let read = read_both(pipes, limit);
+        (joined(fed), read)
     });
     // `preprocessed` reaps the child even when pipe I/O fails.
-    let status = child
-        .wait()
-        .map_err(|error| format!("cannot wait for the preprocessor: {error}"))?;
+    let status = child.wait();
     fed?;
-    let (stdout, stderr) = (stdout?, stderr?);
+    let named = |text: Result<String, String>, name: &str| {
+        text.map_err(|reason| format!("cannot read the preprocessor's {name}: {reason}"))
+    };
+    let (stdout, stderr) = (
+        named(stdout, "standard output")?,
+        named(stderr, "standard error")?,
+    );
+    let status = status.map_err(|error| format!("cannot wait for the preprocessor: {error}"))?;
+    if let Some(error) = unrestored {
+        return Err(format!(
+            "cannot restore the disposition of SIGXFSZ: {error}"
+        ));
+    }
     if !status.success() {
         let count = stderr.chars().count();
         let tail: String = stderr.chars().skip(count.saturating_sub(2000)).collect();
@@ -304,27 +316,63 @@ pub fn feed(stdin: Option<impl Write>, input: &[u8]) -> Result<(), String> {
     }
 }
 
-/// Reads `pipe` with `read_text`. When `read_text` returns an error, `stream` drains up to
-/// `DRAIN` more bytes so the child can finish writing, and calls `stop` if the drain reaches
-/// `DRAIN` bytes or fails.
-pub fn stream(
-    pipe: Option<impl Read>,
-    name: &str,
+/// Reads both pipes to their ends through `poll` and keeps up to `limit + 1` bytes of each for
+/// `read_text`. `read_both` closes both pipes on a read or poll error other than
+/// `Interrupted`, or when either pipe's byte count exceeds `limit.saturating_add(DRAIN)`.
+pub fn read_both<P: Read + AsRawFd>(
+    pipes: [Option<P>; 2],
     limit: u64,
-    stop: impl FnOnce() -> Result<(), String>,
-) -> Result<String, String> {
-    let text = pipe
-        .ok_or_else(|| "it is no pipe".to_string())
-        .and_then(|mut pipe| {
-            let text = read_text(&mut pipe, limit);
-            if text.is_err()
-                && !matches!(io::copy(&mut pipe.take(DRAIN), &mut io::sink()), Ok(n) if n < DRAIN)
-            {
-                stop()?;
-            }
-            text
+) -> [Result<String, String>; 2] {
+    let mut kept = pipes.each_ref().map(|pipe| match pipe {
+        Some(_) => Ok(Vec::new()),
+        None => Err("it is no pipe".to_string()),
+    });
+    let (mut open, mut seen, mut buffer) = (pipes, [0u64; 2], [0u8; 1 << 16]);
+    let keep = usize::try_from(limit.saturating_add(1)).unwrap_or(usize::MAX);
+    while open.iter().any(Option::is_some) {
+        let mut fds = open.each_ref().map(|pipe| PollFd {
+            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            events: POLLIN,
+            revents: 0,
         });
-    text.map_err(|reason| format!("cannot read the preprocessor's {name}: {reason}"))
+        // SAFETY: `fds` is an array of two `PollFd` records that outlives the call, and the count
+        // passed is 2.
+        if unsafe { poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                kept = [0, 1].map(|_| Err(error.to_string()));
+                break;
+            }
+        }
+        let mut closing = false;
+        for at in 0..2 {
+            let Some(pipe) = open[at].as_mut().filter(|_| fds[at].revents != 0) else {
+                continue;
+            };
+            match pipe.read(&mut buffer) {
+                Ok(0) => open[at] = None,
+                Ok(count) => {
+                    seen[at] = seen[at].saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+                    if let Ok(bytes) = &mut kept[at] {
+                        let room = keep.saturating_sub(bytes.len());
+                        bytes.extend_from_slice(&buffer[..count.min(room)]);
+                    }
+                    closing |= seen[at] > limit.saturating_add(DRAIN);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    if seen[at] <= limit {
+                        kept[at] = Err(error.to_string());
+                    }
+                    closing = true;
+                }
+            }
+        }
+        if closing {
+            open = [None, None];
+        }
+    }
+    kept.map(|kept| kept.and_then(|bytes| read_text(&bytes[..], limit)))
 }
 
 /// `listed` encloses each item in single quotes, escapes `\`, tab, `'` and the other ASCII control

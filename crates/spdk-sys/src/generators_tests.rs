@@ -5,6 +5,7 @@
 //! A row's `limit` file holds the read bound `row_problems` passes to `run_within` in place of
 //! `LIMIT`, and a row's `env` file holds the environment of a compiled program's run.
 
+use std::boxed::Box;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
@@ -1192,35 +1193,92 @@ fn the_closure_refuses_a_name_or_number_outside_ascii_where_it_reads_one() {
     }
 }
 
-impl io::Read for Failing {
-    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-        Err(self.0.into())
+struct Pipe {
+    reader: io::PipeReader,
+    fails: bool,
+}
+
+impl io::Read for Pipe {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self.fails {
+            true => Err(io::ErrorKind::Other.into()),
+            false => self.reader.read(buffer),
+        }
     }
 }
 
+impl std::os::fd::AsRawFd for Pipe {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.reader.as_raw_fd()
+    }
+}
+
+type Writer = Box<dyn FnOnce(io::PipeWriter) -> io::Result<()> + Send>;
+
+/// Runs `read_both` on two pipes with a bound of 100, the first failing its reads where `fails`,
+/// while each writer runs on its own thread. After `read_both` returns, `piped` sends `()`
+/// through `parked` before joining the writers.
+fn piped(
+    writers: [Writer; 2],
+    fails: bool,
+    parked: std::sync::mpsc::Sender<()>,
+) -> ([Result<String, String>; 2], Vec<Option<io::ErrorKind>>) {
+    let mut readers = Vec::new();
+    let mut threads = Vec::new();
+    for (at, write) in writers.into_iter().enumerate() {
+        let (reader, writer) = io::pipe().unwrap();
+        readers.push(Some(Pipe {
+            reader,
+            fails: fails && at == 0,
+        }));
+        threads.push(std::thread::spawn(move || write(writer)));
+    }
+    let [first, second]: [Option<Pipe>; 2] = readers.try_into().ok().unwrap();
+    let (sent, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sent.send(macro_closure::read_both([first, second], 100)));
+    let read = read.recv_timeout(std::time::Duration::from_secs(60));
+    let read = read.expect("read_both returns within 60 s");
+    let _ = parked.send(());
+    let ends = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap().err().map(|error| error.kind()))
+        .collect();
+    (read, ends)
+}
+
 #[test]
-fn a_stream_past_its_bound_is_read_to_its_end_and_stops_its_child_at_the_drain_bound() {
-    let read = |pipe: &mut dyn io::Read, name: &str| {
-        let mut stops = 0;
-        let read = macro_closure::stream(Some(pipe), name, 100, || {
-            stops += 1;
-            Ok(())
-        });
-        (read, stops)
+fn both_pipes_are_read_to_their_ends_and_close_together_past_the_drain_bound() {
+    let past = || Err("it holds more than 100 bytes".to_string());
+    let row = "\"WANT\" 1\n";
+    let payload = |mut pipe: io::PipeWriter| io::Write::write_all(&mut pipe, &[b' '; 3_000_000]);
+    let rows = move |mut pipe: io::PipeWriter| io::Write::write_all(&mut pipe, row.as_bytes());
+    let endless = |mut pipe: io::PipeWriter| -> io::Result<()> {
+        loop {
+            io::Write::write_all(&mut pipe, &[b' '; 1 << 16])?;
+        }
     };
-    for name in ["standard output", "standard error"] {
-        let past = Err(format!(
-            "cannot read the preprocessor's {name}: it holds more than 100 bytes"
-        ));
-        let mut payload = io::Cursor::new(vec![b' '; 3_000_000]);
-        assert_eq!(read(&mut payload, name), (past.clone(), 0));
-        assert_eq!(payload.position(), 3_000_000);
-        assert_eq!(read(&mut io::repeat(b' '), name), (past.clone(), 1));
-        let spaces = io::Read::take(io::repeat(b' '), 200);
-        let mut failed = io::Read::chain(spaces, Failing(io::ErrorKind::Other));
-        assert_eq!(read(&mut failed, name), (past, 1));
-        let mut row = io::Cursor::new(b"\"WANT\" 1\n".to_vec());
-        assert_eq!(read(&mut row, name), (Ok("\"WANT\" 1\n".to_string()), 0));
+    let (sender, _) = std::sync::mpsc::channel();
+    let whole = vec![None, None];
+    let read = piped([Box::new(payload), Box::new(rows)], false, sender.clone());
+    assert_eq!(read, ([past(), Ok(row.to_string())], whole.clone()));
+    let read = piped([Box::new(rows), Box::new(payload)], false, sender);
+    assert_eq!(read, ([Ok(row.to_string()), past()], whole));
+    for (first, fails, want) in [
+        (Box::new(endless) as Writer, false, past()),
+        (
+            Box::new(payload) as Writer,
+            true,
+            Err("other error".to_string()),
+        ),
+    ] {
+        let (parked, heard) = std::sync::mpsc::channel();
+        let park = move |mut pipe: io::PipeWriter| {
+            heard.recv().unwrap();
+            io::Write::write_all(&mut pipe, b"x")
+        };
+        let read = piped([first, Box::new(park)], fails, parked);
+        let closed = vec![Some(io::ErrorKind::BrokenPipe); 2];
+        assert_eq!(read, ([want, Ok(String::new())], closed));
     }
 }
 
@@ -1229,7 +1287,7 @@ fn a_preprocessor_that_writes_without_end_is_stopped_at_the_drain_bound() {
     let dir = scratch("endless");
     let closure = compiled(&dir, "macro_closure");
     fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
-    let child = "trap '' PIPE; cat >/dev/null; yes; sleep 60";
+    let child = "cat >/dev/null; exec yes";
     let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", child];
     let past = format!(
         "macro_closure: cannot read the preprocessor's standard output: it holds more than {LIMIT} \
@@ -1397,6 +1455,70 @@ fn a_finite_stream_past_the_bound_is_drained_so_the_preprocessor_completes_its_w
     let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", within];
     let ran = launched(&dir, &["timeout", "120"], &closure, &args);
     assert_eq!(ran, (Some(0), String::new()));
+    assert!(dir.join("kept.h").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn past_the_drain_bound_both_pipes_close_with_no_signal_where_the_starter_ignores_sigchld() {
+    let dir = scratch("left-writer");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    let past = format!(
+        "macro_closure: cannot read the preprocessor's standard output: it holds more than {LIMIT} \
+         bytes\n"
+    );
+    let left = "cat >/dev/null; ( yes; echo $? >ended ) & exit 0";
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", left];
+    let ignored = ["timeout", "30", "env", "--ignore-signal=CHLD"];
+    assert_eq!(
+        launched(&dir, &ignored, &closure, &args),
+        (Some(1), past.clone())
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !dir.join("ended").exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let ended = fs::read_to_string(dir.join("ended")).unwrap_or_default();
+    assert_eq!(
+        ended, "141\n",
+        "the writer behind the preprocessor ends by SIGPIPE"
+    );
+    let sleeper = "cat >/dev/null; sleep 120 >/dev/null & exec yes";
+    let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", sleeper];
+    assert_eq!(
+        launched(&dir, &["timeout", "30"], &closure, &args),
+        (Some(1), past)
+    );
+    assert!(!dir.join("kept.h").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_preprocessor_that_is_a_text_file_with_no_interpreter_line_cannot_start() {
+    let dir = scratch("no-interpreter");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    fs::write(dir.join("cpp"), "cat >/dev/null; printf '\"WANT\" 1\\n'\n").unwrap();
+    fs::set_permissions(
+        dir.join("cpp"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let args = ["all.h", "kept.h", "^(WANT)$", "./cpp"];
+    let refused =
+        "macro_closure: cannot start the preprocessor ./cpp: Exec format error (os error 8)\n";
+    assert_eq!(
+        launched(&dir, &["env"], &closure, &args),
+        (Some(1), refused.to_string())
+    );
+    assert!(!dir.join("kept.h").exists());
+    let shown = "#!/bin/sh\ncat >/dev/null; printf '\"WANT\" 1\\n'\n";
+    fs::write(dir.join("cpp"), shown).unwrap();
+    assert_eq!(
+        launched(&dir, &["env"], &closure, &args),
+        (Some(0), String::new())
+    );
     assert!(dir.join("kept.h").exists());
     fs::remove_dir_all(&dir).unwrap();
 }
