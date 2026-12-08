@@ -107,7 +107,7 @@ const fn value(names: &'static [&'static str]) -> Opt {
 
 fn profile_choice(value: &Text) -> Result<(), String> {
     match value.to_str() {
-        Some("pr" | "scheduled") => Ok(()),
+        Some("pr" | "scheduled" | "--") => Ok(()),
         _ => Err(format!(
             "invalid choice: {} (choose from 'pr', 'scheduled')",
             value.repr()
@@ -272,7 +272,7 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
         b"identity" => has("--evidence") && has("--java") && has("--jar"),
         b"judge" => has("--evidence") && has("--profile"),
         b"pins" => has("--evidence"),
-        b"derive" => has("--evidence") && has("--profile"),
+        b"derive" => has("--evidence") && has("--profile") && has("--revision"),
         b"profile-cases" => has("--profile"),
         _ => true,
     };
@@ -355,7 +355,10 @@ fn revision(top: &Path, environ: &Environ, limit: Duration) -> Result<Option<Tex
     };
     let printed = String::from_utf8(output.stdout)
         .map_err(|_| Error::Runtime("git rev-parse printed bytes that are not UTF-8".to_owned()))?;
-    let stripped = Text::from(printed).strip();
+    String::from_utf8(output.stderr).map_err(|_| {
+        Error::Runtime("git rev-parse wrote standard error that is not UTF-8".to_owned())
+    })?;
+    let stripped = Text::from(crate::text::newlines(printed)).strip();
     Ok((!stripped.is_empty()).then_some(stripped))
 }
 
@@ -370,8 +373,8 @@ fn judge(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let revision = match given_revision.filter(|given| !given.is_empty()) {
-        Some(given) => Ok(Some(Text::from_os(given))),
+    let revision = match given_revision.filter(|spelled| given(Some(spelled))) {
+        Some(spelled) => Ok(Some(Text::from_os(spelled))),
         None => revision(top, environ, git_limit),
     };
     let written_documents = revision.and_then(|revision| {
@@ -452,3 +455,7 @@ fn refused(err: &mut dyn Write, exit: u8, words: &str) -> u8 {
     let line = format!("{TOOL}: {words}\n");
     written(err, line.as_bytes()).map_or(STREAM_FAILED, |()| exit)
 }
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;
