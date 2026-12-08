@@ -132,8 +132,23 @@ fn first(error: Error) -> Ending {
     match error {
         Error::Refusal(refusal) => Ending::refused(&refusal),
         Error::Os(error) => Ending::failed(format!("unreadable input: {error}")),
-        other => Ending::failed(format!("malformed evidence: {other}")),
+        other => Ending::failed(format!("malformed evidence: {}", represented(&other))),
     }
+}
+
+/// `represented` uses `error.to_string()` for `Error::Refusal` and `Error::Os` and Python exception
+/// syntax for the remaining variants: `Error::Key` supplies the key's `repr` directly, and `Value`,
+/// `Type`, `Runtime`, `Loop` and `Index` use [`Text::repr`] for the exception argument.
+fn represented(error: &Error) -> String {
+    let (class, text) = match error {
+        Error::Key(key) => return format!("KeyError({key})"),
+        Error::Value(text) => ("ValueError", text),
+        Error::Type(text) => ("TypeError", text),
+        Error::Runtime(text) | Error::Loop(text) => ("RuntimeError", text),
+        Error::Index(text) => ("IndexError", text),
+        Error::Refusal(_) | Error::Os(_) => return error.to_string(),
+    };
+    format!("{class}({})", Text::from(text.as_str()).repr())
 }
 
 fn variable(environ: &Environ, name: &str) -> Option<Text> {

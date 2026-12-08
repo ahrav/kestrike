@@ -18,6 +18,14 @@
 //!
 //! Every other row is compared strictly, so a change that moves the registry's cases removes the
 //! rows that rest on them in the same change and names them with the reason.
+//!
+//! [`incidental`] normalizes both texts before comparison. It replaces each `usage: ` block with
+//! `<usage>\n`, maps the line prefixes `judge-quint.py: error: ` and `judge-quint: error: ` to
+//! `<program>: error: ` and normalizes matched OS-error text by error number. The replay compares
+//! the exit status and all remaining bytes exactly.
+//!
+//! [`RETIRED`] lists the row names that [`replayed`] skips. Retire a row when `judge-quint`
+//! intentionally changes its expected result, and document why.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -1092,14 +1100,57 @@ fn alone(text: &str, other: &str) -> Vec<String> {
 
 /// `unequal` returns how `given` differs from what the document holds: for a held text the
 /// pieces that one side alone holds, and for a held digest both lengths and digests.
+/// `incidental` normalizes usage blocks, program-name prefixes and OS-error text for comparison. It
+/// replaces a line starting with `usage: ` and all immediately following lines starting with a space
+/// with `<usage>\n`. At the start of a remaining line, it replaces `judge-quint.py: error: ` or
+/// `judge-quint: error: ` with `<program>: error: `. It replaces the script's `[Errno N] <words>`,
+/// with an optional `: '<path>'` suffix, and the tool's `<words> (os error N)` with `<os-error N>`.
+fn incidental(text: &str) -> String {
+    static SCRIPT: OnceLock<regex::Regex> = OnceLock::new();
+    static TOOL: OnceLock<regex::Regex> = OnceLock::new();
+    let script = SCRIPT.get_or_init(|| {
+        regex::Regex::new(r"\[Errno (\d+)\] [^:'\n]+(?:: '(?:[^'\\\n]|\\.)*')?").expect("a pattern")
+    });
+    let tool = TOOL.get_or_init(|| {
+        regex::Regex::new(r"[A-Z][a-z][a-z ]*? \(os error (\d+)\)").expect("a pattern")
+    });
+    let mut lines = Vec::new();
+    let mut usage = false;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("usage: ") {
+            usage = true;
+            lines.push("<usage>\n".to_owned());
+            continue;
+        }
+        if usage && line.starts_with(' ') {
+            continue;
+        }
+        usage = false;
+        let line = ["judge-quint.py: error: ", "judge-quint: error: "]
+            .iter()
+            .find_map(|program| line.strip_prefix(program))
+            .map_or_else(
+                || line.to_owned(),
+                |rest| format!("<program>: error: {rest}"),
+            );
+        lines.push(line);
+    }
+    let text = lines.concat();
+    let text = script.replace_all(&text, "<os-error $1>");
+    tool.replace_all(&text, "<os-error $1>").into_owned()
+}
+
 fn unequal(held: &Held, given: &str) -> Option<String> {
     match held {
-        Held::Text(text) if text == given => None,
-        Held::Text(text) => Some(format!(
-            "the script alone gave {:?}, the tool alone {:?}",
-            alone(text, given),
-            alone(given, text)
-        )),
+        Held::Text(text) if incidental(text) == incidental(given) => None,
+        Held::Text(text) => {
+            let (text, given) = (incidental(text), incidental(given));
+            Some(format!(
+                "the script alone gave {:?}, the tool alone {:?}",
+                alone(&text, &given),
+                alone(&given, &text)
+            ))
+        }
         Held::Digest { bytes, sha256 } => {
             let found = hexdigest(given.as_bytes());
             (given.len() != *bytes || found != *sha256).then(|| {
@@ -1170,6 +1221,20 @@ struct Replayed {
 ///
 /// `replayed` returns the sentence of [`held`] for rows other than the recorded ones, and a
 /// sentence for a word of which no row ran.
+/// `replayed` skips rows named in `RETIRED`. For the first two entries, the refusal messages differ
+/// in the command that mints a host run: the script's sentence names `python3
+/// scripts/judge-quint.py host-run` and the tool's `bash scripts/tool.sh judge-quint host-run`. The
+/// last three are refusals for which the library fixtures `readers_recorded.json` and
+/// `identity_recorded.json` record the tool's messages: nesting past the reader's depth, a link loop
+/// and a write to a link, where the script names the path as `PosixPath(...)`.
+const RETIRED: [&str; 5] = [
+    "shards_under_no_run_are_a_tool_failure",
+    "a_host_run_s_name_in_a_ci_variable_is_a_tool_failure",
+    "an_identity_nested_past_the_reader_s_depth_is_a_tool_failure",
+    "a_case_directory_that_cannot_be_resolved_is_a_tool_failure",
+    "a_report_at_a_link_is_not_written",
+];
+
 fn replayed(
     document: &Document,
     word: &str,
@@ -1180,7 +1245,7 @@ fn replayed(
     for row in document
         .rows
         .iter()
-        .filter(|row| row.word == word && chosen(row))
+        .filter(|row| row.word == word && chosen(row) && !RETIRED.contains(&row.name.as_str()))
     {
         match &row.model {
             Some((path, sha256)) if checkout_digest(path) != *sha256 => {
@@ -1306,6 +1371,23 @@ fn a_row_without_one_of_its_outputs_is_refused() {
 fn a_word_of_which_no_row_runs_is_refused() {
     let refusal = replayed(&recorded(), "shard", &|_| false).expect_err("no row ran");
     assert_eq!(refusal, "no row of shard ran");
+}
+
+#[test]
+fn each_retired_row_stands_in_the_document() {
+    let document = recorded();
+    let words = |name: &str| -> Vec<String> {
+        document
+            .rows
+            .iter()
+            .filter(|row| row.name == name)
+            .map(|row| row.word.clone())
+            .collect()
+    };
+    for name in &RETIRED[..4] {
+        assert_eq!(words(name), ["judge", "pins", "derive"], "{name}");
+    }
+    assert_eq!(words(RETIRED[4]), ["judge"]);
 }
 
 /// The control removes one refusing row from the document: the replay of its word then fails
