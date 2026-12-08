@@ -64,10 +64,14 @@ fn a_property_is_one_a_passing_case_checks_on_the_committed_model() {
         gap(&top, "tla/Lifecycle.tla", "CAbandon"),
         Some("'CAbandon' is no invariant of the model 'tla/Lifecycle.tla'".to_owned())
     );
-    assert_eq!(
-        gap(&top, "tla/LifecycleMC.tla", "ChunksVerified"),
-        Some("'ChunksVerified' is no invariant of the model 'tla/LifecycleMC.tla'".to_owned())
-    );
+    for name in ["ClosedIsFinal", "NoCompleteRead"] {
+        assert_eq!(
+            gap(&top, "tla/LifecycleMC.tla", name),
+            Some(format!(
+                "'{name}' is no invariant of the model 'tla/LifecycleMC.tla'"
+            )),
+        );
+    }
     assert_eq!(gap(&top, "quint/burst.qnt", "HeldUntilProvenStop"), None);
     assert_eq!(gap(&top, "quint/burst.qnt", "safety"), None);
     assert_eq!(
