@@ -234,8 +234,6 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "detect-typecheck",
     "detect-witness-replay",
     "drifted-trace",
-    "extent-safety",
-    "extent-typecheck",
     "keyops-replay",
     "keyops-safety",
     "keyops-typecheck",
@@ -247,8 +245,6 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "mutant-recipe-pass",
     "overlap-L-H1",
     "overlap-typecheck",
-    "pool-safety",
-    "pool-typecheck",
     "recipe-pass",
     "route-replay",
     "route-safety",
@@ -267,8 +263,6 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "violation-after",
     "violation-bound",
     "violation-recipe",
-    "visit-safety",
-    "visit-typecheck",
 ];
 
 #[test]

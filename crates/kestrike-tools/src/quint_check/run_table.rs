@@ -3,9 +3,9 @@
 //! that `run_case` runs.
 
 /// Each family of the run table, in name order.
-pub const RUN_TABLE: &[&str] = &["read"];
+pub const RUN_TABLE: &[&str] = &[];
 
 #[cfg(target_os = "linux")]
-pub(super) fn all_native() -> bool {
-    super::dispatch::family_names().all(|family| RUN_TABLE.contains(&family))
+pub(super) fn all_native(table: &[&str]) -> bool {
+    super::dispatch::family_names().all(|family| table.contains(&family))
 }

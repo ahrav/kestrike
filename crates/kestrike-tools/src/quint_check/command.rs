@@ -249,7 +249,9 @@ fn run(
         .load_cases(&source)
         .map_err(|refusal| Stop::Failed(Text::from(refusal.0)))?;
     let chosen = values.all("--case");
-    let roster = roster(top, &loaded, chosen, run_case.is_some())?;
+    let roster = roster(&loaded, chosen, run_case.is_some(), RUN_TABLE, || {
+        bridge::roster(top)
+    })?;
     let selected = selected(reader, chosen, roster)?;
     let made = match values.get("--output") {
         Some(given) => {
@@ -359,19 +361,20 @@ impl Planned<'_> {
 }
 
 fn roster<'a>(
-    top: &Path,
     loaded: &'a LoadedCases<'_>,
     chosen: &[OsString],
     library_only: bool,
+    run_table: &[&str],
+    legacy: impl FnOnce() -> Result<Vec<LegacyCase>, String>,
 ) -> Result<Vec<Planned<'a>>, Stop> {
     let native: Vec<_> = loaded
         .cases()
         .iter()
-        .filter(|case| library_only || RUN_TABLE.contains(&case.fields().family.as_str()))
+        .filter(|case| library_only || run_table.contains(&case.fields().family.as_str()))
         .map(Planned::Native)
         .collect();
     let cases = if library_only
-        || super::run_table::all_native()
+        || super::run_table::all_native(run_table)
         || (!chosen.is_empty()
             && chosen
                 .iter()
@@ -380,12 +383,12 @@ fn roster<'a>(
         native
     } else {
         let error = |sentence: String| Stop::Failed(sentence.into());
-        let legacy = bridge::roster(top)
+        let legacy = legacy()
             .map_err(|reason| Stop::Refused(2, format!("{TOOL}: error: {reason}\n")))?
             .into_iter()
             .map(Planned::Legacy)
             .collect();
-        super::listing::merged_by(legacy, native, RUN_TABLE, Planned::key).map_err(error)?
+        super::listing::merged_by(legacy, native, run_table, Planned::key).map_err(error)?
     };
     let mut names = std::collections::BTreeSet::new();
     for case in &cases {
