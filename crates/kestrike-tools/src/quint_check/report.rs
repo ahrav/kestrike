@@ -2,7 +2,7 @@
 //! mutants.
 
 use super::dispatch::Module;
-use super::{Case, Family, Refusal, forms};
+use super::{Case, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
 
 #[cfg(test)]
@@ -109,5 +109,5 @@ pub(super) const FAMILY: Family = Family {
     argv: |case, quint, directory, port, _| {
         forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
     },
-    binds_traces: false,
+    binds_traces: Traces::None,
 };

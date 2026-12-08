@@ -9,7 +9,9 @@ use std::path::Path;
 use super::case_tests::{array, fields, object, text};
 use super::dispatch::DETECT_WITNESS_REPLAY;
 use super::names_tests;
-use super::{Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, Refusal, forms};
+use super::{
+    Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, Refusal, Traces, forms,
+};
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -813,7 +815,12 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
         [family, name] => text(family) == "detect" && text(name) == reserved,
         _ => false,
     }));
-    let unbound = || DISPATCH.0.iter().filter(|(_, f)| !f.binds_traces);
+    let unbound = || {
+        DISPATCH
+            .0
+            .iter()
+            .filter(|(_, f)| matches!(f.binds_traces, Traces::None))
+    };
     let made: Vec<Family> = unbound()
         .map(|&(_, f)| Family {
             inputs: counted,
@@ -826,14 +833,17 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
     let dir = Scratch::new("detect-replay");
     for &(name, family) in DISPATCH.0 {
         assert_eq!(
-            family.binds_traces,
-            matches!(name, "creation" | "loss"),
+            matches!(family.binds_traces, Traces::None),
+            !matches!(name, "creation" | "loss"),
             "{name}"
         );
     }
     for &name in EIGHT.iter().chain(&SEVEN) {
         let family = DISPATCH.family_checks(&forms::safety(name).unwrap());
-        assert!(!family.unwrap().binds_traces, "{name}");
+        assert!(
+            matches!(family.unwrap().binds_traces, Traces::None),
+            "{name}"
+        );
         let path = dir.0.join(format!("{name}.qnt"));
         let mut model = fs::OpenOptions::new()
             .write(true)

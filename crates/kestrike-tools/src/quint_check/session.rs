@@ -10,7 +10,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::dispatch::Module;
-use super::{Case, Command, DISPATCH, Family, InputTexts, Refusal, session_argv, session_cases};
+use super::{
+    Case, Command, DISPATCH, Family, InputTexts, Refusal, Traces, session_argv, session_cases,
+};
 use crate::json::{Object, Value};
 use crate::{classes, fixtures, python, text::newlines};
 
@@ -33,7 +35,7 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs,
     argv: session_argv::command,
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 
 fn read(path: &Path) -> Result<String, Refusal> {

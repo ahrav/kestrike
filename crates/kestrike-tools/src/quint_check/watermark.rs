@@ -2,7 +2,7 @@
 //! runs, then one mutant for each row of `MUTANTS` and three cases written out from those tables.
 
 use super::dispatch::Module;
-use super::{Case, Expected, Family, Refusal, forms};
+use super::{Case, Expected, Family, Refusal, Traces, forms};
 use crate::fixtures::case::turned;
 use crate::json::Integer;
 
@@ -154,5 +154,5 @@ pub(super) const FAMILY: Family = Family {
     argv: |case, quint, directory, port, _| {
         forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
     },
-    binds_traces: false,
+    binds_traces: Traces::None,
 };

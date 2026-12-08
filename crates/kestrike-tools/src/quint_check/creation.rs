@@ -5,7 +5,7 @@
 use std::iter::repeat_n;
 
 use super::dispatch::Module;
-use super::{Case, Command, Depth, Family, Refusal, forms};
+use super::{Case, Command, Depth, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
 use crate::json::Integer;
 
@@ -232,5 +232,5 @@ pub(super) const FAMILY: Family = Family {
         }
         forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
     },
-    binds_traces: true,
+    binds_traces: Traces::Pending,
 };

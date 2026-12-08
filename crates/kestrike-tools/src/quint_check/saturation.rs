@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::dispatch::Module;
-use super::{Case, Command, Family, Refusal, forms};
+use super::{Case, Command, Family, Refusal, Traces, forms};
 use crate::json::Integer;
 
 #[cfg(test)]
@@ -147,5 +147,5 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, |_| String::new()),
     argv,
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
