@@ -25,12 +25,11 @@ mod trace;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
-use std::time::Instant;
 
 use crate::pre_push_checks::push::{signal, top};
 use crate::process_support::{Pinned, marker};
 use crate::restart::executable;
-use crate::rust_lane::{Lane, scanned};
+use crate::rust_lane::Lane;
 use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
 
 use trace::{HANG, Step, Stop, positive, stop_as_the_shell_s_wait_takes_the_timer_s_exit, tracer};
@@ -85,18 +84,6 @@ fn handled(lane: &Lane) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
 }
 
-/// `left` scans for the processes of `lane`'s marker until a scan finds none or [`HANG`] has
-/// passed, and returns one further scan. A process that took `SIGTERM` or `SIGKILL` can show in
-/// `/proc` after the shell that sent it has exited, for as long as the host takes to run it once.
-fn left(lane: &Lane) -> Vec<libc::pid_t> {
-    let scan = || scanned(lane.marker()).expect("/proc lists");
-    let limit = Instant::now() + HANG;
-    while !scan().is_empty() && Instant::now() < limit {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    scan()
-}
-
 /// `sysroot_inside` holds for a lane that made its Miri sysroot directory in the scratch
 /// directory's `tmp`, which the case gave the lane as `RUNNER_TEMP`.
 ///
@@ -144,7 +131,11 @@ fn a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lan
         handled(&lane).contains(&command.to_string()),
         "the stop handler sent the command no TERM"
     );
-    assert_eq!(left(&lane), [], "a process of the stopped lane remains");
+    assert_eq!(
+        lane.remaining_processes(HANG),
+        [],
+        "a process of the stopped lane remains"
+    );
     assert!(sysroot_inside(&lane), "the lane made its sysroot elsewhere");
 }
 
@@ -182,7 +173,11 @@ fn a_step_s_limit_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_leav
         return;
     };
     let status = step.ended_within(HANG).expect("the step did not end");
-    assert_eq!(left(&lane), [], "a process of the step outlived it");
+    assert_eq!(
+        lane.remaining_processes(HANG),
+        [],
+        "a process of the step outlived it"
+    );
     assert!(
         handled(&lane).contains(&command.to_string()),
         "the stop handler sent the command no TERM"
