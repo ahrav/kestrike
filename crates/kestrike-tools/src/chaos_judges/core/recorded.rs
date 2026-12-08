@@ -22,8 +22,8 @@ use super::evidence::Evidence;
 use super::record::recorded_exit;
 use super::rows::{distinct, is_count_key, is_decimal, scenario_counts, scenario_profiles};
 use super::values::{
-    Count, Sum, count, counted, cut, equals, fault, held, member, natural, object, shown, string,
-    total, whole,
+    Count, Sum, count, counted, cut, equals, fault, held, member, natural, object, quoted, shown,
+    string, total, whole,
 };
 use super::{INVALID, Verdict, finite, identity, same};
 
@@ -607,7 +607,7 @@ fn suspects(run: &Object, entries: &Entries<'_>, lines: &[Value]) -> Result<(), 
                 .or_default()
                 .insert(json::line_sorted(line));
         } else if identity(key).0 != *class {
-            let (class, key) = (cut(class, 80).repr(), cut(key, 120).repr());
+            let (class, key) = (quoted(&cut(class, 80)), quoted(&cut(key, 120)));
             let head = "suspects.jsonl lists a suspect of class ";
             let detail = text!(head, class, " under the key ", key, " of another class");
             return Err(Verdict::new(INVALID, detail));
@@ -620,7 +620,7 @@ fn suspects(run: &Object, entries: &Entries<'_>, lines: &[Value]) -> Result<(), 
                 " suspects of ",
                 profile,
                 " under ",
-                cut(key, 120).repr(),
+                quoted(&cut(key, 120)),
                 ", and the status counts ",
                 status_count.to_string()
             );

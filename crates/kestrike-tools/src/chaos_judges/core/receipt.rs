@@ -18,8 +18,8 @@ use crate::paths::{join, normalize, realpath, split};
 use crate::text::text;
 
 use super::evidence::Evidence;
-use super::read::opened_under;
-use super::values::{held, string};
+use super::read::{class_of, opened_under, words_of};
+use super::values::{held, quoted, string};
 use super::{Code, row_digest};
 
 /// The judges' name in the build's table of digests, the name of their directory under `src`.
@@ -148,23 +148,17 @@ pub struct Refused {
     pub words: Text,
 }
 
-/// `class_of` supplies the error class that a refusal line prints for a failed system call.
-pub(super) fn class_of(error: &io::Error) -> &'static str {
-    match error.kind() {
-        io::ErrorKind::AlreadyExists => "FileExistsError",
-        io::ErrorKind::NotFound => "FileNotFoundError",
-        io::ErrorKind::PermissionDenied => "PermissionError",
-        io::ErrorKind::BrokenPipe => "BrokenPipeError",
-        _ => "OSError",
+impl From<io::Error> for Refused {
+    fn from(error: io::Error) -> Self {
+        Self::named(&error, None)
     }
 }
 
-impl From<io::Error> for Refused {
-    fn from(error: io::Error) -> Self {
-        let words = Text::from(error.to_string());
+impl Refused {
+    fn named(error: &io::Error, named: Option<&Text>) -> Self {
         Self {
-            class: class_of(&error),
-            words,
+            class: class_of(error),
+            words: words_of(error, named),
         }
     }
 }
@@ -176,13 +170,20 @@ impl From<io::Error> for Refused {
 /// # Errors
 ///
 /// `receipt_directory` returns `ValueError` with its sentence for a path through a link or outside a
-/// directory under `chaos/receipts/`, and the class [`class_of`] gives a failed system call. A
+/// directory under `chaos/receipts/`, and for a failed system call the class and the words of the
+/// `OSError` Python 3.9 raises. A
 /// component below `chaos/receipts` opens through the entry of the directory above it under
 /// `/proc/thread-self/fd`, so the open fails with `ENOENT` if that entry is missing.
 pub fn receipt_directory(top: &Path, path: &Text) -> Result<(File, OsString), Refused> {
+    receipt_place(top, path).map(|(folder, name, _)| (folder, name))
+}
+
+/// `receipt_place` is [`receipt_directory`] with the number of directories it opened below
+/// `chaos/receipts`.
+pub(super) fn receipt_place(top: &Path, path: &Text) -> Result<(File, OsString, usize), Refused> {
     let linked = || Refused {
         class: "ValueError",
-        words: text!("the receipt ", path.repr(), " names a path through a link"),
+        words: text!("the receipt ", quoted(path), " names a path through a link"),
     };
     let spelled = path.to_os().ok_or_else(linked)?;
     let here = std::env::current_dir()?;
@@ -200,13 +201,14 @@ pub fn receipt_directory(top: &Path, path: &Text) -> Result<(File, OsString), Re
         .map(Path::to_owned);
     let Some(below) = below.filter(|below| !below.as_os_str().is_empty()) else {
         let rule = " lies outside a directory under chaos/receipts/";
-        let words = text!("the receipt ", path.repr(), rule);
+        let words = text!("the receipt ", quoted(path), rule);
         return Err(Refused {
             class: "ValueError",
             words,
         });
     };
-    Ok((descended(&base, &below)?, OsString::from_vec(name)))
+    let depth = below.iter().count();
+    Ok((descended(&base, &below)?, OsString::from_vec(name), depth))
 }
 
 /// `descended` opens the directory `base` and then each component of `below` from the directory
@@ -215,12 +217,16 @@ pub fn receipt_directory(top: &Path, path: &Text) -> Result<(File, OsString), Re
 ///
 /// # Errors
 ///
-/// `descended` propagates the first open error.
-fn descended(base: &Path, below: &Path) -> io::Result<File> {
+/// `descended` returns the first open error with the name the open was given: `base`, or the
+/// component.
+fn descended(base: &Path, below: &Path) -> Result<File, Refused> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    let mut held = File::options().read(true).custom_flags(flags).open(base)?;
+    let opened = File::options().read(true).custom_flags(flags).open(base);
+    let mut held =
+        opened.map_err(|error| Refused::named(&error, Some(&Text::from_os(base.as_os_str()))))?;
     for part in below {
-        held = opened_under(held.as_fd(), Path::new(part), flags)?;
+        held = opened_under(held.as_fd(), Path::new(part), flags)
+            .map_err(|error| Refused::named(&error, Some(&Text::from_os(part))))?;
     }
     Ok(held)
 }

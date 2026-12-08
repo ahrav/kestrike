@@ -131,7 +131,8 @@ fn read_regular_returns_at_a_fifo_without_a_writer_and_refuses_it_and_a_director
             .recv_timeout(Duration::from_secs(30))
             .expect("each open returns within 30 seconds");
         let refused = read.expect_err("no regular file");
-        assert!(matches!(refused, ReadError::Irregular(_)), "{refused:?}");
+        let irregular = matches!(refused, ReadError::Irregular(_) | ReadError::Directory(_));
+        assert!(irregular, "{refused:?}");
         assert_eq!(
             refused.sentence(),
             crate::text::text!(path, " is no regular file")

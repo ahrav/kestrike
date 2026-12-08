@@ -35,7 +35,7 @@ fn a_listing_line_holds_a_class_a_cluster_marker_and_a_fails_line_or_none() {
     }
     let (_run, evidence) = listed(r#"{"class": "history", "cluster": true}"#);
     let unstated = declaration(&evidence, "alpha").expect_err("a judge fault");
-    let sentence = "judge fault: a listing line holds no fails member";
+    let sentence = "judge fault: KeyError: 'fails'";
     assert_eq!(told(&unstated), (INVALID, sentence.to_owned()));
     let other = declaration(&evidence, "beta").expect_err("no line");
     assert_eq!(
@@ -98,7 +98,8 @@ fn a_declaration_is_a_violation_with_a_code_of_1_to_255_or_an_unsuccessful_witne
 fn a_violation_code_past_the_integer_digit_limit_is_a_judge_fault() {
     let (most, past) = ("9".repeat(4300), "9".repeat(4301));
     let forms = ", which is neither `violation <code> <rule>` nor `unsuccessful <witness>`";
-    let fault = "judge fault: a violation code of more digits than an integer holds";
+    let fault = "judge fault: ValueError: Exceeds the limit (4300) for integer string conversion: \
+                 value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit";
     let refused = declared("history", &format!(r#""violation {most} r""#));
     let shown = &format!("violation {most} r")[..200];
     let sentence = format!("the listing declares alpha's failure as '{shown}'{forms}");
@@ -202,9 +203,18 @@ fn a_status_entry_s_markers_agree_with_the_listing() {
 
 #[test]
 fn a_status_without_a_profiles_object_is_a_judge_fault_behind_the_listing_s_verdicts() {
-    let fault = "judge fault: the status holds no profiles object";
     let cluster = r#"{"class": "cluster", "cluster": true, "fails": null}"#;
-    for status in ["{}", r#"{"profiles": null}"#, r#"{"profiles": []}"#] {
+    for (status, fault) in [
+        ("{}", "judge fault: KeyError: 'profiles'"),
+        (
+            r#"{"profiles": null}"#,
+            "judge fault: AttributeError: 'NoneType' object has no attribute 'get'",
+        ),
+        (
+            r#"{"profiles": []}"#,
+            "judge fault: AttributeError: 'list' object has no attribute 'get'",
+        ),
+    ] {
         let (_run, evidence) = listed(cluster);
         let refused = kinds(&evidence, &object(status), "alpha").expect_err("a judge fault");
         assert_eq!(told(&refused), (INVALID, fault.to_owned()), "{status}");

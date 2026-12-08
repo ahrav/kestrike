@@ -9,7 +9,9 @@ use crate::text::text;
 
 use super::evidence::Evidence;
 use super::rows::{is_digest, is_name};
-use super::values::{cut, equals, held, is_text, member, named, object, shown, string, whole};
+use super::values::{
+    cut, equals, held, is_text, member, named, object, quoted, shown, string, whole,
+};
 use super::{
     INCOMPLETE, INVALID, Verdict, WALL_CLOCK_KEYS, row_digest, same, stamp, without_wall_clock,
 };
@@ -88,7 +90,7 @@ impl Evidence {
         let get = |key: &str| held(run, key);
         let named_run = |value: &Value| string(value).is_some_and(|text| text == self.name());
         if !named_run(get("run_id")) {
-            let (id, name) = (shown(get("run_id")), self.name().repr());
+            let (id, name) = (shown(get("run_id")), quoted(self.name()));
             return Err(invalid(text!(
                 "run.json names run ",
                 id,
@@ -140,7 +142,7 @@ impl Evidence {
                 "run.json records mode ",
                 mode,
                 " with the defect ",
-                defect.repr(),
+                quoted(&defect),
                 rule
             );
             return Err(invalid(detail));
@@ -308,7 +310,7 @@ impl Evidence {
             let text_at = |key| string(held(row, key)).is_some();
             let verified = held(row, "verified");
             let kind = string(member(verified, "kind")).is_some();
-            let quoted = cut(id, 80).repr();
+            let quoted = quoted(&cut(id, 80));
             let form = if object(verified).is_some()
                 && row.get("held").is_none()
                 && kind

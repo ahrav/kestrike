@@ -4,11 +4,12 @@
 //! is the listing's alone.
 
 use crate::json::{MAX_INTEGER_DIGITS, Object, Text, Value};
+use crate::python;
 use crate::text::text;
 
 use super::evidence::Evidence;
 use super::rows::is_decimal;
-use super::values::{cut, fault, held, member, object, shown, string};
+use super::values::{cut, fault, held, member, object, quoted, shown, string};
 use super::{INVALID, Verdict};
 
 /// What a listing line holds at `fails`.
@@ -90,23 +91,29 @@ pub fn listing_line<'a>(evidence: &'a Evidence, profile: &str) -> Result<Line<'a
 pub fn declaration(evidence: &Evidence, profile: &str) -> Result<Option<Declared>, Verdict> {
     let line = listing_line(evidence, profile)?;
     let fails = match line.fails {
-        Fails::Absent => return Err(fault("a listing line holds no fails member")),
+        Fails::Absent => return Err(fault("KeyError: 'fails'")),
         Fails::Null => return Ok(None),
         Fails::Line(fails) => fails,
     };
     let (word, rest) = fails.partition(b' ');
     let (code, rule) = rest.partition(b' ');
     if *line.class != "history" {
-        let (class, rule) = (line.class.repr(), ", not history");
+        let (class, rule) = (quoted(line.class), ", not history");
         let head = "the listing declares a failure of ";
         let detail = text!(head, profile, ", whose class is ", class, rule);
         return Err(Verdict::new(INVALID, detail));
     }
     let code = code.to_str().filter(|code| is_decimal(code));
-    if word == "violation" && code.is_some_and(|code| code.len() > MAX_INTEGER_DIGITS) {
-        return Err(fault(
-            "a violation code of more digits than an integer holds",
-        ));
+    if word == "violation"
+        && let Some(digits) = code
+            .map(str::len)
+            .filter(|&digits| digits > MAX_INTEGER_DIGITS)
+    {
+        let limit = format!(
+            "ValueError: Exceeds the limit ({MAX_INTEGER_DIGITS}) for integer string conversion: \
+             value has {digits} digits; use sys.set_int_max_str_digits() to increase the limit"
+        );
+        return Err(fault(&limit));
     }
     let code = code
         .and_then(|code| code.parse::<u8>().ok())
@@ -117,7 +124,7 @@ pub fn declaration(evidence: &Evidence, profile: &str) -> Result<Option<Declared
         }
         _ if word == "unsuccessful" && !rest.is_empty() => Ok(Some(Declared::Unsuccessful(rest))),
         _ => {
-            let quoted = cut(fails, 200).repr();
+            let quoted = quoted(&cut(fails, 200));
             let forms = ", which is neither `violation <code> <rule>` nor `unsuccessful <witness>`";
             let detail = text!(
                 "the listing declares ",
@@ -145,8 +152,15 @@ pub fn kinds(evidence: &Evidence, status: &Object, profile: &str) -> Result<Kind
     let line = listing_line(evidence, profile)?;
     let failing = declaration(evidence, profile)?.is_some();
     let history = *line.class == "history";
-    let entries = object(held(status, "profiles"))
-        .ok_or_else(|| fault("the status holds no profiles object"))?;
+    let entries = match status.get("profiles") {
+        None => return Err(fault("KeyError: 'profiles'")),
+        Some(Value::Object(entries)) => entries,
+        Some(other) => {
+            let kind = python::type_name(other);
+            let words = format!("AttributeError: '{kind}' object has no attribute 'get'");
+            return Err(fault(&words));
+        }
+    };
     if let Some(entry) = object(held(entries, profile)) {
         let agrees = |key: &str, listed: bool, absent: bool| match entry.get(key) {
             None => absent == listed,
@@ -173,7 +187,7 @@ pub fn kinds(evidence: &Evidence, status: &Object, profile: &str) -> Result<Kind
                 "'s history ",
                 marked("history"),
                 " and the worker's listing gives it class ",
-                line.class.repr()
+                quoted(line.class)
             );
             return Err(Verdict::new(INVALID, detail));
         }

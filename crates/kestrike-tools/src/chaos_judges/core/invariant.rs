@@ -24,7 +24,8 @@ use super::judge::{Family, Section};
 use super::listing::{Declared, declaration, kinds};
 use super::rows::{distinct, scenario_profiles};
 use super::values::{
-    Count, count, counted, cut, fault, held, member, named, natural, object, string, total, whole,
+    self, Count, count, counted, cut, fault, held, member, named, natural, object, string, total,
+    whole,
 };
 use super::verdicts::{held_run, trusted, validity};
 use super::{BROKEN, Code, HELD, INVALID, Verdict, identity, rule_digest};
@@ -223,7 +224,7 @@ impl Family for Invariant {
                 "fails",
             ));
             if let Some(fails) = fails.filter(|_| declared != expected) {
-                let fails = cut(fails, 300).repr();
+                let fails = values::quoted(&cut(fails, 300));
                 let head = text!("the control ", defect, " declares ", fails);
                 return Err(invalid(text!(
                     head,
@@ -246,7 +247,7 @@ impl Family for Invariant {
                     .collect(),
             );
             let head = text!(what, " has no caught run under the row's rule ", quoted);
-            let detail = text!(head, "; it was caught under ", python::repr(&names));
+            let detail = text!(head, "; it was caught under ", python::repr_3_9(&names));
             return Err(invalid(cut(&detail, 600)));
         }
         let profiles = distinct(&scenario_profiles(scenario)?);
@@ -265,7 +266,7 @@ impl Family for Invariant {
                 match identity(key) {
                     (class, None, _) if class == "violation" => {
                         let head = " counts a violation whose rule the judge cannot read: ";
-                        pending.push(text!(profile, head, cut(key, 200).repr()));
+                        pending.push(text!(profile, head, values::quoted(&cut(key, 200))));
                     }
                     (class, Some(obligation), Some(hash))
                         if class == "violation"

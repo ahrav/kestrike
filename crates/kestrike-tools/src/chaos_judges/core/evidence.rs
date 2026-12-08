@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{File, FileType};
 use std::io;
-use std::os::fd::AsFd as _;
+use std::os::fd::{AsFd as _, AsRawFd as _};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -17,13 +17,26 @@ use crate::paths::{join, normalize, pure_os, split};
 use crate::python::hexdigest;
 use crate::text::text;
 
-use super::read::entry_of;
-use super::values::{cut, fault};
+use super::read::{class_of, entry_of, words_of};
+use super::values::{cut, fault, quoted};
 use super::{
-    Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ParseError, ReadError, Verdict, parse, read_regular,
+    Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ParseError, ReadError, Verdict, parse_within,
+    read_regular,
 };
 
 const NO_RECORD: &str = "the run wrote no run.json, so it stopped before campaign started";
+
+/// `RECORD_LEVELS` limits array and object nesting in `run.json`, which the interpreter reads two
+/// call levels below the ledger.
+const RECORD_LEVELS: usize = 990;
+
+/// `DOCUMENT_LEVELS` limits array and object nesting in the other JSON documents, where
+/// `chaos/judges/core/validity.py` first reads them: five call levels below the ledger.
+const DOCUMENT_LEVELS: usize = 987;
+
+/// `LINE_LEVELS` limits array and object nesting in each JSON-lines record, where
+/// `chaos/judges/core/validity.py` first reads one: six call levels below the ledger.
+const LINE_LEVELS: usize = 986;
 
 pub(super) enum Unread {
     /// `read` returns `Absent` if `name.to_os()` returns `None` or the regular-file listing omits `name`.
@@ -59,13 +72,9 @@ fn absent(error: &ReadError) -> bool {
     matches!(error, ReadError::System(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
-fn refused(name: &str, error: &ReadError) -> Verdict {
-    let class = if absent(error) {
-        "FileNotFoundError"
-    } else {
-        "OSError"
-    };
-    unreadable(name, class, &error.sentence())
+fn refused(name: &str, error: &ReadError, descriptor: usize) -> Verdict {
+    let (class, words) = error.raised(&Text::from(name), descriptor);
+    unreadable(name, class, &words)
 }
 
 fn unparsed(name: &str, error: &ParseError) -> Verdict {
@@ -104,8 +113,10 @@ fn run_name(pure: &[u8], here: impl FnOnce() -> io::Result<PathBuf>) -> Result<T
     let absolute = if pure.starts_with(b"/") {
         normalize(pure)
     } else {
-        let here = here()
-            .map_err(|error| fault(&format!("the working directory does not resolve: {error}")))?;
+        let here = here().map_err(|error| {
+            let (class, words) = (class_of(&error), words_of(&error, None));
+            fault(&format!("{class}: {words}"))
+        })?;
         normalize(&join(here.as_os_str().as_bytes(), pure))
     };
     Ok(Text::from_os(&OsString::from_vec(split(&absolute).1)))
@@ -131,12 +142,12 @@ impl Evidence {
             io::ErrorKind::NotFound => missing(),
             _ => {
                 let rule = "the evidence directory is no directory of its own, or is a link: ";
-                Verdict::new(INVALID, text!(rule, error.to_string()))
+                Verdict::new(INVALID, text!(rule, class_of(&error)))
             }
         })?;
         let entries = listed(&directory).map_err(|error| {
             let rule = "the evidence directory is unreadable: ";
-            Verdict::new(INVALID, text!(rule, error.to_string()))
+            Verdict::new(INVALID, text!(rule, class_of(&error)))
         })?;
         let is = |entry: &(Text, Option<FileType>), kind: fn(&FileType) -> bool| {
             entry.1.as_ref().is_some_and(kind)
@@ -147,7 +158,7 @@ impl Evidence {
                 "the evidence directory holds ",
                 ", which is no regular file",
             );
-            Verdict::new(INVALID, text!(rule, other.repr(), kind))
+            Verdict::new(INVALID, text!(rule, quoted(other), kind))
         });
         match entries.iter().find(|(name, _)| *name == "run.json") {
             None => return Err(missing()),
@@ -192,6 +203,12 @@ impl Evidence {
         self.problem.as_ref()
     }
 
+    /// `descriptor` returns the directory's raw descriptor plus one (or zero if conversion to `usize`
+    /// fails) to represent the descriptor the script's interpreter opens for an evidence file.
+    fn descriptor(&self) -> usize {
+        usize::try_from(self.directory.as_raw_fd()).map_or(0, |held| held + 1)
+    }
+
     /// Only a `read_regular` error marks `name` as refused. The first successful read fixes its digest.
     pub(super) fn read(&mut self, name: &Text) -> Result<Vec<u8>, Unread> {
         let listed = |_: &_| self.regular.binary_search(name).is_ok();
@@ -231,10 +248,16 @@ impl Evidence {
         }
         let data = match self.read(&Text::from(name)) {
             Ok(data) => data,
-            Err(Unread::Refused(error)) if !absent(&error) => return Err(refused(name, &error)),
+            Err(Unread::Refused(error)) if !absent(&error) => {
+                return Err(refused(name, &error, self.descriptor()));
+            }
             Err(_) => return Err(Verdict::new(missing, reason.clone())),
         };
-        let value = parse(&data).map_err(|error| unparsed(name, &error))?;
+        let levels = match name {
+            "run.json" => RECORD_LEVELS,
+            _ => DOCUMENT_LEVELS,
+        };
+        let value = parse_within(&data, levels).map_err(|error| unparsed(name, &error))?;
         let Value::Object(value) = value else {
             return Err(Verdict::new(INVALID, text!(name, " is not a JSON object")));
         };
@@ -254,11 +277,12 @@ impl Evidence {
         if let Some(kept) = self.lines.get(name) {
             return Ok(Rc::clone(kept));
         }
+        let descriptor = self.descriptor();
         let data = self
             .read(&Text::from(name))
             .map_err(|unread| match unread {
                 Unread::Absent => unreadable(name, "FileNotFoundError", &Text::from(name)),
-                Unread::Refused(error) => refused(name, &error),
+                Unread::Refused(error) => refused(name, &error, descriptor),
             })?;
         let Some(framed) = data
             .strip_suffix(b"\n")
@@ -272,7 +296,7 @@ impl Evidence {
             .split(|&byte| byte == b'\n')
             .filter(|frame| !blank(frame));
         let records = frames
-            .map(parse)
+            .map(|frame| parse_within(frame, LINE_LEVELS))
             .collect::<Result<Vec<Value>, _>>()
             .map_err(|error| unparsed(name, &error))?;
         let kept = Rc::new(records);
@@ -309,7 +333,7 @@ impl Evidence {
             }
             match self.read(&name) {
                 Err(Unread::Refused(ReadError::System(error))) => {
-                    let named = format!("{error}: {}", name.repr());
+                    let named = words_of(&error, Some(&name)).to_string();
                     return Err(ReadError::System(io::Error::new(error.kind(), named)));
                 }
                 Err(Unread::Refused(error)) => return Err(error),

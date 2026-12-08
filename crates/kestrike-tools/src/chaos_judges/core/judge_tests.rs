@@ -149,19 +149,35 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
         ),
         (
             r#"{"invariants": {"id": "i-one"}, "scenarios": []}"#,
-            "TypeError: a section is no list of rows",
+            "TypeError: string indices must be integers",
         ),
         (
             r#"{"invariants": [], "scenarios": "s"}"#,
-            "TypeError: a section is no list of rows",
+            "TypeError: string indices must be integers",
         ),
         (
             r#"{"fences": null, "invariants": [], "scenarios": []}"#,
-            "TypeError: a section is no list of rows",
+            "TypeError: 'NoneType' object is not iterable",
+        ),
+        (
+            r#"{"fences": 5, "invariants": [], "scenarios": []}"#,
+            "TypeError: 'int' object is not iterable",
+        ),
+        (
+            r#"{"invariants": [[1]], "scenarios": []}"#,
+            "TypeError: list indices must be integers or slices, not str",
+        ),
+        (
+            r#"{"invariants": [1.5], "scenarios": []}"#,
+            "TypeError: 'float' object is not subscriptable",
+        ),
+        (
+            r#"{"invariants": [{"id": "i-one"}], "scenarios": [{"id": {"a": 1}}]}"#,
+            "TypeError: unhashable type: 'dict'",
         ),
         (
             r#"{"invariants": [7, {}], "scenarios": []}"#,
-            "TypeError: a row is no object",
+            "TypeError: 'int' object is not subscriptable",
         ),
         (
             r#"{"invariants": [{}, 7], "scenarios": []}"#,
@@ -170,7 +186,7 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
         (r#"{"fences": [{}], "invariants": [7]}"#, "KeyError: 'id'"),
         (
             r#"{"invariants": [{"id": [7]}], "scenarios": []}"#,
-            "TypeError: a row's id is a list or an object",
+            "TypeError: unhashable type: 'list'",
         ),
         (
             r#"{"invariants": [], "scenarios": [], "scenarios": []}"#,
@@ -241,8 +257,8 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
     fs::create_dir(missing.top.join("chaos/ledger.json")).expect("a directory");
     let refused =
         rows_of(&missing.top, Section::Invariants, &Text::from("b")).expect_err("a directory");
-    let class = format!("{head}OSError: ");
-    assert!(told(&refused).1.starts_with(&class), "{refused:?}");
+    let words = format!("{head}IsADirectoryError: [Errno 21] Is a directory: 3");
+    assert_eq!(told(&refused), (INVALID, words));
 }
 
 #[test]
@@ -250,6 +266,7 @@ fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
     let tree = Tree::sound();
     let mut family = Fixed::new(Section::Invariants, HELD, "d");
     let usage = "start the judge as the-judge <row-id> --evidence DIR [--receipt FILE]\n";
+    let block = "usage: the-judge --evidence EVIDENCE [--receipt RECEIPT] row\n";
     let starts: [(&[&str], &str); 6] = [
         (&[], "the following arguments are required: row, --evidence"),
         (
@@ -275,7 +292,7 @@ fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
     ];
     for (words, error) in starts {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
-        let lines = format!("the-judge: error: {error}\n{usage}");
+        let lines = format!("{block}the-judge: error: {error}\n{usage}");
         assert_eq!(
             tree.started(&mut family, &args),
             (2, String::new(), lines),
@@ -287,7 +304,11 @@ fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
         .into();
     assert_eq!(
         tree.started(&mut family, &help),
-        (2, String::new(), usage.to_owned())
+        (
+            2,
+            String::new(),
+            format!("{block}the-judge: error: unrecognized arguments: --help\n{usage}")
+        )
     );
     let outside = tree.top.join("chaos/runs.json");
     let args: Vec<OsString> = vec![
@@ -526,7 +547,7 @@ fn the_judged_row_applies_to_the_scenario_the_run_names() {
         ),
         (
             "[]",
-            "i-one: invalid: judge fault: the run record's scenario is a list or an object\n",
+            "i-one: invalid: judge fault: TypeError: unhashable type: 'list'\n",
         ),
     ] {
         let other = Tree::sound();

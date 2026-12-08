@@ -26,12 +26,10 @@ use crate::python;
 use crate::text::text;
 
 use super::evidence::Evidence;
-use super::read::entry_of;
-use super::receipt::{Judged, KEY, Start, class_of, receipt_directory, receipt_for, stamp_now};
-use super::values::{cut, fault, held, named, object, shown, string};
-use super::{
-    Code, INCOMPLETE, INVALID, LEDGER_BYTES, ParseError, ReadError, Verdict, parse, read_regular,
-};
+use super::read::{class_of, entry_of};
+use super::receipt::{Judged, KEY, Start, receipt_for, receipt_place, stamp_now};
+use super::values::{cut, fault, held, named, object, quoted, shown, string};
+use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, ParseError, Verdict, parse, read_regular};
 
 /// The ledger section a judge's row stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,18 +98,82 @@ const OPTIONS: [Opt; 4] = [
         },
     },
     Opt {
-        names: &["--help", "-h"],
+        names: &[HELP],
         kind: Kind::Help,
     },
 ];
+
+/// The reader's table has one help row. The script's parser treats `-h` and `--help` as
+/// unrecognized arguments, so the row's name holds a NUL byte, which the arguments of a command
+/// line exclude.
+const HELP: &str = "--\0";
+
+/// `usage` gives the usage block that Python 3.9's `argparse` prints for the script's parser under
+/// the program name `tool`, wrapped at `width` columns.
+fn usage(tool: &str, width: usize) -> String {
+    let (prefix, options, row) = (
+        "usage: ",
+        ["--evidence EVIDENCE", "[--receipt RECEIPT]"],
+        "row",
+    );
+    let whole = format!("{prefix}{tool} {} {row}", options.join(" "));
+    if whole.chars().count() <= width {
+        return format!("{whole}\n");
+    }
+    let lines = |parts: &[&str], indent: usize, first: Option<usize>| {
+        let mut lines: Vec<Vec<&str>> = vec![Vec::new()];
+        let mut length = first.unwrap_or(indent) - 1;
+        for part in parts {
+            let open = lines.last().is_some_and(|line| !line.is_empty());
+            if length + 1 + part.chars().count() > width && open {
+                lines.push(Vec::new());
+                length = indent - 1;
+            }
+            lines.last_mut().expect("one line").push(part);
+            length += part.chars().count() + 1;
+        }
+        lines
+            .into_iter()
+            .map(|line| line.join(" "))
+            .collect::<Vec<_>>()
+    };
+    let name = prefix.len() + tool.chars().count();
+    let (indent, wrapped) = if 4 * name <= 3 * width {
+        let mut wrapped = lines(
+            &[tool, options[0], options[1]],
+            name + 1,
+            Some(prefix.len()),
+        );
+        wrapped.push(row.to_owned());
+        (name + 1, wrapped)
+    } else {
+        let mut wrapped = lines(&[options[0], options[1], row], prefix.len(), None);
+        if wrapped.len() > 1 {
+            wrapped = lines(&options, prefix.len(), None);
+            wrapped.push(row.to_owned());
+        }
+        wrapped.insert(0, tool.to_owned());
+        (prefix.len(), wrapped)
+    };
+    let pad = format!("\n{}", " ".repeat(indent));
+    format!("{prefix}{}\n", wrapped.join(&pad))
+}
+
+/// `columns` gives the width `argparse` wraps its usage at: the positive whole number of `COLUMNS`
+/// or 80, minus two with a floor of zero.
+fn columns() -> usize {
+    let set = std::env::var("COLUMNS").ok();
+    let columns = set.and_then(|columns| columns.trim().parse::<usize>().ok());
+    columns
+        .filter(|&columns| columns > 0)
+        .unwrap_or(80)
+        .saturating_sub(2)
+}
 
 fn unreadable(class: &str, words: &Text) -> Verdict {
     let detail = text!("chaos/ledger.json is unreadable: ", class, ": ", words);
     Verdict::new(INVALID, detail)
 }
-
-/// The rows of one ledger section, each with its `id`.
-type Rows<'a> = Vec<(&'a Object, &'a Value)>;
 
 /// `rows_of` reads the ledger `<top>/chaos/ledger.json` and gives the row `row_id` of `section` and the
 /// scenario rows. Each row of the sections `fences`, `invariants` and `scenarios` is an object with an
@@ -128,40 +190,57 @@ pub fn rows_of(
     section: Section,
     row_id: &Text,
 ) -> Result<(Object, Vec<Object>), Verdict> {
+    rows_under(top, section, row_id, 3)
+}
+
+/// `subscripted` gives `row["id"]` as the script's interpreter evaluates it, with the words of its
+/// `KeyError` or `TypeError`.
+fn subscripted(row: &Value) -> Result<&Value, Verdict> {
+    let words = match row {
+        Value::Object(row) => {
+            return row
+                .get("id")
+                .ok_or_else(|| unreadable("KeyError", &"'id'".into()));
+        }
+        Value::Array(_) => "list indices must be integers or slices, not str".to_owned(),
+        Value::String(_) => "string indices must be integers".to_owned(),
+        other => format!("'{}' object is not subscriptable", python::type_name(other)),
+    };
+    Err(unreadable("TypeError", &Text::from(words)))
+}
+
+/// `rows_under` is [`rows_of`] where the script's interpreter opens the ledger as the descriptor
+/// `descriptor`, which the `IsADirectoryError` of a ledger that is a directory names.
+fn rows_under(
+    top: &Path,
+    section: Section,
+    row_id: &Text,
+    descriptor: usize,
+) -> Result<(Object, Vec<Object>), Verdict> {
     let path = top.join("chaos").join("ledger.json");
     let data = read_regular(None, &path, LEDGER_BYTES).map_err(|error| {
-        let class = match &error {
-            ReadError::System(error) => class_of(error),
-            ReadError::Irregular(_) | ReadError::Large(..) => "OSError",
-        };
-        unreadable(class, &error.sentence())
+        let (class, words) = error.raised(&Text::from_os(path.as_os_str()), descriptor);
+        unreadable(class, &words)
     })?;
     let ledger = parse(&data).map_err(|error| match error {
         ParseError::Memory(_) => fault("MemoryError: "),
         error => unreadable(error.class(), &Text::from(error.to_string())),
     })?;
-    let type_error = |words: &str| unreadable("TypeError", &Text::from(words));
+    let type_error = |words: String| unreadable("TypeError", &Text::from(words));
     let key_error = |name: &str| unreadable("KeyError", &Text::from(format!("'{name}'")));
     let Value::Object(ledger) = ledger else {
-        return Err(type_error("the ledger is no JSON object"));
+        return Err(type_error("the ledger is no JSON object".to_owned()));
     };
-    let rows_in = |name: &str| -> Result<Option<Rows<'_>>, Verdict> {
-        let listed = match ledger.get(name) {
-            None => return Ok(None),
-            Some(Value::Array(listed)) => listed.as_slice(),
-            Some(Value::Object(members)) if members.is_empty() => &[],
-            Some(Value::String(text)) if text.is_empty() => &[],
-            Some(_) => return Err(type_error("a section is no list of rows")),
+    let rows_in = |name: &str| -> Result<Option<Vec<(Value, Value)>>, Verdict> {
+        let Some(listed) = ledger.get(name) else {
+            return Ok(None);
         };
-        let with_id = |row| {
-            let row = object(row).ok_or_else(|| type_error("a row is no object"))?;
-            Ok((row, row.get("id").ok_or_else(|| key_error("id"))?))
-        };
-        listed
-            .iter()
-            .map(with_id)
-            .collect::<Result<_, _>>()
-            .map(Some)
+        let rows = python::iterated(listed).ok_or_else(|| {
+            let kind = python::type_name(listed);
+            type_error(format!("'{kind}' object is not iterable"))
+        })?;
+        let with_id = |row: &Value| Ok((row.clone(), subscripted(row)?.clone()));
+        rows.iter().map(with_id).collect::<Result<_, _>>().map(Some)
     };
     let (fences, invariants, scenarios) = (
         rows_in("fences")?,
@@ -172,40 +251,46 @@ pub fn rows_of(
         .into_iter()
         .flatten()
         .flatten()
-        .map(|(_, id)| *id)
+        .map(|(_, id)| id)
         .collect();
-    let keyed = |name: &str, rows: &Option<Rows<'_>>| {
+    let keyed = |name: &str, rows: &Option<Vec<(Value, Value)>>| {
         let rows = rows.as_ref().ok_or_else(|| key_error(name))?;
-        let unhashable =
-            |(_, id): &(&Object, &Value)| matches!(id, Value::Array(_) | Value::Object(_));
-        match rows.iter().any(unhashable) {
-            true => Err(type_error("a row's id is a list or an object")),
-            false => Ok(()),
+        let unhashable = rows.iter().find_map(|(_, id)| match id {
+            Value::Array(_) => Some("list"),
+            Value::Object(_) => Some("dict"),
+            _ => None,
+        });
+        match unhashable {
+            Some(kind) => Err(type_error(format!("unhashable type: '{kind}'"))),
+            None => Ok(()),
         }
     };
     let judged = match section {
-        Section::Invariants => invariants,
-        Section::Scenarios => scenarios.clone(),
+        Section::Invariants => &invariants,
+        Section::Scenarios => &scenarios,
     };
-    keyed(section.name(), &judged)?;
+    keyed(section.name(), judged)?;
     keyed("scenarios", &scenarios)?;
-    let (rows, scenarios) = (judged.unwrap_or_default(), scenarios.unwrap_or_default());
     let twice = |id: &&&Value| ids.iter().filter(|other| python::same(id, other)).count() > 1;
     if let Some(shared) = ids.iter().filter(twice).map(|id| named(id)).min() {
         let rule = " to more than one row";
-        let detail = text!("chaos/ledger.json gives the id ", shared.repr(), rule);
+        let detail = text!("chaos/ledger.json gives the id ", quoted(&shared), rule);
         return Err(Verdict::new(INVALID, detail));
     }
-    let named_row = |(_, id): &&(&Object, &Value)| string(id) == Some(row_id);
-    let Some((row, _)) = rows.iter().find(named_row) else {
+    let rows = judged.as_deref().unwrap_or_default();
+    let named_row = |(_, id): &&(Value, Value)| string(id) == Some(row_id);
+    let Some(Value::Object(row)) = rows.iter().find(named_row).map(|(row, _)| row) else {
         let place = format!(" under {} in chaos/ledger.json", section.name());
         return Err(Verdict::new(
             INVALID,
-            text!("no row ", row_id.repr(), place),
+            text!("no row ", quoted(row_id), place),
         ));
     };
-    let scenarios = scenarios.into_iter().map(|(row, _)| row.clone());
-    Ok(((*row).clone(), scenarios.collect()))
+    let scenarios = scenarios
+        .iter()
+        .flatten()
+        .filter_map(|(row, _)| object(row));
+    Ok((row.clone(), scenarios.cloned().collect()))
 }
 
 /// What a judgement holds for its receipt once it ends, with a verdict or without one: the rows and the
@@ -224,20 +309,23 @@ fn decided(
     directory: &Path,
     family: &mut dyn Family,
     parts: &mut Parts,
+    descriptor: usize,
 ) -> Result<(Code, Text), Verdict> {
     let section = family.section();
-    let (row, scenarios) = rows_of(start.top, section, row_id)?;
+    let (row, scenarios) = rows_under(start.top, section, row_id, descriptor)?;
     let row = parts.row.insert(row);
     let evidence = parts.evidence.insert(Evidence::open(directory)?);
     let names = held(evidence.run(), "scenario").clone();
-    if matches!(names, Value::Array(_) | Value::Object(_)) {
-        return Err(fault("the run record's scenario is a list or an object"));
-    }
-    let named_by_run = |row: &Object| string(held(row, "id")) == string(&names);
-    parts.scenario = match &names {
-        Value::String(_) => scenarios.into_iter().find(named_by_run),
+    let unhashable = match &names {
+        Value::Array(_) => Some("list"),
+        Value::Object(_) => Some("dict"),
         _ => None,
     };
+    if let Some(kind) = unhashable {
+        return Err(fault(&format!("TypeError: unhashable type: '{kind}'")));
+    }
+    let named_by_run = |row: &Object| python::same(held(row, "id"), &names);
+    parts.scenario = scenarios.into_iter().find(named_by_run);
     if let Some(problem) = evidence.problem() {
         return Err(problem.clone());
     }
@@ -250,7 +338,7 @@ fn decided(
         return Err(Verdict::new(INVALID, detail));
     };
     evidence.check(scenario)?;
-    let id = named(held(scenario, "id"));
+    let id = held(scenario, "id");
     match section {
         Section::Invariants => {
             let listed = match held(scenario, "invariants") {
@@ -258,12 +346,12 @@ fn decided(
                 _ => false,
             };
             if !listed {
-                let detail = text!(row_id, " does not apply to scenario ", id);
+                let detail = text!(row_id, " does not apply to scenario ", named(id));
                 return Err(Verdict::new(INVALID, detail));
             }
         }
-        Section::Scenarios if id != *row_id => {
-            let detail = text!("the evidence is a run of ", id.repr());
+        Section::Scenarios if string(id) != Some(row_id) => {
+            let detail = text!("the evidence is a run of ", shown(id));
             return Err(Verdict::new(INVALID, detail));
         }
         Section::Scenarios => {}
@@ -281,7 +369,7 @@ fn decided(
 fn extension(family: &dyn Family) -> Result<Object, Verdict> {
     let members = family.key();
     let own = |(name, _): &&(Text, Value)| KEY.iter().any(|written| *name == *written);
-    let refused = members.iter().find(own).map(|(name, _)| name.repr());
+    let refused = members.iter().find(own).map(|(name, _)| quoted(name));
     match refused {
         Some(name) => {
             let tail = ", a member the receipt writes itself";
@@ -292,7 +380,7 @@ fn extension(family: &dyn Family) -> Result<Object, Verdict> {
 }
 
 /// `ascii` writes each code point above U+007F as `\xXX`, `\uXXXX` or `\UXXXXXXXX`.
-fn ascii(text: &Text) -> String {
+pub(super) fn ascii(text: &Text) -> String {
     let mut out = String::new();
     for code in text.code_points() {
         match code {
@@ -341,17 +429,25 @@ pub fn judge(
 ) -> u8 {
     let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let tool = start.tool;
-    let usage = format!("start the judge as {tool} <row-id> --evidence DIR [--receipt FILE]");
-    let reader = Reader::new(tool, &usage, &usage, Prefixes::Refuse, &OPTIONS);
+    let started = format!("start the judge as {tool} <row-id> --evidence DIR [--receipt FILE]");
+    let block = usage(tool, columns());
+    let reader = Reader::new(
+        tool,
+        block.trim_end_matches('\n'),
+        &started,
+        Prefixes::Refuse,
+        &OPTIONS,
+    );
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
         refusal => {
             if let Parsed::Refused { text, .. } = &refusal
-                && let Some(error) = text.strip_prefix(&format!("{usage}\n"))
+                && let Some(error) = text.strip_prefix(block.as_str())
             {
+                warn(Text::from(block.trim_end_matches('\n')));
                 warn(Text::from(error.trim_end_matches('\n')));
             }
-            warn(Text::from(usage.as_str()));
+            warn(Text::from(started.as_str()));
             return INVALID.exit();
         }
     };
@@ -360,8 +456,8 @@ pub fn judge(
     let asked = values.get("--receipt").map(Text::from_os);
     let folder = match asked.filter(|path| !path.is_empty()) {
         None => None,
-        Some(path) => match receipt_directory(start.top, &path) {
-            Ok(folder) => Some(folder),
+        Some(path) => match receipt_place(start.top, &path) {
+            Ok((folder, name, depth)) => Some(((folder, name), depth)),
             Err(refused) => {
                 let head = ": refused the receipt path: ";
                 warn(text!(row_id, head, refused.class, ": ", refused.words));
@@ -370,7 +466,16 @@ pub fn judge(
         },
     };
     let mut parts = Parts::default();
-    let verdict = decided(start, &row_id, Path::new(directory), family, &mut parts);
+    // The script's interpreter opens the ledger as its lowest free descriptor: 3, or 4 where the
+    // receipt's directory holds 3, which it does at an even number of directories below
+    // `chaos/receipts`.
+    let descriptor = match &folder {
+        Some((_, depth)) if depth % 2 == 0 => 4,
+        _ => 3,
+    };
+    let folder = folder.map(|(folder, _)| folder);
+    let directory = Path::new(directory);
+    let verdict = decided(start, &row_id, directory, family, &mut parts, descriptor);
     let (mut code, mut detail) = match verdict {
         Ok(decided) => decided,
         Err(verdict) => (verdict.code(), verdict.detail().clone()),
@@ -418,20 +523,27 @@ pub fn judge(
         Some(((folder, name), text)) => filed(folder, name, text, &mut created),
         None => Ok(()),
     };
-    let reported = filed.and_then(|()| {
-        let line = text!(row_id, ": ", code.word(), ": ", detail, "\n");
-        out.write_all(ascii(&line).as_bytes())?;
-        out.flush()
-    });
-    if let Err(error) = reported {
+    // The script writes the receipt with sorted member names, and its `rows` map holds the judged
+    // row's id, a string, beside the scenario row's id. The interpreter raises `TypeError` when it
+    // sorts a string with an id of another type, after it has created the receipt.
+    let mixed = parts.scenario.as_ref().map(|row| held(row, "id"));
+    let unsorted = folder.is_some() && mixed.is_some_and(|id| string(id).is_none());
+    let reported = match (filed, unsorted) {
+        (Err(error), _) => Err(class_of(&error)),
+        (Ok(()), true) => Err("TypeError"),
+        (Ok(()), false) => {
+            let line = text!(row_id, ": ", code.word(), ": ", detail, "\n");
+            let written = out.write_all(ascii(&line).as_bytes());
+            written
+                .and_then(|()| out.flush())
+                .map_err(|error| class_of(&error))
+        }
+    };
+    if let Err(class) = reported {
         if let Some(path) = created {
             let _ = fs::remove_file(path);
         }
-        warn(text!(
-            row_id,
-            ": cannot report the verdict: ",
-            class_of(&error)
-        ));
+        warn(text!(row_id, ": cannot report the verdict: ", class));
         return INVALID.exit();
     }
     code.exit()

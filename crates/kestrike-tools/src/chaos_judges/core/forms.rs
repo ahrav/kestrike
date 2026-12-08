@@ -7,6 +7,8 @@ use crate::json::{self, Object, Text, UniqueError, Value};
 use crate::python::hexdigest;
 use crate::stream::Unbuffered;
 
+use super::decode::{self, Fault};
+
 /// The exit of a judge: `Held` and `Broken` decide the row's check on complete evidence, `Invalid` is
 /// evidence that supports no verdict or a fault of the judge, and `Incomplete` is evidence the run left
 /// short.
@@ -46,7 +48,7 @@ pub const LEDGER_BYTES: u64 = 1 << 24;
 /// The most bytes one judge source file may hold.
 pub const SOURCE_BYTES: u64 = 1 << 22;
 
-/// The deepest nesting of arrays and objects a read takes; [`nesting`] measures it.
+/// The nesting of arrays and objects the contract validator's reads take; [`nesting`] measures it.
 pub const NESTING: usize = 256;
 
 /// A decided exit and its detail line, by which a judge's function leaves before its own end.
@@ -94,7 +96,7 @@ pub fn nesting(value: &Value) -> usize {
 /// `row_digest` is the SHA-256, in hexadecimal, of `row` without its top-level `status`, written with
 /// sorted names, `,` and `:` as separators and every code point above ASCII escaped. The writer's
 /// recursion depth follows the nesting depth of `row`; [`parse`] limits the values it returns to
-/// [`NESTING`] levels.
+/// [`LEVELS`] levels.
 pub fn row_digest(row: &Object) -> String {
     hexdigest(json::text_sorted(&Value::Object(row.without("status"))).as_bytes())
 }
@@ -148,7 +150,7 @@ pub fn stamp(value: &Value) -> bool {
 
 /// `same` compares the two values' texts with sorted names, so `1`, `1.0` and `true` differ, `0.0`
 /// differs from `-0.0`, and `NaN` equals `NaN`. The writer's recursion depth follows the nesting depth
-/// of each value; [`parse`] limits the values it returns to [`NESTING`] levels.
+/// of each value; [`parse`] limits the values it returns to [`LEVELS`] levels.
 pub fn same(left: &Value, right: &Value) -> bool {
     json::line_sorted(left) == json::line_sorted(right)
 }
@@ -167,6 +169,8 @@ pub enum ParseError {
     Deep,
     /// The reader failed to reserve memory; `Display` writes an empty string.
     Memory(json::Unfit),
+    /// The class of the exception Python 3.9 raises on the same bytes, and the words of its `str`.
+    Raised(&'static str, String),
 }
 
 impl ParseError {
@@ -176,6 +180,7 @@ impl ParseError {
             Self::Syntax(_) => "JSONDecodeError",
             Self::Repeated(_) | Self::Digits(_) | Self::Deep => "ValueError",
             Self::Memory(_) => "MemoryError",
+            Self::Raised(class, _) => class,
         }
     }
 }
@@ -185,45 +190,68 @@ impl std::fmt::Display for ParseError {
         match self {
             Self::Unicode(at) => write!(f, "the bytes are no UTF-8 from offset {at}"),
             Self::Syntax(error) | Self::Digits(error) => error.fmt(f),
-            Self::Repeated(name) => {
-                let shown = Text::from_code_points(name.code_points().take(80))
-                    .expect("the code points of a text");
-                write!(f, "the member {} stands twice in one object", shown.repr())
-            }
-            Self::Deep => f.write_str("the document nests deeper than the parser reads"),
+            Self::Repeated(name) => f.write_str(&decode::words("", &Fault::Repeated(name.clone()))),
+            Self::Deep => f.write_str(&decode::words("", &Fault::Deep)),
             Self::Memory(_) => Ok(()),
+            Self::Raised(_, words) => f.write_str(words),
         }
     }
 }
 
 impl std::error::Error for ParseError {}
 
-/// `parse` reads one JSON document from strict UTF-8 bytes. `NaN`, a scalar at the top and an escaped
-/// lone surrogate read.
+/// The arrays and objects the script's interpreter reads nested where a judge reads the ledger: its
+/// limit of 1,000 call levels less the eight that stand at that read.
+pub const LEVELS: usize = 992;
+
+pub fn parse(data: &[u8]) -> Result<Value, ParseError> {
+    parse_within(data, LEVELS)
+}
+
+/// `parse_within` reads one JSON document from strict UTF-8 bytes. It accepts `NaN`, top-level
+/// scalars, and escaped lone surrogates. `levels` sets the interpreter's nesting budget for arrays
+/// and objects.
 ///
 /// # Errors
 ///
-/// UTF-8 decoding runs first over the whole of `data`. The reader then reports the first of a syntax
-/// error, an integer past [`json::MAX_INTEGER_DIGITS`] digits, nesting past its own limit, or a member
-/// named twice in an object that has closed, in the order it meets them. The bound [`NESTING`] is
-/// checked last, on a document the reader took whole.
+/// UTF-8 decoding runs first over the whole of `data`, and its error is [`ParseError::Raised`] with
+/// the interpreter's words. When the reader refuses the text or the value's nesting reaches `levels`,
+/// `parse_within` calls `decode::fault`. If it returns `None`, `parse_within` returns the reader's
+/// value or maps its error. Otherwise, `parse_within` reports the first fault in text order:
+/// [`ParseError::Raised`] for a `JSONDecodeError` and for an integer of more than 4,300 digits,
+/// [`ParseError::Deep`] for nesting past `levels`, and [`ParseError::Repeated`] for a member named
+/// twice in an object that has closed.
 /// A failed memory reservation of the reader is [`ParseError::Memory`].
-pub fn parse(data: &[u8]) -> Result<Value, ParseError> {
-    let text =
-        std::str::from_utf8(data).map_err(|error| ParseError::Unicode(error.valid_up_to()))?;
-    let read = json::try_parse_unique(text).map_err(ParseError::Memory)?;
-    let value = read.map_err(|error| match error {
-        UniqueError::Syntax(error) if error.reason() == json::DEPTH_REASON => ParseError::Deep,
-        UniqueError::Syntax(error) if error.reason() == json::DIGITS_REASON => {
-            ParseError::Digits(error)
-        }
-        UniqueError::Syntax(error) => ParseError::Syntax(error),
-        UniqueError::Repeated(name, _) => ParseError::Repeated(name),
+pub fn parse_within(data: &[u8], levels: usize) -> Result<Value, ParseError> {
+    let text = std::str::from_utf8(data).map_err(|error| {
+        ParseError::Raised("UnicodeDecodeError", decode::undecodable(data, error))
     })?;
-    if nesting(&value) > NESTING {
-        return Err(ParseError::Deep);
+    let read = json::try_parse_unique(text).map_err(ParseError::Memory)?;
+    if let Ok(value) = &read
+        && nesting(value) < levels
+    {
+        return read.map_err(|_| ParseError::Deep);
     }
-    Ok(value)
+    match decode::fault(text, levels) {
+        Some(Fault::Deep) => Err(ParseError::Deep),
+        Some(Fault::Repeated(name)) => Err(ParseError::Repeated(name)),
+        Some(fault @ Fault::Decode(..)) => Err(ParseError::Raised(
+            "JSONDecodeError",
+            decode::words(text, &fault),
+        )),
+        Some(fault @ Fault::Digits(_)) => Err(ParseError::Raised(
+            "ValueError",
+            decode::words(text, &fault),
+        )),
+        None => read.map_err(|error| match error {
+            UniqueError::Syntax(error) if error.reason() == json::DEPTH_REASON => ParseError::Deep,
+            UniqueError::Syntax(error) if error.reason() == json::DIGITS_REASON => {
+                ParseError::Digits(error)
+            }
+            UniqueError::Syntax(error) => ParseError::Syntax(error),
+            UniqueError::Repeated(name, _) => ParseError::Repeated(name),
+        }),
+    }
 }
 
 /// `identity` reads a suspect key as its class, the text ahead of its first `: ` or the whole key, with
@@ -267,7 +295,7 @@ pub fn finite(value: &Value) -> bool {
 
 /// `without_wall_clock` copies `value` without the members named in [`WALL_CLOCK_KEYS`] at any depth,
 /// each object's other members in their order. Its recursion depth follows the nesting depth of
-/// `value`; [`parse`] limits the values it returns to [`NESTING`] levels.
+/// `value`; [`parse`] limits the values it returns to [`LEVELS`] levels.
 pub fn without_wall_clock(value: &Value) -> Value {
     match value {
         Value::Object(object) => {
