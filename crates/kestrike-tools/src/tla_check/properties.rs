@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
+use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::configuration::from_text;
-use super::run::read_limited;
-use super::{Case, checked, completes, definitions, safety, statements};
+use super::definitions::safety_conjuncts;
+use super::{Case, checked, completes, definitions, statements};
 use crate::json::{Object, Value};
 use crate::text::{Text, newlines};
 
@@ -30,7 +31,14 @@ fn source(path: &Path, root: &Path) -> Result<(PathBuf, Vec<u8>), String> {
     if !opened.metadata().map_err(|e| failed(&e))?.is_file() {
         return Err(failed(&"it is not a regular file"));
     }
-    let bytes = read_limited(opened, SOURCE_BYTES, "source").map_err(|e| failed(&e))?;
+    let mut bytes = Vec::new();
+    opened
+        .take(SOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| failed(&e))?;
+    if bytes.len() as u64 > SOURCE_BYTES {
+        return Err(failed(&format_args!("larger than {SOURCE_BYTES} bytes")));
+    }
     Ok((file, bytes))
 }
 
@@ -113,13 +121,11 @@ pub(super) fn document(top: &Path, name: &OsStr, cases: &[Case]) -> Result<Value
             .chain(held.properties)
             .filter(|name| !rebound.contains(name))
             .collect();
-        if names.contains("Safety") && defined.get("Safety").is_some() {
+        if names.contains("Safety")
+            && let Some(def) = defined.get("Safety")
+        {
             if conjuncts.is_none() {
-                conjuncts = Some(
-                    safety(&model)
-                        .map_err(|e| e.to_string())?
-                        .unwrap_or_default(),
-                );
+                conjuncts = Some(safety_conjuncts(&def.body).map_err(|e| e.to_string())?);
             }
             names.extend(
                 conjuncts

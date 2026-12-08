@@ -11,12 +11,12 @@ pub mod command;
 mod configuration;
 mod definitions;
 mod device;
+pub(crate) mod documents;
 mod error;
 mod identity;
 mod kill;
 mod lifecycle;
 mod log;
-#[cfg(target_os = "linux")]
 mod properties;
 mod recovery;
 #[cfg(target_os = "linux")]

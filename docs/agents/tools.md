@@ -745,11 +745,12 @@ The runner prints the evidence directory first, retains model and configuration 
 and writes `results.json`. It exits 0 on success, 1 for a failed run, 2 for a usage error and
 120 if a standard-stream write fails.
 
-`profiles` prints ordered profile names; `cases` prints case names and outcomes in declaration
+On supported Unix hosts, `profiles` prints ordered profile names and `cases` prints case names and outcomes in declaration
 order. `properties <name.tla>` reports the properties of a model that completing, unmutated cases
 check, after removing configuration rebindings. It hashes the bytes it parses. An unreadable model
 or base produces an `unreadable` document. Each document is one JSON line; usage and evaluation
-errors leave a line on standard error.
+errors leave a line on standard error. Receipt admission starts the document through the launcher;
+Linux uses `bounded-start`, and macOS starts the document directly and checks its byte count and exit.
 
 ## The TLC judge
 

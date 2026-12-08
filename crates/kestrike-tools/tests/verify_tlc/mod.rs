@@ -184,15 +184,19 @@ fn credit(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Ran {
         }
         command.env("PATH", path);
     }
+    capture(&mut command, VERIFIER_WITHIN)
+}
+
+pub(crate) fn capture(command: &mut Command, limit: Duration) -> Ran {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    waitable().unwrap_or_else(|reason| panic!("the verifier is not started: {reason}"));
-    let mut child = command.spawn().expect("the verifier starts");
+    waitable().unwrap_or_else(|reason| panic!("the command is not started: {reason}"));
+    let mut child = command.spawn().expect("the command starts");
     let stdout = drained(child.stdout.take());
     let stderr = drained(child.stderr.take());
-    let deadline = Instant::now() + VERIFIER_WITHIN;
+    let deadline = Instant::now() + limit;
     let status = loop {
         if let Some(status) = child.try_wait().expect("the verifier is waited on") {
             break status;
@@ -200,7 +204,7 @@ fn credit(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Ran {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("the verifier ends within {VERIFIER_WITHIN:?}");
+            panic!("the command ends within {limit:?}");
         }
         thread::sleep(Duration::from_millis(50));
     };
@@ -350,6 +354,11 @@ fn credit_refuses_a_runner_document_that_is_not_one_clean_typed_line() {
             "stderr",
             "printf '[]\\n'; printf noise >&2",
             "exited 0: noise",
+        ),
+        (
+            "long-stderr",
+            "/usr/bin/head -c 2097152 /dev/zero >&2; printf '\\nlauncher failed\\n' >&2; exit 127",
+            "exited 127: launcher failed",
         ),
         ("truncated", "printf '{}'", "exited 0:"),
         ("extra-line", "printf '{}\\n{}\\n'", "exited 0:"),

@@ -345,12 +345,21 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/judge_tlc/registry_tests.rs",
         "crates/kestrike-tools/src/judge_tlc/registry_recorded.json",
     ];
-    let mut inputs = recorded_inputs();
-    inputs.insert("verification/tlc/expected.json".to_owned());
-    for case in kestrike_tools::tla_check::cases() {
-        inputs.insert(format!("tla/{}", case.base));
-    }
-    let inputs: Vec<String> = inputs.into_iter().collect();
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut inputs: Vec<_> = fs::read_dir(top.join("tla"))
+        .expect("the models list")
+        .map(|entry| {
+            let name = entry
+                .expect("a model entry")
+                .file_name()
+                .into_string()
+                .expect("a model name");
+            format!("tla/{name}")
+        })
+        .filter(|name| name.ends_with(".tla") || name.ends_with(".cfg"))
+        .collect();
+    inputs.push("verification/tlc/expected.json".to_owned());
+    inputs.sort_unstable();
     assert_eq!(
         inputs,
         [
@@ -438,44 +447,6 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
             "{path}"
         );
     }
-}
-
-/// `recorded_inputs` returns the script and each input that a recorded document of the TLC runner's
-/// library module names in its head. It reads every regular file of the module's directory whose name
-/// ends in `_recorded.json`, so a document added there is read with no change here, and fails the case
-/// where one is no JSON or its head is of another form.
-fn recorded_inputs() -> std::collections::BTreeSet<String> {
-    use kestrike_tools::json::{Value, parse_unique};
-
-    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tla_check");
-    let mut named = std::collections::BTreeSet::new();
-    for entry in fs::read_dir(&module).expect("the module's directory lists") {
-        let path = entry.expect("the module's directory lists").path();
-        let name = path.to_string_lossy().into_owned();
-        let regular = fs::symlink_metadata(&path).is_ok_and(|found| found.is_file());
-        if !regular || !name.ends_with("_recorded.json") {
-            continue;
-        }
-        let text = fs::read_to_string(&path).expect("the recorded document reads");
-        let document = parse_unique(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let head = match &document {
-            Value::Object(members) => members.get("recorded"),
-            _ => None,
-        };
-        let Some(Value::Object(head)) = head else {
-            panic!("{name}: recorded is no object");
-        };
-        let Some(Value::String(script)) = head.get("script") else {
-            panic!("{name}: script is no text");
-        };
-        let Some(Value::Object(read)) = head.get("inputs") else {
-            panic!("{name}: inputs is no object");
-        };
-        for path in std::iter::once(script).chain(read.iter().map(|(path, _)| path)) {
-            named.insert(path.to_str().expect("a recorded path is UTF-8").to_owned());
-        }
-    }
-    named
 }
 
 fn fleet_bound_paths() -> Vec<String> {

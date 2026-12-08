@@ -145,6 +145,82 @@ fn each_recorded_run_matches_its_result_progress_and_retained_files() {
 }
 
 #[test]
+fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
+    for (actions, refusal) in [
+        (&["Act"][..], None),
+        (
+            &["Other"],
+            Some("the counterexample takes no step of ['Act']"),
+        ),
+        (
+            &["Act", "Other"],
+            Some("the counterexample does not end with a step of ['Act']"),
+        ),
+    ] {
+        let scratch = Scratch::new("tlc-run-trace");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(
+            &source.join("Small.cfg"),
+            b"SPECIFICATION Spec\nINVARIANT Safe\n",
+        )
+        .unwrap();
+        new_file(&source.join("Small.tla"), b"---- MODULE Small ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\nAct == x' = 1\nNext == Act\nSpec == Init /\\ [][Next]_vars\nSafe == x <= 1\n====\n").unwrap();
+        let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
+        case.expected = super::super::violation("Safe");
+        case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
+        case.ends = vec!["Act".into()];
+        let mut log = format!(
+            "{}\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n",
+            case.expected
+        );
+        for (at, action) in actions.iter().enumerate() {
+            use std::fmt::Write;
+            writeln!(
+                log,
+                "State {}: <{action} line 1, col 1 to line 1, col 2 of module Small>",
+                at + 2
+            )
+            .unwrap();
+        }
+        let program = format!(
+            "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf '%s\\n' 'Semantic processing of module Small' ;;\n  tlc2.TLC) /usr/bin/cat <<'LOG'\n{log}LOG\n  exit 12 ;;\nesac\n"
+        );
+        let mut progress = Vec::new();
+        let result = run_case(
+            &case,
+            &source,
+            &output,
+            Path::new("made.jar"),
+            &Integer::from(1_u64),
+            &java(&scratch.0, &program),
+            &mut progress,
+        );
+        let retained = output.join("made/tlc.log");
+        assert_eq!(fs::read(&retained).unwrap(), log.as_bytes());
+        if let Some(reason) = refusal {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("made: {reason}; see {}", retained.display())
+            );
+            assert_eq!(progress, b"RUN  made\n");
+        } else {
+            assert_eq!(
+                result.unwrap().get("returncode"),
+                Some(&Value::Integer(Integer::from(12_u64)))
+            );
+            assert!(
+                std::str::from_utf8(&progress)
+                    .unwrap()
+                    .starts_with("RUN  made\nPASS made")
+            );
+        }
+    }
+}
+
+#[test]
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
         let scratch = Scratch::new("tlc-deadline");

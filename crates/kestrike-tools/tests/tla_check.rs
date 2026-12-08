@@ -4,7 +4,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::judge_tlc::fixture::top;
-use crate::restart::bounded;
+use crate::verify_tlc::capture;
 
 #[test]
 fn the_runner_root_dispatches_the_help_and_document_words() {
@@ -34,9 +34,9 @@ fn the_runner_root_dispatches_the_help_and_document_words() {
             .arg(top())
             .arg("tla-check")
             .args(args)
-            .env_remove("TLA2TOOLS_JAR");
-        let status = bounded(binary, Duration::from_secs(10));
-        assert_eq!(status.status.code(), Some(code), "{args:?}");
+            .env_remove("TLA_TOOLS_JAR");
+        let status = capture(&mut binary, Duration::from_secs(10));
+        assert_eq!(status.code, Some(code), "{args:?}");
         let (read, empty) = if code == 0 {
             (&status.stdout, &status.stderr)
         } else {

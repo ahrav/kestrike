@@ -665,11 +665,15 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
         self.assertIn("check.py fails to load: KeyError('no such mutant')", report["crash"])
 
+    def test_tlc_document_start_selects_the_platform_boundary(self):
+        child = mock.MagicMock(returncode=0)
+        child.configure_mock(**{"__enter__.return_value": child, "stdout.read.return_value": b'["pr"]\n', "communicate.return_value": (b'["pr"]\n', None)})
+        for platform, middle in (("linux", ["bounded-start", *verify.SCAN_TOOL_LIMITS, "--"]), ("darwin", [])):
+            with mock.patch.object(verify.sys, "platform", platform), mock.patch.object(verify.subprocess, "Popen", return_value=child) as start:
+                self.assertEqual(verify.scan_tool_document("tla-check", ["profiles"], shared=True), (0, ["pr"]))
+            self.assertEqual(start.call_args.args[0], ["bash", str(verify.ROOT / "scripts/tool.sh"), *middle, "tla-check", "profiles"])
+
     def test_a_judge_refusal_of_cases_or_inputs_is_a_crash(self):
-        """`credit` reads each profiled judge's cases and each checker judge's inputs, and `aggregate` reads the GenMC
-        profile's cases for its lane domains. A judge that refuses them, as a TLC registry the runner's cases contradict,
-        a failed `git ls-files` or a GenMC declaration without the event's profile does, raises `Crash`, which `main`
-        reports as a JSON crash report, where the judge's own `Refusal` would leave `main` uncaught."""
         for job, name, read in (("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
                                 ("genmc", "profile_cases", lambda: verify.lane_domains("schedule", INVENTORY)),
                                 ("kani", "declaration", lambda: verify.credited_modules("kani", "pr")),
@@ -678,14 +682,10 @@ class VerifyReceipts(unittest.TestCase):
                                 ("verus", "committed", lambda: verify.checker_inputs("verus")),
                                 ("genmc", "declared_sources", lambda: verify.checker_inputs("genmc"))):
             judge = verify.load_script(f"judge_{job}", verify.CHECKER_JUDGES[job])
-
-            def refuse(*_, judge=judge):
-                raise judge.Refusal(judge.TOOL_FAILURE, "the judge refuses its inputs")
-
-            def load_script(module, path, judge=judge, job=job, load_script=verify.load_script):
-                return judge if module == f"judge_{job}" else load_script(module, path)
-
-            with self.subTest(job=job, name=name), mock.patch.object(judge, name, refuse), \
+            refusal = judge.Refusal(judge.TOOL_FAILURE, "the judge refuses its inputs")
+            load = verify.load_script
+            load_script = lambda module, path: judge if module == f"judge_{job}" else load(module, path)
+            with self.subTest(job=job, name=name), mock.patch.object(judge, name, side_effect=refusal), \
                     mock.patch.object(verify, "load_script", load_script), mock.patch.dict(sys.modules), \
                     self.assertRaisesRegex(verify.Crash, "the judge refuses its inputs"):
                 read()
