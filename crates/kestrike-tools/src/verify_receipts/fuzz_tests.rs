@@ -397,11 +397,27 @@ fn the_logs_hold_the_counts_shape_and_the_seed_pass() {
     assert_eq!(lane.judged().0, Completion::Completed);
 
     let frame = "fuzz.json records {'seeds': 3, 'runs': 500, 'seconds': 60} for frame";
+    for log in [
+        "seed corpus: files: 3 \rDone 500 runs in 60 second",
+        "seed corpus: files: 3 \n Done 500 runs in 60 second",
+        "seed corpus: files: 3 \nDone 500 runs in 60 minute",
+        "seed corpus: files: 3 \nDone 500 runs in 0000000000000000060 second",
+        "seed corpus: files: 3\nDone 500 runs in 60 second",
+        "seed corpus: files: 0000000000000000003 \nDone 500 runs in 60 second",
+    ] {
+        lane.write("run.txt", log);
+        assert_eq!(
+            disagreed(&lane),
+            format!("run.txt shows None, {frame}"),
+            "{log:?}"
+        );
+    }
     lane.write(
         "run.txt",
-        "seed corpus: files: 3 \rDone 500 runs in 60 second",
+        "seed corpus: files: 9 \nDone 1 runs in 1 second\nseed corpus: files: 3 \n\
+         Done 500 runs in 60 second\nDone 7 runs in x second\nseed corpus: files: 8\n",
     );
-    assert_eq!(disagreed(&lane), format!("run.txt shows None, {frame}"));
+    assert_eq!(lane.judged().0, Completion::Completed);
     lane.write(
         "run.txt",
         "seed corpus: files: 3 \nDone 500 runs in 61 second\n",

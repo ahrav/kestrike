@@ -94,7 +94,7 @@ fn judged(log: &str, test: &str, diagnostic: Option<&str>) -> [bool; 3] {
 /// `failed`. A missing `controls.txt` gives no record. A line that is not three fields between
 /// tabs, or whose second field is not 1 to 9 ASCII digits, yields a record with `test` and `exit`
 /// null and the four flags false. Any other line gives its test, its exit as a number, `recorded`
-/// for a third field of `found`, and the flags [`judged`] reads from the line's log with the last
+/// for a third field of `found`, and the flags `judged` reads from the line's log with the last
 /// matching control's diagnostic. `control_runs` reads `control-<N>.txt` for a well-formed line N
 /// up to the count of `controls`, and a later line's log reads as empty.
 ///

@@ -135,7 +135,7 @@ pub struct Job<'a> {
 
 /// `structure_gaps` returns why the workflow structure of the credited job `name` falls short,
 /// against the gate's `needs`. A name outside `needs` is the one gap. Else the gaps are, in order:
-/// a timeout that is absent or below the job's budget plus [`MARGIN_MINUTES`], `upload` unset, and
+/// a timeout that is absent or below the job's budget plus `MARGIN_MINUTES`, `upload` unset, and
 /// `credit` unset.
 ///
 /// # Errors
