@@ -231,15 +231,15 @@ fn recorded(observation: &Value) -> Seen {
     }
 }
 
-/// `seen` reads a tool failure by its reason, [`Error::Runtime`] as `RuntimeError`, and every other
-/// error by its `Debug` text.
+/// `seen` reads a tool failure by its reason, [`Error::Runtime`] and [`Error::Loop`] as
+/// `RuntimeError`, and every other error by its `Debug` text.
 fn seen<T>(result: Result<T, Error>, value: impl FnOnce(T) -> Seen) -> Seen {
     match result {
         Ok(found) => value(found),
         Err(Error::Refusal(refusal)) if refusal.code() == Code::ToolFailure => {
             Seen::Refused(refusal.reason().to_owned())
         }
-        Err(Error::Runtime(_)) => Seen::Raised("RuntimeError".to_owned()),
+        Err(Error::Runtime(_) | Error::Loop(_)) => Seen::Raised("RuntimeError".to_owned()),
         Err(other) => Seen::Raised(format!("{other:?}")),
     }
 }
@@ -419,7 +419,7 @@ fn the_raw_identifier_behind_a_later_letter_differs_as_stated() {
     }
 }
 
-/// `looping_root_words` checks the `Error::Runtime` message from `module_files` and `check_items` for
+/// `looping_root_words` checks the `Error::Loop` message from `module_files` and `check_items` for
 /// `map-looping-root` under `parent`, with the root's path spelled by [`Text::from_os`].
 fn looping_root_words(parent: &Path) {
     let (_scratch, top, sources) = placed(row("map-looping-root"), parent);
@@ -433,8 +433,8 @@ fn looping_root_words(parent: &Path) {
         check_items(&top, tests, &sources),
     ] {
         match result {
-            Err(Error::Runtime(found)) => assert_eq!(found, words),
-            other => panic!("a looping root is an error of the class Runtime, not {other:?}"),
+            Err(Error::Loop(found)) => assert_eq!(found, words),
+            other => panic!("a looping root is an error of the class Loop, not {other:?}"),
         }
     }
 }

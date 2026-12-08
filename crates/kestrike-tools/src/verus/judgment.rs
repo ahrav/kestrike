@@ -83,7 +83,8 @@ fn failed(reason: String) -> Error {
 /// tool failure for the rest, a failed read of `verus.exit` or of the inventory among them. A failed
 /// read of `verus.argv`, `verus.txt`, a declared source, `verus.d`, `cargo.d`, `tree.txt` or
 /// `pins.txt` passes on as [`Error::Os`], a missing key as [`Error::Key`], a link loop at a resolved
-/// path as [`Error::Runtime`], and a dependency name that holds a NUL or a declared source name that
+/// path as [`Error::Loop`] from a dependency file's name and as [`Error::Runtime`] from the inventory's
+/// check, and a dependency name that holds a NUL or a declared source name that
 /// encodes to no bytes as [`Error::Value`].
 pub fn judge(
     top: &Path,

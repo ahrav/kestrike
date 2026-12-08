@@ -303,7 +303,7 @@ fn checked(row: &Object) -> Result<(), String> {
         (Some(_), Err(Error::Os(error))) if differs == Some("o") => {
             i32::try_from(count(at(result, "errno"))).ok() == error.raw_os_error()
         }
-        (Some("RuntimeError"), Err(Error::Runtime(_))) => differs == Some("l"),
+        (Some("RuntimeError"), Err(Error::Runtime(_) | Error::Loop(_))) => differs == Some("l"),
         (Some("ValueError"), Err(Error::Value(words))) => *utf8(at(result, "words")) == **words,
         _ => false,
     };
@@ -504,7 +504,7 @@ fn dep_paths_takes_the_rs_names_behind_the_first_colon_of_each_rule_line() {
     symlink("loop.rs", base.join("loop.rs")).expect("the link is made");
     assert!(matches!(
         listed(&base, b"t.d: loop.rs\n"),
-        Err(Error::Runtime(_))
+        Err(Error::Runtime(_) | Error::Loop(_))
     ));
     assert!(matches!(
         dep_paths(&base.join("absent.d"), &base),
