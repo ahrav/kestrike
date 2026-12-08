@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::installation::{check_identity, trees};
+use super::installation::{check_identity, trees, trees_by};
 use crate::genmc::case::tests::socket_at;
 use crate::genmc::refusal::Error;
 use crate::install_digest::DigestError;
@@ -21,28 +21,28 @@ use crate::text::Text;
 
 const RECORDED: &str = include_str!("installation_recorded.json");
 
-const RULES: [&str; 21] = [
-    "absent",
-    "declaration",
-    "declared",
-    "install",
-    "link",
-    "match",
-    "model",
-    "models",
-    "modules",
-    "name",
-    "number",
-    "order",
-    "pass",
-    "read",
-    "root",
-    "special",
-    "staged",
-    "tool",
-    "type",
-    "unreadable",
-    "walk",
+const RULES: [(&str, usize); 21] = [
+    ("absent", 23),
+    ("declaration", 10),
+    ("declared", 6),
+    ("install", 17),
+    ("link", 2),
+    ("match", 2),
+    ("model", 1),
+    ("models", 6),
+    ("modules", 3),
+    ("name", 1),
+    ("number", 3),
+    ("order", 17),
+    ("pass", 5),
+    ("read", 5),
+    ("root", 4),
+    ("special", 2),
+    ("staged", 1),
+    ("tool", 8),
+    ("type", 10),
+    ("unreadable", 3),
+    ("walk", 1),
 ];
 
 static DOCUMENT: LazyLock<Object> = LazyLock::new(|| match json::parse_unique(RECORDED) {
@@ -112,21 +112,29 @@ fn ruled(rule: &str) -> Vec<&'static Object> {
 }
 
 fn errno(error: &io::Error) -> Option<i32> {
-    error
-        .raw_os_error()
-        .or_else(|| match error.get_ref()?.downcast_ref::<DigestError>()? {
-            DigestError::Entry(entry) => entry.error().raw_os_error(),
-            DigestError::Walk { error, .. } => error.raw_os_error(),
-            DigestError::NameNotUtf8 { .. } => None,
-        })
+    let Some(held) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<DigestError>())
+    else {
+        return error.raw_os_error();
+    };
+    let inner = match held {
+        DigestError::Entry(entry) => entry.error(),
+        DigestError::Walk { error, .. } => error,
+        DigestError::NameNotUtf8 { .. } => panic!("{held} is held by no operating-system error"),
+    };
+    assert_eq!(error.kind(), inner.kind(), "{held}");
+    inner.raw_os_error()
 }
 
-fn raised(error: &Error, scratch: &Path) -> Value {
+fn raised(error: &Error, scratch: Option<&Path>) -> Value {
     let spelled = |text: &str| {
-        Value::String(Text::from(text.replace(
-            scratch.to_str().expect("the scratch path is UTF-8"),
-            "<scratch>",
-        )))
+        Value::String(Text::from(match scratch {
+            Some(scratch) => {
+                text.replace(&Text::from_os(scratch.as_os_str()).to_string(), "<scratch>")
+            }
+            None => text.to_owned(),
+        }))
     };
     let class = |name: &str, sentence: &str| {
         members(vec![
@@ -157,12 +165,25 @@ fn raised(error: &Error, scratch: &Path) -> Value {
     members(vec![("raised", raised)])
 }
 
+fn plain(name: &str) -> bool {
+    !name.is_empty() && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
 fn made(scratch: &Path, files: &Value) {
+    let mut links: Vec<&str> = Vec::new();
     for entry in array(files).iter().map(object) {
         let name = string(get(entry, "path"));
+        assert!(plain(name), "{name} is no relative path of plain names");
         assert!(
-            name.split('/').all(|part| !matches!(part, "" | "." | "..")),
-            "{name} is no relative path of plain names"
+            links
+                .iter()
+                .all(|link| !name.starts_with(&format!("{link}/"))),
+            "{name} stands below a recorded link"
+        );
+        let kind = string(get(entry, "kind"));
+        assert!(
+            kind != "link" || entry.get("mode").is_none(),
+            "the link {name} carries a mode"
         );
         let mut path = scratch.join(name);
         if let Some(hex) = entry.get("name_hex") {
@@ -170,9 +191,17 @@ fn made(scratch: &Path, files: &Value) {
                 .step_by(2)
                 .map(|at| u8::from_str_radix(&string(hex)[at..at + 2], 16).expect("hex digits"))
                 .collect();
+            assert!(
+                !bytes.is_empty()
+                    && !bytes.contains(&b'/')
+                    && !bytes.contains(&0)
+                    && bytes != b"."
+                    && bytes != b"..",
+                "{hex:?} is no single plain name"
+            );
             path.set_file_name(OsStr::from_bytes(&bytes));
         }
-        match string(get(entry, "kind")) {
+        match kind {
             "directory" => DirBuilder::new()
                 .mode(0o700)
                 .create(&path)
@@ -180,13 +209,15 @@ fn made(scratch: &Path, files: &Value) {
             "file" => created(&path)
                 .write_all(string(get(entry, "text")).as_bytes())
                 .expect("the file is written"),
-            "link" => symlink(string(get(entry, "target")), &path).expect("the link is made"),
+            "link" => {
+                symlink(string(get(entry, "target")), &path).expect("the link is made");
+                links.push(name);
+            }
             "socket" => socket_at(&path),
             "nested" => {
-                let depth = usize::try_from(number(get(entry, "depth"))).expect("a depth");
-                let deepest: PathBuf = std::iter::once(path.clone())
-                    .chain(std::iter::repeat_n(PathBuf::from("d"), depth))
-                    .collect();
+                let depth = number(get(entry, "depth"));
+                assert!(depth <= 1_000, "{name} nests {depth} levels");
+                let deepest = nested(&path, depth);
                 DirBuilder::new()
                     .mode(0o700)
                     .recursive(true)
@@ -214,7 +245,56 @@ fn created(path: &Path) -> File {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-fn outcome(row: &Object, scratch: &Path) -> Value {
+fn nested(path: &Path, depth: u32) -> PathBuf {
+    std::iter::once(path.to_path_buf())
+        .chain(std::iter::repeat_n(
+            PathBuf::from("d"),
+            usize::try_from(depth).expect("a depth"),
+        ))
+        .collect()
+}
+
+/// `unnested` removes each nested chain from its file up, one directory at a time, so the scratch
+/// directory's recursive removal holds one descriptor for each level that is left.
+fn unnested(scratch: &Path, files: &Value) {
+    for entry in array(files).iter().map(object) {
+        if string(get(entry, "kind")) != "nested" {
+            continue;
+        }
+        let mut deepest = nested(
+            &scratch.join(string(get(entry, "path"))),
+            number(get(entry, "depth")),
+        );
+        fs::remove_file(deepest.join("file")).expect("the nested file is removed");
+        for _ in 0..number(get(entry, "depth")) {
+            fs::remove_dir(&deepest).expect("the nested directory is removed");
+            deepest.pop();
+        }
+    }
+}
+
+fn registered(scratch: &Path, text: &str) {
+    let directory = scratch.join("verification/quint");
+    DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&directory)
+        .expect("the registry's directory is made");
+    created(&directory.join("expected.json"))
+        .write_all(text.as_bytes())
+        .expect("the registry is written");
+}
+
+fn argument<'a>(arguments: &'a Object, key: &str) -> &'a str {
+    let spelled = string(get(arguments, key));
+    assert!(
+        spelled.split('/').filter(|part| *part != ".").all(plain),
+        "{key} {spelled} is no relative path of plain names and `.`"
+    );
+    spelled
+}
+
+fn outcome(row: &Object) -> Value {
     match string(get(row, "function")) {
         "check_identity" => {
             let models = object(get(row, "models"));
@@ -228,27 +308,24 @@ fn outcome(row: &Object, scratch: &Path) -> Value {
             let registry = object(get(row, "registry"));
             match check_identity(registry, object(get(row, "record")), listing) {
                 Ok(()) => members(vec![("returned", Value::Null)]),
-                Err(error) => raised(&error, scratch),
+                Err(error) => raised(&error, None),
             }
         }
         "trees" => {
-            made(scratch, get(row, "files"));
+            let scratch = Scratch::new("judge-quint-installation");
+            let scratch = scratch.0.as_path();
+            let files = get(row, "files");
+            made(scratch, files);
             if let Value::String(text) = get(row, "registry") {
-                let directory = scratch.join("verification/quint");
-                DirBuilder::new()
-                    .mode(0o700)
-                    .recursive(true)
-                    .create(&directory)
-                    .expect("the registry's directory is made");
-                created(&directory.join("expected.json"))
-                    .write_all(text.to_str().expect("UTF-8").as_bytes())
-                    .expect("the registry is written");
+                registered(scratch, text.to_str().expect("UTF-8"));
             }
             let arguments = object(get(row, "arguments"));
-            let root = |key: &str| scratch.join(string(get(arguments, key)));
-            match trees(scratch, &root("node"), &root("modules")) {
+            let root = |key: &str| scratch.join(argument(arguments, key));
+            let found = trees(scratch, &root("node"), &root("modules"));
+            unnested(scratch, files);
+            match found {
                 Ok(()) => members(vec![("returned", integer_value(0))]),
-                Err(error) => raised(&error, scratch),
+                Err(error) => raised(&error, Some(scratch)),
             }
         }
         other => panic!("no function {other}"),
@@ -276,10 +353,9 @@ fn lead(sentence: &str) -> &str {
 }
 
 fn needs_permissions(row: &Object) -> bool {
-    row.get("files").is_some_and(|files| {
-        array(files)
-            .iter()
-            .any(|entry| object(entry).get("mode").is_some())
+    raised_of(&expected(row)).is_some_and(|raised| {
+        string(get(raised, "class")) == "OSError"
+            && get(raised, "errno") == &integer_value(libc::EACCES)
     })
 }
 
@@ -317,11 +393,12 @@ fn compared(difference: Option<&str>, found: &Value, wanted: &Value, label: &str
                 "{label}: {sentence}"
             );
             let tail = &sentence[lead.len()..];
-            assert!(
-                !tail.starts_with('\'') || recorded().contains(tail),
-                "{label}: the key {tail} stands in no part of {}",
-                recorded()
-            );
+            if let Some(key) = recorded()[lead.len()..]
+                .strip_prefix("KeyError(")
+                .and_then(|key| key.strip_suffix(')'))
+            {
+                assert_eq!(tail, key, "{label}: the key the library names");
+            }
         }
         ("words", "OSError") => {
             assert_eq!(class(found), "OSError", "{label}");
@@ -344,7 +421,7 @@ fn compared(difference: Option<&str>, found: &Value, wanted: &Value, label: &str
     }
 }
 
-fn replay(row: &Object) {
+fn replay(row: &Object) -> bool {
     let label = format!(
         "{} of {} ({}) on {}",
         string(get(row, "function")),
@@ -354,17 +431,16 @@ fn replay(row: &Object) {
     );
     if real_uid() == 0 && needs_permissions(row) {
         eprintln!("{label}: skipped, since root reads a file of mode 0");
-        return;
+        return false;
     }
-    let scratch = Scratch::new("judge-quint-installation");
-    let found = outcome(row, &scratch.0);
+    let found = outcome(row);
     compared(difference(row), &found, &expected(row), &label);
+    true
 }
 
 fn replayed(rule: &str) {
-    for row in ruled(rule) {
-        replay(row);
-    }
+    let ran = ruled(rule).into_iter().filter(|row| replay(row)).count();
+    assert!(ran > 0, "every row of the rule {rule} was skipped");
 }
 
 #[test]
@@ -501,7 +577,88 @@ fn the_rows_hold_exactly_the_listed_rules() {
     let mut found: Vec<&str> = rows().map(|row| string(get(row, "rule"))).collect();
     found.sort_unstable();
     found.dedup();
-    assert_eq!(found, RULES);
+    let listed: Vec<&str> = RULES.iter().map(|(rule, _)| *rule).collect();
+    assert_eq!(found, listed);
+}
+
+#[test]
+fn each_listed_rule_has_its_count_of_rows_and_one_case_that_replays_them() {
+    let source = include_str!("installation_tests.rs");
+    for (rule, count) in RULES {
+        assert_eq!(ruled(rule).len(), count, "the rows of {rule}");
+        let call = format!("replayed({rule:?});");
+        assert_eq!(
+            source.matches(&call).count(),
+            1,
+            "the cases that call {call}"
+        );
+    }
+}
+
+#[test]
+fn trees_digests_the_node_tree_then_the_modules_tree_each_once_behind_both_declarations() {
+    let declared = |node: &str, modules: &str| {
+        format!(r#"{{"node": {{"install": "{node}"}}, "quint": {{"install": "{modules}"}}}}"#)
+    };
+    let cases = [
+        (r#"{"node": {"install": "n"}}"#.to_owned(), vec![]),
+        (declared("other", "m"), vec!["node"]),
+        (declared("n", "other"), vec!["node", "modules"]),
+        (declared("n", "m"), vec!["node", "modules"]),
+    ];
+    for (registry, wanted) in cases {
+        let scratch = Scratch::new("judge-quint-installation");
+        let scratch = scratch.0.as_path();
+        registered(scratch, &registry);
+        let mut digested = Vec::new();
+        let found = trees_by(
+            scratch,
+            &scratch.join("node/./"),
+            &scratch.join("modules"),
+            |root| {
+                digested.push(root.to_path_buf());
+                Ok(if root.ends_with("node") { "n" } else { "m" }.to_owned())
+            },
+        );
+        let wanted: Vec<PathBuf> = wanted.iter().map(|name| scratch.join(name)).collect();
+        assert_eq!(digested, wanted, "{registry}");
+        assert_eq!(
+            found.is_ok(),
+            wanted.len() == 2 && registry.contains("\"m\""),
+            "{registry}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_listing_comes_back_as_the_caller_gave_it_behind_every_earlier_check() {
+    let passing = ruled("pass")[0];
+    let registry = object(get(passing, "registry"));
+    let record = object(get(passing, "record"));
+    let failure = || Error::Os(io::Error::other("the listing's own failure"));
+    match check_identity(registry, record, Err(failure())) {
+        Err(Error::Os(error)) => {
+            assert_eq!(error.kind(), io::ErrorKind::Other);
+            assert_eq!(error.to_string(), "the listing's own failure");
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut breached = record.clone();
+    let quint = breached.get_mut("quint").expect("a quint member");
+    let Value::Object(quint) = quint else {
+        panic!("{quint:?} is no object");
+    };
+    quint.insert("apalache", Value::String(Text::from("0.61.0")));
+    match check_identity(registry, &breached, Err(failure())) {
+        Err(Error::Refusal(refusal)) => assert!(
+            refusal
+                .reason()
+                .starts_with("quint launches Apalache '0.61.0'"),
+            "{}",
+            refusal.reason()
+        ),
+        other => panic!("{other:?}"),
+    }
 }
 
 fn top() -> PathBuf {
@@ -528,6 +685,7 @@ fn the_recorded_head_names_its_commit_release_command_and_blobs() {
         blobs,
         [
             "scripts/judge-quint.py",
+            "scripts/judge-rc11.py",
             "scripts/judge-verus.py",
             "verification/quint/expected.json"
         ]
@@ -537,7 +695,7 @@ fn the_recorded_head_names_its_commit_release_command_and_blobs() {
 #[test]
 fn the_recorded_blobs_of_the_scripts_are_the_blobs_in_the_tree() {
     let blobs = object(get(object(get(&DOCUMENT, "recorded")), "blobs"));
-    for path in ["scripts/judge-quint.py", "scripts/judge-verus.py"] {
+    for path in ["scripts/judge-rc11.py", "scripts/judge-verus.py"] {
         let script = match fs::read(top().join(path)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -580,15 +738,20 @@ fn the_lockfile_pins_every_dependency_and_quint_to_the_declared_archive() {
     assert!(equal(get(quint, "resolved"), &archive()));
     for (name, entry) in packages.iter().filter(|(name, _)| !name.is_empty()) {
         let entry = object(entry);
-        let field = |key: &str| entry.get(key).map_or("", string);
+        let empty = Text::new();
+        let field = |key: &str| match entry.get(key) {
+            Some(Value::String(text)) => text,
+            Some(other) => panic!("{name}: {key} {other:?} is no text"),
+            None => &empty,
+        };
         assert!(
-            field("integrity").starts_with("sha512-"),
+            field("integrity").starts_with(&Text::from("sha512-")),
             "{name}: {entry:?}"
         );
         assert!(
             ["https://registry.npmjs.org/", "file:quint.tgz"]
                 .iter()
-                .any(|prefix| field("resolved").starts_with(prefix)),
+                .any(|prefix| field("resolved").starts_with(&Text::from(*prefix))),
             "{name}: {entry:?}"
         );
     }

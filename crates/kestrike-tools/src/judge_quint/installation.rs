@@ -4,15 +4,19 @@
 //! Every refusal is a tool failure, [`Code::ToolFailure`](crate::genmc::refusal::Code::ToolFailure)
 //! (exit status 2), and a check ends at its first refusal or error.
 
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 use super::readers::{joined, read_json};
 use crate::genmc::refusal::{Error, contains, lookup, member, tool_failure};
 use crate::install_digest::{DigestError, install_digest};
 use crate::json::{Object, Value};
-use crate::python::{equal, repr, str_of, truthy};
-use crate::text::Text;
+use crate::paths::pure_bytes;
+use crate::python::{equal, repr, same, str_of, truthy};
+use crate::text::{Text, text};
 
 /// The registry's path below the checkout's top.
 const REGISTRY: &str = "verification/quint/expected.json";
@@ -21,7 +25,8 @@ const NULL: &Value = &Value::Null;
 
 /// `trees` reads the registry below `top` once through [`read_json`] and takes its `node.install` and
 /// `quint.install` before digesting `node`; it digests `modules` only once the digest of `node` equals
-/// `node.install`. [`install_digest`] treats links below each root as leaves. `trees` compares declared
+/// `node.install`. It digests each root in the form [`pure_bytes`] gives, empty and `.` components
+/// dropped. [`install_digest`] treats links below each root as leaves. `trees` compares declared
 /// values of any JSON type with [`equal`] and formats the declared value with [`str_of`] on a mismatch.
 ///
 /// # Errors
@@ -34,9 +39,21 @@ const NULL: &Value = &Value::Null;
 /// kind, holding the [`DigestError`] that names the path, and a name or a link target outside UTF-8 is
 /// [`Error::Value`].
 pub fn trees(top: &Path, node: &Path, modules: &Path) -> Result<(), Error> {
+    trees_by(top, node, modules, |root| {
+        install_digest(root).map(|found| found.sha256().to_owned())
+    })
+}
+
+/// `trees_by` is [`trees`] with `digest` in place of the SHA-256 that [`install_digest`] gives a root.
+pub(super) fn trees_by(
+    top: &Path,
+    node: &Path,
+    modules: &Path,
+    mut digest: impl FnMut(&Path) -> Result<String, DigestError>,
+) -> Result<(), Error> {
     let below = Path::new(REGISTRY);
-    let registry = Value::Object(read_json(top, below)?.0);
-    let declared = |tool: &str| member(member(&registry, tool)?, "install");
+    let registry = read_json(top, below)?.0;
+    let declared = |tool: &str| member(subscript(&registry, tool)?, "install");
     let (first, second) = declared("node")
         .and_then(|first| Ok((first, declared("quint")?)))
         .map_err(|error| {
@@ -46,11 +63,11 @@ pub fn trees(top: &Path, node: &Path, modules: &Path) -> Result<(), Error> {
             ))
         })?;
     for (name, root, declared) in [("node", node, first), ("node_modules", modules, second)] {
-        let found = install_digest(root).map_err(digest_error)?;
-        if !equal(&Value::String(Text::from(found.sha256())), declared) {
+        let root = PathBuf::from(OsStr::from_bytes(&pure_bytes(root.as_os_str().as_bytes())));
+        let found = digest(&root).map_err(digest_error)?;
+        if !equal(&Value::String(Text::from(found.as_str())), declared) {
             return Err(tool_failure(format!(
-                "the staged {name} tree digests to {}, declared {}",
-                found.sha256(),
+                "the staged {name} tree digests to {found}, declared {}",
                 str_of(declared)
             )));
         }
@@ -78,9 +95,17 @@ fn subscript<'v>(object: &'v Object, key: &str) -> Result<&'v Value, Error> {
 /// quint launches, and the record's `models` against `models`, the caller's listing of the bound
 /// files. Version lookups and the quint tree check use an empty object for a missing `java`, `node` or
 /// `quint`; the JDK, Node.js and Apalache tree checks subscript `record` directly. Tree checks treat an
-/// `install` that [`truthy`] holds false as a
-/// missing digest. The java check reads the registry ahead of the record; the later checks read the
-/// record first. The java version check uses [`contains`]; the remaining checks use [`equal`].
+/// `install` that [`truthy`] holds false as a missing digest. The java check reads the registry ahead
+/// of the record; the later checks read the record first.
+///
+/// The java check passes where the declared version, written by [`str_of`] between double quotes,
+/// is a substring of a reported text, an element of a reported array by [`same`], or a key of a
+/// reported object. The remaining checks use [`equal`], and the `models` check compares the two
+/// objects member by member with [`same`], in any order of their members.
+///
+/// The caller passes a registry and a record whose values each nest within
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: `check_identity` writes a declared or reported
+/// value by recursion, once per level.
 ///
 /// # Errors
 ///
@@ -91,10 +116,11 @@ fn subscript<'v>(object: &'v Object, key: &str) -> Result<&'v Value, Error> {
 /// sha256 <digest>`; `quint <version> or its node_modules tree differs from the declared <version>
 /// install`; `quint launches Apalache <version>, declared <version>`; and `the model, runner or replay
 /// source changed since the identity was taken`. Mismatch messages format reported values with
-/// [`repr`] and declared values with [`str_of`]. A member missing from the registry, or a `java`,
-/// `node` or `apalache` missing from `record` where a tree check subscripts it, is [`Error::Key`]; a
-/// member read from a non-object, and a reported java version that is a number, a boolean or null, is
-/// [`Error::Type`]. A failed listing passed as `models` propagates its error at the final check.
+/// [`repr`] and declared values with [`str_of`]. A member missing from the registry, or a `node` or
+/// `apalache` missing from `record` where a tree check subscripts it, is [`Error::Key`]; a record
+/// without `java` ends at the java version's refusal. A member read from a non-object, and a reported
+/// java version that is a number, a boolean or null, is [`Error::Type`]. A failed listing passed as
+/// `models` propagates its error at the final check.
 pub fn check_identity(
     registry: &Object,
     record: &Object,
@@ -104,12 +130,9 @@ pub fn check_identity(
     let tool = |key: &str| record.get(key).unwrap_or(&empty);
     let declared = |key: &str, field: &str| member(subscript(registry, key)?, field);
     let java = declared("java", "version")?;
-    let mut quoted = Text::from("\"");
-    quoted.push_text(&str_of(java));
-    quoted.push_str("\"");
+    let quoted = Value::String(text!("\"", str_of(java), "\""));
     let reported = lookup(tool("java"), "version")?;
     let empty_text = Value::String(Text::new());
-    let quoted = Value::String(quoted);
     if !contains(
         reported.unwrap_or(&empty_text),
         "java versions",
@@ -165,12 +188,24 @@ pub fn check_identity(
         )));
     }
     let found = record.get("models").unwrap_or(NULL);
-    if !equal(found, &Value::Object(models?.clone())) {
+    if !listed(found, models?) {
         return Err(tool_failure(
             "the model, runner or replay source changed since the identity was taken".to_owned(),
         ));
     }
     Ok(())
+}
+
+fn listed(found: &Value, listing: &Object) -> bool {
+    let Value::Object(found) = found else {
+        return false;
+    };
+    let index: BTreeMap<&Text, &Value> =
+        listing.iter().map(|(name, value)| (name, value)).collect();
+    found.len() == listing.len()
+        && found
+            .iter()
+            .all(|(name, value)| index.get(name).is_some_and(|listed| same(value, listed)))
 }
 
 fn installed(tool: &Value) -> Result<&Value, Error> {
