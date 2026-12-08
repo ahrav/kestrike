@@ -229,10 +229,9 @@ pub(crate) fn generate_closing(
     mut close: impl FnMut(File) -> io::Result<()>,
 ) -> Result<(), String> {
     let source = top.join("quint").join(format!("{}.qnt", model.name));
-    let mut opened = File::open(&source).map_err(at(&source))?;
-    let mut bytes = Vec::new();
-    let read = opened.read_to_end(&mut bytes);
-    close(opened).and(read).map_err(at(&source))?;
+    let bytes = File::open(&source)
+        .and_then(|opened| drained(opened, &mut close))
+        .map_err(at(&source))?;
     let digest = crate::python::hexdigest(&bytes);
     // Every copy holds the model's bytes unchanged. A model that is not UTF-8 fails at the first trace, once
     // its directory exists.
@@ -252,7 +251,8 @@ pub(crate) fn generate_closing(
                 .and_then(|()| File::create(&path))
                 .and_then(|mut new| {
                     let written = new.write_all(text.as_bytes());
-                    close(new).and(written)
+                    let closed = close(new);
+                    written.and(closed)
                 })
                 .map_err(at(&path))?;
         }
@@ -404,17 +404,31 @@ fn clear(file: &Path) -> io::Result<()> {
     }
 }
 
+/// `drained` calls `close` even if reading fails and returns the read error if both operations fail.
+fn drained(
+    mut opened: File,
+    close: &mut impl FnMut(File) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let read = opened.read_to_end(&mut bytes);
+    let closed = close(opened);
+    read.and(closed).map(|()| bytes)
+}
+
 /// `read_trace` returns the trace at `file` with the permission bits (`0o777`) of the file it read.
 fn read_trace(
     file: &Path,
     trace: &Trace,
     close: &mut impl FnMut(File) -> io::Result<()>,
 ) -> Result<(Object, u32), String> {
-    let mut opened = File::open(file).map_err(at(file))?;
-    let mode = opened.metadata().map_err(at(file))?.permissions().mode() & 0o777;
-    let mut bytes = Vec::new();
-    let read = opened.read_to_end(&mut bytes);
-    close(opened).and(read).map_err(at(file))?;
+    let opened = File::open(file).map_err(at(file))?;
+    let mode = opened
+        .metadata()
+        .map(|status| status.permissions().mode() & 0o777);
+    let bytes = drained(opened, close);
+    let (mode, bytes) = mode
+        .and_then(|mode| bytes.map(|bytes| (mode, bytes)))
+        .map_err(at(file))?;
     let parsed = String::from_utf8(bytes)
         .map_err(|error| error.to_string())
         .and_then(|text| json::parse(&text).map_err(|error| error.to_string()));

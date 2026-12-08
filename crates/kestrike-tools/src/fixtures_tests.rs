@@ -372,12 +372,15 @@ fn the_model_digest_and_every_copy_come_from_one_read() {
 /// `generate_closing` replaces the raw trace with the writer's record.
 #[test]
 fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
+    const OLD: &str = r##"{"#meta":{"format":"ITF"},"states":[{"earlier":true}]}"##;
     let model = tools::put_fixtures::MODEL;
     for failing in [None, Some(0), Some(1), Some(2), Some(3)] {
         let scratch = Scratch::new("close");
         let quint = scratch.0.join("quint");
         script(&quint, &writer("touch ../../started", ""));
         let output = scratch.0.join("out");
+        fs::create_dir_all(&output).expect("the output directory is made");
+        fs::write(output.join("first.itf.json"), OLD).expect("the earlier trace is written");
         let mut closed = 0;
         let outcome = generate_closing(
             &model,
@@ -421,7 +424,7 @@ fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
         assert_eq!(output.join("first").exists(), at > 0, "close {at}");
         assert_eq!(
             trace.as_deref(),
-            (at == 3).then_some(ONE_STATE),
+            Some(if at == 3 { ONE_STATE } else { OLD }),
             "close {at}"
         );
         assert!(
@@ -429,6 +432,30 @@ fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
             "close {at}"
         );
     }
+    let scratch = Scratch::new("close-order");
+    let top = scratch.0.join("top");
+    fs::create_dir_all(top.join("quint/put.qnt")).expect("a directory stands at the model's path");
+    let outcome = generate_closing(
+        &model,
+        &top,
+        OsStr::new("quint"),
+        &scratch.0.join("out"),
+        &[seeded("first", 0)],
+        keep,
+        |file| {
+            crate::fixtures::close(file)?;
+            Err(std::io::Error::other("close failed"))
+        },
+    );
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "{}: {}",
+            top.join("quint/put.qnt").display(),
+            std::io::Error::from_raw_os_error(libc::EISDIR)
+        )),
+        "the read's error comes ahead of the close's"
+    );
 }
 
 /// A model that is not UTF-8 fails at the first trace with one line naming the model: the first trace

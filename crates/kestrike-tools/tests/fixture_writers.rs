@@ -1446,8 +1446,9 @@ fn limited(
 /// `bounded` runs `command` with the file size limit `limit`, soft and hard, and `SIGXFSZ` at `disposition`.
 fn bounded(mut command: Command, limit: usize, disposition: libc::sighandler_t) -> Output {
     let limit = libc::rlim_t::try_from(limit).expect("the limit fits rlim_t");
-    // SAFETY: the closure makes two calls into libc, `setrlimit` and `signal`, each one system call that
-    // allocates nothing and takes no lock, and reads only the copied `limit` and `disposition`.
+    // SAFETY: the closure calls `setrlimit`, `signal`, `sigemptyset`, `sigaddset` and `sigprocmask`, which
+    // allocate nothing and take no lock; it reads the copied `limit` and `disposition` and writes one local
+    // `sigset_t`, which `sigemptyset` initializes before `sigaddset` and `sigprocmask` read it.
     unsafe {
         command.pre_exec(move || {
             let bound = libc::rlimit {
@@ -1458,32 +1459,56 @@ fn bounded(mut command: Command, limit: usize, disposition: libc::sighandler_t) 
                 return Err(io::Error::last_os_error());
             }
             libc::signal(libc::SIGXFSZ, disposition);
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGXFSZ);
+            if libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
             Ok(())
         });
     }
     command.output().expect("the binary starts")
 }
 
-/// With `SIGXFSZ` at `SIG_DFL`, `-h` exits 120 if the file size limit cuts off stdout redirected to a regular
-/// file. `--bogus` exits 120 under the same limit condition on redirected stderr. When the output fits, `-h`
-/// exits 0 and `--bogus` exits 2.
+/// With `SIGXFSZ` set to `SIG_DFL` and unblocked, a writer exits 120 when `RLIMIT_FSIZE` cuts off its output
+/// to a regular file: the help on standard output, a parser refusal and a failed run's diagnostic on
+/// standard error, each into an empty file and into a file already at the limit. Under a limit of 1 MiB the
+/// writer preserves the exit status for each invocation when its output fits.
 #[test]
 fn a_stream_that_the_file_size_limit_stops_exits_120() {
     for writer in [&WRITERS[10], &WRITERS[11]] {
-        for (arg, stream, code) in [("-h", "stdout", 0), ("--bogus", "stderr", 2)] {
-            for (limit, expected) in [(16, 120), (1 << 20, code)] {
+        for (arg, stream, code) in [
+            ("-h", "stdout", 0),
+            ("--bogus", "stderr", 2),
+            ("--quint", "stderr", 1),
+        ] {
+            for (limit, filled, expected) in [(16, 0, 120), (16, 16, 120), (1 << 20, 0, code)] {
                 let scratch = Scratch::new();
-                let file =
-                    fs::File::create(scratch.0.join(stream)).expect("the stream's file is made");
+                let path = scratch.0.join(stream);
+                fs::write(&path, vec![b'.'; filled]).expect("the stream's file is made");
+                let file = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .expect("the stream's file opens");
                 let mut command = Command::new(BINARY);
                 command.arg(top()).arg(writer.tool).arg(arg);
+                if arg == "--quint" {
+                    command
+                        .arg("/nonexistent/quint")
+                        .arg("--output")
+                        .arg(scratch.0.join("out"));
+                }
                 if stream == "stdout" {
                     command.stdout(file);
                 } else {
                     command.stderr(file);
                 }
                 let result = bounded(command, limit, libc::SIG_DFL);
-                let what = format!("{} {arg} at a limit of {limit}", writer.tool);
+                let what = format!(
+                    "{} {arg} at a limit of {limit} behind {filled} bytes",
+                    writer.tool
+                );
                 assert_eq!(
                     result.status.code(),
                     Some(expected),
