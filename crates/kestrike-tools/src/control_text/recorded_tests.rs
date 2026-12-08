@@ -259,7 +259,7 @@ fn checkout() -> &'static Path {
 
 /// `Pinned` identifies the kind of top-level script item whose text a recorded document pins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Pinned {
+pub(crate) enum Pinned {
     Function,
     Assignment,
     Class,
@@ -269,7 +269,7 @@ pub(super) enum Pinned {
 /// each following indented or blank line.
 /// For functions, `pinned_text` also includes decorator lines directly above the
 /// `def` line. `pinned_text` panics unless exactly one item matches `kind` and `name`.
-pub(super) fn pinned_text<'a>(script: &'a str, kind: Pinned, name: &str) -> &'a str {
+pub(crate) fn pinned_text<'a>(script: &'a str, kind: Pinned, name: &str) -> &'a str {
     let heads = match kind {
         Pinned::Function => vec![format!("def {name}(")],
         Pinned::Assignment => vec![format!("{name} = ")],
