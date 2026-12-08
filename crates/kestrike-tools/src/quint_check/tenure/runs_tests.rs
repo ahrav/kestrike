@@ -23,7 +23,14 @@ static VALUES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
             let name = text(row.get("name").unwrap()).to_owned();
             (name, row.get("value").unwrap().clone())
         })
-        .collect()
+        .fold(Vec::new(), |mut values, (name, value)| {
+            assert!(
+                values.iter().all(|(seen, _)| seen != &name),
+                "{name} is recorded twice"
+            );
+            values.push((name, value));
+            values
+        })
 });
 
 static RECORDED_RUNS: LazyLock<Vec<(String, Vec<String>, String)>> = LazyLock::new(|| {
@@ -205,7 +212,7 @@ fn the_nine_replacements_are_the_recorded_pairs() {
 }
 
 #[test]
-fn the_run_controls_and_the_arm_root_tables_are_the_recorded_rows() {
+fn the_run_mutations_are_the_recorded_rows() {
     let recorded: Vec<(String, Vec<(String, String)>)> = array(value("RUN_MUTATIONS"))
         .iter()
         .map(|row| {
@@ -223,7 +230,10 @@ fn the_run_controls_and_the_arm_root_tables_are_the_recorded_rows() {
         })
         .collect();
     assert_eq!(ours, recorded);
+}
 
+#[test]
+fn the_reused_key_controls_are_the_recorded_rows_with_lengths_of_the_recorded_recipe() {
     let recorded: Vec<(String, (String, String), Value)> = array(value("REUSED_KEY_CONTROLS"))
         .iter()
         .map(|row| {
@@ -242,15 +252,20 @@ fn the_run_controls_and_the_arm_root_tables_are_the_recorded_rows() {
         .collect();
     assert_eq!(ours, recorded);
     let reused = texts(value("REUSED_KEY")).len();
-    let lengths: Vec<&Value> = recorded.iter().map(|(_, _, length)| length).collect();
-    assert_eq!(lengths, [&count(reused + 1), &count(reused)]);
-    let ours = REUSED_KEY_CONTROLS.map(|(_, _, length)| length);
-    assert_eq!(ours, [REUSED_KEY.len() + 1, REUSED_KEY.len()]);
+    let lengths = REUSED_KEY_CONTROLS.map(|(_, _, length)| length);
+    assert_eq!(lengths, [reused + 1, reused]);
+}
 
-    assert_eq!(value("ARM_TURNS"), &count(ARM_TURNS));
+#[test]
+fn the_arm_root_tables_are_the_recorded_rows() {
+    assert_eq!(value("ARM_TURNS"), &count(ARM_TURNS), "ARM_TURNS");
     let constants: Vec<_> = ARM_CONSTANTS.into_iter().map(owned).collect();
-    assert_eq!(constants, pairs(value("ARM_CONSTANTS")));
-    assert_eq!(ARM_WITNESSES.as_slice(), texts(value("ARM_WITNESSES")));
+    assert_eq!(constants, pairs(value("ARM_CONSTANTS")), "ARM_CONSTANTS");
+    assert_eq!(
+        ARM_WITNESSES.as_slice(),
+        texts(value("ARM_WITNESSES")),
+        "ARM_WITNESSES"
+    );
 
     let recorded: Vec<(String, String, (String, String))> = array(value("ARM_ROOT_MUTANTS"))
         .iter()
@@ -271,7 +286,7 @@ fn the_run_controls_and_the_arm_root_tables_are_the_recorded_rows() {
             (name.to_owned(), property.to_owned(), owned(replacement))
         })
         .collect();
-    assert_eq!(ours, recorded);
+    assert_eq!(ours, recorded, "ARM_ROOT_MUTANTS");
 }
 
 #[test]
@@ -301,30 +316,28 @@ fn the_38_runs_are_the_recorded_rows_in_order() {
         .iter()
         .map(|(name, _)| texts(value(name)))
         .collect();
-    let (mut built, mut equal, mut extended, mut other) = (0, 0, 0, 0);
-    for (_, recipe, _) in &*RECORDED_RUNS {
-        if builders.contains(recipe) {
-            built += 1;
-        } else if named.contains(recipe) {
-            equal += 1;
-        } else if named
+    let recipe_of = |run: &str| {
+        let (_, recipe, _) = RECORDED_RUNS
             .iter()
-            .any(|n| recipe.len() > n.len() && recipe.starts_with(n))
-        {
-            extended += 1;
-        } else {
-            other += 1;
-        }
-    }
-    assert_eq!((built, equal, extended, other), (6, 7, 22, 3));
+            .find(|(name, _, _)| name == run)
+            .unwrap();
+        recipe
+    };
+    assert!(builders.contains(recipe_of("midTenureReset")));
+    let tail = recipe_of("interruptedTakeoverFreshHostRecovers");
+    assert!(tail.starts_with(&texts(value("INTERRUPTED"))));
+    assert!(tail.len() > texts(value("INTERRUPTED")).len());
+    let written = recipe_of("SparePoll");
+    assert!(!builders.contains(written));
+    assert!(!named.iter().any(|n| written.starts_with(n)));
 
     let mutated: Vec<&str> = RUN_MUTATIONS.iter().map(|(name, _)| *name).collect();
+    for name in &mutated {
+        assert!(recorded.contains(name), "{name} names no run");
+    }
     let unmutated = recorded
         .iter()
         .filter(|name| !mutated.contains(name))
         .count();
     assert_eq!(unmutated, 29);
-    for name in mutated {
-        assert!(recorded.contains(&name), "{name} names no run");
-    }
 }

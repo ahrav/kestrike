@@ -97,8 +97,11 @@ fn the_recording_names_the_tree_s_blobs() {
             blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py")),
         ),
     ];
-    for document in [DOCUMENT, runs] {
-        assert_eq!(recorded_tests::blobs(document).unwrap(), tree);
+    for (file, document) in [
+        ("head_recorded.json", DOCUMENT),
+        ("runs_recorded.json", runs),
+    ] {
+        assert_eq!(recorded_tests::blobs(document).unwrap(), tree, "{file}");
     }
 }
 
