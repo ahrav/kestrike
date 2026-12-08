@@ -609,6 +609,23 @@ fn judge_writes_the_report_and_the_receipt_and_exits_with_the_report_s_code() {
     }
 }
 
+/// The receipt's `inputs["report.json"]` equals the SHA-256 of the bytes `report.json` holds once
+/// `judge` has ended, for a credited run and for a refused one.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_receipt_binds_the_bytes_of_the_saved_report() {
+    for name in ["credit-complete-run", "results-exit-1"] {
+        let placed = placed(row(name));
+        let args = ["judge", "--evidence", "{evidence}", "--revision", "r"];
+        let ended = ran(&placed, &args, &Environ::new());
+        assert!(ended.exit < 2, "{name}: {}", ended.stderr);
+        let saved = fs::read(placed.evidence().join("report.json")).expect("the report reads");
+        let receipt = parsed(&document(&placed, "receipt.json").expect("the receipt is written"));
+        let inputs = members(at(&receipt, "inputs"));
+        assert_eq!(utf8(at(inputs, "report.json")), hexdigest(&saved), "{name}");
+    }
+}
+
 /// When `pins.txt` is a directory, `judge` prints one line beginning with `judge-verus: ` on standard
 /// error and exits 2 before writing either document. When `report.json` is a directory, `judge` exits
 /// 2 before writing `receipt.json`.

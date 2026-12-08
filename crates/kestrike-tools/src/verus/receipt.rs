@@ -485,14 +485,14 @@ fn write(path: &Path, text: &str) -> Result<(), Error> {
 }
 
 /// `judged` derives the report and the receipt, using `revision` when it is given and not empty and
-/// [`revision_of`] otherwise, writes `report.json`, puts that text's digest into the receipt's
-/// `inputs`, writes `receipt.json`, and returns the report's code, the report as one line and its
-/// reason.
+/// [`revision_of`] otherwise, writes `report.json`, reads it back and puts the digest of the bytes read
+/// into `inputs["report.json"]` where the receipt and its `inputs` are objects, writes `receipt.json`,
+/// and returns the report's code, the report as one line and its reason.
 ///
 /// # Errors
 ///
 /// `judged` returns the errors of [`revision_of`] and [`derive`], a tool failure for a document the
-/// writer refuses, and [`Error::Os`] where the written `report.json` does not open for reading.
+/// writer refuses, and [`Error::Os`] where the written `report.json` does not open or read.
 #[cfg(target_os = "linux")]
 pub fn judged(
     top: &Path,
@@ -516,11 +516,14 @@ pub fn judged(
     written.push('\n');
     let report_path = under(&evidence, "report.json");
     write(&report_path, &written)?;
-    File::open(&report_path).map_err(|error| named(PathError::new(&report_path, error)))?;
+    let mut saved = Vec::new();
+    File::open(&report_path)
+        .and_then(|mut file| file.read_to_end(&mut saved))
+        .map_err(|error| named(PathError::new(&report_path, error)))?;
     if let Value::Object(receipt) = &mut receipt
         && let Some(Value::Object(inputs)) = receipt.get_mut("inputs")
     {
-        inputs.insert("report.json", text(&hexdigest(written.as_bytes())));
+        inputs.insert("report.json", text(&hexdigest(&saved)));
     }
     let mut kept = json::indented_by_nonfinite(&receipt, 2);
     kept.push('\n');
