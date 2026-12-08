@@ -22,9 +22,10 @@
 
 #![cfg(target_os = "linux")]
 
+pub(crate) mod cancel;
 pub(crate) mod fixture;
 mod group_number;
-mod lock;
+pub(crate) mod lock;
 mod records;
 pub(crate) mod scan;
 pub(crate) mod suite;
