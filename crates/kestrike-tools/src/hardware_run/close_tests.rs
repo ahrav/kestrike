@@ -1,0 +1,1176 @@
+//! Each run has its own case and controller start tokens, custody directory and clock. The case
+//! role installs its SIGTERM disposition before publishing readiness.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::hardware_host::group_running;
+use crate::hardware_run::lane::tests::{Place, entry, role};
+use crate::hardware_run::{Ended, Start};
+use crate::host_stop::Interrupted;
+use crate::json;
+use crate::process::Interrupt;
+use crate::restart::{Start as Token, started_again};
+use crate::shell;
+
+const KEY: &str = "KESTRIKE_CLOSE_START";
+const ROLE: &str = "hardware_run::close::tests::child_role";
+const OUTER: &str = "KESTRIKE_CLOSE_ROWS";
+const LIMIT: Duration = Duration::from_secs(15);
+const CLOSE_NS: u64 = 1_570_000_000;
+
+fn rows(name: &str) -> Object {
+    let Value::Object(mut doc) = json::parse(include_str!("close_recorded.json")).unwrap() else {
+        unreachable!()
+    };
+    let Some(Value::Object(rows)) = doc.remove(name) else {
+        unreachable!()
+    };
+    rows
+}
+
+fn mode(token: &Token, name: &str) {
+    fs::write(token.place().join("mode"), name).unwrap();
+}
+
+extern "C" fn clean(_: i32) {
+    // SAFETY: `_exit` is async-signal-safe and takes only the exit status.
+    unsafe { libc::_exit(0) }
+}
+
+extern "C" fn failed(_: i32) {
+    // SAFETY: `_exit` is async-signal-safe and takes only the exit status.
+    unsafe { libc::_exit(7) }
+}
+
+#[test]
+fn child_role() {
+    let parent = std::os::unix::process::parent_id();
+    if let Some(member) = started_again("KESTRIKE_CLOSE_MEMBER") {
+        // SAFETY: the kernel copies the initialized signal event and one-shot monotonic deadline.
+        // Both refer only to this process. Its timer lasts until exit, including during SIGSTOP.
+        unsafe {
+            let mut event: libc::sigevent = std::mem::zeroed();
+            event.sigev_notify = libc::SIGEV_SIGNAL;
+            event.sigev_signo = libc::SIGKILL;
+            let mut timer = std::ptr::null_mut();
+            let mut deadline: libc::itimerspec = std::mem::zeroed();
+            deadline.it_value.tv_sec = 90;
+            assert_eq!(
+                libc::timer_create(libc::CLOCK_MONOTONIC, &mut event, &mut timer),
+                0
+            );
+            assert_eq!(
+                libc::timer_settime(timer, 0, &deadline, std::ptr::null_mut()),
+                0
+            );
+        }
+        fs::write(member.join("armed"), "").unwrap();
+        thread::sleep(Duration::from_secs(90));
+        return;
+    }
+    let Some(root) = started_again(KEY) else {
+        return;
+    };
+    let name = fs::read_to_string(root.join("mode")).unwrap();
+    if let Some(name) = name.strip_prefix("controller-") {
+        let request = std::env::var("REQUEST").unwrap();
+        if let Value::Object(fields) = json::parse(&request).unwrap()
+            && let Some(Value::Integer(id)) = fields.get("pid")
+        {
+            let pid = id.to_string().parse().unwrap();
+            let all_stopped = || group_running(pid, Path::new("/proc")).unwrap().is_empty();
+            if name == "fixture-ack" {
+                until(|| status_of(pid) == 'T' && all_stopped());
+            }
+            if name == "clear" {
+                assert_eq!(status_of(pid), 'T');
+                let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+                assert_eq!(mask(&status, "ShdPnd:") & (1 << (libc::SIGTERM - 1)), 0);
+            }
+            assert!(all_stopped());
+        }
+        fs::write(root.join("request"), request).unwrap();
+        let verb = std::env::var("VERB").unwrap();
+        if let Some(peer) = name.strip_prefix("peer-") {
+            assert_eq!(verb, name);
+            assert_eq!(
+                fs::read_to_string(root.join("request")).unwrap(),
+                format!(r#"{{"peer": "{peer}"}}"#)
+            );
+            let bytes = fs::read(root.join("other")).unwrap();
+            let request = Path::new(OsStr::from_bytes(&bytes)).join("request");
+            until(|| request.exists());
+            assert_eq!(std::env::var("CLOSE_PROBE").unwrap(), "inherited");
+            assert_eq!(fs::read("inherited").unwrap(), b"caller");
+        } else {
+            assert_eq!(verb, "contain");
+        }
+        // SAFETY: getsid with zero reads this process's session ID.
+        let sid = unsafe { libc::getsid(0) };
+        assert_eq!(sid, i32::try_from(std::process::id()).unwrap());
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .open("/proc/self/fd/3")
+            .unwrap();
+        let (code, bytes): (_, &[u8]) = match name {
+            "ack" | "clear" | "fixture-ack" => (0, b" contained the::case\n"),
+            "wrong" => (0, b"contained other"),
+            "near" => (0, b"contained the::case extra"),
+            "peer-a" => (3, b"first"),
+            "peer-b" => (4, b"second"),
+            "drained" => {
+                output.write_all(b"early").unwrap();
+                drop(output);
+                // SAFETY: the isolated controller owns the three output descriptors its launcher set.
+                for fd in [1, 2, 3] {
+                    assert_eq!(unsafe { libc::close(fd) }, 0);
+                }
+                fs::write(root.join("drained"), "").unwrap();
+                thread::sleep(LIMIT);
+                std::process::exit(0);
+            }
+            "refusal" | "signalled" => (7, b"contained the::case"),
+            "bytes" => (0, b"x\xff"),
+            "timeout" => {
+                thread::sleep(LIMIT);
+                (0, b"late")
+            }
+            "helper" | "answer-helper" => {
+                let err = if name == "helper" {
+                    io::stderr().as_fd().try_clone_to_owned().unwrap().into()
+                } else {
+                    Stdio::null()
+                };
+                let helper = Command::new("/bin/sh")
+                    .args(["-c", "exec 3>&-; exec /bin/sleep 15"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(err)
+                    .spawn()
+                    .unwrap();
+                leave_for_subreaper(helper, &root);
+                (0, b"early")
+            }
+            _ => unreachable!(),
+        };
+        output.write_all(bytes).unwrap();
+        if name == "signalled" {
+            // SAFETY: raise targets this controller thread; SIGKILL terminates its process.
+            unsafe { libc::raise(libc::SIGKILL) };
+            unreachable!();
+        }
+        std::process::exit(code);
+    }
+    let kill = libc::SIGKILL as libc::c_ulong;
+    let z = 0 as libc::c_ulong;
+    // SAFETY: PR_SET_PDEATHSIG takes a signal number followed by three unused unsigned longs.
+    assert_eq!(
+        unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, kill, z, z, z) },
+        0
+    );
+    assert_eq!(std::os::unix::process::parent_id(), parent);
+    let handler = match name.as_str() {
+        "clean" | "survivor" | "withheld" => clean as extern "C" fn(i32) as libc::sighandler_t,
+        "failed" => failed as extern "C" fn(i32) as libc::sighandler_t,
+        "slow" | "brief-member" => libc::SIG_IGN,
+        _ => libc::SIG_DFL,
+    };
+    if matches!(name.as_str(), "survivor" | "natural-survivor") {
+        let argv = args();
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let member = Token::of(&mut cmd, "KESTRIKE_CLOSE_MEMBER");
+        leave_for_subreaper(
+            crate::process::blocked(|| cmd.spawn()).unwrap().unwrap(),
+            &root,
+        );
+        until(|| member.place().join("armed").exists());
+    }
+    // SAFETY: `handler` is a disposition constant or an extern C handler that calls only `_exit`.
+    assert_ne!(
+        unsafe { libc::signal(libc::SIGTERM, handler) },
+        libc::SIG_ERR
+    );
+    if name != "unready" {
+        println!("READY");
+    }
+    fs::write(root.join("armed"), "").unwrap();
+    if name == "brief-member" {
+        until(|| root.join("leave").exists());
+        std::process::exit(0);
+    }
+    if name.starts_with("natural-") {
+        std::process::exit(0);
+    }
+    thread::sleep(Duration::from_secs(60));
+}
+
+fn leave_for_subreaper(child: std::process::Child, root: &Path) {
+    fs::write(root.join("member"), child.id().to_string()).unwrap();
+}
+
+fn until(mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < LIMIT, "child exceeded its window");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn args() -> Vec<OsString> {
+    vec![
+        std::env::current_exe().unwrap().into_os_string(),
+        "--exact".into(),
+        ROLE.into(),
+        "--test-threads=1".into(),
+        "--nocapture".into(),
+    ]
+}
+
+fn controller(token: &Token, name: &str) -> Text {
+    mode(token, &format!("controller-{name}"));
+    if name == "missing" {
+        return Text::from("/nonexistent-1826-controller");
+    }
+    let mut words = vec![
+        Text::from("/bin/sh"),
+        Text::from("-c"),
+        Text::from(
+            r#"export KESTRIKE_CLOSE_START="$1" VERB="$3" REQUEST="$4"; printf %s "$$" > "$1/controller"; exec "$2" --exact hardware_run::close::tests::child_role --test-threads=1 --nocapture 3>&1 >&2"#,
+        ),
+        Text::from("controller"),
+        Text::from_os(token.place().as_os_str()),
+    ];
+    words.push(Text::from_os(std::env::current_exe().unwrap().as_os_str()));
+    shell::join(&words)
+}
+
+fn pid_at(dir: &Path, name: &str) -> u32 {
+    fs::read_to_string(dir.join(name)).unwrap().parse().unwrap()
+}
+
+fn mask(status: &str, field: &str) -> u64 {
+    let bits = status
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .unwrap();
+    u64::from_str_radix(bits.trim(), 16).unwrap()
+}
+
+fn status_of(pid: u32) -> char {
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .unwrap()
+        .rsplit_once(") ")
+        .unwrap()
+        .1
+        .chars()
+        .next()
+        .unwrap()
+}
+
+struct Clock<'a> {
+    now: u64,
+    pauses: Vec<Duration>,
+    after_pause: Option<Box<dyn FnMut(u64) + 'a>>,
+    token: &'a Token,
+    interrupt: &'a Interrupt,
+    stop: bool,
+    synthetic: bool,
+    replying: &'a Token,
+    after_request: std::cell::Cell<Option<u64>>,
+    fail_first_read: std::cell::Cell<bool>,
+}
+
+impl Clocks for Clock<'_> {
+    fn monotonic_ns(&self) -> io::Result<u64> {
+        if self.fail_first_read.replace(false) {
+            return Err(io::Error::other("clock unavailable"));
+        }
+        if self.after_request.get().is_none() && self.replying.taken() {
+            self.after_request.set(Some(self.now));
+        }
+        Ok(self.now)
+    }
+    fn wall(&self) -> f64 {
+        0.0
+    }
+    fn sleep(&mut self, _: &mut Record<'_>, pause: Duration) -> Result<(), Interrupted> {
+        if self.stop {
+            until(|| self.token.place().join("armed").exists());
+            self.interrupt.record(libc::SIGTERM);
+        }
+        self.pauses.push(pause);
+        self.now += u64::try_from(pause.as_nanos()).unwrap();
+        if let Some(update) = self.after_pause.as_mut() {
+            update(self.now);
+        }
+        thread::sleep(if self.synthetic {
+            Duration::from_millis(1)
+        } else {
+            pause
+        });
+        Ok(())
+    }
+}
+
+fn children() -> String {
+    fs::read_to_string("/proc/thread-self/children").unwrap()
+}
+
+struct Cleanup {
+    pid: libc::pid_t,
+    record: File,
+}
+
+impl Cleanup {
+    fn new(pid: u32) -> Self {
+        let pid = i32::try_from(pid).unwrap();
+        Self {
+            pid,
+            record: crate::process::tests::open_record(pid),
+        }
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if crate::process::tests::released(&self.record) {
+            return;
+        }
+        // SAFETY: this test is the sole waiter. Its open proc record still identifies the session
+        // leader, whose positive PID is the group ID for the duration of the send.
+        assert_eq!(unsafe { libc::killpg(self.pid, libc::SIGKILL) }, 0);
+        reap(self.pid);
+    }
+}
+
+fn reap(pid: i32) {
+    assert!(pid > 1);
+    until(|| {
+        // SAFETY: the positive PID selects one child and a null status pointer discards the status.
+        let result = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        assert!(result >= 0 || io::Error::last_os_error().kind() == io::ErrorKind::Interrupted);
+        result == pid
+    });
+}
+
+fn isolated(name: &str) -> bool {
+    if started_again(OUTER).is_some() {
+        let z: libc::c_ulong = 0;
+        // SAFETY: PR_SET_CHILD_SUBREAPER takes an unsigned long flag and three unused unsigned longs.
+        let set = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, z + 1, z, z, z) };
+        assert_eq!(set, 0);
+        return true;
+    }
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    let root = Token::new(KEY);
+    fs::write(root.place().join("inherited"), b"caller").unwrap();
+    command
+        .env("CLOSE_PROBE", "inherited")
+        .current_dir(root.place());
+    crate::restart::rerun(command, module_path!(), name, OUTER);
+    false
+}
+
+fn invoke(cmd: Text, seconds: f64, verb: &str) -> (Option<i32>, String) {
+    ask(cmd, seconds, Text::from(verb), Object::new())
+}
+
+fn refused(cmd: Text, seconds: f64, verb: &str, reason: &str) {
+    assert_eq!(
+        invoke(cmd, seconds, verb),
+        (None, format!("unavailable: {reason}"))
+    );
+}
+
+#[test]
+fn controller_answers_and_concurrent_requests() {
+    if !isolated("controller_answers_and_concurrent_requests") {
+        return;
+    }
+    let expected = rows("ask");
+    thread::scope(|scope| {
+        for (name, value) in expected.iter() {
+            scope.spawn(move || {
+                let name = name.to_str().unwrap();
+                let token = Token::new(KEY);
+                let seconds = if name == "timeout" { 0.1 } else { 5.0 };
+                let before = children();
+                let (code, out) = invoke(controller(&token, name), seconds, "contain");
+                assert_eq!(children(), before);
+                let Value::Array(row) = value else {
+                    unreachable!()
+                };
+                let code = code.map_or_else(|| "null".into(), |n| n.to_string());
+                assert_eq!(code, json::line(&row[0]));
+                let Value::String(want) = &row[1] else {
+                    unreachable!()
+                };
+                assert_eq!(out, local_error_text(want.to_str().unwrap()));
+                if !matches!(name, "timeout" | "missing") {
+                    assert_eq!(fs::read(token.place().join("request")).unwrap(), b"{}");
+                    assert_controller_reaped(&token);
+                }
+            });
+        }
+    });
+    let (a, b) = (Token::new(KEY), Token::new(KEY));
+    thread::scope(|scope| {
+        for (own, other, peer, code, reply) in
+            [(&a, &b, "a", 3, "first"), (&b, &a, "b", 4, "second")]
+        {
+            scope.spawn(move || {
+                fs::write(
+                    own.place().join("other"),
+                    other.place().as_os_str().as_bytes(),
+                )
+                .unwrap();
+                let mode = format!("peer-{peer}");
+                let mut request = Object::new();
+                request.insert("peer", Value::String(Text::from(peer)));
+                assert_eq!(
+                    ask(controller(own, &mode), 10.0, Text::from(mode), request),
+                    (Some(code), reply.into())
+                );
+                assert_controller_reaped(own);
+            });
+        }
+    });
+    thread::scope(|scope| {
+        for (mode, expected) in [
+            ("helper", (None, "no answer within 3.0 s")),
+            ("answer-helper", (Some(0), "early")),
+            ("drained", (None, "no answer within 3.0 s")),
+        ] {
+            let token = Token::new(KEY);
+            scope.spawn(move || {
+                let answer = invoke(controller(&token, mode), 3.0, "contain");
+                assert_eq!((answer.0, answer.1.as_str()), expected);
+                if mode == "drained" {
+                    assert!(token.place().join("drained").exists());
+                } else {
+                    let member = pid_at(token.place(), "member");
+                    until(|| matches!(held(member).unwrap(), Held::Ended(_)));
+                    let status = held(member).unwrap();
+                    reap(i32::try_from(member).unwrap());
+                    assert_eq!(status, Held::Ended(-libc::SIGKILL));
+                }
+                assert_controller_reaped(&token);
+            });
+        }
+    });
+    let Value::String(bad) = json::parse(r#""\ud800""#).unwrap() else {
+        unreachable!()
+    };
+    for (cmd, reason) in [
+        (bad, "a controller word cannot be encoded"),
+        ("foo\\".into(), "No escaped character"),
+        ("'".into(), "No closing quotation"),
+    ] {
+        refused(cmd, 1.0, "contain", reason);
+    }
+    let no_words = "the controller command has no words";
+    for blank in ["", " \t"] {
+        refused(blank.into(), 1.0, "/bin/mkdir", no_words);
+        assert!(!Path::new("{}").exists());
+    }
+    assert_eq!(invoke("/bin/mkdir".into(), 1.0, "positive").0, Some(0));
+    assert!(Path::new("{}").is_dir());
+    let token = Token::new(KEY);
+    let cmd = controller(&token, "ack");
+    let window_error = "the controller window must be finite and nonnegative";
+    for window in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5] {
+        refused(cmd.clone(), window, "contain", window_error);
+        assert!(!token.taken());
+    }
+    let other = Token::new(KEY);
+    let before = children();
+    assert_eq!(
+        invoke(controller(&other, "ack"), 0.0, "contain"),
+        (None, "no answer within 0.0 s".into())
+    );
+    assert_eq!(children(), before);
+    let missing = io::Error::from_raw_os_error(libc::ENOENT).to_string();
+    for seconds in [0.0, 3e6] {
+        refused(controller(&other, "missing"), seconds, "contain", &missing);
+    }
+    use super::super::controller::poll_millis;
+    let edge = f64::from(i32::MAX) / 1000.0;
+    assert_eq!(poll_millis(edge).unwrap(), i32::MAX);
+    assert!(poll_millis(edge + 0.0005).is_err());
+    // SAFETY: this isolated process owns the SIGCHLD disposition and has reaped its children.
+    let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    assert_ne!(previous, libc::SIG_ERR);
+    let answer = invoke(cmd.clone(), 5.0, "contain");
+    assert_eq!(answer.0, None);
+    assert!(answer.1.contains("SIGCHLD"), "{answer:?}");
+    assert!(!token.taken());
+    // SAFETY: the preceding successful call returned the disposition of SIGCHLD in this process.
+    assert_ne!(
+        unsafe { libc::signal(libc::SIGCHLD, previous) },
+        libc::SIG_ERR
+    );
+    assert_eq!(invoke(cmd, 5.0, "contain").0, Some(0));
+    assert!(token.taken());
+    assert_controller_reaped(&token);
+    // SAFETY: this isolated caller owns the SIGXFSZ disposition through the controller probe.
+    let old = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    assert_ne!(old, libc::SIG_ERR);
+    crate::process::blocked(|| {
+        let parent = fs::read_to_string("/proc/thread-self/status").unwrap();
+        let term = [libc::SIGINT, libc::SIGHUP, libc::SIGTERM]
+            .iter()
+            .fold(0, |bits, n| bits | 1 << (n - 1));
+        let size = 1 << (libc::SIGXFSZ - 1);
+        assert_eq!(mask(&parent, "SigBlk:") & term, term);
+        assert_ne!(mask(&parent, "SigIgn:") & size, 0);
+        let (code, child) = invoke("/bin/cat".into(), 5.0, "/proc/thread-self/status");
+        assert_eq!(code, Some(1));
+        assert_eq!(mask(&child, "SigBlk:") & term, 0);
+        assert_eq!(mask(&child, "SigIgn:") & size, 0);
+    })
+    .unwrap();
+    // SAFETY: `old` is the disposition returned by the successful call in this isolated process.
+    assert_ne!(unsafe { libc::signal(libc::SIGXFSZ, old) }, libc::SIG_ERR);
+}
+
+#[test]
+fn drained_pipes_leave_one_status_sample_at_expiry() {
+    use super::super::controller::collect;
+    use std::cell::Cell;
+    if !isolated("drained_pipes_leave_one_status_sample_at_expiry") {
+        return;
+    }
+    for ended in [true, false] {
+        let mut child = Command::new("/usr/bin/head")
+            .args(["-c", "32768", "/dev/zero"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let fd = child.stdout.as_ref().unwrap().as_raw_fd();
+        // SAFETY: `fd` borrows the open pipe; F_SETPIPE_SZ takes its capacity in bytes.
+        assert!(unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, 32_768) } >= 32_768);
+        until(|| held(child.id()).unwrap() == Held::Ended(0));
+        let mut stderr = libc::pollfd {
+            fd: child.stderr.as_ref().unwrap().as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `stderr` is one writable poll entry borrowing the child's open pipe reader.
+        assert_eq!(unsafe { libc::poll(&mut stderr, 1, 0) }, 1);
+        assert_ne!(stderr.revents & libc::POLLHUP, 0);
+        let awake = Cell::new(false);
+        let credit = Cell::new(5);
+        let observed = collect(
+            &mut child,
+            || f64::from(credit.replace(credit.get() - 1)) - 0.5,
+            |pid| {
+                if awake.get() && ended {
+                    held(pid)
+                } else {
+                    Ok(Held::Running)
+                }
+            },
+            |_| assert!(!awake.replace(true)),
+        )
+        .unwrap();
+        assert!(observed == ended.then(|| (0, vec![0; 32_768])));
+        for samples in [0, 1] {
+            let credit = Cell::new(samples);
+            let left = || f64::from(credit.replace(credit.get() - 1));
+            let batch = collect(&mut child, left, held, |_| unreachable!()).unwrap();
+            assert_eq!(batch, (samples == 1).then(|| (0, vec![])));
+        }
+        for errno in [libc::ECHILD, libc::EIO] {
+            let read = |_| match errno {
+                libc::ECHILD => Ok(Held::Gone),
+                _ => Err(io::Error::from_raw_os_error(errno)),
+            };
+            let err = collect(&mut child, || 1.0, read, |_| unreachable!()).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(errno));
+        }
+        let reaped = crate::process::exited_within(&mut child, LIMIT, None).unwrap();
+        assert!(reaped.unwrap().success());
+    }
+}
+
+#[test]
+fn cleanup_errors_withhold_the_answer_and_preserve_wait_ownership() {
+    use super::super::controller::{cleanup, kill_controller, reply};
+    use std::os::unix::process::CommandExt;
+    let mut child = Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let guard = Cleanup::new(pid);
+    let reserved = children();
+    assert_eq!(reserved.trim(), pid.to_string());
+    let token = Token::new(KEY);
+    refused(
+        controller(&token, "ack"),
+        3e6,
+        "contain",
+        "the controller window exceeds the poll limit",
+    );
+    assert_eq!(children(), reserved);
+    let eio = || io::Error::from_raw_os_error(libc::EIO);
+    let why = cleanup(
+        &mut child,
+        Ok(Held::Gone),
+        |_| panic!("lost child signaled"),
+        |_, _| panic!("lost child waited"),
+    )
+    .unwrap_err();
+    assert_eq!(why, io::Error::from_raw_os_error(libc::ECHILD).to_string());
+    assert_eq!(held(pid).unwrap(), Held::Running);
+    let why = cleanup(
+        &mut child,
+        Ok(Held::Running),
+        |_| Err("send failed".into()),
+        |child, limit| {
+            assert!(limit.is_zero());
+            Ok(child.try_wait()?.is_some())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        why,
+        format!("send failed; controller {pid} is still unreaped")
+    );
+    let ack = || Ok(Some((0, b"contained the::case".to_vec())));
+    assert_eq!(
+        reply(ack(), || Err(why.clone()), 1.0),
+        (None, format!("unavailable: {why}"))
+    );
+    for (wait, reason) in [
+        (
+            Ok(false),
+            format!("controller {pid} still runs after SIGKILL"),
+        ),
+        (Err(eio()), format!("wait: {}", eio())),
+    ] {
+        let result = cleanup(
+            &mut child,
+            Ok(Held::Running),
+            |_| Ok(()),
+            |_, limit| {
+                assert_eq!(limit, Duration::from_secs(10));
+                wait
+            },
+        );
+        assert_eq!(
+            reply(ack(), || result, 1.0),
+            (None, format!("unavailable: {reason}"))
+        );
+    }
+    assert_eq!(
+        reply(Err(eio()), || Ok(()), 1.0),
+        (None, format!("unavailable: {}", eio()))
+    );
+    let lost = io::Error::from_raw_os_error(libc::ECHILD);
+    let expected = (None, format!("unavailable: {lost}"));
+    assert_eq!(
+        reply(Err(lost), || panic!("probed a lost child"), 1.0),
+        expected
+    );
+    let why = cleanup(&mut child, Err(eio()), kill_controller, |child, limit| {
+        let result = crate::process::exited_within(child, limit, None)?.unwrap();
+        assert_eq!(crate::process::exit_code(result), -libc::SIGKILL);
+        Ok(true)
+    })
+    .unwrap_err();
+    assert_eq!(why, eio().to_string());
+    assert_eq!(held(pid).unwrap(), Held::Gone);
+    drop(guard);
+}
+
+fn local_error_text(recorded: &str) -> String {
+    recorded.replace(
+        "[Errno 2] No such file or directory: '/nonexistent-1826-controller'",
+        &io::Error::from_raw_os_error(libc::ENOENT).to_string(),
+    )
+}
+
+fn assert_controller_reaped(token: &Token) {
+    let pid = pid_at(token.place(), "controller");
+    assert_eq!(held(pid).unwrap(), Held::Gone);
+    assert!(
+        fs::metadata(format!("/proc/{pid}")).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    );
+}
+
+#[test]
+fn close_receipts_and_group_disposition() {
+    if !isolated("close_receipts_and_group_disposition") {
+        return;
+    }
+    let rows = rows("close");
+    let mut covered = std::collections::BTreeSet::new();
+    for (name, recorded, closes, answer) in [
+        ("clean", "clean", true, "ack"),
+        ("failed", "failed", true, "ack"),
+        ("survivor", "survivor", true, "none"),
+        ("brief-member", "survivor", true, "none"),
+        ("slow", "slow", true, "wrong"),
+        ("disabled", "disabled", false, "clear"),
+        ("unready", "unready", true, "clear"),
+        ("no-controller", "no-controller", false, "none"),
+        ("not-stopped", "not-stopped", false, "ack"),
+        ("nonzero", "nonzero", false, "refusal"),
+        ("timeout", "timeout", false, "timeout"),
+        ("delivered", "timeout", false, "timeout"),
+        ("signalled", "nonzero", false, "signalled"),
+        ("missing", "missing", false, "missing"),
+        ("withheld", "clean", true, "ack"),
+        ("late-member", "disabled", false, "ack"),
+        ("empty-controller", "no-controller", false, ""),
+        ("near", "nonzero", false, "near"),
+        ("blank", "no-controller", false, " "),
+        ("natural-survivor", "survivor", false, "ack"),
+        ("natural-clean", "clean", false, "ack"),
+        ("short-stat", "disabled", false, "fixture-ack"),
+        ("clock-error", "disabled", false, "ack"),
+    ] {
+        covered.insert(recorded);
+        close_row(name, rows.get(recorded).unwrap(), closes, answer);
+    }
+    assert_eq!(covered.len(), rows.len());
+}
+
+fn rejects(
+    entry: &mut Object,
+    token: &Token,
+    reason: &str,
+    run: impl FnOnce(&mut Object) -> Result<(), Error>,
+) {
+    let before = entry.clone();
+    let Err(Error::Refused { reason: actual, .. }) = run(entry) else {
+        panic!("expected {reason}")
+    };
+    assert!(actual.to_string().contains(reason), "{actual}");
+    assert_eq!(*entry, before);
+    assert!(!token.taken());
+}
+
+fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
+    let place = Place::new("case-close");
+    let token = Token::new(KEY);
+    mode(&token, name);
+    let mut entry = entry();
+    let grace = if name == "slow" { 0.125 } else { 5.0 };
+    let mut manifest = entry.clone();
+    manifest.insert("deadline", Value::Float(120.0));
+    manifest.insert("closes_on_sigterm", Value::Bool(closes));
+    manifest.insert("grace", Value::Float(grace));
+    manifest.insert("restoration", json::parse(r#"["repair",null]"#).unwrap());
+    let case = Case::new(&manifest).unwrap();
+    assert_eq!(case.grace, grace);
+    let synthetic = matches!(
+        name,
+        "not-stopped" | "late-member" | "short-stat" | "brief-member"
+    );
+    let replying = Token::new(KEY);
+    let interrupt = Interrupt::new();
+    let clocks = Clock {
+        now: 1_000_000_000,
+        pauses: Vec::new(),
+        after_pause: None,
+        token: &token,
+        interrupt: &interrupt,
+        stop: name != "withheld" && !name.starts_with("natural-"),
+        synthetic: name == "not-stopped",
+        replying: &replying,
+        after_request: std::cell::Cell::new(None),
+        fail_first_read: std::cell::Cell::new(name == "clock-error"),
+    };
+    let configured_role = role(
+        "owner",
+        match name {
+            "unready" => r#"{"ready":"READY","closing":"CLOSED"}"#,
+            "withheld" => r#"{"ready":"READY","kill":0}"#,
+            _ => r#"{"ready":"READY"}"#,
+        },
+    );
+    let proc = if synthetic {
+        place.proc.as_path()
+    } else {
+        Path::new("/proc")
+    };
+    let mut lane = Lane::new_over(
+        &place.host(OsStr::new("")),
+        proc,
+        configured_role,
+        &interrupt,
+        clocks,
+    )
+    .unwrap();
+    let start = Start {
+        argv: &args(),
+        environ: &vec![(KEY.into(), token.place().into())],
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    if name == "unready" {
+        entry.insert("ready", Value::Null);
+        let refused = lane.supervise(&case, &mut entry, &start).unwrap_err();
+        assert!(refused.to_string().contains("already holds readiness"));
+        assert!(!token.taken());
+        let sentinel = place
+            .custody
+            .join(format!("starting-{}.json", std::process::id()));
+        assert!(fs::symlink_metadata(sentinel).is_err_and(|e| e.kind() == io::ErrorKind::NotFound));
+        entry.remove("ready");
+    }
+    let mut handle = lane.supervise(&case, &mut entry, &start).unwrap();
+    let pid = handle.pid();
+    let cleanup = Cleanup::new(pid);
+    let stop = entry.get("stop").cloned();
+    if name == "clock-error" {
+        assert!(matches!(handle.ended(), Err(Error::Clock(_))));
+        let cmd = controller(&replying, "ack");
+        until(|| token.place().join("armed").exists());
+        for method in [Lane::close, Lane::contain_or_hold] {
+            rejects(&mut entry, &replying, "requires", |e| {
+                method(&mut lane, &case, e, &handle, Some(&cmd), 5.0)
+            });
+            assert!(!matches!(status_of(pid), 'T' | 'Z'));
+        }
+        lane.end(&mut handle, &mut entry).unwrap();
+        assert_eq!(status_of(pid), 'T');
+        assert_eq!(lane.held()[0].0, pid);
+        let record = fs::read_to_string(place.custody.join(format!("{pid}.json"))).unwrap();
+        let Value::Object(marker) = json::parse(&record).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(marker.get("custody"), entry.get("custody"));
+        for method in [Lane::close, Lane::contain_or_hold] {
+            rejects(&mut entry, &replying, "not an open case", |e| {
+                method(&mut lane, &case, e, &handle, Some(&cmd), 5.0)
+            });
+        }
+        return;
+    }
+    if name.starts_with("natural-") {
+        assert_eq!(
+            handle.ended().unwrap(),
+            &Ended::Exited {
+                status: 0,
+                descendants: name == "natural-survivor"
+            }
+        );
+    } else if name == "withheld" {
+        assert_eq!(handle.ended().unwrap(), &Ended::Kill);
+        assert_eq!(stop, None);
+    } else {
+        assert!(matches!(handle.ended(), Ok(Ended::Stopped(_))));
+    }
+    if name == "short-stat" {
+        let dir = proc.join(pid.to_string());
+        fs::create_dir(&dir).unwrap();
+        let record = dir.join("stat");
+        fs::create_dir(&record).unwrap();
+        assert!(
+            crate::hardware_host::group_running(pid, proc)
+                .unwrap()
+                .is_empty()
+        );
+        fs::remove_dir(&record).unwrap();
+        fs::write(&record, format!("{pid} (case) T")).unwrap();
+        let leader = Leader::new(handle.child(lane.id).unwrap()).unwrap();
+        assert!(!group_alive(&leader, proc).unwrap());
+    } else if synthetic {
+        if name == "late-member" {
+            std::os::unix::fs::symlink(format!("/proc/{pid}"), proc.join(pid.to_string())).unwrap();
+        }
+        let (member, state) = match name {
+            "not-stopped" => (pid, "R"),
+            "brief-member" => (pid + 1, "T"),
+            _ => (pid + 1, "Z"),
+        };
+        let dir = proc.join(member.to_string());
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("stat"),
+            format!("{member} (case) {state} 1 {pid} {}", "0 ".repeat(17)),
+        )
+        .unwrap();
+        if name == "brief-member" {
+            let leave = token.place().join("leave");
+            lane.clocks.after_pause = Some(Box::new(move |now| {
+                if now >= CLOSE_NS + 2_000_000 && !leave.exists() {
+                    fs::write(&leave, "").unwrap();
+                    until(|| held(pid).unwrap() == Held::Ended(0));
+                }
+                if now >= CLOSE_NS + 20_000_000 && dir.exists() {
+                    fs::remove_dir_all(&dir).unwrap();
+                }
+            }));
+        }
+    }
+    let cmd = match answer {
+        "none" => None,
+        "" | " " => Some(Text::from(answer)),
+        _ => Some(controller(&replying, answer)),
+    };
+    let seconds = if name == "timeout" { 0.1 } else { 5.0 };
+    lane.clocks.now = CLOSE_NS;
+    lane.clocks.pauses.clear();
+    assert_eq!(entry.get("ready").is_some(), name != "unready");
+    if name == "disabled" {
+        let before = entry.clone();
+        let mut other = case.clone();
+        other.id = Text::from("other");
+        let mut other_entry = before.clone();
+        other_entry.insert("id", Value::String(other.id.clone()));
+        for (candidate, mut receipt) in [(&other, before.clone()), (&case, other_entry)] {
+            rejects(&mut receipt, &replying, "another supervision", |e| {
+                lane.close(candidate, e, &handle, cmd.as_ref(), seconds)
+            });
+            assert!(!matches!(status_of(pid), 'T' | 'Z'));
+        }
+        let foreign = Place::new("foreign-close");
+        let mut foreign_lane = Lane::new_over(
+            &foreign.host(OsStr::new("")),
+            Path::new("/proc"),
+            role("owner", "{}"),
+            &interrupt,
+            crate::hardware_host::System,
+        )
+        .unwrap();
+        for method in [Lane::close, Lane::contain_or_hold] {
+            rejects(&mut entry, &replying, "not an open case", |e| {
+                method(&mut foreign_lane, &case, e, &handle, cmd.as_ref(), seconds)
+            });
+        }
+    }
+    let caller_children = children();
+    if name == "natural-survivor" {
+        rejects(&mut entry, &replying, "close requires", |e| {
+            lane.close(&case, e, &handle, cmd.as_ref(), seconds)
+        });
+        let member = pid_at(token.place(), "member");
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                until(|| matches!(held(member), Ok(Held::Ended(_))));
+                let status = held(member).unwrap();
+                reap(i32::try_from(member).unwrap());
+                assert_eq!(status, Held::Ended(-libc::SIGKILL));
+            });
+            lane.contain_or_hold(&case, &mut entry, &handle, cmd.as_ref(), seconds)
+                .unwrap();
+        });
+    } else if name == "natural-clean" {
+        for method in [Lane::close, Lane::contain_or_hold] {
+            rejects(&mut entry, &replying, "requires", |e| {
+                method(&mut lane, &case, e, &handle, cmd.as_ref(), seconds)
+            });
+        }
+    } else {
+        rejects(&mut entry, &replying, "exit with survivors", |e| {
+            lane.contain_or_hold(&case, e, &handle, cmd.as_ref(), seconds)
+        });
+        lane.close(&case, &mut entry, &handle, cmd.as_ref(), seconds)
+            .unwrap();
+    }
+    if matches!(name, "timeout" | "delivered") {
+        assert_eq!(children(), caller_children);
+        let other = Token::new(KEY);
+        let reply = controller(&other, "ack");
+        rejects(&mut entry, &other, "already had", |e| {
+            lane.close(&case, e, &handle, Some(&reply), seconds)
+        });
+        rejects(&mut entry, &other, "exit with survivors", |e| {
+            lane.contain_or_hold(&case, e, &handle, Some(&reply), seconds)
+        });
+    }
+    let elapsed = lane.clocks.now - CLOSE_NS;
+    if name == "brief-member" {
+        for key in ["descendants", "stopped", "containment"] {
+            assert!(entry.get(key).is_some(), "brief member: missing {key}");
+        }
+        assert_eq!(lane.clocks.pauses, [1, 2].map(Duration::from_millis));
+        let delivered = Delivered::new();
+        lane.clocks
+            .sleep(&mut Record::new(&delivered), Duration::from_millis(17))
+            .unwrap();
+    }
+    if name == "not-stopped" {
+        assert_eq!(elapsed, 10_000_000_000);
+    }
+    if name == "slow" {
+        let grace = [1, 2, 4, 8, 16, 32, 50, 12].map(Duration::from_millis);
+        assert!(
+            lane.clocks.pauses.starts_with(&grace),
+            "{:?}",
+            lane.clocks.pauses
+        );
+        assert!((125_000_000..5_000_000_000).contains(&elapsed));
+    }
+    assert_eq!(entry.get("stop"), stop.as_ref());
+    assert_eq!(entry.get("custody"), None);
+    assert!(lane.held().is_empty());
+    let mut expected = local_error_text(&json::line(row).replace("456789", &pid.to_string()));
+    if name == "delivered" {
+        expected = expected.replace("within 0.1 s", "within 5.0 s");
+    }
+    let Value::Object(mut expected) = json::parse(&expected).unwrap() else {
+        unreachable!()
+    };
+    if name == "brief-member" {
+        expected.remove("custody");
+    }
+    if name.starts_with("natural-") {
+        expected.remove("close_requested");
+        expected.remove("grace");
+    }
+    if matches!(name, "natural-survivor" | "near" | "blank" | "signalled") {
+        let Some(Value::Object(c)) = expected.get_mut("containment") else {
+            unreachable!()
+        };
+        let (ack, answer) = match name {
+            "signalled" => (false, "exit -9: contained the::case"),
+            "near" => (false, "exit 0: contained the::case extra"),
+            "blank" => (false, "unavailable: the controller command has no words"),
+            _ => (true, "exit 0: contained the::case"),
+        };
+        c.insert("acknowledged", Value::Bool(ack));
+        c.insert("answer", Value::String(Text::from(answer)));
+        if ack {
+            expected.remove("custody");
+        }
+    }
+    if expected.get("close_requested").is_some() {
+        expected.insert("close_requested", Value::Float(1.57));
+    }
+    if name == "late-member" {
+        assert!(lane.clocks.pauses.iter().all(|&pause| pause == POLL));
+        assert_eq!(
+            lane.clocks.now - lane.clocks.after_request.get().unwrap(),
+            10_000_000_000
+        );
+        expected.insert(
+            "custody",
+            Value::String(Text::from(format!(
+                "held: process group {pid} stopped until an operator contains it"
+            ))),
+        );
+    }
+    check_end(
+        name,
+        &mut lane,
+        &mut handle,
+        &mut entry,
+        &expected,
+        &place,
+        &cleanup,
+    );
+    if name != "timeout" && replying.place().join("controller").exists() {
+        assert_controller_reaped(&replying);
+    }
+    if name != "timeout" {
+        let asked = entry.get("containment").is_some()
+            && name != "not-stopped"
+            && !matches!(answer, "missing" | "none" | "" | " ");
+        assert_eq!(replying.taken(), asked, "{name}");
+        if asked {
+            let Some(Value::Object(c)) = entry.get("containment") else {
+                unreachable!()
+            };
+            let request = fs::read_to_string(replying.place().join("request")).unwrap();
+            assert_eq!(request, json::line(c.get("requested").unwrap()));
+        }
+    }
+    if name == "survivor" {
+        let member = pid_at(token.place(), "member");
+        assert_eq!(status_of(member), 'T');
+        let status = fs::read_to_string(format!("/proc/{member}/status")).unwrap();
+        assert_ne!(mask(&status, "ShdPnd:") & (1 << (libc::SIGTERM - 1)), 0);
+    }
+    drop(cleanup);
+    if name == "survivor" {
+        reap(i32::try_from(pid_at(token.place(), "member")).unwrap());
+    }
+}
+
+fn check_end(
+    name: &str,
+    lane: &mut Lane<'_, Clock<'_>>,
+    handle: &mut Supervised,
+    entry: &mut Object,
+    expected: &Object,
+    place: &Place,
+    cleanup: &Cleanup,
+) {
+    let pid = handle.pid();
+    assert!(!crate::process::tests::released(&cleanup.record));
+    let held_row = expected.get("custody");
+    if held_row.is_some() && !matches!(name, "survivor" | "late-member") {
+        until(|| status_of(pid) == 'T');
+    } else {
+        let code = match name {
+            "clean" | "withheld" | "survivor" | "brief-member" | "natural-clean"
+            | "natural-survivor" => 0,
+            "failed" => 7,
+            _ => -libc::SIGKILL,
+        };
+        assert_eq!(held(pid).unwrap(), Held::Ended(code));
+    }
+    lane.end(handle, entry).unwrap();
+    let marker = fs::read_to_string(place.custody.join(format!("{pid}.json"))).unwrap();
+    let Value::Object(marker) = json::parse(&marker).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(
+        marker.get("pgid"),
+        Some(&Value::Integer(Integer::from(u64::from(pid))))
+    );
+    match held_row {
+        Some(Value::String(custody)) => {
+            assert_eq!(lane.held(), &[(pid, custody.clone())]);
+            assert_eq!(marker.get("custody"), held_row);
+            assert!(!crate::process::tests::released(&cleanup.record));
+            if !matches!(name, "survivor" | "late-member") {
+                assert_eq!(status_of(pid), 'T');
+            }
+        }
+        None => {
+            assert!(lane.held().is_empty());
+            assert!(crate::process::tests::released(&cleanup.record));
+            assert_eq!(
+                marker.get("custody"),
+                Some(&Value::String(Text::from(format!(
+                    "running: process group {pid} started the::case; its supervisor has not recorded an end"
+                ))))
+            );
+        }
+        _ => panic!("invalid recorded custody"),
+    }
+    entry.remove("stop");
+    assert!(entry.remove("seconds").is_some());
+    assert_eq!(
+        json::line(&Value::Object(entry.clone())),
+        json::line(&Value::Object(expected.clone())),
+        "{name}"
+    );
+    assert!(handle.child(lane.id).is_err());
+}
