@@ -94,9 +94,12 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "--package",
             "kestrike-tools",
             "--lib",
+            "--test",
+            "tools",
             "--",
             "tla_check::",
             "judge_tlc::",
+            "verify_tlc::",
         ],
     ];
     assert_eq!(argvs, expected);
@@ -414,6 +417,7 @@ fn each_admission_input_runs_its_checks() {
             gameday: false,
             host_stop: false,
             suite: false,
+            tla_check: false,
             ..Held::default()
         };
         let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);

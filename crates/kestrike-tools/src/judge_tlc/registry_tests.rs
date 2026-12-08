@@ -517,7 +517,7 @@ fn call(row: &Object, scratch: &Path, top: &Path) -> Result<Value, Error> {
 
 /// `outcome` stores a successful value under `returned` and an error class under `raised`. For
 /// `Error::Refusal` it also stores the exit code, the completion and the reason under `code`,
-/// `completion` and `sentence`; it maps `Error::Runtime` to `Runtime` and `Error::Os` to `OSError`, each
+/// `completion` and `sentence`; it maps `Error::Runtime` and `Error::Loop` to `Runtime` and `Error::Os` to `OSError`, each
 /// with its text as the sentence.
 fn outcome(result: Result<Value, Error>) -> Object {
     let mut found = Object::new();
@@ -541,6 +541,7 @@ fn outcome(result: Result<Value, Error>) -> Object {
         Err(Error::Value(words)) => ("ValueError", words),
         Err(Error::Type(words)) => ("TypeError", words),
         Err(Error::Runtime(words)) => ("Runtime", words),
+        Err(Error::Loop(words)) => ("Runtime", words),
         Err(Error::Index(words)) => ("IndexError", words),
     };
     found.insert("raised", text(class));
@@ -1234,27 +1235,23 @@ fn every_recorded_document_names_the_blob_of_the_script() {
         .collect();
     names.sort();
     assert!(names.contains(&OsString::from(NAME)), "{names:?}");
-    for script in ["scripts/judge-tlc.py", "tla/check.py"] {
-        let bytes = match fs::read(checkout().join(script)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("{script}: {error}"),
+    let script = "scripts/judge-tlc.py";
+    assert!(
+        fs::symlink_metadata(checkout().join(script)).is_err(),
+        "{script} stands in the tree"
+    );
+    for name in &names {
+        let content = fs::read_to_string(directory.join(name)).expect("a recorded document reads");
+        let Ok(Value::Object(document)) = json::parse(&content) else {
+            panic!("{name:?} is no JSON object");
         };
-        let blob = blob_id::<Sha1>(&bytes);
-        for name in &names {
-            let content =
-                fs::read_to_string(directory.join(name)).expect("a recorded document reads");
-            let Ok(Value::Object(document)) = json::parse(&content) else {
-                panic!("{name:?} is no JSON object");
-            };
-            let (first, head) = document.iter().next().expect("a document has members");
-            assert_eq!(*first, "recorded", "{name:?}");
-            assert_eq!(
-                string(get(object(get(object(head), "blobs")), script)),
-                blob,
-                "{name:?} {script}"
-            );
-        }
+        let (first, head) = document.iter().next().expect("a document has members");
+        assert_eq!(*first, "recorded", "{name:?}");
+        let blob = string(get(object(get(object(head), "blobs")), script));
+        assert!(
+            blob.len() == 40 && blob.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "{name:?} {script}: {blob}"
+        );
     }
 }
 

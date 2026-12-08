@@ -302,12 +302,10 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
 /// built into the launcher's target directory, and stands last in the run order. A change at or under
 /// either module's directory selects the check at any tip. A change to a file the cases read from the
 /// tree selects it where the tip holds `crates/kestrike-tools/src/tla_check/mod.rs`: the runner script
-/// and the inputs that the runner module's recorded documents name, the judge script, whose blob id the
-/// judge module's documents name, the base configuration of each declared case, and the checker's
-/// declaration. The case reads the runner documents' `inputs` and adds the judge script, the declaration
-/// and the bases itself. It pins those files as a literal list as well, so a runner document or a case
-/// that names a new file fails here until both that list and the row's list hold it; a runner document
-/// that names only listed files names inputs both lists already hold.
+/// and the inputs that the runner module's recorded documents name, the base configuration of each
+/// declared case, and the checker's declaration. The case reads the runner documents' `inputs` and adds
+/// the declaration and the bases itself. It pins those files as a literal list as well, so a runner
+/// document or a case that names a new file fails here until both that list and the row's list hold it.
 #[test]
 fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     assert_eq!(
@@ -319,9 +317,12 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
             "--package",
             "kestrike-tools",
             "--lib",
+            "--test",
+            "tools",
             "--",
             "tla_check::",
             "judge_tlc::",
+            "verify_tlc::",
         ]
     );
     let order = &kestrike_tools::hook::ORDER;
@@ -345,7 +346,6 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/judge_tlc/registry_recorded.json",
     ];
     let mut inputs = recorded_inputs();
-    inputs.insert("scripts/judge-tlc.py".to_owned());
     inputs.insert("verification/tlc/expected.json".to_owned());
     for case in kestrike_tools::tla_check::cases() {
         inputs.insert(format!("tla/{}", case.base));
@@ -354,7 +354,6 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     assert_eq!(
         inputs,
         [
-            "scripts/judge-tlc.py",
             "tla/Device.cfg",
             "tla/Device.tla",
             "tla/DeviceMC.tla",
@@ -392,6 +391,17 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
             "{path}"
         );
     }
+    for path in [
+        "crates/kestrike-tools/src/tools/judge_tlc.rs",
+        "crates/kestrike-tools/tests/judge_tlc",
+        "crates/kestrike-tools/tests/judge_tlc/mod.rs",
+        "crates/kestrike-tools/tests/verify_tlc",
+        "crates/kestrike-tools/tests/verify_tlc/mod.rs",
+    ] {
+        assert!(selected(path, unheld).contains(&Check::TlaCheck), "{path}");
+    }
+    assert!(selected("verification/obligations.json", Held::default()).contains(&Check::TlaCheck));
+    assert!(!selected("verification/obligations.json", unheld).contains(&Check::TlaCheck));
     // The runner script selects the test selection and the receipt admission too.
     assert_eq!(
         selected("tla/check.py", Held::default()),
@@ -415,6 +425,9 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/tools/tla_check/mod.rs",
         "crates/kestrike-tools/tests/tla_check/mod.rs",
         "crates/kestrike-tools/src/judge_tlc.rs",
+        "crates/kestrike-tools/src/tools/judge_tlc/mod.rs",
+        "crates/kestrike-tools/tests/judge_tlc.rs",
+        "crates/kestrike-tools/tests/verify_tlc_other/mod.rs",
         "scripts/test-judge-tlc.py",
     ] {
         assert!(

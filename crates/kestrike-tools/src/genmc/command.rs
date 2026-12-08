@@ -8,7 +8,8 @@
 //! `config` trusts the directory `--evidence` names, which [`check_config`] reads by name: it asks for
 //! the type of `cargo-config.json` there and then opens that name again. `identity` trusts the directory
 //! `--toolchain` names and the paths its record gives, which it reads, hashes and starts by name, and the
-//! directory `--evidence` names, which it makes and writes.
+//! directory `--evidence` names, which it makes and writes. `judge` trusts the directories `--evidence`
+//! and `--toolchain` name: it reads both by name and writes into the first by name.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -89,7 +90,11 @@ fn usage(help: &str) -> &str {
 /// `rustc.toolchain`, and starts the first `ldd` on the `PATH` of the environment with the record's
 /// `binary.path` as written.
 /// A `-h=` reached as an option is the usage fault `argument -h/--help: ignored explicit argument ''`
-/// with exit 2, where the parser of Python 3.9.25 ends with a traceback and exit 1.
+/// with exit 2, where the parser of Python 3.9.25 ends with a traceback and exit 1. [`parse`] refuses
+/// `judge` with `judge needs --profile and --toolchain` if either option is missing, empty or `--`;
+/// otherwise it refuses `judge` with `judge needs --evidence` if `--evidence` is missing, empty or
+/// `--`. On Linux, `judge` writes `report.json` and `receipt.json` in the `--evidence` directory,
+/// takes the receipt's `ci` member from the environment and returns the report's code, 0 to 3.
 ///
 /// A write of a standard stream past the soft file size limit returns `EFBIG` where the process
 /// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`], and `run` returns
@@ -113,9 +118,11 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// fault on `err`, 2 with the message of a refusal, a missing key or an operating-system error (a failed
 /// lookup, listing, open, read or directory creation) on `err`, and 1 with
 /// one message on `err` for an [`Error`] of another variant, each message ending in one line feed.
-/// `identity` starts its children with `environ`. The word `judge` returns 2 with the message
-/// `judge-genmc: the command judge is not served yet`. A failed write to `out` puts its error on `err`,
-/// and a failed write to either stream returns 120.
+/// `identity` and `judge` start their children with `environ`, and `judge` records `GITHUB_RUN_ID`,
+/// `GITHUB_RUN_ATTEMPT` and `GITHUB_JOB` from it in the receipt's `ci` member, `null` for an unset name.
+/// `judge` returns the report's code with
+/// the report's line on `out` and, where the report holds a reason, `judge-genmc: <reason>` on `err`. A
+/// failed write to `out` puts its error on `err`, and a failed write to either stream returns 120.
 pub(crate) fn command(
     top: &Path,
     args: &[OsString],
@@ -132,28 +139,36 @@ pub(crate) fn command(
         }
     };
     let word = values.get("command").unwrap_or_default();
+    let given = |name: &str| values.get(name).unwrap_or_default();
     let done = match word.as_bytes() {
-        b"options" => options(top).map(Some),
-        b"cases" => cases(top, &stored(values.get("--profile"))).map(Some),
+        b"options" => options(top).map(Done::Printed),
+        b"cases" => cases(top, &stored(values.get("--profile"))).map(Done::Printed),
         b"config" => {
-            let evidence = pure_bytes(values.get("--evidence").unwrap_or_default().as_bytes());
-            check_config(Path::new(OsStr::from_bytes(&evidence))).map(|()| None)
+            let evidence = pure_bytes(given("--evidence").as_bytes());
+            check_config(Path::new(OsStr::from_bytes(&evidence))).map(|()| Done::Quiet)
         }
-        b"identity" => identity(
+        b"identity" => {
+            identity(top, given("--toolchain"), given("--evidence"), environ).map(Done::Printed)
+        }
+        b"judge" => judge(
             top,
-            values.get("--toolchain").unwrap_or_default(),
-            values.get("--evidence").unwrap_or_default(),
+            given("--profile"),
+            given("--toolchain"),
+            given("--evidence"),
+            values.get("--revision"),
             environ,
-        )
-        .map(Some),
-        _ => {
-            let words = format!("the command {} is not served yet", Text::from_os(word));
-            return refused(err, 2, &words);
-        }
+        ),
+        _ => unreachable!("parse admits the five words of WORDS alone"),
     };
     match done {
-        Ok(None) => 0,
-        Ok(Some(text)) => printed(out, err, &text),
+        Ok(Done::Quiet) => 0,
+        Ok(Done::Printed(text)) => printed(out, err, &text),
+        #[cfg(target_os = "linux")]
+        Ok(Done::Judged(report)) => match (printed(out, err, &report.line), report.reason) {
+            (0, Some(reason)) => refused(err, report.code, &reason),
+            (0, None) => report.code,
+            (failed, _) => failed,
+        },
         Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
             refused(err, 2, &error.to_string())
         }
@@ -161,10 +176,53 @@ pub(crate) fn command(
     }
 }
 
+enum Done {
+    Quiet,
+    Printed(Vec<u8>),
+    #[cfg(target_os = "linux")]
+    Judged(super::judgment::Report),
+}
+
+#[cfg(target_os = "linux")]
+fn judge(
+    top: &Path,
+    profile: &OsStr,
+    toolchain: &OsStr,
+    evidence: &OsStr,
+    revision: Option<&OsStr>,
+    environ: &Environ,
+) -> Result<Done, Error> {
+    let lane = super::judgment::Lane {
+        top,
+        profile,
+        toolchain,
+        evidence,
+        environ,
+    };
+    super::judgment::judge(&lane, revision).map(Done::Judged)
+}
+
+/// `judge` on a host other than Linux refuses the command, whose children and writes rest on Linux's
+/// process and file interfaces.
+#[cfg(not(target_os = "linux"))]
+fn judge(
+    _: &Path,
+    _: &OsStr,
+    _: &OsStr,
+    _: &OsStr,
+    _: Option<&OsStr>,
+    _: &Environ,
+) -> Result<Done, Error> {
+    Err(super::refusal::tool_failure(
+        "the command judge is served on Linux alone".to_owned(),
+    ))
+}
+
 /// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
-/// the first `--` reads, a reader fault, an unknown parsed command, leftover arguments, a `config` or
-/// `identity` whose `--evidence` is missing, empty or `--`, and an `identity` whose `--toolchain` is
-/// missing, empty or `--`.
+/// the first `--` reads, a reader fault, an unknown parsed command, leftover arguments, a `judge` whose
+/// `--profile` or `--toolchain` is missing, empty or `--`, a `config`, `identity` or `judge` whose
+/// `--evidence` is missing, empty or `--`, and an `identity` whose `--toolchain` is missing, empty or
+/// `--`.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     let classified = args
         .iter()
@@ -185,11 +243,14 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     if !extras.is_empty() {
         return reader.refuse(unrecognized(&extras));
     }
-    let evidence = stored(values.get("--evidence"));
-    if (word == "config" || word == "identity") && !truthy(&evidence) {
+    let absent = |name: &str| !truthy(&stored(values.get(name)));
+    if word == "judge" && (absent("--profile") || absent("--toolchain")) {
+        return reader.refuse("judge needs --profile and --toolchain".to_owned());
+    }
+    if matches!(word.as_bytes(), b"config" | b"identity" | b"judge") && absent("--evidence") {
         return reader.refuse(format!("{} needs --evidence", Text::from_os(word)));
     }
-    if word == "identity" && !truthy(&stored(values.get("--toolchain"))) {
+    if word == "identity" && absent("--toolchain") {
         return reader.refuse("identity needs --toolchain".to_owned());
     }
     Parsed::Run(values)

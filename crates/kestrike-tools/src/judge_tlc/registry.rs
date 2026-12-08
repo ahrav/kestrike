@@ -160,6 +160,12 @@ fn named(part: &OsStr) -> io::Result<CString> {
     CString::new(part.as_bytes()).map_err(io::Error::from)
 }
 
+/// `read_evidence` returns the bytes of the regular file at `below` under the directory `top`, read as
+/// [`read_json`] reads its file, up to [`READ_BOUND`] bytes, or the words of the refusal.
+pub(super) fn read_evidence(top: &Path, below: &Path) -> Result<Vec<u8>, String> {
+    read_below(top, below, READ_BOUND)
+}
+
 fn retried(open: impl Fn() -> io::Result<OwnedFd>) -> io::Result<OwnedFd> {
     loop {
         match open() {
@@ -554,7 +560,7 @@ fn texts(items: &[String]) -> Value {
 
 /// `runner` maps `Refused` to [`Error::Value`], `Type` to [`Error::Type`], and `NoStatus` and `Pattern`
 /// to [`Error::Runtime`], and a failed read of `path` through [`os_error`].
-fn runner(error: tla_check::Error) -> Error {
+pub(super) fn runner(error: tla_check::Error) -> Error {
     match error {
         tla_check::Error::Refused(sentence) => Error::Value(sentence.to_string()),
         tla_check::Error::Os { path, error } => os_error(&error, &path),

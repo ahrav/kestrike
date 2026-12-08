@@ -8,6 +8,8 @@ pub mod evidence;
 #[cfg(target_os = "linux")]
 pub mod identity;
 pub mod input;
+#[cfg(target_os = "linux")]
+pub mod judgment;
 pub mod names;
 pub mod profile;
 pub mod refusal;
