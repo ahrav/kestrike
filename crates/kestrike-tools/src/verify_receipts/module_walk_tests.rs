@@ -1,0 +1,245 @@
+//! The walk reports faults for module paths with more than `WALK_NAMES` names and for files
+//! outside the walk's directory, and `cfg_met` reports one for more than `CFG_ATOMS` atoms.
+//! `module_walk` returns the first matching module path before attempting to read a later
+//! declaration's missing file.
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
+
+use super::module_walk::{CFG_ATOMS, ModuleWalk, WALK_NAMES, cfg_met};
+use crate::paths::tests::Scratch;
+
+fn written(top: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        let path = top.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        File::create_new(path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+}
+
+const ROOT: &str = "\
+#![cfg(feature = \"root\")]
+#[cfg(unix)]
+mod inline {
+    #![cfg(feature = \"inner\")]
+    #[cfg(target_os = \"linux\")]
+    #[test]
+    fn held() {}
+    #[cfg(any())]
+    #[cfg(feature = \"never\")]
+    #[test]
+    fn held() {}
+    #[path = \"named.rs\"]
+    mod filed;
+    mod plain;
+}
+#[cfg_attr(unix, path = \"unix.rs\")]
+mod either;
+#[cfg(any())]
+#[cfg(not(a, b))]
+mod torn;
+mod torn;
+include!(\"parts.rs\");
+#[cfg(any())]
+include!(\"gated.rs\");
+mod twice {}
+#[path = \"missing.rs\"]
+mod twice;
+";
+
+fn planted(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    written(
+        &scratch.0,
+        &[
+            ("crate/src/lib.rs", ROOT),
+            ("crate/src/inline/named.rs", "fn in_named() {}\n"),
+            ("crate/src/inline/plain.rs", "fn in_plain() {}\n"),
+            ("crate/src/unix.rs", "fn in_unix() {}\n"),
+            ("crate/src/either.rs", "fn in_either() {}\n"),
+            ("crate/src/torn.rs", ""),
+            ("crate/src/parts.rs", "#[cfg(windows)]\nmod parted;\n"),
+            ("crate/src/parted.rs", ""),
+            ("crate/src/gated.rs", "mod behind_gate;\n"),
+            ("crate/src/behind_gate.rs", ""),
+            ("outside.rs", "fn outside() {}\n"),
+        ],
+    );
+    scratch
+}
+
+fn text(words: &[&str]) -> Vec<String> {
+    words.iter().map(|&word| word.to_owned()).collect()
+}
+
+#[test]
+fn each_way_to_a_scope_carries_the_conditions_it_passes() {
+    let scratch = planted("walk-ways");
+    let under = scratch.0.join("crate");
+    let root = under.join("src/lib.rs");
+    let walk = ModuleWalk::new(&under);
+    let resolved = under.canonicalize().unwrap();
+    let ways = |names: &[&str]| walk.module_walks(&root, names, true).unwrap();
+    let told = |names: &[&str]| -> Vec<(String, Vec<String>, Vec<String>)> {
+        ways(names)
+            .iter()
+            .map(|way| {
+                let file = way.file().strip_prefix(&resolved).unwrap();
+                (
+                    file.to_str().unwrap().to_owned(),
+                    way.inline().to_vec(),
+                    way.conditions().to_vec(),
+                )
+            })
+            .collect()
+    };
+    let rooted = "feature = \"root\"";
+    let inner = text(&[rooted, "unix", "feature = \"inner\""]);
+    assert_eq!(
+        told(&["inline"]),
+        [("src/lib.rs".to_owned(), text(&["inline"]), inner.clone())]
+    );
+    assert_eq!(
+        told(&["inline", "filed"]),
+        [("src/inline/named.rs".to_owned(), text(&[]), inner)]
+    );
+    assert_eq!(told(&["inline", "plain"]).len(), 1);
+    let files =
+        |names: &[&str]| -> Vec<String> { told(names).into_iter().map(|way| way.0).collect() };
+    assert_eq!(files(&["either"]), ["src/unix.rs", "src/either.rs"]);
+    assert_eq!(
+        told(&["torn"]),
+        [(
+            "src/torn.rs".to_owned(),
+            text(&[]),
+            text(&[rooted, "not(a, b)"])
+        )]
+    );
+    assert_eq!(
+        told(&["parted"]),
+        [(
+            "src/parted.rs".to_owned(),
+            text(&[]),
+            text(&[rooted, "windows"])
+        )]
+    );
+    assert!(ways(&["behind_gate"]).is_empty());
+    assert!(ways(&["absent"]).is_empty());
+    assert!(ways(&["inline", "absent"]).is_empty());
+    let scope = &ways(&["inline"])[0];
+    assert_eq!(
+        walk.scope_tests(scope, "held", false).unwrap(),
+        [text(&["target_os = \"linux\""])]
+    );
+    assert_eq!(
+        walk.scope_tests(scope, "held", true).unwrap(),
+        [text(&["any()", "feature = \"never\""])]
+    );
+    assert!(walk.scope_tests(scope, "absent", false).unwrap().is_empty());
+}
+
+#[test]
+fn the_first_way_ends_the_walk_ahead_of_a_file_that_cannot_be_read() {
+    let scratch = planted("walk-first");
+    let under = scratch.0.join("crate");
+    let root = under.join("src/lib.rs");
+    let walk = ModuleWalk::new(&under);
+    let first = walk.module_walk(&root, &["twice"], true).unwrap().unwrap();
+    assert_eq!(first.inline(), ["twice"]);
+    let fault = walk.module_walks(&root, &["twice"], true).unwrap_err();
+    assert_eq!(fault.class(), "Unreadable");
+    let reason = fault.reason().to_str().unwrap();
+    assert!(reason.contains("missing.rs cannot be read: "), "{reason}");
+    assert_eq!(walk.module_walk(&root, &["absent"], true).unwrap(), None);
+}
+
+#[test]
+fn a_file_outside_the_walk_s_directory_and_an_overlong_path_are_faults() {
+    let scratch = planted("walk-bounds");
+    let under = scratch.0.join("crate");
+    written(
+        &under,
+        &[
+            (
+                "src/escape.rs",
+                "#[path = \"../../outside.rs\"]\nmod out;\n",
+            ),
+            ("src/chain.rs", "#[path = \"chain.rs\"]\nmod chain;\n"),
+        ],
+    );
+    let walk = ModuleWalk::new(&under);
+    let fault = walk
+        .module_walks(&under.join("src/escape.rs"), &["out"], true)
+        .unwrap_err();
+    assert_eq!(fault.class(), "Unreadable");
+    let reason = fault.reason().to_str().unwrap();
+    assert!(
+        reason.contains(" cannot be read: it resolves outside "),
+        "{reason}"
+    );
+    let chain = under.join("src/chain.rs");
+    let names = vec!["chain"; WALK_NAMES + 1];
+    let ways = walk
+        .module_walks(&chain, &names[..WALK_NAMES], true)
+        .unwrap();
+    assert_eq!(ways.len(), 1);
+    let fault = walk.module_walks(&chain, &names, true).unwrap_err();
+    assert_eq!(
+        (fault.class(), fault.reason().to_str().unwrap()),
+        (
+            "RecursionError",
+            "a module path of 129 names holds more than 128"
+        )
+    );
+    let fault = walk
+        .module_walk(&scratch.0.join("outside.rs"), &[], true)
+        .unwrap_err();
+    assert_eq!(fault.class(), "Unreadable");
+}
+
+#[test]
+fn conditions_are_met_together_under_one_value_of_a_single_valued_key() {
+    let met = |predicates: &[&str], given: &[(&str, Option<&str>)]| {
+        let predicates: Vec<String> = predicates.iter().map(|&text| text.to_owned()).collect();
+        cfg_met(&predicates, given)
+    };
+    let test = [("test", None)];
+    let linux = [("target_os", Some("linux"))];
+    assert!(met(&[], &[]).unwrap());
+    assert!(met(&["test", "feature = \"a\"", "feature = \"b\""], &test).unwrap());
+    assert!(!met(&["not(test)"], &test).unwrap());
+    assert!(met(&["not(test)"], &[]).unwrap());
+    assert!(!met(&["unix", "not(unix)"], &test).unwrap());
+    assert!(!met(&["target_os = \"linux\"", "target_os = \"macos\""], &test).unwrap());
+    assert!(
+        met(
+            &["any(target_os = \"linux\", target_os = \"macos\")"],
+            &test
+        )
+        .unwrap()
+    );
+    assert!(!met(&["target_os = \"macos\""], &linux).unwrap());
+    assert!(met(&["target_os = \"linux\""], &linux).unwrap());
+    assert!(!met(&["any()"], &test).unwrap());
+    let fault = met(&["test", "not(a, b)"], &test).unwrap_err();
+    assert_eq!(
+        (fault.class(), fault.reason().to_str().unwrap()),
+        ("Unparsed", "cfg(not(a, b)) does not parse")
+    );
+    let names: Vec<String> = (0..=CFG_ATOMS).map(|at| format!("option_{at}")).collect();
+    let most = format!("any({})", names[..CFG_ATOMS].join(", "));
+    assert!(met(&[&most, "test"], &test).unwrap());
+    let over = format!("any({})", names.join(", "));
+    let fault = met(&[&over], &test).unwrap_err();
+    assert_eq!(
+        (fault.class(), fault.reason().to_str().unwrap()),
+        (
+            "ValueError",
+            "17 options and key-value pairs stand in the conditions, more than 16"
+        )
+    );
+}
