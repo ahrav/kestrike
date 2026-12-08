@@ -31,9 +31,9 @@ The tool trusts the invoking directory and TREE. Cargo and rustup read their
 configuration and toolchain files from the invoking directory and the
 directories above it, as for every Cargo call made there; a Cargo named by
 its toolchain's own path reads no toolchain file.
-Cargo reads a `config.toml` at TREE's top as its home's configuration.
-Outside the two layouts above, a directory above TREE is read by neither
-unless it is the invoking directory or one above that.
+Cargo reads a `config.toml` at TREE's top, or a `config` of the older name,
+as its home's configuration. Outside the two layouts above, a directory above
+TREE is read by neither unless it is the invoking directory or one above that.
 
 Standard output takes one line, a JSON object: for each target of kind `test`
 that Cargo lists for the crate, the target's name with `[ROOT, STARTS]`. ROOT

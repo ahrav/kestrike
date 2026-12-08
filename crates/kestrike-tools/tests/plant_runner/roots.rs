@@ -628,6 +628,25 @@ fn the_directories_above_the_tree_are_read_by_neither_cargo_nor_rustup() {
 }
 
 #[test]
+fn a_configuration_file_of_either_name_at_the_tree_s_top_is_cargo_s_home_configuration() {
+    for name in ["config.toml", "config"] {
+        let tree = Tree::new(MANIFEST);
+        write(&tree.path(name), "this is no table [\n");
+        let (code, out, err) = tree.asked_with(host_path());
+        assert_eq!((code, out.as_str()), (Some(1), ""), "{name}: {err}");
+        let reason = "plant-runner roots: cargo metadata exited 101";
+        assert!(
+            err.starts_with(reason) && err.lines().count() == 1,
+            "{name}: {err}"
+        );
+        write(&tree.path(name), "[alias]\nlisted = \"metadata\"\n");
+        let (code, out, _) = tree.asked_with(host_path());
+        assert_eq!(code, Some(0), "{name}: a configuration Cargo reads");
+        assert!(out.starts_with("{\"failover_unit\": ["), "{name}: {out}");
+    }
+}
+
+#[test]
 fn the_named_cargo_answers_and_a_cargo_of_the_path_is_left_unstarted() {
     let tree = Tree::new(MANIFEST);
     let standins = tree.scratch.join("standins");

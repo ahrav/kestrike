@@ -54,8 +54,10 @@ const TABLE: [Opt; 3] = [
 ];
 
 /// `parse` reads `--cargo`, `TREE` and `CRATE` and returns them in that order: the table's
-/// positional row takes `TREE`, and the one leftover argument is `CRATE`. Before the first `--`,
-/// `parse` rejects each argument the table reads as an unknown option. The first `--` ends the
+/// positional row takes `TREE`, and the one leftover argument is `CRATE`. `parse` returns the
+/// reader's help and each of the reader's refusals first. On a command line the reader accepts,
+/// `parse` rejects each argument ahead of the first `--` that the table reads as an unknown
+/// option. The first `--` ends the
 /// options wherever it appears; `parse` consumes that marker and treats each later `--` as a value.
 fn parse(args: &[OsString]) -> Parsed<[OsString; 3]> {
     let help = format!("{USAGE}\n\n{}", include_str!("roots.md"));
@@ -72,10 +74,8 @@ fn parse(args: &[OsString]) -> Parsed<[OsString; 3]> {
             _ => {}
         }
     }
-    if !unknown.is_empty() {
-        return reader.refuse(unrecognized(&unknown));
-    }
     match reader.parse_known(args) {
+        Parsed::Run(_) if !unknown.is_empty() => reader.refuse(unrecognized(&unknown)),
         Parsed::Run((values, mut extras)) => {
             // The leftovers end with every argument behind the first `--`, less `TREE` where it
             // stands there. The reader drops that `--` only where it stands beside `TREE`, so a
@@ -141,7 +141,8 @@ impl Place {
 /// `asked` runs the program `cargo` as `cargo metadata --no-deps` for `place.manifest` in this
 /// process's working
 /// directory and returns Cargo's standard output. Cargo and rustup search for configuration and
-/// toolchain files from that working directory upward, and Cargo reads `config.toml` at the tree's
+/// toolchain files from that working directory upward, and Cargo reads `config.toml` or the older
+/// `config` at the tree's
 /// top as its home's configuration. The child's environment is `environ` with the
 /// tree as `CARGO_HOME`, and `asked` searches `environ`'s `PATH` when `cargo` is nonempty and
 /// contains no `/`. If the run reaches `limit`, `asked` kills and reaps the child.

@@ -662,22 +662,44 @@ fn the_command_line_takes_a_cargo_a_tree_and_a_crate_and_refuses_another_count()
             &["--bogus", "--cargo=/c", "tree", "crate"][..],
             "unrecognized arguments: --bogus",
         ),
-        (&["--help", "-x", "tree"][..], "unrecognized arguments: -x"),
+        (
+            &["--bogus", "--cargo=/c", "tree", "crate", "-x"][..],
+            "unrecognized arguments: --bogus -x",
+        ),
+        (
+            &["--cargo", "--bogus", "tree", "crate"][..],
+            "argument --cargo: expected one argument",
+        ),
+        (
+            &["--bogus"][..],
+            "the following arguments are required: --cargo, TREE",
+        ),
+        (
+            &["--cargo=/c", "--bogus"][..],
+            "the following arguments are required: TREE",
+        ),
     ] {
         let Parsed::Refused { code, text } = parse(&words(args)) else {
             panic!("{args:?} is refused")
         };
         assert_eq!((code, text), (2, format!("{usage}{message}\n")), "{args:?}");
     }
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(
-        target_roots(&words(&["--help"]), &environ(), &mut out, &mut err),
-        0
-    );
-    let help = String::from_utf8(out).expect("the help is UTF-8");
-    let opening = "usage: plant-runner roots [-h] --cargo PATH TREE CRATE\n\nPrint the root";
-    assert!(help.starts_with(opening), "{help}");
-    assert!(err.is_empty());
+    for args in [
+        &["--help"][..],
+        &["--help", "-x", "tree"][..],
+        &["--bogus", "-h"][..],
+    ] {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            target_roots(&words(args), &environ(), &mut out, &mut err),
+            0,
+            "{args:?}"
+        );
+        let help = String::from_utf8(out).expect("the help is UTF-8");
+        let opening = "usage: plant-runner roots [-h] --cargo PATH TREE CRATE\n\nPrint the root";
+        assert!(help.starts_with(opening), "{args:?}: {help}");
+        assert!(err.is_empty(), "{args:?}");
+    }
     for (args, code, reason) in [
         (
             &["--cargo=/c", "/proc/self/environ", "crates"][..],
