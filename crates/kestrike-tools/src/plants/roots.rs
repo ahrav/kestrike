@@ -18,23 +18,30 @@ use std::time::Duration;
 
 use super::files::strerror;
 use super::judge::{member, string};
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, unrecognized};
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::environ::Environ;
 use crate::json::{self, Object, Value};
 use crate::process::{self, Interrupt};
 use crate::text::{Text, text};
 
 const TOOL: &str = "plant-runner roots";
-const USAGE: &str = "usage: plant-runner roots [-h] TREE CRATE";
+const USAGE: &str = "usage: plant-runner roots [-h] --cargo PATH TREE CRATE";
 
 /// The time one answer of Cargo may take. Cargo reads a workspace's manifests and lists a few
 /// directories for it, which takes tens of milliseconds.
 const LIMIT: Duration = Duration::from_secs(60);
 
-const TABLE: [Opt; 2] = [
+const TABLE: [Opt; 3] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
+    },
+    Opt {
+        names: &["--cargo"],
+        kind: Kind::Value {
+            required: true,
+            check: any,
+        },
     },
     Opt {
         names: &["TREE"],
@@ -42,29 +49,33 @@ const TABLE: [Opt; 2] = [
     },
 ];
 
-/// `parse` reads `TREE` and `CRATE`: the table's positional row takes the first, and the one
-/// leftover argument is the second. Before the first `--`, `parse` checks arguments longer than one
-/// byte that start with `-`, and rejects those arguments as unrecognized except for `-h` and
-/// `--help`.
-fn parse(args: &[OsString]) -> Parsed<(OsString, OsString)> {
+/// `parse` reads `--cargo`, `TREE` and `CRATE` and returns them in that order: the table's
+/// positional row takes `TREE`, and the one leftover argument is `CRATE`. Before the first `--`,
+/// `parse` rejects each argument the table reads as an unknown option.
+fn parse(args: &[OsString]) -> Parsed<[OsString; 3]> {
     let help = format!("{USAGE}\n\n{}", include_str!("roots.md"));
     let reader = Reader::new(TOOL, USAGE, &help, Prefixes::Refuse, &TABLE);
-    let options = args.iter().take_while(|arg| arg.as_bytes() != b"--");
-    let unknown: Vec<OsString> = options
-        .filter(|arg| {
-            let word = arg.as_bytes();
-            word.len() > 1 && word.starts_with(b"-") && word != b"-h" && word != b"--help"
-        })
-        .cloned()
-        .collect();
+    let mut unknown = Vec::new();
+    for arg in args {
+        match reader.reads(arg) {
+            Ok(Reads::End) => break,
+            Ok(Reads::Unknown) => unknown.push(arg.clone()),
+            _ => {}
+        }
+    }
     if !unknown.is_empty() {
         return reader.refuse(unrecognized(&unknown));
     }
     match reader.parse_known(args) {
         Parsed::Run((values, extras)) => {
-            let tree = values.get("TREE").expect("a required argument");
+            let given = |name| {
+                values
+                    .get(name)
+                    .expect("a required argument")
+                    .to_os_string()
+            };
             match extras.as_slice() {
-                [krate] => Parsed::Run((tree.to_os_string(), krate.clone())),
+                [krate] => Parsed::Run([given("--cargo"), given("TREE"), krate.clone()]),
                 [] => reader.refuse("the following arguments are required: CRATE".to_owned()),
                 [_, rest @ ..] => reader.refuse(unrecognized(rest)),
             }
@@ -108,7 +119,8 @@ impl Place {
     }
 }
 
-/// `asked` runs `cargo metadata --no-deps` for `place.manifest` in this process's working
+/// `asked` runs the program `cargo` as `cargo metadata --no-deps` for `place.manifest` in this
+/// process's working
 /// directory and returns Cargo's standard output. Cargo and rustup search for configuration and
 /// toolchain files from that working directory upward, and Cargo reads `config.toml` at the tree's
 /// top as its home's configuration. The child's environment is `environ` with the
@@ -313,7 +325,8 @@ pub(super) fn listed(answer: &[u8], place: &Place) -> Result<Value, Text> {
 /// `target_roots` reads the command line `args` after the word `roots` and prints the object of
 /// [`listed`] for the tree and the crate it names, as one line on `out`, and returns 0. Cargo starts
 /// with a copy of `env` whose `CARGO_HOME` is the tree. `target_roots` returns 1
-/// where Cargo gave no answer it can read, and 2 for a tree or a crate it refuses, each with the
+/// where `--cargo` is empty or Cargo gave no answer it can read, and 2 for a `--cargo` that is no
+/// absolute path and for a tree or a crate it refuses, each with the
 /// reason as one line on `err`. The help goes to `out` with exit 0, a refused command line to `err`
 /// with the reader's code, and a line that `out` refuses returns 120.
 pub fn target_roots(
@@ -322,7 +335,7 @@ pub fn target_roots(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> u8 {
-    let (tree, krate) = match parse(args) {
+    let [cargo, tree, krate] = match parse(args) {
         Parsed::Run(named) => named,
         Parsed::Help(text) => {
             return match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
@@ -340,11 +353,18 @@ pub fn target_roots(
         let _ = writeln!(err, "{TOOL}: {shown}").and_then(|()| err.flush());
         code
     };
+    if cargo.is_empty() {
+        return unanswered(1, Text::from("the caller names no Cargo"));
+    }
+    if !cargo.as_bytes().starts_with(b"/") {
+        let named = Text::from_os(&cargo);
+        return unanswered(2, text!("the Cargo ", named, " is no absolute path"));
+    }
     let place = match Place::of(&tree, &krate) {
         Ok(place) => place,
         Err(reason) => return unanswered(2, reason),
     };
-    let answer = asked(&place, env, OsStr::new("cargo"), LIMIT);
+    let answer = asked(&place, env, &cargo, LIMIT);
     match answer.and_then(|answer| listed(&answer, &place)) {
         Ok(object) => match writeln!(out, "{}", json::line(&object)).and_then(|()| out.flush()) {
             Ok(()) => 0,

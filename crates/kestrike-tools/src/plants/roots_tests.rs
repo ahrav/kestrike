@@ -491,25 +491,50 @@ fn a_cargo_that_gives_no_answer_is_reported_with_its_reason() {
 }
 
 #[test]
-fn the_command_line_takes_a_tree_and_a_crate_and_refuses_another_count() {
+fn the_command_line_takes_a_cargo_a_tree_and_a_crate_and_refuses_another_count() {
     let words = |args: &[&str]| -> Vec<OsString> { args.iter().map(OsString::from).collect() };
-    let named = (OsString::from("tree"), OsString::from("crates/kestrike"));
-    assert!(
-        matches!(parse(&words(&["tree", "crates/kestrike"])), Parsed::Run(found) if found == named)
-    );
-    let dashed = (OsString::from("tree"), OsString::from("--x"));
-    assert!(matches!(parse(&words(&["tree", "--", "--x"])), Parsed::Run(found) if found == dashed));
-    let usage = "usage: plant-runner roots [-h] TREE CRATE\nplant-runner roots: error: ";
+    let named = ["/c", "tree", "crates/kestrike"].map(OsString::from);
+    for args in [
+        &["--cargo=/c", "tree", "crates/kestrike"][..],
+        &["tree", "--cargo", "/c", "crates/kestrike"][..],
+    ] {
+        assert!(
+            matches!(parse(&words(args)), Parsed::Run(found) if found == named),
+            "{args:?}"
+        );
+    }
+    let dashed = ["/c", "tree", "--x"].map(OsString::from);
+    let after = words(&["--cargo=/c", "tree", "--", "--x"]);
+    assert!(matches!(parse(&after), Parsed::Run(found) if found == dashed));
+    let usage =
+        "usage: plant-runner roots [-h] --cargo PATH TREE CRATE\nplant-runner roots: error: ";
     for (args, message) in [
-        (&[][..], "the following arguments are required: TREE"),
-        (&["tree"][..], "the following arguments are required: CRATE"),
         (
-            &["tree", "crate", "more"][..],
+            &[][..],
+            "the following arguments are required: --cargo, TREE",
+        ),
+        (
+            &["tree", "crate"][..],
+            "the following arguments are required: --cargo",
+        ),
+        (
+            &["--cargo=/c"][..],
+            "the following arguments are required: TREE",
+        ),
+        (
+            &["--cargo=/c", "tree"][..],
+            "the following arguments are required: CRATE",
+        ),
+        (
+            &["--cargo=/c", "tree", "crate", "more"][..],
             "unrecognized arguments: more",
         ),
-        (&["tree", "--bogus"][..], "unrecognized arguments: --bogus"),
         (
-            &["--bogus", "tree", "crate"][..],
+            &["--cargo=/c", "tree", "--bogus"][..],
+            "unrecognized arguments: --bogus",
+        ),
+        (
+            &["--bogus", "--cargo=/c", "tree", "crate"][..],
             "unrecognized arguments: --bogus",
         ),
         (&["--help", "-x", "tree"][..], "unrecognized arguments: -x"),
@@ -525,26 +550,35 @@ fn the_command_line_takes_a_tree_and_a_crate_and_refuses_another_count() {
         0
     );
     let help = String::from_utf8(out).expect("the help is UTF-8");
-    assert!(
-        help.starts_with("usage: plant-runner roots [-h] TREE CRATE\n\nPrint the root"),
-        "{help}"
-    );
+    let opening = "usage: plant-runner roots [-h] --cargo PATH TREE CRATE\n\nPrint the root";
+    assert!(help.starts_with(opening), "{help}");
     assert!(err.is_empty());
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(
-        target_roots(
-            &words(&["/proc/self/environ", "crates"]),
-            &environ(),
-            &mut out,
-            &mut err
-        ),
-        2
-    );
-    assert_eq!(
-        (out.as_slice(), String::from_utf8_lossy(&err).as_ref()),
+    for (args, code, reason) in [
         (
-            &b""[..],
-            "plant-runner roots: the tree /proc/self/environ is no directory\n"
-        )
-    );
+            &["--cargo=/c", "/proc/self/environ", "crates"][..],
+            2,
+            "plant-runner roots: the tree /proc/self/environ is no directory\n",
+        ),
+        (
+            &["--cargo=", "/proc", "crates"][..],
+            1,
+            "plant-runner roots: the caller names no Cargo\n",
+        ),
+        (
+            &["--cargo=bin/cargo", "/proc", "crates"][..],
+            2,
+            "plant-runner roots: the Cargo bin/cargo is no absolute path\n",
+        ),
+    ] {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            target_roots(&words(args), &environ(), &mut out, &mut err),
+            code,
+            "{args:?}"
+        );
+        assert_eq!(
+            (out.as_slice(), String::from_utf8_lossy(&err).as_ref()),
+            (&b""[..], reason)
+        );
+    }
 }

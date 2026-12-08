@@ -1,8 +1,7 @@
 //! These tests run `plant-runner roots` on a private `kestrike` fixture and check the line it prints
-//! from Cargo's answer for that tree. `cargo_path` puts the parent of `CARGO`, when available, before
-//! the host search path. Each row covers a spelling of the manifest or a state of the root's file.
+//! from Cargo's answer for that tree.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -25,17 +24,15 @@ const ROOT: &str = "crates/kestrike/src/failover_unit.rs";
 const DEFAULT: &str = "crates/kestrike/tests/failover_unit.rs";
 const MAIN: &str = "crates/kestrike/tests/failover_unit/main.rs";
 
-/// `cargo_path` builds the child process's Cargo search path. When `CARGO` has a parent directory,
-/// that directory precedes `host_path()`.
-pub(crate) fn cargo_path() -> OsString {
-    let mut path = OsString::new();
-    let cargo = std::env::var_os("CARGO").map(PathBuf::from);
-    if let Some(directory) = cargo.as_deref().and_then(Path::parent) {
-        path.push(directory);
-        path.push(":");
+pub(crate) fn pinned_cargo() -> PathBuf {
+    if let Some(cargo) = std::env::var_os("CARGO") {
+        return PathBuf::from(cargo);
     }
-    path.push(host_path());
-    path
+    let host = host_path();
+    let found = std::env::split_paths(&host)
+        .map(|entry| entry.join("cargo"))
+        .find(|cargo| cargo.is_file());
+    found.expect("the host's PATH holds a cargo")
 }
 
 /// `toolchain` holds the variables rustup's `cargo` reads to find its toolchain, each as the test
@@ -103,10 +100,17 @@ impl Tree {
     /// `tool` configures `plant-runner roots` for the tree and `krate`, with a working directory of
     /// the scratch directory and `path` as `PATH`.
     fn tool(&self, path: OsString, krate: &str) -> Command {
+        self.tool_of(pinned_cargo().as_os_str(), path, krate)
+    }
+
+    fn tool_of(&self, cargo: &OsStr, path: OsString, krate: &str) -> Command {
+        let mut named = OsString::from("--cargo=");
+        named.push(cargo);
         let mut command = Command::new(BINARY);
         command
             .arg(&self.top)
             .args(["plant-runner", "roots"])
+            .arg(named)
             .arg(&self.top)
             .arg(krate)
             .current_dir(&self.scratch)
@@ -125,7 +129,7 @@ impl Tree {
     /// `entry` is what the tool prints for the target `failover_unit`: its root and whether a walk
     /// starts there, or `None` where the object leaves the target out.
     fn entry(&self) -> Option<(String, bool)> {
-        let (code, out, err) = self.asked_with(cargo_path());
+        let (code, out, err) = self.asked_with(host_path());
         assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
         let Ok(Value::Object(object)) = json::parse_unique(out.trim_end_matches('\n')) else {
             panic!("the tool prints one JSON object: {out}")
@@ -436,7 +440,7 @@ fn a_manifest_cargo_refuses_and_a_cargo_that_cannot_start_give_no_answer() {
     ];
     for (name, manifest) in rows {
         let tree = Tree::new(&manifest);
-        let (code, out, err) = tree.asked_with(cargo_path());
+        let (code, out, err) = tree.asked_with(host_path());
         assert_eq!((code, out.as_str()), (Some(1), ""), "{name}: {err}");
         let reason = "plant-runner roots: cargo metadata exited 101: ";
         assert!(
@@ -445,11 +449,20 @@ fn a_manifest_cargo_refuses_and_a_cargo_that_cannot_start_give_no_answer() {
         );
     }
     let tree = Tree::new(MANIFEST);
-    let empty = tree.scratch.join("empty");
-    fs::create_dir(&empty).expect("the empty directory is made");
-    let (code, out, err) = tree.asked_with(empty.into_os_string());
-    let reason = "plant-runner roots: cargo cannot be started: No such file or directory\n";
-    assert_eq!((code, out.as_str(), err.as_str()), (Some(1), "", reason));
+    let absent = tree.scratch.join("absent-cargo");
+    for (cargo, reason) in [
+        (
+            OsStr::new(""),
+            "plant-runner roots: the caller names no Cargo\n",
+        ),
+        (
+            absent.as_os_str(),
+            "plant-runner roots: cargo cannot be started: No such file or directory\n",
+        ),
+    ] {
+        let (code, out, err) = finished(&mut tree.tool_of(cargo, host_path(), CRATE));
+        assert_eq!((code, out.as_str(), err.as_str()), (Some(1), "", reason));
+    }
 }
 
 #[test]
@@ -516,35 +529,41 @@ fn stored_targets(checkout: &Path) -> Vec<String> {
     named
 }
 
-/// `started_roots` asks the tool about `tree` and asserts that each target of `targets` has a root
-/// there where a walk starts.
-fn started_roots(tree: &Path, targets: &[String]) {
+/// `started_roots` asks the tool about `tree` and returns the root of each target of `targets`. It
+/// panics for a target that the answer leaves out or marks as no start of a walk.
+fn started_roots(tree: &Path, targets: &[String]) -> Vec<String> {
+    let mut named = OsString::from("--cargo=");
+    named.push(pinned_cargo());
     let mut command = Command::new(BINARY);
     command
         .arg(tree)
         .args(["plant-runner", "roots"])
+        .arg(named)
         .arg(tree)
         .arg(CRATE)
         .env_clear()
-        .env("PATH", cargo_path())
+        .env("PATH", host_path())
         .envs(toolchain());
     let (code, out, err) = finished(&mut command);
     assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
     let Ok(Value::Object(object)) = json::parse_unique(out.trim_end_matches('\n')) else {
         panic!("the tool prints one JSON object: {out}")
     };
-    for target in targets {
-        let Some(Value::Array(entry)) = object.get(target) else {
-            panic!("Cargo names the target {target}: {out}")
-        };
-        assert_eq!(entry.get(1), Some(&Value::Bool(true)), "{target}: {out}");
-    }
+    let root = |target: &String| match object.get(target) {
+        Some(Value::Array(entry)) => match entry.as_slice() {
+            [Value::String(root), Value::Bool(true)] => root.to_string(),
+            _ => panic!("a walk starts at the root of {target}: {out}"),
+        },
+        _ => panic!("Cargo names the target {target}: {out}"),
+    };
+    targets.iter().map(root).collect()
 }
 
 #[test]
 fn each_target_a_stored_plant_names_has_a_root_in_this_checkout_where_a_walk_starts() {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    started_roots(&checkout, &stored_targets(&checkout));
+    let targets = stored_targets(&checkout);
+    assert_eq!(started_roots(&checkout, &targets).len(), targets.len());
 }
 
 #[test]
@@ -553,15 +572,19 @@ fn each_target_a_stored_plant_names_has_a_root_in_this_crate_extracted_alone() {
     let targets = stored_targets(&checkout);
     let manifest = fs::read_to_string(checkout.join(CRATE).join("Cargo.toml"))
         .expect("the crate's manifest reads");
+    let roots = started_roots(&checkout, &targets);
     let alone = Tree::new(&manifest);
-    let source = checkout.join(CRATE).join("src");
-    for entry in fs::read_dir(&source).expect("the crate's sources list") {
-        let entry = entry.expect("a source entry reads");
-        if entry.file_type().expect("the entry's type reads").is_file() {
-            write(&alone.path(CRATE).join("src").join(entry.file_name()), "");
-        }
+    fs::remove_dir_all(alone.path(CRATE).join("src")).expect("the fixture's sources go");
+    for root in &roots {
+        assert!(
+            Path::new(root).starts_with(CRATE),
+            "{root} lies in the crate"
+        );
+        let copy = alone.path(root);
+        fs::create_dir_all(copy.parent().expect("a root has a parent")).expect("the parent stands");
+        fs::copy(checkout.join(root), copy).expect("the checkout's root is copied");
     }
-    started_roots(&alone.top, &targets);
+    assert_eq!(started_roots(&alone.top, &targets), roots);
 }
 
 #[test]
@@ -583,7 +606,7 @@ fn the_directories_above_the_tree_are_read_by_neither_cargo_nor_rustup() {
         "started beside the tree's parent"
     );
 
-    let mut inside = tree.tool(cargo_path(), CRATE);
+    let mut inside = tree.tool(host_path(), CRATE);
     let (code, out, err) = finished(inside.current_dir(&parent));
     assert_eq!(
         (code, out.as_str()),
@@ -595,39 +618,40 @@ fn the_directories_above_the_tree_are_read_by_neither_cargo_nor_rustup() {
 }
 
 #[test]
-fn a_relative_entry_of_the_path_is_searched_in_the_invoking_directory() {
+fn the_named_cargo_answers_and_a_cargo_of_the_path_is_left_unstarted() {
     let tree = Tree::new(MANIFEST);
-    let caller = tree.scratch.join("caller");
-    for (place, code) in [(&caller, 7), (&tree.top, 9)] {
-        for directory in ["bin", ""] {
-            let stand_in = place.join(directory).join("cargo");
-            fs::create_dir_all(stand_in.parent().expect("a parent"))
-                .expect("the directory is made");
-            executable(&stand_in, &format!("#!/bin/sh\nexit {code}\n"));
-        }
-    }
-    for (name, path) in [("a named relative entry", "bin"), ("an empty entry", "")] {
-        let mut tool = tree.tool(OsString::from(path), CRATE);
-        let (code, out, err) = finished(tool.current_dir(&caller));
-        let reason = "plant-runner roots: cargo metadata exited 7\n";
-        assert_eq!(
-            (code, out.as_str(), err.as_str()),
-            (Some(1), "", reason),
-            "{name}"
-        );
-    }
+    let standins = tree.scratch.join("standins");
+    fs::create_dir(&standins).expect("the stand-ins' directory is made");
+    let other = "#!/bin/sh\nprintf '{\"packages\": [{\"manifest_path\": \"%s\", \"targets\": \
+                 [{\"kind\": [\"test\"], \"name\": \"failover_unit\", \"src_path\": \
+                 \"%s/src/net_unit.rs\"}]}]}' \"$7\" \"$(dirname \"$7\")\"\n";
+    executable(&standins.join("cargo"), other);
+    let mut path = standins.clone().into_os_string();
+    path.push(":");
+    path.push(host_path());
+    let (code, out, err) = tree.asked_with(path.clone());
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert!(
+        out.contains("\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", true]"),
+        "{out}"
+    );
+
+    let stand_in = standins.join("cargo");
+    let (code, out, err) = finished(&mut tree.tool_of(stand_in.as_os_str(), path, CRATE));
+    let line = "{\"failover_unit\": [\"crates/kestrike/src/net_unit.rs\", true]}\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), line, ""));
 }
 
 #[test]
 fn the_answer_is_one_line_and_a_standard_output_that_refuses_it_exits_120() {
     let tree = Tree::new(MANIFEST);
-    let (code, out, err) = tree.asked_with(cargo_path());
+    let (code, out, err) = tree.asked_with(host_path());
     let line = "{\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", true], \"net_unit\": \
                 [\"crates/kestrike/src/net_unit.rs\", true]}\n";
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), line, ""));
 
     for spelled in ["./crates//kestrike/.", "crates/./kestrike"] {
-        let (code, out, err) = finished(&mut tree.tool(cargo_path(), spelled));
+        let (code, out, err) = finished(&mut tree.tool(host_path(), spelled));
         assert_eq!(
             (code, out.as_str(), err.as_str()),
             (Some(0), line, ""),
@@ -641,10 +665,10 @@ fn the_answer_is_one_line_and_a_standard_output_that_refuses_it_exits_120() {
             .open("/dev/full")
             .expect("/dev/full opens")
     };
-    let mut answer = tree.tool(cargo_path(), CRATE);
+    let mut answer = tree.tool(host_path(), CRATE);
     let (code, _, err) = finished(answer.stdout(full()));
     assert_eq!((code, err.as_str()), (Some(120), ""), "the answer's line");
-    let mut help = tree.tool(cargo_path(), CRATE);
+    let mut help = tree.tool(host_path(), CRATE);
     let (code, _, err) = finished(help.arg("--help").stdout(full()));
     assert_eq!((code, err.as_str()), (Some(120), ""), "the help");
 }
@@ -656,7 +680,7 @@ fn a_manifest_that_is_a_link_out_of_the_tree_is_refused_ahead_of_cargo() {
     write(&outer, MANIFEST);
     fs::remove_file(tree.path("crates/kestrike/Cargo.toml")).expect("the manifest goes");
     symlink(&outer, tree.path("crates/kestrike/Cargo.toml")).expect("the link is made");
-    let (code, out, err) = tree.asked_with(cargo_path());
+    let (code, out, err) = tree.asked_with(host_path());
     let reason = "plant-runner roots: the crate's manifest crates/kestrike/Cargo.toml leaves the \
                   checkout through a link\n";
     assert_eq!((code, out.as_str(), err.as_str()), (Some(2), "", reason));
@@ -669,7 +693,7 @@ fn a_manifest_that_is_a_link_out_of_the_tree_is_refused_ahead_of_cargo() {
         inner.path("crates/kestrike/Cargo.toml"),
     )
     .expect("the link is made");
-    let (code, _, err) = inner.asked_with(cargo_path());
+    let (code, _, err) = inner.asked_with(host_path());
     assert_eq!(
         (code, err.as_str()),
         (Some(0), ""),
