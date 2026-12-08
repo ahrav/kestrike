@@ -8,7 +8,7 @@ use std::path::Path;
 use regex::{Captures, Regex};
 
 pub(crate) use super::input::{
-    lines, listed, open_file, openable, replaced, strict, strings, text, texts,
+    contains, lines, listed, open_file, openable, replaced, strict, strings, text, texts, unordered,
 };
 pub use super::input::{
     lookup, member, parse_json, read_error, read_replaced, read_strict, string,
@@ -108,8 +108,9 @@ impl fmt::Display for Refusal {
 
 /// The class of an error a rule raises. `Refusal` is the judge's own refusal and displays its reason.
 /// `Os` is a failed lookup, open or read. `Value` is bytes that are no UTF-8, JSON the reader refuses,
-/// an integer past the digit limit, a path that holds a NUL byte, an identity record of another shape
-/// and a declared package whose manifest lies outside the checkout. `Key` is a member a value lacks
+/// an integer past the digit limit, a path that holds a NUL byte, an identity record of another shape,
+/// a declared package whose manifest lies outside the checkout, and a listed name with a lone surrogate,
+/// which UTF-8 cannot encode. `Key` is a member a value lacks
 /// and displays the key as Python's `repr` writes it. `Type` is a value of another JSON type than a
 /// rule reads. `Runtime` is JSON nesting past
 /// [`MAX_DEPTH`](crate::json::MAX_DEPTH) and a path lookup that meets a link loop or links nested past
