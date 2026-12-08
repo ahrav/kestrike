@@ -1,6 +1,7 @@
 //! The identity of a provisioned GenMC toolchain. The provisioning recipe writes `identity.json` inside the
-//! toolchain directory; [`check_identity`] holds that record to the declaration and to the files of the
-//! lane's host, and [`identity`] writes the record and its pin lines into the evidence directory. Each
+//! toolchain directory; [`check_identity`] holds that record to the declaration and, under
+//! [`Host::Lane`], to the files of the lane's host, and [`identity`] writes the record and its pin lines
+//! into the evidence directory. Each
 //! digest check hashes the bytes of one pass through one open descriptor. The children `rustc -vV` and
 //! `ldd` start with the environment the caller hands in and run with no deadline.
 //!
@@ -56,6 +57,9 @@ pub enum Host<'a> {
         provisioned: &'a Value,
         environ: &'a Environ,
     },
+    /// A host other than the lane's, where [`check_identity`] checks the record against the declaration
+    /// and the committed files under `top`.
+    Away,
 }
 
 /// `identity` reads the declaration under `top` and `<toolchain>/identity.json`, checks the record on the
@@ -124,8 +128,9 @@ pub(super) fn write(path: &Path, text: &str) -> Result<(), Error> {
 /// `check_identity` refuses `record` if it disagrees with `expected`, has an invalid file entry, or
 /// identifies a file on `host` that has changed since the recipe recorded it. The checks run in this order:
 /// the upstream commit, the LLVM version, the declared `rustc` members, a rustup name and toolchain for
-/// `rustc`, the four recorded files, the record against the provisioned one and [`check_installed`], a
-/// C++ compiler, the committed patches by name and digest under `top`, and the recipe's digest.
+/// `rustc`, the four recorded files, on [`Host::Lane`] alone the record against the provisioned one
+/// and [`check_installed`], then a C++ compiler, the committed patches by name and digest under `top`,
+/// and the recipe's digest.
 ///
 /// # Errors
 ///
@@ -169,17 +174,19 @@ pub fn check_identity(
             return refuse(format!("the toolchain record {gap}"));
         }
     }
-    let Host::Lane {
+    if let Host::Lane {
         toolchain,
         provisioned,
         environ,
-    } = host;
-    if !std::ptr::eq(record, *provisioned) && !equal(record, provisioned) {
-        return refuse(format!(
-            "the toolchain record differs from the identity provisioned at {toolchain}"
-        ));
+    } = host
+    {
+        if !std::ptr::eq(record, *provisioned) && !equal(record, provisioned) {
+            return refuse(format!(
+                "the toolchain record differs from the identity provisioned at {toolchain}"
+            ));
+        }
+        check_installed(expected, record, environ)?;
     }
-    check_installed(expected, record, environ)?;
     if !matches!(lookup(record, "cxx")?, Some(Value::String(cxx)) if !cxx.is_empty()) {
         return refuse("the toolchain records no C++ compiler".to_owned());
     }

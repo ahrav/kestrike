@@ -10,8 +10,8 @@ use super::{Evidence, Lane, derive, receipt as composed};
 use crate::environ::Environ;
 use crate::genmc::command::command;
 use crate::genmc::identity::tests::{
-    Ended, Places, RECORDED_SCRIPT, argument, at, bytes, denies, ended, entry_blob, items, members,
-    one_line, panic_words, place, relative, separable, utf8,
+    Ended, Places, RECORDED_SCRIPT, argument, at, bytes, denies, ended, entry_blob, environ_of,
+    items, members, one_line, overlaid, panic_words, place, relative, separable, utf8,
 };
 use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
@@ -45,18 +45,7 @@ fn row(name: &str) -> &'static Object {
 /// `files` is the shared top of the document with the row's edits: an edit replaces a file's spec, and
 /// `null` removes the file.
 fn files(row: &Object) -> Vec<(&Text, &Value)> {
-    let mut files: Vec<(&Text, &Value)> = members(at(head(), "top"))
-        .iter()
-        .map(|(name, spec)| (name, spec))
-        .collect();
-    for (name, spec) in members(at(row, "edits")).iter() {
-        files.retain(|(kept, _)| *kept != name);
-        if !matches!(spec, Value::Null) {
-            files.push((name, spec));
-        }
-    }
-    files.sort_unstable_by(|left, right| left.0.cmp(right.0));
-    files
+    overlaid(members(at(head(), "top")), members(at(row, "edits")))
 }
 
 /// `Run` records a row's outcome: the exit and streams, the bytes of `report.json` and `receipt.json`
@@ -142,18 +131,6 @@ fn placed(row: &Object, parent: Option<&Path>) -> Option<(Scratch, PathBuf, Plac
         denied &= denies(&path, spec);
     }
     denied.then_some((scratch, top, places))
-}
-
-fn environ_of(row: &Object, places: &Places) -> Environ {
-    members(at(row, "env"))
-        .iter()
-        .map(|(name, value)| {
-            (
-                OsString::from(name.to_str().expect("a name is UTF-8")),
-                OsString::from_vec(places.expand(utf8(value).as_bytes(), false)),
-            )
-        })
-        .collect()
 }
 
 /// `state_of` is the kind of entry `path` names without following a link: `absent` for `NotFound`
@@ -455,7 +432,7 @@ fn edited_here(text: &[u8]) -> Vec<u8> {
         let pair = items(edit);
         text = text.replace(utf8(&pair[0]), utf8(&pair[1]));
     }
-    text.into_bytes()
+    crate::genmc::command::tests::seven(text.as_bytes())
 }
 
 /// `replay` holds the entry to the row's recorded end outside the row's stated difference and its
@@ -518,7 +495,10 @@ fn replay(row: &Object, parent: Option<&Path>) -> Replayed {
         Some(other) => panic!("a stated difference of letter {other}"),
     };
     let line = match row.get("line") {
-        Some(line) => entry.ended.stderr == places.expand(utf8(line).as_bytes(), false),
+        Some(line) => {
+            let line = places.expand(utf8(line).as_bytes(), false);
+            entry.ended.stderr == crate::genmc::command::tests::seven(&line)
+        }
         None => !matches!(row.get("differs").map(utf8), Some("t" | "w" | "o" | "p")),
     };
     let probed = row
@@ -790,6 +770,7 @@ fn a_recipe_that_changes_between_its_check_and_its_digest_is_not_caught() {
             toolchain: toolchain.as_os_str(),
             evidence: evidence.as_os_str(),
             environ: &environ,
+            site: crate::genmc::evidence::Site::Lane,
         };
         let found = Evidence::new(lane.evidence).expect("the evidence lists");
         let ended = derive(&lane, &found).expect("the judgment ends");
@@ -1204,6 +1185,7 @@ fn the_receipt_hashes_the_evidence_bytes_the_judgment_read() {
             toolchain: toolchain.as_os_str(),
             evidence: evidence.as_os_str(),
             environ: &environ,
+            site: crate::genmc::evidence::Site::Lane,
         };
         let found = Evidence::new(lane.evidence).expect("the evidence lists");
         let ended = derive(&lane, &found).expect("the judgment ends");
@@ -1508,6 +1490,7 @@ fn a_positive_case_s_graph_is_never_read_and_a_violation_s_is_released() {
         toolchain: toolchain.as_os_str(),
         evidence: evidence.as_os_str(),
         environ: &environ,
+        site: crate::genmc::evidence::Site::Lane,
     };
     let found = Evidence::new(lane.evidence).expect("the evidence lists");
     let ended = derive(&lane, &found).expect("the judgment ends");
@@ -1533,6 +1516,7 @@ fn a_judgment_releases_the_bytes_of_a_case_output_that_is_a_fifo() {
         toolchain: toolchain.as_os_str(),
         evidence: evidence.as_os_str(),
         environ: &environ,
+        site: crate::genmc::evidence::Site::Lane,
     };
     let found = Evidence::new(lane.evidence).expect("the evidence lists");
     let writer = Fed::new(&output, bytes);
