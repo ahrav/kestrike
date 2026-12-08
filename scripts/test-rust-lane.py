@@ -630,52 +630,6 @@ class LaneCancellation(unittest.TestCase):
                         "  *) echo 25.03.0 ;;\nesac\n")
         stub.chmod(0o755)
 
-    @unittest.skipUnless(platform.machine() == "x86_64", "the stub install records x86_64 flags")
-    def test_preflight_records_the_selected_install_and_refuses_an_unrecorded_one(self):
-        self.native_install("x86-64-v2")
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "preflight"], cwd=ROOT,
-                              env=dict(self.env, STUB_EXIT="0"), capture_output=True, text=True, timeout=120)
-        native = (self.dir / "evidence" / "native.txt").read_text()
-        # The stub sits under this test's directory, so its selection is the relocated portable install's.
-        self.assertIn("record crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 with generated "
-                      "crates/spdk-sys/src/generated/outputs/", native, step.stderr)
-        output = matched(r"generated (crates/spdk-sys/src/generated/outputs/[0-9a-f]{16}) for", native).group(1)
-        self.assertTrue((ROOT / output / "bindings.rs").exists(), output)
-        self.assertRegex(native, r"- install compilers (GCC|clang)")
-        self.assertIn("#define SPDK_CONFIG_ARCH x86-64-v2;#define RTE_MACHINE x86-64-v2", native)
-        listing = (self.dir / "evidence" / "native-archives.txt").read_text()
-        archive = (self.dir / "install" / "lib" / "libspdk_nvme.a").read_bytes()
-        self.assertIn(f"{hashlib.sha256(archive).hexdigest()}  libspdk_nvme.a\n", listing)
-        self.assertIn(f"- install archives 2 with sha256 {hashlib.sha256(listing.encode()).hexdigest()} ", native)
-        self.assertIn("is evidence for x86_64 alone", native)
-        self.assertIn("renamed, shared or static duplicates are outside its evidence", native)
-        self.assertIn(native.splitlines()[0], (self.dir / "summary.md").read_text())
-        shutil.rmtree(self.dir / "install")
-        shutil.rmtree(self.dir / "evidence")
-        for march, sanitizer, selected in [("x86-64-v3", False, None), ("x86-64-v3", True, None),
-                                           ("x86-64-v2", True, "x86_64-unknown-linux-gnu-x86-64-v2-asan"),
-                                           ("native", True, "x86_64-unknown-linux-gnu-native-asan"),
-                                           ("native", False, "x86_64-unknown-linux-gnu-native")]:
-            with self.subTest(march=march, sanitizer=sanitizer):
-                shutil.rmtree(self.dir / "install", ignore_errors=True)
-                shutil.rmtree(self.dir / "evidence", ignore_errors=True)
-                self.native_install(march, sanitizer=sanitizer)
-                step = subprocess.run(["bash", "scripts/rust-lane.sh", "preflight"], cwd=ROOT,
-                                      env=dict(self.env, STUB_EXIT="0"), capture_output=True, text=True, timeout=120)
-                if selected is None:
-                    self.assertEqual(step.returncode, 1, step.stderr)
-                    self.assertIn("0 install records name", (self.dir / "evidence" / "failure.txt").read_text())
-                else:
-                    native = (self.dir / "evidence" / "native.txt").read_text()
-                    self.assertIn(f"record crates/spdk-sys/src/generated/installs/{selected} with", native, step.stderr)
-        shutil.rmtree(self.dir / "install", ignore_errors=True)
-        shutil.rmtree(self.dir / "evidence", ignore_errors=True)
-        self.native_install("x86-64-v2", flags_first="-include")
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "preflight"], cwd=ROOT,
-                              env=dict(self.env, STUB_EXIT="0"), capture_output=True, text=True, timeout=120)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("flags open with -include, not its include root", (self.dir / "evidence" / "failure.txt").read_text())
-
     def qualified_lane(self, lane, run, exit_code=0):
         """Run the qualified test lane LANE over a stub target whose selected run prints `run`, then credit its evidence.
 
@@ -866,22 +820,6 @@ class LaneCancellation(unittest.TestCase):
                                          "--evidence", str(self.dir / "evidence")], cwd=ROOT, env=self.env,
                                         capture_output=True, text=True, timeout=120)
                 self.assertIn("timeout", {refusal["code"] for refusal in json.loads(credit.stdout)["refusals"]}, credit.stdout)
-
-    @unittest.skipUnless(platform.machine() == "x86_64", "the stub install records x86_64 flags")
-    def test_preflight_lists_the_archives_in_byte_order_under_a_collating_locale(self):
-        spdk = ["libspdk_nvme.a", "libspdk_ut_mock.a", "libspdk_util.a"]
-        rte = ["librte_eal.a"]
-        self.native_install("x86-64-v2", archives=(*spdk, *rte))
-        collating = "en_US.UTF-8"
-        expanded = subprocess.run(["bash", "-c", "printf '%s\\n' libspdk_*.a"], cwd=self.dir / "install" / "lib",
-                                  env=dict(os.environ, LC_ALL=collating), capture_output=True, text=True, check=True)
-        if expanded.stdout.split() == sorted(spdk):
-            self.skipTest(f"{collating} is unavailable or collates libspdk_ut_mock.a and libspdk_util.a in byte order")
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "preflight"], cwd=ROOT,
-                              env=dict(self.env, STUB_EXIT="0", LC_ALL=collating),
-                              capture_output=True, text=True, timeout=120)
-        listing = (self.dir / "evidence" / "native-archives.txt").read_text()
-        self.assertEqual([line.split()[1] for line in listing.splitlines()], sorted(spdk) + sorted(rte), step.stderr)
 
     def test_every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count(self):
         """The lanes' count is `LIBRARY_TEST_UNITS` of rust-lane.sh; the tag comparison's judge and the tools that

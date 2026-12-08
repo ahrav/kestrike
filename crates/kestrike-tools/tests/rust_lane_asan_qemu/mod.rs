@@ -2,6 +2,7 @@
 
 mod asan;
 mod fixture;
+mod preflight;
 mod qemu;
 
 use std::path::Path;

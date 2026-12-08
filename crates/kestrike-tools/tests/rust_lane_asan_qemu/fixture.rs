@@ -28,7 +28,7 @@ const COPIED: &[&str] = &[
     "crates/spdk-sys/native/patches",
     GENERATED,
 ];
-const ARCHIVES: [&str; 2] = ["libspdk_nvme.a", "librte_eal.a"];
+pub(super) const ARCHIVES: [&str; 2] = ["libspdk_nvme.a", "librte_eal.a"];
 
 pub(super) struct Fixture {
     pub lane: Lane,
@@ -69,14 +69,25 @@ impl Fixture {
     }
 
     pub fn native(&self, sanitized: bool, instrumented: bool) {
+        self.native_with("x86-64-v2", &ARCHIVES, sanitized, instrumented, None);
+    }
+
+    pub fn native_with(
+        &self,
+        march: &str,
+        archives: &[&str],
+        sanitized: bool,
+        instrumented: bool,
+        first_flag: Option<&str>,
+    ) {
         self.write("install/include/spdk/version.h", "#define SPDK_VERSION_MAJOR 25\n#define SPDK_VERSION_MINOR 5\n#define SPDK_VERSION_PATCH 1\n");
         self.write(
             "install/include/spdk/config.h",
-            "#define SPDK_CONFIG_ARCH x86-64-v2\n#undef SPDK_CONFIG_ASAN\n",
+            format!("#define SPDK_CONFIG_ARCH {march}\n#undef SPDK_CONFIG_ASAN\n"),
         );
         self.write(
             "install/include/rte_build_config.h",
-            "#define RTE_MACHINE x86-64-v2\n",
+            format!("#define RTE_MACHINE {march}\n"),
         );
         made(&self.lane.path("install/lib"));
         let mut source = String::from("int x;\nint f(int *p) { return p[1]; }\n");
@@ -98,16 +109,16 @@ impl Fixture {
         }
         cc.args(["-c", "x.c", "-o", "x.o"]);
         success(&self.lane.run(cc));
-        for archive in ARCHIVES {
+        for archive in archives {
             let mut ar = self.lane.command("ar");
             ar.current_dir(self.lane.path("install"));
             ar.args(["rcs", &format!("lib/{archive}"), "x.o"]);
             success(&self.lane.run(ar));
         }
-        self.pkg_config(sanitized);
+        self.pkg_config(march, sanitized, first_flag);
     }
 
-    fn pkg_config(&self, sanitized: bool) {
+    fn pkg_config(&self, march: &str, sanitized: bool, first_flag: Option<&str>) {
         let root = self.lane.path("install/include");
         let lib = self.lane.path("install/lib");
         let (root, lib) = (root.to_str().unwrap(), lib.to_str().unwrap());
@@ -116,6 +127,8 @@ impl Fixture {
             root,
             "pkg-config prints a bare path"
         );
+        let include = format!("-I{root}");
+        let first = first_flag.unwrap_or(&include);
         let asan = if sanitized { " -lasan" } else { "" };
         let stub = format!(
             concat!(
@@ -125,13 +138,15 @@ impl Fixture {
                 "  *' --variable=includedir spdk_nvme '*) ;;\n",
                 "  *' --variable=includedir libdpdk '*) echo {0} ;;\n",
                 "  *' --variable=libdir '*) echo {1} ;;\n",
-                "  *' --cflags '*) echo '-I{0} -include rte_config.h -march=x86-64-v2 -mrtm ' ;;\n",
+                "  *' --cflags '*) echo '{3} -include rte_config.h -march={4} -mrtm ' ;;\n",
                 "  *' --static --libs libdpdk '*) echo '-L{1} -Wl,--whole-archive -l:librte_eal.a -Wl,--no-whole-archive{2} -lm' ;;\n",
                 "  *) echo 25.03.0 ;;\nesac\n",
             ),
             shell_word(Path::new(root)),
             shell_word(Path::new(lib)),
-            asan
+            asan,
+            first,
+            march,
         );
         executable(&self.lane.bin().join("pkg-config"), &stub);
     }

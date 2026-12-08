@@ -45,7 +45,7 @@ fn symbolizer(fx: &Fixture, usable: bool) {
     executable(&fx.lane.bin().join("llvm-symbolizer"), &stub);
 }
 
-fn witness<'a>(required: &'a Value, target: &str) -> Vec<String> {
+fn witness(required: &Value, target: &str) -> Vec<String> {
     strings(member(member(required, target), "modules"))
         .into_iter()
         .map(|module| format!("{module}::a_sanitized_witness"))
