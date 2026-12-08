@@ -89,32 +89,24 @@ pub(super) fn document(top: &Path, name: &OsStr, cases: &[Case]) -> Result<Value
         {
             continue;
         }
-        let base = match source(&root.join(&case.base), &root) {
-            Ok((_, bytes)) => match String::from_utf8(bytes) {
-                Ok(base) => newlines(base),
-                Err(error) => {
-                    return Ok(unreadable(format!(
-                        "{} cannot be read: {error}",
-                        root.join(&case.base).display()
-                    )));
-                }
-            },
+        let path = root.join(&case.base);
+        let base = source(&path, &root).and_then(|(_, bytes)| {
+            String::from_utf8(bytes)
+                .map_err(|error| format!("{} cannot be read: {error}", path.display()))
+        });
+        let config = match base {
+            Ok(base) => from_text(case, newlines(base)).map_err(|e| e.to_string())?,
             Err(error) => return Ok(unreadable(error)),
         };
-        let config = from_text(case, base).map_err(|e| e.to_string())?;
         let held = checked(&config).map_err(|e| e.to_string())?;
-        let rebound: BTreeSet<_> = statements(&config)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .filter(|(keyword, _)| matches!(keyword.as_str(), "CONSTANT" | "CONSTANTS"))
-            .flat_map(|(_, operands)| {
-                operands
-                    .windows(2)
-                    .filter(|pair| pair[1] == "<-")
-                    .map(|pair| pair[0].clone())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let mut rebound = BTreeSet::new();
+        for (keyword, operands) in statements(&config).map_err(|e| e.to_string())? {
+            if matches!(keyword.as_str(), "CONSTANT" | "CONSTANTS") {
+                for pair in operands.windows(2).filter(|pair| pair[1] == "<-") {
+                    rebound.insert(pair[0].clone());
+                }
+            }
+        }
         let mut names: BTreeSet<_> = held
             .invariants
             .into_iter()
@@ -138,15 +130,11 @@ pub(super) fn document(top: &Path, name: &OsStr, cases: &[Case]) -> Result<Value
         found.extend(names.into_iter().filter(|name| defined.get(name).is_some()));
     }
     let mut answer = Object::new();
-    answer.insert(
-        "properties",
-        Value::Array(
-            found
-                .into_iter()
-                .map(|name| Value::String(Text::from(name)))
-                .collect(),
-        ),
-    );
+    let properties = found
+        .into_iter()
+        .map(|name| Value::String(name.into()))
+        .collect();
+    answer.insert("properties", Value::Array(properties));
     answer.insert(
         "sha256",
         Value::String(Text::from(crate::python::hexdigest(&bytes))),

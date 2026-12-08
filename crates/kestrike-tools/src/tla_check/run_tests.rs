@@ -146,16 +146,37 @@ fn each_recorded_run_matches_its_result_progress_and_retained_files() {
 
 #[test]
 fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
-    for (actions, refusal) in [
-        (&["Act"][..], None),
+    for (actions, status, trailer, bad_byte, refusal) in [
+        (&["Act"][..], 12, "", false, None),
         (
             &["Other"],
+            12,
+            "",
+            false,
             Some("the counterexample takes no step of ['Act']"),
         ),
         (
             &["Act", "Other"],
+            12,
+            "",
+            false,
             Some("the counterexample does not end with a step of ['Act']"),
         ),
+        (
+            &["Act"],
+            1,
+            "",
+            false,
+            Some("unexpected TLC outcome or exit 1"),
+        ),
+        (
+            &["Act"],
+            12,
+            "Error: a second outcome\n",
+            false,
+            Some("unexpected TLC outcome or exit 12"),
+        ),
+        (&["Act"], 12, "", true, Some("tlc.log is not UTF-8")),
     ] {
         let scratch = Scratch::new("tlc-run-trace");
         let source = scratch.0.join("source");
@@ -185,8 +206,10 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             )
             .unwrap();
         }
+        log.push_str(trailer);
+        let extra = if bad_byte { "printf '\\377'" } else { ":" };
         let program = format!(
-            "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf '%s\\n' 'Semantic processing of module Small' ;;\n  tlc2.TLC) /usr/bin/cat <<'LOG'\n{log}LOG\n  exit 12 ;;\nesac\n"
+            "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf '%s\\n' 'Semantic processing of module Small' ;;\n  tlc2.TLC) /usr/bin/cat <<'LOG'\n{log}LOG\n  {extra}; exit {status} ;;\nesac\n"
         );
         let mut progress = Vec::new();
         let result = run_case(
@@ -199,8 +222,18 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             &mut progress,
         );
         let retained = output.join("made/tlc.log");
-        assert_eq!(fs::read(&retained).unwrap(), log.as_bytes());
-        if let Some(reason) = refusal {
+        let mut expected_bytes = log.into_bytes();
+        let reason = refusal.map(|reason| {
+            if bad_byte {
+                let at = expected_bytes.len();
+                expected_bytes.push(0xff);
+                format!("{reason} (invalid utf-8 sequence of 1 bytes from index {at})")
+            } else {
+                reason.to_owned()
+            }
+        });
+        assert_eq!(fs::read(&retained).unwrap(), expected_bytes);
+        if let Some(reason) = reason {
             assert_eq!(
                 result.unwrap_err().to_string(),
                 format!("made: {reason}; see {}", retained.display())
@@ -216,6 +249,68 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
                     .unwrap()
                     .starts_with("RUN  made\nPASS made")
             );
+        }
+    }
+}
+
+#[test]
+fn an_invalid_kill_outcome_or_empty_action_set_stops_before_java() {
+    let model = "---- MODULE Small ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\nAct == x' = 1\nIdle == x = x\nNext == Act\nSpec == Init /\\ [][Next]_vars\nSafe == x <= 1\n====\n";
+    let bad = "Error: Invariant Safe is violated by the initial state:";
+    for (expected, next, refusal) in [
+        (
+            bad.to_owned(),
+            "Act",
+            Some(format!(
+                "made: the kill rules read no violated property in the outcome '{bad}'"
+            )),
+        ),
+        (
+            super::super::violation("Safe"),
+            "Idle",
+            Some("made: no action of Next reaches the definition the mutation edits".to_owned()),
+        ),
+        (super::super::violation("Safe"), "Act", None),
+    ] {
+        let scratch = Scratch::new("tlc-kill-input");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(
+            &source.join("Small.cfg"),
+            b"SPECIFICATION Spec\nINVARIANT Safe\n",
+        )
+        .unwrap();
+        new_file(
+            &source.join("Small.tla"),
+            model
+                .replace("Next == Act", &format!("Next == {next}"))
+                .as_bytes(),
+        )
+        .unwrap();
+        let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
+        case.expected = expected;
+        case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
+        let mut progress = Vec::new();
+        let result = run_case(
+            &case,
+            &source,
+            &output,
+            Path::new("made.jar"),
+            &Integer::from(1_u64),
+            &java(&scratch.0, "#!/bin/sh\n: > java-started\nexit 9\n"),
+            &mut progress,
+        );
+        let made = output.join("made");
+        if let Some(reason) = refusal {
+            assert_eq!(result.unwrap_err().to_string(), reason);
+            assert!(!made.join("model.cfg").exists());
+            assert!(!made.join("java-started").exists());
+        } else {
+            assert!(result.unwrap_err().to_string().contains("SANY"));
+            assert!(made.join("model.cfg").is_file());
+            assert!(made.join("java-started").is_file());
         }
     }
 }
