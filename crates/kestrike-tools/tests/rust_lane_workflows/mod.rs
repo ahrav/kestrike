@@ -782,6 +782,10 @@ fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
         (format!("\u{c}{accepted}"), pull_request),
         (format!(" \u{c}{accepted}"), pull_request),
         (
+            accepted.replacen("'pull_request'", "'Pull_Request'", 1),
+            pull_request,
+        ),
+        (
             accepted.replacen(
                 "'pull_request')",
                 "'pull_request' || github.event_name == 'push')",
