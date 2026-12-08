@@ -413,8 +413,9 @@ fn planted(root: &Path, holder: &Object, name: &str, what: &str) -> Result<(), S
 /// `ran` writes the document's checkout with the row's `files` over it, the row's `work` beside
 /// it, and runs the row's `args` through the seam under the row's `env`, `PATH` as [`SEARCH`]
 /// and the row's `results` as `RESULTS`. A row with a `base` member first commits the checkout
-/// with the `base` files over it, so the work tree differs from that commit by the `base` and
-/// the `files` members. A run that changes the checkout is refused.
+/// with the `base` files over it and then writes the checkout's files again, so a `base` file
+/// that replaced a file of the checkout stands in that commit alone. A run that changes the
+/// checkout triggers an error.
 fn ran(
     seam: &dyn Seam,
     checkout: &Object,
@@ -495,8 +496,9 @@ fn ran(
 /// Before any run, `replayed` refuses a document whose header names another command, script blob
 /// or interpreter (`wrong provenance`), that lists no row (`no case`), that lists a row it does
 /// not hold (`missing row`) or holds one it does not list, and a row whose recorded result lacks
-/// a member (`missing output`). After the runs it returns one line for each row whose run differs
-/// from its record.
+/// a member (`missing output`). A row whose files cannot be written, or whose run changes the
+/// checkout, ends the replay at that row. After the runs `replayed` returns one line for each
+/// row whose run differs from its record.
 pub(super) fn replayed(seam: &dyn Seam, command: &str, document: &Value) -> Result<usize, String> {
     let document = members(document, "the document")?;
     let header = members(member(document, "recorded", "the document")?, "the header")?;
@@ -667,9 +669,29 @@ fn rows(document: &mut Object) -> &mut Vec<Value> {
     }
 }
 
+/// `refused_stated` is the first row of `document` that states a difference from a nonzero exit
+/// of the script.
+fn refused_stated(document: &mut Object) -> &mut Object {
+    let refuses = |row: &Object| {
+        let code = match row.get("script") {
+            Some(Value::Object(script)) => script.get("code").map(json::line),
+            _ => None,
+        };
+        row.get("stated").is_some() && code.is_some_and(|code| code != "0")
+    };
+    rows(document)
+        .iter_mut()
+        .find_map(|row| match row {
+            Value::Object(row) if refuses(row) => Some(row),
+            _ => None,
+        })
+        .expect("the document states a difference on a refusing row")
+}
+
 /// `refusing` holds that [`replayed`] refuses each form of `recorded`, a document of `command`,
 /// that it cannot vouch for: another script blob, interpreter or command, a listed row that is
-/// absent, a row that is not listed, a result without one of its four members, and no row.
+/// absent, a row that is not listed, a result without one of its four members, a stated
+/// difference between equal results or from a refusal to a pass, and no row.
 pub(super) fn refusing(seam: &dyn Seam, command: &str, recorded: &str) {
     let tampered = |edit: &dyn Fn(&mut Object)| tampered(recorded, edit);
     let Value::Object(mut first) = document(recorded) else {
@@ -733,6 +755,28 @@ pub(super) fn refusing(seam: &dyn Seam, command: &str, recorded: &str) {
             "{output}"
         );
     }
+    let equal = tampered(&|document| {
+        let row = refused_stated(document);
+        let script = row
+            .get("script")
+            .expect("a row holds the script's result")
+            .clone();
+        let Some(Value::Object(stated)) = row.get_mut("stated") else {
+            panic!("a stated difference is an object");
+        };
+        stated.insert("tool", script);
+    });
+    assert!(refused(equal).ends_with(" states a difference between two equal results"));
+    let passing = tampered(&|document| {
+        let Some(Value::Object(stated)) = refused_stated(document).get_mut("stated") else {
+            panic!("a stated difference is an object");
+        };
+        let Some(Value::Object(tool)) = stated.get_mut("tool") else {
+            panic!("a stated difference holds the tool's result");
+        };
+        tool.insert("code", Value::Integer(0u64.into()));
+    });
+    assert!(refused(passing).ends_with(" states a difference that turns a refusal into a pass"));
     let empty = tampered(&|document| {
         rows(document).clear();
         header(document).insert("rows", Value::Array(Vec::new()));
