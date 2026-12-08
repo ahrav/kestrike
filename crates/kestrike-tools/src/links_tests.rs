@@ -129,37 +129,41 @@ fn text_of(path: &std::path::Path) -> super::anchor::Opened {
 /// distinguishes a read from the open file from a second lookup by name.
 #[test]
 fn the_read_is_of_the_tested_file_whatever_takes_its_name() {
-    use super::anchor::{Opened, Step, opened};
-    for (taken_by_fifo, at) in [
-        (true, Step::Opened),
-        (false, Step::Opened),
-        (true, Step::Tested),
-        (false, Step::Tested),
-    ] {
-        let arm = format!("FIFO {taken_by_fifo}, at {at:?}");
-        let (scratch, path) = cited_text("links-pin");
-        let other = scratch.0.join("other");
-        if taken_by_fifo {
-            mkfifo(&other);
-        } else {
-            fs::write(&other, "two\n").expect("the second file is written");
-        }
-        let mut swap = |step: Step, _: Option<&fs::File>| {
-            if step == at {
-                fs::rename(&other, &path).expect("the other entry takes the name");
+    use super::anchor::{Opened, Step, opened, opened_rust};
+    for read_file in [opened, opened_rust] {
+        for (taken_by_fifo, at) in [
+            (true, Step::Opened),
+            (false, Step::Opened),
+            (true, Step::Tested),
+            (false, Step::Tested),
+        ] {
+            let arm = format!("FIFO {taken_by_fifo}, at {at:?}");
+            let (scratch, path) = cited_text("links-pin");
+            let other = scratch.0.join("other");
+            if taken_by_fifo {
+                mkfifo(&other);
+            } else {
+                fs::write(&other, "two\n").expect("the second file is written");
             }
-        };
-        let (read, released) = deadline::within(&path, || opened(&path, &mut || false, &mut swap));
-        assert!(!released, "{arm}: the read opens no FIFO");
-        assert_eq!(read, Opened::Text("one\n".to_owned()), "{arm}");
-        let (anew, released) = deadline::within(&path, || text_of(&path));
-        assert!(!released, "{arm}: the new open waits on no FIFO");
-        let named = if taken_by_fifo {
-            Opened::NoFile
-        } else {
-            Opened::Text("two\n".to_owned())
-        };
-        assert_eq!(anew, named, "{arm}");
+            let mut swap = |step: Step, _: Option<&fs::File>| {
+                if step == at {
+                    fs::rename(&other, &path).expect("the other entry takes the name");
+                }
+            };
+            let (read, released) =
+                deadline::within(&path, || read_file(&path, &mut || false, &mut swap));
+            assert!(!released, "{arm}: the read opens no FIFO");
+            assert_eq!(read, Opened::Text("one\n".to_owned()), "{arm}");
+            let (anew, released) =
+                deadline::within(&path, || read_file(&path, &mut || false, &mut |_, _| {}));
+            assert!(!released, "{arm}: the new open waits on no FIFO");
+            let named = if taken_by_fifo {
+                Opened::NoFile
+            } else {
+                Opened::Text("two\n".to_owned())
+            };
+            assert_eq!(anew, named, "{arm}");
+        }
     }
 }
 
@@ -578,6 +582,13 @@ fn a_rust_anchor_checks_the_stop_probe_while_its_lease_breaks() {
         return;
     };
     let case = crate::tla_check::Case::new("lease", "M.cfg", "M.tla", "Lifecycle.tla", &["A"]);
+    let mut calls = 0;
+    let stopped = super::check(&root, std::slice::from_ref(&case), &mut || {
+        calls += 1;
+        calls == 5
+    });
+    assert_eq!((stopped, calls), (super::Outcome::Stopped, 5));
+    assert!(!lease.breaking(), "the source checkpoint precedes the open");
     let outcome = super::check(&root, std::slice::from_ref(&case), &mut || lease.breaking());
     assert_eq!(outcome, super::Outcome::Stopped);
     assert!(lease.breaking(), "the stop follows a conflicting open");
@@ -738,4 +749,73 @@ fn the_read_of_a_text_file_is_a_blocking_one() {
         .open(&path)
         .expect("the cited file opens");
     assert!(nonblocking(&control), "the open sets the flag");
+}
+
+#[test]
+fn a_cache_hit_reads_no_source_and_an_alias_reads_the_replacement() {
+    use super::anchor::{Across, anchor};
+    use crate::json::{Object, Value};
+    use crate::measurement_frame::test_support::Opens;
+    let scratch = Scratch::new("links-cache");
+    let path = scratch.0.join("item.rs");
+    fs::write(&path, "fn one() {}\nfn two() {}\n").expect("the first source is written");
+    std::os::unix::fs::symlink("item.rs", scratch.0.join("alias.rs")).expect("the alias is made");
+    let mut cache = Across::default();
+    let mut cite = |name: &str, quote: &str| {
+        let mut row = Object::new();
+        row.insert("path", Value::String(name.into()));
+        row.insert("quote", Value::String(quote.into()));
+        anchor(
+            &mut || false,
+            &mut cache,
+            &scratch.0,
+            &Text::from("label"),
+            &row,
+        )
+    };
+    assert!(matches!(cite("item.rs", "fn one("), Ok(None)));
+    fs::write(&path, "fn new() {}\n").expect("the replacement is written");
+    let mut watch = Opens::of(&scratch.0);
+    assert!(matches!(cite("item.rs", "fn two("), Ok(None)));
+    assert!(watch.opened().is_empty());
+    assert!(matches!(cite("alias.rs", "fn new("), Ok(None)));
+    assert_eq!(watch.opened(), ["item.rs"]);
+    fs::remove_file(path).expect("the source is removed");
+    assert!(
+        matches!(cite("item.rs", "fn two("), Ok(Some(refusal)) if refusal == "label: item.rs is no file of the tree")
+    );
+}
+
+#[test]
+fn a_rust_decode_error_keeps_the_filename_bytes_in_the_outcome() {
+    use super::anchor::{Across, anchor};
+    use super::check::End;
+    use crate::json::{Object, Value};
+    use crate::text::text;
+    let scratch = Scratch::new("links-invalid-bytes");
+    let resolved = scratch.0.join(OsStr::from_bytes(b"x\xff.rs"));
+    fs::write(&resolved, b"\xff").expect("the invalid byte is written");
+    std::os::unix::fs::symlink(OsStr::from_bytes(b"x\xff.rs"), scratch.0.join("item.rs"))
+        .expect("the citation link is made");
+    let mut row = Object::new();
+    row.insert("path", Value::String("item.rs".into()));
+    row.insert("quote", Value::String("fn one(".into()));
+    let result = anchor(
+        &mut || false,
+        &mut Across::default(),
+        &scratch.0,
+        &Text::from("label"),
+        &row,
+    );
+    let Err(End::Line(line)) = result else {
+        panic!("the read ends the check");
+    };
+    assert_eq!(
+        line,
+        text!(
+            "label: item.rs cannot be read: ",
+            Text::from_os(resolved.as_os_str()),
+            " is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"
+        )
+    );
 }

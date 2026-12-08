@@ -228,6 +228,9 @@ const REGISTRY: &str = "verification/models/links.json";
 #[cfg(target_os = "linux")]
 const LINKS_CHECK: &str = "bash scripts/tool.sh model-links check";
 #[cfg(target_os = "linux")]
+const LINKS_PASS: &str =
+    "model-links: verification/models/links.json maps every action of its enrolled models\n";
+#[cfg(target_os = "linux")]
 const LINKS_RUN: &str =
     "cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::";
 #[cfg(target_os = "linux")]
@@ -265,6 +268,18 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
         run.stderr
             .contains(&format!("pre-push: {}: {LINKS_CHECK}\n", &head[..12]))
     );
+    assert!(
+        run.stdout
+            .lines()
+            .any(|line| Some(line) == LINKS_PASS.strip_suffix('\n'))
+    );
+    fx.clear();
+    let no_quote = fx.commit(&[("crates/cited.rs", "fn renamed() {}\n")]);
+    fx.git(&["checkout", "-q", "--detach", &head]);
+    let run = fx.push(&[(&no_quote, &head)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("model-links: tla/Lifecycle.tla action CAbandon anchor 0: the quote 'fn a(' occurs 0 times in crates/cited.rs\n"), "{}", run.stderr);
+    assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
     fx.clear();
     let refused = fx.commit(&[(REGISTRY, r#"{"models": [], "rows": []}"#)]);
     fx.git(&["checkout", "-q", "--detach", &head]);
@@ -327,6 +342,11 @@ fn each_links_input_runs_its_checks() {
             true,
         ),
         ("crates/kestrike-tools/src/classes.rs", vec![], true),
+        (
+            "crates/kestrike-tools/src/rust_text.rs",
+            strings(&[LINKS_RUN]),
+            true,
+        ),
         (LINKS_CASES, strings(&[LINKS_RUN]), false),
     ];
     for (path, expected, checks_links) in cases {
@@ -336,6 +356,14 @@ fn each_links_input_runs_its_checks() {
         let head = fx.commit(&[(path, &format!("{text}\n"))]);
         let run = fx.push(&[(&head, &base)]);
         assert_eq!(run.code, Some(0), "{path}: {}", run.stderr);
+        assert_eq!(
+            run.stdout
+                .lines()
+                .any(|line| Some(line) == LINKS_PASS.strip_suffix('\n')),
+            checks_links,
+            "{path}: {}",
+            run.stdout
+        );
         assert_eq!(fx.ran(), expected, "{path}");
         assert_eq!(
             run.stderr
@@ -458,6 +486,11 @@ fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_with_a_regist
         .into_iter()
         .chain(strings(&[LINKS_RUN]))
         .collect();
+    assert!(
+        run.stdout
+            .lines()
+            .any(|line| Some(line) == LINKS_PASS.strip_suffix('\n'))
+    );
     assert_eq!(fx.ran(), expected);
     assert!(
         run.stderr

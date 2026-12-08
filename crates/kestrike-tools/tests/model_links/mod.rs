@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 
+mod diagnostics;
 pub(crate) mod runs;
 mod signals;
 

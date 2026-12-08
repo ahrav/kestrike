@@ -33,7 +33,8 @@ site, and a `note` with the reviewer's reasoning.
   list and an abstraction text;
 - an anchor whose path is other than a tree-relative path spelled without `.`, `..` or empty parts,
   or is no file of the tree, or whose quote occurs other than once in it. A path ending in `.rs` is
-  a Rust file, read as rustc reads it, with each CRLF as LF, and counted with its comments blanked by
+  a Rust file. The reader decodes strict UTF-8, converts each CRLF to LF, and keeps lone CRs, a
+  leading byte order mark and the shebang line before it blanks comments with
   the Rust source reader, so a quote that occurs only in a comment is absent and a
   doc comment that repeats a header is not a second place. An occurrence in a Rust file whose span
   holds white space alone in the masked text is not counted either: the reader blanks each string
@@ -78,10 +79,11 @@ files in the same process and checks that each opened anchor file is regular bef
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
 check goes to standard error behind `model-links: `. A write to either stream that fails ends the
-tool with exit 120, the usage, the help and a refusal of the arguments included. At SIGINT, SIGTERM
-or SIGHUP the tool checks for the signal between check steps, during a write-lease retry, and while
-writing its verdict. Once it observes the signal, it stops writing and exits 128 plus the signal's
-number.
+tool with exit 120, the usage, the help and a refusal of the arguments included, when it has
+recorded no signal. `check` keeps inherited ignores for SIGINT, SIGTERM and SIGHUP. It polls for a
+recorded signal at check steps, after a conflicting open during a write-lease retry, after the
+check returns, and while writing its verdict. A recorded signal takes precedence over the verdict
+and write failure, with exit 128 plus the signal's number. Bytes already written stay in the stream.
 
 A pass shows that at the checked tree every action of every enrolled model has one row, every quote
 names one place, every digest equals the one recorded in its row and each action set equals the

@@ -585,7 +585,6 @@ impl Fixture {
             ".leader",
             ".leaders",
             ".lingering",
-            ".links.tmp",
             ".git",
             ".env",
             ".where",

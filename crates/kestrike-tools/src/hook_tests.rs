@@ -468,9 +468,6 @@ fn a_verus_source_change_runs_reconciliation() {
     assert_eq!(selected(&[], None, None), []);
 }
 
-/// A path the registry names and a script the check loads select the links check, and a registry that
-/// could not be read selects it on any change. The TLC runner script, which the check loads, selects the
-/// cases of its library module behind the links check at a tip that holds them.
 /// A change at or under the tools crate's library sources
 /// selects `Check::Links`, because that directory holds the check's own code and the crate modules it
 /// calls; where the path is also one of the links module, its tool root or the module's unit cases, it
@@ -513,6 +510,7 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     for path in [
         "crates/kestrike-tools/src/links",
         "crates/kestrike-tools/src/links/check.rs",
+        "crates/kestrike-tools/src/rust_text.rs",
         "crates/kestrike-tools/src/links_tests.rs",
         "crates/kestrike-tools/src/tools/model_links",
         "crates/kestrike-tools/src/tools/model_links/command.rs",
@@ -546,6 +544,7 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     );
     for path in [
         "crates/kestrike-tools/src",
+        "crates/kestrike-tools/src/rust_text.rs.orig",
         "crates/kestrike-tools/src/classes.rs",
         "crates/kestrike-tools/src/linksx/check.rs",
         "crates/kestrike-tools/src/links_tests.rs.orig",

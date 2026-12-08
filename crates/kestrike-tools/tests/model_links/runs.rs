@@ -75,8 +75,10 @@ fn rust_anchor_verdicts_without_an_interpreter() {
         let code =
             u64::try_from(output.status.code().expect("the command exits")).expect("an exit code");
         assert_eq!(Value::Integer(code.into()), *member("exit"), "{name}");
-        let stderr =
-            string("stderr").replace("{resolved}", path.to_str().expect("a Unicode fixture path"));
+        let stderr = string("stderr").replace(
+            "{resolved}",
+            &kestrike_tools::text::Text::from_os(path.as_os_str()).to_string(),
+        );
         assert_eq!(text(&output.stderr), stderr, "{name}");
         assert_eq!(
             text(&output.stdout),

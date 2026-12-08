@@ -277,6 +277,7 @@ static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// Paths at or under these directories select the links tests, along with the exact-file inputs.
 const LINKS_OWN: [&str; 5] = [
     "crates/kestrike-tools/src/links/",
     "crates/kestrike-tools/src/tools/model_links/",
@@ -455,7 +456,10 @@ pub(super) fn host_stop_own(path: &str) -> bool {
 
 /// A change to a path for which `links_own` holds runs the links cases at any tip.
 fn links_own(path: &str) -> bool {
-    at_or_under(&LINKS_OWN, path) || path == LINKS_UNIT_CASES || LINKS_SUPPORT.contains(&path)
+    at_or_under(&LINKS_OWN, path)
+        || path == "crates/kestrike-tools/src/rust_text.rs"
+        || path == LINKS_UNIT_CASES
+        || LINKS_SUPPORT.contains(&path)
 }
 
 /// `at_or_under` holds for `path` where it names one of `dirs`, each written with its final `/`, or an

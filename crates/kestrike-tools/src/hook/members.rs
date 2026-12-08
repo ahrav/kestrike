@@ -94,7 +94,10 @@ pub(super) fn verus_sources(bytes: &[u8]) -> Option<Members> {
 }
 
 /// `link_inputs` includes `LINKS_REGISTRY` and paths from `models[].path` and `rows[].anchors[].path`.
-/// Empty objects and empty strings in `models` or `rows` contribute zero paths.
+/// An empty object or string as the value of `models`, `rows` or `anchors` contributes zero paths.
+/// Scalar path values other than text contribute no path. A missing required field, a model, row
+/// or anchor of the wrong shape, a field the walk cannot iterate, or a path array or object returns
+/// `None`. A row without `anchors` contributes no anchor paths.
 pub(super) fn link_inputs(bytes: &[u8]) -> Option<Members> {
     let Value::Object(registry) = document(bytes)? else {
         return None;

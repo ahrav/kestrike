@@ -32,6 +32,12 @@ pub(super) enum End {
 /// at a symlink cycle. A row's anchor passes when its tree-relative path is in normal form and
 /// resolves to a regular file under `root`, its quote matches exactly once in that file, and its
 /// digest, if present, equals the digest of the Rust item the quote opens.
+///
+/// A citation ending in `.rs` matches against comment-blanked text. A matching span counts when
+/// its literal-masked view contains a non-whitespace character, including a preserved opener or
+/// adjacent code. Every occurrence in other files' UTF-8 text counts after newline normalization.
+/// A successful registry read reaches the first stop probe. Later probes run at model steps,
+/// ahead of each uncached Rust read, and after a conflicting open during a write-lease wait.
 #[must_use]
 pub fn check(root: &Path, cases: &[Case], stop: &mut dyn FnMut() -> bool) -> Outcome {
     let registry = match registry::read(root) {

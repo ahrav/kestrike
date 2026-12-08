@@ -2871,7 +2871,8 @@ require:
   `crates/kestrike-tools/tests/links/`,
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
-  cases read, to `crates/kestrike-tools/src/links_tests.rs`, or to one of the three files of
+  cases read, to `crates/kestrike-tools/src/links_tests.rs` or
+  `crates/kestrike-tools/src/rust_text.rs`, or to one of the three files of
   other case modules that the cases take helpers from,
   `crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
   `crates/kestrike-tools/tests/pre_push_checks/file_size.rs` and
@@ -3462,8 +3463,8 @@ interpreter's installation, so a file beside the program at the pushed tip and
 the `PYTHON*` variables have no effect on them. The receipt replay and the
 links check start as the hook's own image,
 `/proc/self/exe <worktree> chaos-receipt-replay` and
-`/proc/self/exe <worktree> model-links check`; the replay's judges and the
-check's child start as `python3 -I -B`. Each check starts with the
+`/proc/self/exe <worktree> model-links check`. The replay's judges start as
+`python3 -I -B`. The links check reads its inputs in the checking process. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 

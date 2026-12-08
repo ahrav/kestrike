@@ -1359,17 +1359,7 @@ fn polled<T>(
     ended: &dyn Fn() -> bool,
     step: impl FnMut() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
-    polled_until(Instant::now().checked_add(limit), cap, ended, step)
-}
-
-/// `polled_until` is [`polled`] with the limit an instant of the monotonic clock, `None` for none.
-fn polled_until<T>(
-    cutoff: Option<Instant>,
-    cap: Duration,
-    ended: &dyn Fn() -> bool,
-    step: impl FnMut() -> io::Result<Option<T>>,
-) -> io::Result<Option<T>> {
-    polled_while(&until(cutoff), cap, ended, step)
+    polled_while(&until(Instant::now().checked_add(limit)), cap, ended, step)
 }
 
 fn until(cutoff: Option<Instant>) -> impl Fn() -> Option<Duration> {

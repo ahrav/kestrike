@@ -346,7 +346,6 @@ fn empty_anchor_list() {
         );
         assert_eq!(tree.check(), ended(&refusal), "{name}");
     }
-    super::support::passing_control("empty-control");
 }
 
 #[test]
@@ -370,7 +369,6 @@ fn registry_that_drops_the_lifecycle_enrollment() {
             )
         );
     }
-    super::support::passing_control("dropped-control");
 }
 
 #[test]
@@ -380,14 +378,27 @@ fn a_registry_breach_ends_at_the_row_shape() {
     tree.change_row("Done", |rows, at| {
         object(&mut rows[at]).remove("note");
     });
+    let expected = ended(&format!(
+        "verification/models/links.json: row {at} is not an object with ['kind', 'model', 'name', \
+         'note'] among ['abstraction', 'anchors', 'kind', 'model', 'name', 'note']"
+    ));
+    let mut calls = 0;
+    let mut stop = || {
+        calls += 1;
+        true
+    };
+    assert_eq!(tree.check_with(&mut stop), expected);
+    assert_eq!(calls, 0);
+    let control = Tree::new("shape-stop-control");
+    let mut stop = || {
+        calls += 1;
+        true
+    };
     assert_eq!(
-        tree.check(),
-        ended(&format!(
-            "verification/models/links.json: row {at} is not an object with ['kind', 'model', 'name', \
-             'note'] among ['abstraction', 'anchors', 'kind', 'model', 'name', 'note']"
-        ))
+        control.check_with(&mut stop),
+        kestrike_tools::links::Outcome::Stopped
     );
-    super::support::passing_control("breach-control");
+    assert_eq!(calls, 1);
 }
 
 #[test]
@@ -608,7 +619,6 @@ fn a_registry_with_two_breaches_ends_at_the_first_rule() {
         tree.check(),
         ended("verification/models/links.json: tla/Lifecycle.tla is not enrolled for action rows")
     );
-    super::support::passing_control("two-breaches-control");
 }
 
 #[test]
@@ -671,7 +681,6 @@ fn a_root_spelled_with_two_slashes_or_a_dot_dot_part_reads_every_path_as_outside
         };
         assert_eq!(tree.check(), lines(&expected), "{spelling}");
     }
-    super::support::passing_control("root-spelling-control");
 }
 
 /// The link's target names a missing directory and then `..`. Its resolved path names

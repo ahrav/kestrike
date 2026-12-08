@@ -1,11 +1,27 @@
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
-use super::{REFUSED, command, refusing};
+use super::{BINARY, REFUSED, refusing};
 use crate::chaos_receipt_replay::streams::{polling, sleeps_and_wakes, watchable};
 use crate::links::support::Tree;
 use crate::pre_push_checks::push::{Tool, finished, waited};
+
+#[path = "lease.rs"]
+mod lease;
+
+fn after_signal_defaults(tree: &Tree) -> Command {
+    let mut start = Command::new("/usr/bin/env");
+    start
+        .arg("--default-signal=INT,HUP,TERM")
+        .arg(BINARY)
+        .arg(&tree.root)
+        .args(["model-links", "check"])
+        .env_clear()
+        .env("PATH", &tree.scratch.0)
+        .stdin(Stdio::null());
+    start
+}
 
 fn queued(reader: &io::PipeReader) -> usize {
     let mut count: libc::c_int = 0;
@@ -70,7 +86,7 @@ fn a_sigterm_while_a_line_waits_for_a_full_pipe_exits_143_with_the_line_unwritte
         let (mut reader, writer, size) = one_page();
         let tree = Tree::declared("tool-signal");
         refusing(&tree);
-        let child = command(&tree, &tree.root, &["check".as_ref()])
+        let child = after_signal_defaults(&tree)
             .stdout(Stdio::piped())
             .stderr(Stdio::from(writer))
             .spawn()

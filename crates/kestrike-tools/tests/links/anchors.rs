@@ -424,29 +424,36 @@ fn a_quote_behind_a_literal_of_characters_of_several_bytes_keeps_its_place_and_i
 fn a_second_anchor_on_one_path_reuses_the_first_read() {
     let (tree, _) = planted("reuse", "file-item", "fn braces(", None);
     add_anchor(&tree, PLANTED, "fn other(", None);
-    assert_eq!(stopped_at(&tree, 11), lines(&[]));
+    assert_eq!(stopped_at(&tree, 11), (lines(&[]), 11));
 
     symlink("item.rs", tree.path("crates/planted/again.rs")).expect("the link is made");
     add_anchor(&tree, "crates/planted/again.rs", "fn other(", None);
-    assert_eq!(stopped_at(&tree, 11), Outcome::Stopped);
-    assert_eq!(stopped_at(&tree, 12), lines(&[]));
+    assert_eq!(stopped_at(&tree, 11), (Outcome::Stopped, 12));
+    assert_eq!(stopped_at(&tree, 12), (lines(&[]), 12));
 }
 
-fn stopped_at(tree: &Tree, calls: usize) -> Outcome {
+fn stopped_at(tree: &Tree, calls: usize) -> (Outcome, usize) {
     let mut asked = 0_usize;
-    tree.check_with(&mut || {
+    let outcome = tree.check_with(&mut || {
         asked += 1;
         asked > calls
-    })
+    });
+    (outcome, asked)
 }
 
 #[test]
 fn the_probe_can_stop_at_every_checkpoint_through_the_first_rust_read() {
-    let (tree, _) = planted("stop", "file-item", "fn braces(", None);
+    let (tree, _) = planted("stop", "file-unclosed", "fn x(", None);
     for calls in 0..=10 {
-        assert_eq!(stopped_at(&tree, calls), Outcome::Stopped, "{calls}");
+        assert_eq!(
+            stopped_at(&tree, calls),
+            (Outcome::Stopped, calls + 1),
+            "{calls}"
+        );
     }
-    assert_eq!(stopped_at(&tree, 11), lines(&[]));
+    assert!(matches!(stopped_at(&tree, 11), (Outcome::Ended(_), 11)));
+    let (passing, _) = planted("stop-pass", "file-item", "fn braces(", None);
+    assert_eq!(stopped_at(&passing, 11), (lines(&[]), 11));
 }
 
 /// For a path that does not end in `.rs`, the check reads the text itself and normalizes `\r\n`
@@ -710,7 +717,7 @@ fn a_text_citation_of_a_rust_file_is_read_by_the_check() {
 fn each_citation_uses_its_own_source() {
     let mut tree = Tree::new("own-source");
     tree.models("runner", &ALL);
-    for record in ["file-item", "file-pipe", "file-same-name", "file-again"] {
+    for record in ["file-item", "file-pipe", "file-same-name"] {
         tree.file(record);
     }
     symlink("item.rs", tree.path("crates/planted/again.rs")).expect("the link is made");
@@ -742,6 +749,8 @@ fn an_ending_anchor_drops_earlier_refusals_and_stops_before_the_next_anchor() {
         tree.file(if ends { "file-unclosed" } else { "file-item" });
         let first = add_anchor(&tree, "docs/anchors.txt", "absent site", None);
         let middle = add_anchor(&tree, PLANTED, "fn braces(", None);
+        tree.file("file-pipe");
+        add_anchor(&tree, "docs/pipe.rs", "one", None);
         let last = add_anchor(&tree, "docs/absent.rs", "one", None);
         let refused =
             format!("{first}: the quote 'absent site' occurs 0 times in docs/anchors.txt");
@@ -749,14 +758,17 @@ fn an_ending_anchor_drops_earlier_refusals_and_stops_before_the_next_anchor() {
             let line = format!(
                 "{middle}: {PLANTED} cannot be read: {PLANTED}:2 opens a block comment that never closes"
             );
-            assert_eq!(tree.check(), ended(&line));
+            assert_eq!(stopped_at(&tree, usize::MAX), (ended(&line), 11));
         } else {
-            holds(
-                &tree,
-                &[
-                    &refused,
-                    &format!("{last}: docs/absent.rs is no file of the tree"),
-                ],
+            assert_eq!(
+                stopped_at(&tree, usize::MAX),
+                (
+                    lines(&[
+                        &refused,
+                        &format!("{last}: docs/absent.rs is no file of the tree")
+                    ]),
+                    12
+                ),
             );
         }
     }
@@ -861,7 +873,6 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
         row.insert("name", string("Bogus"));
         row.insert("anchors", unread());
     });
-    control.file("file-pipe");
     assert_eq!(
         control.check(),
         ended(&format!(

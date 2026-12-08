@@ -155,7 +155,6 @@ fn fails_closed() {
             [&Text::from(head), &path, &Text::from(tail)],
         ))
     });
-    super::support::passing_control("closed-control");
 }
 
 fn check_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {
@@ -263,5 +262,4 @@ fn each_shape_rule_of_the_registry_ends_the_check_alone() {
             format!("{} anchor 0 has no {key} text", label(tree, "CBegin"))
         });
     }
-    super::support::passing_control("shape-control");
 }

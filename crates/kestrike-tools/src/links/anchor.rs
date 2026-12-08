@@ -1,18 +1,16 @@
 //! For each anchor of a row, the module checks its path, the one location of its quote in code, and
 //! the digest of the item the quote opens.
 //!
-//! Every offset, slice and count is in code points, and a slice that reaches past a text's end stops
-//! at that end. The module uses the same code-point offsets for the comment-blanked and the
-//! literal-masked text. [`Across`] caches both texts for each cited path that ends in `.rs`.
-//! Every other cited file uses its text as both texts.
+//! Citation resolution follows links within the tree. A Rust citation checks the resolved path's
+//! file type before looking up its cached views. A cache hit reuses both views by cited spelling.
+//! On a read, the opener checks the final entry and the descriptor separately. The reader uses
+//! that descriptor. Directories above the final entry must stay stable through the open.
 //!
-//! The module trusts the tree it is given. It checks the final path component itself, opens it with
-//! `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY` and checks the opened descriptor for a regular file before
-//! reading it. The directory path to the open must stay stable while the check runs.
+//! Every offset and slice is in code points. Both Rust views have the same code-point length.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -22,8 +20,7 @@ use std::time::Duration;
 use super::check::End;
 use super::registry::decoded;
 use crate::json::{Object, Value};
-use crate::ownership::PathError;
-use crate::rust_text::{code_text, masked_literals, source_file};
+use crate::rust_text::{Unreadable, code_text, masked_literals, source_file};
 use crate::text::{Text, is_space, text};
 
 /// `Across` caches code text and literal-masked text by cited path.
@@ -74,7 +71,7 @@ pub(super) fn anchor(
         if !resolved.is_file() {
             return no_file();
         }
-        let Some(points) = judged(stop, across, label, cited, &resolved)? else {
+        let Some(points) = rust_points(stop, across, label, cited, &resolved)? else {
             return no_file();
         };
         (&points.code[..], &points.masked[..])
@@ -143,12 +140,13 @@ pub(super) fn anchor(
 }
 
 /// `places` returns each offset of `wanted`, a non-empty quote, in `code` whose span in `masked`
-/// holds a non-whitespace code point. The next search starts at `found + 1`, so matches can overlap.
+/// holds a non-whitespace code point. The two views have equal code-point lengths. Starting the
+/// next search at `found + 1` allows overlapping matches.
 pub(super) fn places(code: &[u32], masked: &[u32], wanted: &[u32]) -> Vec<usize> {
     let mut places = Vec::new();
     let mut at = find(code, wanted, 0);
     while let Some(found) = at {
-        if cut(masked, found, found + wanted.len())
+        if masked[found..found + wanted.len()]
             .iter()
             .any(|&point| !is_space(point))
         {
@@ -186,7 +184,8 @@ pub(super) fn resolved_under(root: &Path, cited: &Text) -> Option<PathBuf> {
     (same_root && resolved.starts_with(root)).then_some(resolved)
 }
 
-fn judged<'a>(
+/// Returns cached or freshly read views, `None` for an unusable file, and `End::Stopped` at a stop.
+fn rust_points<'a>(
     stop: &mut dyn FnMut() -> bool,
     across: &'a mut Across,
     label: &Text,
@@ -197,14 +196,7 @@ fn judged<'a>(
         if stop() {
             return Err(End::Stopped);
         }
-        let source = read_opened(
-            resolved,
-            stop,
-            &mut |_, _| {},
-            |error| PathError::new(resolved, error).to_string(),
-            |file| source_file(resolved, file).map_err(|error| error.to_string()),
-        );
-        let Some(source) = source.text(label, cited)? else {
+        let Some(source) = opened_rust(resolved, stop, &mut |_, _| {}).text(label, cited)? else {
             return Ok(None);
         };
         let code = code_text(&source, resolved)
@@ -213,6 +205,7 @@ fn judged<'a>(
             masked: masked_literals(&code).chars().map(u32::from).collect(),
             code: code.chars().map(u32::from).collect(),
         };
+        debug_assert_eq!(points.code.len(), points.masked.len());
         across.sources.insert(cited.clone(), points);
     }
     Ok(Some(&across.sources[cited]))
@@ -225,7 +218,7 @@ fn unreadable(label: &Text, cited: &Text, reason: &Text) -> End {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Opened {
     NoFile,
-    Failed(String),
+    Failed(Text),
     Stopped,
     Text(String),
 }
@@ -235,21 +228,21 @@ impl Opened {
         match self {
             Self::NoFile => Ok(None),
             Self::Stopped => Err(End::Stopped),
-            Self::Failed(reason) => Err(unreadable(label, cited, &Text::from(reason))),
+            Self::Failed(reason) => Err(unreadable(label, cited, &reason)),
             Self::Text(text) => Ok(Some(text)),
         }
     }
 }
 
-/// How long [`opened`] pauses before it opens a leased file again.
+/// How long [`open_regular`] pauses before it opens a leased file again.
 const LEASE_PAUSE: Duration = Duration::from_millis(10);
 
-/// `O_NONBLOCK` keeps [`opened`] from blocking if a FIFO replaces the regular file after the name
+/// `O_NONBLOCK` keeps [`open_regular`] from blocking if a FIFO replaces the regular file after the name
 /// check. `O_NOFOLLOW` fails the open at a link that replaces the file after that check, and
 /// `O_NOCTTY` keeps a terminal that replaces it from becoming the process's controlling terminal.
 pub(super) const OPEN_FLAGS: libc::c_int = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
 
-/// Where [`opened`] stands when it calls its caller's step.
+/// Where [`open_regular`] stands when it calls its caller's step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
     /// Behind the test of the name, ahead of the open.
@@ -260,66 +253,78 @@ pub(super) enum Step {
     Tested,
 }
 
-/// `opened` reads the regular file at `resolved` as UTF-8 with universal newlines.
 pub(super) fn opened(
     resolved: &Path,
     stop: &mut dyn FnMut() -> bool,
     step: &mut dyn FnMut(Step, Option<&File>),
 ) -> Opened {
-    read_opened(
-        resolved,
-        stop,
-        step,
-        |error| error.to_string(),
-        |mut file| {
+    match open_regular(resolved, stop, step) {
+        Ok(Verified::File(mut file)) => {
             let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)
-                .map_err(|error| error.to_string())?;
-            decoded(bytes)
-        },
-    )
+            match file
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())
+                .and_then(|_| decoded(bytes))
+            {
+                Ok(text) => Opened::Text(text),
+                Err(error) => Opened::Failed(error.into()),
+            }
+        }
+        Ok(Verified::NoFile) => Opened::NoFile,
+        Ok(Verified::Stopped) => Opened::Stopped,
+        Err(error) => Opened::Failed(error.to_string().into()),
+    }
 }
 
-/// `read_opened` passes a verified regular file to `read`.
-///
-/// Ahead of each open, `opened` tests the name's own status and follows no link there: any entry
-/// other than a regular file is [`Opened::NoFile`] and gets no open. It then calls `step` with
-/// [`Step::Named`] and opens the name for reading with [`OPEN_FLAGS`], so the open returns
-/// at once for a FIFO that has taken the name and fails at a link. It calls `step` with
-/// [`Step::Opened`] and tests the opened file: `opened` returns
-/// [`Opened::NoFile`] for a nonregular opened file. Only the descriptor check establishes the type
-/// of the file read. `opened` then clears `O_NONBLOCK` on the descriptor, calls `step` with
-/// `Step::Tested` and the opened file, and reads through the same descriptor, so the bytes are the
-/// tested file's even where the name now names another. The caller in [`anchor`] supplies a step
-/// that does nothing.
-///
-/// While another process holds a write lease on the file, the open fails with `EWOULDBLOCK` and
-/// begins the lease break. If `resolved` still names a regular file, `opened` calls `stop` and
-/// returns [`Opened::Stopped`] when `stop` returns `true`. Otherwise, `opened` waits
-/// [`LEASE_PAUSE`] and retries the open. A retry can open a replacement file while the original
-/// lease remains in force. The lease stops blocking opens of the original file when the holder
-/// gives the lease up or the kernel removes it at the system's lease-break time. The retry has no
-/// bound of its own: where a holder takes its write lease again inside each pause, `opened` retries
-/// until `stop` returns `true`.
-///
-/// A failed open is [`Opened::NoFile`] where the name is missing, stands below a file, is a link
-/// or is too long. For remaining open errors, `opened` returns [`Opened::NoFile`] if `resolved` no
-/// longer names a regular file or its status lookup fails. For a regular file, `opened` retries
-/// `EWOULDBLOCK` and returns [`Opened::Failed`] for other errors. A failed status of the
-/// descriptor, a failed change of its status flags, a failed read and a failed decode are
-/// [`Opened::Failed`].
-fn read_opened(
+pub(super) fn opened_rust(
     resolved: &Path,
     stop: &mut dyn FnMut() -> bool,
     step: &mut dyn FnMut(Step, Option<&File>),
-    reason: impl Fn(std::io::Error) -> String,
-    read: impl FnOnce(File) -> Result<String, String>,
 ) -> Opened {
+    match open_regular(resolved, stop, step) {
+        Ok(Verified::File(file)) => match source_file(resolved, file) {
+            Ok(text) => Opened::Text(text),
+            Err(Unreadable::Io(error)) => Opened::Failed(rust_io(resolved, error.error())),
+            Err(Unreadable::NotUtf8(error)) => Opened::Failed(text!(
+                Text::from_os(resolved.as_os_str()),
+                " is not UTF-8: ",
+                error.error().to_string()
+            )),
+        },
+        Ok(Verified::NoFile) => Opened::NoFile,
+        Ok(Verified::Stopped) => Opened::Stopped,
+        Err(error) => Opened::Failed(rust_io(resolved, &error)),
+    }
+}
+
+fn rust_io(resolved: &Path, error: &io::Error) -> Text {
+    let path = Text::from_os(resolved.as_os_str())
+        .replace(&Text::from("\r"), &Text::from("\\r"))
+        .replace(&Text::from("\n"), &Text::from("\\n"));
+    text!(path, ": ", error.to_string())
+}
+
+enum Verified {
+    NoFile,
+    Stopped,
+    File(File),
+}
+
+/// Verifies the final name before the open and the descriptor after it. `step` observes the name,
+/// open and verified descriptor. Readers use the descriptor after its nonblocking flag is cleared.
+/// A conflicting write lease starts a break. A stopped probe ends the retry; otherwise a later
+/// attempt may open a replacement or proceed once the holder or kernel releases or downgrades the
+/// lease. The retry has no deadline of its own.
+fn open_regular(
+    resolved: &Path,
+    stop: &mut dyn FnMut() -> bool,
+    step: &mut dyn FnMut(Step, Option<&File>),
+) -> io::Result<Verified> {
     let regular_by_name =
         || std::fs::symlink_metadata(resolved).is_ok_and(|status| status.is_file());
     let file = loop {
         if !regular_by_name() {
-            return Opened::NoFile;
+            return Ok(Verified::NoFile);
         }
         step(Step::Named, None);
         let open = OpenOptions::new()
@@ -330,29 +335,24 @@ fn read_opened(
             Ok(file) => break file,
             Err(error) => match error.raw_os_error() {
                 Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENAMETOOLONG) => {
-                    return Opened::NoFile;
+                    return Ok(Verified::NoFile);
                 }
-                _ if !regular_by_name() => return Opened::NoFile,
-                Some(libc::EWOULDBLOCK) if stop() => return Opened::Stopped,
+                _ if !regular_by_name() => return Ok(Verified::NoFile),
+                Some(libc::EWOULDBLOCK) if stop() => return Ok(Verified::Stopped),
                 Some(libc::EWOULDBLOCK) => std::thread::sleep(LEASE_PAUSE),
-                _ => return Opened::Failed(reason(error)),
+                _ => return Err(error),
             },
         }
     };
     step(Step::Opened, Some(&file));
     match file.metadata() {
         Ok(status) if status.is_file() => {}
-        Ok(_) => return Opened::NoFile,
-        Err(error) => return Opened::Failed(reason(error)),
+        Ok(_) => return Ok(Verified::NoFile),
+        Err(error) => return Err(error),
     }
-    if let Err(error) = blocking(&file) {
-        return Opened::Failed(reason(error));
-    }
+    blocking(&file)?;
     step(Step::Tested, Some(&file));
-    match read(file) {
-        Ok(text) => Opened::Text(text),
-        Err(reason) => Opened::Failed(reason),
-    }
+    Ok(Verified::File(file))
 }
 
 /// `blocking` clears `O_NONBLOCK` in the status flags of `file` and keeps its other flags.
@@ -390,11 +390,6 @@ fn find(text: &[u32], needle: &[u32], from: usize) -> Option<usize> {
 
 /// `cut` is `text[start:end]` as Python slices it: each bound stops at the text's end, and a start at
 /// or past the end gives an empty slice.
-fn cut(text: &[u32], start: usize, end: usize) -> &[u32] {
-    let end = end.min(text.len());
-    &text[start.min(end)..end]
-}
-
 const OPEN: u32 = '{' as u32;
 const CLOSE: u32 = '}' as u32;
 const ARROW: [u32; 2] = ['=' as u32, '>' as u32];
@@ -426,7 +421,7 @@ fn repr_of(point: u32) -> String {
 /// after `end`, with its white space runs collapsed, or the reason that span breaks a rule. Every
 /// brace, bracket and `=>` it counts is read in `masked`.
 fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u32>, String> {
-    let quoted = cut(masked, start, end);
+    let quoted = &masked[start..end];
     let (mut braces, mut depth) = (0_isize, 0_isize);
     for &point in quoted {
         braces += braces_of(point);
@@ -467,7 +462,7 @@ fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u3
     let Some(at) = first else {
         return Err("no '{' follows the quote".to_owned());
     };
-    let arms = cut(masked, start, at)
+    let arms = masked[start..at]
         .windows(2)
         .filter(|pair| *pair == ARROW)
         .count();
@@ -492,7 +487,7 @@ fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u3
             {
                 return Err("the expression continues after the span's closing brace".to_owned());
             }
-            return Ok(spaced_runs(cut(code, start, close + 1)));
+            return Ok(spaced_runs(&code[start..=close]));
         }
     }
     Err("the braces after the quote never balance".to_owned())

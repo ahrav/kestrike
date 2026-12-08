@@ -1901,10 +1901,11 @@ fn a_wait_to_a_passed_cutoff_calls_its_step_once() {
     let calls = std::cell::Cell::new(0);
     let cutoff = Instant::now().checked_sub(Duration::from_secs(1));
     let ended = || -> bool { panic!("the predicate is consulted past the cutoff") };
-    let got: std::io::Result<Option<()>> = super::polled_until(cutoff, PAUSE, &ended, || {
-        calls.set(calls.get() + 1);
-        Ok(None)
-    });
+    let got: std::io::Result<Option<()>> =
+        super::polled_while(&super::until(cutoff), PAUSE, &ended, || {
+            calls.set(calls.get() + 1);
+            Ok(None)
+        });
     assert!(matches!(got, Ok(None)), "{got:?}");
     assert_eq!(calls.get(), 1);
 }

@@ -8,8 +8,8 @@
 //! character outside ASCII.
 //!
 //! [`utf8_text`] and [`source_text`] read a file and decode it; [`utf8_decoded`] and
-//! [`source_decoded`] decode bytes already read, and the two `source` functions read each `\r\n` as
-//! `\n`.
+//! [`source_decoded`] decode bytes already read. The crate's `source_file` reads and closes a supplied
+//! descriptor. The source readers and decoder convert CRLF to LF and keep lone carriage returns.
 
 use std::fmt;
 use std::fs::File;
@@ -158,6 +158,7 @@ impl UnclosedComment {
         self.line
     }
 
+    /// Names the comment with the cited text’s code points and its one-based line.
     pub(crate) fn at_name(&self, name: &Text) -> Text {
         text!(
             name,
@@ -259,7 +260,7 @@ impl fmt::Display for NotUtf8 {
 
 impl std::error::Error for NotUtf8 {}
 
-/// Why [`utf8_text`] or [`source_text`] gives no text.
+/// A read, close or UTF-8 decode failure from a file-based source reader.
 #[derive(Debug)]
 pub enum Unreadable {
     /// An open, a read or the close failed. The error is the operating system's, or one with no errno,
@@ -330,19 +331,18 @@ fn utf8_closed(
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<String, Unreadable> {
     let file = File::open(path).map_err(|error| Unreadable::Io(PathError::new(path, error)))?;
-    decoded_file(path, file, close, utf8_decoded)
+    decoded_file(path, file, close)
 }
 
 fn decoded_file(
     path: &Path,
     mut file: File,
     close: impl FnOnce(File) -> io::Result<()>,
-    decode: impl FnOnce(&Path, Vec<u8>) -> Result<String, NotUtf8>,
 ) -> Result<String, Unreadable> {
     let failed = |error| Unreadable::Io(PathError::new(path, error));
     let read = read_whole(&mut file);
     close(file).map_err(failed)?;
-    decode(path, read.map_err(failed)?).map_err(Unreadable::NotUtf8)
+    utf8_decoded(path, read.map_err(failed)?).map_err(Unreadable::NotUtf8)
 }
 
 const BLOCK: usize = 1 << 16;
@@ -377,7 +377,7 @@ pub fn source_text(path: &Path) -> Result<String, Unreadable> {
 /// Reads and closes an already opened Rust source, with the same decoding as [`source_text`].
 /// `path` names the source in I/O and encoding errors.
 pub(crate) fn source_file(path: &Path, file: File) -> Result<String, Unreadable> {
-    decoded_file(path, file, close, source_decoded)
+    decoded_file(path, file, close).map(crlf_as_lf)
 }
 
 fn next_token(text: &str, start: usize) -> Option<(Token, usize, usize)> {

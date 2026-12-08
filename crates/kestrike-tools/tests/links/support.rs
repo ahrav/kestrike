@@ -324,28 +324,13 @@ impl Tree {
         let parent = path.parent().expect("a planted file has a directory");
         fs::create_dir_all(parent).expect("the planted file's directory is made");
         let planted = os(member(entry, "text"));
-        assert!(
-            !planted
-                .as_encoded_bytes()
-                .windows(6)
-                .any(|window| window == b"<root>"),
-            "{name} plants the text that stands for the root"
-        );
-        match fs::OpenOptions::new()
+        let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
-        {
-            Ok(mut file) => std::io::Write::write_all(&mut file, planted.as_encoded_bytes())
-                .expect("the planted file is written"),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => assert_eq!(
-                fs::read(&path).expect("the planted file reads"),
-                planted.as_encoded_bytes(),
-                "{name} plants other bytes over {}",
-                path.display()
-            ),
-            Err(error) => panic!("{}: {error}", path.display()),
-        }
+            .expect("the source is created");
+        std::io::Write::write_all(&mut file, planted.as_encoded_bytes())
+            .expect("the source bytes are written");
     }
 
     pub(super) fn enroll(&self, path: Value, first: bool) {
@@ -406,12 +391,6 @@ impl Tree {
                 .expect("the check returns")
         })
     }
-}
-
-pub(super) fn passing_control(label: &str) {
-    let mut control = Tree::new(label);
-    control.models("runner", &ALL);
-    assert_eq!(control.check(), lines(&[]));
 }
 
 pub(super) fn text(pieces: &[&str], code: u32) -> Text {

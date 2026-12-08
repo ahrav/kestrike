@@ -8,7 +8,9 @@ mod command;
 #[cfg(target_os = "linux")]
 pub use command::run;
 
-/// `run` returns 2 once its line is written and 120 where the write fails.
+/// Reports the Linux requirement for the check's write-lease and signal handling.
+/// `run` attempts to catch SIGXFSZ before writing. It returns 2 on a written refusal or 120 on a
+/// write error.
 #[cfg(not(target_os = "linux"))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     use std::io::Write;
