@@ -24,9 +24,11 @@ use super::{
 };
 use crate::fixtures::close;
 use crate::genmc::case::tests::socket_at;
+use crate::hit_gate::run_support::as_object;
 use crate::hit_gate::test_support::plain_scratch;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
-use crate::paths::tests::Scratch;
+use crate::json;
+use crate::paths::tests::{Scratch, names_in};
 use crate::text::Text;
 
 fn file() -> Text {
@@ -68,6 +70,101 @@ fn refused(outcome: Result<Vec<u8>, Refusal>) -> String {
         Err(refusal) if refusal.kind() == Kind::Refused => refusal.to_string(),
         other => panic!("a refusal, not {other:?}"),
     }
+}
+
+#[test]
+fn the_read_guards_return_the_recorded_bytes_or_named_refusal() {
+    let fixture = json::parse_unique(include_str!("read_guard_recorded.json"))
+        .expect("the read recording has unique keys");
+    let rows = as_object(
+        as_object(&fixture)
+            .get("rows")
+            .expect("the read rows stand"),
+    );
+    let (scratch, regular) = sixty_four();
+    let top = &scratch.0;
+    let sparse_path = top.join("sparse");
+    let sparse = File::create_new(&sparse_path).expect("the sparse file is created");
+    crate::hit_gate::test_support::sparse(&sparse, READ_LIMIT + 1);
+    drop(sparse);
+    let fifo =
+        CString::new(top.join("fifo").as_os_str().as_bytes()).expect("the FIFO name encodes");
+    // SAFETY: The NUL-terminated name lives across the call, which reads it alone.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let before = names_in(top);
+    for (name, path, form, limit, open) in [
+        ("at limit", regular.clone(), Form::Path, Some(64), false),
+        ("over limit", regular.clone(), Form::Path, Some(63), false),
+        ("open at limit", regular.clone(), Form::Path, Some(64), true),
+        (
+            "open over limit",
+            regular.clone(),
+            Form::Path,
+            Some(63),
+            true,
+        ),
+        ("absent", top.join("absent"), Form::Text, None, false),
+        ("fifo", top.join("fifo"), Form::Text, None, false),
+        (
+            "default limit",
+            sparse_path.clone(),
+            Form::Text,
+            None,
+            false,
+        ),
+        ("directory", top.clone(), Form::Path, Some(0), false),
+        (
+            "growth",
+            PathBuf::from("/proc/self/status"),
+            Form::Text,
+            None,
+            false,
+        ),
+    ] {
+        let found = within(move || {
+            if open {
+                let opened = File::open(&path).expect("the fixture is open");
+                read_open(opened, &path, form, &file(), limit)
+            } else {
+                read_file(&path, form, &file(), limit)
+            }
+        });
+        let row = as_object(
+            rows.get(name)
+                .unwrap_or_else(|| panic!("missing read row {name}")),
+        );
+        let as_text = crate::hit_gate::run_support::as_text;
+        match (row.get("bytes"), row.get("refused")) {
+            (Some(bytes), None) => {
+                assert_eq!(found, Ok(as_text(bytes).as_bytes().to_vec()), "{name}")
+            }
+            (None, Some(sentence)) => {
+                let expected = as_text(sentence);
+                let expected = if name == "absent" {
+                    assert_eq!(
+                        expected,
+                        "file '{dir}/absent' is unreadable: [Errno 2] No such file or directory: '{dir}/absent'"
+                    );
+                    "file '{dir}/absent' is unreadable: No such file or directory"
+                } else {
+                    expected
+                };
+                let got =
+                    refused(found).replace(top.to_str().expect("a UTF-8 scratch path"), "{dir}");
+                assert_eq!(got, expected, "{name}");
+            }
+            _ => panic!("{name}: one outcome is required"),
+        }
+        crate::hit_gate::test_support::replay_support::used("read", name);
+    }
+    assert_eq!(names_in(top), before);
+    assert_eq!(fs::read(regular).expect("the bytes stay"), [b'x'; 64]);
+    assert_eq!(
+        fs::metadata(sparse_path)
+            .expect("the sparse file stays")
+            .len(),
+        READ_LIMIT + 1
+    );
 }
 
 /// The file reads whole at a limit of its size and is refused one byte below it, the path written as a
