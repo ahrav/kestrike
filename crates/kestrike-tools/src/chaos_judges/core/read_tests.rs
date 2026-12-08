@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -155,4 +157,47 @@ fn read_regular_refuses_a_socket_at_its_open() {
         };
         assert_eq!(error.raw_os_error(), Some(libc::ENXIO));
     }
+}
+
+#[test]
+fn a_read_through_an_open_directory_reaches_that_directory_after_another_takes_its_name() {
+    let scratch = Scratch::new("chaos-judges-read");
+    let (run, moved) = (scratch.0.join("run"), scratch.0.join("moved"));
+    fs::create_dir(&run).expect("a directory");
+    written(&run, OsStr::new("file"), b"first");
+    let opened = File::open(&run).expect("the directory opens");
+    fs::rename(&run, &moved).expect("the directory moves");
+    fs::create_dir(&run).expect("another directory takes the name");
+    written(&run, OsStr::new("file"), b"second");
+    let through = |name: &str| read_regular(Some(opened.as_fd()), Path::new(name), 16);
+    assert_eq!(
+        through("file").expect("the opened directory's file"),
+        b"first"
+    );
+    let named = read_regular(None, &run.join("file"), 16);
+    assert_eq!(named.expect("the name's file"), b"second");
+    fs::remove_file(moved.join("file")).expect("the file goes");
+    fs::remove_dir(&moved).expect("the opened directory goes");
+    let gone = through("file").expect_err("a removed directory holds no file");
+    assert!(
+        matches!(&gone, ReadError::System(error) if error.raw_os_error() == Some(libc::ENOENT)),
+        "{gone:?}"
+    );
+}
+
+#[test]
+fn a_read_through_an_open_directory_takes_an_empty_name_as_missing_and_an_absolute_one_from_the_root()
+ {
+    let scratch = Scratch::new("chaos-judges-read");
+    let inner = scratch.0.join("inner");
+    fs::create_dir(&inner).expect("a directory");
+    written(&scratch.0, OsStr::new("beside"), b"{}");
+    let opened = File::open(&inner).expect("the directory opens");
+    let empty = read_regular(Some(opened.as_fd()), Path::new(""), 16).expect_err("no name");
+    assert!(
+        matches!(&empty, ReadError::System(error) if error.raw_os_error() == Some(libc::ENOENT)),
+        "{empty:?}"
+    );
+    let absolute = read_regular(Some(opened.as_fd()), &scratch.0.join("beside"), 16);
+    assert_eq!(absolute.expect("an absolute name"), b"{}");
 }

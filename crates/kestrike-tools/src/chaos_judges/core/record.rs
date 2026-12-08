@@ -1,0 +1,365 @@
+//! A judge decides on a run record that [`Evidence::check`] accepted, and reads each copied campaign
+//! record through a reader that refuses a form no sweep writes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use crate::json::{Integer, Object, Text, Value};
+use crate::text::text;
+
+use super::evidence::Evidence;
+use super::rows::{is_digest, is_name};
+use super::values::{cut, equals, held, is_text, member, named, object, shown, string, whole};
+use super::{
+    INCOMPLETE, INVALID, Verdict, WALL_CLOCK_KEYS, row_digest, same, stamp, without_wall_clock,
+};
+
+fn invalid(detail: Text) -> Verdict {
+    Verdict::new(INVALID, detail)
+}
+
+/// `recorded_exit` returns the sweep's recorded exit where it is the integer 0 or 1.
+///
+/// # Errors
+///
+/// `recorded_exit` returns `INCOMPLETE` for the integer 3, where another sweep held the root, for the
+/// integer 4, a held record, and for a negative integer, a sweep that a signal ended. It returns
+/// `INVALID` for every other value, including integer 2 (refused input) and any value that is no JSON
+/// integer.
+pub fn recorded_exit(evidence: &Evidence) -> Result<u8, Verdict> {
+    let code = held(evidence.run(), "sweep_exit");
+    let exit = whole(code).map(Integer::to_string);
+    match exit.as_deref() {
+        Some("0") => Ok(0),
+        Some("1") => Ok(1),
+        Some(exit @ ("3" | "4")) => {
+            let rule = ", so the root's records are no complete sweep";
+            Err(Verdict::new(
+                INCOMPLETE,
+                text!("campaign sweep exited ", exit, rule),
+            ))
+        }
+        Some(exit) if exit.starts_with('-') => {
+            let detail = text!("campaign sweep was ended by signal ", exit[1..]);
+            Err(Verdict::new(INCOMPLETE, detail))
+        }
+        _ => {
+            let rule = ": it refused its arguments or an input record";
+            Err(invalid(text!("campaign sweep exited ", shown(code), rule)))
+        }
+    }
+}
+
+impl Evidence {
+    pub fn profiles(&self) -> Vec<String> {
+        let listed = match held(&self.run, "profiles") {
+            Value::Array(listed) => listed.as_slice(),
+            _ => &[],
+        };
+        let name = |profile| string(profile).and_then(Text::to_str).map(str::to_owned);
+        listed.iter().filter_map(name).collect()
+    }
+
+    pub fn live(&self) -> bool {
+        is_text(held(&self.run, "mode"), "live")
+    }
+
+    pub fn defect(&self) -> Text {
+        string(held(&self.run, "defect"))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// `check` holds the run record to its form, to a run that ended by itself, to the scenario row as
+    /// it stands, to each command's recorded exit, to an emptied confirm dispatch and to one digest of
+    /// the campaign binary before the first command and after the last, in that order. `scenario` is
+    /// the ledger row that the caller resolved from the record's `scenario`.
+    ///
+    /// # Errors
+    ///
+    /// `check` returns the verdict of the first rule that fails: `INCOMPLETE` for a run that is not
+    /// marked complete or was stopped, or whose sweep exit [`recorded_exit`] calls incomplete, and
+    /// `INVALID` for every other one.
+    pub fn check(&self, scenario: &Object) -> Result<(), Verdict> {
+        if let Some(problem) = &self.problem {
+            return Err(problem.clone());
+        }
+        let run = &self.run;
+        let get = |key: &str| held(run, key);
+        let named_run = |value: &Value| string(value).is_some_and(|text| text == self.name());
+        if !named_run(get("run_id")) {
+            let (id, name) = (shown(get("run_id")), self.name().repr());
+            return Err(invalid(text!(
+                "run.json names run ",
+                id,
+                " and sits in ",
+                name
+            )));
+        }
+        let filled = |key: &str| string(get(key)).is_some_and(|text| !text.is_empty());
+        let (mode, defect) = (get("mode"), string(get("defect")));
+        let listed = |value: &Value| match value {
+            Value::Array(items) => {
+                let name = |item| string(item).and_then(Text::to_str).is_some_and(is_name);
+                !items.is_empty() && items.iter().all(name)
+            }
+            _ => false,
+        };
+        let fields = [
+            ("schema 1", equals(get("schema"), 1)),
+            ("scenario", filled("scenario")),
+            (
+                "system_build",
+                string(get("system_build")).is_some_and(is_digest),
+            ),
+            ("campaign, which is the run id", named_run(get("campaign"))),
+            (
+                "mode, live or control",
+                is_text(mode, "live") || is_text(mode, "control"),
+            ),
+            (
+                "defect",
+                defect.is_some_and(|text| text.is_empty() || text.to_str().is_some_and(is_name)),
+            ),
+            (
+                "harness",
+                object(get("harness")).is_some_and(|map| !map.is_empty()),
+            ),
+            ("started", stamp(get("started"))),
+            ("counts", object(get("counts")).is_some()),
+            ("profiles", listed(get("profiles"))),
+        ];
+        if let Some((missing, _)) = fields.iter().find(|(_, present)| !present) {
+            return Err(invalid(text!("run.json lacks its ", *missing)));
+        }
+        let defect = self.defect();
+        if self.live() != defect.is_empty() {
+            let rule = "; a live run names no defect and a control names one";
+            let mode = named(mode);
+            let detail = text!(
+                "run.json records mode ",
+                mode,
+                " with the defect ",
+                defect.repr(),
+                rule
+            );
+            return Err(invalid(detail));
+        }
+        if *get("complete") != Value::Bool(true) {
+            let detail = "run.json does not mark the run complete: campaign sweep did not return by \
+                          itself or the evidence was not written";
+            return Err(Verdict::new(INCOMPLETE, detail));
+        }
+        let (fired, signal) = (get("deadline_fired"), get("signal"));
+        if *fired != Value::Bool(false) || *signal != Value::Null {
+            let (fired, signal) = (shown(fired), shown(signal));
+            let detail = text!(
+                "the run was stopped: deadline fired ",
+                fired,
+                ", signal ",
+                signal
+            );
+            return Err(Verdict::new(INCOMPLETE, detail));
+        }
+        recorded_exit(self)?;
+        if !is_text(get("scenario_row"), &row_digest(scenario)) {
+            let detail = "the scenario row differs from the row the run started with";
+            return Err(Verdict::new(INVALID, detail));
+        }
+        let commands = [
+            ("sim capabilities", "listing_exit"),
+            ("sweep-status", "status_exit"),
+            ("confirm", "confirm_exit"),
+            ("findings", "findings_exit"),
+        ];
+        let failed = "run.json marks the run complete and ";
+        for (name, key) in commands {
+            if !equals(get(key), 0) {
+                let exit = shown(get(key));
+                return Err(invalid(text!(failed, "campaign ", name, " exited ", exit)));
+            }
+        }
+        if !is_text(get("confirm_dispatch"), "queue_empty") {
+            let dispatch = shown(get("confirm_dispatch"));
+            return Err(invalid(text!(
+                failed,
+                "campaign confirm reported dispatch ",
+                dispatch
+            )));
+        }
+        let binary = get("campaign_binary");
+        let first = string(member(binary, "sha256")).filter(|text| is_digest(text));
+        let after = |key| string(member(binary, key));
+        if first.is_none()
+            || after("sha256_after") != first
+            || after("source_sha256_after") != first
+        {
+            let rule =
+                "the campaign binary hashed otherwise after the last command than before the first";
+            return Err(invalid(text!(failed, rule)));
+        }
+        Ok(())
+    }
+
+    /// `status` is the copied sweep status with the wall-clock members removed at every depth.
+    ///
+    /// # Errors
+    ///
+    /// `status` returns `INVALID` if the copy is absent or unreadable, names no campaign or no profiles
+    /// object, or names another campaign or other counts than the run record.
+    pub fn status(&mut self) -> Result<Object, Verdict> {
+        if let Some(status) = &self.status {
+            return Ok(status.clone());
+        }
+        let exit = shown(held(&self.run, "status_exit"));
+        let refusal = cut(&named(held(&self.run, "status_refusal")), 200);
+        let rule = "the run has no sweep-status.json; campaign sweep-status exited ";
+        let reason = text!(rule, exit, ": ", refusal);
+        let read = self.json("sweep-status.json", INVALID, &reason)?;
+        if object(held(&read, "profiles")).is_none() || string(held(&read, "campaign")).is_none() {
+            let detail = "sweep-status.json is unreadable: it names no campaign and no profiles";
+            return Err(Verdict::new(INVALID, detail));
+        }
+        let mut status = Object::new();
+        for (key, value) in read.iter() {
+            if !WALL_CLOCK_KEYS.iter().any(|clock| *key == *clock) {
+                status.insert(key.clone(), without_wall_clock(value));
+            }
+        }
+        let (campaign, counts) = (held(&status, "campaign"), held(&status, "counts"));
+        let (swept, set) = (held(&self.run, "campaign"), held(&self.run, "counts"));
+        if campaign != swept || !same(counts, set) {
+            let detail = text!(
+                "the status names campaign ",
+                shown(campaign),
+                " with counts ",
+                shown(counts),
+                ", and the run swept ",
+                shown(swept),
+                " with ",
+                shown(set)
+            );
+            return Err(invalid(detail));
+        }
+        Ok(status)
+    }
+
+    /// # Errors
+    ///
+    /// `suspects` returns `INVALID` if the copied suspect list is unreadable or holds a line that is no
+    /// object with the strings `key`, `profile` and `class` and the nonnegative integers `run` and
+    /// `seed`.
+    pub fn suspects(&mut self) -> Result<Rc<Vec<Value>>, Verdict> {
+        let records = self.lines("suspects.jsonl")?;
+        let zero = Integer::from(0u64);
+        let formed = |record: &Value| {
+            let texts = ["key", "profile", "class"];
+            let numbers = ["run", "seed"];
+            object(record).is_some_and(|line| {
+                texts.iter().all(|key| string(held(line, key)).is_some())
+                    && numbers
+                        .iter()
+                        .all(|key| whole(held(line, key)).is_some_and(|number| *number >= zero))
+            })
+        };
+        if let Some(record) = records.iter().find(|record| !formed(record)) {
+            let rule = "suspects.jsonl holds a line without its key, profile, class, run or seed: ";
+            return Err(invalid(text!(rule, cut(&named(record), 80))));
+        }
+        Ok(records)
+    }
+
+    /// `findings` gives the rows of the copied findings, each with a nonempty string `id` and in the
+    /// verified form (no member `held`, an object `verified` with a string `kind`, and the booleans
+    /// `resolved` and `blocker`) or the held form (no member `verified`, the strings `held` and
+    /// `held_code`, and `blocker` true). A verified row and a held row may share an id.
+    ///
+    /// # Errors
+    ///
+    /// `findings` returns `INVALID` if the copy is absent or unreadable, holds no list of objects, or
+    /// holds a row without a string id, in neither form, or with the form and id of an earlier row.
+    pub fn findings(&mut self) -> Result<Vec<Value>, Verdict> {
+        let exits = (
+            shown(held(&self.run, "confirm_exit")),
+            shown(held(&self.run, "findings_exit")),
+        );
+        let reason = text!(
+            "the run has no findings.json; campaign confirm exited ",
+            exits.0,
+            " and campaign findings exited ",
+            exits.1
+        );
+        let read = self.json("findings.json", INVALID, &reason)?;
+        let listed = match held(&read, "findings") {
+            Value::Array(rows) => rows.iter().map(object).collect::<Option<Vec<&Object>>>(),
+            _ => None,
+        };
+        let Some(rows) = listed else {
+            let detail = "findings.json holds no list of findings";
+            return Err(Verdict::new(INVALID, detail));
+        };
+        let mut seen = BTreeSet::new();
+        for row in rows.iter().copied() {
+            let Some(id) = string(held(row, "id")).filter(|id| !id.is_empty()) else {
+                let detail = "findings.json holds a finding without its id";
+                return Err(Verdict::new(INVALID, detail));
+            };
+            let flag = |key| matches!(held(row, key), Value::Bool(_));
+            let text_at = |key| string(held(row, key)).is_some();
+            let verified = held(row, "verified");
+            let kind = string(member(verified, "kind")).is_some();
+            let quoted = cut(id, 80).repr();
+            let form = if object(verified).is_some()
+                && row.get("held").is_none()
+                && kind
+                && flag("resolved")
+                && flag("blocker")
+            {
+                "verified"
+            } else if row.get("verified").is_none()
+                && text_at("held")
+                && text_at("held_code")
+                && *held(row, "blocker") == Value::Bool(true)
+            {
+                "held"
+            } else {
+                let rule = " in neither the verified nor the held form";
+                return Err(invalid(text!(
+                    "findings.json holds the finding ",
+                    quoted,
+                    rule
+                )));
+            };
+            if !seen.insert((form, id.clone())) {
+                let detail = text!("findings.json holds two ", form, " findings ", quoted);
+                return Err(invalid(detail));
+            }
+        }
+        let owned = |row: &Object| Value::Object(row.clone());
+        Ok(rows.into_iter().map(owned).collect())
+    }
+
+    /// # Errors
+    ///
+    /// `history` returns `INVALID` if the history file is unreadable or its lines do not name each
+    /// swept profile exactly once.
+    pub fn history(&mut self) -> Result<BTreeMap<String, Object>, Verdict> {
+        let records = self.lines("history.jsonl")?;
+        let mut by_profile = BTreeMap::new();
+        for record in records.iter().filter_map(object) {
+            if let Some(profile) = string(held(record, "profile")).and_then(Text::to_str) {
+                by_profile.insert(profile.to_owned(), record.clone());
+            }
+        }
+        let swept: BTreeSet<String> = self.profiles().into_iter().collect();
+        if by_profile.len() != records.len() || !by_profile.keys().eq(swept.iter()) {
+            let detail = "history.jsonl does not hold one line for each swept profile";
+            return Err(Verdict::new(INVALID, detail));
+        }
+        Ok(by_profile)
+    }
+}
+
+#[cfg(test)]
+#[path = "record_tests.rs"]
+mod tests;

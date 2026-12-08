@@ -1,12 +1,9 @@
-use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read as _};
-use std::os::fd::BorrowedFd;
-use std::os::unix::ffi::OsStrExt as _;
+use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::chaos_replay::opened_at;
 use crate::fixtures::close;
 use crate::json::Text;
 use crate::text::text;
@@ -44,27 +41,55 @@ impl std::fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
-/// `read_regular` opens `path` once with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, through `openat` on
-/// `directory` where one is given, tests the kind on the open descriptor and reads at most `bound + 1`
-/// bytes, so the returned data holds at most `bound` bytes regardless of the reported file size.
+/// `entry_of` gives the entry of `directory` under `/proc/thread-self/fd`. The kernel resolves that
+/// entry in the calling thread's descriptor table to the directory the descriptor holds, so a lookup
+/// through it reaches that directory after another entry takes its name.
+pub(super) fn entry_of(directory: BorrowedFd<'_>) -> PathBuf {
+    PathBuf::from(format!("/proc/thread-self/fd/{}", directory.as_raw_fd()))
+}
+
+/// `opened_under` opens `name` for reading with `flags`. A relative `name` resolves through the path
+/// returned by [`entry_of`]; an absolute `name` resolves from the root.
+///
+/// # Errors
+///
+/// `opened_under` returns `ENOENT` for an empty `name` and propagates the open's error.
+pub(super) fn opened_under(
+    directory: BorrowedFd<'_>,
+    name: &Path,
+    flags: libc::c_int,
+) -> io::Result<File> {
+    if name.as_os_str().is_empty() {
+        return Err(io::Error::from_raw_os_error(libc::ENOENT));
+    }
+    let mut path = entry_of(directory);
+    path.push(name);
+    File::options().read(true).custom_flags(flags).open(path)
+}
+
+/// `read_regular` opens `path` once with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, tests the kind on the
+/// open descriptor and reads at most `bound + 1` bytes, so the returned data holds at most `bound`
+/// bytes regardless of the reported file size.
+///
+/// With `directory` and a nonempty relative `path`, the open uses the descriptor's entry under
+/// `/proc/thread-self/fd`. A relative `path` can leave the directory through `..` or an intermediate
+/// symlink; an absolute `path` resolves from the root.
 ///
 /// # Errors
 ///
 /// [`ReadError::Irregular`] for an opened entry that is no regular file, [`ReadError::Large`] for more
-/// bytes than `bound`, and [`ReadError::System`] for a failed open, status call or read. An open that
-/// fails with `EINTR` triggers another open attempt. A failed close of the opened descriptor is a
+/// bytes than `bound`, and [`ReadError::System`] for a failed open, status call or read. With
+/// `directory`, an empty `path` yields `ENOENT`. A nonempty relative `path` yields `ENOENT` if the
+/// descriptor's `/proc/thread-self/fd` entry is missing. A failed close of the opened descriptor is a
 /// [`ReadError::System`] that takes the place of the status call's, the kind's or the read's error.
 pub fn read_regular(
     directory: Option<BorrowedFd<'_>>,
     path: &Path,
     bound: u64,
 ) -> Result<Vec<u8>, ReadError> {
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let opened = match directory {
-        Some(directory) => CString::new(path.as_os_str().as_bytes())
-            .map_err(io::Error::from)
-            .and_then(|name| retried(|| opened_at(directory, &name, flags)))
-            .map(File::from),
+        Some(directory) => opened_under(directory, path, flags),
         None => File::options().read(true).custom_flags(flags).open(path),
     };
     let file = opened.map_err(ReadError::System)?;
@@ -86,16 +111,6 @@ pub fn read_regular(
         return Err(ReadError::Large(named(), bound));
     }
     Ok(data)
-}
-
-/// An interrupted open fails before the caller acquires a descriptor, so `retried` can repeat the call.
-fn retried<T>(mut open: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    loop {
-        match open() {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            other => return other,
-        }
-    }
 }
 
 #[cfg(test)]
