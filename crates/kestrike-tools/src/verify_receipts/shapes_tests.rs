@@ -149,8 +149,10 @@ fn a_tree_without_the_script_passes_the_digests_and_a_changed_text_fails_them() 
     let scratch = Scratch::new("pinned-texts");
     let script = scratch.0.join("verify-receipts.py");
     assert_eq!(held_texts_agree(&script), Ok(()));
-    let Ok(source) = fs::read_to_string(checkout_script()) else {
-        return;
+    let source = match fs::read_to_string(checkout_script()) {
+        Ok(source) => source,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => panic!("{}: {error}", checkout_script().display()),
     };
     fs::write(&script, &source).unwrap();
     assert_eq!(held_texts_agree(&script), Ok(()));

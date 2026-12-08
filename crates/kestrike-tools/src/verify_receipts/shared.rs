@@ -13,12 +13,13 @@ use std::path::{Path, PathBuf};
 
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
-use crate::text::is_space;
-use crate::{paths, python};
+use crate::paths;
+use crate::text::{is_space, text};
 
 pub const READ_LIMIT: u64 = 1 << 30;
 
-/// The nesting bound of [`read_json`], counted as [`depth`] counts it.
+/// The nesting bound of [`read_json`]: the most arrays and objects open at once in the file's
+/// text, a value that a repeated name replaces included.
 pub const READ_DEPTH: usize = 256;
 
 /// `Crash` holds the sentence the verifier reports for a failure.
@@ -127,16 +128,25 @@ pub(super) fn closed_over<T>(
     outcome
 }
 
-/// `depth` counts a scalar as 0, an empty container as 1, and a nonempty container as one plus its
-/// maximum member depth. Its recursion is as deep as `value`, which [`json::try_parse`] bounds at
-/// [`json::MAX_DEPTH`].
-pub(super) fn depth(value: &Value) -> usize {
-    let inner = match value {
-        Value::Array(items) => items.iter().map(depth).max(),
-        Value::Object(members) => members.iter().map(|(_, member)| depth(member)).max(),
-        _ => return 0,
-    };
-    1 + inner.unwrap_or(0)
+/// `depth` is the most arrays and objects open at once in `text`, counted over its brackets
+/// outside strings. A value that a repeated name replaces counts, since its brackets stand in the
+/// text.
+pub(super) fn depth(text: &str) -> usize {
+    let (mut open, mut deepest, mut string, mut escape) = (0usize, 0usize, false, false);
+    for byte in text.bytes() {
+        match byte {
+            _ if escape => escape = false,
+            b'\\' if string => escape = true,
+            b'"' => string = !string,
+            b'[' | b'{' if !string => {
+                open += 1;
+                deepest = deepest.max(open);
+            }
+            b']' | b'}' if !string => open = open.saturating_sub(1),
+            _ => (),
+        }
+    }
+    deepest
 }
 
 /// `spelled` is `path` in the form of [`paths::pure_bytes`], the form in which Python's `pathlib`
@@ -147,26 +157,22 @@ pub(super) fn spelled(path: &Path) -> PathBuf {
     )))
 }
 
-/// `read_json` opens the [`spelled`] form of `path` with [`File::open`], which follows links, reads
+/// `read_json` opens `path` in the form of `paths::pure_bytes` with [`File::open`], which follows
+/// links, reads
 /// it once and decodes the bytes as UTF-8 and then with [`json::try_parse`].
 ///
 /// # Errors
 ///
 /// `read_json` returns the crash `unreadable <path>: <reason>` when the open, the read or the close
 /// fails, the file holds more than [`READ_LIMIT`] bytes, the UTF-8 decoding or the JSON parse fails,
-/// or the value nests deeper than [`READ_DEPTH`] levels. The reason ends in `: <repr of the spelled
-/// path>` when [`File::open`] fails or the read returns `EISDIR`. A failed close replaces a failed
-/// read other than `EISDIR`. The sentence's head writes `path` as given, so a caller whose path
-/// stands for a `pathlib` path passes its [`spelled`] form.
+/// or the text nests deeper than [`READ_DEPTH`] levels. A read buffer or a parse that finds no room
+/// in memory is the same crash, with the reason `<n> more bytes do not fit in memory`. The reason
+/// ends in `: <repr of the opened path>` when [`File::open`] fails or the read returns `EISDIR`.
+/// A failed close replaces a failed read other than `EISDIR`. The sentence's head writes `path`
+/// as given, and the opened path is its form by `paths::pure_bytes`.
 pub fn read_json(path: &Path) -> Result<Value, Crash> {
     let shown = Text::from_os(path.as_os_str());
-    let crash = |reason: &str| {
-        let mut sentence = Text::from("unreadable ");
-        sentence.push_text(&shown);
-        sentence.push_str(": ");
-        sentence.push_str(reason);
-        Crash(sentence)
-    };
+    let crash = |reason: &str| Crash(text!("unreadable ", shown, ": ", *reason));
     let opened = spelled(path);
     let name = Text::from_os(opened.as_os_str()).repr();
     let named = |error: &io::Error| crash(&system(error, Some(&name)));
@@ -182,7 +188,7 @@ pub fn read_json(path: &Path) -> Result<Value, Crash> {
     let value = json::try_parse(text)
         .map_err(|unfit| crash(&unfit.to_string()))?
         .map_err(|error| crash(&error.to_string()))?;
-    if depth(&value) > READ_DEPTH {
+    if depth(text) > READ_DEPTH {
         return Err(crash(&format!("it nests deeper than {READ_DEPTH} levels")));
     }
     Ok(value)
@@ -254,9 +260,6 @@ pub fn same_json(left: &Value, right: &Value) -> bool {
         (Value::Array(left), Value::Array(right)) => {
             left.len() == right.len() && left.iter().zip(right).all(|(a, b)| same_json(a, b))
         }
-        _ => {
-            std::mem::discriminant(left) == std::mem::discriminant(right)
-                && python::equal(left, right)
-        }
+        _ => left == right,
     }
 }

@@ -5,7 +5,7 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::shared::{
     READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json, same_json,
@@ -110,7 +110,12 @@ fn a_file_that_cannot_be_read_is_a_crash_that_names_it() {
     for row in rows {
         let name = ascii_or_utf8(&args(row)[0]);
         let opened = ascii_or_utf8(field(row, "opened"));
-        let path = scratch.0.join(name);
+        assert!(!name.split('/').any(|part| part == ".."), "{name}");
+        let rooted = name.strip_prefix("//");
+        let path = match rooted {
+            Some(rest) => PathBuf::from(format!("/{}/{rest}", scratch.0.display())),
+            None => scratch.0.join(name),
+        };
         place(&path, field(row, "file"));
         let shown = Text::from_os(path.as_os_str());
         let prefix = format!("unreadable {shown}: ");
@@ -124,8 +129,9 @@ fn a_file_that_cannot_be_read_is_a_crash_that_names_it() {
                 .strip_prefix(&format!("unreadable {name}: "))
                 .unwrap();
             if let "FileNotFoundError" | "IsADirectoryError" = ascii_or_utf8(field(row, "cause")) {
-                let full = match opened {
-                    "." => scratch.0.clone(),
+                let full = match (opened, opened.strip_prefix("//")) {
+                    (".", _) => scratch.0.clone(),
+                    (_, Some(rest)) => PathBuf::from(format!("/{}/{rest}", scratch.0.display())),
                     _ => scratch.0.join(opened),
                 };
                 let repr = Text::from_os(full.as_os_str()).repr();
@@ -162,10 +168,24 @@ fn depth_counts_each_level_of_arrays_and_objects() {
         ("[[]]", 2),
         ("{\"a\": {}}", 2),
         ("[0, [], [[1]]]", 3),
+        ("\"[[\\\"[\"", 0),
+        ("{\"a\": [[[]]], \"a\": 1}", 4),
     ] {
-        let value = json::parse(text).unwrap();
-        assert_eq!(super::shared::depth(&value), levels, "{text}");
+        assert_eq!(super::shared::depth(text), levels, "{text}");
     }
+}
+
+#[test]
+fn a_deep_value_that_a_repeated_name_replaces_is_refused() {
+    let scratch = Scratch::new("read-replaced");
+    let path = scratch.0.join("replaced.json");
+    let deep = format!("{}{}", "[".repeat(256), "]".repeat(256));
+    fs::write(&path, format!("{{\"a\": {deep}, \"a\": 1}}")).unwrap();
+    let refusal = format!(
+        "unreadable {}: it nests deeper than 256 levels",
+        path.display()
+    );
+    assert_eq!(sentence(read_json(&path)), refusal);
 }
 
 #[test]
