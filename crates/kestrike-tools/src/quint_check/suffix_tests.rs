@@ -493,6 +493,19 @@ fn a_failed_close_of_the_model_is_the_read_s_error() {
     }
 }
 
+#[test]
+fn a_failed_close_stands_ahead_of_a_failed_read_of_the_model() {
+    let scratch = Scratch::new("quint-suffix-directory");
+    let error = read(&scratch.0, close).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EISDIR));
+    let failing = |file: File| {
+        close(file)?;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let error = read(&scratch.0, failing).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EIO));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_model_served_in_pipe_packets_is_read_whole() {
