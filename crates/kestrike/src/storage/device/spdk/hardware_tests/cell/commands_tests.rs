@@ -7405,14 +7405,16 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         assert_eq!(span.matches(binding).count(), 1, "{binding}: {span}");
     }
     let worded = body("\nfn worded(");
-    for read in [
+    let once = concat!(
+        "fnworded(exercise:&Exercise)->Result<(String,String),String>{",
         "letsnapshot=exercise.snapshot()?;",
         "let(word,_,_)=exercise.kinded(&snapshot)?;",
         "Ok((word,sha256_of(&snapshot)))",
-    ] {
-        assert_eq!(worded.matches(read).count(), 1, "{worded}");
-    }
-    assert_eq!(worded.matches("snapshot()").count(), 1, "{worded}");
+    );
+    assert_eq!(
+        worded, once,
+        "worded derives the kind and digest from one workload read"
+    );
     assert_eq!(tokens(source).matches("Workload::parse(").count(), 0);
 }
 
