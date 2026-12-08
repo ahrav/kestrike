@@ -353,16 +353,22 @@ fn the_plants_lane_fails_at_the_runner_s_deadline_and_on_a_campaign_that_does_no
     assert!(!f.lane.path("argv").exists());
 }
 
-fn link_to_other_score(f: &Plants, link: &str) -> String {
-    let kept = if link == "target" {
+fn link_outside(f: &Plants, link: &str) -> String {
+    let behind = if link == "target" {
         "outside/plants/score.json"
     } else {
         "outside/score.json"
     };
-    let (parent, leaf) = f.lane.tree().parent(Path::new(kept), true).unwrap();
-    parent.create(&leaf, b"kept\n").unwrap();
+    f.lane.tree().parent(Path::new(behind), true).unwrap();
     f.link(&format!("root/{link}"), "outside").unwrap();
-    kept.to_owned()
+    behind.to_owned()
+}
+
+fn link_to_other_score(f: &Plants, link: &str) -> String {
+    let kept = link_outside(f, link);
+    let (parent, leaf) = f.lane.tree().parent(Path::new(&kept), false).unwrap();
+    parent.create(&leaf, b"kept\n").unwrap();
+    kept
 }
 
 #[test]
@@ -741,18 +747,25 @@ fn plant_writers_and_handoff_refuse_paths_outside_their_owned_entries() {
 fn the_score_writer_refuses_links_and_an_existing_score() {
     for link in [Some("target"), Some("target/plants"), None] {
         let f = Plants::new(&store(), false);
-        let kept = match link {
-            Some(link) => link_to_other_score(&f, link),
+        let (place, refusal) = match link {
+            Some(link) => (link_outside(&f, link), libc::ELOOP),
             None => {
                 f.write("target/plants/score.json", "kept\n");
-                "root/target/plants/score.json".to_owned()
+                ("root/target/plants/score.json".to_owned(), libc::EEXIST)
             }
         };
         let mut cmd = plant_role(&f, "score");
         cmd.env("STUB_SCORE", "replacement");
         let run = f.lane.run(cmd);
         assert_eq!(run.code, Some(101), "{link:?}: {run:?}");
-        assert_eq!(f.lane.read(&kept), "kept\n");
+        let cause = format!("(os error {refusal})");
+        assert!(run.stderr.contains(&cause), "{link:?}: {run:?}");
+        if link.is_some() {
+            assert!(!f.lane.path(&place).exists(), "{link:?}");
+            assert!(f.lane.path(&place).parent().unwrap().is_dir(), "{link:?}");
+        } else {
+            assert_eq!(f.lane.read(&place), "kept\n");
+        }
     }
 }
 
