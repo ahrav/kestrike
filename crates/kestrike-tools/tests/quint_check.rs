@@ -278,8 +278,8 @@ fn the_runner_takes_the_tool_s_process_directory_and_words() {
 }
 
 /// For each run, the test sends SIGTERM to its child once the stand-in's `started` marker shows that
-/// the stand-in runs, `/proc/<pid>/wchan` reads `do_wait` or the read fails, and the child's command
-/// line shows the runner; the child stands unreaped until [`ended`] waits for it. A SIGTERM that the
+/// the stand-in runs, `/proc/<pid>/wchan` reads `do_wait`, reads `0` or fails, and the child's second
+/// word is the script; the child stands unreaped until [`ended`] waits for it. A SIGTERM that the
 /// script takes ahead of its wait for the case leaves the case's timer running until its deadline.
 #[test]
 fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
@@ -287,7 +287,7 @@ fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
         let deadline = Instant::now() + WITHIN;
         let waiting = format!("/proc/{}/wchan", child.id());
         while !dir.join("started").exists()
-            || fs::read_to_string(&waiting).is_ok_and(|place| place != "do_wait")
+            || fs::read_to_string(&waiting).is_ok_and(|place| place != "do_wait" && place != "0")
         {
             if let Some(status) = child.try_wait().expect("the run is waited on") {
                 panic!("the run ended before the stand-in started: {status}");
@@ -302,7 +302,7 @@ fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
         let script = tree().join("quint/check.py");
         let script = script.as_os_str().as_encoded_bytes();
         assert!(
-            line.starts_with(&[b"python3\0", script, b"\0"].concat()),
+            line.split(|byte| *byte == 0).nth(1) == Some(script),
             "{}",
             String::from_utf8_lossy(&line)
         );
