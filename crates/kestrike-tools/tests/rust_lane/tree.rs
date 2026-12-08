@@ -1,3 +1,9 @@
+//! A [`Tree`] is a directory held open. It accepts a relative path of normal components and opens
+//! it beneath the held directory; resolution fails at a symbolic link and at a mount boundary. A
+//! `Tree` makes, replaces and removes an entry by one name in its held directory. A read returns
+//! the bytes of a regular file up to the caller's limit and rejects a longer file;
+//! [`EVIDENCE_LIMIT`] is the limit of [`Lane`](super::Lane)'s reads.
+
 use std::ffi::{CString, OsStr};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -5,8 +11,10 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+/// The byte limit of a [`Lane`](super::Lane) read, 1 MiB.
 pub(crate) const EVIDENCE_LIMIT: u64 = 1024 * 1024;
 
+/// A [`Tree`] holds a directory open.
 pub(crate) struct Tree(File);
 
 pub(crate) fn child_access(file: &File) -> PathBuf {
@@ -114,6 +122,7 @@ impl Tree {
         self.create(name, contents)
     }
 
+    /// `name` must identify a regular file with a link count of one.
     pub(crate) fn append(&self, name: &Path, contents: &[u8]) -> io::Result<()> {
         single(name.as_os_str())?;
         let held = self.open(name, libc::O_PATH as u64)?;
@@ -127,6 +136,8 @@ impl Tree {
             .write_all(contents)
     }
 
+    /// `name` must identify a regular file with a link count of one and the device and inode of
+    /// the file `owned` leads to.
     pub(crate) fn rewrite(&self, name: &Path, owned: &Path, contents: &[u8]) -> io::Result<()> {
         let held = self.open(name, libc::O_PATH as u64)?;
         let info = held.metadata()?;
@@ -169,6 +180,12 @@ impl Tree {
         Ok(Some(bytes))
     }
 
+    /// # Panics
+    ///
+    /// `bytes` panics where `path` is absolute or holds an empty component, a `.`, a `..` or a NUL
+    /// byte, where resolution meets a symbolic link or a mount boundary, where the file is
+    /// missing, where the entry is other than a regular file or is longer than `limit` bytes, and
+    /// where the open or the read fails.
     #[track_caller]
     pub(crate) fn bytes(&self, path: &Path, limit: u64) -> Vec<u8> {
         self.optional(path, limit)
