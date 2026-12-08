@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::fis_support::absent;
@@ -125,5 +126,36 @@ fn a_failed_tools_step_leaves_no_result_of_an_earlier_run() {
             "fetch failed; see fetch.txt in the evidence\n",
             "{words:?}"
         );
+    }
+}
+
+#[test]
+fn a_single_run_ends_at_an_evidence_directory_that_holds_shards() {
+    for link in [false, true] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let evidence = lane.path("evidence");
+        if link {
+            symlink("absent", evidence.join("shards")).expect("the link is made");
+        } else {
+            directory(&evidence.join("shards"), 0o700);
+        }
+        written(&evidence.join("report.json"), "earlier\n");
+        let step = lane.run(quint(&lane, &root, &["quint"]));
+        assert_eq!(step.code, Some(1), "{link}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{link}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!(
+                "a single Quint run judges its own evidence, and {} holds shards; name another \
+                 evidence directory\n",
+                evidence.display()
+            ),
+            "{link}"
+        );
+        assert_eq!(lane.read("evidence/report.json"), "earlier\n", "{link}");
+        let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+        assert_eq!(step.code, Some(1), "{link}: {}", shown(&step));
+        assert_eq!(calls(&lane), "curl\n", "{link}");
     }
 }

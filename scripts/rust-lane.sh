@@ -1997,6 +1997,8 @@ quint() {
     names=$(python3 scripts/judge-quint.py shard --shard "$shard") || fail "could not select Quint shard $shard"
     [ -n "$names" ] || fail "Quint shard $shard selected no cases"
     identity=(--shard "$shard")
+  elif [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+    fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
   fi
   prefix=$(quint_prefix)
   rm -rf "$EVIDENCE/quint"
