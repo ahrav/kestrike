@@ -14,6 +14,8 @@
 //! A held figure shows the scenario's witness together with a held receipt of [`super::Validity`] for
 //! the same run, which requires a replay and a delivered link fault of every control.
 
+use std::collections::BTreeMap;
+
 use crate::json::{Object, Text, Value};
 use crate::python::{format_general, repr_float};
 use crate::text::text;
@@ -339,7 +341,7 @@ fn measured(
 
 /// `scope` gives the scope of the measured `lines`, one for each control of the sweep list in its
 /// order, and the scope's sentence. The run counts are those of the lines, each at most [`MOST_RUNS`].
-fn scope(evidence: &Evidence, lines: &[Line], confidence: f64) -> Result<(Object, Text), Verdict> {
+fn scope(evidence: &Evidence, lines: &[&Line], confidence: f64) -> Result<(Object, Text), Verdict> {
     let run = evidence.run();
     let mut runs = Object::new();
     let mut each = Vec::new();
@@ -427,16 +429,22 @@ impl Family for Figure {
         drop(status);
         let status = recorded(scenario, evidence)?;
         let entries = held(&status, "profiles");
-        let mut lines = Vec::new();
+        // A weighted sweep list names a control more than once; each name's line is measured once.
+        let (mut measured_once, mut order) = (Vec::new(), Vec::with_capacity(controls.len()));
+        let mut places: BTreeMap<&str, usize> = BTreeMap::new();
         for name in &controls {
-            lines.push(measured(
-                row,
-                name,
-                member(entries, name),
-                rule,
-                confidence,
-            )?);
+            let place = match places.get(name.as_str()) {
+                Some(place) => *place,
+                None => {
+                    let line = measured(row, name, member(entries, name), rule, confidence)?;
+                    measured_once.push(line);
+                    places.insert(name, measured_once.len() - 1);
+                    measured_once.len() - 1
+                }
+            };
+            order.push(place);
         }
+        let lines: Vec<&Line> = order.iter().map(|place| &measured_once[*place]).collect();
         records::totals(&status)?;
         let flags = records::flags(&status);
         let flagged = listed(
@@ -445,7 +453,11 @@ impl Family for Figure {
                 .map(|flag| Text::from(*flag))
                 .collect::<Vec<_>>(),
         );
-        let missed: Vec<&Line> = lines.iter().filter(|line| line.missed > 0).collect();
+        let missed: Vec<&Line> = lines
+            .iter()
+            .copied()
+            .filter(|line| line.missed > 0)
+            .collect();
         if let Some(first) = missed.first() {
             let carried = held(&status, "alarm");
             let stands = match code == 1 && flags == ["alarm"] {
@@ -490,11 +502,11 @@ impl Family for Figure {
             return Err(Verdict::new(INVALID, detail));
         }
         let uncaught = |line: &&Line| line.caught == 0 && need <= line.eligible;
-        let mut unfound: Vec<&Line> = lines.iter().filter(uncaught).collect();
+        let mut unfound: Vec<&Line> = lines.iter().copied().filter(uncaught).collect();
         if !evidence.live() {
             let label = evidence.defect();
             let names = |line: &&Line| label.starts_with(&text!(line.control, "-"));
-            let chosen: Vec<&Line> = lines.iter().filter(names).collect();
+            let chosen: Vec<&Line> = lines.iter().copied().filter(names).collect();
             let [chosen] = chosen.as_slice() else {
                 let tail = " begins with the name of no one control of the scenario, so it names no control \
                             its build leaves uncaught";
@@ -531,7 +543,7 @@ impl Family for Figure {
         self.measured.insert("scope", Value::Object(found));
         self.measured.insert(
             "figure",
-            Value::Array(lines.iter().map(Line::value).collect()),
+            Value::Array(lines.iter().map(|line| line.value()).collect()),
         );
         self.measured
             .insert("figure_rounding", Value::String(Text::from(ROUNDING)));
