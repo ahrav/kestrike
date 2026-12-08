@@ -91,7 +91,12 @@ type Edit = (&'static str, &'static str);
 
 type Setting = (&'static str, &'static str);
 
-type Broken = (&'static str, &'static str, &'static [Setting], &'static [Edit]);
+type Broken = (
+    &'static str,
+    &'static str,
+    &'static [Setting],
+    &'static [Edit],
+);
 
 const BROKEN: [Broken; 4] = [
     (
