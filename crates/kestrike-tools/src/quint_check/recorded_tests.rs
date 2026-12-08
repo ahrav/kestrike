@@ -1,9 +1,13 @@
 //! Model blob lists and row arrays require a complete recording header: the commit and the blob as whole
 //! Git object ids and the interpreter and the command as text.
+//!
+//! A family's recording names the blob of its module `quint/<family>_check.py`. For a family of
+//! [`RUN_TABLE`], the tests compare that blob with the frozen module's blob, which
+//! `sweep_recorded.json` records, and read the family's model alone from the tree.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 
@@ -11,16 +15,24 @@ use super::case_tests::{array, fields, object, text};
 use super::dispatch::DETECT_WITNESS_REPLAY;
 use super::names_tests;
 use super::{
-    Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, Refusal, Traces, forms,
+    Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, RUN_TABLE, Refusal, Traces,
+    forms,
 };
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
-fn checked_head(doc: &json::Object) -> Result<(&json::Object, &str), String> {
-    let Some(Value::Object(head)) = doc.get("recorded") else {
-        return Err("missing recorded head".into());
+#[cfg(target_os = "linux")]
+#[path = "run_recorded_tests.rs"]
+mod run_recorded_tests;
+
+fn checked_head<'a>(
+    doc: &'a json::Object,
+    name: &str,
+) -> Result<(&'a json::Object, &'a str), String> {
+    let Some(Value::Object(head)) = doc.get(name) else {
+        return Err(format!("missing {name} head"));
     };
     let field = |key| {
         if let Some(Value::String(text)) = head.get(key)
@@ -49,7 +61,7 @@ pub(super) fn rows(document: &str, member: &str) -> Result<Vec<Value>, String> {
     let Value::Object(mut doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
         return Err("the recording must be an object".into());
     };
-    checked_head(&doc)?;
+    checked_head(&doc, "recorded")?;
     match doc.remove(member) {
         Some(Value::Array(rows)) => Ok(rows),
         _ => Err(format!("{member} must be a row array")),
@@ -60,7 +72,7 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
     let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
         return Err("the recording must be an object".into());
     };
-    let (head, _) = checked_head(&doc)?;
+    let (head, _) = checked_head(&doc, "recorded")?;
     let Some(Value::Object(blobs)) = head.get("blobs") else {
         return Err("recorded.blobs must be an object".into());
     };
@@ -297,8 +309,21 @@ fn tree() -> std::path::PathBuf {
     top().join("quint")
 }
 
-/// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs.
-/// Before reading either file, `model_matches` checks that `pairs` names exactly
+/// The blob a recording's family module is held to: the frozen module's blob for a family of
+/// [`RUN_TABLE`], with no read, and the blob of the module `read` gives for every other family.
+fn module_blob(
+    name: &str,
+    path: &str,
+    read: impl Fn(&str) -> Result<Vec<u8>, String>,
+) -> Result<String, String> {
+    if RUN_TABLE.contains(&name) {
+        return Ok(super::sweep_tests::frozen_blob(path).to_owned());
+    }
+    Ok(blob_id::<sha1::Sha1>(&read(path)?))
+}
+
+/// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs
+/// from [`module_blob`]. Before reading a file, `model_matches` checks that `pairs` names exactly
 /// `quint/<name>.qnt` and `quint/<name>_check.py`.
 fn model_matches(
     pairs: &[(String, String)],
@@ -313,10 +338,12 @@ fn model_matches(
     }
     let mut same = false;
     for (path, id) in pairs {
-        let found = blob_id::<sha1::Sha1>(&read(path)?);
         if *path == model_path {
-            same = found == *id;
-        } else if found != *id {
+            same = blob_id::<sha1::Sha1>(&read(path)?) == *id;
+            continue;
+        }
+        let found = module_blob(name, path, &read)?;
+        if found != *id {
             return Err(format!("{path} is blob {found}, recorded {id}"));
         }
     }
@@ -470,6 +497,100 @@ pub(super) fn family(document: &str, name: &str) -> Result<Compared, String> {
         println!("{notice}");
     }
     Ok(compared)
+}
+
+#[test]
+fn the_family_inputs_and_argv_refuse_each_recorded_probe() {
+    let families = [
+        ("allowance", include_str!("allowance_recorded.json")),
+        ("board", include_str!("board_recorded.json")),
+        ("burst", include_str!("burst_recorded.json")),
+        ("capture", include_str!("capture_recorded.json")),
+        ("claims", include_str!("claims_recorded.json")),
+        ("custody", include_str!("custody_recorded.json")),
+        ("episode", include_str!("episode_recorded.json")),
+        ("escrow", include_str!("escrow_recorded.json")),
+        ("gate", include_str!("gate_recorded.json")),
+        ("grace", include_str!("grace_recorded.json")),
+        ("identity", include_str!("identity_recorded.json")),
+        ("lookup", include_str!("lookup_recorded.json")),
+        ("marklog", include_str!("marklog_recorded.json")),
+        ("mempool", include_str!("mempool_recorded.json")),
+        ("parked", include_str!("parked_recorded.json")),
+        ("reclaim", include_str!("reclaim_recorded.json")),
+        ("register", include_str!("register_recorded.json")),
+        ("report", include_str!("report_recorded.json")),
+        ("saturation", include_str!("saturation_recorded.json")),
+        ("settle", include_str!("settle_recorded.json")),
+        ("watchdog", include_str!("watchdog_recorded.json")),
+        ("watermark", include_str!("watermark_recorded.json")),
+        ("window", include_str!("window_recorded.json")),
+    ];
+    for (family, document) in families {
+        let parsed = json::parse_unique(document).unwrap();
+        let (head, blob) = checked_head(object(&parsed), "refusals_recorded").unwrap();
+        assert_eq!(blob, super::sweep_tests::frozen_blob("quint/check.py"));
+        let recorded = object(head.get("blobs").unwrap());
+        for path in [
+            format!("quint/{family}_check.py"),
+            format!("quint/{family}.qnt"),
+        ] {
+            assert_eq!(
+                text(recorded.get(&path).unwrap()),
+                super::sweep_tests::frozen_blob(&path),
+                "{path}"
+            );
+        }
+        let probes = array(member(&parsed, "refusals").unwrap());
+        assert_eq!(
+            probes.len(),
+            if family == "saturation" { 10 } else { 8 },
+            "{family}"
+        );
+        for (index, row) in probes.iter().enumerate() {
+            assert!(
+                !probes[..index].contains(row),
+                "{family}: duplicate {row:?}"
+            );
+            let get = |key| member(row, key).unwrap();
+            let recorded = get("case");
+            assert!(sixteen_fields(recorded), "{family}: {recorded:?}");
+            let case = Case::try_from(fields(recorded)).unwrap();
+            assert_eq!(case.fields().family, family);
+            let scratch = Scratch::new("quint-family-refusal");
+            let model = get("model");
+            let refusal = match text(get("arm")) {
+                "inputs" => {
+                    if model != &Value::Null {
+                        let path = scratch.0.join(format!("{family}.qnt"));
+                        File::create_new(path)
+                            .unwrap()
+                            .write_all(text(model).as_bytes())
+                            .unwrap();
+                    }
+                    DISPATCH.inputs(&case, &scratch.0).unwrap_err()
+                }
+                "argv" => {
+                    assert_eq!(model, &Value::Null);
+                    DISPATCH
+                        .command(
+                            &case,
+                            OsStr::new("quint"),
+                            Path::new("/evidence"),
+                            Some(9999),
+                            None,
+                        )
+                        .unwrap_err()
+                }
+                arm => panic!("{family}: unknown recorded arm {arm}"),
+            };
+            assert_eq!(
+                refusal.to_string(),
+                text(get("refusal")),
+                "{family}: probe {index}"
+            );
+        }
+    }
 }
 
 fn replaced_at(document: &str, key: &str, digit: &str) -> String {
@@ -642,7 +763,8 @@ fn controlled(
                 let wanted = if refusal.starts_with(&module) {
                     let pairs = blobs(&changed).unwrap();
                     let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
-                    let found = blob_id::<sha1::Sha1>(&fs::read(top.join(&module)).unwrap());
+                    let read = |path: &str| fs::read(top.join(path)).map_err(|e| e.to_string());
+                    let found = module_blob(name, &module, read).unwrap();
                     format!("{module} is blob {found}, recorded {id}")
                 } else {
                     refusal.clone()
@@ -800,6 +922,49 @@ fn each_recipe_mutant_that_declares_an_earlier_trace_declares_a_state_inside_its
 }
 
 #[test]
+fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
+    let documents = [
+        ("burst", include_str!("burst_recorded.json"), 33),
+        ("gate", include_str!("gate_recorded.json"), 39),
+        ("grace", include_str!("grace_recorded.json"), 36),
+        ("lookup", include_str!("lookup_recorded.json"), 35),
+    ];
+    let dir = Scratch::new("retired-module");
+    let quint = dir.0.join("quint");
+    fs::create_dir(&quint).unwrap();
+    let witnessed = DISPATCH
+        .0
+        .iter()
+        .filter_map(|(_, f)| f.module.witness_model);
+    let own = documents.map(|(name, ..)| format!("{name}.qnt"));
+    let mut models: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
+    models.sort_unstable();
+    models.dedup();
+    for file in models {
+        fs::copy(tree().join(file), quint.join(file)).unwrap();
+    }
+    for (name, document, rows) in documents {
+        assert!(RUN_TABLE.contains(&name), "{name}");
+        let module = format!("quint/{name}_check.py");
+        assert!(!dir.0.join(&module).exists(), "{module}");
+        assert_eq!(
+            compare(document, name, &dir.0).unwrap().rows,
+            rows,
+            "{name}"
+        );
+        let frozen = super::sweep_tests::frozen_blob(&module);
+        let other = flipped(document, &format!("\"{module}\": \""));
+        let pairs = blobs(&other).unwrap();
+        let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
+        assert_ne!(id, frozen, "{name}");
+        assert_eq!(
+            compare(&other, name, &dir.0).unwrap_err(),
+            format!("{module} is blob {frozen}, recorded {id}")
+        );
+    }
+}
+
+#[test]
 fn a_drifted_model_passes_over_the_mutations_whose_targets_it_lacks() {
     let dir = Scratch::new("drifted-model");
     let quint = dir.0.join("quint");
@@ -808,7 +973,7 @@ fn a_drifted_model_passes_over_the_mutations_whose_targets_it_lacks() {
         .0
         .iter()
         .filter_map(|(_, f)| f.module.witness_model);
-    for file in ["check.py", "burst_check.py"].into_iter().chain(models) {
+    for file in models {
         fs::copy(tree().join(file), quint.join(file)).unwrap();
     }
     let document = include_str!("burst_recorded.json");
