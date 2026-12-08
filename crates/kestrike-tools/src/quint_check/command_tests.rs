@@ -17,10 +17,8 @@ use crate::process::Held;
 use crate::quint_check::case_tests::{array, object, text, texts};
 use crate::quint_check::dispatch::Module;
 use crate::quint_check::{CaseFields, Family, InputTexts, Refusal, Traces, recorded_tests};
-use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("command_recorded.json");
-const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
 const MODEL: &str = "made.qnt";
 const USAGE: &str =
     "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--case SELECTED] [--output OUTPUT]";
@@ -42,9 +40,8 @@ fn reading() -> SystemTime {
     UNIX_EPOCH + Duration::new(READING.0, READING.1)
 }
 
-static ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| {
-    recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(SCRIPT), "rows").unwrap()
-});
+static ROWS: LazyLock<Vec<Value>> =
+    LazyLock::new(|| recorded_tests::rows(DOCUMENT, "rows").unwrap());
 static RANDOM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("kestrike-quint-[a-z0-9_]{8}").unwrap());
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
@@ -449,11 +446,15 @@ fn the_head_names_the_runner_and_each_file_it_loads() {
 }
 
 #[test]
-fn a_runner_of_another_blob_refuses_the_rows() {
-    let mut edited = SCRIPT.to_vec();
-    edited.push(b'\n');
-    let refused = recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(&edited), "rows");
-    assert!(refused.unwrap_err().starts_with("recorded.blob is "));
+fn the_rows_hold_the_recording_to_its_own_head() {
+    assert!(recorded_tests::rows(DOCUMENT, "rows").is_ok());
+    let recorded = "\"blob\": \"8747df080ea10438b2836b802fe1524cc37038d0\"";
+    assert_eq!(DOCUMENT.matches(recorded).count(), 1);
+    let short = DOCUMENT.replace(recorded, "\"blob\": \"8747df080ea1\"");
+    assert_eq!(
+        recorded_tests::rows(&short, "rows").unwrap_err(),
+        "recorded.blob must be a Git object id"
+    );
 }
 
 const OPTION_TABLE: &[&str] = &[

@@ -137,8 +137,7 @@ class JudgeQuint(unittest.TestCase):
                       "install": {"sha256": EXPECTED["quint"]["install"], "files": 4678}},
             "models": dict(MODEL_DIGESTS),
         }
-        self.argv = ["/usr/bin/python3", "quint/check.py", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
-                     "--output", str(self.evidence / "quint")]
+        self.argv = ["bash", "scripts/tool.sh", "quint-check", "--quint", QUINT, "--workers", str(EXPECTED["workers"]), "--output", str(self.evidence / "quint")]
         self.results = {name: self.result(case) for name, case in CASES.items()}
         self.exit = 0
         self.runtime = f'openjdk version "{EXPECTED["java"]["version"]}" 2026-08-18 LTS\n'
@@ -996,7 +995,7 @@ def shard_artifact(producer, artifact, index, names, run, revision):
     (producer / "quint.txt").write_text("".join(f"PASS {name}\n" for name in names))
     (producer / "quint.exit").write_text("0\n")
     (producer / "quint.argv").write_text("\n".join(
-        ["python3", "quint/check.py", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
+        ["bash", "scripts/tool.sh", "quint-check", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
          "--output", str(producer / "quint"), *(arg for name in names for arg in ("--case", name))]) + "\n")
     producer.rename(artifact)
 
