@@ -662,6 +662,16 @@ fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_tex
         row_holds(&case, &wrong(&row, "case.qnt"), &changed.0, false),
         Err("stray: case.qnt differs from its recorded digest".into())
     );
+    let full = r#"{"mutations": [["def used(): int = 1", "def used(): int = 2"]],
+        "settings": {"CAP": "4", "BOUND": "2"}, "recipe": ["init", "step"], "extra": "  val other = used()\n"}"#;
+    let full = stray(&json::parse_unique(full).unwrap());
+    let full_row = digests(&DISPATCH.inputs(&full, &recorded.0).unwrap());
+    assert_ne!(full_row[1], row[1]);
+    assert_eq!(row_holds(&full, &full_row, &changed.0, false), Ok(()));
+    assert_eq!(
+        row_holds(&full, &row, &changed.0, false),
+        Err("stray: case.qnt differs from its recorded digest".into())
+    );
     let unsplit = MADE.replace("  val safety", "  nondet h = 1\n  val safety");
     let unsplit = made_source("standbys-held-unsplit", &unsplit);
     assert_eq!(

@@ -738,6 +738,16 @@ fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_tex
         row_holds(&case, &row, &changed.0, true),
         Err("stray: mutation target is not unique".into())
     );
+    let full = r#"{"mutations": [["def used(): int = 1", "def used(): int = 2"]], "settings": {"BOUND": "2"},
+        "recipe": ["init", "step"], "extra": "  val other = used()\n"}"#;
+    let full = stray(&crate::json::parse_unique(full).unwrap(), "tenure");
+    let full_row = digests(&DISPATCH.inputs(&full, &recorded.0).unwrap());
+    assert_ne!(full_row[1], row[1]);
+    assert_eq!(row_holds(&full, &full_row, &changed.0, false), Ok(()));
+    assert_eq!(
+        row_holds(&full, &row, &changed.0, false),
+        Err("stray: case.qnt differs from its recorded digest".into())
+    );
 }
 
 #[test]
