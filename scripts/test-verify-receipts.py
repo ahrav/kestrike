@@ -4710,6 +4710,18 @@ class Aggregate(unittest.TestCase):
         (path := self.lanes / "evidence-barriers-7-1" / "report.json").write_text(json.dumps({**(report := read_json(path)), "identity": {**report["identity"], "ci": {**report["identity"]["ci"], "GITHUB_RUN_ATTEMPT": "9"}}}))
         self.assertEqual(self.verdict("schedule")[::2], (True, [{"lane": "evidence-barriers-7-1", "attempt": "9"}]))
 
+    def test_an_unselected_barrier_report_whose_ci_is_no_object_is_refused_beside_healthy_lanes(self):
+        self.fast()
+        self.heavy("scheduled")
+        self.barriers()
+        path = self.lanes / "evidence-barriers-7-1"
+        for ci, read in (("7", {"refused": "the receipt's ci is str, not dict"}), (None, {"receipt": {"job": "barriers", "module": None, "ci": {}}, "refusals": None})):
+            (path / "report.json").write_text(json.dumps({**(report := read_json(path / "report.json")), "identity": {**report["identity"], "ci": ci}}))
+            self.assertEqual(verify.ingest(path, expected("1"), False), read)
+        (path / "report.json").write_text(json.dumps({**report, "identity": {**report["identity"], "ci": "7"}}))
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((complete, lanes["workspace"]["complete"], lanes["barriers"].get("pending")), (True, True, True))
+
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
             with self.subTest(event=event):
