@@ -56,6 +56,7 @@ struct Run {
     receipt: Option<Vec<u8>>,
     probed: bool,
     kept: bool,
+    top: PathBuf,
     places: Places,
     _scratch: Scratch,
 }
@@ -112,12 +113,6 @@ fn placed(row: &Object, parent: Option<&Path>) -> Option<(Scratch, PathBuf, Plac
         |parent| Scratch::under(parent, "genmc-judgment"),
     );
     let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
-    assert!(
-        separable(&top),
-        "the scratch top {} holds a ':', which splits a PATH entry; set TMPDIR to a directory whose path \
-         holds none",
-        top.display()
-    );
     let places = Places::new(&top);
     let mut denied = true;
     for (name, spec) in files(row) {
@@ -239,6 +234,7 @@ fn entered(row: &Object, parent: Option<&Path>) -> Option<Run> {
         receipt: written(&evidence.join("receipt.json")),
         probed: top.join("started").exists(),
         kept,
+        top,
         places,
         _scratch: scratch,
     })
@@ -491,7 +487,7 @@ fn replay(row: &Object, parent: Option<&Path>) -> Replayed {
                     == (recorded.report.as_ref(), recorded.receipt.as_ref())
         }
         Some("w") => reworded(&entry, &recorded, &kept("kept")),
-        Some("v" | "x") => {
+        Some("n" | "v" | "x") => {
             let stated = members(at(row, "entry"));
             let stated = self::recorded(stated, stated.get("inputs").map(members), places);
             entry == stated && entry != recorded
@@ -511,6 +507,12 @@ fn replay(row: &Object, parent: Option<&Path>) -> Replayed {
     if held && line && probed && run.kept {
         Replayed::Held
     } else {
+        assert!(
+            separable(&run.top),
+            "the scratch top {} holds a ':', which splits a PATH entry, and the row {name} fails under \
+             it; set TMPDIR to a directory whose path holds none",
+            run.top.display()
+        );
         Replayed::Failed(format!("{name}: {}", json::line(&formed(&run))))
     }
 }
@@ -643,8 +645,9 @@ fn the_entry_holds_every_composed_row() {
 }
 
 /// `CENSUS` gives the count of rows of each stated difference; `-` counts the rows with none.
-const CENSUS: [(&str, usize); 8] = [
-    ("-", 151),
+const CENSUS: [(&str, usize); 9] = [
+    ("-", 153),
+    ("n", 1),
     ("o", 8),
     ("p", 5),
     ("t", 5),
@@ -1023,7 +1026,7 @@ fn complete_matching_runs_credit_every_case_of_the_checkouts_own_top() {
          'binary: rustc' 'commit-hash: {commit}' 'release: {release}' 'LLVM version: {llvm}'\n"
     );
     fs::remove_file(&compiler).expect("the placed compiler is removed");
-    file_at(&compiler, reported.as_bytes(), 0o700);
+    crate::fixtures::tests::script(&compiler, &reported);
     let Some(Value::Object(rustc)) = record.get_mut("rustc") else {
         panic!("the record holds its rustc");
     };
@@ -1297,13 +1300,18 @@ fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
 }
 
 #[test]
-fn a_judgment_top_with_a_colon_is_refused_before_it_is_entered() {
+fn a_judgment_top_with_a_colon_names_the_colon_where_a_row_fails_and_runs_a_row_that_reads_no_path()
+{
     let scratch = Scratch::new("genmc-judgment-colon");
     let parent = scratch.0.join("a:b");
     DirBuilder::new()
         .mode(0o700)
         .create(&parent)
         .expect("the parent is made");
+    assert!(matches!(
+        replay(row("production-binding-weakened"), Some(&parent)),
+        Replayed::Held
+    ));
     let replayed = std::panic::catch_unwind(|| {
         matches!(replay(row("credited"), Some(&parent)), Replayed::Held)
     });
@@ -1476,37 +1484,122 @@ fn a_positive_case_s_graph_is_never_read_and_a_violation_s_is_released() {
 }
 
 #[test]
+fn a_judgment_releases_the_bytes_of_a_case_output_that_is_a_fifo() {
+    let row = row("credited");
+    let (_scratch, top, places) = placed(row, None).expect("the credited row binds this process");
+    let environ = environ_of(row, &places);
+    let (toolchain, evidence) = (top.join("toolchain"), top.join("evidence"));
+    let output = evidence.join("genmc-sb_sc.txt");
+    let bytes = fs::read(&output).expect("the output reads");
+    fs::remove_file(&output).expect("the output is removed");
+    fifo_at(&output);
+    let lane = Lane {
+        top: &top,
+        profile: "pr".as_ref(),
+        toolchain: toolchain.as_os_str(),
+        evidence: evidence.as_os_str(),
+        environ: &environ,
+        site: crate::genmc::evidence::Site::Lane,
+    };
+    let found = Evidence::new(lane.evidence).expect("the evidence lists");
+    let writer = Fed::new(&output, bytes);
+    let ended = derive(&lane, &found);
+    writer.ended();
+    let ended = ended.expect("the judgment ends");
+    assert_eq!(ended.code, 0, "{:?}", ended.reason);
+    assert_eq!(bytes_state(&found, "genmc-sb_sc.txt"), "released");
+    assert_eq!(bytes_state(&found, "pins.txt"), "read");
+}
+
+#[test]
+fn an_entry_that_a_later_case_leads_to_stays_held_across_the_cases_between() {
+    let scratch = Scratch::new("genmc-judgment-midpoint");
+    let evidence = private_directory(&scratch, "evidence");
+    for name in ["a", "b"] {
+        file_at(
+            &evidence.join(format!("genmc-{name}.txt")),
+            name.as_bytes(),
+            0o600,
+        );
+    }
+    fs::hard_link(evidence.join("genmc-a.txt"), evidence.join("genmc-c.txt"))
+        .expect("the hard link is made");
+    let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
+    let last = found.schedule(&[Some("a"), Some("b"), Some("c")]);
+    let states = |found: &Evidence| {
+        ["a", "b", "c"].map(|name| bytes_state(found, &format!("genmc-{name}.txt")))
+    };
+    found.strict("genmc-a.txt").expect("the output reads");
+    found.judged(&last, 0, "a");
+    assert_eq!(states(&found), ["read", "unread", "read"]);
+    found.strict("genmc-b.txt").expect("the output reads");
+    found.judged(&last, 1, "b");
+    assert_eq!(states(&found), ["read", "released", "read"]);
+    assert_eq!(found.strict("genmc-c.txt").expect("the alias reads"), "a");
+    found.judged(&last, 2, "c");
+    assert_eq!(states(&found), ["released", "released", "released"]);
+}
+
+/// `fifo_at` makes a FIFO of mode 0600 at `path`.
+fn fifo_at(path: &Path) {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that lives across the call, which reads it alone.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+}
+
+/// `Fed` writes its bytes into a FIFO once, on a thread that opens the FIFO for writing.
+struct Fed {
+    fifo: PathBuf,
+    writer: std::thread::JoinHandle<()>,
+}
+
+impl Fed {
+    fn new(fifo: &Path, bytes: Vec<u8>) -> Self {
+        let path = fifo.to_owned();
+        let writer = std::thread::spawn(move || {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .expect("the FIFO opens for writing");
+            std::io::Write::write_all(&mut file, &bytes).expect("the FIFO is written");
+        });
+        Self {
+            fifo: fifo.to_owned(),
+            writer,
+        }
+    }
+
+    /// `ended` opens the FIFO for reading without blocking, which lets a writer that no reader met
+    /// open and write, and then waits for the writer.
+    fn ended(self) {
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&self.fifo)
+            .expect("the FIFO opens for reading");
+        self.writer.join().expect("the writer ends");
+        drop(opened);
+    }
+}
+
+#[test]
 fn release_drops_the_bytes_of_a_fifo_and_a_later_read_is_refused() {
     let scratch = Scratch::new("genmc-judgment-fifo");
     let evidence = private_directory(&scratch, "evidence");
     let fifo = evidence.join("genmc-a.txt");
-    let made = Command::new("/usr/bin/mkfifo")
-        .arg("-m")
-        .arg("600")
-        .arg(&fifo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("mkfifo starts");
-    assert!(made.status.success(), "{made:?}");
+    fifo_at(&fifo);
     let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
-    let writer = {
-        let fifo = fifo.clone();
-        std::thread::spawn(move || {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .open(&fifo)
-                .expect("the FIFO opens for writing");
-            std::io::Write::write_all(&mut file, b"once\n").expect("the FIFO is written");
-        })
-    };
+    let writer = Fed::new(&fifo, b"once\n".to_vec());
     let read = found.with_bytes("genmc-a.txt", <[u8]>::to_vec);
-    writer.join().expect("the writer ends");
+    writer.ended();
     assert_eq!(read.expect("the FIFO reads"), b"once\n");
     found.release("genmc-a.txt");
     assert_eq!(bytes_state(&found, "genmc-a.txt"), "released");
-    match found.with_bytes("genmc-a.txt", <[u8]>::to_vec) {
+    let again = Fed::new(&fifo, b"again\n".to_vec());
+    let read = found.with_bytes("genmc-a.txt", <[u8]>::to_vec);
+    again.ended();
+    match read {
         Err(Error::Refusal(refusal)) => assert_eq!(
             refusal.reason(),
             "genmc-a.txt was read after the judgment released its bytes"
@@ -1581,6 +1674,22 @@ fn hard_links_and_inner_links_share_one_read_and_a_name_keeps_its_first_entry() 
         found.digest("genmc-b.link").expect("the digest"),
         hexdigest(b"first\n")
     );
+    let unread = private_directory(&scratch, "unread");
+    file_at(&unread.join("genmc-b1"), b"first\n", 0o600);
+    file_at(&unread.join("genmc-b2"), b"second\n", 0o600);
+    std::os::unix::fs::symlink("genmc-b1", unread.join("genmc-b.link")).expect("the link is made");
+    let found = Evidence::new(unread.as_os_str()).expect("the evidence lists");
+    assert_eq!(found.strict("genmc-b1").expect("the file reads"), "first\n");
+    fs::remove_file(unread.join("genmc-b.link")).expect("the link is removed");
+    std::os::unix::fs::symlink("genmc-b2", unread.join("genmc-b.link")).expect("the link is made");
+    assert_eq!(
+        found.strict("genmc-b.link").expect("the link reads"),
+        "first\n"
+    );
+    assert_eq!(
+        found.digest("genmc-b.link").expect("the digest"),
+        hexdigest(b"first\n")
+    );
 }
 
 #[test]
@@ -1619,6 +1728,33 @@ fn the_provisioned_record_shares_the_read_of_the_evidence_entry_it_leads_to() {
         hexdigest(b"{\"b\": 1}\n")
     );
     assert!(found.provisioned(&toolchain.join("other.json")).is_none());
+}
+
+#[test]
+fn two_names_of_one_fifo_are_each_read_on_their_own() {
+    let scratch = Scratch::new("genmc-judgment-fifo-names");
+    let evidence = private_directory(&scratch, "evidence");
+    fifo_at(&evidence.join("genmc-a.exit"));
+    fs::hard_link(evidence.join("genmc-a.exit"), evidence.join("genmc-b.exit"))
+        .expect("the hard link is made");
+    let found = Evidence::new(evidence.as_os_str()).expect("the evidence lists");
+    let mut read = Vec::new();
+    for (name, bytes) in [("genmc-a.exit", "0\n"), ("genmc-b.exit", "42\n")] {
+        let writer = Fed::new(&evidence.join(name), bytes.as_bytes().to_vec());
+        read.push(found.strict(name));
+        writer.ended();
+    }
+    let read: Vec<String> = read
+        .into_iter()
+        .map(|read| read.expect("the FIFO reads"))
+        .collect();
+    assert_eq!(read, ["0\n", "42\n"]);
+    for name in ["genmc-a.exit", "genmc-b.exit"] {
+        assert!(
+            !found.is_file(name).expect("the entry is looked up"),
+            "{name}"
+        );
+    }
 }
 
 #[test]

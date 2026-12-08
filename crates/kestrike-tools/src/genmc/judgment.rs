@@ -151,7 +151,9 @@ fn again(error: &io::Error) -> io::Error {
 }
 
 /// With `Some(base)`, `looked` checks [`escapes`] against the canonical evidence directory before it
-/// calls [`status`]; with `None`, it calls `status` directly.
+/// calls [`status`]; with `None`, it calls `status` directly. A regular file is keyed by its device and
+/// inode, so two names of one file share one read, and every other entry by its path, so that each
+/// name of a FIFO, a socket or a device is opened on its own.
 fn looked(path: &Path, base: Option<&Path>) -> (Key, Found) {
     let own = || Key::Path(path.to_owned());
     if base.is_some_and(|base| escapes(base, path)) {
@@ -160,17 +162,12 @@ fn looked(path: &Path, base: Option<&Path>) -> (Key, Found) {
     match status(path) {
         Err(error) => (own(), Found::Unknown(error.into_error())),
         Ok(None) => (own(), Found::Absent),
-        Ok(Some(found)) => {
-            let key = Key::Inode(found.dev(), found.ino());
-            let found = if found.is_dir() {
-                Found::Directory
-            } else if found.is_file() {
-                Found::File(found.len(), Bytes::Unread)
-            } else {
-                Found::Special(Bytes::Unread)
-            };
-            (key, found)
-        }
+        Ok(Some(found)) if found.is_file() => (
+            Key::Inode(found.dev(), found.ino()),
+            Found::File(found.len(), Bytes::Unread),
+        ),
+        Ok(Some(found)) if found.is_dir() => (own(), Found::Directory),
+        Ok(Some(_)) => (own(), Found::Special(Bytes::Unread)),
     }
 }
 
@@ -348,13 +345,18 @@ impl Evidence {
         )
     }
 
-    /// `exists` returns `false` for an absent entry and `Err(linked_out(name))` for
-    /// [`Found::Outside`], whatever the target.
+    /// `exists` returns `false` for an absent entry, the error of a failed lookup, and `true` for a
+    /// regular file, a directory and a special entry. For [`Found::Outside`] it returns
+    /// `Err(linked_out(name))` where the target is a regular file and `true` otherwise, so the refusal
+    /// of a FIFO, a socket or a device outside stays with its read.
     fn exists(&self, name: &str) -> Result<bool, Error> {
+        let path = self.path(name);
         self.read(name, |found| match found {
             Found::Absent => Ok(false),
             Found::Unknown(error) => Err(Error::Os(again(error))),
-            Found::Outside => Err(linked_out(name)),
+            Found::Outside if fs::metadata(&path).is_ok_and(|target| target.is_file()) => {
+                Err(linked_out(name))
+            }
             _ => Ok(true),
         })
     }
@@ -794,13 +796,27 @@ fn source_error(error: io::Error) -> Error {
     }
 }
 
+fn named_path(value: &Value, what: &str) -> Result<PathBuf, Error> {
+    crate::genmc::input::text(value, what)?
+        .to_os()
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::Value(format!("{what} holds a surrogate outside U+DC80 to U+DCFF")))
+}
+
 /// `declared_sources` returns the files of the package `declared` names with the production files its
-/// `#[path]` attributes include, then its transcribed files, each resolved and each once.
+/// `#[path]` attributes include, then its transcribed files, each resolved and each once. Each member
+/// names its path using [`Text::to_os`], which maps surrogate escapes to their original bytes.
+///
+/// # Errors
+///
+/// `declared_sources` returns [`Error::Value`] for a member whose text holds a surrogate outside
+/// U+DC80 to U+DCFF, the errors of [`member`] and [`listed`], and those of the walk and of each
+/// resolution.
 pub(super) fn declared_sources(top: &Path, declared: &Value) -> Result<Vec<PathBuf>, Error> {
-    let package = string(member(declared, "package")?, "the declared package")?;
+    let package = named_path(member(declared, "package")?, "the declared package")?;
     let mut sources = package_sources(&top.join(package), top).map_err(source_error)?;
     for path in listed(member(declared, "transcribed")?, "the transcribed files")?.iter() {
-        sources.push(top.join(string(path, "a transcribed file")?));
+        sources.push(top.join(named_path(path, "a transcribed file")?));
     }
     let mut unique: Vec<PathBuf> = Vec::new();
     for source in sources {
