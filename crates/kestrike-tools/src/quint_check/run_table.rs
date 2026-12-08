@@ -3,7 +3,10 @@
 //! that `run_case` runs.
 
 /// Each family of the run table, in name order.
-pub const RUN_TABLE: &[&str] = &["fill"];
+pub const RUN_TABLE: &[&str] = &[
+    "fill",
+    "put",
+];
 
 #[cfg(target_os = "linux")]
 pub(super) fn all_native(table: &[&str]) -> bool {
