@@ -9,6 +9,7 @@ mod controls;
 mod entry;
 mod evidence;
 mod fault;
+mod fuzz;
 mod gate;
 mod items;
 mod policy;
@@ -20,9 +21,11 @@ mod values;
 mod views;
 mod workspace;
 
+pub use completion::Completion;
 pub use controls::{control_gaps, control_runs};
 pub use entry::run;
 pub use fault::Fault;
+pub use fuzz::fuzz_completion;
 pub use items::{Item, Items, Kind};
 pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
 pub use shared::{
@@ -40,6 +43,8 @@ mod delivery_tests;
 mod entry_tests;
 #[cfg(test)]
 mod fault_tests;
+#[cfg(test)]
+mod fuzz_tests;
 #[cfg(test)]
 mod items_tests;
 #[cfg(test)]

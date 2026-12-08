@@ -52,9 +52,18 @@ pub(super) fn member<'a>(value: &'a Value, name: &str) -> Result<&'a Value, Faul
         .ok_or_else(|| Fault::new("KeyError", format!("'{name}'")))
 }
 
+/// `items` returns an array's elements, and no item for an empty object or an empty string,
+/// which Python iterates as nothing.
+///
+/// # Errors
+///
+/// `items` returns a `TypeError` fault for every other value, since a rule reads members of each
+/// item and an object's keys and a string's code points hold none.
 pub(super) fn items<'a>(value: &'a Value, what: &str) -> Result<&'a [Value], Fault> {
     match value {
         Value::Array(items) => Ok(items),
+        Value::Object(members) if members.is_empty() => Ok(&[]),
+        Value::String(text) if text.is_empty() => Ok(&[]),
         _ => Err(Fault::new(
             "TypeError",
             format!("{what} are a {}, no list", python::type_name(value)),
