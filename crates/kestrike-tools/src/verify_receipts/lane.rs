@@ -20,7 +20,7 @@ use super::fault::Fault;
 use super::items::{ATTRIBUTE, Items, Kind};
 use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled};
-use crate::control_text::{Input, Refusal, cfg_formula, cfg_truth, walk};
+use crate::control_text::{Declared, Input, Refusal, cfg_formula, cfg_truth, walk};
 use crate::json::Value;
 use crate::python;
 use crate::text::{Text, words};
@@ -290,6 +290,7 @@ pub struct LaneRoot<'a> {
     directory: &'a Path,
     source: &'a Path,
     scopes: RefCell<HashMap<Vec<String>, Read>>,
+    declared: RefCell<Declared>,
 }
 
 impl<'a> LaneRoot<'a> {
@@ -301,6 +302,7 @@ impl<'a> LaneRoot<'a> {
             directory,
             source,
             scopes: RefCell::new(HashMap::new()),
+            declared: RefCell::new(Declared::default()),
         }
     }
 
@@ -322,7 +324,7 @@ impl<'a> LaneRoot<'a> {
             self.directory.to_owned(),
             self.source.to_owned(),
         );
-        let texts = walk(first, names)?;
+        let texts = walk(first, names, &mut self.declared.borrow_mut())?;
         let distinct: HashSet<&str> = texts.iter().map(String::as_str).collect();
         let path = names.join("::");
         let read = match distinct.iter().next() {

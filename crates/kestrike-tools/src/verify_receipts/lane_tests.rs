@@ -356,6 +356,35 @@ fn a_witness_is_the_first_test_the_build_compiles_and_a_listing_names_each_once(
 }
 
 #[test]
+fn two_files_of_one_text_resolve_their_modules_under_their_own_directories() {
+    let scratch = Scratch::new("lane-shared-text");
+    for directory in ["left", "right"] {
+        std::fs::create_dir(scratch.0.join(directory)).unwrap();
+    }
+    written(
+        &scratch,
+        &[
+            ("left.rs", b"mod child;\n"),
+            ("right.rs", b"mod child;\n"),
+            ("left/child.rs", b"#[test]\nfn on_the_left() {}\n"),
+            (
+                "right/child.rs",
+                b"#![cfg(target_arch = \"aarch64\")]\n#[test]\nfn on_the_right() {}\n",
+            ),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new("mod left;\nmod right;\n", &scratch.0, &source);
+    let compiles = |test: &str| both(|arch| root.lane_compiles(test, arch, false));
+    assert_eq!(compiles("left::child::on_the_left"), (true, true));
+    assert_eq!(compiles("right::child::on_the_right"), (false, true));
+    let fault = root
+        .lane_compiles("right::child::on_the_left", Arch::Aarch64, false)
+        .unwrap_err();
+    assert!(no_scope(&fault), "{fault}");
+}
+
+#[test]
 fn a_module_file_the_walk_cannot_read_is_a_fault_of_neither_kind() {
     let scratch = Scratch::new("lane-faults");
     written(
