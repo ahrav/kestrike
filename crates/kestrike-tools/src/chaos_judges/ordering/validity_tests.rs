@@ -1,7 +1,7 @@
-use super::super::super::core::evidence_support::told;
-use super::super::super::core::{Family as _, HELD, INVALID};
-use super::super::sweep_support::{scenario, sweep};
+use super::super::sweep_support::{scenario, sweep, sweep_of};
 use super::Validity;
+use crate::chaos_judges::core::evidence_support::{merged, object, told};
+use crate::chaos_judges::core::{Family as _, HELD, INVALID, Section};
 use crate::json::Object;
 
 fn judged(record: &str, status: &str) -> (super::Code, String) {
@@ -47,10 +47,8 @@ fn each_control_has_the_row_s_runs_a_replay_no_suspect_and_a_delivered_link_faul
     let short = Validity
         .decide(&Object::new(), &scenario(), &mut evidence)
         .expect_err("under the minimum");
-    assert_eq!(
-        told(&short).1,
-        "minimum unmet: order-2 has 1 runs, and the row requires 2"
-    );
+    let sentence = "minimum unmet: order-2 has 1 runs, and the row requires 2";
+    assert_eq!(told(&short), (INVALID, sentence.to_owned()));
     let replay = refused(r#"{"profiles": {"order-1": {"replays": 0}}}"#);
     assert_eq!(
         replay,
@@ -76,6 +74,82 @@ fn each_control_has_the_row_s_runs_a_replay_no_suspect_and_a_delivered_link_faul
         floor,
         "control order-1 records faults_delivered as None, which is no count"
     );
+}
+
+#[test]
+fn a_control_with_the_row_s_minimum_of_runs_and_no_caught_run_is_valid() {
+    let status = r#"{"profiles": {"order-2": {"caught": 0, "caught_rules": null, "faults_delivered": 1,
+            "uncredited": {"unsuccessful: the control's plant took no effect": 8}}},
+        "controls": {"caught": 4, "no_effect": 13}}"#;
+    let judged = |floor: u64| {
+        let floor = format!(r#"{{"load_delivery": {{"min_runs_per_profile": {floor}}}}}"#);
+        let row = merged(&scenario(), &object(&floor));
+        let (_run, mut evidence) = sweep_of(&row, ["{}", status, ""], [10, 8], ("", "{}"));
+        match Validity.decide(&Object::new(), &row, &mut evidence) {
+            Ok((code, detail)) => (code, detail.to_string()),
+            Err(verdict) => told(&verdict),
+        }
+    };
+    let detail = "valid: order-1 10 runs of 8 required, 1 replays, 3 link faults; order-2 8 runs of 8 required, \
+                  1 replays, 1 link faults";
+    assert_eq!(judged(8), (HELD, detail.to_owned()));
+    let sentence = "minimum unmet: order-2 has 8 runs, and the row requires 9";
+    assert_eq!(judged(9), (INVALID, sentence.to_owned()));
+}
+
+#[test]
+fn a_record_that_an_ordering_check_refuses_makes_the_run_invalid() {
+    let class = judged(r#"{"listing": {"order-1": {"class": "cluster"}}}"#, "{}");
+    let sentence = "run.json's listing does not list order-1 as a control: {'class': 'cluster', 'cluster': True, 'fails': None}";
+    assert_eq!(class, (INVALID, sentence.to_owned()));
+    let length = r#"{"profiles": {"order-2": {"runs": 7,
+            "uncredited": {"unsuccessful: the control's plant took no effect": 6}}},
+        "controls": {"runs": 17, "no_effect": 11}}"#;
+    let sentence = "scope: the status counts 7 runs of order-2, and its run range holds 8";
+    assert_eq!(judged("{}", length), (INVALID, sentence.to_owned()));
+    let split = judged("{}", r#"{"controls": {"no_effect": 13, "other": 0}}"#);
+    let sentence = "the status's controls count 0 missed, 13 with no effect and 0 under other endings, and its \
+                    entries marked as controls hold 0 missed, 12 with no effect and 1 under other endings";
+    assert_eq!(split, (INVALID, sentence.to_owned()));
+}
+
+#[test]
+fn a_status_given_by_an_enclosing_judgement_is_the_one_judged_and_stays_given() {
+    let (_run, mut evidence) = sweep("{}", "{}", "");
+    let read = evidence.status().expect("the status reads");
+    let record = evidence.run().clone();
+    let mut given = |changes: &str| {
+        let given = merged(&read, &object(changes));
+        let inside = evidence.judged_as(record.clone(), Some(given.clone()), |evidence| {
+            let decided = Validity
+                .decide(&Object::new(), &scenario(), evidence)
+                .map(|(code, _)| code)
+                .map_err(|verdict| told(&verdict));
+            (decided, evidence.status())
+        });
+        assert_eq!(
+            inside.1.map_err(|verdict| told(&verdict)),
+            Ok(given),
+            "{changes}"
+        );
+        inside.0
+    };
+    let sentence =
+        "the totals carry the flags ['no_window'], and the sweep of a valid run exits 0 with none";
+    assert_eq!(
+        given(r#"{"no_window": ["order-1"]}"#),
+        Err((INVALID, sentence.to_owned()))
+    );
+    assert_eq!(given(r#"{"note": "given"}"#), Ok(HELD));
+    assert_eq!(
+        evidence.status().map_err(|verdict| told(&verdict)),
+        Ok(read)
+    );
+}
+
+#[test]
+fn the_judge_names_the_scenarios_section() {
+    assert_eq!(Validity.section(), Section::Scenarios);
 }
 
 #[test]
