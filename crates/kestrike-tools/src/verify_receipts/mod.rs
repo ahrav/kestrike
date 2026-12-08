@@ -4,6 +4,8 @@
 //! before submitting those inputs.
 
 mod arguments;
+mod completion;
+mod controls;
 mod entry;
 mod evidence;
 mod fault;
@@ -18,6 +20,7 @@ mod values;
 mod views;
 mod workspace;
 
+pub use controls::{control_gaps, control_runs};
 pub use entry::run;
 pub use fault::Fault;
 pub use items::{Item, Items, Kind};
@@ -29,6 +32,8 @@ pub use shared::{
 pub use views::{Views, rust_views};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 
+#[cfg(test)]
+mod controls_tests;
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
