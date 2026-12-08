@@ -3,7 +3,7 @@
 //! and the lane's compiled test listings. Each crate, target, module and test name stays inside
 //! the directory it is joined to.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt;
@@ -106,6 +106,10 @@ impl LibtestRoot {
 
     pub fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    pub fn target(&self) -> &str {
+        &self.target
     }
 
     pub fn lane(&self) -> LaneRoot<'_> {
@@ -266,11 +270,16 @@ pub fn witness_sources(
             ));
         }
     }
+    // A test's scope depends on its module path alone, so each path is walked once.
+    let mut scopes: HashMap<&str, String> = HashMap::new();
     for test in tests {
-        let scopes = module_scopes(top, test, OsStr::new(krate))?;
-        let scope = scopes.first().map_or("", |scope| scope.text.as_str());
-        let function = test.rsplit("::").next().unwrap_or(test);
-        if !declares(scope, function) {
+        let (path, function) = test.rsplit_once("::").unwrap_or(("", test));
+        if !scopes.contains_key(path) {
+            let walked = module_scopes(top, test, OsStr::new(krate))?;
+            let first = walked.into_iter().next().map(|scope| scope.text);
+            scopes.insert(path, first.unwrap_or_default());
+        }
+        if !declares(&scopes[path], function) {
             problems.push(format!(
                 "{krate}/{target}: required test {test} names no fn of its module's scope"
             ));
