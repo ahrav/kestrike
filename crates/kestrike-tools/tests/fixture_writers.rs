@@ -729,64 +729,6 @@ exec "${0%/*}/quint" "$@"
     }
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn a_bare_quint_name_refuses_an_overlong_nonfinal_path_entry() {
-    let writer = &WRITERS[0];
-    let oversized = PathBuf::from("x".repeat(libc::PATH_MAX as usize));
-    let inherited = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
-    for oversized_first in [false, true] {
-        let scratch = Scratch::new();
-        let output = scratch.0.join("out");
-        let quint = stand_in(&scratch.0, writer, &output, reply);
-        let marker = scratch.0.join("started");
-        let name = "quint-on-path";
-        write_script(
-            &quint.with_file_name(name),
-            r#"#!/bin/sh
-printf '%s\n' started > "${0%/*}/started"
-exec "${0%/*}/quint" "$@"
-"#,
-        );
-        let entries = |extra: &Path| {
-            let mut paths = [scratch.0.as_path(), extra];
-            if oversized_first {
-                paths.swap(0, 1);
-            }
-            std::env::join_paths(
-                paths
-                    .map(Path::to_path_buf)
-                    .into_iter()
-                    .chain(std::env::split_paths(&inherited)),
-            )
-            .expect("the search entries join as PATH")
-        };
-        let run = |extra: &Path| {
-            Command::new(BINARY)
-                .arg(top())
-                .args([writer.tool, "--quint", name, "--output"])
-                .arg(&output)
-                .env("PATH", entries(extra))
-                .output()
-                .expect("the writer starts")
-        };
-        let result = run(&oversized);
-        assert_eq!(result.status.code(), Some(1));
-        assert_eq!(
-            stderr(&result),
-            format!(
-                "{}: {}: Quint did not start: the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last\n",
-                writer.tool, writer.recipes[0]
-            )
-        );
-        assert!(!marker.try_exists().expect("the marker can be checked"));
-        fs::remove_dir_all(&output).expect("the failed run's case directory is removed");
-        let result = run(&scratch.0.join("missing"));
-        assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
-        assert_eq!(fs::read(marker).expect("the wrapper started"), b"started\n");
-    }
-}
-
 #[test]
 fn a_trace_generator_writes_its_traces_under_a_relative_output_directory() {
     for writer in &WRITERS {

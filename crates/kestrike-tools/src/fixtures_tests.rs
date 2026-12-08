@@ -250,6 +250,75 @@ fn quint_refuses_auto_reaping_sigchld_before_spawn() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bare_quint_name_refuses_a_nonfinal_path_max_entry() {
+    use crate::restart::{rerun, started_again};
+
+    const START: &str = "KESTRIKE_QUINT_PATH_START";
+    const DIR: &str = "KESTRIKE_QUINT_PATH_DIR";
+    const LONG: &str = "KESTRIKE_QUINT_PATH_LONG";
+    if started_again(START).is_some() {
+        let directory =
+            PathBuf::from(std::env::var_os(DIR).expect("the parent gives the directory"));
+        let marker = directory.join("started");
+        let outcome = run(
+            OsStr::new("quint-path-probe"),
+            &[],
+            &directory,
+            Stdio::null,
+            Duration::from_secs(120),
+        );
+        match std::env::var(LONG).as_deref() {
+            Ok("yes") => {
+                let Err(Failure::Start(error)) = outcome else {
+                    panic!("the overlong PATH entry refuses the start: {outcome:?}");
+                };
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+                assert_eq!(
+                    error.to_string(),
+                    "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last"
+                );
+                assert!(!marker.try_exists().expect("the marker can be checked"));
+            }
+            Ok("no") => {
+                outcome.expect("the first entry's Quint starts and is reaped");
+                assert_eq!(
+                    fs::read(marker).expect("the stand-in started"),
+                    b"started\n"
+                );
+            }
+            _ => panic!("the parent specifies the PATH row"),
+        }
+        return;
+    }
+    let scratch = Scratch::new("quint-path-boundary");
+    script(
+        &scratch.0.join("quint-path-probe"),
+        "#!/bin/sh\nprintf '%s\\n' started > started\n",
+    );
+    let oversized = PathBuf::from("x".repeat(libc::PATH_MAX as usize));
+    for long in [true, false] {
+        let path = std::env::join_paths(
+            std::iter::once(scratch.0.as_path())
+                .chain(long.then_some(oversized.as_path()))
+                .chain([Path::new("/bin")]),
+        )
+        .expect("the search entries join as PATH");
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .env("PATH", path)
+            .env(DIR, &scratch.0)
+            .env(LONG, if long { "yes" } else { "no" });
+        rerun(
+            command,
+            module_path!(),
+            "a_bare_quint_name_refuses_a_nonfinal_path_max_entry",
+            START,
+        );
+    }
+}
+
 #[test]
 fn a_writer_at_the_limit_exits_with_the_trace_named_and_writes_no_later_trace() {
     for model in models() {

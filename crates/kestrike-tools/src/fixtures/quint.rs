@@ -44,13 +44,19 @@ impl fmt::Display for Failure {
 /// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
 /// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
 ///
-/// On Linux a bare program name follows `crate::process::spawned`'s `PATH` rules. An entry of
-/// `PATH_MAX` bytes or more before the last entry refuses the start, even after a valid candidate.
+/// On Linux, lookup of a bare Quint name fails with `InvalidInput` before Quint starts if a
+/// nonfinal `PATH` entry is at least `PATH_MAX` bytes long, even after a runnable candidate.
+/// The Linux launcher skips a final `PATH` entry of at least `PATH_MAX` bytes.
+/// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
 /// The launcher calls `stdout_factory` during command configuration.
 ///
 /// An ignored SIGCHLD is a Linux startup error.
 /// On Linux, `run` also fails at startup if the SIGCHLD disposition has `SA_NOCLDWAIT` set.
+#[cfg_attr(
+    not(target_os = "linux"),
+    doc = "The launch follows the platform contract of `Command::spawn`."
+)]
 pub fn run(
     program: &OsStr,
     args: &[OsString],
