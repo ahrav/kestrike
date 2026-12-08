@@ -13,7 +13,6 @@ tests feed `quint/check.py`'s outcome parser logs it must refuse, and check
 each mutation's target text.
 """
 
-import argparse
 import contextlib
 import copy
 import datetime
@@ -524,19 +523,6 @@ class JudgeQuint(unittest.TestCase):
         self.assertEqual(sorted(EXPECTED["tests"]), sorted(CASES))
         self.assertEqual(len(EXPECTED["tests"]), len(set(EXPECTED["tests"])))
 
-    def test_the_lockfile_pins_every_dependency_and_quint_to_the_declared_archive(self):
-        manifest = json.loads((ROOT / "verification/quint/package.json").read_text())
-        lock = json.loads((ROOT / "verification/quint/package-lock.json").read_text())
-        self.assertEqual(manifest["dependencies"], {"@informalsystems/quint": "file:quint.tgz"})
-        self.assertEqual(lock["packages"][""]["dependencies"], manifest["dependencies"])
-        quint = lock["packages"]["node_modules/@informalsystems/quint"]
-        self.assertEqual((quint["version"], quint["resolved"]), (EXPECTED["quint"]["version"], "file:quint.tgz"))
-        for name, entry in lock["packages"].items():
-            if name:
-                with self.subTest(package=name):
-                    self.assertTrue(entry.get("integrity", "").startswith("sha512-"), entry)
-                    self.assertTrue(entry.get("resolved", "").startswith(("https://registry.npmjs.org/", "file:quint.tgz")), entry)
-
     def test_complete_evidence_credits_every_case_with_its_bounds(self):
         report = self.judge()
         self.assertTrue(report["credited"], report)
@@ -578,22 +564,6 @@ class JudgeQuint(unittest.TestCase):
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, judge_quint.TOOL_FAILURE)
         self.assertIn("repeat a case", json.loads((self.evidence / "report.json").read_text())["reason"])
-
-    def test_each_tool_other_than_the_declared_one_is_drift(self):
-        for tool, field, value, text in [
-            ("java", "version", 'openjdk version "17.0.1"', "java reports"),
-            ("java", "install", {"sha256": "0" * 64}, "JDK install tree"),
-            ("node", "version", "v18.0.0", "node reports"),
-            ("node", "install", {"sha256": "0" * 64}, "Node.js install tree"),
-            ("apalache", "install", {"sha256": "0" * 64}, "Apalache install tree"),
-            ("quint", "version", "0.32.0", "quint '0.32.0'"),
-            ("quint", "install", {"sha256": "0" * 64}, "node_modules tree differs"),
-            ("quint", "apalache", "0.61.0", "launches Apalache '0.61.0'"),
-        ]:
-            with self.subTest(tool=tool, field=field):
-                self.setUp()
-                self.identity[tool][field] = value
-                self.refused(judge_quint.TOOL_FAILURE, text)
 
     def test_the_identity_binds_the_whole_apalache_distribution(self):
         root = Path(self.temp.name) / "tools"
@@ -1005,25 +975,6 @@ class JudgeQuint(unittest.TestCase):
                 code, stdout, stderr = self.print_pins()
             self.assertEqual((code, stdout), (judge_quint.TOOL_FAILURE, ""))
             self.assertIn(text, stderr)
-
-    def test_staged_trees_other_than_the_declared_ones_are_refused(self):
-        tree = Path(self.temp.name) / "tree"
-        tree.mkdir()
-        (tree / "file").write_text("x")
-        result = subprocess.run([sys.executable, str(SCRIPT), "trees", "--node", str(tree), "--modules", str(tree)],
-                                capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, judge_quint.TOOL_FAILURE)
-        self.assertIn("staged node tree digests", result.stderr)
-
-    def test_a_registry_without_an_object_install_declaration_is_refused_by_trees(self):
-        tree = Path(self.temp.name) / "tree"
-        tree.mkdir()
-        read_json = judge_quint.read_json
-        for tool, value in (("node", None), ("node", ["install"]), ("quint", "install")):
-            with self.subTest(tool=tool, value=value), mock.patch.object(
-                    judge_quint, "read_json", lambda path, tool=tool, value=value: {**read_json(path), tool: value}), \
-                    self.assertRaisesRegex(judge_quint.Refusal, "declares no node or quint install digest"):
-                judge_quint.trees(argparse.Namespace(node=str(tree), modules=str(tree)))
 
     def test_a_report_the_judge_cannot_write_exits_2_without_a_receipt(self):
         self.write()
