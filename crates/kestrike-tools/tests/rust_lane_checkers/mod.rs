@@ -1,13 +1,6 @@
-//! The cases of the checker lanes of `scripts/rust-lane.sh`: `tlc`, `genmc`, `kani`, `kani-compare`
-//! and `rc11`. Each case but one builds a [`Lane`] and starts the lane script from the checkout's top
-//! (the TLC and rc11 cases), from a [`private_top`] (the GenMC and Kani cases) or from a fixture tree
-//! under the `Lane`'s scratch directory, with stand-ins in that directory
-//! ahead of the host's `PATH`; the Kani deadline case runs the script's `seconds_of` alone under
-//! `bash -c`. The lane script starts `python3` for its judges and its inline programs: the host's,
-//! or in the TLC and lock cases a stand-in that answers the judge commands and starts the host's for
-//! the rest. The GenMC case list also starts the host's `python3` for the judge's list of cases. The
-//! `Lane` lives to the case's last assertion, so its drop runs behind every read and sends `SIGKILL`
-//! to each process its scans find carrying its marker.
+//! Checker lane cases for `scripts/rust-lane.sh`. [`private_top`] gives a lane its own copy of
+//! the inputs at their checkout-relative paths. Each [`Lane`] owns the stand-ins, evidence and
+//! process marker in its scratch directory.
 
 #![cfg(target_os = "linux")]
 
@@ -15,6 +8,7 @@ mod genmc;
 mod kani;
 mod rc11;
 mod tlc;
+mod verus;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -41,13 +35,11 @@ use crate::rust_lane_workflows::workflow::{
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
-/// The paths a lane run from a [`private_top`] reads relative to its top: the lane script and the
-/// judges, the declarations, the Kani crate's sources and the manifests and lock the judges digest.
 const COPIED: [&str; 6] = [
     "scripts",
     "verification",
     "crates/kestrike",
-    "crates/spdk-sys/Cargo.toml",
+    "crates/spdk-sys",
     "Cargo.toml",
     "Cargo.lock",
 ];

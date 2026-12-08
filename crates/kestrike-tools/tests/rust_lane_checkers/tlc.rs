@@ -262,7 +262,7 @@ fn the_tlc_lane_states_its_seconds_from_its_start_to_the_end_of_its_judgment_bes
 
 /// `assert_names_the_class_of` requires exactly one `runs-on` label of `job` to start with
 /// `kestrike-`, and `said` to contain that label in backticks.
-fn assert_names_the_class_of(job: &str, said: &str) {
+pub(super) fn assert_names_the_class_of(job: &str, said: &str) {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let body = jobs.get(job);
     let found = Regex::new(r"(?m)^    runs-on: \[(.*)\]$")
