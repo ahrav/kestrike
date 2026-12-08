@@ -1,0 +1,618 @@
+//! One run of one chaos scenario: the harness checks the ledger, the scenario and the run id, sweeps
+//! a new root under the run id as campaign name, records the run in `chaos/runs/<run-id>/run.json`
+//! and starts the judges.
+//!
+//! The run record is on file with `complete` false before the first campaign command starts. The
+//! stop signals stay blocked while the final record is taken and written, so a stop the stopper saw
+//! is in that record. Every line the harness prints follows the run record and the receipts.
+
+use std::collections::BTreeSet;
+use std::ffi::{CString, OsStr, OsString};
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::Path;
+use std::time::Instant;
+
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
+use crate::chaos_judges::core::receipt::stamp_now;
+use crate::chaos_judges::core::rows::is_name;
+use crate::chaos_judges::core::values::cut;
+use crate::chaos_judges::core::{Code, LEDGER_BYTES};
+use crate::environ::{self, Environ};
+use crate::json::{self, Integer, Object, Text, Value};
+use crate::paths::resolve;
+use crate::process::{self, INTERRUPT};
+use crate::python;
+use crate::text::text;
+
+use super::cgroup::{LOCK_HELD, Root};
+use super::files::{replace_file, sha256};
+use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, result};
+use super::settings::{Judge, Settings};
+use super::stopper::{POLL, STOP_WAIT, Stopper};
+use super::sweep::{CHECKPOINT_BYTES, Fault, LINE_BYTES, OUTPUT_BYTES, Plan, Sweep, Swept};
+
+/// The variables of its own environment the harness passes to each campaign command, beside
+/// `CAMPAIGN_CGROUP_ROOT`.
+pub const ENVIRONMENT: [&str; 8] = [
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LOGNAME",
+    "PATH",
+    "TMPDIR",
+    "USER",
+    "XDG_RUNTIME_DIR",
+];
+
+pub struct Start<'a> {
+    /// The checkout's top, which holds `chaos/`. The harness resolves it once and runs each judge
+    /// there. The caller must supply an absolute, resolved path when a `program` argument needs one.
+    pub top: &'a Path,
+    /// The run record uses `tool` as the key for `digest` in its `harness` object.
+    pub tool: &'a str,
+    pub digest: &'a str,
+    pub judges: &'a [Judge<'a>],
+    /// The program and the leading words that start a tool of this crate. The list is nonempty and
+    /// its first word is a path that holds a slash.
+    pub program: &'a [OsString],
+}
+
+const VALUE: Kind = Kind::Value {
+    required: false,
+    check: any,
+};
+
+const OPTIONS: [Opt; 9] = [
+    Opt {
+        names: &["scenario"],
+        kind: Kind::Positional,
+    },
+    Opt {
+        names: &["run-id"],
+        kind: Kind::Positional,
+    },
+    Opt {
+        names: &["--control"],
+        kind: VALUE,
+    },
+    Opt {
+        names: &["--archive"],
+        kind: VALUE,
+    },
+    Opt {
+        names: &["--campaign"],
+        kind: VALUE,
+    },
+    Opt {
+        names: &["--roots"],
+        kind: VALUE,
+    },
+    Opt {
+        names: &["--cgroup-root"],
+        kind: VALUE,
+    },
+    Opt {
+        names: &["--dry-run"],
+        kind: Kind::Flag,
+    },
+    Opt {
+        names: &["--help", "-h"],
+        kind: Kind::Help,
+    },
+];
+
+/// `run_scenario` writes the refusal text to `err` with the prefix `run_scenario: ` and returns 2.
+struct Refused(Text);
+
+fn failed(fault: impl Into<Fault>) -> Refused {
+    Refused(text!("the harness failed: ", fault.into().shown()))
+}
+
+fn say(stream: &mut dyn Write, line: &Text) {
+    let _ = stream.write(format!("{line}\n").as_bytes());
+}
+
+fn shown(path: &Path) -> Value {
+    Value::String(Text::from_os(path.as_os_str()))
+}
+
+fn string(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+fn number(number: u64) -> Value {
+    Value::Integer(Integer::from(number))
+}
+
+fn exit(code: Option<i32>) -> Value {
+    let signed = |code: i32| Integer::from_digits(code < 0, &code.unsigned_abs().to_string());
+    code.and_then(signed).map_or(Value::Null, Value::Integer)
+}
+
+/// Whether an entry stands at `path`. A path through a file or through a loop of links holds none.
+fn taken(path: &Path) -> Result<bool, Refused> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
+            Ok(false)
+        }
+        Err(error) => Err(failed(error)),
+    }
+}
+
+fn executable(path: &Path) -> bool {
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `name` is NUL-terminated and outlives the call, which reads no other memory.
+    let allowed = unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0;
+    allowed && fs::metadata(path).is_ok_and(|status| status.is_file())
+}
+
+struct Recorded<'a> {
+    start: &'a Start<'a>,
+    cgroup_root: &'a Path,
+    started: String,
+    environment: Vec<String>,
+}
+
+/// The members of the run record that the run's end sets. The first record holds the default.
+#[derive(Default)]
+struct End {
+    sha256_after: Option<String>,
+    source_sha256_after: Option<String>,
+    deadline_fired: bool,
+    signal: Option<i32>,
+    error: Option<Text>,
+    seconds: Option<Value>,
+    complete: bool,
+}
+
+impl Recorded<'_> {
+    fn record(&self, plan: &Plan, swept: &Swept, end: &End) -> Object {
+        let settings = &plan.settings;
+        let mode = if plan.defect.is_empty() {
+            "live"
+        } else {
+            "control"
+        };
+        let texts =
+            |texts: &[String]| Value::Array(texts.iter().map(|text| string(text)).collect());
+        let optional = |value: &Option<Value>| value.clone().unwrap_or(Value::Null);
+        let digest = |digest: &Option<String>| digest.as_deref().map_or(Value::Null, string);
+        let mut harness = Object::new();
+        harness.insert(self.start.tool, string(self.start.digest));
+        let mut binary = Object::new();
+        binary.insert("path", shown(&plan.campaign));
+        binary.insert("sha256", string(&plan.binary));
+        binary.insert("staged", shown(&plan.staged()));
+        binary.insert("sha256_after", digest(&end.sha256_after));
+        binary.insert("source_sha256_after", digest(&end.source_sha256_after));
+        let mut constants = Object::new();
+        constants.insert("stop_wait_s", number(STOP_WAIT.as_secs()));
+        constants.insert("poll_s", Value::Float(POLL.as_secs_f64()));
+        constants.insert("judge_wait_s", number(JUDGE_WAIT.as_secs()));
+        constants.insert("receipt_bytes", number(RECEIPT_BYTES));
+        constants.insert("checkpoint_bytes", number(CHECKPOINT_BYTES));
+        constants.insert("line_bytes", number(LINE_BYTES));
+        constants.insert("output_bytes", number(OUTPUT_BYTES));
+        constants.insert("ledger_bytes", number(LEDGER_BYTES));
+        let mut restored = Object::new();
+        let left = swept.left_a_process.map_or(Value::Null, number);
+        restored.insert("left_a_process", left);
+        restored.insert("archive_verified", Value::Bool(swept.archive_verified));
+        let cause = swept.cause.clone().map_or(Value::Null, Value::String);
+        restored.insert("cause", cause);
+        let mut listing = Object::new();
+        for (profile, line) in &swept.listing {
+            let line = line.as_ref().map_or(Value::Null, |line| line.value());
+            listing.insert(profile.as_str(), line);
+        }
+        let mut commands = Object::new();
+        for (name, argv) in &swept.commands {
+            let words = argv.iter().map(|word| Value::String(Text::from_os(word)));
+            commands.insert(*name, Value::Array(words.collect()));
+        }
+        let mut runs = Object::new();
+        for (profile, range) in &swept.runs {
+            runs.insert(profile.as_str(), range.clone());
+        }
+        let mut record = Object::new();
+        record.insert("schema", number(1));
+        record.insert("run_id", string(&plan.run_id));
+        record.insert("scenario", string(&settings.scenario));
+        record.insert("scenario_row", string(&plan.scenario_row()));
+        record.insert("mode", string(mode));
+        record.insert("defect", string(&plan.defect));
+        record.insert("campaign", string(&plan.run_id));
+        record.insert("root", shown(&plan.root));
+        record.insert("profiles", texts(&swept.profiles));
+        record.insert("listing", Value::Object(listing));
+        record.insert("counts", Value::Object(settings.counts.clone()));
+        record.insert("workers", Value::Integer(settings.workers.clone()));
+        record.insert("batch_s", Value::Integer(settings.batch_s.clone()));
+        record.insert("for_s", Value::Integer(settings.for_s.clone()));
+        record.insert("deadline_s", Value::Integer(settings.deadline_s.clone()));
+        record.insert("archive", shown(&plan.archive));
+        record.insert("system_build", string(&plan.system_build));
+        record.insert("root_build", optional(&swept.root_build));
+        let after = swept.archive_build_after.as_deref();
+        record.insert("archive_build_after", after.map_or(Value::Null, string));
+        record.insert("campaign_binary", Value::Object(binary));
+        record.insert("harness", Value::Object(harness));
+        record.insert("cgroup_root", shown(self.cgroup_root));
+        record.insert("constants", Value::Object(constants));
+        let version = env!("CARGO_PKG_VERSION");
+        let interpreter = format!("{} {version}", self.start.tool);
+        record.insert("interpreter", string(&interpreter));
+        record.insert("started", string(&self.started));
+        record.insert("commands", Value::Object(commands));
+        record.insert("listing_exit", exit(swept.listing_exit));
+        record.insert("sweep_exit", exit(swept.sweep_exit));
+        record.insert("status_exit", exit(swept.status_exit));
+        let refusal = swept.status_refusal.clone();
+        record.insert("status_refusal", refusal.map_or(Value::Null, Value::String));
+        record.insert("confirm_exit", exit(swept.confirm_exit));
+        record.insert("confirm_dispatch", optional(&swept.confirm_dispatch));
+        record.insert("findings_exit", exit(swept.findings_exit));
+        record.insert("runs", Value::Object(runs));
+        record.insert("restored", Value::Object(restored));
+        record.insert("environment", texts(&self.environment));
+        if let Some(elapsed) = &swept.sweep_elapsed_s {
+            record.insert("sweep_elapsed_s", elapsed.clone());
+        }
+        record.insert("deadline_fired", Value::Bool(end.deadline_fired));
+        record.insert("signal", exit(end.signal));
+        let error = end.error.clone();
+        record.insert("error", error.map_or(Value::Null, Value::String));
+        record.insert("seconds", optional(&end.seconds));
+        record.insert("complete", Value::Bool(end.complete));
+        record
+    }
+}
+
+fn written(record: &Object) -> String {
+    let record = Value::Object(record.clone());
+    format!("{}\n", json::indented_by_nonfinite(&record, 2))
+}
+
+/// `run_scenario` runs the harness as `start.tool` with `args` and the variables of `environ`, and
+/// returns its exit: 2 for a refused argument, run id or ledger, a request for help and a run
+/// record the harness could not finish or judge; 0 for a dry run the harness accepted; and for a
+/// run its result, 3 when a judge left no receipt the harness accepts, else 1 when an invariant's
+/// judge reports broken, else the largest judge code.
+///
+/// A process calls `run_scenario` once, from its only thread, with SIGXFSZ ignored
+/// (`process::ignore_file_size_signal`) and SIGCHLD at its default action. `run_scenario` records
+/// stop signals in `process::INTERRUPT` and leaves SIGINT, SIGTERM and SIGHUP at their default
+/// action once the last record is on file.
+pub fn run_scenario(
+    start: &Start<'_>,
+    args: &[OsString],
+    environ: &Environ,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    run_under(start, args, environ, Root::open, out, err)
+}
+
+/// `run_under` is [`run_scenario`] with `open` opening the delegated cgroup root a name gives, for
+/// which [`run_scenario`] passes [`Root::open`].
+fn run_under(
+    start: &Start<'_>,
+    args: &[OsString],
+    environ: &Environ,
+    open: fn(&OsStr) -> Result<Root, Text>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    match harness(start, args, environ, open, out, err) {
+        Ok(code) => code,
+        Err(Refused(line)) => {
+            say(err, &text!("run_scenario: ", line));
+            2
+        }
+    }
+}
+
+fn harness(
+    start: &Start<'_>,
+    args: &[OsString],
+    environ: &Environ,
+    open: fn(&OsStr) -> Result<Root, Text>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<u8, Refused> {
+    let tool = start.tool;
+    let usage = format!(
+        "usage: {tool} <scenario-id> <run-id> [--control DEFECT] (--archive DIR --campaign PATH \
+         --roots DIR [--cgroup-root DIR] | --dry-run)"
+    );
+    let reader = Reader::new(tool, &usage, &usage, Prefixes::Refuse, &OPTIONS);
+    let values = match reader.parse(args) {
+        Parsed::Run(values) => values,
+        Parsed::Help(text) => {
+            let _ = out.write(format!("{text}\n").as_bytes());
+            return Ok(2);
+        }
+        Parsed::Refused { text, .. } => {
+            let _ = err.write(text.as_bytes());
+            return Ok(2);
+        }
+    };
+    let given = |name: &str| values.get(name).filter(|value| !value.is_empty());
+    let scenario = Text::from_os(values.get("scenario").unwrap_or_default());
+    let run_id = values.get("run-id").unwrap_or_default().to_owned();
+    let settings = Settings::read(start.top, &scenario, start.judges).map_err(Refused)?;
+    let id = |text: &OsStr| {
+        text.to_str()
+            .filter(|text| is_name(text))
+            .map(str::to_owned)
+    };
+    let Some(run_id) = id(&run_id) else {
+        let rule = " is no id: lowercase letters and digits joined by single hyphens";
+        return Err(Refused(text!(
+            "run id ",
+            Text::from_os(&run_id).repr(),
+            rule
+        )));
+    };
+    let control = given("--control");
+    let Some(defect) = control.map_or(Some(String::new()), id) else {
+        let rule = " is no profile name or label: lowercase letters and digits joined by single \
+                    hyphens";
+        let shown = Text::from_os(control.unwrap_or_default()).repr();
+        return Err(Refused(text!("defect ", shown, rule)));
+    };
+    let top = resolve(start.top).map_err(failed)?;
+    let chaos = top.join("chaos");
+    let (runs, receipts) = (chaos.join("runs"), chaos.join("receipts"));
+    for (folder, name) in [(&runs, "runs"), (&receipts, "receipts")] {
+        if fs::symlink_metadata(folder).is_ok_and(|status| status.is_symlink()) {
+            let rule =
+                " is a symbolic link: evidence and receipts are written inside the repository";
+            return Err(Refused(text!("chaos/", name, rule)));
+        }
+    }
+    let staging = receipts.join(format!(".{run_id}.staging"));
+    let (receipts, evidence) = (receipts.join(&run_id), runs.join(&run_id));
+    let places = [
+        (&receipts, format!("chaos/receipts/{run_id}")),
+        (&evidence, format!("chaos/runs/{run_id}")),
+        (&staging, format!("chaos/receipts/.{run_id}.staging")),
+    ];
+    for (path, below) in &places {
+        if taken(path)? {
+            let head = text!("run id ", run_id, " names an earlier run: ");
+            return Err(Refused(text!(head, below, " exists")));
+        }
+    }
+    let pathed = |word: &OsString| word.as_bytes().contains(&b'/');
+    if !start.program.first().is_some_and(pathed) {
+        let rule =
+            "the judges' program is no path: its caller gives a first word that holds a slash";
+        return Err(Refused(Text::from(rule)));
+    }
+    if values.flag("--dry-run") {
+        let profiles = settings.profiles.join(",");
+        let head = text!(settings.scenario, ": would sweep ", profiles);
+        say(out, &text!(head, " into chaos/runs/", run_id));
+        return Ok(0);
+    }
+    let (Some(archive), Some(campaign), Some(roots)) =
+        (given("--archive"), given("--campaign"), given("--roots"))
+    else {
+        let rule = "a run needs --archive, --campaign and --roots";
+        return Err(Refused(Text::from(rule)));
+    };
+    let resolved = |path: &OsStr| resolve(Path::new(path)).map_err(failed);
+    let (archive, campaign, roots) = (resolved(archive)?, resolved(campaign)?, resolved(roots)?);
+    if !fs::metadata(archive.join("build")).is_ok_and(|status| status.is_file()) {
+        let rule = " holds no build record: --archive names what campaign sim archive wrote";
+        return Err(Refused(text!(archive, rule)));
+    }
+    if !executable(&campaign) {
+        return Err(Refused(text!(campaign, " is no executable file")));
+    }
+    if !fs::metadata(&roots).is_ok_and(|status| status.is_dir()) {
+        return Err(Refused(Text::from("--roots names a directory")));
+    }
+    let named = given("--cgroup-root").map(OsStr::to_owned);
+    let named = named.or_else(|| environ::get(environ, "CAMPAIGN_CGROUP_ROOT").cloned());
+    let cgroup = open(&named.unwrap_or_default()).map_err(Refused)?;
+    let root = roots.join(&run_id);
+    let scratch = roots.join(format!("{run_id}.harness"));
+    if taken(&root)? || taken(&scratch)? {
+        let head = text!(
+            "the sweep root ",
+            root,
+            " or the harness's directory ",
+            scratch
+        );
+        return Err(Refused(text!(head, " exists: a run sweeps a new root")));
+    }
+    let digests = sha256(&archive.join("build")).and_then(|build| Ok((build, sha256(&campaign)?)));
+    let (system_build, binary) = digests.map_err(|error| {
+        let head = "cannot read the archive, the campaign binary or the harness: ";
+        Refused(text!(head, error.words()))
+    })?;
+    process::refuse_ignored_sigchld().map_err(|sentence| Refused(Text::from(sentence)))?;
+    let plan = Plan {
+        run_id,
+        defect,
+        settings,
+        archive,
+        campaign,
+        root,
+        scratch,
+        out: evidence,
+        system_build,
+        binary,
+    };
+    let run = Run {
+        start,
+        top: &top,
+        environ,
+        plan: &plan,
+        cgroup: &cgroup,
+        receipts: &receipts,
+        staging: &staging,
+    };
+    run.run(out, err)
+}
+
+struct Run<'a> {
+    start: &'a Start<'a>,
+    top: &'a Path,
+    environ: &'a Environ,
+    plan: &'a Plan,
+    cgroup: &'a Root,
+    receipts: &'a Path,
+    staging: &'a Path,
+}
+
+impl Run<'_> {
+    fn run(&self, out: &mut dyn Write, err: &mut dyn Write) -> Result<u8, Refused> {
+        let plan = self.plan;
+        let handled = process::handled_set();
+        process::mask(libc::SIG_BLOCK, &handled).map_err(failed)?;
+        let unblocked = |refusal: Refused| {
+            let _ = process::mask(libc::SIG_UNBLOCK, &handled);
+            refusal
+        };
+        let made = fs::create_dir_all(self.receipts.parent().unwrap_or(self.receipts))
+            .and_then(|()| fs::create_dir(self.receipts))
+            .and_then(|()| fs::create_dir_all(plan.out.parent().unwrap_or(&plan.out)))
+            .and_then(|()| fs::create_dir(&plan.out))
+            .and_then(|()| fs::DirBuilder::new().mode(0o700).create(&plan.scratch));
+        made.map_err(|error| {
+            let rule = " names an earlier run or its directories cannot be made: ";
+            unblocked(Refused(text!(
+                "run id ",
+                plan.run_id,
+                rule,
+                error.to_string()
+            )))
+        })?;
+        let kept = |name: &&str| {
+            Some((
+                OsString::from(name),
+                environ::get(self.environ, name)?.clone(),
+            ))
+        };
+        let mut child: Environ = ENVIRONMENT.iter().filter_map(kept).collect();
+        let root = self.cgroup.path().as_os_str().to_owned();
+        child.push((OsString::from("CAMPAIGN_CGROUP_ROOT"), root));
+        let named = |(name, _): &(OsString, OsString)| name.to_string_lossy().into_owned();
+        let mut environment: Vec<String> = child.iter().map(named).collect();
+        environment.sort();
+        let recorded = Recorded {
+            start: self.start,
+            cgroup_root: self.cgroup.path(),
+            started: stamp_now(),
+            environment,
+        };
+        let mut swept = Swept {
+            profiles: plan.settings.profiles.clone(),
+            ..Swept::default()
+        };
+        let clock = Instant::now();
+        let mut stopper = Stopper::new(&INTERRUPT, &plan.settings.deadline_s);
+        let record = plan.out.join("run.json");
+        let first = written(&recorded.record(plan, &swept, &End::default()));
+        replace_file(&record, &first).map_err(|error| {
+            let head = text!("cannot write chaos/runs/", plan.run_id, "/run.json: ");
+            unblocked(Refused(text!(head, error.to_string())))
+        })?;
+        process::install_handlers().map_err(failed)?;
+        let mut counted = BTreeSet::new();
+        let mut end = End::default();
+        let mut sweep = Sweep {
+            plan,
+            stopper: &mut stopper,
+            environ: &child,
+            cgroup: self.cgroup,
+            counted: &mut counted,
+        };
+        let complete = sweep.run(&mut swept).and_then(|complete| {
+            let (staged, source) = (sha256(&plan.staged())?, sha256(&plan.campaign)?);
+            let unchanged = staged == plan.binary && source == plan.binary;
+            (end.sha256_after, end.source_sha256_after) = (Some(staged), Some(source));
+            if let Some(made) = swept.left_a_process.take() {
+                let others = self.cgroup.elsewhere(&counted)?;
+                swept.left_a_process = Some(made.saturating_add(others));
+            }
+            Ok(complete && unchanged)
+        });
+        let mut notes = Vec::new();
+        if swept
+            .cause
+            .as_ref()
+            .is_some_and(|cause| *cause == LOCK_HELD)
+        {
+            notes.push((2, text!("run_scenario: ", LOCK_HELD)));
+        }
+        let complete = complete.unwrap_or_else(|fault| {
+            let error = cut(&fault.shown(), 2000);
+            notes.push((2, text!("run_scenario: the run stopped early: ", error)));
+            end.error = Some(error);
+            false
+        });
+        process::mask(libc::SIG_BLOCK, &handled).map_err(failed)?;
+        let seconds = Value::Float(clock.elapsed().as_secs_f64());
+        end.deadline_fired = stopper.deadline_fired();
+        end.signal = stopper.signal();
+        end.seconds = Some(python::round(&seconds, 3).unwrap_or(seconds));
+        end.complete = complete && !stopper.stopped();
+        let reason = stopper.reason().map(|reason| (2, Text::from(reason)));
+        let last = recorded.record(plan, &swept, &end);
+        let replaced = replace_file(&record, &written(&last));
+        process::child_defaults(&handled).map_err(failed)?;
+        replaced.map_err(failed)?;
+        let mut binding = Object::new();
+        for name in [
+            "scenario",
+            "mode",
+            "defect",
+            "system_build",
+            "harness",
+            "run_id",
+            "started",
+        ] {
+            let absent = || failed(Fault::Shape("KeyError", Text::from(name)));
+            binding.insert(name, last.get(name).cloned().ok_or_else(absent)?);
+        }
+        let judges = Judges {
+            top: self.top,
+            program: self.start.program,
+            table: self.start.judges,
+            environ: self.environ,
+            wait: JUDGE_WAIT,
+        };
+        let places = Places {
+            evidence: &plan.out,
+            staging: self.staging,
+            receipts: self.receipts,
+            scratch: &plan.scratch,
+        };
+        let judged = judges.judge_all(&plan.settings.rows, &binding, &places);
+        let (codes, said) = judged.map_err(failed)?;
+        for (stream, line) in reason.into_iter().chain(notes).chain(said) {
+            say(if stream == 1 { &mut *out } else { &mut *err }, &line);
+        }
+        for (name, code) in &codes {
+            let undecided = "no receipt: the judge decided nothing";
+            let outcome = code.map_or(undecided, Code::word);
+            say(out, &text!(name, ": ", outcome));
+        }
+        Ok(result(&plan.settings.scenario, &codes))
+    }
+}
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;
