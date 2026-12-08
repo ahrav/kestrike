@@ -243,18 +243,3 @@ pub(super) fn prune(text: &str, keep: &BTreeSet<String>, case: &str) -> Result<S
         .collect::<Vec<_>>()
         .join("\n"))
 }
-
-pub(in crate::quint_check) fn mutated<'m>(
-    text: &str,
-    mutations: impl IntoIterator<Item = &'m (String, String)>,
-    case: &str,
-) -> Result<String, Refusal> {
-    let mut text = text.to_owned();
-    for (old, new) in mutations {
-        if text.matches(old.as_str()).count() != 1 {
-            return Err(Refusal(format!("{case}: mutation target is not unique")));
-        }
-        text = text.replace(old.as_str(), new);
-    }
-    Ok(text)
-}

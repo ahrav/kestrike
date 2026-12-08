@@ -1,15 +1,12 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use super::cases::family_cases;
-use super::reduce::{entries, mutated, prune};
-use super::roots::{CONSTANT_BINDINGS, CONSTANTS};
+use super::reduce::{entries, prune};
+use super::roots::CONSTANT_BINDINGS;
 use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
-use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, forms};
-use crate::text::newlines;
+use crate::quint_check::{Case, Command, DISPATCH, Family, InputTexts, Refusal, forms};
 
 pub(super) const REPLAY_TEST: &str =
     "failover::reconcile_tests::standbys_replay::generated_standbys_traces_replay";
@@ -25,25 +22,16 @@ pub(in crate::quint_check) const FAMILY: Family = Family {
     binds_traces: true,
 };
 
-fn model(path: &Path) -> Result<String, Refusal> {
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut file = File::open(path).map_err(failed)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
-    crate::fixtures::close(file).map_err(failed)?;
-    read.map(|_| newlines(text)).map_err(failed)
-}
-
 pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
-    let original = model(&source.join("standbys.qnt"))?;
-    let mut text = mutated(&original, &f.mutations, &f.name)?;
+    let original = forms::read_model(&source.join("standbys.qnt"))?;
+    let mut text = forms::mutate(&f.name, original.clone(), &f.mutations)?;
     if !matches!(f.command, Command::Typecheck | Command::Replay) {
         let keep = entries(case);
         text = prune(&text, &keep, &f.name)?;
         for at in 0..f.mutations.len() {
             let others = f.mutations.iter().take(at).chain(&f.mutations[at + 1..]);
-            let others = mutated(&original, others, &f.name).map_err(|_| {
+            let others = forms::mutate(&f.name, original.clone(), others).map_err(|_| {
                 Refusal(format!(
                     "{}: mutation {} cannot be left out: a later mutation needs it",
                     f.name,
@@ -59,11 +47,8 @@ pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> 
             }
         }
     }
-    let mut settings = CONSTANTS.clone();
-    for (name, value) in f.settings.entries() {
-        settings.insert(name.clone(), value.clone());
-    }
-    let bindings = settings
+    let bindings = DISPATCH
+        .constants(case)?
         .entries()
         .iter()
         .map(|(name, value)| format!("{name} = {value}"))

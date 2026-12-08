@@ -8,14 +8,14 @@ use std::sync::LazyLock;
 
 use super::cases::{cases, family_cases};
 use super::family::{argv, inputs};
-use super::reduce::{Item, Items, entries, items, mutated, prune};
+use super::reduce::{Item, Items, entries, items, prune};
 use super::tables::{MutantRecipeRow, RecipeRow, RunRow};
 use crate::json::{Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, settings, text, texts};
 use crate::quint_check::recorded_tests::{blobs, rows};
-use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
+use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal, forms};
 use crate::red_green::tree::blob_id;
 use crate::text::newlines;
 
@@ -363,15 +363,8 @@ fn inputs_row(label: &str, row: &Value) {
         let found = inputs(&case, &source()).map(|texts| digests(&texts));
         return expect(row, found, pairs);
     };
-    let root = Scratch::new("standbys-model");
+    let root = model_at("standbys-model", &model.to_os().unwrap().into_vec());
     let path = root.0.join("standbys.qnt");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .unwrap();
-    file.write_all(&model.to_os().unwrap().into_vec()).unwrap();
-    drop(file);
     let found = inputs(&case, &root.0);
     if text(field(row, "result")) == "UnicodeDecodeError" {
         let refusal = found.unwrap_err().to_string();
@@ -423,7 +416,8 @@ fn each_mutation_changes_the_instance() {
     for row in &rows {
         let model = text(field(row, "model"));
         let mutations = pairs(field(row, "mutations"));
-        expect(row, mutated(model, &mutations, "stray"), |v| text(v).into());
+        let found = forms::mutate("stray", model.to_owned(), &mutations);
+        expect(row, found, |v| text(v).into());
     }
 }
 
@@ -431,6 +425,92 @@ fn os_texts(argv: &[OsString]) -> Vec<String> {
     argv.iter()
         .map(|arg| arg.to_str().unwrap().into())
         .collect()
+}
+
+/// Returns the number of `inputs` rows whose digest checks pass, or the first error. `same` states
+/// that `source` holds the model of the recorded blob. Under another model the dispatch gets the
+/// unmutated case, because the mutations target texts of the recorded model.
+fn held_inputs(all: &[Case], source: &Path, same: bool) -> Result<usize, String> {
+    let mut held = 0;
+    for row in &member("inputs") {
+        let [name, recorded] = array(row) else {
+            return Err(format!("an inputs row holds a name and its texts: {row:?}"));
+        };
+        let name = text(name);
+        let case = all
+            .iter()
+            .find(|c| c.fields().name == name)
+            .ok_or_else(|| format!("{name}: the family lists no such case"))?;
+        let unmutated;
+        let probe = if same {
+            case
+        } else {
+            let mut f = case.fields().clone();
+            f.mutations.clear();
+            unmutated = Case::try_from(f).map_err(|refusal| refusal.to_string())?;
+            &unmutated
+        };
+        let found = DISPATCH
+            .inputs(probe, source)
+            .map(|texts| digests(&texts))
+            .map_err(|refusal| refusal.to_string())?;
+        let recorded = pairs(recorded);
+        let names =
+            |pairs: &[(String, String)]| pairs.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        if names(&found) != names(&recorded) {
+            return Err(format!("{name}: the input texts differ in name"));
+        }
+        if found[1] != recorded[1] {
+            return Err(format!("{name}: case.qnt differs from its recorded digest"));
+        }
+        if !same {
+            eprintln!("{name:?}: passed over the digest of standbys.qnt");
+        } else if found[0] != recorded[0] {
+            return Err(format!(
+                "{name}: standbys.qnt differs from its recorded digest"
+            ));
+        }
+        held += 1;
+    }
+    Ok(held)
+}
+
+fn model_at(label: &str, model: &[u8]) -> Scratch {
+    let root = Scratch::new(label);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.0.join("standbys.qnt"))
+        .unwrap();
+    file.write_all(model).unwrap();
+    root
+}
+
+#[test]
+fn a_changed_model_holds_each_cases_names_and_instance_and_fails_where_it_refuses() {
+    let all = family_cases().unwrap();
+    let mutant = all
+        .iter()
+        .find(|c| c.fields().name == "standbys-mutant-admit-ignores-cap")
+        .unwrap();
+    let target = mutant.fields().mutations[0].0.as_str();
+    let spaced = target.replacen(">= capOf", ">=  capOf", 1);
+    assert_ne!(spaced, target);
+    assert_eq!(TREE.matches(target).count(), 1);
+    let changed = model_at(
+        "standbys-changed",
+        TREE.replacen(target, &spaced, 1).as_bytes(),
+    );
+    assert_eq!(
+        DISPATCH.inputs(mutant, &changed.0).unwrap_err().to_string(),
+        "standbys-mutant-admit-ignores-cap: mutation target is not unique"
+    );
+    assert_eq!(held_inputs(&all, &changed.0, false), Ok(251));
+    let open = model_at("standbys-open", b"module standbys {\n  const N: int\n");
+    assert_eq!(
+        held_inputs(&all, &open.0, false),
+        Err("standbys-safety: the model holds no line that closes its module".into())
+    );
 }
 
 #[test]
@@ -453,37 +533,14 @@ fn every_case_gives_its_recorded_argv_and_texts() {
         let found = DISPATCH.command(named(text(name)), quint, evidence, Some(1), None);
         assert_eq!(os_texts(&found.unwrap()), texts(recorded), "{name:?}");
     }
-    let rows = member("inputs");
     let admitted: Vec<String> = listed
         .iter()
         .filter(|name| *name != "standbys-replay")
         .cloned()
         .collect();
     assert_eq!(admitted.len(), 251);
-    assert_eq!(names(&rows), admitted);
-    for row in &rows {
-        let [name, recorded] = array(row) else {
-            panic!("an inputs row holds a name and its texts: {row:?}")
-        };
-        let found = match DISPATCH.inputs(named(text(name)), &source()) {
-            Ok(texts) => digests(&texts),
-            Err(refusal) if !*RECORDED_MODEL => {
-                eprintln!("{name:?}: passed over, the changed model refuses: {refusal}");
-                continue;
-            }
-            Err(refusal) => panic!("{name:?}: {refusal}"),
-        };
-        let recorded = pairs(recorded);
-        let names =
-            |pairs: &[(String, String)]| pairs.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&found), names(&recorded), "{name:?}");
-        assert_eq!(found[1], recorded[1], "{name:?}");
-        if *RECORDED_MODEL {
-            assert_eq!(found[0], recorded[0], "{name:?}");
-        } else {
-            eprintln!("{name:?}: passed over the digest of standbys.qnt");
-        }
-    }
+    assert_eq!(names(&member("inputs")), admitted);
+    assert_eq!(held_inputs(&all, &source(), *RECORDED_MODEL), Ok(251));
     let replay = DISPATCH.inputs(named("standbys-replay"), &source());
     assert_eq!(
         replay.unwrap_err().to_string(),
