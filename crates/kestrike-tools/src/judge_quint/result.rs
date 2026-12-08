@@ -111,8 +111,8 @@ fn mismatch(reason: String) -> Error {
 /// the tool failure `malformed evidence: <name> records <seconds> seconds, ...` for seconds
 /// [`finite`] refuses. Invalid UTF-8 in `quint.log` yields [`Error::Value`], and so does a path
 /// containing a NUL. A lookup of a shard's entry that fails with an error other than `ENOENT`,
-/// `ENOTDIR`, `EBADF` or `ELOOP` yields [`Error::Os`]. `common_checks` propagates all other view
-/// errors unchanged.
+/// `ENOTDIR`, `EBADF`, `ELOOP` or a NUL's refusal yields [`Error::Os`]. `common_checks` propagates
+/// all other view errors unchanged.
 #[allow(clippy::too_many_arguments)]
 pub fn common_checks(
     view: &impl RunnerView,

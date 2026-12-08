@@ -155,6 +155,16 @@ fn made(scratch: &Path, files: &Value) {
     }
 }
 
+struct Restored(Vec<(PathBuf, u32)>);
+
+impl Drop for Restored {
+    fn drop(&mut self) {
+        for (path, _) in &self.0 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
 fn modes(scratch: &Path, files: &Value) -> Vec<(PathBuf, u32)> {
     array(files)
         .iter()
@@ -466,6 +476,7 @@ fn replay(row: &Object) {
     );
     labelled(row).unwrap_or_else(|said| panic!("{label}: {said}"));
     let scratch = Scratch::new("judge-quint-result");
+    let _restored = Restored(modes(&scratch.0, get(row, "files")));
     made(&scratch.0, get(row, "files"));
     let result = filled_value(get(row, "result"), &scratch.0);
     let calls = array(get(row, "calls"));
@@ -488,9 +499,6 @@ fn replay(row: &Object) {
         *get(row, "shard") == Value::Bool(true),
     );
     let made = view.made.get();
-    for (path, _) in modes(&scratch.0, get(row, "files")) {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("the mode is restored");
-    }
     if let Some(library) = library(row) {
         let wanted = integer(get(row, "library_calls")).to_string();
         assert_eq!(
@@ -525,11 +533,12 @@ fn replay(row: &Object) {
                     let lead = &recorded[..recorded.find("[Errno ").expect("a failed read")];
                     let sentence = string(get(object(&found), "sentence"));
                     let cause = sentence.strip_prefix(lead).unwrap_or_default();
-                    let below = format!("{name}/");
-                    assert!(
-                        cause.contains("(os error ") || cause.starts_with(&below),
-                        "{label}: {sentence} for {lead}"
-                    );
+                    let errno = recorded[lead.len() + "[Errno ".len()..]
+                        .split(']')
+                        .next()
+                        .expect("an errno");
+                    let wanted = format!("(os error {errno})");
+                    assert!(cause.contains(&wanted), "{label}: {sentence} for {lead}");
                 }
                 Some(_) => assert_eq!(
                     get(object(&found), "class"),

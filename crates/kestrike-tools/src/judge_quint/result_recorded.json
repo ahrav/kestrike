@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "df6bbd0b1844647f37114482b05cadf88a973ecd",
+  "commit": "d4877ab1cbed707165b3173ea8fd8c20f41cbd99",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/result_recorded.json",
   "blobs": {
@@ -7134,8 +7134,14 @@
      ]
     }
    ],
-   "difference": "words",
-   "library": null
+   "difference": "read",
+   "library": {
+    "class": "Refusal",
+    "code": 2,
+    "completion": "tool failure",
+    "sentence": "safety retains no case.qnt: safety/case.qnt is no regular file"
+   },
+   "library_calls": 2
   },
   {
    "step": 6,
@@ -9454,8 +9460,14 @@
      ]
     }
    ],
-   "difference": "words",
-   "library": null
+   "difference": "read",
+   "library": {
+    "class": "Refusal",
+    "code": 1,
+    "completion": "completed",
+    "sentence": "safety: raw evidence refused: safety/quint.log is no regular file"
+   },
+   "library_calls": 2
   },
   {
    "step": 7,
