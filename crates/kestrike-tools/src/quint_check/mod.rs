@@ -6,6 +6,8 @@
 
 mod allowance;
 mod board;
+#[cfg(target_os = "linux")]
+pub mod bridge;
 mod burst;
 mod capture;
 mod case;
@@ -16,20 +18,25 @@ mod dispatch;
 pub mod endbind;
 mod episode;
 mod escrow;
+pub mod fill;
 pub mod forms;
 mod gate;
 mod grace;
 mod identity;
 mod judge;
+#[cfg(target_os = "linux")]
+pub mod listing;
 mod lookup;
 mod loss;
 mod marklog;
 mod mempool;
 mod parked;
 mod projection;
+pub mod put;
 mod reclaim;
 mod register;
 mod report;
+mod run_table;
 mod saturation;
 mod session;
 mod session_argv;
@@ -60,5 +67,6 @@ pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
+pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
 pub use traces::{Declaration, Trace, Traces, verify_fixtures};
