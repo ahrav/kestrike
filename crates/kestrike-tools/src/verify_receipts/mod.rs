@@ -121,6 +121,8 @@ mod controls_tests;
 mod delivery_tests;
 #[cfg(test)]
 mod entry_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod envelope_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
