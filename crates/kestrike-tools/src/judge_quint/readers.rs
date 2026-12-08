@@ -22,7 +22,7 @@ use crate::fixtures::close;
 use crate::genmc::refusal::{Error, openable, tool_failure};
 use crate::hit_gate::{Kind, READ_LIMIT, write_receipt};
 use crate::json::{self, Integer, Object, UniqueError, Value};
-use crate::paths::{pure_bytes, resolve};
+use crate::paths::{join, pure_bytes, resolve, walks_whole};
 use crate::python::{hexdigest, repr};
 use crate::text::Text;
 
@@ -52,10 +52,10 @@ impl Read {
 }
 
 /// `read_below` returns the bytes of the regular file `directory/below`, read once to its end, with
-/// their digest. It follows links when opening `directory`, an empty `directory` being the working
-/// directory. It opens each component of `below` relative to its parent descriptor with
-/// `O_NOFOLLOW`, adding `O_NONBLOCK` and `O_NOCTTY` for the last component, and takes the file's type
-/// and size from that open descriptor before the read.
+/// their digest. It opens the [`pure_bytes`] form of `directory` with links followed, so an empty
+/// `directory` is the working directory. It opens each component of `below` relative to its parent
+/// descriptor with `O_NOFOLLOW`, adding `O_NONBLOCK` and `O_NOCTTY` for the last component, and
+/// takes the file's type and size from that open descriptor before the read.
 ///
 /// # Errors
 ///
@@ -65,23 +65,30 @@ impl Read {
 /// link` where a component of `below` is a link, `<below> is no regular file` where the last component
 /// opens as a FIFO, a directory or a device, and `<below> is larger than <bound> bytes` for a file
 /// whose status reports a size above [`READ_LIMIT`]; these three leave the file unread. A file whose
-/// bytes pass the bound during the read takes the same size refusal behind at most one chunk past the
-/// bound. A join that pathlib spells in [`PATH_MAX`] bytes or more is [`Error::Os`] `ENAMETOOLONG`.
-/// Any other open error, a socket's `ENXIO` and a leased file's `EWOULDBLOCK` among them, and any
-/// status, read or close error, is [`Error::Os`].
+/// bytes pass the bound during the read takes the same size refusal once it has read one byte past
+/// the bound. A join that pathlib spells in [`PATH_MAX`] bytes or more is [`Error::Os`] `ENAMETOOLONG`.
+/// A failed reservation of the read's buffer is [`Error::Os`] of kind
+/// [`io::ErrorKind::OutOfMemory`] with no system error code. Any other open error, a socket's `ENXIO`
+/// and a leased file's `EWOULDBLOCK` among them, and any status, read or close error, is
+/// [`Error::Os`]. A close error overrides a read error only when the read returns [`Error::Os`].
 pub fn read_below(directory: &Path, below: &Path) -> Result<Read, Error> {
-    read_bounded(directory, below, READ_LIMIT)
+    read_bounded(directory, below, READ_LIMIT, close)
 }
 
-/// `read_bounded` is [`read_below`] with `bound` in place of [`READ_LIMIT`].
-pub(super) fn read_bounded(directory: &Path, below: &Path, bound: u64) -> Result<Read, Error> {
+/// `read_bounded` is [`read_below`] with `bound` in place of [`READ_LIMIT`] and `close` in place of
+/// the opened file's close.
+pub(super) fn read_bounded(
+    directory: &Path,
+    below: &Path,
+    bound: u64,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Read, Error> {
     let spelled = Text::from_os(below.as_os_str());
     let names = plain_names(directory, below, &spelled)?;
-    let directory = if directory.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        directory
-    };
+    let pure = PathBuf::from(OsStr::from_bytes(&pure_bytes(
+        directory.as_os_str().as_bytes(),
+    )));
+    let directory = pure.as_path();
     let refused = |words: &str| tool_failure(format!("{spelled} {words}"));
     if pathlib_joined(directory, below).len() >= PATH_MAX {
         return Err(Error::Os(io::Error::from_raw_os_error(libc::ENAMETOOLONG)));
@@ -123,21 +130,37 @@ pub(super) fn read_bounded(directory: &Path, below: &Path, bound: u64) -> Result
     }
     let larger = || refused(&format!("is larger than {bound} bytes"));
     let read = read_sized(&mut file, status.len(), bound, larger);
-    let closed = close(file).map_err(Error::Os);
-    let bytes = read?;
-    closed?;
+    let bytes = finished(read, close(file))?;
     let digest = hexdigest(&bytes);
     Ok(Read { bytes, digest })
 }
 
-/// `read_sized` returns `larger()` for a `size` above `bound` before it reads a byte. It then reads
-/// `reader` in chunks until EOF, reserving room fallibly after each chunk passes the bound check, and
-/// returns `larger()` for a chunk that takes the bytes read past `bound`.
+/// `finished` returns `read`'s bytes once `closed` succeeds. A close error overrides a read error only
+/// when the read returns [`Error::Os`], as a failed close ends a `with` block.
+pub(super) fn finished(
+    read: Result<Vec<u8>, Error>,
+    closed: io::Result<()>,
+) -> Result<Vec<u8>, Error> {
+    match (read, closed) {
+        (Err(Error::Os(_)), Err(error)) => Err(Error::Os(error)),
+        (read, closed) => {
+            let bytes = read?;
+            closed.map_err(Error::Os)?;
+            Ok(bytes)
+        }
+    }
+}
+
+/// `read_sized` returns `larger()` for a `size` above `bound` before it reads a byte. It reserves
+/// `size` bytes, reads up to `size` bytes into the buffer, and then reads any bytes past `size` in
+/// chunks of at most 8,192 bytes, each asking for no more than one byte past `bound`, until EOF. It
+/// returns `larger()` once the bytes read pass `bound`, and grows the buffer geometrically up to
+/// `bound`.
 ///
 /// # Errors
 ///
-/// A failed reservation is [`Error::Os`] of kind [`io::ErrorKind::OutOfMemory`], and a failed read
-/// other than `EINTR` is [`Error::Os`].
+/// A failed reservation is [`Error::Os`] of kind [`io::ErrorKind::OutOfMemory`] with no system error
+/// code, and a failed read other than `EINTR` is [`Error::Os`].
 pub(super) fn read_sized(
     reader: &mut impl io::Read,
     size: u64,
@@ -148,39 +171,48 @@ pub(super) fn read_sized(
         return Err(larger());
     }
     let unfit = |_| Error::Os(io::ErrorKind::OutOfMemory.into());
+    let reported = usize::try_from(size).unwrap_or(usize::MAX);
+    let limit = usize::try_from(bound).unwrap_or(usize::MAX);
     let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(usize::try_from(size).unwrap_or(usize::MAX))
-        .map_err(unfit)?;
+    bytes.try_reserve_exact(reported).map_err(unfit)?;
+    // The reservation gives `read_to_end` room for all bytes that `take(size)` can yield.
+    io::Read::read_to_end(&mut io::Read::take(&mut *reader, size), &mut bytes)
+        .map_err(Error::Os)?;
+    if bytes.len() < reported {
+        return Ok(bytes);
+    }
     let mut chunk = [0u8; 8192];
     loop {
-        let count = match reader.read(&mut chunk) {
+        let ask = chunk
+            .len()
+            .min(limit.saturating_sub(bytes.len()).saturating_add(1));
+        let count = match reader.read(&mut chunk[..ask]) {
             Ok(0) => return Ok(bytes),
             Ok(count) => count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(Error::Os(error)),
         };
-        if u64::try_from(bytes.len().saturating_add(count)).map_or(true, |read| read > bound) {
+        let total = bytes.len().saturating_add(count);
+        if total > limit {
             return Err(larger());
         }
-        bytes.try_reserve(count).map_err(unfit)?;
+        if bytes.capacity() < total {
+            let target = bytes.capacity().saturating_mul(2).clamp(total, limit);
+            bytes
+                .try_reserve_exact(target - bytes.len())
+                .map_err(unfit)?;
+        }
         bytes.extend_from_slice(&chunk[..count]);
     }
 }
 
-/// `pathlib_joined` is `directory / below` as pathlib spells the join: the pure form of `directory`,
-/// then `below`, which replaces it where `below` is absolute and stands alone where `directory` is
-/// `.` or empty.
+/// `pathlib_joined` applies [`pure_bytes`] to the [`join`] of `directory` and `below`, which
+/// replaces `directory` where `below` is absolute.
 fn pathlib_joined(directory: &Path, below: &Path) -> Vec<u8> {
-    let below = below.as_os_str().as_bytes();
-    let mut joined = pure_bytes(directory.as_os_str().as_bytes());
-    if below.starts_with(b"/") || joined == b"." {
-        joined.clear();
-    } else if !joined.ends_with(b"/") {
-        joined.push(b'/');
-    }
-    joined.extend_from_slice(below);
-    pure_bytes(&joined)
+    pure_bytes(&join(
+        directory.as_os_str().as_bytes(),
+        below.as_os_str().as_bytes(),
+    ))
 }
 
 /// `retried` runs `open` again while it fails with `EINTR`, as the interpreter retries an
@@ -218,24 +250,25 @@ pub fn joined(directory: &Path, below: &Path) -> Text {
 }
 
 /// `read_json` parses the bytes [`read_below`] reads at `directory/below` as UTF-8 text holding one
-/// JSON object, through [`json::parse_unique`], and returns the object with the digest of those bytes.
+/// JSON object, through [`json::try_parse_unique`], and returns the object with the digest of those
+/// bytes.
 ///
 /// # Errors
 ///
 /// Every failure but a failed reservation is the tool failure `unreadable <path>: <words>`, with
 /// `<path>` the text [`joined`] returns for `directory` and `below`. `<words>` is `the object repeats
 /// [<names>]` for the first object to close that holds a name twice, its repeated names sorted by
-/// code point and written as a list of Python strings; `the JSON root is not an object` for another
-/// root; and the error's own text for a refusal of [`read_below`], bytes that are no UTF-8 and text
-/// that is no JSON, nesting past [`json::MAX_DEPTH`] included. A failed reservation of the read or
-/// the parse is [`Error::Os`] of kind [`io::ErrorKind::OutOfMemory`].
+/// code point and written as [`repr`] writes a list of strings, which writes a code point that
+/// Unicode 13.0 leaves unassigned as it stands where Python 3.9 writes its escape; `the JSON root is not an
+/// object` for another root; and the error's own text for a refusal of [`read_below`], bytes that are
+/// no UTF-8 and text that is no JSON, nesting past [`json::MAX_DEPTH`] included. A failed reservation
+/// of the read or the parse is [`Error::Os`] of kind [`io::ErrorKind::OutOfMemory`] with no system
+/// error code; a system's `ENOMEM` is a tool failure. Every other allocation, the sentence of the
+/// refusal among them, is infallible and ends the process where the allocator has no room.
 pub fn read_json(directory: &Path, below: &Path) -> Result<(Object, String), Error> {
     let path = joined(directory, below);
     let unreadable = |words: &dyn fmt::Display| tool_failure(format!("unreadable {path}: {words}"));
-    let read = read_below(directory, below).map_err(|error| match error {
-        Error::Os(error) if error.kind() == io::ErrorKind::OutOfMemory => Error::Os(error),
-        error => unreadable(&error),
-    })?;
+    let read = read_below(directory, below).map_err(|error| unread(&path, error))?;
     let text = std::str::from_utf8(read.bytes()).map_err(|error| unreadable(&error))?;
     let parsed =
         json::try_parse_unique(text).map_err(|_| Error::Os(io::ErrorKind::OutOfMemory.into()))?;
@@ -255,6 +288,21 @@ pub fn read_json(directory: &Path, below: &Path) -> Result<(Object, String), Err
     Ok((object, read.digest))
 }
 
+/// `unread` maps a failure of [`read_below`] to the refusal of [`read_json`] at `path`: a failed
+/// reservation, an [`Error::Os`] of kind [`io::ErrorKind::OutOfMemory`] with no system error code,
+/// stays as it is, and every other error, a system's `ENOMEM` among them, is the tool failure
+/// `unreadable <path>: <error>`.
+pub(super) fn unread(path: &Text, error: Error) -> Error {
+    match error {
+        Error::Os(error)
+            if error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none() =>
+        {
+            Error::Os(error)
+        }
+        error => tool_failure(format!("unreadable {path}: {error}")),
+    }
+}
+
 fn repeated(keys: &[(Text, usize)]) -> String {
     let mut counts: BTreeMap<&Text, usize> = BTreeMap::new();
     for (key, count) in keys {
@@ -272,15 +320,20 @@ fn repeated(keys: &[(Text, usize)]) -> String {
 /// `resolved` returns `path` with its links resolved by [`resolve`], once a lookup of the result that
 /// follows links finds an entry or finds none. [`resolve`] walks the links on the caller's stack, so
 /// a chain of [`DEPTH`](crate::paths::DEPTH) nested links needs a thread whose stack is the size of
-/// the main thread's.
+/// the main thread's: in an unoptimized build it overflows a 2 MiB stack, a spawned thread's
+/// default, and the overflow ends the process.
 ///
 /// # Errors
 ///
-/// `resolved` returns [`Error::Value`] `embedded null byte` for a path that holds a NUL, and
-/// [`Error::Os`] where the walk or the lookup finds no entry and a second walk of `path` then fails.
-/// Every other failure of the walk or the lookup, a link loop and a path through a regular file among
-/// them, is the tool failure `<path> cannot be resolved: <words>`, with `<path>` spelled as `path` is;
-/// a caller that holds a path as pathlib does passes its pure form.
+/// `resolved` returns [`Error::Value`] `embedded null byte` for a path that holds a NUL where the
+/// walk reads every component ahead of the first that holds one, or where the first walk's result
+/// holds one; a NUL in a component behind a link loop is refused only where it reaches that result.
+/// Where a walk of the components ahead of the NUL, the first walk or the lookup finds no entry, it
+/// returns the result of walking `path`, whose link loop or nesting
+/// past `DEPTH` is [`Error::Runtime`] and whose every other failure is [`Error::Os`]. Every other
+/// failure of those walks or the lookup, a link loop and a path through a regular file among them, is
+/// the tool failure `<path> cannot be resolved: <words>`, with `<path>` spelled as `path` is; a
+/// caller that holds a path as pathlib does passes its pure form.
 pub fn resolved(path: &Path) -> Result<PathBuf, Error> {
     resolved_by(path, resolve)
 }
@@ -291,20 +344,46 @@ pub(super) fn resolved_by(
     path: &Path,
     walk: impl Fn(&Path) -> io::Result<PathBuf>,
 ) -> Result<PathBuf, Error> {
-    let spelled = Text::from_os(openable(path)?.as_os_str());
-    let unresolved =
-        |error: io::Error| tool_failure(format!("{spelled} cannot be resolved: {error}"));
-    let again = || walk(path).map_err(Error::Os);
+    let spelled = Text::from_os(path.as_os_str());
+    let first = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound => walk(path).map_err(|error| {
+            if error.kind() == io::ErrorKind::Other && error.raw_os_error().is_none() {
+                Error::Runtime(error.to_string())
+            } else {
+                Error::Os(error)
+            }
+        }),
+        _ => Err(tool_failure(format!(
+            "{spelled} cannot be resolved: {error}"
+        ))),
+    };
+    let raw = path.as_os_str().as_bytes();
+    if let Some(nul) = raw.iter().position(|&byte| byte == 0) {
+        let before = raw[..nul]
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(0, |slash| slash + 1);
+        match walks_whole(&raw[..before]) {
+            Ok(true) => return Err(openable(path).expect_err("the path holds a NUL")),
+            Ok(false) => {}
+            Err(error) => return first(error),
+        }
+    }
     let target = match walk(path) {
-        Ok(target) => target,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return again(),
-        Err(error) => return Err(unresolved(error)),
+        Ok(target) => openable(&target)?.to_path_buf(),
+        Err(error) => return first(error),
     };
     match fs::metadata(&target) {
         Ok(_) => Ok(target),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => again(),
-        Err(error) => Err(unresolved(error)),
+        Err(error) => first(error),
     }
+}
+
+/// [`write_output`] matches this prefix to tell a fault at the entry's status of `path` from the
+/// writer's other faults, whatever text `path` holds.
+fn status_fault(path: &Path) -> String {
+    let spelled = Text::from_os(path.as_os_str()).repr();
+    format!("--output {spelled} is not written: the entry's status: ")
 }
 
 static ZERO: LazyLock<Integer> =
@@ -340,7 +419,7 @@ pub fn write_output(path: &Path, text: &str) -> Result<(), Error> {
         match refusal.kind() {
             Kind::Refused => tool_failure(sentence),
             Kind::Fault => match openable(path) {
-                Err(error) if sentence.contains(" is not written: the entry's status: ") => error,
+                Err(error) if sentence.starts_with(&status_fault(&pure)) => error,
                 _ => Error::Os(io::Error::other(sentence)),
             },
         }
