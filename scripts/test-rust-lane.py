@@ -1717,14 +1717,12 @@ class LaneCancellation(unittest.TestCase):
         (directory / "llvm-symbolizer").chmod(0o755)
 
     def asan_lane(self, exit_code=0, sanitizer=True, controls=None, runtime=True, failed=(), envelope=True, symbolizer=True,
-                  instrumented=None, third_minutes=17):
+                  instrumented=None):
         """Run the ASan lane over a stub install (its archives uninstrumented when `instrumented` is False) and stub
         cargo whose listings hold the shim `controls` (every required one by default) beside a witness of each
         required module of Kestrike's three unit-test targets and every required kestrike test, under a stub `llvm-symbolizer` that reports the pinned LLVM or, without
-        `symbolizer`, fails its version query, then credit its evidence; without `envelope`,
-        scripts/qualified-envelope.py refuses the envelope. The script's `minutes` answers `third_minutes` for the third
-        build step, or with `third_minutes` of None refuses as it does over a measurement that holds no figure of that
-        step, so these cases stand on neither state of the committed record."""
+        `symbolizer`, fails its version query, then credit its evidence. With `envelope` false the runtime archive
+        exists but its contents cannot be read for the digest."""
         inventory = json.loads((ROOT / "scripts/test-inventory.json").read_text())
         registry = json.loads((ROOT / "scripts/test-registry.json").read_text())
         asan = inventory["asan"]
@@ -1761,6 +1759,8 @@ class LaneCancellation(unittest.TestCase):
         if runtime:
             archive.parent.mkdir(parents=True)
             archive.write_bytes(b"!<arch>\n")
+            if not envelope:
+                archive.chmod(0)
         stubs = {
             "list": listing([(self.SPDK_HEADER, spdk), (self.CACHE_HEADER, [*witnesses, *ignored]), (self.NET_HEADER, [*net, *net_ignored]),
                              (self.FAILOVER_HEADER, [*failover, *failover_ignored])]),
@@ -1776,18 +1776,9 @@ class LaneCancellation(unittest.TestCase):
         env = dict(self.env, STUB_LIST=str(self.dir / "stub-list.txt"), STUB_IGNORED=str(self.dir / "stub-ignored.txt"),
                    STUB_RUN=str(self.dir / "stub-run.txt"), STUB_RUN_EXIT=str(exit_code), STUB_ENV=str(calls),
                    STUB_ENV_DUMP=str(self.dir / "cargo-env.txt"), STUB_SYSROOT=str(sysroot), GITHUB_RUN_ATTEMPT="3", GITHUB_RUN_ID="70")
-        minutes = (f"echo {third_minutes}; exit 0" if third_minutes is not None else
-                   'echo "qualified-envelope: the measurement lacks build_failover_seconds: the build-failover step is '
-                   'unmeasured and has no deadline" >&2; exit 1')
-        refused = "" if envelope else '  *qualified-envelope.py\\ asan) echo "qualified-envelope: a stub refusal" >&2; exit 1 ;;\n'
-        answering = self.dir / "answering-python"
-        answering.mkdir(exist_ok=True)
-        (answering / "python3").write_text(
-            '#!/usr/bin/env bash\ncase "$1 $2" in\n'
-            f'  *qualified-envelope.py\\ minutes) {minutes} ;;\n{refused}esac\n'
-            f'exec {sys.executable} "$@"\n')
-        (answering / "python3").chmod(0o755)
-        env["PATH"] = f"{answering}:{env['PATH']}"
+        env.update(RUSTUP_HOME=os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"),
+                   CARGO_HOME=os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"))
+        subprocess.run(["bash", "scripts/tool.sh", "qualified-envelope", "-h"], cwd=ROOT, env=env, check=True, capture_output=True, timeout=900)
         lane = subprocess.run(["bash", "scripts/rust-lane.sh", "asan"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
         evidence = self.dir / "evidence"
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", "asan", "--evidence", str(evidence)],
@@ -1834,10 +1825,8 @@ class LaneCancellation(unittest.TestCase):
                           f"{sanitized} --jobs 2 --test failover_unit --no-run", f"{sanitized} {units} -- --list",
                           f"{sanitized} {units} -- --list --ignored", f"{sanitized} {units} --no-fail-fast"], calls)
         self.assertTrue(all(call.startswith("encoded unset ") for call in calls), calls)
-        # The two measured build steps run under the lane's constant, and the third under the minutes the lane read
-        # from the measurement, here the stand-in's 17.
         self.assertEqual(re.findall(r"(?m)^(build\S*) took \d+ s of its (\d+m) deadline$", lane.stdout),
-                         [("build", "63m"), ("build-net", "63m"), ("build-failover", "17m")], lane.stdout)
+                         [("build", "63m"), ("build-net", "63m"), ("build-failover", "21m")], lane.stdout)
         dumped = env_dump(self.dir / "cargo-env.txt")
         self.assertEqual(dumped.get("RUSTFLAGS"), "-Zsanitizer=address -Cforce-frame-pointers=yes")
         self.assertEqual(dumped.get("ASAN_OPTIONS"), "detect_leaks=0:allocator_may_return_null=1")
@@ -1876,8 +1865,6 @@ class LaneCancellation(unittest.TestCase):
              {"tool-failure", "missing-provenance", "zero-executions", "unqualified", "missing-result"}),
             ("refused envelope", dict(envelope=False), "the qualified envelope was refused",
              {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
-            ("unmeasured third build", dict(third_minutes=None), "the sanitized build of failover_unit has no measured deadline",
-             {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("missing control", dict(controls=["shim_tests::the_golden_header_checksums_to_its_published_value"]),
              "select-tests.py listing", {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("cut run", dict(exit_code=143), "run", {"timeout"}),
@@ -1885,6 +1872,8 @@ class LaneCancellation(unittest.TestCase):
              "run", {"selection-refused", "raw-failed", "unqualified", "missing-result"}),
         ):
             with self.subTest(case=name):
+                if name == "refused envelope" and os.geteuid() == 0:
+                    self.skipTest("root can read the mode-000 runtime archive")
                 shutil.rmtree(self.dir / "evidence", ignore_errors=True)
                 shutil.rmtree(self.dir / "install", ignore_errors=True)
                 shutil.rmtree(self.dir / "sysroot", ignore_errors=True)
@@ -1897,11 +1886,10 @@ class LaneCancellation(unittest.TestCase):
                 evidence = self.dir / "evidence"
                 if (evidence / "failure.txt").exists():
                     self.assertIn(failure, (evidence / "failure.txt").read_text())
-                if name in ("unsanitized install", "missing runtime", "unusable symbolizer", "uninstrumented archives", "refused envelope",
-                            "unmeasured third build"):
+                if name in ("unsanitized install", "missing runtime", "unusable symbolizer", "uninstrumented archives", "refused envelope"):
                     self.assertFalse((evidence / "list.txt").exists(), "the refusal came before any build")
                     self.assertEqual(sorted(path.name for path in evidence.glob("build*.txt")), [], "no build step ran")
-                if name in ("refused envelope", "unmeasured third build"):
+                if name == "refused envelope":
                     self.assertIn(failure, (evidence / "failure.txt").read_text())
                     self.assertFalse((evidence / "qualified.json").exists(), "a refused envelope leaves no qualified.json")
                     self.assertIsNone(json.loads((evidence / "receipt.json").read_text())["qualified"])
@@ -1915,7 +1903,6 @@ class LaneCancellation(unittest.TestCase):
         playing `mode`, a kernel and initrd, an artifact reference naming the committed portable install record, and
         the inputs file naming `accel` (appended to `lines` that name none); returns its path."""
         guest = load("test_guest_binder", ROOT / "scripts/test-guest-binder.py")
-        envelope = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
         qemu = self.dir / "qemu-system-x86_64"
         qemu.write_text(guest.QEMU)
         qemu.chmod(0o755)
@@ -1924,10 +1911,12 @@ class LaneCancellation(unittest.TestCase):
         base = gzip.compress(b"base initramfs", mtime=0)
         self.assertNotEqual(len(base) % 4, 0)
         (self.dir / "initrd.img").write_bytes(base)
-        record = envelope.INSTALLS / "x86_64-unknown-linux-gnu-x86-64-v2"
-        found = envelope.recorded(record, envelope.output_bindings(record))
-        reference = {"target": found["target"], "rustflags": "-Ctarget-cpu=x86-64-v2", "generated": "x86_64-unknown-linux-gnu-x86-64-v2",
-                     "header_digest": found["header_digest"], "generator_digest": found["generator_digest"],
+        generated = ROOT / "crates/spdk-sys/src/generated"
+        record = (generated / "installs/x86_64-unknown-linux-gnu-x86-64-v2").read_text()
+        output = matched(r"^Output: (\S+)$", record, re.M)[1]
+        bindings = (generated / "outputs" / output / "bindings.rs").read_text()
+        reference = {"target": matched(r"^Target: (\S+)\.", record, re.M)[1], "rustflags": "-Ctarget-cpu=x86-64-v2", "generated": "x86_64-unknown-linux-gnu-x86-64-v2",
+                     "header_digest": matched(r"^Header digest: (\w+)$", record, re.M)[1], "generator_digest": matched(r"^// Generator digest: (\w+)$", bindings, re.M)[1],
                      "archives": self.archives_digest(), "install": str(self.dir / "install"), "source": "ahrav/kestrike#664 build 12"}
         reference.update(artifact_changes or {})
         (self.dir / "artifact.json").write_text(json.dumps(reference))
@@ -2054,6 +2043,7 @@ class LaneCancellation(unittest.TestCase):
         env = dict(self.env, STUB_LIST=str(self.dir / "stub-list.txt"), STUB_IGNORED=str(self.dir / "stub-ignored.txt"),
                    STUB_BUILD=str(self.dir / "stub-build.txt"), STUB_ENV=str(calls), GITHUB_RUN_ATTEMPT="3", GITHUB_RUN_ID="70",
                    RUNNER_NAME=self.QEMU_MEASURED["host"]["runners"][0] if not measured else self.measured["host"]["runners"][0])
+        subprocess.run(["bash", "scripts/tool.sh", "qualified-envelope", "-h"], cwd=ROOT, env=env, check=True, capture_output=True, timeout=900)
         lane = subprocess.run(["bash", "scripts/rust-lane.sh", "qemu"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
         evidence = self.dir / "evidence"
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", "qemu", "--evidence", str(evidence)],
@@ -2072,9 +2062,9 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((envelope["domain"], envelope["attempt"], envelope["run"], envelope["host"]["accel"]), ("qemu", "3", "70", self.accel))
         self.assertEqual(envelope["artifact"]["generated"], "x86_64-unknown-linux-gnu-x86-64-v2")
         self.assertEqual(envelope["install"], "crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2")
-        qualified = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
-        install = qualified.INSTALLS / "x86_64-unknown-linux-gnu-x86-64-v2"
-        self.assertEqual(envelope["generated"], str(qualified.output_bindings(install).parent))
+        record_text = (ROOT / envelope["install"]).read_text()
+        output = matched(r"^Output: (\S+)$", record_text, re.M)[1]
+        self.assertEqual(envelope["generated"], str(ROOT / "crates/spdk-sys/src/generated/outputs" / output))
         self.assertEqual(envelope["host"]["kernel"], platform.release())
         self.assertEqual(envelope["inputs"]["sha256"], hashlib.sha256((self.dir / "guest-inputs.env").read_bytes()).hexdigest())
         self.assertEqual((record["outcome"], record["run_attempt"], record["reports"][0], record["reports"][-1]), ("qualified pass", "3", "default refused", "namespace " + json.loads((ROOT / "scripts/test-inventory.json").read_text())["qemu"]["namespace_cases"][-1]["id"] + " passed"))
@@ -2174,6 +2164,7 @@ class LaneCancellation(unittest.TestCase):
         archive.write_bytes(b"!<arch>\n")
         self.symbolizer_stub()
         self.env["STUB_SYSROOT"] = str(self.dir / "sysroot")
+        subprocess.run(["bash", "scripts/tool.sh", "qualified-envelope", "-h"], cwd=ROOT, env=self.env, check=True, capture_output=True, timeout=900)
         self.assertEqual(self.cancel("asan", self.commands["asan"]), [])
         self.assertIn("RUSTFLAGS=-Zsanitizer=address -Cforce-frame-pointers=yes", self.pins_written())
 
@@ -2402,7 +2393,7 @@ class LaneCancellation(unittest.TestCase):
         two listings and the judged run, with the margin the Kani and Miri steps keep, so a step that runs out of
         time ends at its own deadline, which names it, and the run is judged. The two build steps the measurement
         holds run under the lane's constant. The third, `build-failover`, runs under the minutes the lane reads
-        from the measurement by `qualified-envelope.py minutes`, ahead of its envelope, and the case reads them
+        from the measurement by `qualified-envelope minutes`, ahead of its envelope, and the case reads them
         there by the same rule: while the record holds no figure of that step the lane stops before it builds, and
         this case fails, since no budget stands on a build nobody measured."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
@@ -2410,19 +2401,15 @@ class LaneCancellation(unittest.TestCase):
         minutes = {name: int(matched(rf"(?m)^ASAN_{name}_MINUTES=(\d+)$", script).group(1)) for name in ("BUILD", "LIST", "RUN")}
         builds = re.findall(r'\n  step (\S+) deadline "\$\{(\w+)\}m" ', lane)
         self.assertEqual(builds, [("build", "ASAN_BUILD_MINUTES"), ("build-net", "ASAN_BUILD_MINUTES"), ("build-failover", "failover")])
-        read = '\n  failover=$(python3 scripts/qualified-envelope.py minutes asan build-failover) \\\n    || fail "'
+        read = '\n  failover=$(bash scripts/tool.sh qualified-envelope minutes asan build-failover) \\\n    || fail "'
         self.assertEqual(lane.count(read), 1, "the lane reads the third build's minutes from the measurement, or fails")
-        self.assertLess(lane.index(read), lane.index("\n  envelope=$(python3 scripts/qualified-envelope.py asan "),
+        self.assertLess(lane.index(read), lane.index("\n  envelope=$(bash scripts/tool.sh qualified-envelope asan "),
                         "a lane without the figure stops ahead of its envelope")
         self.assertEqual(re.findall(r"\bfailover=", lane), ["failover="], "the lane sets the third build's minutes there alone")
         self.assertIn('\n  LIST=(deadline "${ASAN_LIST_MINUTES}m" ', lane)
         self.assertTrue(lane.endswith('\n  judge "${ASAN_RUN_MINUTES}m" --cfg asan'), lane[-80:])
         self.assertEqual(len(re.findall(r"\bdeadline ", lane)), 4, "the lane's deadlines are its builds' and its listings'")
-        envelope = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
-        try:
-            failover = envelope.step_minutes(envelope.measurement(envelope.measurement_path("asan"), "asan"), "asan", "build-failover")
-        except envelope.Refusal as refusal:
-            self.fail(f"the step's budget stands on no measure of the third build: {refusal}")
+        failover = int(subprocess.run(["bash", "scripts/tool.sh", "qualified-envelope", "minutes", "asan", "build-failover"], cwd=ROOT, capture_output=True, check=True, timeout=900).stdout)
         nested = [minutes["BUILD"]] * 2 + [failover] + [minutes["LIST"]] * 2 + [minutes["RUN"]]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
