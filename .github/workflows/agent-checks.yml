@@ -755,6 +755,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Pinned toolchain
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: Verify provisioned herdtools7
         run: >-
           exec timeout --kill-after=60s 25m
@@ -1135,6 +1139,10 @@ jobs:
         id: checkout
         with:
           persist-credentials: false
+      - name: Pinned toolchain
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: This attempt's Quint shards
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
@@ -1258,6 +1266,13 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository)
         with:
           persist-credentials: false
+      - name: Pinned toolchain
+        if: >-
+          always() && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: Every selected Rust lane succeeded
         if: >-
           github.event_name != 'pull_request' ||
