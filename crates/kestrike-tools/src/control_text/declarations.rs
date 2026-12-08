@@ -42,21 +42,30 @@ pub(super) enum Declaration<'a> {
     Inline(&'a str, Option<&'a str>),
 }
 
-fn spaces(c: char) -> bool {
+pub(super) fn spaces(c: char) -> bool {
     text::is_space(c as u32)
 }
 
 /// A masked byte and its source byte have the same offset. A literal space in a name
 /// consumes one source character, even when its mask occupies several bytes.
+pub(super) fn masked_name_end(
+    code: &str,
+    source: &str,
+    mut pos: usize,
+    name: &str,
+) -> Option<usize> {
+    for expected in name.chars() {
+        if code[pos..].chars().next()? != expected {
+            return None;
+        }
+        pos += source.get(pos..)?.chars().next()?.len_utf8();
+    }
+    Some(pos)
+}
+
 fn after_name<'a>(tail: &'a str, source: &str, name: &str) -> Option<&'a str> {
     let matched = |start: &'a str| {
-        let mut pos = tail.len() - start.len();
-        for expected in name.chars() {
-            if tail[pos..].chars().next()? != expected {
-                return None;
-            }
-            pos += source.get(pos..)?.chars().next()?.len_utf8();
-        }
+        let pos = masked_name_end(tail, source, tail.len() - start.len(), name)?;
         let rest = tail[pos..].trim_start_matches(spaces);
         rest.starts_with([';', '{']).then_some(rest)
     };
@@ -96,9 +105,8 @@ pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
     spans
 }
 
-pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'a>> {
-    let code = rust_text::code(source);
-    let mut spans = inline_spans(&code);
+pub(super) fn outer_spans(code: &str) -> Vec<Range<usize>> {
+    let mut spans = inline_spans(code);
     // Enclosing lookup partitions by end offset, so only increasing ends belong in its index.
     let mut end = 0;
     spans.retain(|s| {
@@ -108,11 +116,18 @@ pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'
         end = s.end;
         true
     });
-    let enclosing = |offset| {
-        spans
-            .get(spans.partition_point(|s| s.end <= offset))
-            .filter(|s| s.contains(&offset))
-    };
+    spans
+}
+
+pub(super) fn enclosing(spans: &[Range<usize>], offset: usize) -> Option<&Range<usize>> {
+    spans
+        .get(spans.partition_point(|s| s.end <= offset))
+        .filter(|s| s.contains(&offset))
+}
+
+pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'a>> {
+    let code = rust_text::code(source);
+    let spans = outer_spans(&code);
     let mut result = Vec::new();
     let mut at = 0;
     while let Some(c) = HEADER.captures_at(&code, at) {
@@ -127,7 +142,7 @@ pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'
         let delimiter = code.len() - rest.len();
         at = delimiter + 1;
         let attrs = c.get(1).expect("the header captures its attributes");
-        if enclosing(header.start()).is_some_and(|r| r.start < header.start())
+        if enclosing(&spans, header.start()).is_some_and(|r| r.start < header.start())
             || NEVER.is_match(attrs.as_str())
         {
             continue;
@@ -146,7 +161,7 @@ pub(super) fn declarations<'a>(source: &'a str, name: &str) -> Vec<Declaration<'
             result.push(Declaration::Unknown);
         } else if rest.starts_with(';') {
             result.push(Declaration::File(path));
-        } else if let Some(r) = enclosing(delimiter) {
+        } else if let Some(r) = enclosing(&spans, delimiter) {
             result.push(Declaration::Inline(&source[at..r.end - 1], path));
         }
     }
