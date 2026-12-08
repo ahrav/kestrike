@@ -10,22 +10,26 @@ mod entry;
 mod evidence;
 mod fault;
 mod gate;
+mod items;
 mod policy;
 mod report;
 mod results;
 mod shapes;
 mod shared;
 mod values;
+mod views;
 mod workspace;
 
 pub use controls::{control_gaps, control_runs};
 pub use entry::run;
 pub use fault::Fault;
+pub use items::{Item, Items, Kind};
 pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
 pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
     same_json,
 };
+pub use views::{Views, rust_views};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 
 #[cfg(test)]
@@ -36,6 +40,8 @@ mod delivery_tests;
 mod entry_tests;
 #[cfg(test)]
 mod fault_tests;
+#[cfg(test)]
+mod items_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
@@ -48,5 +54,7 @@ mod shared_tests;
 mod table_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod views_tests;
 #[cfg(test)]
 mod workspace_tests;

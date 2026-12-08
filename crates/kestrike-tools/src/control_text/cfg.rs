@@ -172,7 +172,7 @@ fn parse(tokens: &[&str], at: usize) -> Option<(Node, usize)> {
     Some((Node::Is { word, value }, next))
 }
 
-pub(super) fn name_of(written: &str) -> String {
+pub(crate) fn name_of(written: &str) -> String {
     written.nfc().collect()
 }
 
