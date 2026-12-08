@@ -24,6 +24,7 @@ mod shapes;
 mod shared;
 mod values;
 mod views;
+mod witnesses;
 mod workspace;
 
 pub use contract::{
@@ -50,6 +51,7 @@ pub use shared::{
     same_json,
 };
 pub use views::{Views, rust_views};
+pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, tree_targets, witness_sources};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 
 #[cfg(all(test, target_os = "linux"))]
@@ -87,5 +89,7 @@ mod table_tests;
 mod test_support;
 #[cfg(test)]
 mod views_tests;
+#[cfg(test)]
+mod witnesses_tests;
 #[cfg(test)]
 mod workspace_tests;

@@ -230,16 +230,19 @@ impl ScopeViews {
             inner: Vec::new(),
             braces,
         };
-        views.inner = LINE_INNER
-            .captures_iter(masked)
-            .filter(|found| views.outside_blocks(found.get_match().start()))
-            .map(|found| {
-                found
-                    .get(1)
-                    .expect("the attribute always takes part")
-                    .range()
-            })
-            .collect();
+        // The pattern holds the text `#![`, so a scope without it holds no inner attribute.
+        if masked.contains("#![") {
+            views.inner = LINE_INNER
+                .captures_iter(masked)
+                .filter(|found| views.outside_blocks(found.get_match().start()))
+                .map(|found| {
+                    found
+                        .get(1)
+                        .expect("the attribute always takes part")
+                        .range()
+                })
+                .collect();
+        }
         views
     }
 

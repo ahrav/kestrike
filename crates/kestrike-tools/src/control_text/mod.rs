@@ -15,5 +15,6 @@ mod walk_tests;
 
 pub(crate) use cfg::name_of;
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth};
+pub(crate) use roots::crate_roots;
 pub(crate) use walk::{Input, walk};
 pub use walk::{Scope, module_scopes};
