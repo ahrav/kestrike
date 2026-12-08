@@ -76,10 +76,13 @@ impl Scan {
             Inspection::Barriers { demangler } => (("barriers", "4242", "2"), demangler),
             Inspection::TagComparison { job, .. } => ((job, "4243", "1"), LLVM),
         };
-        let binary = shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")));
         executable(
             &root.join("scripts/tool.sh"),
-            &format!("#!/bin/sh\nexec {binary} \"$(pwd -P)\" \"$@\"\n"),
+            &format!(
+                "#!/usr/bin/env bash\nexec {} {} \"$@\"\n",
+                shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
+                shell_word(top())
+            ),
         );
         let tag = matches!(inspection, Inspection::TagComparison { .. });
         let exe = lane.path(if tag {
