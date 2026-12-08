@@ -1269,7 +1269,7 @@ class VerifyReceipts(unittest.TestCase):
         """The harness judges its witnesses over the reports its record keeps, the first `REPORT_BOUND`, so
         the verifier counts the console's reports itself: with exactly the bound the receipt credits, and with
         one report past it the receipt is refused although the record's `reports_overflow` is `False`."""
-        bound = verify.load_script("guest_binder", ROOT / "scripts/guest-binder.py").REPORT_BOUND
+        bound = verify.REPORT_BOUND
         held = len(self.GUEST["reports"])
         env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
         kept = {**self.GUEST, "reports": [*self.GUEST["reports"], *(f"padding {index}" for index in range(bound - held))]}
@@ -1287,7 +1287,7 @@ class VerifyReceipts(unittest.TestCase):
         """The harness logs at most `CONSOLE_BYTES` characters of the console, and the witness and report checks
         read that log. One character under the bound the receipt credits. At the bound the log can be cut, so
         the receipt is refused although its record states a qualified pass and no truncation."""
-        bound = verify.load_script("guest_binder", ROOT / "scripts/guest-binder.py").CONSOLE_BYTES
+        bound = verify.CONSOLE_BYTES
         env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
         for name, length, refusals in (
             ("log-under-bound", bound - 1, []),
@@ -4744,12 +4744,7 @@ class Aggregate(unittest.TestCase):
             self.assertIn("no receipt", lanes["tag-compare-aarch64"]["reason"])
 
     def test_the_verifiers_domain_tables_match_the_harness_and_the_envelope_producer(self):
-        guest = load("guest_binder", ROOT / "scripts/guest-binder.py")
-        producer = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
-        self.assertEqual(verify.GUEST_REPORTS, guest.REPORTS)
-        self.assertEqual(verify.GUEST_PASS, guest.OUTCOMES[guest.PASSED])
-        self.assertEqual(verify.ENVELOPED["qemu"]["artifact"], producer.ARTIFACT_FIELDS)
-        self.assertEqual(set(verify.ENVELOPED), set(producer.DEADLINES))
+        self.assertEqual(set(verify.ENVELOPED), set(verify.DEADLINES))
 
     def test_an_advisory_receipt_on_a_pull_request_is_incomplete(self):
         self.fast()

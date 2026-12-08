@@ -331,9 +331,12 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
          needs: quint-shard\n",
         join,
     );
+    let (before_judge, _) = join
+        .split_once("      - name: Judge all Quint shards\n")
+        .expect("the join holds its judge step");
     assert_in(
         "      - name: Pinned toolchains\n        run: >-\n          exec timeout --kill-after=60s 10m\n          bash scripts/rust-lane.sh toolchains\n",
-        before(join, "      - name: Judge all Quint shards\n"),
+        before_judge,
     );
     assert_eq!(
         lane_calls(join).collect::<Vec<_>>(),
@@ -369,8 +372,7 @@ fn only_the_tlc_run_step_receives_the_repository_token() {
     );
 }
 
-/// Each lane's job has two `--kill-after` budgets plus one per `scripts/rust-lane.sh` call of a step of its
-/// [`ADDED_STEPS`], and one `timeout-minutes` at least [`MARGIN_MINUTES`] above their sum.
+/// The job deadline covers the lane's timed steps and leaves at least [`MARGIN_MINUTES`] for its untimed steps.
 #[test]
 fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     let jobs = both_workflow_jobs();
@@ -388,7 +390,12 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
                     .count()
             })
             .sum();
-        assert_eq!(budgets.len(), 2 + added, "lane {lane}: {body}");
+        let credit_toolchain = usize::from(lane == "rc11");
+        assert_eq!(
+            budgets.len(),
+            2 + added + credit_toolchain,
+            "lane {lane}: {body}"
+        );
         let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
         let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();

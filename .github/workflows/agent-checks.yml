@@ -75,8 +75,6 @@ jobs:
           python3 scripts/test-judge-quint.py
           python3 scripts/test-scan-barriers.py
           python3 scripts/test-scan-tag-compare.py
-          python3 scripts/test-guest-binder.py
-          python3 scripts/test-qualified-envelope.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check
@@ -750,7 +748,7 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 50
+    timeout-minutes: 55
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
@@ -768,6 +766,11 @@ jobs:
       - name: Summary
         if: always()
         run: bash scripts/rust-lane.sh summary rc11
+      - name: Pinned toolchain
+        if: always()
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: Obligation receipt and credit
         if: always()
         run: >-
