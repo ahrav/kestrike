@@ -32,11 +32,12 @@ struct Writer {
     /// runs at least two directed traces first, and the cases that read `recipes[0]` and `recipes[1]` name
     /// those two.
     recipes: &'static [&'static str],
+    args: &'static [&'static str],
 }
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 11] = [
+const WRITERS: [Writer; 14] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -65,6 +66,7 @@ const WRITERS: [Writer; 11] = [
             "module escrowCase {\n  import escrow(BOUND = 12, VOLUME = 315).* from \"./escrow\"\n}\n",
         )),
         seed: None,
+        args: &[],
     },
     Writer {
         tool: "gate_fixtures",
@@ -103,6 +105,7 @@ const WRITERS: [Writer; 11] = [
             "module gateCase {\n  import gate(BOUND = 12).* from \"./gate\"\n}\n",
         )),
         seed: None,
+        args: &[],
     },
     Writer {
         tool: "marklog_fixtures",
@@ -131,6 +134,7 @@ const WRITERS: [Writer; 11] = [
             "module marklogCase {\n  import marklog(BOUND = 14).* from \"./marklog\"\n}\n",
         )),
         seed: None,
+        args: &[],
     },
     Writer {
         tool: "grace_fixtures",
@@ -161,6 +165,7 @@ const WRITERS: [Writer; 11] = [
             "module graceCase {\n  import grace(BOUND = 16).* from \"./grace\"\n}\n",
         )),
         seed: None,
+        args: &[],
     },
     Writer {
         tool: "lookup_fixtures",
@@ -188,6 +193,7 @@ const WRITERS: [Writer; 11] = [
             "module lookupCase {\n  import lookup(BOUND = 16).* from \"./lookup\"\n}\n",
         )),
         seed: None,
+        args: &[],
     },
     Writer {
         tool: "reclaim_fixtures",
@@ -214,6 +220,7 @@ const WRITERS: [Writer; 11] = [
             "module reclaimCase {\n  import reclaim(BOUND = 18).* from \"./reclaim\"\n}\n",
         )),
         seed: None,
+        args: &[],
     },
     Writer {
         tool: "register_fixtures",
@@ -240,6 +247,7 @@ const WRITERS: [Writer; 11] = [
             "module registerCase {\n  import register(BOUND = 14).* from \"./register\"\n}\n",
         )),
         seed: None,
+        args: &[],
     },
     Writer {
         tool: "burst_fixtures",
@@ -273,6 +281,7 @@ const WRITERS: [Writer; 11] = [
             "module burstCase {\n  import burst(BOUND = 10).* from \"./burst\"\n}\n",
         )),
         seed: None,
+        args: &[],
     },
     Writer {
         tool: "settle_fixtures",
@@ -303,6 +312,7 @@ const WRITERS: [Writer; 11] = [
             "module settleCase {\n  import settle(BOUND = 24).* from \"./settle\"\n}\n",
         )),
         seed: None,
+        args: &[],
     },
     Writer {
         tool: "watchdog_fixtures",
@@ -329,6 +339,7 @@ const WRITERS: [Writer; 11] = [
             "module watchdogCase {\n  import watchdog(BOUND = 10).* from \"./watchdog\"\n}\n",
         )),
         seed: None,
+        args: &[],
     },
     Writer {
         tool: "binder_fixtures",
@@ -349,8 +360,143 @@ const WRITERS: [Writer; 11] = [
         ),
         seeded: None,
         seed: Some("0x915"),
+        args: &[],
+    },
+    Writer {
+        tool: "detect_route_fixtures",
+        style: KEPT,
+        count: 2,
+        recipes: &["incident", "gray"],
+        model: "detect",
+        fixtures: "crates/kestrike/src/failover/detect_route_fixtures",
+        directed: (
+            "gray",
+            "module coreCase {\n  import detect(BOUND = 18).* from \"./detect\"\n  action recipe = any {\n    all \
+             { Set(0).contains(turn), beat(1, 1, true) },\n    all { Set(1, 3, 5, 7, 9, 12, 14, \
+             16).contains(turn), closeWindow(true, false) },\n    all { Set(2).contains(turn), beat(2, 1, \
+             true) },\n    all { Set(4).contains(turn), beat(3, 1, true) },\n    all { Set(6).contains(turn), \
+             beat(4, 1, true) },\n    all { Set(8, 11).contains(turn), beat(5, 1, true) },\n    all { \
+             Set(10).contains(turn), closeWindow(false, false) },\n    all { Set(13).contains(turn), beat(6, \
+             2, true) },\n    all { Set(15).contains(turn), beat(7, 3, true) },\n  }\n}\n",
+        ),
+        seeded: None,
+        seed: Some("0x1169"),
+        args: &["--family", "detect"],
+    },
+    Writer {
+        tool: "detect_route_fixtures",
+        style: KEPT,
+        count: 2,
+        recipes: &["conflict_ab", "conflict_ba"],
+        model: "route",
+        fixtures: "crates/kestrike/src/failover/detect_route_fixtures",
+        directed: (
+            "conflict_ba",
+            "module coreCase {\n  import route(BOUND = 18).* from \"./route\"\n  action recipe = any {\n    all \
+             { Set(0).contains(turn), receive({ g: 1, a: 2, x: 2, bound: true, dark: false }) },\n    all { \
+             Set(1).contains(turn), receive({ g: 1, a: 2, x: 1, bound: true, dark: false }) },\n    all { Set(2, \
+             5, 10, 12, 16).contains(turn), request },\n    all { Set(3).contains(turn), response({ g: 1, a: \
+             2, x: 2, bound: true, dark: false }) },\n    all { Set(4).contains(turn), receive({ g: 1, a: 3, \
+             x: 1, bound: false, dark: false }) },\n    all { Set(6).contains(turn), receive({ g: 1, a: 3, x: \
+             1, bound: true, dark: false }) },\n    all { Set(7).contains(turn), response({ g: 1, a: 3, x: \
+             1, bound: true, dark: false }) },\n    all { Set(8).contains(turn), receive({ g: 2, a: 1, x: 1, \
+             bound: true, dark: true }) },\n    all { Set(9).contains(turn), receive({ g: 2, a: 1, x: 1, \
+             bound: true, dark: false }) },\n    all { Set(11).contains(turn), receive({ g: 2, a: 3, x: 2, \
+             bound: true, dark: false }) },\n    all { Set(13).contains(turn), receive({ g: 3, a: 1, x: 2, \
+             bound: true, dark: true }) },\n    all { Set(14).contains(turn), receive({ g: 3, a: 2, x: 2, \
+             bound: true, dark: false }) },\n    all { Set(15).contains(turn), receive({ g: 2, a: 3, x: 1, \
+             bound: true, dark: false }) },\n  }\n}\n",
+        ),
+        seeded: None,
+        seed: Some("0x1169"),
+        args: &["--family", "route"],
+    },
+    Writer {
+        tool: "detect_witness_fixtures",
+        style: KEPT,
+        count: 32,
+        recipes: &[
+            "Heartbeat",
+            "Duplicate",
+            "Silent",
+            "Gray",
+            "UnknownWindow",
+            "AliveWindow",
+            "Gap",
+            "Probe",
+            "Nominate",
+            "Retracked",
+            "Declared",
+            "DeclaredAged",
+            "DeclaredDemoted",
+            "GrayPromoted",
+            "DeclaredNominate",
+            "GrayKindDeclaredVotes",
+            "DeclaredKindGrayVotes",
+            "SilentExitAcrossUnhealthy",
+            "Bounds",
+            "Dwell",
+            "StaleSuspicion",
+            "Time",
+            "ProbeBound",
+            "ObserverUnhealthy",
+            "HolderGrace",
+            "SelfSuspect",
+            "Alive",
+            "Unknown",
+            "Quorum",
+            "GrayNeedsSecondClass",
+            "ClockUntrusted",
+            "ExhaustedThenSilent",
+        ],
+        model: "detect",
+        fixtures: "crates/kestrike/src/failover/detect_witness_fixtures",
+        directed: (
+            "ExhaustedThenSilent",
+            "module coreCase {\n  import detect(BOUND = 5).* from \"./detect\"\n  action recipe = any {\n    all \
+             { Set(0, 1, 2).contains(turn), closeWindow(true, true) },\n    all { Set(3).contains(turn), \
+             closeWindow(true, false) },\n  }\n}\n",
+        ),
+        seeded: None,
+        seed: Some("0x1169"),
+        args: &[],
     },
 ];
+
+const KEY: &str = "cores";
+
+const KEPT: Style = Style::Kept {
+    key: KEY,
+    main: "coreCase",
+};
+
+fn record_key(writer: &Writer) -> &'static str {
+    match writer.style {
+        Style::Kept { key, .. } => key,
+        Style::Format | Style::Record | Style::FormatRecord | Style::Recipe => writer.model,
+    }
+}
+
+fn main_module(writer: &Writer) -> String {
+    match writer.style {
+        Style::Kept { main, .. } => main.to_owned(),
+        Style::Format | Style::Record | Style::FormatRecord | Style::Recipe => {
+            format!("{}Case", writer.model)
+        }
+    }
+}
+
+fn usage(writer: &Writer) -> String {
+    let family = if writer.args.is_empty() {
+        ""
+    } else {
+        " --family {detect,route}"
+    };
+    format!(
+        "usage: {} [-h] --quint QUINT{family} --output OUTPUT",
+        writer.tool
+    )
+}
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -423,6 +569,9 @@ fn committed(writer: &Writer) -> Vec<Committed> {
         })
         .collect();
     traces.sort_by(|left, right| left.name.cmp(&right.name));
+    if !writer.args.is_empty() {
+        traces.retain(|trace| writer.recipes.contains(&trace.name.as_str()));
+    }
     traces
 }
 
@@ -444,7 +593,14 @@ fn text<'a>(value: Option<&'a Value>, what: &str) -> &'a str {
 /// `format`, and its reply carries Quint's `ITF`.
 fn reply(trace: &Committed) -> String {
     let mut data = trace.data.clone();
-    let format = object(data.get("#meta"), "#meta")
+    let kept = object(data.get("#meta"), "#meta");
+    if kept.get("timestamp").is_some() {
+        let mut meta = kept.clone();
+        meta.remove(KEY);
+        data.insert("#meta", Value::Object(meta));
+        return json::text(&Value::Object(data));
+    }
+    let format = kept
         .get("format")
         .cloned()
         .unwrap_or_else(|| Value::String("ITF".into()));
@@ -483,11 +639,14 @@ fn reply(trace: &Committed) -> String {
 /// The trace path is relative to the trace directory `<output>/<name>/`, where Quint runs.
 fn expected_call(writer: &Writer, trace: &Committed) -> String {
     let record = object(
-        object(trace.data.get("#meta"), "#meta").get(writer.model),
+        object(trace.data.get("#meta"), "#meta").get(record_key(writer)),
         "the writer's record",
     );
     let steps = match (record.get("steps"), record.get("recipe")) {
         (Some(Value::Integer(steps)), _) => steps.to_string(),
+        (None, Some(Value::Array(recipe))) if matches!(writer.style, Style::Kept { .. }) => {
+            (recipe.len() + 1).to_string()
+        }
         (None, Some(Value::Array(recipe))) => recipe.len().to_string(),
         _ => panic!("the record holds an integer steps or a recipe"),
     };
@@ -495,11 +654,11 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
         .into_iter()
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    call.push(format!("{}Case", writer.model));
+    call.push(main_module(writer));
     let directed = matches!(record.get("recipe"), Some(Value::Array(recipe)) if !recipe.is_empty());
     match (directed, writer.style) {
         (true, _) => call.extend(["--step".to_owned(), "recipe".to_owned()]),
-        (false, Style::Record | Style::Recipe) => {
+        (false, Style::Record | Style::Recipe | Style::Kept { .. }) => {
             call.extend(["--step".to_owned(), "step".to_owned()]);
         }
         (false, Style::Format | Style::FormatRecord) => {}
@@ -530,7 +689,7 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
 
 fn seed(writer: &Writer, trace: &Committed) -> u64 {
     let record = object(
-        object(trace.data.get("#meta"), "#meta").get(writer.model),
+        object(trace.data.get("#meta"), "#meta").get(record_key(writer)),
         "the writer's record",
     );
     let seed = text(record.get("seed"), "seed");
@@ -614,15 +773,14 @@ fn run(tool: &str, args: &[&OsStr]) -> Output {
 }
 
 fn write_traces(writer: &Writer, quint: &Path, output: &Path) -> Output {
-    run(
-        writer.tool,
-        &[
-            "--quint".as_ref(),
-            quint.as_os_str(),
-            "--output".as_ref(),
-            output.as_os_str(),
-        ],
-    )
+    let mut args: Vec<&OsStr> = writer.args.iter().map(OsStr::new).collect();
+    args.extend([
+        "--quint".as_ref(),
+        quint.as_os_str(),
+        "--output".as_ref(),
+        output.as_os_str(),
+    ]);
+    run(writer.tool, &args)
 }
 
 fn stderr(output: &Output) -> &str {
@@ -730,7 +888,7 @@ fn each_committed_trace_is_written_byte_for_byte() {
         );
         let printed: String = match writer.style {
             Style::Format | Style::FormatRecord => String::new(),
-            Style::Record | Style::Recipe => order
+            Style::Record | Style::Recipe | Style::Kept { .. } => order
                 .iter()
                 .map(|name| format!("stand-in: writing {name}\n"))
                 .collect(),
@@ -752,6 +910,7 @@ fn a_trace_generator_writes_its_traces_under_a_relative_output_directory() {
         let result = Command::new(BINARY)
             .arg(top())
             .arg(writer.tool)
+            .args(writer.args)
             .args([
                 "--quint".as_ref(),
                 quint.as_os_str(),
@@ -835,6 +994,18 @@ fn a_reply_without_meta_is_accepted_by_record_writers_and_refused_by_writers_tha
                     "{}",
                     writer.tool
                 );
+            }
+            Style::Kept { .. } => {
+                assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+                assert_eq!(
+                    stderr(&result),
+                    format!(
+                        "{}: {}: the trace has no '#meta' object\n",
+                        writer.tool,
+                        file.display()
+                    )
+                );
+                assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
             }
         }
     }
@@ -975,7 +1146,7 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
         );
         let printed = match writer.style {
             Style::Format | Style::FormatRecord => "",
-            Style::Record | Style::Recipe => "quint: on standard output\n",
+            Style::Record | Style::Recipe | Style::Kept { .. } => "quint: on standard output\n",
         };
         assert_eq!(result.stdout, printed.as_bytes(), "{}", writer.tool);
         assert!(!output.join(format!("{first}.itf.json")).exists());
@@ -998,7 +1169,7 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
         );
         let printed = match writer.style {
             Style::Format | Style::FormatRecord => String::new(),
-            Style::Record | Style::Recipe => {
+            Style::Record | Style::Recipe | Style::Kept { .. } => {
                 format!("stand-in: writing {first}\nquint: on standard output\n")
             }
         };
@@ -1151,8 +1322,9 @@ fn a_quint_value_of_two_dashes_names_a_program_that_fails_to_start() {
         let output = scratch.0.join("out");
         let result = Command::new(BINARY)
             .arg(top())
+            .arg(writer.tool)
+            .args(writer.args)
             .args([
-                writer.tool.as_ref(),
                 "--quint=--".as_ref(),
                 "--output".as_ref(),
                 output.as_os_str(),
@@ -1206,9 +1378,9 @@ fn an_empty_value_attached_to_h_exits_2_and_leaves_the_output_as_it_was() {
                 assert_eq!(
                     stderr(&result),
                     format!(
-                        "usage: {0} [-h] --quint QUINT --output OUTPUT\n{0}: error: argument -h/--help: \
-                         ignored explicit argument ''\n",
-                        writer.tool
+                        "{1}\n{0}: error: argument -h/--help: ignored explicit argument ''\n",
+                        writer.tool,
+                        usage(writer)
                     )
                 );
             }
@@ -1406,6 +1578,7 @@ fn an_output_value_of_two_dashes_names_a_directory_of_the_working_directory() {
         let result = Command::new(BINARY)
             .arg(top())
             .arg(writer.tool)
+            .args(writer.args)
             .args([
                 "--quint".as_ref(),
                 quint.as_os_str(),
@@ -1780,5 +1953,226 @@ fn a_seeded_marklog_call_sorts_the_pages_of_each_set() {
             _ => panic!("a trace holds states"),
         };
         assert_eq!(calls(&written), calls(&trace.data), "{}", trace.name);
+    }
+}
+
+fn kept() -> impl Iterator<Item = &'static Writer> {
+    WRITERS
+        .iter()
+        .filter(|writer| matches!(writer.style, Style::Kept { .. }))
+}
+
+#[test]
+fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
+    let usage =
+        "usage: detect_route_fixtures [-h] --quint QUINT --family {detect,route} --output OUTPUT";
+    for (args, message) in [
+        (
+            &["--quint", "q", "--output", "o"][..],
+            "the following arguments are required: --family",
+        ),
+        (
+            &["--family", "x", "--quint", "q"],
+            "argument --family: invalid choice: 'x' (choose from 'detect', 'route')",
+        ),
+        (
+            &[
+                "--family=Detect",
+                "--family",
+                "route",
+                "--quint",
+                "q",
+                "--output",
+                "o",
+            ],
+            "argument --family: invalid choice: 'Detect' (choose from 'detect', 'route')",
+        ),
+        (
+            &["--family", "--quint", "q", "--output", "o"],
+            "argument --family: expected one argument",
+        ),
+        (
+            &[],
+            "the following arguments are required: --quint, --family, --output",
+        ),
+    ] {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let result = run("detect_route_fixtures", &args);
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert!(result.stdout.is_empty(), "{args:?}");
+        assert_eq!(
+            stderr(&result),
+            format!("{usage}\ndetect_route_fixtures: error: {message}\n"),
+            "{args:?}"
+        );
+    }
+    let help = run("detect_route_fixtures", &["--help".as_ref()]);
+    assert_eq!(help.status.code(), Some(0));
+    let text = std::str::from_utf8(&help.stdout).expect("the help is UTF-8");
+    assert!(text.starts_with(&format!("{usage}\n\n")), "{text}");
+    assert!(
+        text.ends_with(
+            "\n  -h, --help            show this help message and exit\n  --quint QUINT\n  --family \
+             {detect,route}\n  --output OUTPUT\n"
+        ),
+        "{text}"
+    );
+    let route = &WRITERS[12];
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let quint = stand_in(&scratch.0, route, &output, reply);
+    let result = run(
+        route.tool,
+        &[
+            "--fam=detect".as_ref(),
+            "--family".as_ref(),
+            "route".as_ref(),
+            "--quint".as_ref(),
+            quint.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    for trace in committed(route) {
+        let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
+            .expect("the route trace is written");
+        assert!(written == trace.bytes, "{}", trace.name);
+    }
+    assert!(!output.join("incident").exists());
+    let witness = run(
+        "detect_witness_fixtures",
+        &[
+            "--family".as_ref(),
+            "detect".as_ref(),
+            "--quint".as_ref(),
+            "q".as_ref(),
+            "--output".as_ref(),
+            "o".as_ref(),
+        ],
+    );
+    assert_eq!(witness.status.code(), Some(2));
+    assert_eq!(
+        stderr(&witness),
+        "usage: detect_witness_fixtures [-h] --quint QUINT --output OUTPUT\ndetect_witness_fixtures: error: \
+         unrecognized arguments: --family detect\n"
+    );
+}
+
+#[test]
+fn a_kept_trace_short_of_its_recipe_exits_1_and_keeps_quints_bytes() {
+    for writer in kept() {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let short = |trace: &Committed| {
+            let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
+                panic!("a reply parses as an object");
+            };
+            if let Some(Value::Array(states)) = data.get_mut("states") {
+                states.pop();
+            }
+            json::text(&Value::Object(data))
+        };
+        let quint = stand_in(&scratch.0, writer, &output, short);
+        let result = write_traces(writer, &quint, &output);
+        let first = writer.recipes[0];
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        assert_eq!(
+            stderr(&result),
+            format!(
+                "{}: {first}: recipe stopped before its final action\n",
+                writer.tool
+            )
+        );
+        assert_eq!(
+            fs::read(output.join(format!("{first}.itf.json"))).expect("Quint's trace stays"),
+            fs::read(scratch.0.join(format!("replies/{first}.reply"))).expect("the reply reads"),
+            "{}",
+            writer.tool
+        );
+        assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+    }
+}
+
+#[test]
+fn a_kept_trace_that_is_no_json_exits_1_with_the_readers_words() {
+    for writer in kept() {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, |_| "not json".to_owned());
+        let result = write_traces(writer, &quint, &output);
+        let first = writer.recipes[0];
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        let shown = stderr(&result);
+        let prefix = format!("{}: {first}: Quint wrote no readable trace: ", writer.tool);
+        assert!(
+            shown.starts_with(&prefix) && shown.len() > prefix.len() + 1 && shown.ends_with('\n'),
+            "{shown}"
+        );
+        assert_eq!(shown.lines().count(), 1, "{shown}");
+        assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+    }
+}
+
+#[test]
+fn a_kept_meta_that_is_no_object_exits_1_and_one_quint_wrote_keeps_its_place() {
+    let writer = &WRITERS[11];
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let listed = |trace: &Committed| {
+        let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
+            panic!("a reply parses as an object");
+        };
+        data.insert("#meta", Value::Array(Vec::new()));
+        json::text(&Value::Object(data))
+    };
+    let quint = stand_in(&scratch.0, writer, &output, listed);
+    let result = write_traces(writer, &quint, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        format!(
+            "detect_route_fixtures: {}: the trace has no '#meta' object\n",
+            output.join("incident.itf.json").display()
+        )
+    );
+
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let early = |trace: &Committed| {
+        let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
+            panic!("a reply parses as an object");
+        };
+        let Some(Value::Object(quint)) = data.remove("#meta") else {
+            panic!("a reply holds #meta");
+        };
+        let mut meta = Object::new();
+        meta.insert(KEY, Value::Null);
+        for (key, value) in quint.iter() {
+            meta.insert(key.clone(), value.clone());
+        }
+        data.insert("#meta", Value::Object(meta));
+        json::text(&Value::Object(data))
+    };
+    let quint = stand_in(&scratch.0, writer, &output, early);
+    let result = write_traces(writer, &quint, &output);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    for trace in committed(writer) {
+        let written = parsed(
+            &fs::read_to_string(output.join(format!("{}.itf.json", trace.name)))
+                .expect("the trace reads"),
+        );
+        let meta = object(written.get("#meta"), "#meta");
+        let keys: Vec<&str> = meta
+            .iter()
+            .map(|(key, _)| key.to_str().expect("a key holds no surrogate"))
+            .collect();
+        assert_eq!(keys.first(), Some(&KEY), "{}", trace.name);
+        assert_eq!(
+            meta.get(KEY),
+            object(trace.data.get("#meta"), "#meta").get(KEY),
+            "{}",
+            trace.name
+        );
     }
 }

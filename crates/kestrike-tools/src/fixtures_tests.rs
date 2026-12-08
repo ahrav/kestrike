@@ -55,6 +55,28 @@ fn seeded(name: &str, steps: usize) -> Trace {
     Trace::new(name.to_owned(), 1, None, steps, case::gate, Vec::new())
 }
 
+const KEPT: Style = Style::Kept {
+    key: "cores",
+    main: "coreCase",
+};
+
+#[test]
+fn a_run_bound_below_the_traces_steps_is_refused() {
+    let directed = || {
+        Trace::new(
+            "a".to_owned(),
+            1,
+            Some(&["x", "y"]),
+            0,
+            case::gate,
+            Vec::new(),
+        )
+    };
+    assert!(std::panic::catch_unwind(|| directed().declared(1)).is_err());
+    directed().declared(2);
+    directed().declared(3);
+}
+
 #[test]
 fn the_limit_ends_a_sleeping_child_with_sigkill() {
     let scratch = Scratch::new("limit");
@@ -106,6 +128,12 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         ),
         (tools::watchdog_fixtures::MODEL, Style::Record, Some(60)),
         (tools::binder_fixtures::MODEL, Style::Recipe, None),
+        (
+            tools::detect_route_fixtures::model("detect"),
+            KEPT,
+            Some(60),
+        ),
+        (tools::detect_witness_fixtures::MODEL, KEPT, Some(60)),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);

@@ -31,6 +31,6 @@ pub(crate) use write::close;
 // Outside `write`, only modules compiled for Linux call `fits`.
 #[cfg(target_os = "linux")]
 pub(crate) use write::fits;
-pub use write::{Model, Rewrite, Style, Trace, keep, traces, write};
+pub use write::{Model, Rewrite, Style, Trace, keep, traces, write, write_chosen};
 #[cfg(test)]
 pub(crate) use write::{generate, replace};

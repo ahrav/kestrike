@@ -29,6 +29,10 @@ mod session_tests;
 
 pub(crate) use binder::{fixture_recipes as binder_recipes, trace_case as binder_trace_case};
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
+pub(crate) use detect_route::{
+    Recipes, fixture_recipes as detect_route_recipes, trace_case as detect_route_trace_case,
+    witness_recipes as detect_witness_recipes,
+};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use settings::{ProjectionSettings, Settings};
