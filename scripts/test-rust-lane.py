@@ -120,7 +120,7 @@ while :; do sleep 0.1; done
 # pid is recorded, so the lane's drain finds the process in the group. A run of STUB_SLOW's harness takes two seconds
 # before it prints. With STUB_NO_LISTING set, the listing exits 0 and writes nothing.
 KANI_STUB = """#!/usr/bin/env python3
-import importlib.util, json, os, signal, sys, time
+import json, os, signal, sys, time
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -3026,6 +3026,7 @@ class LaneCancellation(unittest.TestCase):
 
     def kani_toolchain(self):
         """Cache a provisioned-looking Kani under this test's HOME."""
+        subprocess.run(["bash", "scripts/tool.sh", "judge-kani", "-h"], cwd=ROOT, capture_output=True, check=True)
         root = self.dir / "home/.cache/kestrike-kani/0.68.0"
         (root / "bin").mkdir(parents=True)
         (root / "bin/cargo-kani").write_text("#!/usr/bin/env bash\necho 'Kani Rust Verifier 0.68.0 (cargo plugin)'\n")
@@ -4523,10 +4524,9 @@ class LaneCancellation(unittest.TestCase):
         # Run the real wrapper and judge against one batch per profile in an isolated tree.
         fixture = self.dir / "worker-fixture"
         (fixture / "scripts").mkdir(parents=True)
-        for script in ("rust-lane.sh", "judge-genmc.py", "judge-rc11.py", "judge-verus.py", "hit-gate.py"):
+        for script in ("rust-lane.sh",):
             shutil.copyfile(ROOT / "scripts" / script, fixture / "scripts" / script)
-        subprocess.run(["bash", "scripts/tool.sh", "judge-kani", "-h"], cwd=ROOT, capture_output=True, check=True)
-        (fixture / "scripts/tool.sh").write_text(f'#!/usr/bin/env bash\nexec {shlex.quote(str(next((ROOT / "target/tools").glob("*/debug/kestrike-tools"))))} {shlex.quote(str(fixture))} "$@"\n')
+        (fixture / "scripts/tool.sh").write_text(f'#!/usr/bin/env bash\nexec {shlex.quote(str(ROOT / "target/tools" / re.search("(?m)^Default host: ([^ ]+)$", subprocess.run(["rustup", "show"], capture_output=True, text=True, check=True).stdout)[1] / "debug/kestrike-tools"))} {shlex.quote(str(fixture))} "$@"\n')
         (fixture / "crates/kestrike").mkdir(parents=True)
         (fixture / "Cargo.lock").write_text("")
         cbmc = json.loads((ROOT / "verification/kani/expected.json").read_text())["cbmc"]

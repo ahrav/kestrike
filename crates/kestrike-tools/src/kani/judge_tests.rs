@@ -283,11 +283,24 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
     let Some(Value::Object(inputs)) = lookup(&receipt, "inputs").expect("an object") else {
         panic!("the receipt binds its inputs");
     };
-    let sources = judge_sources();
+    let sources: Vec<String> = crate::judges::files("kani")
+        .expect("kani is a judge of the build")
+        .iter()
+        .map(|path| format!("crates/kestrike-tools/{path}"))
+        .collect();
     assert!(!sources.is_empty());
+    assert_eq!(judge_sources(), sources);
     for source in &sources {
         let digest = sha256(&top.join(source)).expect("the source hashes");
         assert_eq!(inputs.get(source), Some(&string(&digest)), "{source}");
+    }
+    let expected = declaration(&top, true).expect("the declaration loads");
+    let planned = batches(&expected, Some("pr")).expect("the profile cuts");
+    for files in batch_files(planned.len()) {
+        for name in files.names() {
+            let digest = sha256(&fixture.evidence.join(name)).expect("the batch file hashes");
+            assert_eq!(inputs.get(name), Some(&string(&digest)), "{name}");
+        }
     }
     let files = committed(&top).expect("the committed files list");
     let compiled = compiled_sources(&top).expect("the compiled sources list");
@@ -303,6 +316,102 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
     assert_eq!(tail, sources);
     assert_eq!(files[3..3 + compiled.len()], compiled[..]);
     assert_eq!(files.len(), 3 + compiled.len() + sources.len());
+}
+
+/// The test isolates each fault in otherwise creditable evidence. The judge refuses the profile
+/// with the fault's rule-specific reason and code 2. The receipt records zero executions.
+#[test]
+fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_its_own_rule() {
+    let top = checkout();
+    let plants: [(&str, fn(&Path), &str); 6] = [
+        (
+            "pins absent",
+            |evidence| fs::remove_file(evidence.join("pins.txt")).expect("removed"),
+            "the evidence holds no regular file pins.txt, which a credited receipt binds",
+        ),
+        (
+            "lock a directory",
+            |evidence| {
+                fs::remove_file(evidence.join("Cargo.lock")).expect("removed");
+                fs::create_dir(evidence.join("Cargo.lock")).expect("made");
+            },
+            "the evidence holds no regular file Cargo.lock, which a credited receipt binds",
+        ),
+        (
+            "pins not UTF-8",
+            |evidence| fs::write(evidence.join("pins.txt"), b"\xff\n").expect("written"),
+            "pins.txt is not UTF-8: 'utf-8' codec can't decode byte 0xff in position 0: invalid \
+             start byte",
+        ),
+        (
+            "pins other",
+            |evidence| fs::write(evidence.join("pins.txt"), "- other\n").expect("written"),
+            "pins.txt is not the provenance identity.json records",
+        ),
+        (
+            "listing a link",
+            |evidence| {
+                fs::rename(evidence.join("kani-list.json"), evidence.join("list.json"))
+                    .expect("moved");
+                symlink("list.json", evidence.join("kani-list.json")).expect("linked");
+            },
+            "kani-list.json is a symbolic link in the evidence directory",
+        ),
+        (
+            "record incomplete",
+            |evidence| {
+                let path = evidence.join(RUN_RECORD);
+                let text = fs::read_to_string(&path).expect("the record reads");
+                let changed = text.replace("\"complete\": true", "\"complete\": false");
+                assert_ne!(changed, text, "the record names complete");
+                fs::write(&path, changed).expect("written");
+            },
+            "the pr run record is not marked complete: the lane stopped before its last batch \
+             exited",
+        ),
+    ];
+    for (name, plant, reason) in plants {
+        let fixture = Fixture::new();
+        fixture.identify();
+        fixture.write_runs("pr", |names| verified(names, None));
+        let (report, _) = derive(
+            &top,
+            &fixture.evidence,
+            Some(REVISION),
+            Some("pr"),
+            &fixture.host(),
+        )
+        .expect("the judgment derives");
+        assert_eq!(
+            lookup(&report, "code").expect("an object"),
+            Some(&Value::Integer(0u64.into())),
+            "{name}: the control credits"
+        );
+        plant(&fixture.evidence);
+        let (report, receipt) = derive(
+            &top,
+            &fixture.evidence,
+            Some(REVISION),
+            Some("pr"),
+            &fixture.host(),
+        )
+        .expect("the judgment derives");
+        assert_eq!(
+            lookup(&report, "code").expect("an object"),
+            Some(&Value::Integer(2u64.into())),
+            "{name}"
+        );
+        assert_eq!(
+            lookup(&report, "reason").expect("an object"),
+            Some(&string(reason)),
+            "{name}"
+        );
+        assert_eq!(
+            lookup(&receipt, "executed").expect("an object"),
+            Some(&Value::Array(Vec::new())),
+            "{name}"
+        );
+    }
 }
 
 #[test]
