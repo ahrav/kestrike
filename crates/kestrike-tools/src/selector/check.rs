@@ -878,8 +878,9 @@ fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
 }
 
 /// `regular_bytes` opens `path` once with `O_NOFOLLOW` and reads it whole where the opened entry is a
-/// regular file. It returns `Ok(None)` for `NotFound`, `ENOTDIR`, `ELOOP` or an opened entry that is no
-/// regular file, and `Err` for other I/O failures.
+/// regular file. It returns `Ok(None)` for `NotFound`, `ENOTDIR`, `ELOOP`, an opened entry that is no
+/// regular file, or a failed open where `symlink_metadata` shows an entry that is no regular file, such
+/// as a socket; it returns `Err` for other I/O failures.
 fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     let unread = |error: std::io::Error| fault(format!("{}: {error}", path.display()));
     let opened = fs::File::options()
@@ -892,6 +893,9 @@ fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
             if error.kind() == std::io::ErrorKind::NotFound
                 || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) =>
         {
+            return Ok(None);
+        }
+        Err(_) if fs::symlink_metadata(path).is_ok_and(|status| !status.is_file()) => {
             return Ok(None);
         }
         Err(error) => return Err(unread(error)),

@@ -988,6 +988,42 @@ fn a_registry_id_with_a_lone_surrogate_is_a_problem_of_the_causes() {
 }
 
 #[test]
+fn a_socket_at_a_tracked_path_is_read_as_no_file() {
+    let scratch = Scratch::new("selector-measure-socket");
+    let held = scratch.0.join("held.md");
+    fs::write(&held, ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat()).expect("the file is written");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        for (variable, _) in std::env::vars_os() {
+            if variable.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(variable);
+            }
+        }
+        let status = command
+            .arg("-C")
+            .arg(&scratch.0)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "--", "held.md"]);
+    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["held.md"]);
+    fs::remove_file(&held).expect("the file goes");
+    let _socket = std::os::unix::net::UnixListener::bind(&held).expect("the socket is bound");
+    assert_eq!(super::regular_bytes(&held).expect("read"), None);
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
 fn an_entry_under_a_regular_file_is_read_as_no_file() {
     let scratch = Scratch::new("selector-measure-under");
     let held = scratch.0.join("held.md");
