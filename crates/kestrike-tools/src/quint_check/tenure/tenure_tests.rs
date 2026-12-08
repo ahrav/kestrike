@@ -51,10 +51,10 @@ fn source() -> PathBuf {
 static TREE: LazyLock<String> =
     LazyLock::new(|| newlines(fs::read_to_string(source().join("tenure.qnt")).unwrap()));
 
-static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
-    let recorded = blobs(RECORDED).unwrap();
+fn model_gate(document: &str, source: &Path) -> bool {
+    let recorded = blobs(document).unwrap();
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
-    let other = other_blob(&source().join("tenure.qnt"), recorded);
+    let other = other_blob(&source.join("tenure.qnt"), recorded);
     if let Some(tree) = &other {
         let notice = format!("{MODEL} is blob {tree}, recorded {recorded}");
         writeln!(
@@ -64,7 +64,9 @@ static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
         .unwrap();
     }
     other.is_none()
-});
+}
+
+static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| model_gate(RECORDED, &source()));
 
 fn passes_over(same: bool, case: &str, what: &str, row: &Value) -> bool {
     if same {
@@ -692,4 +694,23 @@ fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_tex
         row_holds(&case, &row, &changed.0, true),
         Err("stray: mutation target is not unique".into())
     );
+}
+
+#[test]
+fn the_model_gate_reads_true_on_the_recorded_model_and_false_with_one_byte_changed() {
+    let tree = fs::read_to_string(source().join("tenure.qnt")).unwrap();
+    let recorded = blobs(RECORDED).unwrap();
+    let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
+    let holds = blob_id::<sha1::Sha1>(tree.as_bytes()) == *recorded;
+    assert_eq!(
+        (*RECORDED_MODEL, model_gate(RECORDED, &source())),
+        (holds, holds)
+    );
+    let changed = format!("{tree}\n");
+    let copy = made_source("tenure-gate", &changed);
+    assert!(!model_gate(RECORDED, &copy.0));
+    let other = blob_id::<sha1::Sha1>(changed.as_bytes());
+    let document = RECORDED.replacen(recorded.as_str(), &other, 1);
+    assert!(model_gate(&document, &copy.0));
+    assert!(!model_gate(&document, &source()));
 }
