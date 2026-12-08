@@ -366,7 +366,8 @@ fn only_the_tlc_run_step_receives_the_repository_token() {
 }
 
 /// Each lane's job has two `--kill-after` budgets plus one per `scripts/rust-lane.sh` call of a step of its
-/// [`ADDED_STEPS`], and one `timeout-minutes` at least [`MARGIN_MINUTES`] above their sum.
+/// [`ADDED_STEPS`] and one per pinned toolchain's install, and one `timeout-minutes` at least
+/// [`MARGIN_MINUTES`] above their sum.
 #[test]
 fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     let jobs = both_workflow_jobs();
@@ -384,7 +385,8 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
                     .count()
             })
             .sum();
-        assert_eq!(budgets.len(), 2 + added, "lane {lane}: {body}");
+        let installs = body.matches("rustup toolchain install \"$STABLE\"").count();
+        assert_eq!(budgets.len(), 2 + added + installs, "lane {lane}: {body}");
         let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
         let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();
@@ -409,6 +411,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         [
             "name: Fork pull requests run no lanes",
             "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "name: Pinned toolchain",
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
             "name: Every selected lane credited its declared domain",
@@ -418,9 +421,9 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
     let guard = "always() && (github.event_name != 'pull_request' ||\n          \
                  github.event.pull_request.head.repo.full_name == github.repository)";
     assert!(
-        [steps[2]]
+        [steps[2], steps[3]]
             .iter()
-            .chain(&steps[4..])
+            .chain(&steps[5..])
             .all(|step| step.contains(guard)),
         "{steps:?}"
     );
