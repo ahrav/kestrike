@@ -11,6 +11,7 @@ pub mod forms;
 mod gate;
 mod grace;
 mod lookup;
+mod loss;
 mod projection;
 mod reclaim;
 mod register;
