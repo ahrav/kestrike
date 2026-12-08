@@ -467,6 +467,28 @@ fn the_tools_build_ends_at_a_changed_source_whose_index_entry_git_skips() {
 }
 
 #[test]
+fn the_tools_build_ends_at_a_changed_source_a_stale_monitor_passes_over() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    committed(&lane, &root);
+    let monitor = lane.path("monitor");
+    executable(&monitor, "#!/bin/sh\nprintf 'token\\0'\n");
+    let hook = monitor.to_str().expect("a UTF-8 scratch path");
+    git(&lane, &root, &["config", "core.fsmonitor", hook]);
+    git(&lane, &root, &["config", "core.fsmonitorHookVersion", "2"]);
+    git(&lane, &root, &["update-index", "--fsmonitor"]);
+    git(&lane, &root, &["status", "--porcelain"]);
+    fs::write(root.join("scripts/tool.sh"), "two\n").expect("the launcher is rewritten");
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\n");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the trace writer's sources differ from the commit:  M scripts/tool.sh\n"
+    );
+}
+
+#[test]
 fn the_tools_build_ends_at_a_root_cargo_config() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
