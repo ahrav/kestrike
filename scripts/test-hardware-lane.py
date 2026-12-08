@@ -478,15 +478,6 @@ class HostFacts(unittest.TestCase):
 class ReadinessWait(unittest.TestCase):
     """`wait_after` judges a predecessor's readiness and end from one snapshot of the observer log."""
 
-    def test_the_wait_counts_every_predecessor_case_deadline_and_its_observer_waits(self):
-        """Over the shipped manifest: one predecessor case for `host-pair/client`, two for the two-owner clients."""
-        lane = lane_module()
-        manifest = json.loads(MANIFEST.read_text())
-        allowance = lane.OBSERVER_OPERATIONS * lane.OBSERVER_SECONDS
-        self.assertEqual(lane.readiness_wait(manifest["profiles"]["host-pair"], "client"), 1800 + allowance)
-        self.assertEqual(lane.readiness_wait(manifest["profiles"]["host-pair-two-owners"], "client-a"), 2 * (1800 + allowance))
-        self.assertEqual(lane.readiness_wait(manifest["profiles"]["host-pair"], "owner"), 0)
-
     def test_a_readiness_published_just_before_the_end_still_acknowledges(self):
         """Between two separate reads a predecessor can publish readiness and end; the later read alone sees the end."""
         lane = lane_module()
@@ -3107,17 +3098,6 @@ class Lane(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("host-pair/client: credited", out, "the client's own 3 s deadline does not cut its wait short")
 
-    def test_a_refused_role_file_still_records_the_role_s_end(self):
-        """A `run` whose `--environment` is refused writes no receipt, yet the roles waiting on it must stop waiting."""
-        code, out, err = self.lane("run", "--profile", "host-pair", "--role", "owner", "--episode", "refused-1",
-                                   "--observer", str(self.state / "observer"), "--environment", "owner.env")
-        self.assertEqual(code, 2, out + err)
-        self.assertIn("is not an absolute path", out)
-        log = self.state / "observer" / "refused-1.jsonl"
-        self.assertTrue(log.exists(), "the refusal is recorded in the observer log")
-        events = [json.loads(line) for line in log.read_text().splitlines()]
-        self.assertEqual([(event["role"], event["kind"], event["status"]) for event in events], [("owner", "end", 2)])
-
     def test_a_role_s_cases_record_one_value_per_repeated_input(self):
         """One role runs its cases from one environment, so a receipt whose cases disagree on an input is forged."""
         code, out, err = self.lane("run", "--profile", "spdk-volume-stop", "--role", "owner")
@@ -3151,13 +3131,6 @@ class Lane(unittest.TestCase):
         self.assertEqual(code, 1, out + err)
         self.assertIn("without the owner role's readiness", self.receipt(err)[0]["first_failure"])
         self.assertFalse((self.state / "runs.txt").exists(), "the client case never started")
-
-    def test_a_case_naming_half_a_channel_is_rejected(self):
-        case = self.manifest["profiles"]["spdk-containment"]["roles"]["owner"]["cases"][0]
-        case["inputs"].remove("KESTRIKE_CONTROLLER_REQUESTS")
-        code, out, err = self.lane("run", "--profile", "spdk-containment", "--role", "owner")
-        self.assertEqual(code, 2, out + err)
-        self.assertIn("names half a channel", out + err)
 
     def test_a_dependent_role_stops_waiting_once_its_predecessor_ended_without_readiness(self):
         """An owner that fails before its readiness line ends the client's wait at once, so a failed setup
@@ -3949,13 +3922,13 @@ HARDWARE_PATHS = {
     ".github/workflows/agent-checks.yml", ".github/workflows/hardware.yml",
     "scripts/hardware-lane.py", "scripts/hardware-profiles.json", "scripts/test-hardware-lane.py",
     "scripts/tool.sh", "scripts/recovery-package-lines.json", "scripts/hit-gate.py",
-    "scripts/reproduce-test.py", "scripts/select-tests.py", "scripts/qualified-envelope.py",
+    "scripts/reproduce-test.py", "scripts/select-tests.py", "crates/kestrike-tools/src/tools/qualified_envelope.rs",
     "scripts/verify-receipts.py", "scripts/rust-lane.sh", "scripts/test-inventory.json",
     "scripts/test-registry.json", "verification/obligations.json",
     "crates/kestrike-tools/src/tools/recovery_packages.rs",
 }
 HARDWARE_TREES = ("crates/kestrike/", "crates/spdk-sys/", "crates/kestrike-tools/src/recovery_packages/",
-                  "crates/kestrike-tools/src/hardware_lane/", "crates/kestrike-tools/src/hit_gate/")
+                  "crates/kestrike-tools/src/qualified_envelope/", "crates/kestrike-tools/src/hardware_lane/", "crates/kestrike-tools/src/hit_gate/")
 
 
 def ci_selection(environ=None, root=ROOT):
@@ -4026,7 +3999,7 @@ class CISelection(unittest.TestCase):
         self.assertEqual(SMOKE_TESTS, ("MappingsFormat", "HostFacts", "ReadinessWait", "StopProof", "ProcessFiles", "CISelection"))
 
     def test_each_hardware_dependency_selects_the_full_suite(self):
-        for path in sorted(HARDWARE_PATHS) + [tree + "src/lib.rs" for tree in HARDWARE_TREES]:
+        for path in sorted(HARDWARE_PATHS | {tree + "src/lib.rs" for tree in HARDWARE_TREES} | {"crates/kestrike-tools/src/tools/qualified_envelope.rs", "crates/kestrike-tools/src/qualified_envelope/writer.rs"}):
             with self.subTest(path=path):
                 head = self.commit(path)
                 self.assertIsNone(self.selection("pull_request", self.base, head))

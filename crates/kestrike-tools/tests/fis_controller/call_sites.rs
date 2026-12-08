@@ -23,10 +23,10 @@ const SHAPES: [(&str, &str); 9] = [
 
 const LAUNCHES: [(&str, &str); 5] = [
     ("src/fis_controller/aws.rs", "child"),
-    ("src/fis_controller/judge.rs", "judge"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/hardware_host/launch.rs", "git_revision_until"),
     ("src/hardware_host/registry.rs", "registry_rows"),
+    ("src/hardware_host/registry.rs", "registry_rows_under"),
 ];
 
 const STARTS: [(&str, &str, &str); 10] = [
@@ -34,7 +34,6 @@ const STARTS: [(&str, &str, &str); 10] = [
     ("src/fis_controller/aws.rs", "call", "output"),
     ("src/fis_controller/aws.rs", "started_by", "child"),
     ("src/fis_controller/aws.rs", "started_by", "spawn"),
-    ("src/fis_controller/judge.rs", "judge", "output"),
     ("src/fis_controller/lane_case.rs", "start", "spawn"),
     ("src/fis_controller/lane_case.rs", "start", "spawn_holding"),
     (
@@ -46,6 +45,11 @@ const STARTS: [(&str, &str, &str); 10] = [
         "src/hardware_host/registry.rs",
         "registry_rows",
         "output_within",
+    ),
+    (
+        "src/hardware_host/registry.rs",
+        "registry_rows_under",
+        "output",
     ),
     ("src/hardware_host/reservation.rs", "spawn_holding", "spawn"),
 ];
@@ -794,8 +798,9 @@ const WHOLE: [&str; 11] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 33] = [
+const ITEMS: [(&str, &str); 34] = [
     ("fixtures", "close"),
+    ("fixtures", "drained"),
     ("git", "spawned"),
     ("host_stop", "DELIVERED"),
     ("host_stop", "Delivered"),

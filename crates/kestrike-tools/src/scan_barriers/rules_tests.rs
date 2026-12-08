@@ -14,7 +14,8 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::test_support::{
-    DSB_SY, ISH, ISHLD, ISHST, NOP, NSH, NSHLD, Planted, RET, SY, Shape, elf,
+    DSB_SY, ISH, ISHLD, ISHST, NOP, NSH, NSHLD, Planted, RET, SY, Shape, array, elf, get, object,
+    string,
 };
 use super::{
     Class, End, Function, Judgment, LIMITS, Malformed, Order, Site, call_offset, declared, decode,
@@ -33,40 +34,11 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
 const SITES: &str = r#"[{"site": "begin", "symbol": "begin", "order": "release"},
     {"site": "run", "symbol": "run", "order": "acquire"}]"#;
 
-fn object(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an object, not {other:?}"),
-    }
-}
-
-fn array(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("an array, not {other:?}"),
-    }
-}
-
-fn string(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text
-            .to_str()
-            .expect("a recorded text holds no lone surrogate"),
-        other => panic!("a text, not {other:?}"),
-    }
-}
-
 fn integer(value: &Value) -> i128 {
     match value {
         Value::Integer(integer) => integer.to_string().parse().expect("an integer of i128"),
         other => panic!("an integer, not {other:?}"),
     }
-}
-
-fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
-    object(value)
-        .get(key)
-        .unwrap_or_else(|| panic!("the member {key} is recorded"))
 }
 
 fn rows(key: &str) -> &'static [Value] {

@@ -4,9 +4,7 @@
 //! both ended once the step returns the refusal with code 5.
 
 use std::fs;
-use std::path::Path;
 use std::thread;
-use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::process::Interrupt;
@@ -14,68 +12,9 @@ use kestrike_tools::test_run::Stop;
 use kestrike_tools::text::Text;
 
 use super::recorded::{array, artifact, bounded_step, object, row_named, state_of, step, string};
-use super::standins::{GRANDCHILD, STATE};
-use crate::process_support::{Pinned, marker};
+use super::support::{GRACE, LIMIT, ends, watched};
 
 const CLEAN: &str = "builds_once_and_stops_exactly_at_n_clean_attempts";
-const GRACE: Duration = Duration::from_secs(10);
-const LIMIT: Duration = Duration::from_secs(120);
-
-/// `Recording` records SIGTERM in its interrupt when it drops, so a watcher that panics still ends the
-/// wait of the step it watches.
-struct Recording<'a>(&'a Interrupt);
-
-impl Drop for Recording<'_> {
-    fn drop(&mut self) {
-        self.0.record(libc::SIGTERM);
-    }
-}
-
-/// `ends` polls `pinned` until it has ended or [`LIMIT`] passes, since the group's SIGKILL returns
-/// before its target exits.
-fn ends(pinned: &Pinned) -> bool {
-    let begun = Instant::now();
-    while !pinned.ended() {
-        if begun.elapsed() >= LIMIT {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    true
-}
-
-fn published(path: &Path) -> libc::pid_t {
-    let begun = Instant::now();
-    loop {
-        if let Ok(bytes) = marker(path) {
-            return String::from_utf8(bytes)
-                .expect("an id is UTF-8")
-                .trim()
-                .parse()
-                .expect("an id is a number");
-        }
-        assert!(begun.elapsed() < LIMIT, "{} is published", path.display());
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// `watched` pins the stand-in and its grandchild, waits 100 ms, verifies both still run and returns
-/// `(leader, grandchild, timestamp)`. `watched` samples `timestamp` before its `Recording` records
-/// SIGTERM, so `timestamp` precedes the stop's SIGTERM.
-fn watched(state: &Path, interrupt: &Interrupt) -> (Pinned, Pinned, Instant) {
-    let _recording = Recording(interrupt);
-    let token = state.as_os_str();
-    let grandchild = Pinned::carrying(published(&state.join("grandchild.pid")), GRANDCHILD, token)
-        .expect("the grandchild is pinned");
-    let leader = Pinned::carrying(published(&state.join("leader.pid")), STATE, token)
-        .expect("the stand-in is pinned");
-    thread::sleep(Duration::from_millis(100));
-    assert!(
-        !grandchild.ended() && !leader.ended(),
-        "both run while no signal is recorded"
-    );
-    (leader, grandchild, Instant::now())
-}
 
 fn clean_state() -> (super::fixture::State, &'static kestrike_tools::json::Object) {
     let row = row_named(CLEAN);

@@ -5,14 +5,16 @@
 //!
 //! The handlers of SIGINT, SIGTERM and SIGHUP record the first of them in [`INTERRUPT`] and count each
 //! delivery; a later signal leaves the first one as it is.
-//! The tools `weaken-orderings`, `plant-runner`, `mutants-diff`, `model-links`, `chaos-receipt-replay`
+//! The tools `bounded-start`, `weaken-orderings`, `plant-runner`, `mutants-diff`, `model-links`,
+//! `chaos-receipt-replay`
 //! and `suite-with-selection` install these handlers, and `red-green` installs handlers of its own that
-//! record into the same value. Each of the seven reads the record between its own steps through
+//! record into the same value. Each of the eight reads the record between its own steps through
 //! [`Interrupt::check`] or [`Interrupt::recorded`]. While a child runs, the following waits check the
 //! record: [`capture`] in `weaken-orderings`; [`captured`] in `weaken-orderings`, `plant-runner`,
 //! `mutants-diff` and `red-green`; [`exited_within`] in `plant-runner`; [`captured_within`] in
 //! `chaos-receipt-replay`; the check that `mutants-diff` passes to [`leader_left_within`] and that the
-//! library module `test_run` passes to [`leader_left_by`]; and a poll of its own in `weaken-orderings`,
+//! library modules `test_run` and `bounded_start` pass to [`leader_left_by`]; and a poll of its own in
+//! `weaken-orderings`,
 //! `suite-with-selection` and `red-green`. Only interrupt-aware waits check the record; [`exited_by`]
 //! passes a predicate that always returns `false`. A signal recorded during startup remains available
 //! when a wait checks for interruption. A wait can return a completed result before that check. An
@@ -48,16 +50,14 @@
 //! directly ahead of the start.
 //!
 //! A start without a hook that hands in the child's environment and names its program by a bare
-//! name goes through [`spawned`]: the starts of `git::spawned` and the measurement frame's runner.
+//! name goes through [`spawned`]: the starts of `git::spawned`, the measurement frame's runner, the
+//! programs of the GenMC identity check and the `cargo` of `plants::roots`.
 //! It tries the same candidate paths in the same order by one start of the standard library each,
 //! so a program is found by one spelling of its path behind a hook and through `spawned`, on
 //! every C library, and where the library starts a command named by a path through `posix_spawn`
 //! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
-//! run. Seven starts with the
-//! inherited environment keep the standard library's search of this process's `PATH`:
-//! `suite-with-selection`'s four, the Quint program of `fixtures::quint`, the first word of the
-//! FIS controller's AWS command and the program `--qemu` names for the guest binder.
+//! run.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -385,6 +385,25 @@ pub(crate) fn file_size_signal_default() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// `session` makes the child lead its own session, sets each of SIGINT, SIGTERM and SIGHUP that has a
+/// handler to its default action, keeps an ignored one ignored, unblocks the three, and sets SIGXFSZ to
+/// its default action.
+pub(crate) fn session(command: &mut Command) {
+    let handled = handled_set();
+    // SAFETY: the hook runs in the forked child before `exec` and calls `setsid`, `child_defaults` and
+    // `file_size_signal_default`, which their contracts state are async-signal-safe; the error path
+    // reads `errno` alone. The closure owns its initialized `handled` set.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            child_defaults(&handled)?;
+            file_size_signal_default()
+        });
+    }
 }
 
 /// Whether a command's environment was cleared with `env_clear`, which the standard library's

@@ -22,22 +22,26 @@
 
 #![cfg(target_os = "linux")]
 
-mod lock;
+pub(crate) mod cancel;
+mod group_number;
+pub(crate) mod lock;
 mod records;
+pub(crate) mod suite;
 mod support;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::fis_support::process::{Running, spawn};
-use crate::pre_push_checks::push::{Run, fresh};
-use crate::process_support::{Pinned, Stat};
+use crate::pre_push_checks::push::{Run, fresh, signal, top};
+use crate::process_support::{Pinned, Stat, marker as read_marker};
 use crate::restart::{bounded, executable};
+use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
 use crate::scratch_support::scratch_root;
 
 /// [`Lane::run`] and the stop path of the lock cases measure this timeout on the monotonic clock,
@@ -270,25 +274,54 @@ impl Lane {
         );
     }
 
+    #[track_caller]
+    pub(crate) fn assert_no_remaining_processes(&self, limit: Duration, step: &str) {
+        let found = self.remaining_processes(limit);
+        assert!(
+            found.is_empty(),
+            "{step} left processes: {}",
+            described(&found)
+        );
+    }
+
+    fn remaining_processes(&self, limit: Duration) -> Vec<libc::pid_t> {
+        let scan = || scanned(self.marker()).expect("/proc lists the step's processes");
+        let begun = Instant::now();
+        while !scan().is_empty() && begun.elapsed() < limit {
+            std::thread::sleep(PASS);
+        }
+        scan()
+    }
+
     /// `ended` scans for the processes of this `Lane`'s marker and sends `SIGKILL` to each that
     /// [`Pinned::carrying`] pins and verifies against the marker, as soon as it is pinned. It then
     /// waits for the pinned processes to end, up to [`ENDED`], and scans again. Two empty scans in a
     /// row complete `ended`; a process inside `execve` during both shows an empty environment to
-    /// each and goes unseen. On a nonempty scan in a pass that began at or after [`ENDED`], `ended`
-    /// sends `SIGKILL` to each process it pins and then returns.
+    /// each and goes unseen. A scan that fails in a pass that began before [`ENDED`] ends the row
+    /// of empty scans, and `ended` scans again after [`PASS`]. On a nonempty scan in a pass that
+    /// began at or after [`ENDED`], `ended` sends `SIGKILL` to each process it pins and then
+    /// returns.
     ///
     /// # Errors
     ///
-    /// `ended` returns the error of a failed scan, and an error naming the processes of a nonempty
-    /// scan in a pass that began at or after [`ENDED`]. The error includes the most recent pin
-    /// refusal, if any.
+    /// `ended` returns the error of a scan that failed in a pass that began at or after
+    /// [`ENDED`], and an error naming the processes of a nonempty scan in such a pass. The latter
+    /// includes the most recent pin refusal, if any.
     fn ended(&self) -> io::Result<()> {
         let begun = Instant::now();
         let mut clear = 0;
         let mut refusal = None;
         loop {
             let last = begun.elapsed() >= ENDED;
-            let found = scanned(&self.marker)?;
+            let found = match scanned(&self.marker) {
+                Ok(found) => found,
+                Err(error) if last => return Err(error),
+                Err(_) => {
+                    clear = 0;
+                    std::thread::sleep(PASS);
+                    continue;
+                }
+            };
             if found.is_empty() {
                 clear += 1;
                 if clear == 2 {
@@ -347,16 +380,102 @@ impl Drop for Lane {
     }
 }
 
+pub(crate) fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
+    let path = lane.path(name);
+    let bytes = match read_marker(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
+    let text =
+        std::str::from_utf8(&bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    Some(
+        text.split_whitespace()
+            .map(|pid| {
+                numbered(OsStr::new(pid))
+                    .unwrap_or_else(|| panic!("{}: invalid PID {pid:?}", path.display()))
+            })
+            .collect(),
+    )
+}
+
+pub(crate) fn workflow_step(lane: &Lane, job: &str) -> Command {
+    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)));
+    let script = lane.path("step.sh");
+    File::create_new(&script)
+        .and_then(|mut file| writeln!(file, "{}", commands.get(job)))
+        .unwrap_or_else(|error| panic!("{}: {error}", script.display()));
+    let mut shell = lane.command("bash");
+    shell
+        .args(["--noprofile", "--norc", "-eo", "pipefail"])
+        .arg(&script)
+        .current_dir(top())
+        .env("RUNNER_TEMP", lane.path("tmp"));
+    shell
+}
+
+/// The first PID in `pids` marks the start of a long command and triggers SIGINT to the workflow step.
+pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
+    const HANG: Duration = Duration::from_secs(120);
+    let mut shell = workflow_step(lane, job);
+    shell
+        .env("MODULE", "credit_model")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    // Bash preserves inherited SIG_IGN dispositions.
+    crate::chaos_receipt_replay::defaulted(&mut shell, &[libc::SIGINT, libc::SIGTERM]);
+    let step = lane.start(shell);
+    let begun = Instant::now();
+    while pid_record(lane, "pids").as_ref().is_none_or(Vec::is_empty) {
+        if step.ended() {
+            let (status, stdout, stderr) = step.wait(HANG);
+            panic!("{job} exited {status} before starting its long command: {stdout}\n{stderr}");
+        }
+        assert!(
+            begun.elapsed() < HANG,
+            "{job} did not start its long command"
+        );
+        std::thread::sleep(PASS);
+    }
+    signal(step.pid(), libc::SIGINT);
+    let stopped = Instant::now();
+    while !step.ended() {
+        assert!(stopped.elapsed() < HANG, "{job} did not stop");
+        std::thread::sleep(PASS);
+    }
+    let launched = pid_record(lane, "pids").expect("the start record still exists");
+    assert!(!launched.is_empty(), "{job} lost its start record");
+    let handled = pid_record(lane, "pids.stopped").unwrap_or_default();
+    let missing: Vec<_> = launched
+        .into_iter()
+        .filter(|pid| !handled.contains(pid))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "{job} sent no TERM to its long commands {missing:?}"
+    );
+    lane.assert_no_remaining_processes(HANG, job);
+    let (status, stdout, stderr) = step.wait(HANG);
+    assert_eq!(status.code(), Some(143), "{job}: {stdout}\n{stderr}");
+    assert_eq!(lane.read("evidence/exit.txt"), "143\n", "{job}");
+    let pins = lane.read("evidence/pins.txt");
+    assert!(pins.contains("rustc 1.99.0"), "{job}: {pins}");
+    pins
+}
+
 /// `scanned` scans `/proc` once and returns the id of each process whose `environ` holds the whole
 /// entry `RUNNER_TRACKING_ID=<marker>` and whose `stat` record shows no zombie. `scanned` passes
-/// over a process whose `environ` cannot be read and one whose `stat` shows it gone; a process
-/// whose `stat` read fails otherwise stays listed, and [`Pinned::carrying`] decides whether it gets
-/// a signal.
+/// over a process whose `environ` read fails with `ENOENT` or `ESRCH`, the errors of a process that
+/// has gone, or with `EACCES` or `EPERM`, the errors of a process the test process may not read,
+/// and one whose `stat` shows it gone; a process whose `stat` read fails otherwise stays listed,
+/// and [`Pinned::carrying`] decides whether it gets a signal.
 ///
 /// # Errors
 ///
-/// `scanned` returns the error of a failed listing of `/proc`, and `InvalidInput` for an empty
-/// `marker`, which every process with an empty `RUNNER_TRACKING_ID` would match.
+/// `scanned` returns the error of a failed listing of `/proc`, any other error of an `environ`
+/// read with the file's path, and `InvalidInput` for an empty `marker`, which every process with
+/// an empty `RUNNER_TRACKING_ID` would match.
 pub(crate) fn scanned(marker: &str) -> io::Result<Vec<libc::pid_t>> {
     if marker.is_empty() {
         return Err(io::Error::new(
@@ -371,8 +490,21 @@ pub(crate) fn scanned(marker: &str) -> io::Result<Vec<libc::pid_t>> {
         let Some(pid) = numbered(&entry.file_name()) else {
             continue;
         };
-        let Ok(environ) = fs::read(entry.path().join("environ")) else {
-            continue;
+        let path = entry.path().join("environ");
+        let environ = match fs::read(&path) {
+            Ok(environ) => environ,
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOENT | libc::ESRCH | libc::EACCES | libc::EPERM)
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => {
+                let named = format!("{}: {error}", path.display());
+                return Err(io::Error::new(error.kind(), named));
+            }
         };
         if !carries(&environ, &token) {
             continue;

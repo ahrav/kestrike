@@ -1,17 +1,18 @@
 //! The Git reads of one ref line, each in the push's environment, and the two pure functions they feed:
 //! the remote-tracking refs a destination selects, and the ignore spans of Rust source.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::process::Output;
 
 use crate::environ::Environ;
-use crate::git::{self as library, GitError};
+use crate::git::{self as library, GitError, is_object_id};
 use crate::rust_text::{FUNCTION, IGNORE};
-use crate::text::Text;
+use crate::text::{Text, strip_str, words};
 
 use super::members::{Members, link_inputs, verus_sources};
 use super::table::LINKS_REGISTRY;
-use super::{Check, Failure, argument};
+use super::{Check, Failure, argument, form};
 
 /// `null_id` holds for the null object id of either object format, 40 or 64 zeros: the local id of a
 /// deleted ref and the remote id of a new one.
@@ -64,16 +65,85 @@ fn revision(commit: &Text, suffix: &str) -> OsString {
     revision
 }
 
-/// `holds` holds when `git cat-file -e` of `path` at `commit` passes; a lookup that runs and exits
-/// nonzero, for an object the clone lacks among other reasons, reads as `path` absent, and Git that cannot
-/// start or a recorded signal ends the plan.
+/// What the tree of a commit holds at a path: a blob, a symbolic link's among them, or a tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Blob,
+    Tree,
+}
+
+/// `entries` lists the entry of each of the distinct `paths` in the tree of `commit` with one
+/// `git ls-tree`, which reads the trees on the way to each path. Each path goes to Git as
+/// `:(literal)<path>`, so a path that starts with `:` is read as a name. The answer for a path is `None`
+/// where the listing holds no record for it, as for a path the tree lacks and for a tree that holds
+/// another path of `paths`, and where its record is a submodule's, whose object belongs to another
+/// repository. For a tree that holds another path of `paths` Git lists each entry below the tree, and
+/// `entries` passes over the records of the entries that `paths` leaves out. The listing starts with
+/// [`AS_WRITTEN`], so Git on macOS asks for each path in the spelling the batch read's name has. The
+/// listing preserves path bytes. `entries` compares each record's path with `paths` byte for byte and
+/// skips a record below a requested path only if the record's own path is unrequested, regardless of
+/// its encoding.
+///
+/// # Errors
+///
+/// A listing that exits nonzero, as it does where this clone lacks `commit` or a tree on the way to a
+/// path, is [`Failure::Git`] with the command, which names `commit` and each path, and Git's error. A
+/// listing is [`Failure::Form`] unless each of its records ends in a NUL and is a mode, a kind and a
+/// full object id, a tab and a path, the mode and the kind those of a blob, a tree or a submodule, and
+/// the path one of `paths`, each at most once, or a path below one of `paths`. Git that cannot start or
+/// a recorded signal ends the plan.
+fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option<Entry>>, Failure> {
+    let mut args: Vec<OsString> = AS_WRITTEN.map(OsString::from).to_vec();
+    args.extend([
+        "ls-tree".into(),
+        "-z".into(),
+        "--full-tree".into(),
+        argument(commit),
+        "--".into(),
+    ]);
+    args.extend(paths.iter().map(|path| format!("{LITERAL}{path}").into()));
+    let shown = output(reads, &args)?;
+    if !shown.status.success() {
+        return Err(library::failed(&args, &shown.stderr).into());
+    }
+    let listed = shown.stdout;
+    let other = || form("ls-tree", commit, &String::from_utf8_lossy(&listed));
+    let mut found: Vec<Option<Option<Entry>>> = vec![None; paths.len()];
+    let records: Vec<&[u8]> = match listed.strip_suffix(b"\0") {
+        Some(records) => records.split(|byte| *byte == 0).collect(),
+        None if listed.is_empty() => Vec::new(),
+        None => return Err(other()),
+    };
+    for record in records {
+        let tab = record.iter().position(|byte| *byte == b'\t');
+        let (meta, name) = record.split_at(tab.ok_or_else(other)?);
+        let (meta, name) = (str::from_utf8(meta).map_err(|_| other())?, &name[1..]);
+        let fields: Vec<&str> = meta.split(' ').collect();
+        let entry = match fields.as_slice() {
+            ["100644" | "100755" | "120000", "blob", id] if is_object_id(id) => Some(Entry::Blob),
+            ["040000", "tree", id] if is_object_id(id) => Some(Entry::Tree),
+            ["160000", "commit", id] if is_object_id(id) => None,
+            _ => return Err(other()),
+        };
+        let at = paths.iter().position(|path| path.as_bytes() == name);
+        let below = |path: &&str| {
+            name.strip_prefix(path.as_bytes())
+                .is_some_and(|rest| rest.starts_with(b"/"))
+        };
+        match at.map(|at| &mut found[at]) {
+            Some(slot @ None) => *slot = Some(entry),
+            None if paths.iter().any(below) => {}
+            _ => return Err(other()),
+        }
+    }
+    Ok(found.into_iter().map(Option::flatten).collect())
+}
+
+/// `holds` holds where [`entries`] gives a blob or a tree for `path` at `commit`, whether or not this
+/// clone holds the blob's bytes. Git omits paths beneath files, symlinks, and submodules from the
+/// listing, so `holds` returns `false` for those paths. `holds` propagates errors from [`entries`].
 pub(super) fn holds(reads: Reads<'_>, commit: &Text, path: &str) -> Result<bool, Failure> {
-    let spec = revision(commit, &format!(":{path}"));
-    Ok(
-        output(reads, &[OsString::from("cat-file"), "-e".into(), spec])?
-            .status
-            .success(),
-    )
+    Ok(entries(reads, commit, &[path])?[0].is_some())
 }
 
 /// `holds_check` holds when the tree of `commit` holds the file `check` asks for.
@@ -147,21 +217,198 @@ fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
     Ok(base.map(Text::from))
 }
 
+/// The most commits one push may send for the research-artifact scan. One scan of this repository's
+/// `main` at `95bd8e0cdda1` took 0.251 s on an aarch64 worker of 32 processors (the median of three runs,
+/// the tool started directly), so the scans of a push at this bound take about 50 s.
+pub const SENT_LIMIT: usize = 200;
+
+/// The project's repository, as the crate's manifest declares it.
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// The schemes of a URL whose host and path [`place`] reads.
+const SCHEMES: [&str; 6] = ["https", "http", "ssh", "git", "git+ssh", "ssh+git"];
+
+/// `place` is the host and the path a remote's URL names, with its scheme, a user part, one trailing
+/// slash and a trailing `.git` set aside, and `None` for a text that names no such place:
+///
+/// 1. A URL with `://` names a place only under a scheme of [`SCHEMES`], spelled so.
+/// 2. Its host part ends at the first `/`, `?` or `#`, and that byte is `/`.
+/// 3. A text without `://` parts host and path at its first `:`, as `user@host:path`, and names a
+///    place only where no `/` stands ahead of that `:`.
+/// 4. The host behind the user part holds ASCII letters, digits, `.`, `-`, `:`, `[` and `]` alone, so
+///    a port is part of the host.
+fn place(url: &str) -> Option<(&str, &str)> {
+    let (authority, path) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let end = rest.find(['/', '?', '#'])?;
+            if !SCHEMES.contains(&scheme) || !rest[end..].starts_with('/') {
+                return None;
+            }
+            (&rest[..end], &rest[end + 1..])
+        }
+        None => url
+            .split_once(':')
+            .filter(|(host, _)| !host.contains('/'))?,
+    };
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if !host
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte))
+    {
+        return None;
+    }
+    let path = path.strip_suffix('/').unwrap_or(path);
+    Some((host, path.strip_suffix(".git").unwrap_or(path)))
+}
+
+/// `project_origin` holds where `git remote get-url origin` prints a URL of [`REPOSITORY`]'s host and
+/// path: the host in any case of its ASCII letters, the path byte for byte. A clone with no remote of
+/// that name, where Git exits nonzero, has no such URL. The answer is this clone's own record of where
+/// `origin` points. A clone of the project whose URL names the host with a port or a trailing dot, or
+/// the path in another case, uses the bounds for other repositories: the destination's
+/// remote-tracking refs, which can be stale.
+/// `git remote set-url origin` with the manifest's spelling makes it a clone of the project again.
+fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
+    let shown = output(reads, &["remote", "get-url", "origin"])?;
+    let url = String::from_utf8_lossy(&shown.stdout);
+    let named = place(strip_str(&url)).zip(place(REPOSITORY));
+    Ok(shown.status.success()
+        && named
+            .is_some_and(|(at, project)| at.0.eq_ignore_ascii_case(project.0) && at.1 == project.1))
+}
+
+/// `oversized` refuses the line of `local` for a push that sends `count` commits, more than [`SENT_LIMIT`].
+/// The sentence names the fetch that gives the range a bound in this clone: of `origin`'s main branch
+/// where `project` holds, and of the destination otherwise.
+fn oversized(local: &Text, count: usize, project: bool) -> Failure {
+    let fetch = if project {
+        "fetch main from origin so that it bounds the range"
+    } else {
+        "fetch the destination with pruning so that its remote-tracking refs bound the range"
+    };
+    Failure::Refused(format!(
+        "{local}: the push sends {count} commits that the destination is not known to hold, above \
+         the bound of {SENT_LIMIT} commits; push the range in parts, or {fetch}"
+    ))
+}
+
+/// `sent_commits` returns the commits the push of `local` sends that are not in `earlier`, the commits
+/// the push's earlier lines send, in the order `git rev-list` lists them: those `local` reaches and no
+/// bound reaches. `held`, the line's remote commit where this clone holds it, is a bound in every clone.
+/// Where [`project_origin`] holds, the one other bound is the object id of `refs/remotes/origin/main`,
+/// since the project's main branch holds what that ref reaches; `git for-each-ref` matches by prefix, so
+/// the listing gives each ref's name, and only the line of the full name gives a bound. In every other
+/// clone the other bounds are the words of `tracked`, the destination's remote-tracking refs, which
+/// record this clone's last fetch or push of each branch. Where the bounds name a commit,
+/// `git rev-list --count` counts the range before it is listed. With no bound, or with bounds that
+/// `git rev-list --max-count=1` answers with no commit, the result is `local` alone where
+/// `git rev-list --max-count=1 --parents` gives it no parent: a root commit, a tag at one, or an object
+/// that is no commit.
+///
+/// # Errors
+///
+/// A failed Git read and a probe that reports `Err` are the plan's failures. [`Failure::Refused`] names
+/// `local` where no bound names a commit and `local` has a parent, since its history is then unscanned,
+/// where the range alone holds more than [`SENT_LIMIT`] commits, and where `earlier` and the line's new
+/// commits together do. The first sentence says what gives a bound in this clone: a fetch of `origin`'s
+/// main branch where [`project_origin`] holds; otherwise a fetch of the destination with pruning where
+/// `remote` holds, which is a destination that this clone lists as a remote and whose name selects
+/// refs, and else a push by such a remote's name. A reply of `git rev-list --count` that is no number
+/// is [`Failure::Form`].
+pub(super) fn sent_commits(
+    reads: Reads<'_>,
+    local: &Text,
+    held: Option<&Text>,
+    tracked: &[OsString],
+    remote: bool,
+    earlier: &HashSet<Text>,
+) -> Result<Vec<Text>, Failure> {
+    let project = project_origin(reads)?;
+    let mut bounds: Vec<OsString> = held.map(argument).into_iter().collect();
+    if project {
+        let listed = git(
+            reads,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/remotes/origin/main",
+            ],
+        )?;
+        let main = listed
+            .lines()
+            .filter_map(|line| line.strip_prefix("refs/remotes/origin/main "));
+        bounds.extend(main.map(OsString::from));
+    } else {
+        bounds.extend(tracked.iter().cloned());
+    }
+    let mut named = vec![OsString::from("rev-list"), "--max-count=1".into()];
+    named.extend(bounds.iter().cloned());
+    let mut sent = if bounds.is_empty() || strip_str(&git(reads, &named)?).is_empty() {
+        let tip = [
+            OsString::from("rev-list"),
+            "--max-count=1".into(),
+            "--parents".into(),
+            argument(local),
+            "--".into(),
+        ];
+        if words(&git(reads, &tip)?).count() > 1 {
+            let remedy = if project {
+                "fetch main from origin and push again"
+            } else if remote {
+                "fetch the destination with pruning and push again"
+            } else {
+                "the destination's name selects no remote-tracking ref of this clone, so push to \
+                 it by the name of a remote whose refs this clone has fetched"
+            };
+            return Err(Failure::Refused(format!(
+                "{local}: its history was not scanned: this clone knows no commit that the \
+                 destination holds; {remedy}"
+            )));
+        }
+        vec![local.clone()]
+    } else {
+        let mut range = vec![argument(local), OsString::from("--not")];
+        range.extend(bounds);
+        let mut counted = vec![OsString::from("rev-list"), "--count".into()];
+        counted.extend(range.iter().cloned());
+        let reply = git(reads, &counted)?;
+        let count: usize = strip_str(&reply).parse().map_err(|_| {
+            Failure::Form(format!(
+                "git rev-list --count answered {reply:?}, which is no count of commits"
+            ))
+        })?;
+        if count > SENT_LIMIT {
+            return Err(oversized(local, count, project));
+        }
+        let mut listed = vec![OsString::from("rev-list")];
+        listed.extend(range);
+        words(&git(reads, &listed)?).map(Text::from).collect()
+    };
+    sent.retain(|commit| !earlier.contains(commit));
+    if earlier.len() + sent.len() > SENT_LIMIT {
+        return Err(oversized(local, earlier.len() + sent.len(), project));
+    }
+    Ok(sent)
+}
+
 /// The admission's script, whose text at a tip decides whether its `admit` takes a base.
 const ADMISSION_SCRIPT: &str = "scripts/verify-receipts.py";
 
 /// The option's spelling between double quotes, as the script's parser declares it.
 const QUOTED_BASE_OPTION: &[u8] = b"\"--base\"";
 
-/// `admission_base` returns the base the admission at `tip` names: [`main_base`] of `tip` where the tip's
-/// [`ADMISSION_SCRIPT`] is a blob that holds [`QUOTED_BASE_OPTION`], and `None` otherwise. Its three Git
-/// reads stop at the first that names no base, and each failed read is the plan's failure.
+/// `admission_base` returns [`main_base`] of `tip` when the tip's [`ADMISSION_SCRIPT`] holds
+/// [`QUOTED_BASE_OPTION`], and `None` otherwise. It reads the script with the batch read, which refuses
+/// a body shorter than the size Git declares, and settles a miss through [`unread`]. The function
+/// propagates errors from both reads and from [`main_base`].
 pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text>, Failure> {
     let tip_id = tip.to_str().expect("a tip of the plan is a full object id");
-    let script = blob_bytes(reads, &[format!("{tip_id}:{ADMISSION_SCRIPT}")])?
-        .into_iter()
-        .next()
-        .flatten();
+    let script = match blob_bytes(reads, &[format!("{tip_id}:{ADMISSION_SCRIPT}")])?.pop() {
+        Some(Some(bytes)) => Some(bytes),
+        _ => unread(reads, tip, &[ADMISSION_SCRIPT])?.pop().flatten(),
+    };
     let takes_base = script.is_some_and(|bytes| {
         bytes
             .windows(QUOTED_BASE_OPTION.len())
@@ -173,23 +420,96 @@ pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text
     main_base(reads, tip)
 }
 
-/// `shown_file` returns the bytes `git show <commit>:<path>` prints, and `None` when it runs and exits
-/// nonzero, for an object the clone lacks among other reasons; the callers read `None` as an absent file.
-/// Git that cannot start or a recorded signal ends the plan.
-fn shown_file(reads: Reads<'_>, commit: &Text, path: &str) -> Result<Option<Vec<u8>>, Failure> {
-    let shown = output(
-        reads,
-        &[
-            OsString::from("show"),
-            revision(commit, &format!(":{path}")),
-        ],
-    )?;
-    Ok(shown.status.success().then_some(shown.stdout))
+/// `printed` runs `git cat-file blob <commit>:<path>` and returns the blob bytes on success, or for a
+/// nonzero exit the [`GitError::Failed`] with that command and Git's error. The command exits nonzero
+/// for a missing path, a tree, or a submodule entry that names a commit or no object of this clone. Git
+/// resolves the path to an object id and prints the blob of that id, so a submodule's entry whose id
+/// names a blob in this clone prints as that blob. The command starts with [`AS_WRITTEN`].
+fn printed(
+    reads: Reads<'_>,
+    commit: &Text,
+    path: &str,
+) -> Result<Result<Vec<u8>, GitError>, Failure> {
+    let args = [
+        AS_WRITTEN[0].into(),
+        AS_WRITTEN[1].into(),
+        OsString::from("cat-file"),
+        "blob".into(),
+        revision(commit, &format!(":{path}")),
+    ];
+    let shown = output(reads, &args)?;
+    Ok(if shown.status.success() {
+        Ok(shown.stdout)
+    } else {
+        Err(library::failed(&args, &shown.stderr))
+    })
 }
 
-/// `sources` returns the paths the Verus inventory at `commit` names: none for an inventory `git show`
-/// cannot print, which reads as absent, and `None` for bytes [`verus_sources`] cannot iterate, on which
-/// reconciliation runs and reports the defect.
+/// `shown_file` returns the bytes [`printed`] gives for `path` at `commit`. When [`printed`] returns
+/// `Ok(Err(failed))`, the answer of [`entries`] decides: `None` gives `None`, a tree gives empty bytes,
+/// which no selector decodes, and a blob gives [`Failure::Git`] with `failed`. A failed listing is the
+/// failure of [`entries`]. Git that cannot start or a recorded signal ends the plan.
+fn shown_file(reads: Reads<'_>, commit: &Text, path: &str) -> Result<Option<Vec<u8>>, Failure> {
+    let failed = match printed(reads, commit, path)? {
+        Ok(bytes) => return Ok(Some(bytes)),
+        Err(failed) => failed,
+    };
+    match entries(reads, commit, &[path])?[0] {
+        None => Ok(None),
+        Some(Entry::Tree) => Ok(Some(Vec::new())),
+        Some(Entry::Blob) => Err(failed.into()),
+    }
+}
+
+/// The pathspec magic that makes Git read the path behind it as a name.
+const LITERAL: &str = ":(literal)";
+
+/// The options ahead of a Git command that takes a path as an argument: with
+/// `core.precomposeUnicode` true, `git cat-file` on macOS composes path arguments, and the batch
+/// read takes its names on standard input as they are written.
+const AS_WRITTEN: [&str; 2] = ["-c", "core.precomposeUnicode=false"];
+
+/// `unread` budgets [`LISTED`] bytes per listing, counting [`LITERAL`] for each path. [`unread`] lists
+/// a path alone if its prefixed length exceeds [`LISTED`]. Linux takes 131,072 bytes in one argument
+/// and macOS 1,048,576 bytes in a command's arguments and environment together. A tree and a path below
+/// it can fall into two listings; the tree's own record then reads as no blob, as the tree without a
+/// record does in one listing.
+const LISTED: usize = 1 << 16;
+
+/// `unread` settles the distinct `paths` of `commit` for which a batch read gave no bytes. It calls
+/// [`entries`] once per run, listing an over-budget path alone. [`printed`] reads each listed blob, and
+/// its failure is the plan's failure. Every other path is `None`.
+fn unread(
+    reads: Reads<'_>,
+    commit: &Text,
+    paths: &[&str],
+) -> Result<Vec<Option<Vec<u8>>>, Failure> {
+    let mut listed = Vec::with_capacity(paths.len());
+    let mut rest = paths;
+    while !rest.is_empty() {
+        let mut bytes = 0;
+        let fitting = rest.iter().take_while(|path| {
+            bytes += LITERAL.len() + path.len();
+            bytes <= LISTED
+        });
+        let (run, after) = rest.split_at(fitting.count().max(1));
+        listed.extend(entries(reads, commit, run)?);
+        rest = after;
+    }
+    let mut settled = Vec::with_capacity(paths.len());
+    for (path, entry) in paths.iter().zip(listed) {
+        settled.push(match entry {
+            Some(Entry::Blob) => Some(printed(reads, commit, path)??),
+            _ => None,
+        });
+    }
+    Ok(settled)
+}
+
+/// `sources` returns the paths the Verus inventory at `commit` names: an empty set where [`shown_file`]
+/// returns `None`, and `None` for bytes [`verus_sources`] cannot iterate, on which a line with a
+/// nonempty diff selects reconciliation, which reports the defect. An inventory the tree holds as a
+/// blob and Git fails to print is the failure of [`shown_file`].
 pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     Ok(
         match shown_file(reads, commit, "verification/verus/inventory.json")? {
@@ -201,8 +521,9 @@ pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>
 
 /// `links` returns the paths whose change needs the links check at `commit`. A commit without the registry
 /// returns the registry alone, so removing or renaming the registry at a tip selects the links check,
-/// which refuses that tree. A registry `git show` cannot print reads as absent, and bytes [`link_inputs`]
-/// cannot iterate return `None`, on which the check runs and reports the defect.
+/// which refuses that tree. A registry the tree holds as a blob and Git fails to print is the failure of
+/// [`shown_file`], and bytes [`link_inputs`] cannot iterate return `None`, on which a line with a
+/// nonempty diff selects the links check, which reports the defect.
 pub(super) fn links(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     let Some(bytes) = shown_file(reads, commit, LINKS_REGISTRY)? else {
         return Ok(Some([LINKS_REGISTRY].into_iter().collect()));
@@ -284,30 +605,52 @@ pub(super) fn spans<'t>(
 /// precedes, at `base` against `local`. A renamed ignored test changes its span as an edited attribute
 /// does, and an edit elsewhere in a file leaves each span equal. A Rust path that holds a line feed, which a
 /// batch name cannot carry, holds without a read. Each file is read with every byte sequence outside UTF-8
-/// replaced by U+FFFD, and an absent file or an object other than a blob reads as an empty text.
+/// replaced by U+FFFD. [`unread`] resolves the batch misses of a commit with one listing for each run of
+/// at most 65,536 bytes of path arguments, a longer path listed alone:
+/// a path the commit's tree lacks and an entry other than a blob read as an empty text, and a blob Git
+/// fails to print ends the plan. A submodule's entry whose id names a blob in this clone reads as that
+/// blob's text.
 pub(super) fn changes_ignore(
     reads: Reads<'_>,
     base: &Text,
     local: &Text,
     paths: &[String],
 ) -> Result<bool, Failure> {
-    let rust: Vec<&String> = paths.iter().filter(|path| path.ends_with(".rs")).collect();
+    let rust: Vec<&str> = paths
+        .iter()
+        .filter(|path| path.ends_with(".rs"))
+        .map(String::as_str)
+        .collect();
     if rust.iter().any(|path| path.contains('\n')) {
         return Ok(true);
     }
     if rust.is_empty() {
         return Ok(false);
     }
-    let [base, local] = [base, local].map(|commit| {
+    let commits = [base, local];
+    let ids = commits.map(|commit| {
         commit
             .to_str()
             .expect("a commit of the plan is a full object id or Git's UTF-8 output")
     });
     let names: Vec<String> = rust
         .iter()
-        .flat_map(|path| [base, local].map(|commit| format!("{commit}:{path}")))
+        .flat_map(|path| ids.map(|commit| format!("{commit}:{path}")))
         .collect();
-    let texts: Vec<String> = blob_bytes(reads, &names)?
+    let mut files = blob_bytes(reads, &names)?;
+    for (side, commit) in commits.into_iter().enumerate() {
+        let missed: Vec<usize> = (0..rust.len())
+            .filter(|at| files[2 * at + side].is_none())
+            .collect();
+        if missed.is_empty() {
+            continue;
+        }
+        let paths: Vec<&str> = missed.iter().map(|&at| rust[at]).collect();
+        for (at, settled) in missed.into_iter().zip(unread(reads, commit, &paths)?) {
+            files[2 * at + side] = settled;
+        }
+    }
+    let texts: Vec<String> = files
         .into_iter()
         .map(|bytes| {
             String::from_utf8(bytes.unwrap_or_default())

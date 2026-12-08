@@ -53,6 +53,8 @@ pub use defects::{passing_summary, recorded_defects};
 pub use error::Error;
 pub use judge::{LaunchError, judge, judge_launch};
 pub use manifest::{check_manifest, read_manifest};
+#[cfg(target_os = "linux")]
+pub(crate) use manifest::{predecessors, read_checked};
 pub use order::{judge_order, unmatched_acknowledgements};
 #[cfg(target_os = "linux")]
 pub(crate) use profile::profile_lane;

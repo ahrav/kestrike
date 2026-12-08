@@ -13,6 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::held::{Held, held};
@@ -47,8 +48,7 @@ pub enum Ended {
     /// The leader exited with `status`, its exit code or the negated number of the signal that ended
     /// it; `descendants` is true if another group member remained after the leader exited.
     Exited { status: i32, descendants: bool },
-    /// The entry's `stop` gives the reason supervision ended. `supervise` leaves the group's handling
-    /// to [`Lane::end`].
+    /// The caller uses [`Lane::close`] for the entry's `stop` before [`Lane::end`].
     Stopped(Text),
     /// The role reached its kill point after becoming ready.
     Kill,
@@ -60,6 +60,9 @@ pub enum Ended {
 #[derive(Debug)]
 pub struct Supervised {
     child: Child,
+    case_id: Text,
+    // The caller holds the exclusive lane borrow across the claim, so relaxed ordering suffices.
+    close_started: AtomicBool,
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
@@ -75,6 +78,34 @@ enum Ending {
 }
 
 impl Supervised {
+    pub(super) fn child(&self, lane: u64) -> Result<&Child, Error> {
+        if self.lane != lane || self.ending != Ending::Open {
+            return Err(Error::refused(Text::from(
+                "the handle is not an open case of this lane",
+            )));
+        }
+        if held(self.pid()).map_err(Error::Process)? == Held::Gone {
+            return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
+        }
+        Ok(&self.child)
+    }
+
+    pub(super) fn claim_close(&self, case: &Case, entry: &Object) -> Result<(), Error> {
+        if self.case_id != case.id
+            || !matches!(entry.get("id"), Some(Value::String(id)) if *id == self.case_id)
+        {
+            return Err(Error::refused(Text::from(
+                "the case or entry belongs to another supervision",
+            )));
+        }
+        if self.close_started.swap(true, Ordering::Relaxed) {
+            return Err(Error::refused(Text::from(
+                "the case already had a close or containment attempt",
+            )));
+        }
+        Ok(())
+    }
+
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
@@ -95,14 +126,16 @@ impl<C: Clocks> Lane<'_, C> {
     /// and writes the group's marker `<pgid>.json`, whose write removes the sentinel. `supervise` then
     /// reads the clock once and polls every [`POLL`] while the leader runs: it notes the readiness
     /// line, relays the observations, sets the entry's `stop` to `deadline` past the case's deadline
-    /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point;
-    /// [`Lane::end`] handles group signaling. After the leader exits, `supervise` checks readiness
+    /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point.
+    /// Before [`Lane::end`], the caller uses [`Lane::close`] for a stop or withheld kill and
+    /// [`Lane::contain_or_hold`] for an exit with descendants. On exit, `supervise` checks readiness
     /// and relays observations once more, then checks whether another group member remains. Every
     /// return of a started case holds the leader unreaped. After the child starts, `supervise` catches
     /// supervision panics, keeps the leader unreaped, and reports the panic as [`Error::Panicked`] in
     /// [`Supervised::ended`].
     ///
-    /// The caller passes the case's receipt entry, whose `id` the group's marker records as its
+    /// A `ready` member present before the start refuses the entry before the sentinel: only this
+    /// start can establish readiness. The group's marker records the entry's `id` as its
     /// `case`; an entry without `id` fails the marker, and the started case goes to the ending step
     /// unwatched. If the census or marker write fails, `supervise` keeps the sentinel. If the entry
     /// holds no `custody`, the failure's sentence becomes the role's first failure, and the case
@@ -134,6 +167,12 @@ impl<C: Clocks> Lane<'_, C> {
             let sentinel_stands =
                 " cannot start while the custody sentinel guards an earlier case's group";
             return Err(Error::refused(text!(&case.id, sentinel_stands)));
+        }
+        if entry.get("ready").is_some() {
+            return Err(Error::refused(text!(
+                &case.id,
+                "'s entry already holds readiness before its start"
+            )));
         }
         let own = std::process::id();
         let sentinel = format!("starting-{own}");
@@ -175,6 +214,8 @@ impl<C: Clocks> Lane<'_, C> {
         let ended = after.unwrap_or_else(|payload| Err(panicked(payload)));
         Ok(Supervised {
             child,
+            case_id: case.id.clone(),
+            close_started: AtomicBool::new(false),
             started,
             ended,
             ending: Ending::Open,
@@ -384,7 +425,7 @@ impl<C: Clocks> Lane<'_, C> {
 
     /// `survivors` asks [`group_alive`] once, with the group running; its two passes over the process
     /// table narrow, and leave open, the window in which a member that a fork replaces goes unseen.
-    fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
+    pub(super) fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
         let leader = Leader::new(child).map_err(Error::Custody)?;
         let alive = group_alive(&leader, &self.proc).map_err(Error::Processes)?;
         if alive {
@@ -416,8 +457,11 @@ impl<C: Clocks> Lane<'_, C> {
     /// For an open case of this lane, `end` attempts the applicable cleanup steps before it returns
     /// an error. A clock error takes precedence over cleanup errors, and a failed state read or group
     /// check over a later `hold` or reap error. A failed `hold` ends cleanup for the group. A leader
-    /// that another waiter reaped before `end`'s state read, or before its reap, gives `ECHILD`. A
-    /// leader that still runs when the reap's bound passes stays unreaped and gives an error.
+    /// that another waiter reaped before `end`'s state read, or before its reap, gives `ECHILD`. The
+    /// reap's bound limits the wait and leaves the time of the leader's exit open: after the bound
+    /// or the count of turns ends the wait, one state check follows. A leader found ended at that
+    /// check is reaped, and the group probe then decides the step. A leader that still runs at that
+    /// check stays unreaped and gives an error.
     /// If `end` fails for an open case of this lane, [`Lane::supervise`] refuses each later case of
     /// the lane.
     pub fn end(&mut self, supervised: &mut Supervised, entry: &mut Object) -> Result<(), Error> {
@@ -507,17 +551,16 @@ impl<C: Clocks> Lane<'_, C> {
         alive.map(drop).and(contained)
     }
 
-    /// `reaped` waits for `child` alone. Each turn asks [`held`] for the child's end and reaps an
-    /// ended child through `try_wait`; a turn that finds the child running sleeps [`POLL`], or the
-    /// time left of [`REAP`] where that is shorter. The bound starts at the first clock reading,
-    /// which occurs after the first child check and before the first sleep. Each later turn checks
-    /// the clock first and ends the wait with an error where the bound has passed. The wait also
-    /// ends after `REAP / POLL + 1` turns. After `try_wait` reaps `child`, `reaped` probes the
-    /// leader's group through [`group_gone`] and clears the sentinel's guard where the group is gone.
-    /// Each other answer is an error with the guard standing, so the lane stays closed: for a member
-    /// the census did not list, for a group that holds only an unreaped member, for a process ID
-    /// that another group reused between the reap and the probe, and for a probe the kernel denies.
-    /// If the probe finds a member, `reaped` leaves surviving members in their existing state.
+    /// `reaped` waits for `child` alone. The first turn calls [`Lane::reap_ended`]; each later turn
+    /// reads the clock first and calls [`Lane::reap_ended`] while time of [`REAP`] is left. A turn
+    /// that finds the child running sleeps [`POLL`], or the time left of [`REAP`] where that is
+    /// shorter. The bound starts at the first clock reading, which occurs after the first child
+    /// check and before the first sleep. The wait ends where the bound has passed, and after
+    /// `REAP / POLL + 1` turns. When either limit ends the wait, `reaped` immediately calls
+    /// [`Lane::reap_ended`] once more, which can reap a child that exited during the last sleep.
+    /// `reaped` returns the bound's error when that final check returns `Ok(false)`. The final
+    /// check establishes whether the child has exited, not when it exited. `reaped` can therefore
+    /// reap a child that exited after the deadline.
     fn reaped(&mut self, child: &mut Child) -> Result<(), Error> {
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
@@ -533,18 +576,8 @@ impl<C: Clocks> Lane<'_, C> {
             if left.is_zero() {
                 break;
             }
-            match held(child.id()).map_err(Error::Process)? {
-                Held::Ended(_) => {
-                    if child.try_wait().map_err(Error::Process)?.is_some() {
-                        group_gone(child.id())?;
-                        self.guarded = None;
-                        return Ok(());
-                    }
-                }
-                Held::Gone => {
-                    return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
-                }
-                Held::Running => {}
+            if self.reap_ended(child)? {
+                return Ok(());
             }
             if begun.is_none() {
                 begun = Some(self.clocks.monotonic_ns().map_err(Error::Clock)?);
@@ -553,9 +586,37 @@ impl<C: Clocks> Lane<'_, C> {
                 .sleep(&mut record, left.min(POLL))
                 .map_err(Error::Sleep)?;
         }
+        if self.reap_ended(child)? {
+            return Ok(());
+        }
         Err(Error::Process(io::Error::other(
             "the case's leader outlived the reap's bound",
         )))
+    }
+
+    /// `reap_ended` makes one nonblocking call to [`held`] to check `child`'s state. It returns
+    /// `Ok(false)` for a running child or an ended child when `try_wait` returns `Ok(None)`. A
+    /// `try_wait` error propagates as `Error::Process`. It reaps an ended child through `try_wait`,
+    /// probes the leader's group through [`group_gone`], clears the sentinel's guard where the
+    /// group is gone and returns `Ok(true)`. A child that another waiter reaped is the error
+    /// `ECHILD`. Each other answer of the probe is an error with the guard standing, so the lane
+    /// stays closed: for a member the census did not list, for a group that holds only an unreaped
+    /// member, for a process ID that another group reused between the reap and the probe, and for
+    /// a probe the kernel denies. If the probe finds a member, `reap_ended` leaves surviving
+    /// members in their existing state.
+    fn reap_ended(&mut self, child: &mut Child) -> Result<bool, Error> {
+        match held(child.id()).map_err(Error::Process)? {
+            Held::Ended(_) => {
+                if child.try_wait().map_err(Error::Process)?.is_none() {
+                    return Ok(false);
+                }
+                group_gone(child.id())?;
+                self.guarded = None;
+                Ok(true)
+            }
+            Held::Gone => Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD))),
+            Held::Running => Ok(false),
+        }
     }
 }
 

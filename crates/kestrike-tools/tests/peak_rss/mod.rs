@@ -1,0 +1,83 @@
+//! Each invocation runs in a process of its own so its group and signal dispositions belong to that case.
+
+#![cfg(target_os = "linux")]
+
+mod checks;
+mod errors;
+mod fixture;
+mod group;
+mod hold;
+mod raw;
+mod roles;
+mod runs;
+mod start;
+
+use crate::{
+    restart::{bounded, executable, shell_token, shell_word},
+    weaken_orderings::Scratch,
+};
+use kestrike_tools::json as crate_json;
+use std::os::unix::{ffi::OsStrExt, fs::symlink};
+use std::{
+    env, fs,
+    path::Path,
+    process::{Command, Output},
+    time::Duration,
+};
+
+const LIMIT: Duration = Duration::from_secs(60);
+const PLACE: &str = "KESTRIKE_PEAK_CASE";
+
+fn files() -> Scratch {
+    let root = Scratch::new("peak");
+    for role in ["runner", "memory", "prober", "changer"] {
+        let script = format!(
+            "#!/bin/sh\n{PLACE}={}\nexport {PLACE}\n{}: > \"${{{PLACE}}}/{role}.args\" || exit 125\nfor arg do printf '%s\\0' \"$arg\" >> \"${{{PLACE}}}/{role}.args\" || exit 125; done\nexec {} --exact peak_rss::roles::{role} --nocapture 3>&1 >/dev/null\n",
+            shell_word(&root.0),
+            shell_token(PLACE),
+            shell_word(&env::current_exe().unwrap())
+        );
+        executable(&root.0.join(role), &script);
+    }
+    symlink("memory", root.0.join("kestrike-0123abcd")).unwrap();
+    root
+}
+
+fn launcher(dir: &Path, program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(dir)
+        .env_clear()
+        .env("PEAK_RSS_RECORD", "peak-rss.txt");
+    cmd
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = launcher(dir, dir.join("runner"));
+    cmd.env("PATH", dir).args(args);
+    cmd
+}
+
+fn run(cmd: Command) -> Output {
+    bounded(cmd, LIMIT)
+}
+
+fn outcome(out: &Output, code: i32, stdout: &[u8]) {
+    assert_eq!(out.status.code(), Some(code), "{out:?}");
+    assert_eq!(out.stdout, stdout, "{out:?}");
+    assert_eq!(out.stderr, b"", "{out:?}");
+}
+
+fn record(dir: &Path) -> Vec<(String, String, u64)> {
+    let text = fs::read_to_string(dir.join("peak-rss.txt")).unwrap();
+    text.strip_suffix('\n')
+        .unwrap()
+        .split('\n')
+        .map(|line| {
+            let fields: Vec<_> = line.split('\t').collect();
+            let [binary, end, peak] = fields[..] else {
+                panic!("bad row: {line}")
+            };
+            (binary.into(), end.into(), peak.parse().unwrap())
+        })
+        .collect()
+}

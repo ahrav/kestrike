@@ -14,7 +14,7 @@ use regex::Regex;
 
 use super::refusal::{
     Code, Error, Refusal, lines, listed, lookup, member, open_file, openable, read_error,
-    read_json, replaced, single, string, strings, tool_failure,
+    read_json, replaced, single, string, strings, tool_failure, unordered,
 };
 use crate::classes::{NONSPACE, SPACE, compiled};
 use crate::json::{Integer, Text, Value};
@@ -23,7 +23,7 @@ use crate::ownership::status;
 use crate::paths::{confined, plain, pure_bytes};
 use crate::python::{DIGIT, decimal, equal, repr, sorted, str_of};
 
-const EXPECTED: &str = "verification/genmc/expected.json";
+pub(super) const EXPECTED: &str = "verification/genmc/expected.json";
 
 static ABORTS: LazyLock<Regex> = LazyLock::new(|| {
     compiled(
@@ -185,6 +185,27 @@ fn graph_text(
     replaced(file).map_err(Error::Os)
 }
 
+/// The source of a violation's error graph.
+pub enum Graph<'a> {
+    /// A path that [`graph_text`] reads.
+    At(&'a Path),
+    /// A caller's read of the graph file, which [`judge_run`] calls once a violation reaches its graph:
+    /// the text with each ill-formed sequence as U+FFFD and `\r\n` and a lone `\r` as `\n`, `None` for
+    /// no nonempty regular file, or the read's error.
+    Read(&'a dyn Fn() -> Result<Option<String>, Error>),
+}
+
+impl Graph<'_> {
+    fn text(self, name: &str) -> Result<String, Error> {
+        match self {
+            Self::At(graph) => graph_text(name, graph, open_file),
+            Self::Read(read) => {
+                read()?.ok_or_else(|| tool_failure(format!("{name} left no error graph")))
+            }
+        }
+    }
+}
+
 /// Checks that the graph file at `graph` is the run's own: it is a nonempty regular file, as
 /// [`graph_text`] reads it, its one `ERROR` node is `event` at `at`, and its events are the events
 /// `text` prints after its violation line.
@@ -200,7 +221,17 @@ pub fn check_graph(
     event: (&str, &str),
     at: (&str, &Integer),
 ) -> Result<(), Error> {
-    let dot = graph_text(name, graph, open_file)?;
+    graph_held(name, text, Graph::At(graph), event, at)
+}
+
+fn graph_held(
+    name: &str,
+    text: &str,
+    graph: Graph<'_>,
+    event: (&str, &str),
+    at: (&str, &Integer),
+) -> Result<(), Error> {
+    let dot = graph.text(name)?;
     let errors: Vec<[String; 4]> = GRAPH_ERROR
         .captures_iter(&dot)
         .map(|found| [1, 2, 3, 4].map(|group| found[group].to_owned()))
@@ -277,13 +308,7 @@ fn integer(digits: &str) -> Result<Integer, Error> {
 /// Python cannot order: an object, null, or members of two kinds among text, number and array, here or
 /// inside arrays. The sentence names the later member of the pair first.
 fn sorted_values(value: &Value, what: &str) -> Result<Vec<Value>, Error> {
-    sorted(listed(value, what)?.into_owned()).map_err(|unordered| {
-        Error::Type(format!(
-            "{what} cannot be sorted: {} and {} have no order",
-            repr(&unordered.later),
-            repr(&unordered.earlier)
-        ))
-    })
+    sorted(listed(value, what)?.into_owned()).map_err(|pair| unordered(what, &pair))
 }
 
 /// The result of one complete case run whose text, exit and graph match `declared`, a case's
@@ -302,6 +327,32 @@ pub fn judge_case(
     text: &str,
     exit_code: &Integer,
     graph: &Path,
+    intrinsics: &[String],
+) -> Result<Judged, Error> {
+    judge_run(
+        root,
+        name,
+        declared,
+        text,
+        exit_code,
+        Graph::At(graph),
+        intrinsics,
+    )
+}
+
+/// `judge_run` applies the rules of [`judge_case`] and takes the violation's graph from `graph`.
+///
+/// # Errors
+///
+/// The errors of [`judge_case`], and the error the closure of a [`Graph::Read`] returns once a
+/// violation reaches its graph.
+pub fn judge_run(
+    root: &Path,
+    name: &str,
+    declared: &Value,
+    text: &str,
+    exit_code: &Integer,
+    graph: Graph<'_>,
     intrinsics: &[String],
 ) -> Result<Judged, Error> {
     if super::refusal::INTERRUPTED
@@ -415,7 +466,7 @@ fn violation(
     declared: &Value,
     text: &str,
     exit_code: &Integer,
-    graph: &Path,
+    graph: Graph<'_>,
     lines: &[String],
     errors: &[regex::Captures<'_>],
     executions: Integer,
@@ -482,7 +533,7 @@ fn violation(
             ),
         ));
     }
-    check_graph(name, text, graph, event, (file, &line))?;
+    graph_held(name, text, graph, event, (file, &line))?;
     Ok(Judged {
         at: Some(format!("{file}:{line}")),
         executions,

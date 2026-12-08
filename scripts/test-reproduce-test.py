@@ -2,7 +2,6 @@
 """Exercise reproduce-test.py with a fake cargo and fake test executables."""
 
 import ctypes
-import importlib.util
 import hashlib
 import json
 import os
@@ -16,7 +15,6 @@ import sys
 import tempfile
 import textwrap
 import time
-import types
 import unittest
 from pathlib import Path
 
@@ -193,63 +191,6 @@ CARGO = textwrap.dedent('''\
 
 
 class Reproducer(unittest.TestCase):
-    def test_supervise_sweeps_the_group_while_the_child_is_still_registered(self):
-        spec = importlib.util.spec_from_file_location("reproduce_test", SCRIPT)
-        assert spec is not None and spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        run, registered = module.Run(types.SimpleNamespace(
-            test="t", package="p", target="lib", attempts=1, watchdog=30.0, release=False,
-        )), []
-        sweep = module.stop_group
-
-        def recording_sweep(process):
-            registered.append(run.child is process)
-            sweep(process)
-
-        module.__dict__["stop_group"] = recording_sweep
-        with tempfile.TemporaryDirectory() as directory:
-            out, err = Path(directory) / "out", Path(directory) / "err"
-            status = module.supervise(run, [sys.executable, "-c", "pass"], out, err)
-        self.assertEqual((status, registered, run.child), (0, [True], None))
-
-    def test_an_interruption_during_the_spawn_still_stops_the_command(self):
-        module = self.module()
-        args = types.SimpleNamespace(test="t", package="p", target="lib", attempts=1, watchdog=30.0, release=False)
-        run = module.Run(args)
-        spawn, spawned = module.subprocess.Popen, []
-
-        def interrupted_spawn(*argv, **options):
-            process = spawn(*argv, **options)
-            spawned.append(process.pid)
-            run.interrupt(signal.SIGTERM, None)
-            return process
-
-        module.subprocess.Popen = interrupted_spawn
-        self.addCleanup(setattr, module.subprocess, "Popen", spawn)
-        with tempfile.TemporaryDirectory() as directory:
-            out, err = Path(directory) / "out", Path(directory) / "err"
-            with self.assertRaises(module.Stop) as stopped:
-                module.supervise(run, ["sleep", "600"], out, err)
-        self.assertEqual(stopped.exception.code, module.INTERRUPTED)
-        self.assertIsNone(run.child)
-        [pid] = spawned
-        for _ in range(50):
-            try:
-                state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
-            except OSError:
-                return
-            if state == "Z":
-                return
-            time.sleep(0.1)
-        self.fail(f"the command spawned during the interruption, pid {pid}, survived")
-
-    def module(self):
-        spec = importlib.util.spec_from_file_location("reproduce_test", SCRIPT)
-        assert spec is not None and spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-reproduce-")
         self.addCleanup(self.temp.cleanup)

@@ -80,8 +80,9 @@ fn usage(help: &str) -> &str {
 ///   `reconcile` on standard output and nothing on standard error;
 /// - 2 with a usage fault, or with the diagnostic `judge-verus: <words>` of a refused declaration, on
 ///   standard error; with that diagnostic also for a refused install or record, a system error and a
-///   `version.json` without `verus` under `identity`, and for a refused inventory and an error of the
-///   operating system under `reconcile`;
+///   `version.json` without `verus` under `identity`, and with `judge-verus: identity needs Linux`
+///   on a target other than Linux, behind the usage faults and ahead of every read; and for a refused
+///   inventory and an error of the operating system under `reconcile`;
 /// - 1 with the diagnostic `judge-verus: <statement>` on standard error for any [`Error`] outside
 ///   `Error::Refusal`, `Error::Os` and `Error::Key`, as for a declaration nested past the reader's
 ///   bound;
@@ -99,6 +100,10 @@ fn usage(help: &str) -> &str {
 /// [`crate::stream::catch_file_size_signal`], and `run` returns 120; under SIGXFSZ's default action
 /// that write ends the process. Where a standard-stream descriptor is closed at the write, `run`
 /// discards the write and returns the command's exit.
+///
+/// Precondition for `identity`: while `run` runs, it is the one waiter of each child it starts, the
+/// process may signal each such child, and SIGCHLD stays at its default or at a handler set without
+/// `SA_NOCLDWAIT`.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let environ: Environ = std::env::vars_os().collect();
@@ -254,6 +259,8 @@ fn identify(
     }
 }
 
+/// `identify` off Linux writes `judge-verus: identity needs Linux` to `err` ahead of any file read
+/// and returns 2, or 120 where that write fails.
 #[cfg(not(target_os = "linux"))]
 fn identify(
     _top: &Path,
