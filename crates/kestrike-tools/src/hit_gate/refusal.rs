@@ -26,7 +26,14 @@ pub enum Kind {
 pub struct Refusal {
     sentence: Text,
     kind: Kind,
-    unfit: bool,
+    disposition: Disposition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Disposition {
+    Ordinary,
+    Unfit,
+    EndCommand,
 }
 
 impl Refusal {
@@ -35,8 +42,19 @@ impl Refusal {
         Self {
             sentence,
             kind: Kind::Refused,
-            unfit: false,
+            disposition: Disposition::Ordinary,
         }
+    }
+
+    pub(super) fn excess_nesting(sentence: Text) -> Self {
+        Self {
+            disposition: Disposition::EndCommand,
+            ..Self::refused(sentence)
+        }
+    }
+
+    pub(super) fn ends_command(&self) -> bool {
+        self.disposition == Disposition::EndCommand
     }
 
     /// A refusal of kind [`Kind::Fault`] holding `sentence`.
@@ -44,7 +62,7 @@ impl Refusal {
         Self {
             sentence,
             kind: Kind::Fault,
-            unfit: false,
+            disposition: Disposition::Ordinary,
         }
     }
 
@@ -54,13 +72,13 @@ impl Refusal {
         Self {
             sentence: Text::new(),
             kind: Kind::Fault,
-            unfit: true,
+            disposition: Disposition::Unfit,
         }
     }
 
     /// Whether [`Refusal::unfit`] made the refusal.
     pub fn is_unfit(&self) -> bool {
-        self.unfit
+        self.disposition == Disposition::Unfit
     }
 
     pub fn sentence(&self) -> &Text {

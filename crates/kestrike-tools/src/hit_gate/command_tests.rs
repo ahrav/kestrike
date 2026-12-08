@@ -25,7 +25,7 @@ use crate::hit_gate::test_support::{
 };
 use crate::hit_gate::{
     Form, Kind, MANIFEST, OBLIGATIONS, admit, campaign_id, campaign_seed, obligation_ids, parse,
-    render, schedule,
+    schedule,
 };
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -868,7 +868,7 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
     held_to(
         "a campaign of 100000 open brackets over the committed manifest in place",
         "is not JSON: ",
-        "hit-gate: refused: campaign {dir}/campaign.json is not JSON: nesting deeper than the reader takes at byte 1000\n",
+        "hit-gate: refused: campaign {dir}/campaign.json is not JSON: nesting deeper than 900 levels\n",
     );
     let scheduled = held("schedule over the committed manifest in place");
     assert_eq!(scheduled.exit, 2, "an undeclared protocol has no schedule");
@@ -1725,12 +1725,8 @@ fn an_unassigned_code_point_is_written_as_it_is() {
     }
 }
 
-/// The library's JSON reader takes UTF-8 alone and reads a campaign nested up to `json::MAX_DEPTH`
-/// levels. The script accepts UTF-16 and refuses the campaign nested 995 levels deep. The nested
-/// campaign produces the receipt of the campaign without its `note`, with `campaign_sha256` the digest
-/// of the nested campaign's bytes.
 #[test]
-fn a_campaign_the_two_readers_read_apart_gives_the_entrys_outcome() {
+fn a_utf16_campaign_is_refused_by_the_command() {
     let (found, recorded) = apart("a campaign in UTF-16");
     assert_eq!(recorded.exit, 1);
     assert_eq!(
@@ -1741,31 +1737,114 @@ fn a_campaign_the_two_readers_read_apart_gives_the_entrys_outcome() {
             err: "hit-gate: refused: campaign {dir}/campaign.json is not JSON: the bytes are not UTF-8 from byte 0\n".to_owned(),
         }
     );
+}
+
+#[test]
+fn campaign_depth_is_bounded_at_the_tool_entry() {
     let name = "a campaign nested 995 levels";
-    let (found, recorded) = apart(name);
-    assert_eq!(recorded.exit, 2);
-    let campaign = &items(at(row(name), "steps"))
-        .iter()
-        .map(items)
-        .find(|step| utf8(&step[1]) == "campaign.json")
-        .expect("the row writes its campaign")[2];
-    let shallow = recorded_ran(row("a receipt on standard output"));
-    let mut receipt = json::parse_unique(&shallow.out).expect("the receipt is JSON");
-    let Value::Object(members) = &mut receipt else {
-        panic!("a receipt is an object");
-    };
-    members.insert(
-        "campaign_sha256",
-        text(&python::hexdigest(utf8(campaign).as_bytes())),
+    let template = row(name);
+    let arranged = Arranged::of(template);
+    assert_eq!(recorded_ran(template).exit, 2);
+    assert!(
+        recorded_ran(template)
+            .err
+            .contains("maximum recursion depth exceeded")
     );
     assert_eq!(
-        found,
-        Ran {
-            exit: 1,
-            out: render(&receipt).expect("the text fits"),
-            err: String::new(),
-        }
+        ran_at_tool_entry(&arranged),
+        depth_refusal("campaign {dir}/campaign.json")
     );
+    assert_eq!(arranged.after(), recorded_after(template));
+
+    let recording = json::parse_unique(include_str!("command_depth_recorded.json"))
+        .expect("the depth recording has unique keys");
+    let rows = members(at(members(&recording), "rows"));
+    for (name, depth, reference_exit) in [("900", 900, 1), ("950", 950, 1), ("995", 995, 2)] {
+        let expected = at(rows, name);
+        let campaign = format!(
+            "{{\"campaign\": \"c1\", \"runs\": [], \"note\": {}}}",
+            nested_arrays(depth - 1)
+        );
+        let command = replaced_inputs(
+            template,
+            &[
+                ("manifest.json", &input("manifest")),
+                ("campaign.json", &campaign),
+            ],
+        );
+        let before = command.after();
+        let found = ran_at_tool_entry(&command);
+        assert_eq!(before, command.after(), "{name}: file effects");
+        let reference = members(expected);
+        assert_eq!(*at(reference, "exit"), integer(reference_exit), "{name}");
+        let digest = utf8(at(reference, "stdout_sha256"));
+        let stderr = utf8(at(reference, "stderr"));
+        if depth == 900 {
+            assert_eq!(found.exit, 1);
+            assert_eq!(found.err, stderr);
+            let receipt = json::parse_unique(&found.out).expect("a receipt was judged");
+            assert_eq!(*at(members(&receipt), "judge_sha256"), text(judge_sha256()));
+            let normalized = found.out.replace(
+                &format!(r#""judge_sha256": "{}""#, judge_sha256()),
+                r#""judge_sha256": "{judge_sha256}""#,
+            );
+            assert_eq!(python::hexdigest(normalized.as_bytes()), digest);
+        } else {
+            assert_eq!(
+                found,
+                depth_refusal("campaign {dir}/campaign.json"),
+                "{name}"
+            );
+            if reference_exit == 2 {
+                assert_eq!(digest, python::hexdigest(b""));
+                assert!(stderr.contains("maximum recursion depth exceeded"));
+            } else {
+                assert_ne!(digest, python::hexdigest(b""));
+                assert!(stderr.is_empty());
+            }
+        }
+        crate::hit_gate::test_support::replay_support::used("depth through command", name);
+    }
+}
+
+fn nested_arrays(depth: usize) -> String {
+    format!("{}0{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+fn depth_refusal(input: &str) -> Ran {
+    Ran {
+        exit: 2,
+        out: String::new(),
+        err: format!("hit-gate: refused: {input} is not JSON: nesting deeper than 900 levels\n"),
+    }
+}
+
+fn replaced_inputs(template: &Object, replacements: &[(&str, &str)]) -> Arranged {
+    let mut setup = template.clone();
+    let mut steps = items(at(template, "steps")).to_vec();
+    for &(filename, bytes) in replacements {
+        let at = steps
+            .iter()
+            .position(|step| items(step)[1] == text(filename))
+            .expect("the template writes the input");
+        steps[at] = Value::Array(vec![text("file"), text(filename), text(bytes)]);
+    }
+    setup.insert("steps", Value::Array(steps));
+    Arranged::of(&setup)
+}
+
+#[test]
+fn manifest_and_catalog_depth_are_bounded_at_the_tool_entry() {
+    let template = row("a campaign nested 995 levels");
+    for (filename, subject) in [("manifest.json", "manifest"), ("catalog.json", "catalog")] {
+        let command = replaced_inputs(template, &[(filename, &nested_arrays(901))]);
+        let before = command.after();
+        assert_eq!(
+            ran_at_tool_entry(&command),
+            depth_refusal(&format!("{subject} {{dir}}/{filename}"))
+        );
+        assert_eq!(before, command.after());
+    }
 }
 
 #[test]

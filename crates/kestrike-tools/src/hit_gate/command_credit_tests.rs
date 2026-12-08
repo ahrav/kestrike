@@ -132,6 +132,10 @@ fn samples(
                     samples.push_str("[0]\n");
                     continue;
                 }
+                "sample-depth" => {
+                    writeln!(samples, "{}", super::nested_arrays(901)).expect("write sample");
+                    continue;
+                }
                 _ => (),
             }
         }

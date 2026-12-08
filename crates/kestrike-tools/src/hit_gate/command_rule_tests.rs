@@ -2,8 +2,8 @@
 
 use super::{REQUESTS, arranged_cells};
 use crate::hit_gate::command::tests::{
-    Value, as_object_mut, at_mut, integer, json, judge_sha256, members, python, ran_at_tool_entry,
-    text, utf8,
+    Value, as_object_mut, at_mut, depth_refusal, integer, json, judge_sha256, members,
+    nested_arrays, python, ran_at_tool_entry, text, utf8,
 };
 use crate::hit_gate::run_support::at as node;
 use crate::hit_gate::test_support::replay_support::used;
@@ -47,8 +47,12 @@ const CASES: &[&str] = &[
 ];
 
 pub(super) fn receipt_change(variant: &str, role: &str, source: String) -> String {
-    if variant == "receipt-json" && role == "owner" {
-        return "!".to_owned();
+    if role == "owner" {
+        match variant {
+            "receipt-json" => return "!".to_owned(),
+            "receipt-depth" => return nested_arrays(901),
+            _ => (),
+        }
     }
     let mut receipt = json::parse_unique(&source).expect("lane receipt is JSON");
     let hardware = at_mut(&mut receipt, "hardware");
@@ -146,6 +150,7 @@ pub(super) fn receipt_change(variant: &str, role: &str, source: String) -> Strin
 pub(super) fn header_change(variant: &str, header: String) -> String {
     match variant {
         "header-json" => "!\n".into(),
+        "header-depth" => format!("{}\n", nested_arrays(901)),
         "header-keys" => header.replace("\"started_unix_ms\":0", "\"extra\":0"),
         "header-field" => header.replace("\"slots\":2", "\"slots\":false"),
         "header-workload" => header.replace(
@@ -183,6 +188,27 @@ fn arrangements(
     }
     arranged_cells(manifest, digest, &cells, variant)
 }
+#[test]
+fn excessive_nesting_in_run_evidence_refuses_the_command() {
+    let fixture =
+        json::parse_unique(include_str!("command_credit_recorded.json")).expect("credit corpus");
+    let idle = utf8(node(&fixture, "schedule"));
+    let manifest = super::manifest();
+    let digest = python::hexdigest(json::text(&manifest).as_bytes());
+    for (name, what) in [
+        ("receipt-depth", "receipt 0.owner.json"),
+        ("header-depth", "the samples header"),
+        ("sample-depth", "a sample"),
+    ] {
+        let mut case = super::arranged(&manifest, &digest, &idle, name);
+        case.args.push("--output=receipt.json".into());
+        super::file(&case.scratch.0.join("receipt.json"), b"earlier receipt");
+        let before = case.after();
+        assert_eq!(ran_at_tool_entry(&case), depth_refusal(what), "{name}");
+        assert_eq!(case.after(), before, "{name}: file effects");
+    }
+}
+
 #[test]
 fn each_recorded_rule_reaches_the_tool_entry() {
     let fixture = json::parse_unique(include_str!("command_rules_recorded.json"))

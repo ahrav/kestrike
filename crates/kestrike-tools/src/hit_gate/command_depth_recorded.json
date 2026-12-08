@@ -1,0 +1,25 @@
+{
+  "recorded": {
+    "commit": "03158855b88a152aed10f333d5d8ad9be557997f",
+    "release": "3.9.25",
+    "judge_sha256": "58fdfedb675a041821215aba622dae290e9619c6eb485271778ff1dc82f79974",
+    "observation": "Judge a campaign containing an ignored note at each named container depth. Replace only the judge binary identity when comparing receipts."
+  },
+  "rows": {
+    "900": {
+      "exit": 1,
+      "stderr": "",
+      "stdout_sha256": "de9b004d328d611ba503353fb6af4cd41c9e66158b8f35c4912fac919116c7ab"
+    },
+    "950": {
+      "exit": 1,
+      "stderr": "",
+      "stdout_sha256": "d6a27e41a2cb5ce3183ea301caec6a5e286756e8c38df2b06e8ede7be601c4e4"
+    },
+    "995": {
+      "exit": 2,
+      "stderr": "hit-gate: refused: campaign campaign.json is not JSON: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n",
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}
