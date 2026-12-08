@@ -209,15 +209,15 @@ fn a_case_of_every_command_that_names_true_or_false_as_its_property_refuses() {
         ),
         (
             Command::Simulate,
-            "the property {} of a simulate case is a Boolean literal, not a model definition",
+            "the property {} of a simulate case holds only Boolean literals, no model definition",
         ),
         (
             Command::Typecheck,
-            "the property {} of a typecheck case is a Boolean literal, not a model definition",
+            "the property {} of a typecheck case holds only Boolean literals, no model definition",
         ),
         (
             Command::Replay,
-            "the property {} of a replay case is a Boolean literal, not a model definition",
+            "the property {} of a replay case holds only Boolean literals, no model definition",
         ),
     ];
     let declared = |command, invariant: Option<&str>, temporal: Option<&str>| {
@@ -250,13 +250,25 @@ fn a_case_of_every_command_that_names_true_or_false_as_its_property_refuses() {
     recipe.recipe = vec!["x".into()];
     assert_eq!(
         Case::try_from(recipe).unwrap_err().to_string(),
-        "stray: the property 'true' of a simulate case is a Boolean literal, not a model definition"
+        "stray: the property 'true' of a simulate case holds only Boolean literals, no model definition"
     );
     let both = declared(Command::Simulate, Some("false"), Some("t"));
     assert_eq!(
         Case::try_from(both).unwrap_err().to_string(),
         "stray: a case checks one property, an invariant or a temporal property"
     );
+
+    for list in ["true,true", "true,false"] {
+        let f = declared(Command::Simulate, Some(list), None);
+        assert_eq!(
+            Case::try_from(f).unwrap_err().to_string(),
+            format!(
+                "stray: the property '{list}' of a simulate case holds only Boolean literals, no model definition"
+            )
+        );
+    }
+    let named = declared(Command::Simulate, Some("safety,true"), None);
+    assert!(Case::try_from(named).is_ok());
 }
 #[test]
 fn a_recipe_on_a_session_case_refuses() {

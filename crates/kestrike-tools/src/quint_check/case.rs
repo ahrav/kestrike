@@ -186,9 +186,10 @@ impl TryFrom<CaseFields> for Case {
                 property_repr(prop)
             )));
         }
-        if f.command != Command::Tlc && matches!(prop, "true" | "false") {
+        if f.command != Command::Tlc && prop.split(',').all(|item| matches!(item, "true" | "false"))
+        {
             return Err(refuse(&format!(
-                "the property {} of a {} case is a Boolean literal, not a model definition",
+                "the property {} of a {} case holds only Boolean literals, no model definition",
                 property_repr(prop),
                 f.command.name()
             )));
