@@ -208,6 +208,13 @@ pub(super) fn judge_extent(
                     hex(address)
                 )));
             }
+            if inside && at[&target] <= now {
+                return Err(refused(format!(
+                    "a branch at {} to {}, which an earlier row of the listing starts",
+                    hex(address),
+                    hex(target)
+                )));
+            }
             if let Some(callee) = &instruction.callee
                 && (matches!(instruction.mnemonic.as_str(), "bl" | "call") || moves.is_some())
             {
