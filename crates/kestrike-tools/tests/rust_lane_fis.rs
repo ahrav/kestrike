@@ -11,7 +11,7 @@ use regex::Regex;
 
 use crate::pre_push_checks::push::{top, which};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::fixture::{git, git_env, stop_at};
+use crate::rust_lane::fixture::{INIT, git, git_env, stop_at};
 use crate::rust_lane::{Lane, STUB_CARGO};
 use crate::rust_lane_hosts::{lane_copy, new_dir, new_file};
 use crate::rust_lane_workflows::workflow::{self, HARDWARE_WORKFLOW, MARGIN_MINUTES};
@@ -347,11 +347,7 @@ fn the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept() {
             ),
             if stray { &missing } else { &[] },
         );
-        for args in [
-            &["init", "-q"][..],
-            &["add", "."],
-            &["commit", "-q", "-m", "lane"],
-        ] {
+        for args in [&INIT[..], &["add", "."], &["commit", "-q", "-m", "lane"]] {
             git(&fis.lane, &fis.root, args);
         }
         let cwd = if aliased {

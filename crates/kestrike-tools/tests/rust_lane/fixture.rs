@@ -37,8 +37,9 @@ pub(crate) fn git_env(command: &mut Command) {
         .env("GIT_CONFIG_VALUE_1", "/dev/null");
 }
 
-#[track_caller]
-pub(crate) fn git(lane: &Lane, root: &Path, args: &[&str]) -> String {
+pub(crate) const INIT: [&str; 3] = ["init", "--quiet", "--template="];
+
+fn git_command(lane: &Lane, root: &Path) -> Command {
     let mut command = lane.command("git");
     git_env(&mut command);
     command
@@ -53,8 +54,14 @@ pub(crate) fn git(lane: &Lane, root: &Path, args: &[&str]) -> String {
             "commit.gpgsign=false",
             "-c",
             "core.hooksPath=/dev/null",
-        ])
-        .args(args);
+        ]);
+    command
+}
+
+#[track_caller]
+pub(crate) fn git(lane: &Lane, root: &Path, args: &[&str]) -> String {
+    let mut command = git_command(lane, root);
+    command.args(args);
     let run = lane.run(command);
     assert_eq!(run.code, Some(0), "git {args:?}: {run:?}");
     run.stdout.trim().into()
@@ -115,5 +122,38 @@ fn assert_quiet(lane: &Lane, started: Instant) {
         }
         assert!(started.elapsed() < LIMIT, "lane left processes {found:?}");
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rust_lane_hosts::{new_dir, new_file};
+
+    #[test]
+    fn a_host_template_does_not_reach_the_fixture_repository() {
+        let lane = Lane::new();
+        let template = lane.path("template");
+        new_dir(&template);
+        new_dir(&template.join("info"));
+        new_file(&template.join("info/exclude"), b"planted\n");
+        for (name, words, reached) in [
+            ("fixture", &INIT[..], false),
+            ("plain", &["init", "--quiet"][..], true),
+        ] {
+            let root = lane.path(name);
+            new_dir(&root);
+            let mut command = git_command(&lane, &root);
+            command.env("GIT_TEMPLATE_DIR", &template).args(words);
+            let run = lane.run(command);
+            assert_eq!(run.code, Some(0), "{name}: {run:?}");
+            assert!(root.join(".git/HEAD").is_file(), "{name}");
+            let exclude = root.join(".git/info/exclude");
+            if reached {
+                assert_eq!(lane.read_path(&exclude), "planted\n", "{name}");
+            } else {
+                assert!(!root.join(".git/info").exists(), "{name}");
+            }
+        }
     }
 }

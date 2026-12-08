@@ -12,7 +12,7 @@ use kestrike_tools::json::{self, Value};
 use super::role::{CALLS, RUN, TOKEN, expected_cache};
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
-use crate::rust_lane::fixture::{copy_with_cpu, git, git_env, stop_at};
+use crate::rust_lane::fixture::{INIT, copy_with_cpu, git, git_env, stop_at};
 use crate::rust_lane::scan::{field, string};
 use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree, child_access};
 use crate::rust_lane::{Lane, marker};
@@ -85,7 +85,7 @@ impl Plants {
             result.write(&format!("{STORE}/{name}/plant.json"), &json::text(record));
             result.write(&format!("{STORE}/{name}/plant.patch"), "changed\n");
         }
-        result.git(&["init", "--quiet", "--initial-branch=base"]);
+        result.git(&[&INIT[..], &["--initial-branch=base"]].concat());
         result.head = result.commit("the store");
         result.prepare_tools();
         result
