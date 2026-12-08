@@ -75,8 +75,10 @@ a judge whose load or cited-file request fails; a `python3` that cannot be start
 start with SIGCHLD ignored. Model and anchor paths must resolve inside the tree root, and a path whose resolution stops
 at a looping link counts as outside it. The tool reads
 the registry, a trusted input, at its fixed path under the root through any link. The tool's compiled
-runner parses the models and supplies the cases. The child executes `scripts/judge-verus.py` from the
-trusted root with `python3 -I -B` found on `PATH`; the judge loads `scripts/judge-rc11.py` beside its
+runner parses the models and supplies the cases. `--root` selects the registry, models, cited files and
+judge. Coverage agrees with the parser and completing cases compiled into the binary. The pre-push
+hook uses the pushing checkout's binary to check the pushed tip's tree. The child executes
+`scripts/judge-verus.py` from the trusted root with `python3 -I -B` found on `PATH`; the judge loads `scripts/judge-rc11.py` beside its
 own resolved file. The check's result depends on no network,
 evidence directory or clock; the tool reads the monotonic clock to bound the grace after the child's
 input ends, and a wait for an answer or for the child's exit has no bound.

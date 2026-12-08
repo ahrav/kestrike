@@ -344,6 +344,42 @@ fn coverage_of_a_violation_case_is_outside_the_union() {
 }
 
 #[test]
+fn coverage_filters_by_target_before_reading_status_in_case_order() {
+    use kestrike_tools::links::Outcome;
+
+    let foreign = |label| {
+        let mut tree = Tree::new(label);
+        let mut case = tree.runner_cases[0].clone();
+        case.target = "Unenrolled.tla".into();
+        case.expected = "unknown foreign status".into();
+        tree.runner_cases.insert(0, case);
+        tree
+    };
+    assert_eq!(foreign("unknown-foreign").check(), lines(&[]));
+    let matching = |label| {
+        let mut tree = foreign(label);
+        let mut case = tree.runner_cases[1].clone();
+        case.expected = "first unknown status".into();
+        let mut later = case.clone();
+        later.expected = "later unknown status".into();
+        tree.runner_cases.splice(1..1, [case, later]);
+        tree
+    };
+    assert_eq!(
+        matching("status-order").check(),
+        ended(
+            "tla/check.py cannot list its cases: no exit status opens the outcome 'first unknown status'"
+        )
+    );
+    let mut probes = 0;
+    let stopped = matching("stop-before-status").check_with(&mut || {
+        probes += 1;
+        probes == 4
+    });
+    assert_eq!(stopped, Outcome::Stopped);
+}
+
+#[test]
 fn empty_anchor_list() {
     for name in ["CAbandon", "Done"] {
         let tree = Tree::new("empty");
