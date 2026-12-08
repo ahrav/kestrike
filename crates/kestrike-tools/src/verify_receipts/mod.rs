@@ -5,6 +5,7 @@
 
 mod arguments;
 mod entry;
+mod evidence;
 mod fault;
 mod gate;
 mod policy;
@@ -12,6 +13,8 @@ mod report;
 mod results;
 mod shapes;
 mod shared;
+mod values;
+mod workspace;
 
 pub use entry::run;
 pub use fault::Fault;
@@ -20,6 +23,7 @@ pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
     same_json,
 };
+pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 
 #[cfg(test)]
 mod delivery_tests;
@@ -39,3 +43,5 @@ mod shared_tests;
 mod table_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod workspace_tests;
