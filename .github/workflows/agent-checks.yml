@@ -1279,6 +1279,13 @@ jobs:
           pattern: >-
             evidence-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: lanes
+      - name: Pinned toolchain
+        if: >-
+          always() && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: Every selected lane credited its declared domain
         if: >-
           always() && (github.event_name != 'pull_request' ||
