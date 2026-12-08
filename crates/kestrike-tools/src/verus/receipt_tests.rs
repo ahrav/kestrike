@@ -191,6 +191,25 @@ fn a_refused_run_earns_no_credit_and_its_receipt_says_why() {
     }
 }
 
+/// A refusal's reason that holds a lone surrogate stands in the report and the receipt as the text of
+/// its escape, `\udcff` spelled with a backslash, since `Refusal::reason` is a `String`.
+#[test]
+fn a_lone_surrogate_in_a_reason_is_written_as_its_escape_s_text() {
+    let placed = placed(row("inventory-a-lone-surrogate-in-a-credited-name"));
+    let Derived { report, receipt } = derived(&placed, &Environ::new());
+    let reason = utf8(at(members(&report), "reason"));
+    assert!(
+        reason.ends_with(" declares no function for proof::\\udcff"),
+        "{reason}"
+    );
+    assert_eq!(
+        at(members(&receipt), "detail"),
+        at(members(&report), "reason")
+    );
+    let line = json::line(at(members(&report), "reason"));
+    assert!(line.ends_with("proof::\\\\udcff\""), "{line}");
+}
+
 /// An evidence file that cannot be read is a tool failure `unreadable evidence: <words>`, and an
 /// `identity.json` nested past the reader's bound is one `malformed evidence: <words>`.
 #[test]
@@ -407,6 +426,40 @@ fn judge_without_a_revision_takes_the_commit_head_names() {
     assert_eq!(ran(&inside, &args, &environ).exit, 0);
     let receipt = parsed(&document(&inside, "receipt.json").expect("written"));
     assert_eq!(utf8(at(&receipt, "revision")), head.trim());
+}
+
+/// A credited run with a declared source outside the top ends `derive` with exit 2 and `judge` with
+/// exit 1, each with one line; a dependency name that holds a NUL ends both with exit 1.
+#[test]
+fn an_error_of_another_class_ends_each_word_with_one_line() {
+    for (name, words, derive, judge) in [
+        (
+            "credit-declared-source-outside-the-top",
+            " is not in the subpath of ",
+            2,
+            1,
+        ),
+        ("deps-verus-d-a-nul-in-a-name", "embedded null byte", 1, 1),
+    ] {
+        for (word, exit) in [("derive", derive), ("judge", judge)] {
+            let placed = placed(row(name));
+            let args = [word, "--evidence", "{evidence}", "--revision", "r"];
+            let ended = ran(&placed, &args, &Environ::new());
+            assert_eq!(
+                (ended.exit, ended.stdout.as_str()),
+                (exit, ""),
+                "{name} {word}"
+            );
+            assert!(
+                ended.stderr.starts_with("judge-verus: "),
+                "{}",
+                ended.stderr
+            );
+            assert!(ended.stderr.contains(words), "{}", ended.stderr);
+            assert_eq!(ended.stderr.matches('\n').count(), 1, "{}", ended.stderr);
+            assert!(document(&placed, "report.json").is_none(), "{name} {word}");
+        }
+    }
 }
 
 #[test]

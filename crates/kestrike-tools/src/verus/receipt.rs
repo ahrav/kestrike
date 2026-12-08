@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,7 @@ use crate::genmc::refusal::{Code, Error, lines, tool_failure};
 use crate::git;
 use crate::hit_gate::write_receipt;
 use crate::json::{self, Integer, Object, Value};
-use crate::ownership::{Opened, open_regular};
+use crate::ownership::{Opened, PathError, open_regular};
 use crate::paths::{pure_os, resolve_spelled_text};
 use crate::python::hexdigest;
 use crate::text::{Text, newlines};
@@ -39,6 +39,7 @@ pub(super) const BOUND: [&str; 3] = [
     "scripts/test-registry.json",
     "verification/obligations.json",
 ];
+pub(super) const OUTSIDE: &str = " is not in the subpath of ";
 const CI: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"];
 const ASSUMPTIONS: [&str; 2] = [
     "the written contracts of the included production cores; callers outside the package are not verified",
@@ -80,6 +81,10 @@ pub fn committed(top: &Path) -> Result<Vec<(PathBuf, Text)>, Error> {
     let mut files = documents(top);
     files.extend(scanned_sources(top, expected.value())?);
     Ok(files)
+}
+
+fn named(error: PathError) -> Error {
+    Error::Os(io::Error::new(error.error().kind(), error))
 }
 
 fn documents(top: &Path) -> Vec<(PathBuf, Text)> {
@@ -142,10 +147,11 @@ fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> 
     let mut digests = Object::new();
     for name in EVIDENCE {
         let path = evidence.join(name);
-        let opened = open_regular(&path).map_err(|error| Error::Os(error.into_error()))?;
+        let opened = open_regular(&path).map_err(named)?;
         if let Opened::File(mut file) = opened {
             let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).map_err(Error::Os)?;
+            file.read_to_end(&mut bytes)
+                .map_err(|error| named(PathError::new(&path, error)))?;
             digests.insert(name, text(&hexdigest(&bytes)));
         }
     }
@@ -165,7 +171,7 @@ fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> 
         let Some(name) = relative(&spelled, &top_text) else {
             if credited {
                 return Err(Error::Value(format!(
-                    "{} is not in the subpath of {} OR one path is relative and the other is absolute.",
+                    "{}{OUTSIDE}{} OR one path is relative and the other is absolute.",
                     spelled.repr(),
                     top_text.repr()
                 )));
@@ -180,7 +186,7 @@ fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> 
         }
         match fs::read(&path) {
             Ok(bytes) => digests.insert(name, text(&hexdigest(&bytes))),
-            Err(error) if credited => return Err(Error::Os(error)),
+            Err(error) if credited => return Err(named(PathError::new(&path, error))),
             Err(_) => {}
         }
     }
@@ -201,10 +207,11 @@ fn provenance(path: &Path) -> Result<Vec<Value>, Error> {
         {
             return Ok(Vec::new());
         }
-        Err(error) => return Err(Error::Os(error)),
+        Err(error) => return Err(named(PathError::new(path, error))),
     };
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(Error::Os)?;
+    file.read_to_end(&mut bytes)
+        .map_err(|error| named(PathError::new(path, error)))?;
     let decoded = newlines(String::from_utf8_lossy(&bytes).into_owned());
     Ok(lines(
         Text::from(decoded.as_str())

@@ -11,7 +11,7 @@ use super::declaration::{check_declaration, read_within};
 #[cfg(target_os = "linux")]
 use super::identity::identity;
 use super::inventory::check_inventory;
-use super::receipt::{Derived, committed, derive, judged};
+use super::receipt::{Derived, OUTSIDE, committed, derive, judged};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
@@ -326,10 +326,10 @@ fn printed(out: &mut dyn Write, err: &mut dyn Write, bytes: &[u8]) -> u8 {
     }
 }
 
-fn ended(err: &mut dyn Write, error: &Error, value_is_a_tool_failure: bool) -> u8 {
+fn ended(err: &mut dyn Write, error: &Error, outside_is_a_tool_failure: bool) -> u8 {
     let exit = match error {
         Error::Refusal(_) | Error::Os(_) | Error::Key(_) => 2,
-        Error::Value(_) if value_is_a_tool_failure => 2,
+        Error::Value(words) if outside_is_a_tool_failure && words.contains(OUTSIDE) => 2,
         _ => 1,
     };
     refused(err, exit, &error.to_string())
