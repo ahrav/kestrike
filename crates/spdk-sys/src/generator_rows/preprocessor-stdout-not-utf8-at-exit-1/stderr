@@ -1,0 +1,14 @@
+Traceback (most recent call last):
+  File "macro_closure.py", line 88, in <module>
+    reduced = expansions([line for line in kept_lines if directive.match(line)])
+  File "macro_closure.py", line 78, in expansions
+    run = subprocess.run(cpp, input="\n".join(probe) + "\n", capture_output=True, text=True)
+  File "<python library>/subprocess.py", line 507, in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+  File "<python library>/subprocess.py", line 1134, in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+  File "<python library>/subprocess.py", line 2033, in _communicate
+    stdout = self._translate_newlines(stdout,
+  File "<python library>/subprocess.py", line 1011, in _translate_newlines
+    data = data.decode(encoding, errors)
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 7: invalid start byte
