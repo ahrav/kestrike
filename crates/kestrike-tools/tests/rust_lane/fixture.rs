@@ -28,14 +28,22 @@ pub(crate) fn git_env(command: &mut Command) {
     }
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "core.excludesFile")
+        .env("GIT_CONFIG_VALUE_0", "/dev/null")
+        .env("GIT_CONFIG_KEY_1", "core.attributesFile")
+        .env("GIT_CONFIG_VALUE_1", "/dev/null");
 }
 
+#[track_caller]
 pub(crate) fn git(lane: &Lane, root: &Path, args: &[&str]) -> String {
     let mut command = lane.command("git");
     git_env(&mut command);
     command
         .current_dir(root)
+        .env("GIT_CEILING_DIRECTORIES", lane.dir())
         .args([
             "-c",
             "user.name=lane",
@@ -52,7 +60,14 @@ pub(crate) fn git(lane: &Lane, root: &Path, args: &[&str]) -> String {
     run.stdout.trim().into()
 }
 
+#[track_caller]
 pub(crate) fn stop_at(lane: &Lane, command: Command, marker: &Path, stop: libc::c_int) -> Run {
+    assert!(
+        fs::symlink_metadata(marker)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "readiness marker must be absent before start: {}",
+        marker.display()
+    );
     let started = Instant::now();
     let child = lane.start(command);
     loop {
@@ -62,11 +77,13 @@ pub(crate) fn stop_at(lane: &Lane, command: Command, marker: &Path, stop: libc::
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => panic!("{}: {error}", marker.display()),
         }
-        assert!(
-            !child.ended(),
-            "lane exited before writing {}",
-            marker.display()
-        );
+        if child.ended() {
+            let (status, stdout, stderr) = child.wait(LIMIT.saturating_sub(started.elapsed()));
+            panic!(
+                "lane exited {status} before writing {}: stdout {stdout:?}; stderr {stderr:?}",
+                marker.display()
+            );
+        }
         assert!(
             started.elapsed() < LIMIT,
             "lane never wrote {}",
@@ -89,6 +106,7 @@ pub(crate) fn stop_at(lane: &Lane, command: Command, marker: &Path, stop: libc::
     }
 }
 
+#[track_caller]
 fn assert_quiet(lane: &Lane, started: Instant) {
     loop {
         let found = scanned(lane.marker()).expect("process scan succeeds");

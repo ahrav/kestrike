@@ -101,10 +101,12 @@ impl Plants {
         result
     }
 
+    #[track_caller]
     pub(super) fn git(&self, args: &[&str]) -> String {
         git(&self.lane, &self.root, args)
     }
 
+    #[track_caller]
     pub(super) fn commit(&self, message: &str) -> String {
         self.git(&["add", "--all"]);
         self.git(&["commit", "--quiet", "--allow-empty", "-m", message]);
@@ -205,10 +207,13 @@ impl Plants {
         words.extend_from_slice(base);
         let mut command = self.lane.lane(&self.root, Path::new(SCRIPT), &words);
         git_env(&mut command);
-        command.env_remove("STABLE");
+        command
+            .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
+            .env_remove("STABLE");
         self.lane.run(command)
     }
 
+    #[track_caller]
     pub(super) fn run(&self, score: Option<&Value>, settings: Settings<'_>) -> PlantRun<'_> {
         if self
             .lane
@@ -238,6 +243,7 @@ impl Plants {
         self.bind_role(&mut command);
         command
             .env("EVIDENCE", &evidence)
+            .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
             .env_remove("RUSTUP_TOOLCHAIN")
             .env_remove("RUNNER_TEMP")
             .env("HOME", self.lane.path("home"))
@@ -359,6 +365,7 @@ impl PlantRun<'_> {
         String::from_utf8(bytes.unwrap_or_default()).expect("cargo-calls holds UTF-8")
     }
 
+    #[track_caller]
     pub(super) fn cache(&self) -> PathBuf {
         let log = self.calls();
         let target = log

@@ -53,6 +53,7 @@ fn cancelled_fis_step_leaves_no_process() {
         .arg(&script);
     git_env(&mut command);
     command
+        .env("GIT_CEILING_DIRECTORIES", fis.lane.dir())
         .env("MODULE", "credit_model")
         .env("HOME", fis.lane.path("home"))
         .env("KESTRIKE_FIS_OPERATOR", fis.lane.path("operator.json"))
@@ -314,6 +315,7 @@ impl Fis {
         let mut command = self.lane.lane(cwd, Path::new(SCRIPT), &["fis"]);
         git_env(&mut command);
         command
+            .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
             .env("HOME", self.lane.path("home"))
             .env("KESTRIKE_FIS_OPERATOR", self.lane.path("operator.json"))
             .env("STUB_RUN", self.lane.path("run"));

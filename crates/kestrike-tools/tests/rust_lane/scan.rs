@@ -191,6 +191,7 @@ pub(crate) fn document(lane: &Lane, path: &Path) -> Value {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+#[track_caller]
 pub(crate) fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     let Value::Object(object) = value else {
         panic!("expected an object, got {value:?}")

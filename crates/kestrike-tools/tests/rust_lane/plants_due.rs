@@ -91,6 +91,7 @@ fn plants_due_quotes_each_plant_s_name_for_the_shell() {
     );
 }
 
+#[track_caller]
 fn expect(f: &Plants, base: &[&str], lines: &[impl AsRef<str>]) {
     let step = f.due(base);
     assert_eq!(step.code, Some(0), "{step:?}");
