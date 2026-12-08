@@ -137,7 +137,8 @@ fn cases(row: &Value) -> Vec<Case> {
                     if let Some(expected) = object(spec).get("expected") {
                         fields.expected = match text(expected) {
                             "ok" => Expected::Ok,
-                            _ => Expected::Violation,
+                            "violation" => Expected::Violation,
+                            other => panic!("an outcome, not {other}"),
                         };
                     }
                     if let Some(invariant) = object(spec).get("invariant") {
