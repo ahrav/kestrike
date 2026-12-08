@@ -69,7 +69,7 @@ fn relative(name: &Text) -> PathBuf {
 fn filled(text: &str, top: &Path, parent: &Path) -> String {
     let (top, parent) = (top.display().to_string(), parent.display().to_string());
     assert!(
-        !parent.contains(|c: char| c == '"' || c == '\\' || c.is_control()),
+        !parent.contains(|c: char| c == '"' || c == '\\' || u32::from(c) < 0x20),
         "{parent} holds a character that a JSON string escapes"
     );
     text.replace("{top}", &top).replace("{parent}", &parent)

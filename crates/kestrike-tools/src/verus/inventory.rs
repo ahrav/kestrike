@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 use super::declaration::{NESTING, check_declaration, nesting, source_names};
 use super::modules::{Sources, check_items};
@@ -28,7 +29,7 @@ use crate::genmc::sources::walk;
 use crate::json::{Object, Value};
 use crate::ownership::{Opened, open_regular};
 use crate::paths::{parts_os, resolve_spelled_text};
-use crate::python::{WORD, hexdigest, is_word, repr};
+use crate::python::{WORD, hex, hexdigest, is_word, repr};
 use crate::rust_text::{NotUtf8, Unreadable, code_text, source_decoded, source_text};
 use crate::text::{Text, newlines, strip_str};
 
@@ -441,30 +442,46 @@ fn digested<'d>(
         let held = match read.entry(source.path.clone().into_os_string()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let bytes = match regular.get(source.path.as_os_str()) {
-                    Some(document) => Cow::Borrowed(document.text.as_bytes()),
+                let keep = kept(&source.path);
+                let (digest, bytes) = match regular.get(source.path.as_os_str()) {
+                    Some(document) => {
+                        let bytes = document.text.as_bytes();
+                        (hexdigest(bytes), keep.then_some(Cow::Borrowed(bytes)))
+                    }
                     None => {
                         let failed = |error: &io::Error| spelled_os(&source, error);
                         let opened = match open_regular(&source.path) {
                             Err(error)
                                 if error.error().raw_os_error() == Some(libc::EWOULDBLOCK) =>
                             {
-                                leased(&source.path).map_err(|_| failed(error.error()))?
+                                leased(&source.path).map_err(|error| failed(&error))?
                             }
                             other => other.map_err(|error| failed(error.error()))?,
                         };
                         let Opened::File(mut file) = opened else {
                             return Err(changed());
                         };
-                        let mut bytes = Vec::new();
-                        file.read_to_end(&mut bytes)
-                            .map_err(|error| failed(&error))?;
+                        let held = if keep {
+                            let mut bytes = Vec::new();
+                            file.read_to_end(&mut bytes)
+                                .map_err(|error| failed(&error))?;
+                            (hexdigest(&bytes), Some(Cow::Owned(bytes)))
+                        } else {
+                            let (mut hasher, mut block) = (Sha256::new(), [0_u8; 1 << 16]);
+                            loop {
+                                match file.read(&mut block) {
+                                    Ok(0) => break,
+                                    Ok(count) => hasher.update(&block[..count]),
+                                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                                    Err(error) => return Err(failed(&error)),
+                                }
+                            }
+                            (hex(&hasher.finalize()), None)
+                        };
                         close(file).map_err(|error| failed(&error))?;
-                        Cow::Owned(bytes)
+                        held
                     }
                 };
-                let digest = hexdigest(&bytes);
-                let bytes = kept(&source.path).then_some(bytes);
                 entry.insert(Held { digest, bytes })
             }
         };
@@ -496,8 +513,11 @@ fn spelled_os(source: &Source, error: &io::Error) -> Error {
 ///
 /// `leased` returns the error of the metadata lookup, the blocking open or the descriptor's check.
 fn leased(path: &Path) -> io::Result<Opened> {
-    if !std::fs::metadata(path)?.is_file() {
-        return Ok(Opened::Other);
+    match std::fs::metadata(path) {
+        Ok(status) if status.is_file() => {}
+        Ok(_) => return Ok(Opened::Other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Opened::Absent),
+        Err(error) => return Err(error),
     }
     let file = File::open(path)?;
     Ok(if file.metadata()?.is_file() {
