@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::declaration::Declaration;
+use super::output::{cbmc_versions, listed};
 use super::{compared, declaration};
 use crate::genmc::identity::recorded_gap;
 use crate::genmc::refusal::{Error, lookup, member, tool_failure};
@@ -196,20 +197,6 @@ pub fn pin_lines(record: &Value) -> Result<Vec<String>, Error> {
     ])
 }
 
-pub fn cbmc_versions<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    lines
-        .into_iter()
-        .map(strip_str)
-        .filter_map(|line| line.strip_prefix("CBMC "))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// `listed` returns Python's `str(list)` of `items`.
-pub fn listed(items: &[String]) -> String {
-    repr(&Value::Array(items.iter().map(|item| text(item)).collect()))
-}
-
 /// `Host` says where a record is checked: on the lane's host, with the `--kani-home` and
 /// `--cargo-kani` the lane provisioned, or away from it, where the record alone is read.
 pub enum Host<'a> {
@@ -300,7 +287,7 @@ pub fn check_identity(expected: &Declaration, record: &Value, host: &Host) -> Re
         return Err(tool_failure(format!(
             "the identified Kani reports CBMC {}; the cbmc arguments were compared under Kani {kani} \
              with CBMC {bundled}",
-            listed(&cbmc)
+            listed(cbmc.iter().map(String::as_str))
         )));
     }
     Ok(())

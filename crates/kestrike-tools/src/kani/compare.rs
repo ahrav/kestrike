@@ -411,7 +411,7 @@ pub fn compare(top: &Path, evidence: &Path) -> Result<(String, u8), Error> {
         return Err(tool_failure(format!(
             "the exports hold other harnesses than the {} the recorded runs name, {}",
             names.len(),
-            super::identity::listed(&odd)
+            super::output::listed(odd.iter().map(String::as_str))
         )));
     }
     let mut differing = Object::new();

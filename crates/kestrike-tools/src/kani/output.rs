@@ -449,7 +449,7 @@ fn head(line: &str) -> &str {
 }
 
 /// `listed` writes `items` as Python writes a list of strings.
-fn listed<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
+pub(crate) fn listed<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
     repr(&Value::Array(
         items
             .into_iter()
