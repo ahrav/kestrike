@@ -866,7 +866,6 @@ class VerifyReceipts(unittest.TestCase):
         tlc = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "tlc" and r["controls"]]}
         verify.admit(tlc, INVENTORY, JOBS)
         self.assertIsNone(verify.PASS_CASES)
-        judge = verify.load_script("judge_tlc", verify.CHECKER_JUDGES["tlc"])
         cited = {control["test"] for record in CATALOG["records"] for control in record["controls"]}
         record = next(i for i, r in enumerate(CATALOG["records"]) if r["job"] == "tlc")
         profile = read_json(verify.CHECKER_JOBS["tlc"])["profiles"][CATALOG["records"][record]["module"]]
@@ -876,16 +875,13 @@ class VerifyReceipts(unittest.TestCase):
         models = self.dir / "tla"
         models.mkdir()
 
-        def load_script(name, path, load_script=verify.load_script):
-            return judge if name == "judge_tlc" else load_script(name, path)
-
-        with mock.patch.object(judge, "MODELS", models), mock.patch.object(verify, "load_script", load_script), \
+        with mock.patch.object(verify, "TLC_RUNNER", models / "check.py"), mock.patch.object(verify, "load_script", lambda name, path, load=verify.load_script: self.fail("a read of the runner loads the TLC judge") if name == "judge_tlc" else load(name, path)), \
                 mock.patch.dict(sys.modules):
             for error in ("NameError('no such name')", "ImportError('no such module')", "RuntimeError('no runner')"):
                 (models / "check.py").write_text(f"raise {error}\n")
-                with self.subTest(error=error), self.assertRaisesRegex(
-                        verify.Crash, rf"check\.py fails to load: {re.escape(error)}"):
-                    verify.control_text(uncited, "tlc")
+                with self.subTest(error=error): self.assertRaisesRegex(verify.Crash, sentence := rf"^{re.escape(str(models))}/check\.py fails to load: {re.escape(error)}\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(verify.Crash, sentence, verify.credited_modules, "tlc", "scheduled")
+            (models / "check.py").unlink(); self.assertRaisesRegex(verify.Crash, sentence := rf"^{re.escape(str(models))}/check\.py fails to load: {re.escape(repr(FileNotFoundError(2, os.strerror(2))))}\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(verify.Crash, sentence, verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("raise SystemExit('stopped')\n"); self.assertRaisesRegex(SystemExit, r"^stopped\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(SystemExit, r"^stopped\Z", verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("def cases():\n    raise LookupError('no cases')\n"); self.assertRaisesRegex(LookupError, r"^no cases\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(AttributeError, r"^module 'tlc_check' has no attribute 'PROFILES'\Z", verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("raise RuntimeError('no runner')\n")
+            with mock.patch.object(verify, "TLC_RUNNER", verify.ROOT / "tla/check.py"): self.assertIn(uncited, verify.runner_cases("tlc")); self.assertEqual(verify.credited_modules("tlc", "weekly"), {"weekly"}); self.assertTrue(verify.model_runner.__wrapped__("tla").cases())
             code, report = self.main_with_catalog(catalog, "admit")
         self.assertIsNone(verify.PASS_CASES)
         self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
@@ -5941,8 +5937,9 @@ class Intake(unittest.TestCase):
                 self.judged_model("quint/suffix.qnt", "Retained")
         self.cleared(verify.model_runner, verify.model_properties)
         with mock.patch.object(verify, "load_script", side_effect=SyntaxError("broken")):
-            with self.assertRaisesRegex(verify.Crash, "tla/check.py cannot be loaded: broken"):
+            with mock.patch.dict(sys.modules), mock.patch.object(verify, "TLC_RUNNER", runner := self.scratch({"tla/check.py": "raise SyntaxError('broken')\n"}) / "tla/check.py"), self.assertRaisesRegex(verify.Crash, rf"^tla/check\.py cannot be loaded: {re.escape(str(runner))} fails to load: SyntaxError\('broken'\)\Z"):
                 self.judged_model("tla/Lifecycle.tla", "TypeOK")
+            with mock.patch.dict(sys.modules), mock.patch.object(verify, "TLC_RUNNER", self.scratch({"tla/check.py": "raise SystemExit('stopped')\n"}) / "tla/check.py"), self.assertRaisesRegex(verify.Crash, r"^tla/check\.py cannot be loaded: stopped\Z"): self.judged_model("tla/Lifecycle.tla", "TypeOK")
 
     def test_a_model_that_is_nested_or_no_utf8_text_is_refused(self):
         root = self.scratch({"quint/bad.qnt": b"\xff\xfe", "quint/nested/suffix.qnt": (verify.ROOT / "quint/suffix.qnt").read_text(),
