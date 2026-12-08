@@ -501,9 +501,14 @@ fn replay(row: &Object, parent: Option<&Path>) -> Replayed {
         }
         None => !matches!(row.get("differs").map(utf8), Some("t" | "w" | "o" | "p")),
     };
-    let probed = row
-        .get("probed")
-        .is_none_or(|probed| matches!(probed, Value::Bool(probed) if *probed == run.probed));
+    // `at` panics where a row with a `probe` member holds no `probed`.
+    let probed = if row.get("probe").is_some() {
+        Some(at(row, "probed"))
+    } else {
+        row.get("probed")
+    };
+    let probed =
+        probed.is_none_or(|probed| matches!(probed, Value::Bool(probed) if *probed == run.probed));
     if held && line && probed && run.kept {
         Replayed::Held
     } else {
@@ -632,6 +637,23 @@ fn pins_that_contradict_the_identity_are_refused_on_and_off_the_host() {
 #[test]
 fn a_judgment_on_the_host_runs_and_hashes_only_the_provisioned_toolchain() {
     replayed("test_a_judgment_on_the_host_runs_and_hashes_only_the_provisioned_toolchain");
+}
+
+/// The recorded probe row replays as `Held`, which is the control arm. The same row with its
+/// `probed` member removed panics in [`at`].
+#[test]
+#[should_panic(expected = "the object holds probed")]
+fn a_probe_row_that_loses_its_probed_member_fails_the_replay() {
+    let recorded = row("record-names-the-provisioned-genmc");
+    assert!(recorded.get("probe").is_some(), "the row names its probe");
+    assert!(
+        matches!(replay(recorded, None), Replayed::Held),
+        "the recorded row holds"
+    );
+    let mut lost = recorded.clone();
+    lost.remove("probed")
+        .expect("the row records whether its probe stood");
+    replay(&lost, None);
 }
 
 #[test]
