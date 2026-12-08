@@ -4142,11 +4142,10 @@ pull request that cites a mutation report, follow
   checkout. It hands on every later component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The judges and scans write through
-  `scripts/hit-gate.py`'s `write_receipt`, which refuses a path that holds a
-  `..` step and a directory that is a link; a lane whose `EVIDENCE` it
-  refuses fails at its first output through that writer, after its shell
-  redirects have written into the directory. Give `EVIDENCE` no `..` step
+  of an absolute value. The receipt writer refuses a path that holds a
+  `..` step or a directory that is a link. The lane fails at its first output
+  that the writer refuses, after its shell redirects have written into the
+  directory. Give `EVIDENCE` no `..` step
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. A sharded Quint lane,
   `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-hit-gate-guards",
+  "kind": "contract-change",
+  "changed": "The invariants of aggregation-reads-lane-files-under-the-acceptance-guards and lane-outputs-replace-only-regular-files name the shared guards, with references to the Rust reader, walker and writer. The output record names the Rust self-tests for a parent step in the output path, a link at or above the output directory, and replacement of a regular file.",
+  "property_action": {
+    "action": "none",
+    "reason": "The existing records retain the same read, walk and replacement rules, limits and lane credit."
+  }
+}
