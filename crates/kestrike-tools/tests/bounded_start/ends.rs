@@ -15,6 +15,7 @@ use super::support::{
     WAIT_BY_ID_REFUSED, WAIT_CHILDLESS, WAIT_INTERRUPTED, WAIT_REFUSED, WAIT_RUNNING,
     WAITPID_REFUSED, started,
 };
+use crate::restart::shell_word;
 
 /// The opening of a stand-in whose first argument names the holders' FIFO and whose second names a
 /// FIFO of its own: a descendant with both output streams on the null device writes the holders'
@@ -433,31 +434,47 @@ fn a_stream_at_its_bound_is_whole_and_one_byte_past_it_ends_the_start() {
 /// control exits after the lookup. A clean end holds every line the stand-in wrote: the `writes`
 /// row ends as a held stream, or clean with both lines where the reader had not yet read the
 /// pipe's end at the second write.
+///
+/// `victim` makes a stale `target` observable: a write through the preset path would create the
+/// file. Exit code 3 distinguishes a failed lookup from the `control` row's successful lookup.
 #[test]
 fn a_line_or_a_writer_behind_a_stream_s_end_is_never_lost_in_a_clean_end() {
-    let found = "pipe=$(/usr/bin/readlink /proc/$$/fd/1)\nprintf 'one\\n'\nexec 1>&-\n\
-                 /bin/sleep 1\nfor end in /proc/$PPID/fd/*; do\n\
-                 [ \"$(/usr/bin/readlink \"$end\")\" = \"$pipe\" ] && target=$end\ndone\n";
+    let found = |holder: &str| {
+        format!(
+            "pipe=$(/usr/bin/readlink /proc/$$/fd/1)\nprintf 'one\\n'\nexec 1>&-\n\
+             /bin/sleep 1\ntarget=\nfor end in /proc/{holder}/fd/*; do\n\
+             [ \"$(/usr/bin/readlink \"$end\")\" = \"$pipe\" ] && target=$end\ndone\n\
+             [ -n \"$target\" ] || exit 3\n"
+        )
+    };
     let held = stopped("the tool exited and a process it started holds its standard output open");
-    let clean = |stdout: &[u8]| Ended::Clean {
-        code: 0,
+    let clean = |code: u8, stdout: &[u8]| Ended::Clean {
+        code,
         stdout: stdout.to_vec(),
         stderr: Vec::new(),
     };
     let rows = [
-        ("writes", "printf 'two\\n' > \"$target\"\n"),
-        ("holds", "exec 3> \"$target\"\n/bin/sleep 300 &\n"),
-        ("control", "exit 0\n"),
+        ("writes", "$PPID", "printf 'two\\n' > \"$target\"\n"),
+        ("holds", "$PPID", "exec 3> \"$target\"\n/bin/sleep 300 &\n"),
+        ("control", "$PPID", "exit 0\n"),
+        ("unmatched", "$$", "printf 'two\\n' > \"$target\"\n"),
     ];
-    for (row, then) in rows {
+    for (row, holder, then) in rows {
         let scratch = Scratch::new();
-        let tool = scratch.stand_in("tool", &format!("{found}{then}"));
+        let victim = scratch.path().join("victim");
+        let preset = format!("target={}\n", shell_word(&victim));
+        let tool = scratch.stand_in("tool", &format!("{preset}{}{then}", found(holder)));
         let ended = started(&tool, &[], 30, 4096);
         match row {
-            "writes" => assert!(ended == held || ended == clean(b"one\ntwo\n"), "{ended:?}"),
+            "writes" => assert!(
+                ended == held || ended == clean(0, b"one\ntwo\n"),
+                "{ended:?}"
+            ),
             "holds" => assert_eq!(ended, held),
-            _ => assert_eq!(ended, clean(b"one\n")),
+            "control" => assert_eq!(ended, clean(0, b"one\n")),
+            _ => assert_eq!(ended, clean(3, b"one\n")),
         }
+        assert!(!victim.exists(), "{row}: the stand-in wrote {victim:?}");
     }
 }
 

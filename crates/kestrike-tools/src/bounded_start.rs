@@ -706,33 +706,37 @@ impl Shared {
     }
 }
 
-/// `writerless` polls `pipe`, the read end of the tool's stream `name`, and returns `Ok(())` where
-/// the poll reports `POLLHUP` with both `POLLERR` and `POLLNVAL` clear: a read end reports
-/// `POLLHUP` once the last writer has closed. The poll returns while a writer holds the pipe's
-/// lock.
+/// `judged` reads `polled`, one poll answer of the read end of the tool's stream `name`, and
+/// returns `Ok(())` when the poll reports `POLLHUP`, clears both `POLLERR` and `POLLNVAL`, and
+/// either `ended` is false or `POLLIN` is clear: a read end reports `POLLHUP` once the last
+/// writer has closed. With `ended`, the stream's reader has reported its end, and `POLLIN` in the
+/// same answer is a writer's byte behind that end.
 ///
 /// # Errors
 ///
-/// `writerless` returns `Err(held(name))` when a writer remains. The error names the poll when
-/// the poll fails or reports `POLLERR` or `POLLNVAL`.
-fn writerless(pipe: BorrowedFd<'_>, name: &str) -> Result<(), String> {
-    match polled(pipe) {
+/// `judged` returns `Err(held(name))` when a poll with both error flags clear lacks `POLLHUP` or
+/// reports `POLLIN` with `ended` set. The error names the poll when the poll failed or reports
+/// `POLLERR` or `POLLNVAL`.
+fn judged(polled: io::Result<libc::c_short>, name: &str, ended: bool) -> Result<(), String> {
+    match polled {
         Ok(events) if events & (libc::POLLERR | libc::POLLNVAL) != 0 => {
             Err(format!("a poll of the tool's {name} reported an error"))
         }
         Ok(events) if events & libc::POLLHUP == 0 => Err(held(name)),
+        Ok(events) if ended && events & libc::POLLIN != 0 => Err(held(name)),
         Ok(_) => Ok(()),
         Err(error) => Err(format!("a poll of the tool's {name} failed: {error}")),
     }
 }
 
-/// `silent` is [`writerless`] for a stream whose reader reported its end: a byte that the pipe
-/// holds after that end is a writer's as well.
+/// `writerless` passes the result of polling `pipe`, the read end of an open stream, to
+/// [`judged`] with `ended` set to `false`. The poll returns while a writer holds the pipe's lock.
+fn writerless(pipe: BorrowedFd<'_>, name: &str) -> Result<(), String> {
+    judged(polled(pipe), name, false)
+}
+
 fn silent(pipe: BorrowedFd<'_>, name: &str) -> Result<(), String> {
-    match polled(pipe) {
-        Ok(events) if events & libc::POLLIN != 0 => Err(held(name)),
-        _ => writerless(pipe, name),
-    }
+    judged(polled(pipe), name, true)
 }
 
 /// `queued` asks `FIONREAD` for the count of bytes that `pipe` holds. The call waits for the
@@ -1197,8 +1201,10 @@ impl<'a> Capture<'a> {
 
     /// After the leader exits, `drained` waits in `SLEEP` intervals until it observes that `drain`
     /// has elapsed or the closer has dropped the command, and then publishes the exit to the
-    /// readers in [`Shared::exited`]. Each of its turns runs [`Capture::watch`] and returns
-    /// `Ok(())` at a cut or at a signal that `interrupt` records. Otherwise, if `held` contains a
+    /// readers in [`Shared::exited`]. Each pause of that wait and each later turn runs
+    /// [`Capture::watch`] and returns `Ok(())` at a cut or at a signal that `interrupt` records,
+    /// which leaves the exit unpublished only if `drained` returns during the initial wait.
+    /// Otherwise, if `held` contains a
     /// reader's [`Found::Held`] reason, `drained` returns `Err(reason)`. If `held` is empty,
     /// `drained` checks [`silent`] for each ended stream and [`writerless`] for each open pipe,
     /// and returns `Ok(())` if neither pipe is open and every [`silent`] check succeeds.
@@ -1210,6 +1216,9 @@ impl<'a> Capture<'a> {
         let begun = Instant::now();
         let closing = |closer: &thread::JoinHandle<()>| !closer.is_finished();
         while self.closer.as_ref().is_some_and(closing) && begun.elapsed() < self.drain {
+            if self.watch() || interrupt.recorded().is_some() {
+                return Ok(());
+            }
             thread::sleep(SLEEP);
         }
         self.shared.exited.store(true, Ordering::SeqCst);

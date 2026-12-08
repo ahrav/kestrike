@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Bounds, CHUNK, Capture, Cut, Ended, Found, LINE, NAMES, Reader, Shared, TRIES, Watch,
-    concluded, held, merged, nonblocking, polled, probed, queued, unsigned,
+    concluded, held, judged, merged, nonblocking, polled, probed, queued, unsigned,
 };
 use crate::json::Integer;
 use crate::process::{Interrupt, Leader};
@@ -590,6 +590,86 @@ fn the_drain_ends_at_a_writer_and_at_its_bound_while_a_reader_reports_nothing() 
             format!("the tool exited and its {name} was not read to its end within 1 seconds");
         assert_eq!(capture.drained(&interrupt), Err(reason));
         assert!(begun.elapsed() >= capture.drain, "{name}");
+    }
+}
+
+/// Each row checks that [`concluded`] returns the row's reason while its closer is unfinished
+/// and the exit is unpublished.
+#[test]
+fn the_wait_for_the_closer_returns_at_a_signal_a_requester_s_byte_or_close_and_a_reader_s_cut() {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Arc::new(Mutex::new(released));
+    let requester = "the requester's end of standard input closed or sent a byte";
+    let rows = [
+        ("signal", "took signal 15"),
+        ("byte", requester),
+        ("close", requester),
+        ("cut", "standard error held more than one line"),
+    ];
+    for (row, reason) in rows {
+        let (input, writer) = io::pipe().expect("the requester's pipe is made");
+        let mut writer = Some(writer);
+        let mut capture = Capture::reserved(16, input.as_fd()).expect("the capture reserves");
+        let released = Arc::clone(&released);
+        capture.closer = Some(std::thread::spawn(move || {
+            let released = released.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = released.recv_timeout(PATIENCE);
+        }));
+        let interrupt = Interrupt::new();
+        match (row, writer.as_mut()) {
+            ("signal", _) => interrupt.record(libc::SIGTERM),
+            ("byte", Some(writer)) => writer.write_all(b"x").expect("the byte is written"),
+            ("close", _) => {
+                drop(writer.take());
+                hung_up(input.as_fd());
+            }
+            _ => capture.shared.report(1, Found::Cut(Cut::Lines)),
+        }
+        let begun = Instant::now();
+        let decided = concluded(
+            Ok(Leader::Exited),
+            never,
+            &mut capture,
+            &interrupt,
+            bounds(2, 16),
+        );
+        assert_eq!(decided, Some(Err(reason.to_owned())), "{row}");
+        assert!(begun.elapsed() < capture.drain, "{row}: the wait returned");
+        let pending = |closer: &std::thread::JoinHandle<()>| !closer.is_finished();
+        assert!(capture.closer.as_ref().is_some_and(pending), "{row}");
+        assert!(!capture.shared.exited.load(Ordering::SeqCst), "{row}");
+    }
+    drop(release);
+}
+
+/// When `ended` is true, `judged` returns `Err(held(name))` for either `0` or `POLLIN | POLLHUP`:
+/// the first result indicates an open writer; the second indicates unread data after the writer
+/// closed.
+#[test]
+fn one_poll_answer_decides_a_stream_and_a_byte_behind_its_end_is_a_writer_s() {
+    const IN: libc::c_short = libc::POLLIN;
+    const HUP: libc::c_short = libc::POLLHUP;
+    let name = NAMES[0];
+    let reported = Err(format!("a poll of the tool's {name} reported an error"));
+    let rows = [
+        (0, true, Err(held(name))),
+        (IN | HUP, true, Err(held(name))),
+        (IN, true, Err(held(name))),
+        (HUP, true, Ok(())),
+        (0, false, Err(held(name))),
+        (IN, false, Err(held(name))),
+        (IN | HUP, false, Ok(())),
+        (HUP, false, Ok(())),
+        (HUP | libc::POLLERR, true, reported.clone()),
+        (IN | HUP | libc::POLLNVAL, false, reported),
+    ];
+    for (events, ended, decided) in rows {
+        assert_eq!(judged(Ok(events), name, ended), decided, "{events} {ended}");
+    }
+    for ended in [true, false] {
+        let failed = io::Error::from_raw_os_error(libc::ENOMEM);
+        let reason = format!("a poll of the tool's {name} failed: {failed}");
+        assert_eq!(judged(Err(failed), name, ended), Err(reason), "{ended}");
     }
 }
 
