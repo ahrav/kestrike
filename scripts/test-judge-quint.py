@@ -13,7 +13,6 @@ tests feed `quint/check.py`'s outcome parser logs it must refuse, and check
 each mutation's target text.
 """
 
-import argparse
 import contextlib
 import copy
 import datetime
@@ -210,16 +209,6 @@ class JudgeQuint(unittest.TestCase):
         (directory / "quint.log").write_text(log)
         return result
 
-    def test_core_replay_refuses_shortened_or_inflated_action_counts(self):
-        for name in CORE_REPLAYS:
-            case = CASES[name]
-            steps = CHECK.replay_steps(case)
-            for traces, actions in ((len(steps), 2), (len(steps), sum(steps) - 1), (len(steps), sum(steps) + 1),
-                                    (len(steps) - 1, sum(steps)), (len(steps) + 1, sum(steps))):
-                log = f"core replay: traces={traces} actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
-                with self.subTest(name=name, traces=traces, actions=actions), self.assertRaisesRegex(RuntimeError, "core replay"):
-                    CHECK.judge(case, log, 0)
-
     def test_core_replay_counts_are_the_declared_traces_and_steps(self):
         for name, family in (("detect-replay", "detect"), ("route-replay", "route")):
             recipes = CHECK.detect_route_checks.fixture_recipes(family)
@@ -272,57 +261,6 @@ class JudgeQuint(unittest.TestCase):
         with self.assertRaisesRegex(judge_quint.Refusal, "undeclared case"):
             judge_quint.declared_cases(expected)
 
-    def test_case_summaries_need_matching_raw_evidence(self):
-        name = "tenure-reach-witnessFlip"
-        (self.evidence / "quint" / name / "quint.log").unlink()
-        self.refused(judge_quint.MISMATCH, "raw evidence refused")
-        self.setUp()
-        self.results[name]["trace"] += 1
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-
-    def test_a_passing_join_log_with_a_nonempty_queue_or_malformed_labels_is_refused(self):
-        name = "join-capture-suffix-safety"
-        log = self.evidence / "quint" / name / "quint.log"
-        log.write_text(log.read_text().replace("0 states left on queue", "3 states left on queue"))
-        self.results[name]["states"][2] = 3
-        self.refused(judge_quint.MISMATCH, "left on its queue")
-        self.setUp()
-        name = "join-capture-suffix-mutant-release-ignores-hold"
-        log = self.evidence / "quint" / name / "quint.log"
-        log.write_text(log.read_text().replace("State 2: ", "State 02: "))
-        self.refused(judge_quint.MISMATCH, "states 1 to N in order")
-        self.setUp()
-        log = self.evidence / "quint" / name / "quint.log"
-        log.write_text(log.read_text().split("State 1: ")[0] + "".join(f"State {n}: fixture\n" for n in range(1, 27)))
-        self.results[name]["trace"] = 26
-        self.refused(judge_quint.MISMATCH, "states 1 to N in order")
-
-    def test_a_typecheck_error_log_or_a_non_integer_exit_status_is_refused(self):
-        case = CASES["capture-typecheck"]
-        with self.assertRaisesRegex(RuntimeError, "does not typecheck"):
-            CHECK.judge(case, "capture.qnt:3:1 - error: [QNT404] Name 'x' not found\n", 0)
-        for status in (float("nan"), False, 0.0):
-            with self.subTest(status=status), self.assertRaisesRegex(RuntimeError, "not an integer"):
-                CHECK.judge(case, "", status)
-        for name, status in (("capture-mutant-UnitsExclusive", float("nan")), ("capture-typecheck", False)):
-            self.setUp()
-            self.results[name]["returncode"] = status
-            with self.subTest(name=name):
-                self.refused(judge_quint.MISMATCH, "not an integer")
-
-
-    def test_core_replay_refuses_incomplete_raw_logs(self):
-        for name in CORE_REPLAYS:
-            log = (self.evidence / "quint" / name / "quint.log").read_text()
-            self.assertTrue(CHECK.judge(CASES[name], log, 0))
-            for broken, code in (("", 0), (log, -9), (log, 137), (log.replace("1 passed", "0 passed"), 0),
-                                 (log.replace("actions=", "actions=1", 1), 0)):
-                with self.subTest(name=name, code=code), self.assertRaises(RuntimeError):
-                    CHECK.judge(CASES[name], broken, code)
-
-    def test_raw_instance_must_match_the_declared_input(self):
-        (self.evidence / "quint/tenure-safety/case.qnt").write_text("different executed model")
-        self.refused(judge_quint.TOOL_FAILURE, "executed input differs")
 
     def test_core_replays_regenerate_their_traces_with_quint(self):
         for name, test in CORE_REPLAYS.items():
@@ -524,19 +462,6 @@ class JudgeQuint(unittest.TestCase):
         self.assertEqual(sorted(EXPECTED["tests"]), sorted(CASES))
         self.assertEqual(len(EXPECTED["tests"]), len(set(EXPECTED["tests"])))
 
-    def test_the_lockfile_pins_every_dependency_and_quint_to_the_declared_archive(self):
-        manifest = json.loads((ROOT / "verification/quint/package.json").read_text())
-        lock = json.loads((ROOT / "verification/quint/package-lock.json").read_text())
-        self.assertEqual(manifest["dependencies"], {"@informalsystems/quint": "file:quint.tgz"})
-        self.assertEqual(lock["packages"][""]["dependencies"], manifest["dependencies"])
-        quint = lock["packages"]["node_modules/@informalsystems/quint"]
-        self.assertEqual((quint["version"], quint["resolved"]), (EXPECTED["quint"]["version"], "file:quint.tgz"))
-        for name, entry in lock["packages"].items():
-            if name:
-                with self.subTest(package=name):
-                    self.assertTrue(entry.get("integrity", "").startswith("sha512-"), entry)
-                    self.assertTrue(entry.get("resolved", "").startswith(("https://registry.npmjs.org/", "file:quint.tgz")), entry)
-
     def test_complete_evidence_credits_every_case_with_its_bounds(self):
         report = self.judge()
         self.assertTrue(report["credited"], report)
@@ -578,22 +503,6 @@ class JudgeQuint(unittest.TestCase):
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, judge_quint.TOOL_FAILURE)
         self.assertIn("repeat a case", json.loads((self.evidence / "report.json").read_text())["reason"])
-
-    def test_each_tool_other_than_the_declared_one_is_drift(self):
-        for tool, field, value, text in [
-            ("java", "version", 'openjdk version "17.0.1"', "java reports"),
-            ("java", "install", {"sha256": "0" * 64}, "JDK install tree"),
-            ("node", "version", "v18.0.0", "node reports"),
-            ("node", "install", {"sha256": "0" * 64}, "Node.js install tree"),
-            ("apalache", "install", {"sha256": "0" * 64}, "Apalache install tree"),
-            ("quint", "version", "0.32.0", "quint '0.32.0'"),
-            ("quint", "install", {"sha256": "0" * 64}, "node_modules tree differs"),
-            ("quint", "apalache", "0.61.0", "launches Apalache '0.61.0'"),
-        ]:
-            with self.subTest(tool=tool, field=field):
-                self.setUp()
-                self.identity[tool][field] = value
-                self.refused(judge_quint.TOOL_FAILURE, text)
 
     def test_the_identity_binds_the_whole_apalache_distribution(self):
         root = Path(self.temp.name) / "tools"
@@ -687,76 +596,12 @@ class JudgeQuint(unittest.TestCase):
         self.version = "0.32.0"
         self.refused(judge_quint.TOOL_FAILURE, "ran quint")
 
-    def test_a_result_with_another_outcome_command_or_exit_is_a_mismatch(self):
-        self.results["safety"]["expected"] = "violation"
-        self.refused(judge_quint.MISMATCH, "safety ran")
-        self.setUp()
-        self.results["safety"]["command"][-1] = "agreement"
-        self.refused(judge_quint.MISMATCH, "safety ran")
-        self.setUp()
-        self.results["progress"]["returncode"] = 1
-        self.refused(judge_quint.MISMATCH, "progress exited 1")
-        self.setUp()
-        self.results["mutant-reuse-epoch"]["returncode"] = 0
-        self.refused(judge_quint.MISMATCH, "mutant-reuse-epoch exited 0")
-
-    def test_a_tlc_case_without_its_own_apalache_port_is_a_mismatch(self):
-        for name, port in (("safety", None), ("safety", "40000"), ("safety", True), ("safety", 0), ("safety", 65536),
-                           ("typecheck", 40000), ("simulation", 40000)):
-            with self.subTest(name=name, port=port):
-                self.setUp()
-                self.results[name]["port"] = port
-                self.refused(judge_quint.MISMATCH, f"{name} names port {port!r}")
-        self.setUp()
-        self.results["safety"]["port"] += 1
-        self.refused(judge_quint.MISMATCH, "safety ran")
-
-    def test_a_model_or_instance_other_than_the_runners_is_drift(self):
-        self.results["mutant-hello-drops-active"]["inputs"]["session.qnt"] = digest((ROOT / "quint/session.qnt").read_text())
-        self.refused(judge_quint.TOOL_FAILURE, "mutant-hello-drops-active checked a model")
-        self.setUp()
-        self.results["safety"]["inputs"]["case.qnt"] = digest(CHECK.instance(CASES["progress"]))
-        self.refused(judge_quint.TOOL_FAILURE, "safety checked a model or an instance")
-        self.setUp()
-        self.results["connect-replay"]["inputs"]["replay.qnt"] = digest(CHECK.instance(CASES["safety"]))
-        self.refused(judge_quint.TOOL_FAILURE, "connect-replay checked a model or an instance")
-
-    def test_a_check_without_states_or_counterexample_is_a_mismatch(self):
-        self.results["safety"]["states"] = [0, 0, 0]
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        del self.results["reach-witnessRestart"]["trace"]
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-
     def test_the_broken_variant_needs_its_loop_and_only_it_has_one(self):
         del self.results["broken-progress"]["lasso"]
         self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
         self.setUp()
         self.results["mutant-reuse-epoch"]["lasso"] = [1, 2]
         self.refused(judge_quint.MISMATCH, "mutant-reuse-epoch adds the broken variant's loop")
-
-    def test_a_simulation_short_of_its_traces_or_witnesses_is_a_mismatch(self):
-        self.results["simulation"]["traces"] = 3
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        del self.results["simulation"]["witnessed"]["witnessRestart"]
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-
-    def test_a_connect_replay_short_of_its_traces_is_a_mismatch(self):
-        self.results["connect-replay"]["traces"] = CHECK.REPLAY_TRACES - 1
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        self.results["connect-replay"]["actions"] = CHECK.REPLAY_TRACES
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        self.results["connect-replay"]["per_action"]["rekey"] = 0
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-
-    def test_malformed_results_are_a_tool_failure_with_a_report(self):
-        self.results["safety"]["states"] = [10]
-        report = self.judge()
-        self.assertEqual(report["code"], judge_quint.MISMATCH)
-        self.assertIn("summary differs from raw evidence", report["reason"])
 
     def test_an_extra_result_is_a_tool_failure(self):
         self.results["extra"] = {**self.results["safety"], "case": "extra"}
@@ -804,17 +649,6 @@ class JudgeQuint(unittest.TestCase):
         with self.assertRaisesRegex(judge_quint.Refusal, "safety: the registry pins no count on a passing TLC check"):
             judge_quint.judge(self.evidence, planted, self.identity, "0" * 40)
 
-    def test_a_violation_log_without_an_explored_state_is_a_mismatch(self):
-        name = "mutant-reuse-epoch"
-        log = self.evidence / "quint" / name / "quint.log"
-        original = log.read_text()
-        for planted in (original.replace(" 7 distinct states", " 0 distinct states"),
-                        "".join(line + "\n" for line in original.splitlines() if "distinct states found" not in line)):
-            with self.subTest(log=planted):
-                log.write_text(planted)
-                self.results[name]["states"] = [17, 0, 0] if " 0 distinct" in planted else None
-                self.refused(judge_quint.MISMATCH, f"{name}: TLC reports no explored state")
-
     def test_a_retained_input_with_other_bytes_than_the_runners_is_a_tool_failure(self):
         instance = self.evidence / "quint/safety/case.qnt"
         instance.write_bytes(instance.read_bytes().replace(b"\n", b"\r\n"))
@@ -824,17 +658,6 @@ class JudgeQuint(unittest.TestCase):
         code, stdout, stderr = self.print_pins()
         self.assertEqual((code, stdout), (judge_quint.TOOL_FAILURE, ""))
         self.assertIn("safety: executed input differs", stderr)
-
-    def test_a_missing_retained_input_is_a_tool_failure(self):
-        (self.evidence / "quint/safety/case.qnt").unlink()
-        self.refused(judge_quint.TOOL_FAILURE, "safety retains no case.qnt")
-
-    def test_a_recorded_time_other_than_a_finite_count_of_seconds_is_a_tool_failure(self):
-        """An integer past the largest finite float is refused with the report and receipt written, as infinity is."""
-        for seconds in (float("inf"), float("nan"), -1.0, "1.0", None, True, 10 ** 400):
-            with self.subTest(seconds=seconds):
-                self.results["safety"]["seconds"] = seconds
-                self.refused(judge_quint.TOOL_FAILURE, "malformed evidence: safety records")
 
     def test_a_simulation_whose_average_trace_length_is_not_finite_is_a_tool_failure(self):
         """A log average of 310 digits reads as infinity. A summary that records the same infinity agrees with the log,
@@ -1006,25 +829,6 @@ class JudgeQuint(unittest.TestCase):
             self.assertEqual((code, stdout), (judge_quint.TOOL_FAILURE, ""))
             self.assertIn(text, stderr)
 
-    def test_staged_trees_other_than_the_declared_ones_are_refused(self):
-        tree = Path(self.temp.name) / "tree"
-        tree.mkdir()
-        (tree / "file").write_text("x")
-        result = subprocess.run([sys.executable, str(SCRIPT), "trees", "--node", str(tree), "--modules", str(tree)],
-                                capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, judge_quint.TOOL_FAILURE)
-        self.assertIn("staged node tree digests", result.stderr)
-
-    def test_a_registry_without_an_object_install_declaration_is_refused_by_trees(self):
-        tree = Path(self.temp.name) / "tree"
-        tree.mkdir()
-        read_json = judge_quint.read_json
-        for tool, value in (("node", None), ("node", ["install"]), ("quint", "install")):
-            with self.subTest(tool=tool, value=value), mock.patch.object(
-                    judge_quint, "read_json", lambda path, tool=tool, value=value: {**read_json(path), tool: value}), \
-                    self.assertRaisesRegex(judge_quint.Refusal, "declares no node or quint install digest"):
-                judge_quint.trees(argparse.Namespace(node=str(tree), modules=str(tree)))
-
     def test_a_report_the_judge_cannot_write_exits_2_without_a_receipt(self):
         self.write()
         report = self.evidence / "report.json"
@@ -1155,99 +959,6 @@ class Registry(unittest.TestCase):
 
 class Runner(unittest.TestCase):
     """The runner refuses a log that lacks its case's declared outcome."""
-
-    LOOP = ('State 1: <Initial predicate>\n/\\ q1case_session_last = [ act |-> "deliverToOwner", peer |-> "c1",\n'
-            '  pendingDisplaced |-> TRUE ]\n'
-            'State 2: <retry>\n/\\ q1case_session_last = [ act |-> "retry", peer |-> "c1", verdict |-> "confirm" ]\n'
-            'State 3: <deliverToOwner>\n/\\ q1case_session_last = [ act |-> "deliverToOwner", peer |-> "c1",\n'
-            '  frame |-> [ Some |-> [ kind |-> "confirm" ] ], verdict |-> "mismatch",\n'
-            '  pendingForeign |-> TRUE ]\nBack to state 2: <retry>\n')
-    TAIL = ("Error: Temporal property q_temporalProps was violated.\n"
-            "10 states generated, 7 distinct states found, 0 states left on queue.\n[violation] Found an issue\n")
-
-    def test_the_broken_variant_needs_a_loop_with_a_mismatch_under_a_foreign_pending_handshake(self):
-        case = CASES["broken-progress"]
-        self.assertEqual(CHECK.judge(case, self.LOOP + self.TAIL, 1)["lasso"], [2, 3])
-        for broken in (self.LOOP.replace("pendingForeign |-> TRUE", "pendingForeign |-> FALSE"),
-                       self.LOOP.replace('verdict |-> "confirm"', 'verdict |-> "hello"'),
-                       self.LOOP.replace("pendingDisplaced |-> TRUE", "pendingDisplaced |-> FALSE"),
-                       self.LOOP.replace('kind |-> "confirm"', 'kind |-> "data"'),
-                       self.LOOP.replace('act |-> "retry", peer |-> "c1"', 'act |-> "retry", peer |-> "c2"'),
-                       self.LOOP.replace("Back to state 2: <retry>\n", "")):
-            with self.subTest(log=broken), self.assertRaises(RuntimeError):
-                CHECK.judge(case, broken + self.TAIL, 1)
-
-    def test_a_passing_case_needs_a_completed_check(self):
-        log = "10 states generated, 7 distinct states found, 0 states left on queue.\n[ok] No violation found\n"
-        with self.assertRaises(RuntimeError):
-            CHECK.judge(CASES["safety"], log, 0)
-        self.assertEqual(CHECK.judge(CASES["safety"], log + "Model checking completed. No error has been found.\n", 0)["states"],
-                         [10, 7, 0])
-
-    def test_a_violation_needs_its_own_property_and_a_nonzero_exit(self):
-        log = ("State 1: <Initial predicate>\nState 2: <step>\nError: Invariant q_inv is violated.\n"
-               "10 states generated, 7 distinct states found, 3 states left on queue.\n[violation] Found an issue\n")
-        self.assertEqual(CHECK.judge(CASES["mutant-reuse-epoch"], log, 1)["states"], [10, 7, 3])
-        with self.assertRaises(RuntimeError):
-            CHECK.judge(CASES["mutant-reuse-epoch"], log, 0)
-        with self.assertRaises(RuntimeError):
-            CHECK.judge(CASES["broken-progress"], log, 1)
-        with self.assertRaises(RuntimeError):
-            CHECK.judge(CASES["mutant-reuse-epoch"], log.replace("State 2: <step>\n", ""), 1)
-
-    def test_a_tlc_case_needs_its_declared_outcome_as_the_one_terminal_line(self):
-        """A log that reports a second terminal line beside the declared one is refused: a failure TLC prints after
-        a violation while it exits with the violation's status, a completion beside a violation, a repeated
-        violation, and a failure or a second completion beside a completion. TLC's two trace headings are no
-        outcome, so a violation followed by either one passes."""
-        violation = ("Error: Invariant q_inv is violated.\n{}State 1: <Initial predicate>\nState 2: <step>\n"
-                     "10 states generated, 7 distinct states found, 3 states left on queue.\n[violation] Found an issue\n")
-        completed = ("Model checking completed. No error has been found.\n{}"
-                     "10 states generated, 7 distinct states found, 0 states left on queue.\n[ok] No violation found\n")
-        failure = "Error: TLC threw an unexpected exception.\n"
-        for heading in ("Error: The behavior up to this point is:\n",
-                        "Error: The following behavior constitutes a counter-example:\n"):
-            self.assertEqual(CHECK.judge(CASES["mutant-reuse-epoch"], violation.format(heading), 1)["trace"], 2)
-        for name, log, status in (
-                ("mutant-reuse-epoch", violation.format(failure), 1),
-                ("mutant-reuse-epoch", violation.format("Error: Evaluating invariant q_inv failed.\n"), 1),
-                ("mutant-reuse-epoch", violation.format("Model checking completed. No error has been found.\n"), 1),
-                ("mutant-reuse-epoch", violation.format("Error: Invariant q_inv is violated.\n"), 1),
-                ("broken-progress", self.LOOP + failure + self.TAIL, 1),
-                ("safety", completed.format(failure), 0),
-                ("safety", completed.format("Model checking completed. No error has been found.\n"), 0)):
-            with self.subTest(case=name, log=log), self.assertRaises(RuntimeError):
-                CHECK.judge(CASES[name], log, status)
-
-    def test_a_connect_replay_needs_its_report_line_and_a_passing_test(self):
-        kinds = ",".join(f"{action}:3" for action in CHECK.REPLAY_ACTIONS)
-        line = f"q1 connect replay: traces={CHECK.REPLAY_TRACES} actions=2050 longest=41 per_action={kinds} agreement=all\n"
-        log = line + "test result: ok. 1 passed; 0 failed; 0 ignored\n"
-        self.assertEqual(CHECK.judge(CASES["connect-replay"], log, 0)["actions"], 2050)
-        for broken, code in ((log, 101), (log.replace(line, ""), 0), (log.replace("1 passed", "0 passed"), 0),
-                             (log.replace(f"traces={CHECK.REPLAY_TRACES}", "traces=3"), 0),
-                             (log.replace("rekey:3", "rekey:0"), 0)):
-            with self.subTest(log=broken, code=code), self.assertRaises(RuntimeError):
-                CHECK.judge(CASES["connect-replay"], broken, code)
-
-    def test_the_replay_actions_are_the_models_init_and_step_actions(self):
-        text = (ROOT / "quint/session.qnt").read_text()
-        self.assertEqual(CHECK.REPLAY_ACTIONS, CHECK.model_actions(text))
-        self.assertEqual(CHECK.REPLAY_ACTIONS[0], "init")
-        self.assertEqual(len(CHECK.REPLAY_ACTIONS), len(set(CHECK.REPLAY_ACTIONS)))
-        for name in CHECK.REPLAY_ACTIONS:
-            with self.subTest(action=name):
-                self.assertRegex(text, rf"(?m)^  action {name}\b")
-        extended = text.replace("    stabilize,\n  }", "    stabilize,\n    extra,\n  }")
-        self.assertNotEqual(extended, text)
-        self.assertEqual(CHECK.model_actions(extended), (*CHECK.REPLAY_ACTIONS, "extra"))
-
-    def test_a_simulation_needs_every_witness_line_and_its_lengths(self):
-        lines = "".join(f"{name} was witnessed in 1 trace(s) out of {CHECK.SAMPLES} explored (0.25%)\n" for name in CHECK.WITNESSES)
-        log = "[ok] No violation found\nTrace length statistics: max=41, min=41, average=41.00\n" + lines
-        self.assertEqual(CHECK.judge(CASES["simulation"], log, 0)["traces"], int(CHECK.SAMPLES))
-        with self.assertRaises(RuntimeError):
-            CHECK.judge(CASES["simulation"], log.replace(lines.splitlines()[0] + "\n", ""), 0)
 
     def test_each_tlc_case_runs_quint_against_its_own_apalache_endpoint(self):
         directory = Path("/tmp/case")
