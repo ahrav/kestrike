@@ -153,8 +153,15 @@ integer; a registry without a `cases` map is drift as well. A name the runner
 declares twice, or the `tests` list names twice, is drift. A name repeated in
 one JSON object of the registry, `identity.json` or `results.json`, the JSON
 files the judge parses, and a JSON root other than an object are a tool
-failure. The judge applies these checks in the lane's run. `pins` prints the
-entries in name order, one line each.
+failure. `pins` prints the entries in name order, one line each. The
+cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
+checks of the runner's names, of the `tests` list, of the `cases` map and of
+the `blocked` map, over parsed values, to rows recorded from the judge, and
+require the committed entry of each control an obligation record of the Quint
+job cites to equal the text `control_text` of `scripts/verify-receipts.py`
+gave for that control when the rows were recorded. `verify-receipts.py admit`
+requires the control's violation text to equal its `control_text` at the
+time it runs.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the

@@ -1,6 +1,6 @@
 //! Shared family declarations, model mutations and arguments. Directed cases bind the action count to the recipe length.
 
-use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal};
+use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings};
 use crate::json::Integer;
 use crate::{classes, fixtures, paths, python, text::newlines};
 use regex::Regex;
@@ -206,19 +206,36 @@ pub(super) fn mutant(
 }
 
 /// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `<family>Case`.
-/// `BOUND` takes the case's setting when present and `bound` otherwise. The model's CRLF and lone CR
-/// read as LF before the mutations apply, and `frame` receives the case's recipe, an empty slice for
-/// a case without one.
 ///
 /// # Errors
 ///
-/// `Refusal` names the model's path when opening, reading, closing or UTF-8 decoding fails, and
-/// carries the [`mutate`] refusal for a mutation target that does not occur exactly once.
+/// `instance` returns a `Refusal` naming the model path if opening, reading, closing, or UTF-8
+/// decoding fails. It returns a mutation refusal if a target occurs zero or multiple times.
 pub(super) fn instance(
     case: &Case,
     source: &Path,
     family: &str,
     bound: &str,
+    frame: fn(Option<&[&str]>) -> String,
+) -> Result<InputTexts, Refusal> {
+    let bindings = format!("BOUND = {}", setting(case, "BOUND", bound));
+    framed(case, source, family, &bindings, frame)
+}
+
+/// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `<family>Case`.
+/// The model's CRLF and lone CR read as LF before the mutations apply, and `frame` receives the
+/// case's recipe, an empty slice for a case without one. `bindings` stands as given between the
+/// parentheses of the model's import.
+///
+/// # Errors
+///
+/// `Refusal` names the model's path when opening, reading, closing or UTF-8 decoding fails, and
+/// carries the [`mutate`] refusal for a mutation target that does not occur exactly once.
+pub(super) fn framed(
+    case: &Case,
+    source: &Path,
+    family: &str,
+    bindings: &str,
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
@@ -230,18 +247,52 @@ pub(super) fn instance(
     fixtures::close(model).map_err(failed)?;
     let text = mutate(case, read.map(|_| newlines(text)).map_err(failed)?)?;
     let f = case.fields();
-    let bound = f
-        .settings
-        .entries()
-        .iter()
-        .find(|(key, _)| key == "BOUND")
-        .map_or(bound, |(_, value)| value.as_str());
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = f.extra.clone() + &frame(Some(&recipe));
     let main = format!("{family}Case");
-    let bindings = format!("BOUND = {bound}");
-    let instance = fixtures::case::module(&main, family, &bindings, &extra);
+    let instance = fixtures::case::module(&main, family, bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
+}
+
+pub(super) fn setting<'c>(case: &'c Case, name: &str, default: &'c str) -> &'c str {
+    case.fields()
+        .settings
+        .entries()
+        .iter()
+        .find(|(key, _)| key == name)
+        .map_or(default, |(_, value)| value.as_str())
+}
+
+/// `bindings` formats `constants` in table order as `name = value`. A matching case setting
+/// replaces the value at its constant's place, and settings that name no constant follow in the
+/// case's order.
+pub(super) fn bindings(constants: &[(&str, &str)], case: &Case) -> String {
+    let mut merged = Settings::default();
+    for &(name, value) in constants {
+        merged.insert(name.into(), value.into());
+    }
+    for (name, value) in case.fields().settings.entries() {
+        merged.insert(name.clone(), value.clone());
+    }
+    let pairs: Vec<String> = merged
+        .entries()
+        .iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect();
+    pairs.join(", ")
+}
+
+/// An empty `settings` returns `case` as given. Otherwise each setting keeps the position of a name
+/// already present, and the result passes [`Case`]'s validation again.
+pub(super) fn settled(case: Case, settings: &[(&str, &str)]) -> Result<Case, Refusal> {
+    if settings.is_empty() {
+        return Ok(case);
+    }
+    let mut f = case.fields().clone();
+    for &(name, value) in settings {
+        f.settings.insert(name.into(), value.into());
+    }
+    Case::try_from(f)
 }
 
 /// `Command::Typecheck` checks `<family>.qnt`; every other command verifies the case's invariant in
