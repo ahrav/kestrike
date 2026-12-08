@@ -571,18 +571,19 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike/src/bind/identity.rs` | `crates/kestrike-tools/src/fis_controller/mappings.rs` | The kinds and PCI pairs whose serial is the volume id: the rows of `IDENTITIES` whose serial rule is `VolumeId`, `ebs` and `hdd` on the EBS controller `1d0f:8061`, are the pairs of `VOLUME_ID_BINDINGS` in the reader's module, where the constant stays private. The two agree on the shared table `crates/kestrike/src/bind/volume_id_bindings.json`, which a test of each crate reads: `the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs` in `crates/kestrike/src/bind/kind_tests.rs` compares the rows, as the mappings file spells them, with the table, and `the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` compares the constant with it. |
 
 The checked runs of the ten `*_fixtures.rs` rows under `crates/kestrike-tools/src/tools/` are held to the
-committed replay traces by one test: `crates/kestrike-tools/tests/fixture_writers.rs` compares each trace a
-tool writes with the committed one. No case compares a run of `RUNS` in a family's Python file with the recipe
-its trace records. `settle-run-rowless-settle` of `quint/settle_check.py` is the one checked run that no trace
-records. For burst, gate, grace, lookup, reclaim, register, settle and watchdog, the family files under
+committed replay traces by the cases of `crates/kestrike-tools/tests/fixture_writers.rs`: each tool runs against
+a stand-in for `quint` that answers with a committed trace stripped of what the writer adds, and each trace the
+tool writes is compared with the committed one byte for byte. For these ten families no case compares a run of
+`RUNS` in the family's Python file with the recipe its trace records, or an escrow run's volume with its trace's.
+`settle-run-rowless-settle` of `quint/settle_check.py` is the one checked run that no trace records. For burst, gate, grace, lookup, reclaim, register, settle and watchdog, the family files under
 `crates/kestrike-tools/src/quint_check/` read the checked runs from `RECIPES` by position, and their cases compare
 each run's name and recipe with the rows recorded from the Python file, so a row moved in a root, or renamed so
 that its run's name changes, fails them. An edit of `quint/check.py` fails each of the eight families' cases, and an
 edit of `quint/<family>_check.py` fails that family's, until its `<family>_recorded.json` is recorded again with the
 recorder that the body of [pull request 2108](https://github.com/ahrav/kestrike/pull/2108) gives; an edit of
 `quint/<family>.qnt` alone needs no new `<family>_recorded.json`; where it changes the witness lines of grace, lookup, reclaim or
-register, the names recording is refreshed as the row of `crates/kestrike-tools/src/quint_check/` says. For escrow and marklog no case compares which recipes are the checked runs, so the count in a row and in
-the comment on `RECIPES` is kept by hand.
+register, the names recording is refreshed as the row of `crates/kestrike-tools/src/quint_check/` says. For escrow and marklog no case compares which recipes are the checked runs, so a checked run's recipe, an escrow run's volume, and the count in a row and in
+the comment on `RECIPES` are kept equal to `RUNS` of the Python file by hand.
 
 ## What a port keeps
 
