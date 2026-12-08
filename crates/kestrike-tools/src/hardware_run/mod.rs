@@ -42,6 +42,9 @@ mod held;
 mod kill;
 mod lane;
 mod options;
+#[cfg(test)]
+#[path = "recorded_tests.rs"]
+mod recorded;
 mod role;
 mod supervise;
 mod sweep;
