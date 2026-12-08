@@ -270,6 +270,8 @@ const INTAKE_PREFIX: &str = "verification/intake/";
 
 const SELECTOR_PREFIX: &str = "crates/kestrike-tools/src/selector/";
 
+const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
+
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
 /// the match may end before one final line feed.
 static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
@@ -440,6 +442,7 @@ pub(super) fn selection_input(path: &str) -> bool {
         || SELECTION_PATTERN.is_match(path)
         || path.starts_with(INTAKE_PREFIX)
         || path.starts_with(SELECTOR_PREFIX)
+        || at_or_under(&[QUINT_CHECK_PREFIX], path)
 }
 
 /// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`], a change to which runs the

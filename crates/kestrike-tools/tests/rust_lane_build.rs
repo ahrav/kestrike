@@ -260,7 +260,7 @@ fn listing_lane(compile: u64, hang: bool) -> Listed {
     let script = lane_script();
     let (lines, _) = listing_limits(&script);
     let listed = first(
-        r"(?s)\nlistings\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py listing ",
+        r"(?s)\nlistings\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests listing ",
         &script,
     )[1]
     .to_owned();

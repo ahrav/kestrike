@@ -797,7 +797,7 @@ impl Suite {
         let suite =
             r#"(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)"#;
         let suite = first(suite, lane)[1].to_owned();
-        let judged = r"(?s)\njudge\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py run ";
+        let judged = r"(?s)\njudge\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests run ";
         let judged = first(judged, &script)[1].to_owned();
         let cut = cut(
             &script,

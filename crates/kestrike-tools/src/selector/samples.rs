@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::check::{Loaded, at, names, string};
+use super::check::{Loaded, at, string};
 use super::command::{
     Args, STREAM_FAILED, answered, load_declared, stopped, verdict_of_declared, written,
 };
@@ -556,10 +556,7 @@ pub(super) fn lane_run(
         }
         None => format!("     Running src/{target}.rs (target/debug/deps/{target}-0123abcd)"),
     };
-    let ignored: Vec<Text> = names(declared, &["ordinary", &krate, "ignored", &target])
-        .into_iter()
-        .map(Text::from)
-        .collect();
+    let ignored = text_list(at(declared, &["ordinary", &krate, "ignored", &target]));
     let selection = selection_of(lane)?;
     let among = matches!(at(lane, &["ignored"]), Some(Value::Bool(true)));
     let unselected =

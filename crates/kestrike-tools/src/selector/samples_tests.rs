@@ -152,15 +152,19 @@ fn the_checkout_s_qemu_and_sweep_entries_hold_the_guest_case_and_the_weak_memory
         ),
         (Some("kestrike".to_owned()), Some("kestrike".to_owned()))
     );
-    assert_eq!(super::names(qemu, &["tests"]), [crate::guest_binder::TEST]);
-    let ignored = super::names(&inventory, &["ordinary", "kestrike", "ignored", "kestrike"]);
+    assert_eq!(
+        crate::selector::check::names(qemu, &["tests"]),
+        [crate::guest_binder::TEST]
+    );
+    let ignored =
+        crate::selector::check::names(&inventory, &["ordinary", "kestrike", "ignored", "kestrike"]);
     assert!(ignored.iter().any(|name| name == crate::guest_binder::TEST));
     let sweep = super::at(&inventory, &["miri_sweep"]).expect("the sweep entry");
     assert_eq!(
         super::at(sweep, &["seeds"]).map(crate::json::line),
         Some("64".to_owned())
     );
-    let kernels = super::names(sweep, &["tests"]);
+    let kernels = crate::selector::check::names(sweep, &["tests"]);
     assert_eq!(kernels.len(), 3, "{kernels:?}");
     assert!(
         kernels
@@ -236,4 +240,40 @@ fn a_name_listed_twice_stands_once_in_the_sample_listing_at_its_first_place() {
     );
     assert_eq!(listed[0], ignored);
     assert_eq!(listed.len(), plain.listed.len());
+}
+
+#[test]
+fn an_ignore_with_no_utf_8_spelling_stands_once_in_each_array_of_the_lane_s_document() {
+    let mut inventory = declared();
+    let name = Text::from("long-run");
+    let lane = test_lanes(&inventory)
+        .into_iter()
+        .find(|(held, _)| **held == name)
+        .map(|(_, lane)| lane.clone())
+        .expect("the long-run lane");
+    let krate = super::at(&lane, &["crate"]).and_then(super::string);
+    let target = super::at(&lane, &["target"]).and_then(super::string);
+    let (krate, target) = (krate.expect("a crate"), target.expect("a target"));
+    let codes = "tests::ignored_".chars().map(u32::from).chain([0xdcff]);
+    let named = Value::String(Text::from_code_points(codes).expect("code points of a text"));
+    let mut value = &mut inventory;
+    for key in ["ordinary", krate.as_str(), "ignored", target.as_str()] {
+        value = match value {
+            Value::Object(object) => object.get_mut(key).expect("the entry stands"),
+            other => panic!("{other:?} is no object"),
+        };
+    }
+    let Value::Array(ignores) = value else {
+        panic!("{value:?} is no list");
+    };
+    ignores.push(named.clone());
+    let document = super::lane_document(&top(), &inventory, &name, &[]).expect("the document");
+    let read = crate::json::parse(&crate::json::line(&document)).expect("the line parses");
+    for key in ["listed", "ignored"] {
+        let Some(Value::Array(items)) = super::at(&read, &[key]) else {
+            panic!("{key} is no list");
+        };
+        let count = items.iter().filter(|item| **item == named).count();
+        assert_eq!(count, 1, "{key}: {items:?}");
+    }
 }

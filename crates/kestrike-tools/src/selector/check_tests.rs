@@ -149,9 +149,10 @@ fn a_registry_the_load_refuses_is_the_one_problem() {
 
 /// A control sequence that the lane's reader removes stands in the bytes `check` parses.
 #[test]
-fn a_control_sequence_in_the_inventory_or_the_catalog_is_the_one_problem() {
+fn a_control_sequence_in_a_committed_document_is_the_one_problem() {
     for (file, kind) in [
         ("scripts/test-inventory.json", "inventory"),
+        ("scripts/test-registry.json", "registry"),
         ("verification/obligations.json", "catalog"),
     ] {
         let scratch = Top::new();
@@ -412,8 +413,12 @@ fn at_mut<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Value {
 }
 
 fn push_name(value: &mut Value, path: &[&str], name: &str) {
+    push_text(value, path, Text::from(name));
+}
+
+fn push_text(value: &mut Value, path: &[&str], name: Text) {
     match at_mut(value, path) {
-        Value::Array(items) => items.push(Value::String(Text::from(name))),
+        Value::Array(items) => items.push(Value::String(name)),
         other => panic!("{other:?} is no list"),
     }
 }
@@ -430,6 +435,86 @@ fn a_loom_test_outside_its_module_is_a_problem() {
         found,
         [format!(
             "loom module credit_model declares {stray}, which lies outside the module"
+        )]
+    );
+}
+
+fn surrogate_bearing(name: &str) -> Text {
+    let codes = name.chars().map(u32::from).chain([0xdcff]);
+    Text::from_code_points(codes).expect("code points of a text")
+}
+
+#[test]
+fn a_loom_test_with_no_utf_8_spelling_outside_its_module_is_a_problem() {
+    let scratch = Top::new();
+    let stray = surrogate_bearing("storage::stray_model::a_case");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_text(inventory, &["loom", "credit_model", "tests"], stray.clone());
+    });
+    let found = rule(&scratch, super::loom_keys);
+    assert_eq!(
+        found,
+        [format!(
+            "loom module credit_model declares {stray}, which lies outside the module"
+        )]
+    );
+}
+
+#[test]
+fn a_native_chain_judge_with_no_utf_8_spelling_is_a_problem() {
+    let scratch = Top::new();
+    let judge = surrogate_bearing("native::chain_tests::a_judge");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        let path = ["asan", "required", "kestrike", "tests"];
+        push_text(inventory, &path, judge.clone());
+    });
+    let found = rule(&scratch, super::native_chain_judges);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].ends_with(", not the four judges"), "{found:?}");
+    let unspelled = format!("the native-chain judge {judge} has no UTF-8 spelling");
+    assert_eq!(found[1], unspelled);
+}
+
+#[test]
+fn a_failover_unit_test_with_no_utf_8_spelling_is_a_problem() {
+    let scratch = Top::new();
+    let stray = surrogate_bearing("failover::route_tests::a_case_no_record_cites");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        let path = ["ordinary", "kestrike", "required", "failover_unit", "tests"];
+        push_text(inventory, &path, stray.clone());
+    });
+    let found = rule(&scratch, super::failover_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "failover_unit's tests in scripts/test-inventory.json hold {stray}, which no record of the workspace job cites"
+        )]
+    );
+}
+
+#[test]
+fn a_workspace_citation_with_no_utf_8_spelling_is_a_problem_of_net_unit() {
+    let scratch = Top::new();
+    let cited = surrogate_bearing("net::cited_case");
+    scratch.edit("verification/obligations.json", |catalog| {
+        let tests = records(catalog)
+            .iter_mut()
+            .filter(|record| matches!(super::at(record, &["job"]), Some(Value::String(job)) if *job == "workspace"))
+            .find_map(|record| match record {
+                Value::Object(record) => match record.get_mut("tests") {
+                    Some(Value::Array(tests)) => Some(tests),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("a workspace record cites tests");
+        tests.push(Value::String(cited.clone()));
+    });
+    let found = rule(&scratch, super::net_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "the cited test {cited} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
         )]
     );
 }
@@ -561,7 +646,7 @@ fn a_cited_test_of_net_unit_missing_from_its_entry_is_a_problem() {
     let cited = super::cited(&Top::new().loaded());
     let dropped = committed_names(&path)
         .into_iter()
-        .find(|test| cited.contains(test))
+        .find(|test| cited.contains(&Text::from(test.as_str())))
         .expect("a cited net_unit test");
     scratch.edit("scripts/test-inventory.json", |inventory| {
         if let Value::Array(tests) = at_mut(inventory, &path) {
@@ -900,6 +985,42 @@ fn a_registry_id_with_a_lone_surrogate_is_a_problem_of_the_causes() {
         found.iter().any(|problem| problem.contains("\\udc80")),
         "{found:?}"
     );
+}
+
+#[test]
+fn a_socket_at_a_tracked_path_is_read_as_no_file() {
+    let scratch = Scratch::new("selector-measure-socket");
+    let held = scratch.0.join("held.md");
+    fs::write(&held, ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat()).expect("the file is written");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        for (variable, _) in std::env::vars_os() {
+            if variable.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(variable);
+            }
+        }
+        let status = command
+            .arg("-C")
+            .arg(&scratch.0)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "--", "held.md"]);
+    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["held.md"]);
+    fs::remove_file(&held).expect("the file goes");
+    let _socket = std::os::unix::net::UnixListener::bind(&held).expect("the socket is bound");
+    assert_eq!(super::regular_bytes(&held).expect("read"), None);
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]

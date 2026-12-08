@@ -32,7 +32,9 @@ use std::path::Path;
 use super::input::read;
 use super::lane::{selection_of, unbuilt};
 use super::pattern::Pattern;
-use super::registry::{Key, MAX_REGISTRY_DEPTH, Registry, depth, load_registry, revision_like};
+#[cfg(doc)]
+use super::registry::load_registry;
+use super::registry::{Key, MAX_REGISTRY_DEPTH, Registry, depth, registry_through, revision_like};
 use super::summaries::{Error, INVENTORY_MISMATCH, Refusal, TOOL_FAILURE};
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
@@ -1248,7 +1250,7 @@ pub(super) fn declared_with_registry(
     let Some(baseline) = baseline.to_str() else {
         return Err(unread("the inventory's baseline", "a revision", None));
     };
-    let rows = load_registry(registry, baseline)?;
+    let rows = registry_through(registry, baseline, reader)?;
     let records = parsed(catalog, "catalog", reader)?;
     Ok(Documents {
         declared: declare(&document, &rows, &records)?,
