@@ -1,14 +1,15 @@
 //! A census judgment reads each surface of the census over one store and gives its refusals, its
 //! dispositions and the needs-kernel obligations it reports.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::scan::boundary;
 use super::serialized::Refusals;
+use super::words::entry_repr;
 use super::{End, Store, View, flat};
 use crate::classes::{SPACE, WORD, bounded_iter, compiled};
 use crate::json::{Object, Value};
-use crate::python::{iterated, repr, same, str_of, truthy};
+use crate::python::{iterated, same, str_of, truthy};
 use crate::rust_text::code;
 use crate::text::{Text, text};
 
@@ -95,6 +96,7 @@ impl Values {
 
 pub struct Census {
     records: Vec<(Value, Value, Values)>,
+    by_text: HashMap<Text, usize>,
     tests: Values,
 }
 
@@ -140,6 +142,7 @@ impl Census {
         let records = iterated(member(catalog, "records")?).ok_or(End::Catalog)?;
         let mut census = Census {
             records: Vec::new(),
+            by_text: HashMap::new(),
             tests: Values::default(),
         };
         for record in records.iter() {
@@ -161,12 +164,17 @@ impl Census {
             {
                 runs.insert(member(control, "test")?)?;
             }
-            match census.records.iter_mut().find(|(i, _, _)| same(i, id)) {
-                Some(entry) => {
-                    entry.1 = job;
-                    entry.2 = runs;
+            match census.position(id) {
+                Some(at) => {
+                    census.records[at].1 = job;
+                    census.records[at].2 = runs;
                 }
-                None => census.records.push((id.clone(), job, runs)),
+                None => {
+                    if let Value::String(text) = id {
+                        census.by_text.insert(text.clone(), census.records.len());
+                    }
+                    census.records.push((id.clone(), job, runs));
+                }
             }
         }
         inventory_tests(inventory, &mut census.tests)?;
@@ -181,11 +189,18 @@ impl Census {
         Ok(census)
     }
 
+    fn position(&self, id: &Value) -> Option<usize> {
+        match id {
+            Value::String(text) => self.by_text.get(text).copied(),
+            _ => self.records.iter().position(|(i, _, _)| same(i, id)),
+        }
+    }
+
     fn record(&self, check: &Value) -> Result<Option<&(Value, Value, Values)>, End> {
         if matches!(check, Value::Array(_) | Value::Object(_)) {
             return Err(End::Unhashable);
         }
-        Ok(self.records.iter().find(|(id, _, _)| same(id, check)))
+        Ok(self.position(check).map(|at| &self.records[at]))
     }
 
     fn resolves(&self, check: &Value) -> Result<bool, End> {
@@ -232,8 +247,11 @@ impl Census {
             }
         }
         for (site, name) in surfaces.iter().zip(named) {
-            let known = matches!(&name, Value::String(s) if SURFACES.iter().any(|k| s == k));
-            if !known {
+            let known = match &name {
+                Value::String(s) if SURFACES.iter().any(|k| s == k) => Some(s.clone()),
+                _ => None,
+            };
+            let Some(known) = known else {
                 judgment.refuse(
                     "unknown-surface",
                     name,
@@ -244,11 +262,11 @@ impl Census {
                     ),
                 );
                 continue;
-            }
+            };
             let Value::Object(site) = site else {
                 unreachable!("a known surface name stands in an object")
             };
-            if judgment.dispositions.iter().any(|(n, _)| same(n, &name)) {
+            if judgment.dispositions.iter().any(|(n, _)| n == &known) {
                 judgment.refuse(
                     "duplicate-surface",
                     name,
@@ -257,9 +275,11 @@ impl Census {
                 continue;
             }
             let disposition = site.get("disposition").cloned().unwrap_or(Value::Null);
-            judgment.dispositions.push((name.clone(), disposition));
+            judgment.dispositions.push((known.clone(), disposition));
             let mut out = Refusals::new();
-            let reported = self.judge_site(store, site, &mut out, witness)?;
+            let reported = self
+                .judge_site(store, site, &mut out, witness)
+                .map_err(|end| End::Surface(known, Box::new(end)))?;
             for (code, reason) in out {
                 judgment.refuse(code, name.clone(), reason);
             }
@@ -314,7 +334,7 @@ impl Census {
         if store.text(&path)?.is_none() {
             out.push((
                 "missing-source",
-                text!("path ", repr(&path), " names no source file"),
+                text!("path ", entry_repr(&path), " names no source file"),
             ));
             return Ok(None);
         }
@@ -336,7 +356,7 @@ impl Census {
             if !store.holds(&path, &op, View::Scanned)? {
                 out.push((
                     "missing-operation",
-                    text!(str_of(&path), " holds no ", repr(&op)),
+                    text!(str_of(&path), " holds no ", entry_repr(&op)),
                 ));
             }
         }
@@ -371,7 +391,7 @@ impl Census {
                         "writer ",
                         str_of(writer.get("fn").expect("a named writer")),
                         " cites ",
-                        repr(&evidence),
+                        entry_repr(&evidence),
                         ", which ",
                         str_of(&place),
                         " does not hold"
@@ -412,7 +432,7 @@ impl Census {
                 "unknown-disposition",
                 text!(
                     "disposition ",
-                    repr(disposition.unwrap_or(&Value::Null)),
+                    entry_repr(disposition.unwrap_or(&Value::Null)),
                     " is not one of ['covered', 'serialized', 'needs-kernel']"
                 ),
             ));
@@ -490,7 +510,7 @@ impl Census {
                 "irrelevant-witness",
                 text!(
                     "the witness check ",
-                    repr(&check),
+                    entry_repr(&check),
                     " is not among the surface's checks"
                 ),
             ));
@@ -511,7 +531,7 @@ impl Census {
             None => {
                 out.push((
                     "irrelevant-witness",
-                    text!(str_of(&check), " runs no test ", repr(&test)),
+                    text!(str_of(&check), " runs no test ", entry_repr(&test)),
                 ));
                 return Ok(());
             }
@@ -545,7 +565,7 @@ impl Census {
                 text!(
                     str_of(&test),
                     " asserts no ",
-                    repr(observes.unwrap_or(&Value::Null))
+                    entry_repr(observes.unwrap_or(&Value::Null))
                 ),
             ));
             return Ok(());
@@ -585,14 +605,20 @@ fn names(site: &Object) -> Result<Vec<String>, End> {
         if let Value::Object(w) = writer
             && let Some(Value::String(f)) = w.get("fn")
         {
-            let f = f.to_str().ok_or(End::NameEncoding)?;
-            names.push(f.rsplit("::").next().unwrap_or(f).to_owned());
+            let bytes = f.as_bytes();
+            let last = bytes
+                .windows(2)
+                .rposition(|pair| pair == b"::")
+                .map_or(bytes, |at| &bytes[at + 2..]);
+            if let Ok(last) = std::str::from_utf8(last) {
+                names.push(last.to_owned());
+            }
         }
     }
     let operations = iterated(site.get("operations").unwrap_or(&empty)).ok_or(End::Listed)?;
     for operation in operations.iter() {
         let shown = str_of(operation);
-        let shown = shown.to_str().ok_or(End::NameEncoding)?.to_owned();
+        let shown = String::from_utf8_lossy(shown.as_bytes()).into_owned();
         names.extend(
             OPERATION_NAME
                 .captures_iter(&shown)
@@ -641,7 +667,7 @@ fn whole_assertion(text: &str) -> bool {
 #[derive(Default)]
 pub struct Judgment {
     pub refusals: Vec<Value>,
-    pub dispositions: Vec<(Value, Value)>,
+    pub dispositions: Vec<(Text, Value)>,
     pub reported: Vec<Value>,
 }
 

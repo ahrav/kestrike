@@ -164,9 +164,9 @@ impl Store {
         let Value::String(accessor) = accessor else {
             return Err(End::Via);
         };
-        let access = accessor.to_str().ok_or(End::NameEncoding)?.to_owned();
         let (mut reached, mut seen) = (false, HashSet::new());
         for (target, target_header) in self.accessors(accessor)? {
+            let access = accessor.to_str().ok_or(End::NameEncoding)?.to_owned();
             let files = self.visible(&target, &target_header)?;
             let starts = first_bytes(&[&access]);
             let found = self.sites(
@@ -359,14 +359,7 @@ fn loads(body: &str, end: usize) -> bool {
 }
 
 fn calls_self(body: &str) -> bool {
-    let mut at = 0;
-    while let Some(found) = SELF_CALL.find_at(body, at) {
-        if !word_before(body, found.start()) {
-            return true;
-        }
-        at = super::scan::next_char(body, found.start());
-    }
-    false
+    crate::classes::captures_bounded(&SELF_CALL, body, 0).is_some()
 }
 
 static SELF_CALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {

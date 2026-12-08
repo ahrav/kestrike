@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 use super::command;
-use crate::classify_atomics::test_support::top;
+use crate::classify_atomics::test_support::{member, top};
 use crate::json::{self, Value};
 
 struct Broken;
@@ -25,13 +25,6 @@ fn ran(args: &[&str]) -> (u8, String, String) {
         String::from_utf8(out).unwrap(),
         String::from_utf8(err).unwrap(),
     )
-}
-
-fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
-    let Value::Object(o) = value else {
-        panic!("an object")
-    };
-    o.get(key).unwrap()
 }
 
 #[test]
@@ -134,4 +127,36 @@ fn a_failed_write_returns_120() {
     let mut out = Vec::new();
     assert_eq!(command(&top(), &[], &mut out, &mut Broken), 120);
     assert!(out.is_empty());
+}
+
+#[test]
+fn a_path_option_reads_as_its_pure_form_and_reports_the_census_obligations() {
+    let census = top().join("verification/atomics/census.json");
+    let plain = census.to_str().unwrap().to_owned();
+    let (code, out, err) = ran(&["check", "--census", &plain]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    for spelled in [format!("{plain}/"), format!("{plain}/.")] {
+        assert_eq!(
+            ran(&["check", "--census", &spelled]),
+            (0, out.clone(), String::new())
+        );
+    }
+    let document = json::parse(&out).unwrap();
+    let committed = json::parse(&std::fs::read_to_string(&census).unwrap()).unwrap();
+    let Value::Array(surfaces) = member(&committed, "surfaces") else {
+        panic!("surfaces")
+    };
+    let expected: Vec<Value> = surfaces
+        .iter()
+        .filter(|s| member(s, "disposition") == &Value::String("needs-kernel".into()))
+        .map(|s| {
+            let mut entry = crate::json::Object::new();
+            entry.insert("surface", member(s, "surface").clone());
+            for key in ["observation", "actor", "fault"] {
+                entry.insert(key, member(member(s, "obligation"), key).clone());
+            }
+            Value::Object(entry)
+        })
+        .collect();
+    assert_eq!(member(&document, "reported"), &Value::Array(expected));
 }

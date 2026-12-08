@@ -673,7 +673,7 @@ compiler_bound() {
 }
 
 workspace() {
-  local built record
+  local built record began status=0
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -686,8 +686,13 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
-  # The tool build has a separate four-minute deadline, so the one-minute census step times the check alone.
+  # The tool build has a separate four-minute deadline, so the one-minute census step holds the launcher's check
+  # of the built tool and the census check. The build's line in the lane's output matches `step`'s timing format.
+  began=$SECONDS
   deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+    || status=$?
+  echo "classify-atomics build took $((SECONDS - began)) s of its 4m deadline"
+  [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and

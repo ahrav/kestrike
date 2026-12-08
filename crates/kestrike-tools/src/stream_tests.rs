@@ -511,7 +511,7 @@ fn role_past_the_file_size_limit() {
 
 type Run = fn(&Path, &[OsString]) -> u8;
 
-/// The six commands whose `run` writes the process's descriptors 1 and 2, each under its program name.
+/// The commands whose `run` writes the process's descriptors 1 and 2, each under its program name.
 const COMMANDS: [(&str, Run); 7] = [
     ("acceptance", crate::acceptance::run),
     ("classify-atomics", crate::classify_atomics::run),

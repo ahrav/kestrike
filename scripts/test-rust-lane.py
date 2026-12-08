@@ -1860,6 +1860,11 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("- name: Evidence\n        if: always()", body)
         self.assertIn("if-no-files-found: error", body)
         self.assertNotIn("continue-on-error", body)
+        install = ('      - name: Pinned toolchain\n        if: {}\n        run: >-\n          exec timeout --kill-after=30s 5m\n'
+                   '          rustup toolchain install "$STABLE" --profile minimal\n      - name: Obligation receipt and credit\n        if: {}\n')
+        self.assertIn(install.format("always()", "always()"), body)
+        joined = "always() && steps.checkout.outcome == 'success'"
+        self.assertIn(install.format(joined, joined), jobs["quint"])
         needs = re.search(r"needs: \[([^\]]+)\]", jobs["rust-gate"])
         if needs is None:
             self.fail("rust-gate names no needs")
@@ -3288,9 +3293,9 @@ class LaneCancellation(unittest.TestCase):
         steps = [int(minutes) for _, minutes in named]
         listings = [int(m) for m in re.findall(r"LIST=\(deadline (\d+)m ", lane)]
         judged = [int(m) for m in re.findall(r"judge (\d+)m --cfg ordinary", lane)]
-        built_tool = [int(m) for m in re.findall(r"\n  deadline (\d+)m bash scripts/tool\.sh classify-atomics --help ", lane)]
-        self.assertEqual((len(listings), len(judged), len(built_tool)), (1, 1, 1), lane)
-        nested = [*steps, *listings, *listings, *judged, *built_tool]
+        tool_build_minutes = [int(m) for m in re.findall(r"\n  deadline (\d+)m bash scripts/tool\.sh classify-atomics --help ", lane)]
+        self.assertEqual((len(listings), len(judged), len(tool_build_minutes)), (1, 1, 1), lane)
+        nested = [*steps, *listings, *listings, *judged, *tool_build_minutes]
         self.assertEqual([name for name, _ in named],
                          ["fmt", "check", "clippy", "build-worker", "build-net", "build-failover", "build-library", "build", "census", "contract"],
                          nested)
@@ -4422,7 +4427,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertLessEqual(int(limit.group(1)) + int(second.group(1)), 90,
                              "the lane's two bounds in seconds stay inside the workspace step's margin")
         self.assertIn("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n", lane)
-        self.assertRegex(lane, r"\n  step census [^\n]*\n  peak_bound\n")
+        self.assertRegex(lane, r"\n  step census deadline 1m bash scripts/tool\.sh classify-atomics check\n  peak_bound\n")
         self.assertRegex(script, r"\nLIBRARY_PEAK_MIB=\d+\n")
         bound = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
         self.assertRegex(script, r"\nUNIT_TEST_PROCESSES=\('kestrike-\[0-9a-f\]\+' 'net_unit-\[0-9a-f\]\+' "

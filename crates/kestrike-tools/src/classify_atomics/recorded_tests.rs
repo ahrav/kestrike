@@ -1,6 +1,6 @@
 //! Each tree shares one store across its recorded calls, so later calls observe the paths earlier calls read.
 
-use super::test_support::{list, member, record, string, val, write_tree};
+use super::test_support::{list, member, record, string, top, val, write_tree};
 use super::{End, Span, Store, enclosing_fns, flat, innermost};
 use crate::{json::Value, paths::tests::Scratch, python, text::Text};
 use std::fs::DirBuilder;
@@ -436,5 +436,16 @@ fn the_scanned_text_blanks_each_literal_and_comment_whole_and_keeps_the_code_aro
 }
 #[test]
 fn recorded_rules_name_the_blobs_in_the_checkout() {
-    record();
+    let record = record();
+    let meta = member(&record, "recorded");
+    let bytes = std::fs::read(top().join("scripts/judge-rc11.py")).unwrap();
+    assert_eq!(
+        crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
+        string(member(meta, "helper_blob"))
+    );
+    let blob = string(member(meta, "blob"));
+    assert!(
+        blob.len() == 40 && blob.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{blob}"
+    );
 }

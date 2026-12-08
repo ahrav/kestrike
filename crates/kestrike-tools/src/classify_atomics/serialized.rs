@@ -3,11 +3,12 @@
 
 use super::scan::{boundary, loose, next_char, search, skip_space, space, word_before, write_call};
 use super::sites::{Caller, Site};
+use super::words::entry_repr;
 use super::{End, Span, Store};
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::json::{Object, Value};
 use crate::production_text::closing;
-use crate::python::{iterated, repr, same, str_of, truthy};
+use crate::python::{iterated, same, str_of, truthy};
 use crate::rust_text::{ahead, back};
 use crate::text::{Text, text};
 
@@ -201,24 +202,13 @@ static GUARD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
 });
 
 fn guard_name(text: &str) -> Option<String> {
-    let mut at = 0;
-    while let Some(found) = GUARD.captures_at(text, at) {
-        let whole = found.get_match();
-        if !word_before(text, whole.start()) {
-            return Some(found[1].to_owned());
-        }
-        at = next_char(text, whole.start());
-    }
-    None
+    crate::classes::captures_bounded(&GUARD, text, 0).map(|found| found[1].to_owned())
 }
 
-fn struct_named<'a>(scanned: &str, offset: usize, structs: &'a [String]) -> Option<&'a str> {
-    structs
-        .iter()
-        .find(|name| {
-            scanned[offset..].starts_with(name.as_str()) && boundary(scanned, offset + name.len())
-        })
-        .map(String::as_str)
+fn struct_named(scanned: &str, offset: usize, structs: &[String]) -> bool {
+    structs.iter().any(|name| {
+        scanned[offset..].starts_with(name.as_str()) && boundary(scanned, offset + name.len())
+    })
 }
 
 fn type_position(window: &str) -> bool {
@@ -349,7 +339,7 @@ impl Foreign {
         [&self.path, &self.func, &self.word, &self.receiver]
     }
     fn tuple(&self) -> String {
-        let parts: Vec<String> = self.members().iter().map(|v| repr(v)).collect();
+        let parts: Vec<String> = self.members().iter().map(|v| entry_repr(v)).collect();
         format!("({})", parts.join(", "))
     }
 }
@@ -463,9 +453,31 @@ impl Store {
             _ => None,
         };
         let lock_text = match exclusion.and_then(|e| e.get("text")) {
-            Some(Value::String(t)) => t.to_str().map(str::to_owned),
+            Some(Value::String(t)) => Some(t),
             _ => None,
         };
+        let shown = |t: &Text| String::from_utf8_lossy(t.as_bytes()).into_owned();
+        if let Some(t) = lock_text.filter(|t| t.to_str().is_none()) {
+            let text = shown(t);
+            let apart = !crate::text::strip_str(&text).is_empty()
+                && !operations
+                    .iter()
+                    .any(|op| super::flat(&text).contains(&super::flat(&shown(op))));
+            if apart {
+                let fn_name = exclusion
+                    .and_then(|e| e.get("fn"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let place = exclusion
+                    .and_then(|e| e.get("path"))
+                    .unwrap_or(path)
+                    .clone();
+                self.code(&place)?;
+                out.push(lock_refusal(&fn_name, &place));
+                return Ok(());
+            }
+        }
+        let lock_text = lock_text.and_then(|t| t.to_str().map(str::to_owned));
         let Some(lock_text) = lock_text.filter(|t| {
             !crate::text::strip_str(t).is_empty()
                 && !operations.iter().any(|op| {
@@ -489,7 +501,6 @@ impl Store {
             }),
             None => None,
         };
-        let readable = self.code(&place)?.is_some();
         let span = match &found {
             Some(lock) => super::innermost(self.spans(&place)?, lock.start).cloned(),
             None => None,
@@ -498,13 +509,15 @@ impl Store {
         let locks = ["try_lock(", ".lock("]
             .iter()
             .any(|k| lock_text.contains(k));
-        let (Some(guard), Some(lock), true, Some(span), true) =
-            (guard.filter(|g| g != "_"), found, readable, span, locks)
+        let (Some(guard), Some(lock), Some(span), true) =
+            (guard.filter(|g| g != "_"), found, span, locks)
         else {
-            return self.refuse_lock(&fn_name, &place, out);
+            out.push(lock_refusal(&fn_name, &place));
+            return Ok(());
         };
         if !same_text(&fn_name, &Text::from(span.name.as_str())) {
-            return self.refuse_lock(&fn_name, &place, out);
+            out.push(lock_refusal(&fn_name, &place));
+            return Ok(());
         }
         let source = self
             .code(&place)?
@@ -579,14 +592,13 @@ impl Store {
             _ => None,
         };
         let statics: Vec<Text> = words.iter().filter_map(|w| member(w, "static")).collect();
-        let structs: Vec<String> = words
+        let declared: Vec<Text> = words.iter().filter_map(|w| member(w, "struct")).collect();
+        let named: Vec<String> = declared
             .iter()
-            .filter_map(|w| member(w, "struct"))
-            .map(|s| s.to_str().map(str::to_owned).ok_or(End::NameEncoding))
-            .collect::<Result<_, _>>()?;
-        let named = structs.clone();
-        let structs = if structs.len() > 1 || structs.iter().any(|s| !s.is_empty()) {
-            structs
+            .filter_map(|s| s.to_str().map(str::to_owned))
+            .collect();
+        let structs = if declared.len() > 1 || declared.iter().any(|s| !s.is_empty()) {
+            named.clone()
         } else {
             Vec::new()
         };
@@ -613,14 +625,10 @@ impl Store {
             )?;
             for found in sites {
                 let key = Value::String(found.file.clone());
-                let original = self
-                    .load(&key)?
-                    .expect("a scanned site's source")
-                    .original
-                    .clone();
-                let scanned = self.scanned(&key)?;
-                if struct_named(scanned, found.offset, &structs).is_some()
-                    && type_position(&scanned[back(&original, found.offset, 40)..found.offset])
+                let source = self.load(&key)?.expect("a scanned site's source");
+                let (original, scanned) = (source.original.as_str(), source.analysis.scanned());
+                if struct_named(scanned, found.offset, &structs)
+                    && type_position(&scanned[back(original, found.offset, 40)..found.offset])
                 {
                     continue;
                 }
@@ -633,7 +641,7 @@ impl Store {
                         }
                         && same_text(&f.word, field)
                         && matches!(&f.receiver, Value::String(r)
-                            if r.to_str().is_some_and(|r| receives(scanned, &original, found.offset, r, &name)))
+                            if r.to_str().is_some_and(|r| receives(scanned, original, found.offset, r, &name)))
                 });
                 if let Some(index) = fits {
                     used[index] = true;
@@ -673,6 +681,15 @@ impl Store {
         }
         for operation in operations {
             let Some(op) = operation.to_str() else {
+                if super::scan::calls_write(&String::from_utf8_lossy(operation.as_bytes())) {
+                    out.push((
+                        "uncovered-operation",
+                        text!(
+                            entry_repr(&Value::String(operation.clone())),
+                            " writes no word the census reads from its declarations"
+                        ),
+                    ));
+                }
                 continue;
             };
             if !super::scan::calls_write(op) {
@@ -688,7 +705,7 @@ impl Store {
                 out.push((
                     "uncovered-operation",
                     text!(
-                        repr(&Value::String(operation.clone())),
+                        entry_repr(&Value::String(operation.clone())),
                         " writes no word the census reads from its declarations"
                     ),
                 ));
@@ -732,7 +749,11 @@ impl Store {
             .filter(|((p, n), _)| !active.iter().any(|(ap, an)| same(ap, p) && an == n))
             .map(|((p, n), _)| {
                 (
-                    format!("({}, {})", repr(p), repr(&Value::String(n.clone()))),
+                    format!(
+                        "({}, {})",
+                        entry_repr(p),
+                        entry_repr(&Value::String(n.clone()))
+                    ),
                     p,
                     n,
                 )
@@ -753,25 +774,6 @@ impl Store {
         }
         Ok(())
     }
-
-    fn refuse_lock(
-        &mut self,
-        fn_name: &Value,
-        place: &Value,
-        out: &mut Refusals,
-    ) -> Result<(), End> {
-        out.push((
-            "inferred-thread-count",
-            text!(
-                "the exclusion must take a lock into a named guard inside fn ",
-                repr(fn_name),
-                " of ",
-                str_of(place),
-                "; a counter's purpose, its own write or a lock elsewhere admits no writer count"
-            ),
-        ));
-        Ok(())
-    }
 }
 
 fn unguarded(site: &Site, name: &Text) -> (&'static str, Text) {
@@ -784,6 +786,19 @@ fn unguarded(site: &Site, name: &Text) -> (&'static str, Text) {
             ", reaches ",
             name,
             " outside the guarded writers"
+        ),
+    )
+}
+
+fn lock_refusal(fn_name: &Value, place: &Value) -> (&'static str, Text) {
+    (
+        "inferred-thread-count",
+        text!(
+            "the exclusion must take a lock into a named guard inside fn ",
+            entry_repr(fn_name),
+            " of ",
+            str_of(place),
+            "; a counter's purpose, its own write or a lock elsewhere admits no writer count"
         ),
     )
 }

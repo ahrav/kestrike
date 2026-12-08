@@ -117,7 +117,8 @@ jobs:
       # The lane test
       # test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace
       # runs the pinned stable's Cargo, and skips where that toolchain is not
-      # installed.
+      # installed. The lane cases that start a credit build the census tool
+      # once before their first credit. The build fails if `$STABLE` is missing.
       - name: Pinned toolchain
         run: >-
           exec timeout --kill-after=30s 5m

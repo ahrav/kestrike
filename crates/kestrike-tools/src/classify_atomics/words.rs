@@ -28,7 +28,7 @@ static FIELD: LazyLock<Regex> =
 // A refusal escapes code points outside the assigned set of Unicode 13.0.
 static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| compiled(r"[\P{age:13.0}\p{Cn}]"));
 
-fn entry_repr(word: &Value) -> String {
+pub(super) fn entry_repr(word: &Value) -> String {
     UNASSIGNED
         .replace_all(&repr(word), |c: &regex::Captures| {
             let code = u32::from(c[0].chars().next().expect("one code point"));
@@ -136,6 +136,9 @@ fn struct_fields(source: &str, name: &Text) -> Option<Vec<(Text, String)>> {
 
 impl Store {
     /// Word entries must come from a depth-bounded census: refusal formatting recurses once per level. The sink receives each refusal before the next entry.
+    /// A struct field that a `pub` or `pub(super)` static of its name already holds grows that static's list
+    /// in place: every holder in `fields` and in the store's glob cache that shares the list takes the grown
+    /// one, so a later `globbed` of that glob returns it too, while lists returned earlier keep their files.
     pub fn atomics(
         &mut self,
         words: &[Value],

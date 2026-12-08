@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use super::command::witness;
-use super::test_support::top;
+use super::test_support::{top, val as text};
 use super::{Census, Judgment, Store};
 use crate::json::{self, Value};
 use crate::production_text::Analysis;
@@ -80,7 +80,9 @@ fn judged_by(
         );
     }
     if edits.is_empty() {
-        READ.lock().unwrap().extend(store.sources());
+        let mut read = READ.lock().unwrap();
+        let fresh = store.sources(|name| read.contains_key(name));
+        read.extend(fresh);
     }
     judgment
 }
@@ -106,10 +108,6 @@ fn set(rows: &[(&str, &str)]) -> BTreeSet<(String, Option<String>)> {
     rows.iter()
         .map(|(c, s)| ((*c).to_owned(), Some((*s).to_owned())))
         .collect()
-}
-
-fn text(s: &str) -> Value {
-    Value::String(Text::from(s))
 }
 
 fn parsed(s: &str) -> Value {
@@ -166,12 +164,14 @@ fn push(site: &mut crate::json::Object, key: &str, value: Value) {
 fn the_committed_census_gives_every_surface_one_disposition() {
     let judgment = judged(&CENSUS, &[]);
     assert_eq!(codes(&judgment), BTreeSet::new());
-    let names: Vec<Value> = judgment
+    let mut names: Vec<String> = judgment
         .dispositions
         .iter()
-        .map(|(n, _)| n.clone())
+        .map(|(n, _)| n.to_string())
         .collect();
-    let all: Vec<Value> = super::SURFACES.iter().map(|s| text(s)).collect();
+    names.sort();
+    let mut all: Vec<String> = super::SURFACES.iter().map(|s| (*s).to_owned()).collect();
+    all.sort();
     assert_eq!(names, all);
     let reported: Vec<Value> = judgment
         .reported
@@ -181,7 +181,22 @@ fn the_committed_census_gives_every_surface_one_disposition() {
             _ => panic!("a reported object"),
         })
         .collect();
-    assert_eq!(reported, vec![text("native/registration issuance counter")]);
+    let Value::Object(census) = &*CENSUS else {
+        panic!("a census")
+    };
+    let Some(Value::Array(surfaces)) = census.get("surfaces") else {
+        panic!("surfaces")
+    };
+    let needs: Vec<Value> = surfaces
+        .iter()
+        .filter_map(|s| match s {
+            Value::Object(s) if s.get("disposition") == Some(&text("needs-kernel")) => {
+                s.get("surface").cloned()
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reported, needs);
 }
 
 #[test]
@@ -733,17 +748,6 @@ fn planted_writes_and_calls_outside_the_guarded_writers_refuse() {
             )],
             vec![("unguarded-caller", EVICT)],
         ),
-        (
-            CLOSING,
-            vec![at(
-                "closing.rs",
-                &[(
-                    "self.status(budget, report)?;",
-                    "status_of(budget, report)?;",
-                )],
-            )],
-            vec![("unreached-writer", CLOSING)],
-        ),
     ];
     for form in [
         "unsafe { mark.slot.as_ptr().write(0) }",
@@ -761,6 +765,13 @@ fn planted_writes_and_calls_outside_the_guarded_writers_refuse() {
         ));
     }
     judged_rows(rows);
+    let closing = format!("{STORAGE}closing.rs");
+    let pairs = [(
+        "self.status(budget, report)?;",
+        "status_of(budget, report)?;",
+    )];
+    let found = codes(&judged(&CENSUS, &[(&closing, &pairs)]));
+    assert_eq!(found, set(&[("unreached-writer", CLOSING)]));
 }
 
 #[test]
@@ -1070,5 +1081,74 @@ fn sites_parse_function_spans_only_for_body_matches() {
     assert_eq!(
         store.sites(&none, None, &missing, None),
         Err(super::End::SiteSource(missing[0].clone()))
+    );
+}
+
+#[test]
+fn writer_evidence_only_test_code_holds_refuses() {
+    for (name, evidence) in [
+        (
+            "storage/cache one-shot cutoff",
+            "fn close(flag: &AtomicBool) {",
+        ),
+        (
+            "native/ena callback flag",
+            "pub(crate) fn request_reset(&self) {",
+        ),
+        ("bind/wc job dispenser", "jobs.pop()"),
+        ("storage/gate word", "self.0.store(value, order);"),
+    ] {
+        let census = planted(name, |s| first_writer(s).insert("evidence", text(evidence)));
+        assert_eq!(
+            codes(&judged(&census, &[])),
+            set(&[("unsupported-writer", name)]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_lone_surrogate_in_a_census_name_reads_as_text_no_source_holds() {
+    let surrogate = parsed(r#""\ud800::attempt""#);
+    let census = planted(ATTACH, |s| {
+        push(s, "operations", parsed(r#""self.\ud800.fetch_or(true)""#));
+        first_writer(s).insert("fn", surrogate.clone());
+    });
+    let found = codes(&judged(&census, &[]));
+    let expected = [
+        ("missing-operation", ATTACH),
+        ("irrelevant-witness", ATTACH),
+    ];
+    assert_eq!(found, set(&expected));
+    let census = planted(ATTACH, |s| {
+        witness_mut(s).insert("test", parsed(r#""\ud800""#))
+    });
+    assert_eq!(
+        codes(&judged(&census, &[])),
+        set(&[("irrelevant-witness", ATTACH)])
+    );
+    let census = planted(CLOSING, |s| {
+        let Some(Value::Object(e)) = s.get_mut("exclusion") else {
+            panic!("an exclusion")
+        };
+        e.insert("text", parsed(r#""let guard = \ud800.try_lock()""#));
+    });
+    assert_eq!(
+        codes(&judged(&census, &[])),
+        set(&[("inferred-thread-count", CLOSING)])
+    );
+}
+
+#[test]
+fn a_quoted_census_value_escapes_a_code_point_unassigned_in_unicode_13() {
+    let census = planted(ATTACH, |s| s.insert("path", parsed(r#""x\u0378""#)));
+    let judgment = judged(&census, &[]);
+    let Value::Object(refusal) = &judgment.refusals[0] else {
+        panic!("a refusal")
+    };
+    assert_eq!(judgment.refusals.len(), 1);
+    assert_eq!(
+        refusal.get("reason"),
+        Some(&text("path 'x\\u0378' names no source file"))
     );
 }

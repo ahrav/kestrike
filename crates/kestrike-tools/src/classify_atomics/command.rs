@@ -16,6 +16,7 @@ use super::judge::{Census, UNREAD_JOBS, Witness};
 use super::{End, Store};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::json::{self, Object, Value};
+use crate::paths::pure_bytes;
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
@@ -82,8 +83,15 @@ pub fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn
         }
     };
     let input = |name: &str, default: &str| match values.get(name) {
-        Some(given) => PathBuf::from(given),
-        None => top.join(default),
+        Some(given) => (
+            PathBuf::from(OsStr::from_bytes(&pure_bytes(given.as_bytes()))),
+            Text::from_os(given),
+        ),
+        None => {
+            let path = top.join(default);
+            let shown = Text::from_os(path.as_os_str());
+            (path, shown)
+        }
     };
     let paths = [
         input("--census", "verification/atomics/census.json"),
@@ -91,8 +99,8 @@ pub fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn
         input("--inventory", "scripts/test-inventory.json"),
     ];
     let mut read = Vec::new();
-    for path in &paths {
-        match read_json(path) {
+    for (path, shown) in &paths {
+        match read_json(path, shown) {
             Ok(value) => read.push(value),
             Err(error) => {
                 let mut line = Object::new();
@@ -106,7 +114,7 @@ pub fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn
     match judged(top, &read[0], &read[1], &read[2]) {
         Ok((text, refused)) => printed(out, err, text.as_bytes(), u8::from(refused)),
         Err(end) => {
-            let line = format!("{TOOL}: {}\n", message(&end));
+            let line = format!("{TOOL}: {end}\n");
             written(err, line.as_bytes()).map_or(STREAM_FAILED, |()| 1)
         }
     }
@@ -126,9 +134,6 @@ fn judged(
     let credited = !refused && judgment.reported.is_empty();
     let mut dispositions = Object::new();
     for (name, disposition) in judgment.dispositions {
-        let Value::String(name) = name else {
-            unreachable!("a disposition is keyed by a surface's name")
-        };
         dispositions.insert(name, disposition);
     }
     let mut document = Object::new();
@@ -153,14 +158,15 @@ pub(super) fn witness(top: &Path, test: &Value, job: Option<&Value>) -> Result<W
             crate::python::repr(test)
         )));
     };
-    let test = test.to_str().ok_or(End::NameEncoding)?;
+    let Some(test) = test.to_str() else {
+        return Ok(Witness::Text(String::new()));
+    };
     crate::control_text::control_text(top, test, OsStr::new("*"))
         .map(Witness::Text)
         .map_err(|error| End::Witness(error.to_string()))
 }
 
-fn read_json(path: &Path) -> Result<Value, Text> {
-    let shown = Text::from_os(path.as_os_str());
+fn read_json(path: &Path, shown: &Text) -> Result<Value, Text> {
     let bytes = std::fs::read(path).map_err(|e| crate::text::text!(shown, ": ", e.to_string()))?;
     let text =
         String::from_utf8(bytes).map_err(|e| crate::text::text!(shown, ": ", e.to_string()))?;
@@ -239,40 +245,6 @@ fn printed(out: &mut dyn Write, err: &mut dyn Write, bytes: &[u8], exit: u8) -> 
             let _ = written(err, line.as_bytes());
             STREAM_FAILED
         }
-    }
-}
-
-fn message(end: &End) -> String {
-    match end {
-        End::UnhashablePath => "a list or an object names a source path".to_owned(),
-        End::PathEncoding => "a source path holds a surrogate".to_owned(),
-        End::PathNul => "a source path holds a NUL".to_owned(),
-        End::SourceMemory => "a source read cannot reserve its memory".to_owned(),
-        End::SourceEncoding => "a source is no UTF-8 text".to_owned(),
-        End::MissingSpanSource => "the fn spans of an unreadable source are asked".to_owned(),
-        End::GlobEntry => "a list of paths holds an entry that is no text".to_owned(),
-        End::AbsoluteGlob => "a glob names an absolute path".to_owned(),
-        End::GlobPattern => "a glob holds an embedded ** or a descending range".to_owned(),
-        End::GlobIo { path, kind, errno } => format!(
-            "the glob cannot read {}: {kind:?}{}",
-            path.display(),
-            errno.map_or_else(String::new, |e| format!(" (errno {e})"))
-        ),
-        End::GlobDepth { entry, limit } => {
-            format!("the glob {} passes {limit} levels", entry.repr())
-        }
-        End::WordEntry => "a words entry is no object".to_owned(),
-        End::SiteSource(name) => format!("{} reads as no source", name.repr()),
-        End::NameEncoding => "a scanned name holds a surrogate".to_owned(),
-        End::Via => "a writer's via is no text".to_owned(),
-        End::Reads => "a surface's reads cannot be searched".to_owned(),
-        End::WriterPath => "a writer's path is a list or an object".to_owned(),
-        End::Foreign => "a surface's foreign entries cannot be read".to_owned(),
-        End::StaticName(name) => format!("the static name {} is no word", name.repr()),
-        End::Catalog => "the catalog's records cannot be read".to_owned(),
-        End::Unhashable => "a check or a witness test is a list or an object".to_owned(),
-        End::Listed => "a surface's operations or writers cannot be iterated".to_owned(),
-        End::Witness(error) => format!("the witness reader failed: {error}"),
     }
 }
 

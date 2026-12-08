@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -801,6 +802,7 @@ class VerifyReceipts(unittest.TestCase):
         self.assertIn("        run: |\n", self_checks)
         for command in ("bash scripts/tool.sh weaken-orderings check",):
             self.assertIn(f"\n          {command}\n", self_checks.split("        run: |\n", 1)[-1])
+        self.assertIn("\n          bash scripts/tool.sh classify-atomics --help\n          python3 scripts/run-receipt-selftests.py\n", self_checks)
         self.assertIn("python3 scripts/test-hardware-lane.py --ci", WORKFLOW)
         self.assertIn("fetch-depth: 0", WORKFLOW.split("  lane-script:")[0])
 
@@ -7258,7 +7260,10 @@ class CensusTool(unittest.TestCase):
                 self.assertEqual(census, [{"code": "census", "record": "storage/gate word", "reason": "dangling-check: r"}] if refusals else [])
                 self.assertEqual(seen["command"][:4], ["bash", str(ROOT / "scripts/tool.sh"), "classify-atomics", "check"])
                 self.assertEqual((seen["command"][4], seen["command"][6], seen["stdin"]), ("--catalog", "--inventory", subprocess.DEVNULL))
-                self.assertEqual(seen["inputs"], {"--catalog": {"records": CATALOG["records"][:1]}, "--inventory": {"tests": ["t"]}})
+                first = CATALOG["records"][0]
+                staged = {"id": first["id"], "job": first["job"], "tests": first["tests"], "controls": [{"test": c["test"]} for c in first["controls"]]}
+                self.assertIn("property", first)
+                self.assertEqual(seen["inputs"], {"--catalog": {"records": [staged]}, "--inventory": {"tests": ["t"]}})
 
     def test_every_other_end_of_the_tool_is_a_crash_with_its_line(self):
         shown = "bash scripts/tool.sh classify-atomics check"
@@ -7275,6 +7280,10 @@ class CensusTool(unittest.TestCase):
             ("exit 0 with a refusal", 0, refused, b"", f"{shown} exited 0: "),
             ("exit 1 without a refusal", 1, empty, b"", f"{shown} exited 1: "),
             ("a signal", -9, b"", b"", f"{shown} exited -9: "),
+            ("a document behind another exit", 3, empty, b"", f"{shown} exited 3: "),
+            ("a document behind a signal", -15, empty, b"", f"{shown} exited -15: "),
+            ("refusals that are no list", 0, json.dumps({"refusals": {}, "reported": []}).encode(), b"", f"{shown} exited 0: "),
+            ("no reported list", 0, json.dumps({"refusals": []}).encode(), b"", f"{shown} exited 0: "),
         )
         for label, code, stdout, stderr, message in cases:
             with self.subTest(label=label):
@@ -7284,6 +7293,36 @@ class CensusTool(unittest.TestCase):
                 self.assertEqual(sorted(seen["files"]), ["--catalog", "--inventory"])
         crash, seen = self.judged(0, fault=FileNotFoundError(2, "No such file or directory"))
         self.assertEqual(str(crash), f"{shown} cannot start: [Errno 2] No such file or directory")
+        with self.assertRaises(KeyError):
+            self.judged(0, fault=KeyError("not a crash"))
+
+    def test_a_sigterm_to_the_verifier_removes_the_staged_files_and_ends_it_by_the_signal(self):
+        """A verifier process whose start of the tool blocks takes a SIGTERM: it removes its private directory and
+        ends by the signal. The start is a stand-in that prints a line once both staged files exist and sleeps."""
+        with tempfile.TemporaryDirectory(prefix="census-term-") as scratch:
+            program = (
+                "import importlib.util, json, subprocess, sys, time\n"
+                f"spec = importlib.util.spec_from_file_location('verify_receipts', {str(SCRIPT)!r})\n"
+                "verify = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(verify)\n"
+                "def run(command, **kwargs):\n"
+                "    staged = [command[at + 1] for at, word in enumerate(command) if word in ('--catalog', '--inventory')]\n"
+                "    print(json.dumps(staged), flush=True)\n    time.sleep(120)\n"
+                "subprocess.run = run\n"
+                "verify.tool_document('classify-atomics', ['check'], {'catalog': {}, 'inventory': {}})\n")
+            child = subprocess.Popen([sys.executable, "-c", program], env={**os.environ, "TMPDIR": scratch},
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            try:
+                staged = json.loads(child.stdout.readline())
+                self.assertTrue(all(Path(path).is_file() for path in staged), staged)
+                child.send_signal(signal.SIGTERM)
+                self.assertEqual(child.wait(timeout=60), -signal.SIGTERM)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+                child.stdout.close()
+            self.assertEqual(os.listdir(scratch), [])
+            self.assertEqual(len(staged), 2)
 
 
 if __name__ == "__main__":

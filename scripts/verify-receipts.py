@@ -393,6 +393,7 @@ without a report.
 
 import argparse
 import collections
+import contextlib
 import hashlib
 import importlib.util
 import itertools
@@ -408,6 +409,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from functools import cache, partial
@@ -1242,7 +1244,8 @@ def census_judgment(catalog, inventory):
     """Return the atomic-site census's refusals against this catalog's shape-valid records and the inventory, each
     under the code `census`, and the needs-kernel obligations it reports, as the tool `classify-atomics` judges them.
     `admit` reports the malformed records."""
-    admitted = {**catalog, "records": [r for r in catalog.get("records", []) if check_shape(r) is None]}
+    admitted = {"records": [{"id": r["id"], "job": r["job"], "tests": r["tests"], "controls": [{"test": c["test"]} for c in r["controls"]]}
+                            for r in catalog.get("records", []) if check_shape(r) is None]}
     document = tool_document("classify-atomics", ["check"], {"catalog": admitted, "inventory": inventory})
     refusals = [{"code": "census", "record": r["surface"], "reason": f"{r['code']}: {r['reason']}"} for r in document["refusals"]]
     return refusals, document["reported"]
@@ -1254,23 +1257,25 @@ def tool_document(tool, words, inputs):
     member's value as JSON. The object holds the lists `refusals` and `reported`, and the tool exits 1 exactly where
     `refusals` holds an entry. Any other end raises `Crash` with the command and the tool's error: the error text of
     the document an exit 2 writes, else the last line of standard error. The directory and its files are removed
-    on every return and every raise."""
+    on every return and every raise; a SIGTERM or SIGHUP that reaches the main thread while the call runs stops
+    and reaps the child, removes the directory and then ends the process by that signal."""
     shown = " ".join(["bash scripts/tool.sh", tool, *words])
-    directory = tempfile.mkdtemp(prefix=f"{tool}-")
-    try:
-        arguments = []
-        for name, value in inputs.items():
-            path = os.path.join(directory, f"{name}.json")
-            with open(path, "x", encoding="utf-8") as file:
-                json.dump(value, file)
-            arguments += [f"--{name}", path]
-        command = ["bash", str(ROOT / "scripts/tool.sh"), tool, *words, *arguments]
+    with terminations_raised():
+        directory = tempfile.mkdtemp(prefix=f"{tool}-")
         try:
-            run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=False)
-        except OSError as error:
-            raise Crash(f"{shown} cannot start: {error}") from error
-    finally:
-        shutil.rmtree(directory, ignore_errors=True)
+            arguments = []
+            for name, value in inputs.items():
+                path = os.path.join(directory, f"{name}.json")
+                with open(path, "x", encoding="utf-8") as file:
+                    file.write(json.dumps(value))
+                arguments += [f"--{name}", path]
+            command = ["bash", str(ROOT / "scripts/tool.sh"), tool, *words, *arguments]
+            try:
+                run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+            except OSError as error:
+                raise Crash(f"{shown} cannot start: {error}") from error
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
     try:
         document = json.loads(run.stdout.decode("utf-8"))
     except ValueError:
@@ -1284,6 +1289,34 @@ def tool_document(tool, words, inputs):
     if run.returncode == 2 and isinstance(document, dict) and isinstance(document.get("error"), str):
         raise Crash(f"{shown} exited 2: {document['error']}")
     raise Crash(f"{shown} exited {run.returncode}: {last}")
+
+
+class Terminated(BaseException):
+    """A termination signal raised in the main thread; no handler of `LANE_FAULTS` catches it."""
+
+
+@contextlib.contextmanager
+def terminations_raised():
+    """Raise `Terminated` for a SIGTERM or SIGHUP inside the block, and behind the block's cleanup restore the
+    previous handlers and send the signal again, so the process ends with the status the signal gives. Off the main
+    thread, where no handler can be installed, the block runs under the dispositions it has."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def terminated(number, _frame):
+        raise Terminated(number)
+    previous = {number: signal.signal(number, terminated) for number in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    except Terminated as ending:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        signal.raise_signal(ending.args[0])
+        raise
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
 SOURCE_BYTES = 8 << 20
