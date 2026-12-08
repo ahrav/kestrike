@@ -46,8 +46,6 @@ impl fmt::Display for Failure {
 /// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
 /// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
 ///
-/// On Linux, lookup of a bare Quint name fails with `InvalidInput` before Quint starts if a
-/// nonfinal `PATH` entry is at least `PATH_MAX` bytes long, even after a runnable candidate.
 /// The Linux launcher skips a final `PATH` entry of at least `PATH_MAX` bytes.
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
