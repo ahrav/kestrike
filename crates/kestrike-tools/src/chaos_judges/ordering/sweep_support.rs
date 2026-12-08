@@ -1,5 +1,5 @@
-use super::super::core::evidence_support::{Run, merged, object};
-use super::super::core::{Evidence, row_digest};
+use crate::chaos_judges::core::evidence_support::{Run, merged, object};
+use crate::chaos_judges::core::{Evidence, row_digest};
 use crate::json::{Object, Text, Value};
 
 /// A scenario row that sweeps the two planted ordering controls `order-1` and `order-2`.
@@ -45,16 +45,33 @@ pub(crate) fn sweep_with(
     suspects: &str,
     next: [u64; 2],
 ) -> (Run, Evidence) {
+    sweep_of(&scenario(), [record, status, suspects], next, ("", "{}"))
+}
+
+/// `sweep_of` is [`sweep_with`] for the scenario row `row`, whose digest the run record names, with
+/// `files` as the record changes, the status changes and the suspect lines, and with `history.1`
+/// merged into the history line of the profile `history.0`.
+pub(crate) fn sweep_of(
+    row: &Object,
+    files: [&str; 3],
+    next: [u64; 2],
+    history: (&str, &str),
+) -> (Run, Evidence) {
+    let [record, status, suspects] = files;
     let run = Run::new("r-one");
     let status = merged(&merged(&run.status(), &object(STATUS)), &object(status));
-    let history = format!(
-        "{}{}",
-        run.history("order-1", next[0]),
-        run.history("order-2", next[1])
-    );
-    run.fill(&status, &history, suspects, r#"{"findings": []}"#);
+    let mut lines = String::new();
+    for (profile, next) in [("order-1", next[0]), ("order-2", next[1])] {
+        let mut line = object(&run.history(profile, next));
+        if profile == history.0 {
+            line = merged(&line, &object(history.1));
+        }
+        lines.push_str(&crate::json::line(&Value::Object(line)));
+        lines.push('\n');
+    }
+    run.fill(&status, &lines, suspects, r#"{"findings": []}"#);
     let mut record = merged(&merged(&run.record(), &object(RECORD)), &object(record));
-    let digest = Value::String(Text::from(row_digest(&scenario())));
+    let digest = Value::String(Text::from(row_digest(row)));
     record.insert("scenario_row", digest);
     let evidence = run.opened(&record);
     (run, evidence)
