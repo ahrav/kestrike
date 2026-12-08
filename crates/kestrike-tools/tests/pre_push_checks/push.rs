@@ -422,9 +422,23 @@ pub fn reconcile_line(tip: &str) -> String {
     )
 }
 
+pub const RECONCILE_PASSED: &str = "judge-verus: the trust inventory matches its sources\n";
+
 impl Run {
     pub fn reconciled(&self, tip: &str) -> bool {
-        self.stderr.contains(&reconcile_line(tip))
+        let announced = self.stderr.contains(&reconcile_line(tip));
+        if !announced || !cfg!(target_os = "linux") {
+            return announced;
+        }
+        let both = format!("{}{}", self.stdout, self.stderr);
+        let starts = self
+            .stderr
+            .lines()
+            .filter(|line| line.ends_with(": bash scripts/tool.sh judge-verus reconcile"))
+            .filter(|line| !line.contains(RECONCILE_FAILED))
+            .count();
+        let passed = both.matches(RECONCILE_PASSED).count();
+        passed == starts || (passed + 1 == starts && both.contains(RECONCILE_FAILED))
     }
 }
 

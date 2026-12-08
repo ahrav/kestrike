@@ -6,7 +6,8 @@
 use std::fs;
 
 use super::push::{
-    BINARY, Fixture, RECONCILE_FAILED, STUB, VERUS_SOURCE, ZERO, finished, spawn_with_input, top,
+    BINARY, Fixture, RECONCILE_FAILED, RECONCILE_PASSED, STUB, VERUS_SOURCE, ZERO, finished,
+    spawn_with_input, top,
 };
 
 fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
@@ -155,7 +156,18 @@ fn a_non_ascii_verus_source_selects_reconciliation_under_a_non_utf8_locale() {
         ),
         (source, "v\n"),
     ]);
-    let head = fx.commit(&[(source, "edited\n")]);
+    let edited = "68f01b289aedcf28e96fce1f9444365e83b9bfc7e1bf32df20f1f15966835316";
+    let inventory = fs::read_to_string(fx.repo.join("verification/verus/inventory.json"))
+        .expect("the inventory reads")
+        .replace(
+            &format!("\"{source}\": \"{digest}\""),
+            &format!("\"{source}\": \"{edited}\""),
+        );
+    let matching = fx.commit(&[
+        ("verification/verus/inventory.json", &inventory),
+        (source, "edited\n"),
+    ]);
+    let head = fx.commit(&[(source, "stale\n")]);
     let installed = std::process::Command::new("locale")
         .arg("-a")
         .output()
@@ -167,7 +179,13 @@ fn a_non_ascii_verus_source_selects_reconciliation_under_a_non_utf8_locale() {
     for locale in std::iter::once("C").chain(latin) {
         fx.clear();
         fx.set("LC_ALL", locale);
-        let run = fx.push(&[(&head, &base)]);
+        let run = fx.push(&[(&matching, &base)]);
+        assert_eq!(run.code, Some(0), "{locale}: {}", run.stderr);
+        assert!(run.reconciled(&matching), "{locale}: {}", run.stderr);
+        let passed = format!("{}{}", run.stdout, run.stderr);
+        assert!(passed.contains(RECONCILE_PASSED), "{locale}: {passed}");
+        fx.clear();
+        let run = fx.push(&[(&head, &matching)]);
         assert_eq!(run.code, Some(1), "{locale}: {}", run.stderr);
         assert!(fx.ran().is_empty(), "{locale}: {:?}", fx.ran());
         assert!(run.reconciled(&head), "{locale}: {}", run.stderr);

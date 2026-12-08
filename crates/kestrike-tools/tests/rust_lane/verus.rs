@@ -230,12 +230,8 @@ fn the_verus_lane_stops_before_running_a_refused_or_empty_command() {
     assert_ne!(step.code, Some(0));
     let identities = verus.lane.read("identities");
     assert_eq!(identities.lines().count(), 2, "{}", verus.failure());
-    assert!(
-        identities
-            .lines()
-            .all(|line| !line.contains("verus-x86-linux")),
-        "{identities}"
-    );
+    let host = format!("identity {}", verus.lane.bin().display());
+    assert_eq!(identities.lines().collect::<Vec<_>>(), [&host, &host]);
     assert_eq!(verus.fetches(), ["fetch"]);
 }
 
