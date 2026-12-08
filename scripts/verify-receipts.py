@@ -602,7 +602,7 @@ def scan_tool_binary():
                                                             "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
         group = done.pid
         try:
-            done.wait(timeout=900)
+            done.wait(timeout=getattr(scan_tool_binary, "seconds", 900))
         except subprocess.TimeoutExpired:
             os.killpg(group, signal.SIGKILL)
             done.wait()
@@ -622,8 +622,7 @@ def scan_tool_document(tool, words, accepted=(0,)):
     """Return the exit and the one JSON document of TOOL WORDS, run by `bounded-start` under `SCAN_TOOL_LIMITS` from this
     process's own build with standard input a pipe this process holds until the start ends; anything else is `Crash`."""
     done, last, binary = None, "", scan_tool_binary()
-    if isinstance(binary, Crash):
-        raise binary
+    if isinstance(binary, Crash): raise binary
     try:
         with subprocess.Popen([str(binary), str(ROOT), "bounded-start", *SCAN_TOOL_LIMITS, "--", tool, *words],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done:
@@ -4059,7 +4058,8 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
-    if lanes.is_dir() and any(path.name.startswith(("evidence-barriers-", "evidence-tag-compare-")) for path in lanes.iterdir()):
+    if lanes.is_dir() and any(path.is_dir() and path.name.startswith(("evidence-barriers-", "evidence-tag-compare-")) for path in lanes.iterdir()):
+        scan_tool_binary.seconds = min(900, ends - time.monotonic())
         scan_tool_binary()
     for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
         left = ends - time.monotonic()
