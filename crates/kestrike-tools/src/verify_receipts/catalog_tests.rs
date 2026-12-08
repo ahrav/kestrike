@@ -264,3 +264,14 @@ fn a_violation_that_holds_a_lone_surrogate_is_absent_from_every_control() {
         )]
     );
 }
+
+#[test]
+fn a_records_object_yields_a_malformed_record_for_each_key() {
+    let refused = judged(r#"{"baseline": "b1", "records": {"x": 1, "y": 2}}"#);
+    let malformed: Vec<_> = refused
+        .iter()
+        .filter(|(code, ..)| code == "malformed-record")
+        .map(|(_, record, _)| record.as_str())
+        .collect();
+    assert_eq!(malformed, ["0", "1"]);
+}

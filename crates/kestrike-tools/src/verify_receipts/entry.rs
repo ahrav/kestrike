@@ -57,7 +57,7 @@ pub fn serve(
     delivered(top, args, (environ, results), stdout, stderr)
 }
 
-fn delivered(
+pub(super) fn delivered(
     top: &Path,
     args: &[OsString],
     (environ, results): (&Environ, Option<&[u8]>),

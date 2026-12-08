@@ -415,16 +415,16 @@ impl<'a> Catalog<'a> {
         test: &Text,
         job: &str,
         krate: &Text,
-    ) -> Result<String, Fault> {
+    ) -> Result<Text, Fault> {
         let name = test.to_str().unwrap_or_default();
         if let Some(runner) = ["tlc", "quint"].into_iter().find(|runner| *runner == job) {
             if let Some(text) = self.runner_cases(runner)?.get(name) {
-                return Ok(text.clone());
+                return Ok(Text::from(text.clone()));
             }
             if runner == "quint" {
                 unregistered(name)?;
             }
-            return Ok(String::new());
+            return Ok(Text::default());
         }
         if TAG_COMPARE.contains(&job) {
             let declared = self.checker_declaration(job)?;
@@ -432,24 +432,24 @@ impl<'a> Catalog<'a> {
                 if python::equal(member(site, "site")?, &Value::String(test.clone())) {
                     let flags = members(site)?.get("flags").cloned();
                     return Ok(match flags {
-                        Some(Value::String(flags)) => flags.to_str().unwrap_or_default().to_owned(),
-                        Some(other) => python::repr_3_9(&other),
-                        None => String::new(),
+                        Some(Value::String(flags)) => flags,
+                        Some(other) => Text::from(python::repr_3_9(&other)),
+                        None => Text::default(),
                     });
                 }
             }
-            return Ok(String::new());
+            return Ok(Text::default());
         }
         let key = (
             name.to_owned(),
             krate.to_str().unwrap_or_default().to_owned(),
         );
         if let Some(text) = self.texts.get(&key) {
-            return Ok(text.clone());
+            return Ok(Text::from(text.clone()));
         }
         let text = self.reader.control_text(name, OsStr::new(&key.1))?;
         self.texts.insert(key, text.clone());
-        Ok(text)
+        Ok(Text::from(text))
     }
 
     fn declares_test(&mut self, test: &Text, krate: &Text) -> Result<bool, Fault> {
@@ -689,14 +689,11 @@ impl Catalog<'_> {
             }
             let any = Text::from("*");
             let krate = derived.get(&test).unwrap_or(&any);
-            let wanted = written.to_str();
             let reason = if word == "quint" {
-                let outcome = self.control_text(&test, word, &any)?;
-                (wanted != Some(outcome.as_str()))
+                (*written != self.control_text(&test, word, &any)?)
                     .then(|| text!(written.repr(), " differs from the outcome of ", test))
             } else {
-                let held = self.control_text(&test, word, krate)?;
-                (!wanted.is_some_and(|wanted| held.contains(wanted))).then(|| {
+                (!self.control_text(&test, word, krate)?.contains(written)).then(|| {
                     text!(
                         written.repr(),
                         " is absent from the attributes and body of ",

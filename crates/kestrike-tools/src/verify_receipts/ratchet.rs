@@ -78,8 +78,9 @@ pub fn ratchet_judgment(
     }
     let entries: HashSet<&Text> = names.iter().copied().collect();
     let (mut named, mut places) = (HashSet::new(), HashMap::new());
+    let records = records_of(catalog)?;
     let mut admitted: Vec<(&Text, &Object)> = Vec::new();
-    for record in records_of(catalog)? {
+    for record in records.iter() {
         let Value::Object(members) = record else {
             continue;
         };
