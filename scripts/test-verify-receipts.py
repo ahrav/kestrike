@@ -4719,6 +4719,17 @@ class Aggregate(unittest.TestCase):
             verify.scan_tool_document("scan-tag-compare", ["limits"])
         self.assertEqual((str(raised.exception).startswith("scan-tag-compare exited 0: "), time.monotonic() - started < 30), (True, True))
 
+    def test_a_failed_lookup_of_the_built_tool_is_the_kept_crash_and_the_other_lanes_are_credited(self):
+        self.fast()
+        verify.scan_tool_binary.cache_clear()
+        self.addCleanup(verify.scan_tool_binary.cache_clear)
+        start = subprocess.Popen
+        with mock.patch.object(verify.subprocess, "Popen", lambda argv, **kw: start(["/bin/true"], **kw)), \
+                mock.patch.object(verify.Path, "glob", side_effect=OSError(28, "No space left on device")):
+            built = verify.scan_tool_binary()
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((str(built), lanes["workspace"]["complete"]), ("the tools binary is not built: [Errno 28] No space left on device", True))
+
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
             with self.subTest(event=event):
