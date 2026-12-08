@@ -432,15 +432,15 @@ fn unknown(job: &str) -> Fault {
     Fault::new("KeyError", Text::from(job).repr())
 }
 
-/// `Judges` supplies judge data for checker-lane credit. `Judges` reads declaration files, calls
+/// `CheckerJudges` supplies judge data for checker-lane credit. `CheckerJudges` reads declaration files, calls
 /// judge libraries in process, or runs a judge's tool under the limit it holds.
 #[derive(Clone, Copy, Debug)]
-pub struct Judges<'a> {
+pub struct CheckerJudges<'a> {
     starts: &'a Starts,
     limit: Limit,
 }
 
-impl<'a> Judges<'a> {
+impl<'a> CheckerJudges<'a> {
     pub fn new(starts: &'a Starts, limit: Limit) -> Self {
         Self { starts, limit }
     }
@@ -451,7 +451,7 @@ impl<'a> Judges<'a> {
     ///
     /// # Errors
     ///
-    /// `evidence_files` returns the `Crash` faults of [`Judges::lines`].
+    /// `evidence_files` returns the `Crash` faults of [`CheckerJudges::lines`].
     pub fn evidence_files(&self, module: &Text) -> Result<Vec<Value>, Fault> {
         self.lines("judge-kani", "evidence-files", module)
     }
@@ -507,7 +507,7 @@ impl<'a> Judges<'a> {
     }
 }
 
-impl CheckerAnswers for Judges<'_> {
+impl CheckerAnswers for CheckerJudges<'_> {
     /// # Errors
     ///
     /// `declaration` returns a `KeyError` fault for a `job` outside [`CHECKERS`] and the crash
@@ -525,7 +525,7 @@ impl CheckerAnswers for Judges<'_> {
     /// # Errors
     ///
     /// `profile_cases` returns a `KeyError` fault for any other `job`, the fault [`judge_fault`]
-    /// gives an error of the GenMC library, and the `Crash` faults of [`Judges::lines`].
+    /// gives an error of the GenMC library, and the `Crash` faults of [`CheckerJudges::lines`].
     fn profile_cases(
         &mut self,
         job: &str,

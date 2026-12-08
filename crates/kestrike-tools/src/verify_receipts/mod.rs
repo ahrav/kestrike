@@ -54,7 +54,7 @@ mod world_tests;
 
 #[cfg(target_os = "linux")]
 pub use checker::{
-    CHECKERS, Checker, Derived, Judges, PROFILED, Run, TAG_COMPARE, checker_declaration,
+    CHECKERS, Checker, CheckerJudges, Derived, PROFILED, Run, TAG_COMPARE, checker_declaration,
     checker_inputs, derive_checker_receipt, kani_declaration,
 };
 pub use completion::Completion;
