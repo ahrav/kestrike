@@ -32,6 +32,7 @@ fn r#raw(name: &'static str) -> History { todo!() }
 fn tupled(name: &'static str, pair: (u8, fn(u8) -> u8)) -> History { todo!() }
 fn not_a_constructor(name: &'static str) -> Histogram { todo!() }
 fn no_return(name: &'static str) { }
+fn booked(name: &'static str) -> HistoryBook { todo!() }
 const LOCAL: [History; 1] = [history(\"local\", 1)];
 pub fn every() -> impl Iterator<Item = &'static History> {
     hist::FIRST.iter().chain(hist::SECOND .iter()).chain(elsewhere::THIRD.iter()).chain(xLOWER.iter())
@@ -43,11 +44,12 @@ pub(crate) fn scenarios() -> Vec<&'static History> {
 
 const HIST: &str = "\
 pub mod deeper;
-pub const FIRST: [History; 4] = [
+pub const FIRST: [History; 5] = [
     history(\"first a\", 1),
     super::r#raw( \"first b\"),
     not_a_constructor(\"first c\"),
     no_return(\"first d\"),
+    booked(\"first e\"),
 ];
 pub const SECOND: [History; 2] = [raw(\"second a\"), tupled(r\"second b\", (1, f))];
 pub const UNCHAINED: [History; 1] = [history(\"unchained\", 1)];
@@ -121,7 +123,7 @@ fn a_chained_array_no_source_declares_ends_the_read() {
     let (class, reason) = told(HISTORIES, &open, "histories-open");
     assert_eq!(class, "Unreadable");
     assert!(
-        reason.ends_with("mod.rs:11 opens a block comment that never closes"),
+        reason.ends_with("mod.rs:12 opens a block comment that never closes"),
         "{reason}"
     );
     let scratch = Scratch::new("histories-absent");
