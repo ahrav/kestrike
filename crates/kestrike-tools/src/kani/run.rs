@@ -454,7 +454,7 @@ pub fn check_batch_files(
 
 /// `names_batch_file` passes a UTF-8 name to [`is_batch_file`] and takes any other name that starts
 /// with `kani-`, ends with `.` and a kind of [`KINDS`], and contains no line feed.
-fn names_batch_file(name: &Text) -> bool {
+pub(crate) fn names_batch_file(name: &Text) -> bool {
     match name.to_str() {
         Some(name) => is_batch_file(name),
         None => {

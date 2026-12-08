@@ -19,7 +19,7 @@ use super::run::{check_batch_files, check_provenance, check_run, check_stop, rea
 use super::surface::{
     check_inventory, check_kani_config, check_manifests, check_surface, compiled_sources,
 };
-use super::{EXPECTED, INVENTORY, MANIFESTS, RUN_RECORD, VERUS, is_batch_file, located_batch};
+use super::{EXPECTED, INVENTORY, MANIFESTS, RUN_RECORD, VERUS, located_batch};
 use crate::genmc::evidence::check_config;
 use crate::genmc::refusal::{Code, Error, Refusal, member, tool_failure};
 use crate::json::{Integer, Object, Value};
@@ -222,7 +222,7 @@ pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object,
     let mut present: Vec<OsString> = evidence
         .names()?
         .into_iter()
-        .filter(|name| name.to_str().is_some_and(is_batch_file))
+        .filter(|name| super::run::names_batch_file(&Text::from_os(name)))
         .collect();
     present.sort();
     names.extend(present);
