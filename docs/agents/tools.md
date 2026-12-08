@@ -13,7 +13,8 @@ bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
 ```
 
 `<tool>` is the stem of the script the tool replaces. Where two ported scripts share a stem, the name is the
-script's directory, a hyphen and the stem. A caller that ran `python3 [-I] <path>/<stem>.py <arguments>`
+script's directory, a hyphen and the stem. A tool that replaces no script, as `python-rise`, is named in
+the stems' form, lower-case words joined by hyphens, for what it judges. A caller that ran `python3 [-I] <path>/<stem>.py <arguments>`
 runs `bash scripts/tool.sh <tool> <arguments>` and changes nothing else. The second form builds the binary
 for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 
@@ -171,6 +172,8 @@ Every other exit code is the tool's own, and no tool returns 127. The launcher e
 failures even when standard error is closed or full.
 
 ## Adding a tool
+
+Add each new script, helper or check as a Rust tool of `crates/kestrike-tools` run through `scripts/tool.sh` or as a test of its crate; [What gets committed](../../AGENTS.md#what-gets-committed) gives the rule for Python and for new shell files, and [the Python rise check](#the-python-rise-check) says what the tool refuses and which changes need an exception that already stands at the base.
 
 A port adds files. The package's `build.rs` lists `crates/kestrike-tools/src/tools/` and
 `crates/kestrike-tools/tests/` whenever Cargo runs it and declares a module for each tool and case entry,
@@ -339,7 +342,7 @@ build directory reruns it at the next build, and each generated list asserts at 
 build with `the package moved after its build script ran; remove the build directory`.
 
 The change that makes a tool startable deletes its script and the script's self-test with `git rm`, and
-edits each caller's command text. Each change that turns a caller's command text from a script to its
+edits each caller's command text. A change that lands Rust cases for rules of a script ahead of that change deletes each Python self-test case whose last asserted rule it lands, with the support lines that lose their last user, names each deleted case beside its Rust case in the pull request's rule map with a planted defect that fails the Rust case, adds no Python line and changes no line of the script; which cases stay, and what a Rust case holds of the script while it stands, is in the entry of 2026-12-07 on self-test cases in `docs/DECISIONS.md`. Each change that turns a caller's command text from a script to its
 tool is a switch, in the words of the entry of 2026-12-07 on the row files in `docs/DECISIONS.md`. The
 same change removes each row of
 [Rules held twice](#rules-held-twice) that names a file it deletes. A change that deletes a Python file
@@ -348,6 +351,13 @@ the Python file at `<path>`, and touches no other row file. By the row files the
 `python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
 tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
 the file's row file as it is; the row files are lowered to the tip's counts by a change of their own.
+Beside the case, the tool `python-rise` fails a range of commits in which a commit adds a Python file,
+adds more lines to one than it removes, adds a row file or raises a row file's count, unless
+`verification/python-exceptions.json` names the Python file in the tree of the range's base and, for the
+Python file's rise, the commit sets the row file to the file's count.
+The hosted job `comment-policy` of `.github/workflows/agent-checks.yml` runs it on a pull request of this
+repository and on a push to `main`. [The Python rise check](#the-python-rise-check)
+states its rule and the two kinds of change that get no run.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
@@ -366,6 +376,9 @@ the tree, and a port's own script is listed until the change that deletes it.
 | --- | --- | --- |
 | `crates/kestrike-tools/src/acceptance/lane.rs` | `scripts/verify-receipts.py` | The command the lane adapter starts and what it reads of that command's output: the words `credit --job <job> --evidence <evidence> --revision <revision> --receipt <receipt> --read-only`, followed by `--module <module>` for a module that is not empty, behind the verifier's path, started by the adapter's interpreter in the checkout's top with the caller's variables less `GITHUB_STEP_SUMMARY`; the report on the first line of standard output, decoded with replacement, read as the verifier's report where it is an object that holds `obligations`, whatever else it holds, and otherwise refused as `verify-receipts credited nothing (exit <status>): <crash>; <last line of standard error>`, where `<crash>` is an object's `crash` member (`None` where it holds none), the line itself where it is no object, or `no report` for an empty line; ahead of both, a first line nested deeper than `json::MAX_DEPTH` levels is the fault `the report of verify-receipts credit nests deeper than <limit> levels`, which names the depth alone. With `crates/kestrike-tools/src/acceptance/verdict.rs`, whose `lane_verdict` reads the report's shape: `blocked` as an object from a record id to that record's withheld values; `obligations` as the records the credit judged; and `refusals`, each an object with `code`, `reason` and `record`: a refusal applies to a record where its `record` is absent, is `null` or equals the record's id, and the verifier also writes other values there, such as the label of a lane that no record names or the name of a census surface. `missing` is the acceptance judge's own entry for a lane it refused, which `lane_verdict` reads ahead of the report's members; the verifier writes none. |
 | `crates/kestrike-tools/src/chaos_replay/` | `chaos/harness/run_scenario.py` | The judge's wait and argument vector and what its exit and receipt mean: `JUDGE_WAIT` in the Rust module and `JUDGE_WAIT_S` in the Python file, 600 seconds; the outcome of each exit, `expected` in the Rust module and `OUTCOMES` in the Python file (0 `held`, 1 `broken`, 2 `invalid`, 3 `incomplete`); a judge's argument vector, `python3 -I -B <judge file> <row> --evidence <evidence> --receipt <receipt>`, which the Python file starts with its own interpreter; and the rule text a broken receipt's detail holds, the row's `control.expect` as a substring of `key.detail` where that detail is a string; the Python file refuses a detail of another kind, and the Rust module also finds the rule as an exact member of a list detail or a key of an object detail. |
+| `crates/kestrike-tools/src/control_text/declarations.rs` | `scripts/verify-receipts.py` | Direct `mod` headers, in source order: comments, literals and closed inline module spans mask nested declarations. Attributes determine the path override, the empty scope for a path attribute the reader cannot parse and exclusion under `cfg(any())`. A letter or number present in only one Unicode table can change a match. |
+| `crates/kestrike-tools/src/control_text/roots.rs` | `scripts/verify-receipts.py` | Read library then binary as UTF-8 with universal newlines. Expand a root's sibling include once where its semicolon is code. On a stable tree the sibling must resolve within the package, open as a regular file of at most 8 MiB, decode as UTF-8 and contain only closed block comments. Resolution checks the path before the separate open. Rust uses the UTF-8 bytes of the include name; the verifier spells it in the interpreter's filesystem encoding. Strip its leading byte-order mark and normalize CRLF alone. A rejected include keeps its text. Where the platform refuses a chain longer than its link limit, or a link target with a regular file before `/..`, `/.` or a trailing slash, Rust keeps the include line. If the interpreter resolves the same path to a readable sibling, the verifier inserts its text. A root read fault names the path and carries the I/O error. |
+| `crates/kestrike-tools/src/control_text/walk.rs` | `scripts/verify-receipts.py` | Follow the test id up to its last component from each root, taking every matching declaration in order. Inline blocks, path overrides and ordinary module files determine the two directories for the next step. `*` searches every package in name order; another selector names one directory literally, looked up where `crates` is a directory: an absent or denied `crates` yields no packages. For a directory checkout, a selector with no single name returns `InvalidInput`. A denied listing yields no packages. A denied package classification ends the listing with its collected prefix; a denied `src` lookup skips just that package. Only the retained entries are sorted. A wildcard entry takes its kind from the listing where its joined path is at most 4,095 bytes; a longer one is asked by that path and the lookup returns `ENAMETOOLONG` for it, where the verifier skips such an entry that the listing types as no directory and raises only where the listing gives no type. Rust sorts names as UTF-8 with surrogate escapes and spells paths from source as UTF-8; a different interpreter filesystem encoding can change both. Each result owns its text and identifies its directory and root. An unrecognized override contributes an empty scope even partway through the id; it takes precedence over an unclosed block and gives the empty scope there too, and as component 128 it gives the empty scope where a module's text would be refused. A root or module status or read fault reports the path and Rust error. The walk refuses at module depth 128 with `InvalidData` naming the containing file, even where the interpreter still has recursion frames available. An unresolved id that stops earlier does not reach this limit. |
 | `crates/kestrike-tools/src/cpuinfo.rs` | `scripts/reproduce-test.py` | The processor readers of `/proc/cpuinfo`'s text, under the same names in both: `cpu_records`, with its blocks split where a line feed, a run of Python's whitespace and a line feed meet, the key and the value at a line's first colon, both stripped, a line without a colon skipped, and the empty result for a block that repeats a key or that lacks `processor` and holds `flags`, `Features` or an identity line of `IDENTITY_LINES`; `cpu_features`, the sorted words every record reports on `flags`, or on `Features` where it has no `flags`; `cpu_identity`, the identity lines of a machine with their one value across the records, in the order of `IDENTITY_LINES`; and `cpu_model`, the first non-empty `model name` of the records in their order, else the identity as `<line> <value>` joined by `, `, else the processor word, else `unknown`. The Rust module's `cpu_model` takes the root of `/proc`, the machine and the processor word as arguments, where the Python file reads `/proc/cpuinfo`, `platform.machine()` and `platform.processor()` (lines 297 to 305). Stated differences: the read of `/proc/cpuinfo` decodes UTF-8 where the Python file decodes the locale's encoding, and bytes that are no UTF-8 give `FromUtf8Error` where the Python file raises `UnicodeDecodeError` (line 297); that read keeps its bytes where the close of the file fails, where the Python file reads the empty text (lines 295 to 298); and that read opens the pure form of `<proc>/cpuinfo` without waiting and reads a FIFO or a device there as the empty text, where the Python file waits for a FIFO's writer and takes the text a FIFO or a device gives (line 297). |
 | `crates/kestrike-tools/src/fis_controller/` | `scripts/hardware-lane.py` | The seconds of a call: `finite_seconds`, which the Rust module holds as the call's refusal in `Deadlines::new`. The controller judges a lane receipt through `hardware_lane::judge_launch`, passing the launch's recorded identity and its manifest. The controller checks the manifest's file type before the library opens it. The caller keeps the manifest and its path stable through the controller's final lookup, when it records the resolved path with the manifest digest from the credited receipt. The controller hashes the receipt bytes separately. Reading the manifest and judging the receipt run outside the registry deadline. After checking the manifest, the judgment checks its profiles with `hardware_host::registry_rows_under`. The registry child decodes the profiles with its interpreter's JSON reader; a recursion error there leaves the receipt unjudged even if the manifest passed the Rust reader. The row for `crates/kestrike-tools/src/hardware_lane/judge.rs` gives the manifest and receipt limits: a UTF-16 or UTF-32 manifest is unjudged, and the receipt reader accepts up to 1,000 levels of JSON nesting, where Python 3.9.25 can reach its recursion limit earlier. As the row for `crates/kestrike-tools/src/hardware_lane/order.rs` states, a conversion in a closed conjunction field faults if the formatter reaches it. The row for `crates/kestrike-tools/src/hardware_lane/defects.rs` explains why a lone surrogate on an otherwise unrelated summary line prevents that summary from passing. The registry check and the default `--lane` that `read` composes in `command.rs`, `python3` with the top's `scripts/hardware-lane.py`, start Python. A caller's `--lane` replaces only the case's start. The lane's output that the case's end reads: the line `receipt: <path>` that the lane's run prints, which the Rust module holds as `RECEIPT_LINE`, and the receipt's `hardware` members `credited`, `first_failure`, `manifest_sha256` and `cases` with each case's `summary` and `exit`, which `read_receipt` and `Episode::credit` read. |
 | `crates/kestrike-tools/src/fis_controller/mappings.rs` | `crates/kestrike/src/bind/mappings.rs` | The byte bound on a mappings file, `MAPPINGS_BYTES` in both: the next hops of `MAX_PEERS` peers at `NEXT_HOP_BYTES`, 34 bytes each, plus 1 MiB, 3,276,766 bytes. The binder's constant is `pub(crate)` in a private module and is built from its own `NEXT_HOP_BYTES` and from `MAX_PEERS` of `crates/kestrike/src/net/datagram.rs`; the reader's is the number `65535 * 34 + (1 << 20)`. `the_reader_s_byte_bound_is_the_binder_s_declared_bound` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` reads the binder's declarations of `NEXT_HOP_BYTES` and `MAPPINGS_BYTES`, its `use` of `MAX_PEERS` and the declaration of `MAX_PEERS` as source text, each as a whole line that stands once outside comments and literals, requires the `pub use datagram::{...}` group of `crates/kestrike/src/net/mod.rs` to list `MAX_PEERS` under its own name, and compares the reader's constant with `usize::from(u16::MAX) * 34 + (1 << 20)`. |
@@ -466,6 +479,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/scan_tag_compare/operands.rs` | `scripts/scan-tag-compare.py` | `split_operands` cuts commas at bracket depth zero; `memory` tests brackets by architecture; `locate` moves argument and stack offsets. `operand_list_boundaries`, `memory_operands` and `location_offsets` check the recorded results. Stated difference: an offset sum outside the signed 128-bit range refuses the site. |
 | `crates/kestrike-tools/src/scan_tag_compare/register.rs` | `scripts/scan-tag-compare.py` | `element`, `lane` and `register` read the element size, byte range, canonical name and width. `element_sizes`, `lane_byte_ranges` and `register_names_and_widths` check the recorded results. Register numbers retain their spelling at any length. Stated differences: an index, count or byte product outside the signed 128-bit range refuses the site; an index or arrangement count past the recording interpreter's 4,300-digit limit raises `ValueError` with the library's statement. The library's limit is fixed when the interpreter's is reconfigured. |
 | `crates/kestrike-tools/src/selector/` | `scripts/select-tests.py` | The parse of a libtest run's text, under the same names in both: `parse_summaries`, `target_of`, `new_summary`, `Refusal` with its code and reason, and `EXECUTION_MISMATCH`; the patterns `RUNNING`, `DOC_TESTS`, `OUTCOME`, `STARTED`, `FINISHED`, `SUMMARY` and `INTERRUPTED`; and the texts `DEFAULT_TARGET` and `DOC_PREFIX`. A summary's names under `FAILED` are `failed_names` in the Rust module, and `parse_summaries` returns the targets as pairs in the order of their first record. Each pattern holds `\A` and `\z` where the Python file holds `^` and `$` or calls `match`, `classes::SPACE` for `\s`, its complement for `\S` and `python::DIGIT` for `\d`. The Rust module takes a `Text`, where the Python file raises on an argument that is no string; refuses a line that holds a lone surrogate with the code `EXECUTION_MISMATCH` ahead of the seven tests, where the Python file matches the line; returns a fault where a count holds more than 4,300 digits, where the Python file raises `ValueError`, and, once every line is read, where a sum holds more than 4,300 digits, which the Python file returns; and writes the line of a refusal by `Text::repr`, which writes a code point that Unicode 13.0 leaves unassigned as it is, where Python 3.9 escapes it. |
+| `crates/kestrike-tools/src/selector/fleet_scenarios.rs` | `scripts/select-tests.py` | The judge of the `fleet-scenarios` row's run lines, under the same names in both: `judge_fleet_scenarios`, with the reasons in their order and words; `closing_line`, the one line of a start or, for several, `None` and the reason `<count> lines start with <start>`; `counts_of`, the counts of a line's `name N` items or `None`; the patterns `FLEET_SCENARIO`, `FLEET_VERDICT` and `FLEET_SCENARIO_TOTALS`; and the texts `FLEET_SCENARIO_LINE`, `FLEET_SCENARIO_COUNT` and `FLEET_SITUATIONS`. The item pattern of `counts_of` is `COUNT_ITEM` in the Rust module and stands inline in the Python file. Each pattern holds `\A` and `\z` where the Python file holds `^` and `$` or calls `fullmatch`, and `classes::NONSPACE` for `\S`; `FLEET_SCENARIO_TOTALS` holds `\A` alone and reads the count line's opening, as the Python file's `match` does. The Rust functions take the lines as `Text` and the row as a JSON value, read each member of the row where the Python function reads it, compare a group's `verdicts` and `situations` and a hostile entry's `situations` and `verdicts` with `python::equal`, so `1`, `1.0` and `true` are equal where the Python file holds them equal, and compare a hostile entry's `profile` and `credit` as strings, so a member that is no string equals no line's profile or credit, as in the Python file; `closing_line` takes its start as `&str`, and `counts_of` returns `Option<Vec<u32>>`. The recorded rows of `crates/kestrike-tools/src/selector/fleet_scenarios_recorded.json` hold the two files to the same reasons, and its head names the blob of the Python file that a case holds the tree's copy to. Stated differences: (a) where the Python function raises on its row, the Rust judge returns `selector::Error::Fault`, a sentence that names the row or the member it cannot read and either that value's type or that it is absent; (b) a run line that ends in a line feed stands outside the run line's form for the Rust judge, where the Python file's `$` matches before the line feed, and the lines the Python file judges hold no line feed; (c) a string written by `repr` (a verdict name of a line, a string or a key inside a row member written by `str()`, and the start `closing_line` writes) writes a code point that Unicode 13.0 leaves unassigned as that code point, where Python 3.9 writes a backslash escape; (d) a row member written into a reason by `str()` is written to the nesting `json::parse` admits, where the Python file's `repr` stops at the interpreter's recursion limit; (e) a line that holds a lone surrogate is `selector::Error::Fault`, naming the line by its number, before the Rust judge reads the row, where the Python function judges the line. |
 | `crates/kestrike-tools/src/test_run/attempt.rs` | `scripts/reproduce-test.py` | One attempt of the requested test, `attempt` in both (lines 398 to 435) with `PASSED` and `FAILED` (93 and 94): the command `<executable> --exact <id> --test-threads=1`, with `--ignored` last for an ignored test; the entry `attempt`, `command` and `started`, the system clock's seconds since the epoch as a float, joined to the record's `attempts` ahead of the start; the child in the package root into `attempt-<n>.stdout` and `attempt-<n>.stderr` under the watchdog in seconds; then in this order: the watchdog's expiry, with `seconds` and `status` `watchdog` and the refusal `attempt <n> exceeded the <watchdog> s watchdog`, code 6, the watchdog written as `repr` writes a float; a refusal of the supervision, an interruption (code 5) or the refused files (code 2), with `seconds` and `status` `interrupted` and the refusal passed on; else `seconds`, `exit` and `summary`, the lines of the output, read once, that open with `test result:`; a negative status, `attempt <n> died from signal <s>`, code 4; one summary that matches `FAILED` beside a status other than 0, `reproduced on attempt <n>`, code 1; another status other than 0, `attempt <n> exited <status> without a failed-test summary`, code 4; other than one summary that matches `PASSED`, `attempt <n> ended without exactly one passing test: <list>`, code 4; a refusal of `selector::parse_summaries` over the decoded output whole, `attempt <n> output does not parse: <reason>`, code 4; `outcomes` with `ok`, `FAILED` and `ignored_names` gathered over the targets in their order, and any outcome but the ID once under `ok`, `attempt <n> passed <ok>, failed <FAILED> and ignored <ignored>, not exactly <repr of id> once`, code 4; lists and the ID written by `repr`; `seconds` the difference of two readings of the system clock rounded to three places; nothing saved. `PASSED` and `FAILED` are written by hand, each anchored at the line's start, `\d` a decimal digit of Unicode 13.0 and `[1-9]` an ASCII digit. `crates/kestrike-tools/tests/test_run/attempts_recorded.json` holds the rows that the cases of `crates/kestrike-tools/tests/test_run/attempts.rs` hold `attempt` to. Stated differences: an executable that cannot start is the fault `attempt-<n>: <executable> cannot start: <error>` with the entry's first three members, where the script lets the `OSError` pass and `main` ends the run as `rejected input: <type>: <error>` with code 2 (406, 537 and 538); a fault of `parse_summaries`, as for a count of more than 4,300 digits, is a fault, where the script's `ValueError` of `int` passes the handler of `Refusal` (427 and 428), both ending at code 2 under an interpreter with that limit; counts of one target that each fit 4,300 digits and whose sum passes them, as a second summary behind white space (which `summary` leaves out) gives, are the fault `attempt-<n>: the <count> count in <target> sums past 4300 digits` with no `outcomes`, ending at code 2, where the script adds the counts as integers of no bound and judges the outcomes (427 to 435), so a run the script passes the library refuses; a watchdog that is no positive finite number is a fault ahead of the entry, where the script's `main` refuses it ahead of any attempt (525 and 526); the watchdog runs on the monotonic clock as the row of `crates/kestrike-tools/src/test_run/supervise.rs` states; each descriptor above 2 without close-on-exec reaches the attempt, as that row states; a watchdog whose nanoseconds pass 9223372036854773760, the largest count whose microseconds, rounded up, stay under `LLONG_MAX / 1000` (the bound of the interpreter's lock; measured on the worker, Python 3.9.25 waits at 9223372036.854773 s and raises at 9223372036.854774 s), starts and holds the child, stops its group behind a wait of no length and refuses with `attempt <n> cannot wait out the <watchdog> s watchdog, which passes the longest wait`, code 2, with the entry's first three members, where the script raises `OverflowError` at the wait and `main` ends the run as `rejected input: OverflowError: <text>` with code 2 (454, 537 and 538), so the two differ in the sentence alone; at the one double 9223372036.854776 s, whose nanoseconds are exactly 2^63, the interpreter waits through a conversion that C leaves undefined and `attempt` refuses; that bound of the lock lies above `TIMEOUT_MAX` of `crates/kestrike-tools/src/red_green/options.rs`, 9223372036.0 s, the interpreter's published `threading.TIMEOUT_MAX`, which the red-green tool checks its watchdog against ahead of a leg, so `attempt` waits a watchdog between the two that red-green refuses; a refused output file gives the Rust standard library's error behind `the artifact directory refused <path>: `, as the row of `crates/kestrike-tools/src/test_run/supervise.rs` states; a call ahead of `open` is a fault ahead of the entry, where the script raises `TypeError` on the output path ahead of the entry (400); a call behind `open` and ahead of `resolve` is a fault ahead of the entry, where the script joins the entry and runs the attempt in the working directory (404 and 406); a test ID or a package root that holds a surrogate other than an escaped byte, a record whose `attempts` is no list and a failed read are faults; the output is decoded as UTF-8, where the script reads the locale's encoding (414); the lists of the sentences are written by `python::repr`, which writes a code point that Unicode 13.0 leaves unassigned as it is, where Python 3.9 escapes it (424, 434 and 435); the executable's word in the entry's `command` is decoded from the path's bytes, so where the build's output spells the executable with the two escapes `\udcc3\udca9`, which escape the UTF-8 bytes of `é`, the script records the two escapes and the library writes `é`, which also differs from the library's own `executable.path`, repaired by #1848 before anything starts the library. |
 | `crates/kestrike-tools/src/test_run/build.rs` | `scripts/reproduce-test.py` | The build of a target's test executable, `build` in both (lines 341 to 374): the command `<cargo> test -p <package>`, then `--lib` for the target `lib` and `--test <target>` for any other, then `--release` for a release run, then `--no-run --message-format=json` (343 to 345), with the target and the flag the run holds, into `build.stdout` and `build.stderr`; the record's `build` with the command and the status, set before a status other than 0 refuses with `the build exited <status>`, code 3, and no save; each line of the output read as JSON and skipped where it is none; a line counted where its `reason` is `compiler-artifact`, its `executable` and its `profile.test` are truthy and, for the target `lib`, `lib` is in its `target.kind` as Python's `in` reads a list, a text and an object, or, for any other target, its `target.name` equals the target and `test` is in its `target.kind` the same way, the kind read only where the name equals it (361 and 362); the refusal `the build named <n> executables for <target>: <list>`, code 2, the list written by `python::repr`, where the count is not one or the one path, spelled as `str(Path(...))` spells it, names no regular file with links followed; `executable` with that spelling and the SHA-256 of the file's bytes; a save; that path returned. Stated differences: a Cargo that cannot start is a fault, where the script lets the `OSError` pass (346); a package or target name that holds a surrogate outside U+DC80 to U+DCFF is a fault returned before `build.stdout` and `build.stderr` are made, where the script's start raises `UnicodeEncodeError` behind the opens of both files, which it leaves empty (322 to 328 and 346); a line that is JSON and no object, a `target` or a `profile` that is no object, a `kind` that is no list, text or object, and one executable that is no text are faults in the Rust module's words, where the script raises `AttributeError` or `TypeError` (356 to 365); the one path is opened once with `O_NONBLOCK`, checked as a regular file on the descriptor and read through it, where the script calls `is_file` and then opens the path a second time (365 to 371), and an open that fails other than on a missing entry, a component that is no directory, a loop of links or a NUL byte is a fault where the entry, links followed, is a regular file, and the refusal otherwise, as for a socket; the open takes `O_NOCTTY`; the list of the refusal is written by `python::repr`, which writes a code point that Unicode 13.0 leaves unassigned as it is, where Python 3.9 escapes it (366); a failed read of `build.stdout` is a fault (351); a line is read to `json::MAX_DEPTH` levels of nesting, 1,000, and one nested deeper is skipped as no JSON, where the interpreter raises `RecursionError` at its own recursion limit, which counts the script's frames too, so a line nested near 1,000 levels that the Rust module reads can raise there (353); a line that holds an integer of more than 4,300 digits, Python's default limit, is skipped as no JSON, where an interpreter with that limit lifted reads it (353); the output is decoded as UTF-8, where the script reads the locale's encoding (351); a reservation that fails while a line is parsed is the fault `build: line <n> of build.stdout does not fit in memory`, with the record's `build` set and no save, where the script's `MemoryError` passes the handler of `ValueError` and `main` ends the run as `rejected input: MemoryError: ` with code 2 where the save of its `finish` succeeds (352 to 355, 537 and 538, 211); an allocation that fails in a copy of a named executable's value ends the process, where the script holds the value by reference. |
 | `crates/kestrike-tools/src/test_run/finish.rs` | `scripts/reproduce-test.py` | The run's ending, `finish` in the Rust module and `Run.finish` (lines 206 to 218): the record's `result` set to the message and its `exit` to the code (209); a save; where the save fails, the code 2 and the message `rejected input: artifact.json could not be written (<error>); <message>`, with no `artifact: ` line (210 to 213); where it succeeds and the run has a directory, `artifact: <directory>/artifact.json` and a line feed on standard error (215 and 216); then the message and a line feed on standard output, and the code returned (217 and 218); ahead of `open` nothing saved and no `artifact: ` line. `crates/kestrike-tools/tests/test_run/endings_recorded.json` holds the rows that `crates/kestrike-tools/tests/test_run/endings.rs` replays, with `build` and the record's four values ahead of each ending. Stated differences: `<error>` is the text of the Rust module's save fault, `save: <path>: <error>`, where the script writes the `OSError`'s text (213); a record whose text does not fit in memory is that same ending, code 2 with `(save: <path>: the record does not fit in memory)`, where the script's `MemoryError` of `json.dumps` passes the handler of `OSError` and the interpreter exits 1 with a traceback and no line on standard output (204 and 210 to 212); `finish` writes to the two writers its caller gives and returns 120, `STREAM_FAILED`, where a write or a flush fails, where the script's interpreter exits 120 at its last flush of standard output and writes `Exception ignored in: <_io.TextIOWrapper name='<stdout>' ...>` and `BrokenPipeError: [Errno 32] Broken pipe` to standard error, and exits 120 with nothing on standard output where the write to standard error fails (216 and 217), the two rows of the recorded document whose run holds `closed` alone; 120 is the script's exit only where its verdict stays in the stream's buffer until the interpreter's last flush, and where `print` itself raises, as for a start under `-u` or `PYTHONUNBUFFERED` or a verdict longer than the stream's buffer on a closed standard output, the script ends with a traceback and exit 1 where `finish` returns 120, the row whose run holds `unbuffered`; `finish` writes both lines as UTF-8, where the script encodes each through its stream's codec (`PYTHONIOENCODING`, the locale), so a codec that holds a character writes other bytes with the same exit, and under `PYTHONIOENCODING` or a locale whose strict codec lacks a character of the line, as `ascii` or `latin-1` for one outside it, the script raises `UnicodeEncodeError` on standard output and exits 1 with no verdict, where the code `finish` returns is the run's own verdict; `finish` changes no signal disposition, which the caller's entry does (207 and 208); each line is written with `backslashreplace` for a surrogate, as the script's standard error writes one, where the script's standard output raises `UnicodeEncodeError` for a message that holds one under a locale such as `en_US.UTF-8` and writes the byte of a surrogate from U+DC80 to U+DCFF under the C, `C.UTF-8` or POSIX locale (217). |
@@ -570,6 +584,122 @@ trims from a watched path, so the watch line would name another file: the messag
 asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
+
+## The bounded start
+
+```sh
+bash scripts/tool.sh bounded-start --seconds <n> --bytes <n> -- <tool> [argument ...]
+```
+
+The tool starts `<tool>` of its own binary and ports no script, so its name follows no script's stem.
+Its program is the link `/proc/self/exe`, the image the supervisor runs, followed by the top level, the
+tool's name and its arguments, so a start judges with the supervisor's own build where the file at its
+path was replaced or removed. `--seconds` and `--bytes` are read as the crate's integer reads a number,
+as Python's `int` reads one; `--seconds` is a whole number of seconds. The child's standard input is the
+null device and its standard output and standard error are pipes to the supervisor. The child leads a
+session of its own, keeps the supervisor's environment, working directory and resource limits, the
+address-space limit among them, and holds descriptors 0, 1 and 2 alone: every descriptor above 2 is
+marked close-on-exec ahead of its `execve` through `close_range`, which needs Linux 5.11; a start
+that fails with `ENOSYS`, `EINVAL` or `EPERM` names that call in its reason.
+
+The ends:
+
+- `-h` or `--help`: the usage on standard output, exit 0, no start.
+- A usage fault (a missing `--seconds`, `--bytes` or tool name, a word ahead of `--`, a value the
+  integer reader refuses): the crate's usage refusal on standard error, exit 2, no start.
+- A clean end: the leader exited, both streams reached their end, standard output holds at most
+  `--bytes` bytes, standard error is empty or one line of at most 4,096 bytes with its line feed (a last
+  line without a line feed passes as it stands), and a reading of the leader's state saw that end
+  complete. The supervisor reads the leader's state at most 20 ms apart and once more when the
+  clock reads the limit, so an end that a reading sees complete is clean whatever the clock reads
+  then. The tool can run past the limit by the wait's own pauses, about 2 ms (the poll's timeout is
+  rounded up to whole milliseconds, so a remainder under a millisecond waits one, and a pause of up
+  to 1 ms between two readings can pass the limit), by the scheduler's delay, and by the time a
+  watch takes to read a large capture ahead of the clock's reading. The supervisor writes that
+  line to its standard error, then the tool's standard output whole to its own, and exits with the
+  tool's exit code, whatever it is.
+- Every other end behind a start writes nothing to standard output and one line
+  `bounded-start: <reason>` of at most 4,096 bytes to standard error, and exits 125: the limit passed;
+  standard output passed `--bytes`;
+  standard error held a byte behind its first line feed or a 4,097th byte; the leader exited while a
+  process it started holds a stream open; a read, a poll or the wait failed; the supervisor's standard
+  input polled readable, at its end or with a byte, at any poll up to the leader's exit, also behind
+  the end of both streams; the tool was ended by a signal; the supervisor took
+  SIGHUP, SIGINT or SIGTERM up to the stop's return; another waiter reaped the leader, behind which
+  the supervisor sends no signal and the reason says that the session may still run.
+- A write of a clean end that fails exits 125. Behind an empty standard error the supervisor writes
+  its one line. Behind the tool's own line it writes no further line, so standard error then holds
+  the tool's line, or a part of it, and standard output can hold a part of the tool's output: exit
+  125 without the prefix is this end or a tool's own 125.
+- Refusals ahead of any start, each one line and exit 125: an ignored SIGCHLD or one with
+  `SA_NOCLDWAIT`; a SIGXFSZ that cannot be caught; a `--seconds` that is
+  not above zero, or that the monotonic clock cannot add to its reading; a `--bytes` below zero, or of
+  `isize::MAX` or more, which no capture holds; a tool
+  named `bounded-start`; a capture buffer that cannot be reserved; a signal the supervisor took
+  ahead of the start (`took signal <n>`); a host that refuses `pidfd_open` on the supervisor's own
+  id, or that lets the open through and refuses through that descriptor the wait the group stop
+  makes first (`waitid` with `WEXITED | WNOWAIT | WNOHANG`, whose answer `ECHILD` shows the
+  host's support), where the group stop could signal nothing; a probe whose open fails refuses
+  with the open's error, whatever the error; a start that failed, as for a
+  program path that names no file; a standard input that polls readable ahead of the start, as the
+  null device, a
+  pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
+  the null device, do. The look at standard input and at the signal record comes last, behind the
+  probe and the command's preparation and directly ahead of the spawn, and bounds the refusal
+  with no start: a close, a byte or a signal behind it stops the tool at the wait's first turn,
+  except where the spawn itself returns behind the limit: the wait then returns at the limit
+  before it looks at standard input, and the line names the limit, or a signal, which the end
+  reads from the signal record itself.
+
+Between two readings of the leader's state, at most 20 ms apart, the supervisor waits in `poll` on
+both pipes and its standard input, reads each pipe as its bytes arrive, up to 32 reads of a pipe
+between two looks at its standard input and its signal record, and returns to the leader at once
+when a pipe reaches its end or the clock reads the limit. Behind the leader's exit, a pipe whose
+read end does not report `POLLHUP` still has a writer, which ends the start as a held stream; a pipe
+that reports it is read to its end, and a read of it that returns `WouldBlock` while it is open and
+empty shows a writer that reopened it, which ends the start as a held stream too, unless the same
+watch records a cut (the requester's close or byte, or the other stream's bound), whose reason
+stands. The limit, the
+requester's end and a signal take effect once
+the spawn has returned: the time the kernel takes to start the program counts toward the limit and
+is watched by nothing.
+
+At every end behind a start, the clean one included, the supervisor stops the leader's process group
+through `stop_group` of `crates/kestrike-tools/src/process.rs` while it holds the leader unreaped as its
+only waiter: SIGTERM and SIGKILL to the group with no grace between them, then a reap within 10
+seconds. At a clean end the group holds no process but a descendant that stayed in it behind closed
+streams, and that descendant ends with the group where the supervisor may signal it. A descendant in a group or a session of its own is
+outside the stop, and so is a member of the group that the supervisor may not signal, as a
+set-user-ID program it started: the leader's reap shows the leader's end alone, so a requester
+starts through the supervisor only tools that keep its credentials. The supervisor signals nothing else, waits for no stream's end behind the kill, and
+sends nothing behind the reap. A stop that fails or a leader still unreaped behind the reap's 10
+seconds is named in the reason, which then says that the session may still run.
+
+The exit 125 is one that no constant of the crate and no launcher returns; a tool that passes a child's
+status on can, and the prefix `bounded-start: ` tells the two apart. A tool whose own one line opens
+with that prefix beside its own exit 125 reads as the supervisor's.
+
+Behind the stop the supervisor sets each of SIGHUP, SIGINT and SIGTERM whose handler it installed
+back to its default action and then writes its report; a signal ignored at its start stays
+ignored. A signal its handlers recorded up to that reset turns a clean end into the line
+`bounded-start: took signal <n>` with exit 125, and a reset that fails turns it into the line
+`bounded-start: the signal handlers cannot be reset: <error>` with exit 125. One of the three at its
+default action that arrives during the writes ends the supervisor by that signal, with what it had
+written, unless the supervisor is the first process of a PID namespace, whose kernel drops a signal
+at its default action; the stop of the tool's group has returned by then.
+
+The requester's contract. The requester holds the write end of the supervisor's standard input alone,
+makes it behind any fork of its own and closes it only behind its read, and writes nothing to it: a
+close of that end, the requester's death among them, or a byte through it ends the start. Python's
+`communicate` closes standard input first and so ends the start. The requester reads standard output to
+its end and then the line of standard error, which fits a pipe's buffer, and reads a refusal of the
+tool from exit 125 together with the prefix. A requester that holds a deadline counts the limit, the
+reap's 10 seconds, the supervisor's start and its writes, which run outside the limit; through
+`scripts/tool.sh` also the launcher's build and its wait on Cargo's lock, which stand ahead of the
+supervisor's count and have no bound. A supervisor ended by a signal it does not handle and whose
+default action ends a process, SIGKILL and SIGQUIT among them, leaves the tool's
+session to run until a write of the tool to its closed pipe fails, where the tool ends as it ends at
+a failed write.
 
 ## The research-artifact scan
 
@@ -829,6 +959,166 @@ variable, judges it; under the interpreter's default limit both give exit 2 at 4
   the path and the object id where the script names `<commit>:<path>`. The listing carries `-l`, so the
   line of a failed listing names `git ls-tree -r -z -l --full-tree`, and Git reads the size of every
   blob of the tree, which in a partial clone can fetch blobs the clone lacks.
+
+## The Python rise check
+
+```sh
+bash scripts/tool.sh python-rise --base BASE [--head HEAD]
+```
+
+The tool reads each commit on the first-parent line from `BASE`, not included, to `HEAD`, included, and
+compares it with its first parent. `HEAD` is the default head, each name is a full commit id or a name
+Git resolves to one commit, and a `BASE` that the walk from the head along first parents does not reach
+is refused. Git finds the repository from the caller's working directory and Git environment. The tool
+reads commits, and of the work tree only the attributes by which Git decides whether it counts a path's
+lines: an attribute that marks a `.py` path as binary makes its change fail as one Git counts no lines
+for. A merge commit is compared with its first parent, so what the merge brings in from its other
+parents is judged as the merge's own change. The range to judge for a branch is therefore the merge of
+the branch into its target: the base is the target's tip ahead of the merge, which is the merge's first
+parent, and the head is the merge, made as a trial merge where the branch has not landed. That one
+commit's difference from the target's tip holds the branch's net change. A pull request is judged as
+its merge, in the hosted step and at its landing alike: its inner commits are judged as one, by the
+merge's difference from its first parent. A range along a branch's own
+first-parent line judges each merge of the target into the branch by everything the target changed
+since the branch last met it: such a merge fails for a Python file that the target raised with its row
+file and then shortened, though no commit of the branch changed the file.
+
+### The exceptions file
+
+`verification/python-exceptions.json` is a JSON array of entries. An entry is an object of five members,
+each a text that holds more than white space: `path`, the path of one tracked file from the top of the
+tree; `reason`, one sentence that says why the work cannot be Rust now; `decision`, the heading of the
+entry of `docs/DECISIONS.md` that rules it; `issue`, the issue that tracks the file's deletion; and
+`leaves`, the date by which the file leaves, as `YYYY-MM-DD`. The tool reads the file from the tree of
+`BASE` and from no other commit, so a change of the file inside the range grants nothing in that range:
+an entry lands on `main` in an earlier pull request than the change that uses it. A base whose tree
+holds no entry at that path names no path. An entry there that is no regular file, as a link or a
+directory is, is refused with exit 2, and a commit of the range that leaves the path as such an entry,
+or adds or changes a path below it, fails, whatever the exceptions name. A file there of another form is refused with exit 2: bytes
+that are no UTF-8 or no JSON, an object that repeats a key, a document that is no array, an entry that
+is no object, that lacks a member, holds another one, or holds one that is no text or a blank text, a
+`path` with an empty, `.` or `..` component, a `path` that an earlier entry names, and a `leaves` of
+another form or of a day the Gregorian calendar lacks. The tool compares no date with the day of its run, and an
+entry may name a path that no commit holds yet. The case
+`python_rise::exceptions::the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the_decisions`
+holds the checkout's file to a regular file of that form in the work tree and in Git's index, and each `decision` to the opening words of
+exactly one entry of `docs/DECISIONS.md`, ended ahead of a character that is no letter and no digit. A
+match says which entry is cited; whether that entry grants the exception is the reviewer's to read. A commit that adds or changes an entry
+passes the tool, and [the review policy](../../REVIEW.md#tests-and-evidence) has the reviewer report it.
+
+### Python files and their row files
+
+In a commit, a path whose name ends in `.py` fails in three cases:
+
+- The commit adds the path. The difference is read with renames turned off, so a renamed file is a
+  deleted path and an added one. A commit that changes the type of the path's entry, as where a link
+  becomes a regular file or a regular file a link, is judged as one that adds the path, whatever lines
+  Git counts for it.
+- The commit adds more lines to the path than it removes, by the counts of
+  `git diff-tree --numstat` for the two blobs. Git counts a last line that has no line feed as a line.
+- Git counts no lines for the path, as for a file it reads as binary. No count then shows that the
+  commit adds no more lines than it removes.
+
+A commit that deletes a Python file or removes at least as many lines as it adds passes. A path that
+the base's exceptions file does not name fails in each of the three cases whatever the commit does to
+a row file. For a path that the base's exceptions file names, a commit passes for the Python file at `<path>` where it also
+adds that file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/`, or
+raises its count above the count that the row file holds as a regular file at the first parent, where
+the row file and the Python file are regular files at the commit, and where the
+row file holds the file's count of line feed bytes at the commit, in the form the case
+`python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` reads. A
+row file that another commit of the range sets lifts no fault. A row file the commit sets lifts none
+where it holds another count, where it has another form, where the commit lowers its count, and where
+the first parent's entry at its path holds no count or is no regular file; the fault's line names each
+of those four. A file that stands below its row file's count rises by the exception once an earlier
+commit has lowered the row file: the row files are lowered by a change of their own, as the entry of
+2026-12-07 on the row files states.
+
+A row file is a path `<path>.lines` under the row files' directory. Where the base's exceptions file
+does not name `<path>`, a commit that changes the row file's blob, or turns its entry from a regular
+file into a link or back, fails in three cases: it adds the row
+file; it raises the count, both the commit and its first parent holding the row file as a regular file
+with a count; or one of the two holds no count there, as an entry that is no regular file holds none,
+so no count shows that the commit leaves the count unraised. A commit that lowers the count, keeps it or deletes the row file passes.
+An entry names the Python file and not its row file: where the base's exceptions file names `<path>`,
+the tool reads a changed row file under the next heading, as a path that the exceptions file does
+not name.
+
+### Shell files and lines that start Python
+
+The tool reads each other path whose blob a commit changes, or whose entry the commit turns from a
+regular file into a link or a gitlink or back: the blob at the commit and the blob at the first
+parent, each where the entry is a regular file, and an entry that is none by its path alone. It asks
+Git for one path's blobs at a time and holds them whole, so its memory follows the largest changed
+file and its count of Git children the count of changed paths. A change of a regular file's mode
+alone is not read. A script is a file whose first line opens with `#!` and a word follows that does not
+open with `[`, whatever program that line names; the first line `#![...]` of a Rust file makes none.
+The tool reads no syntax of `env` or of another program in that line.
+
+- **A new shell file.** A shell file is a path whose name ends in `.sh`, or a script whose first line
+  behind `#!`, cut at white space, `/`, `=` and quote marks, has a piece that ends in the letters `sh`:
+  `sh`, `bash`, `zsh` and `dash`, and `-iSbash` behind `env`. A program such as `wish` and an option
+  such as `--flush` make a shell file as well, so the rule fails closed. A commit fails
+  for a path that is a shell file at the commit and none at its first parent: a file the commit adds, a
+  renamed one included, and a file that gains such a first line. A shell file of the first parent
+  changes freely. The base's exceptions file lifts the fault for a path it names.
+- **A line that starts a Python interpreter.** The tool counts such lines in three classes of file: a
+  path whose name ends in `.sh`, a path under `.github/` whose name ends in `.yml` or `.yaml`, and a
+  script. A commit fails for a path whose count at the commit is above
+  its count at the first parent, where a path the first parent lacks, or holds outside the three
+  classes, counts 0. The base's exceptions file lifts the fault for a path it names. The pattern is
+  one: a line counts where its first byte that is no space or tab is other than `#`, and it holds
+  `python`, alone or followed by digits and dots (`python3`, `python3.12`), as a whole word. The word
+  ends at the line's end or at a byte other than an ASCII letter, a digit, `_` and `-`. On its left it
+  opens at the line's start or behind a byte other than an ASCII letter, a digit, `_` and `.`; a `-`
+  there closes it only behind a letter, a digit or `_`. The pattern takes the word in command position
+  (`python3 scripts/a.py`, `run: python3 -I a.py`, `exec python3`, `$(python3 -c ...)`, behind a pipe,
+  `&&`, `sudo` or `env`), as a path (`/usr/bin/python3`), in an assignment (`PYTHON=python3`,
+  `${PYTHON:-python3}`) and in an argument or a text (`dnf install python3`, `echo "needs python3"`,
+  a comment behind a command on the same line). It leaves a comment line, a longer name (`python-rise`,
+  `setup-python`, `python3-devel`, `python_lines`, `.python-version`, `python.org`) and another
+  spelling (`Python`, `pypy3`).
+- **A first line that names a Python interpreter.** A first line names one where it is a script's
+  and holds the letters `python`, in any case, anywhere behind `#!`: in the program's path, in an
+  operand or an assignment of `env`, inside quotes, or joined to an option. `#!/opt/pythonista/bin/tool`
+  names one as well. A commit fails for a path that does not end in `.py` and whose first line names
+  one at the commit and not at its first parent: a file the commit adds, and a file that gains that
+  line. No entry of the exceptions file lifts this fault. A file whose first line named a Python
+  interpreter at the first parent changes under the rule above alone. An interpreter that a first
+  line starts under a name without those letters passes.
+
+The tool reads text, and three kinds of line pass it. A command word spelled in pieces, as
+`pyth''on3 a.py` or `p\ython3 a.py`, holds no such word. A command built at run time, from a variable
+assigned elsewhere, a command substitution or `eval`, holds none either. An interpreter started under
+another name or behind another program, as `pypy3` or a program whose own first line names Python, is
+not named by the line. [The review policy](../../REVIEW.md#tests-and-evidence) has a reviewer report a
+line of the first two kinds. The tool reads no line of a file outside these classes, and a new helper
+written into a shell file of the first parent passes it; that stays the reviewer's.
+
+| Exit | Cause | Output |
+| --- | --- | --- |
+| 0 | No commit of the range holds a fault | One line on standard output: `python-rise: BASE..HEAD: N commits read, M Python files changed`, with both full ids, the count of commits on the line and the count of distinct `.py` paths they add, change or delete; a count of one reads `1 commit read` and `1 Python file changed` |
+| 1 | A commit of the range holds a fault | One line on standard error for each fault of each commit, oldest commit first and by path within a commit, with the commit's full id. For a Python file: `python-rise: COMMIT PATH: +A -R lines: FAULT`, or `python-rise: COMMIT PATH: lines not counted, Git reads the file as binary: FAULT` where Git counts none. Where the base's exceptions file names the path and the commit sets the row file without lifting the fault, the line goes on with the row file's path and its count beside the file's, its bytes where they are no count, that it holds more than 64 bytes, that it or the Python file is no regular file, or the count its first parent holds where the commit does not raise it. For a row file, a shell file and a file that gains a line that starts a Python interpreter: `python-rise: COMMIT PATH: FAULT`. Each of these lines but that of a first line that names a Python interpreter ends with `; verification/python-exceptions.json at the base does not name PATH`, with the Python file's path for a row file |
+| 2 | `BASE` or `HEAD` names no single commit, `BASE` is off the head's first-parent line, the exceptions file in the tree of `BASE` has another form than the tool reads, Git does not start or exits with a failure, or a reply of Git has another form than the tool reads, a Git that exits 0 included; a refused command line | One line on standard error, `python-rise: REASON`; for a refused command line the usage and `python-rise: error: REASON` |
+| 120 | A write to standard output or standard error fails | The error on standard error, where that stream takes it |
+
+Every fault of the range is named in one run. A path's control characters and bytes that are no UTF-8
+are written as escapes, so each line is one fault. The tool replaces no script and has no row in
+[Rules held twice](#rules-held-twice): `crates/kestrike-tools/src/tools/python_rise/rows.rs` holds the
+row files' place, their form and the line count once, and the case reads the checkout by them.
+
+The job `comment-policy` of `.github/workflows/agent-checks.yml` runs the tool in its step
+`Python rise`: on a pull request with `HEAD^1` as the base, the first parent of the test merge, so the
+range is that one merge and holds the pull request's net change; on a push to `main` with the commit
+before the push as the base, so each commit the push adds to the first-parent line is judged; on any
+other event with `origin/main` as the base. Two
+kinds of change get no run of the step: a pull request from a fork, which the job's condition leaves
+out, and a push to `main` whose run GitHub replaces while it waits behind a running one of the
+workflow's concurrency group, since the run of the later push starts at its own base. The landing gate
+runs the same check on the pull request's head merged onto the tip of `main`, so a change that lands
+through the merge rule is judged whichever way it came; a direct push to `main` and a merge from a pull
+request's page are the two ways past the gate. The tool's lines reach the job's log
+as the tool writes them, with no suspension of the runner's workflow commands around them.
 
 ## The readiness word tables
 
