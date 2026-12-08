@@ -1,0 +1,252 @@
+{
+ "recorded": {
+  "commit": "04b143d843a23450d71120aa60df7e1cd2470d64",
+  "blob": "1e353d5d2597a7036225570dbe0c15c9662eb969",
+  "python": "3.9.25",
+  "command": "python3 -I -B record.py > close_recorded.json"
+ },
+ "close": {
+  "clean": {
+   "id": "the::case",
+   "ready": null,
+   "close_requested": "clock",
+   "grace": "exited within grace"
+  },
+  "failed": {
+   "id": "the::case",
+   "ready": null,
+   "close_requested": "clock",
+   "grace": "exited within grace",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": true,
+    "answer": "exit 0: contained the::case"
+   }
+  },
+  "survivor": {
+   "id": "the::case",
+   "ready": null,
+   "close_requested": "clock",
+   "grace": "exited within grace",
+   "descendants": "left running after the case exited",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "no controller"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
+  },
+  "slow": {
+   "id": "the::case",
+   "ready": null,
+   "close_requested": "clock",
+   "grace": "alive after grace",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "exit 0: contained other"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
+  },
+  "disabled": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": true,
+    "answer": "exit 0: contained the::case"
+   }
+  },
+  "unready": {
+   "id": "the::case",
+   "grace": "not requested: the case had not reported the readiness its close handler prints",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": true,
+    "answer": "exit 0: contained the::case"
+   }
+  },
+  "no-controller": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "no controller"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
+  },
+  "not-stopped": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "members [456789] still running 10.0 s after SIGSTOP",
+   "containment": {
+    "requested": null,
+    "acknowledged": false,
+    "answer": "not asked: the group had not stopped"
+   },
+   "custody": "unknown: members [456789] of process group 456789 still ran after SIGSTOP; the group is left for an operator"
+  },
+  "nonzero": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "exit 7: contained the::case"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
+  },
+  "timeout": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "no answer within 0.1 s"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
+  },
+  "missing": {
+   "id": "the::case",
+   "ready": null,
+   "grace": "not requested: the case does not close on SIGTERM",
+   "stopped": "every member stopped before the controller was asked",
+   "containment": {
+    "requested": {
+     "episode": "e1",
+     "profile": "host-pair",
+     "role": "owner",
+     "case": "the::case",
+     "pid": 456789,
+     "restoration": [
+      "repair",
+      null
+     ]
+    },
+    "acknowledged": false,
+    "answer": "unavailable: [Errno 2] No such file or directory: '/nonexistent-1826-controller'"
+   },
+   "custody": "held: process group 456789 stopped until an operator contains it"
+  }
+ },
+ "ask": {
+  "ack": [
+   0,
+   " contained the::case\n"
+  ],
+  "wrong": [
+   0,
+   "contained other"
+  ],
+  "refusal": [
+   7,
+   "contained the::case"
+  ],
+  "bytes": [
+   0,
+   "x\ufffd"
+  ],
+  "missing": [
+   null,
+   "unavailable: [Errno 2] No such file or directory: '/nonexistent-1826-controller'"
+  ],
+  "timeout": [
+   null,
+   "no answer within 0.1 s"
+  ]
+ }
+}

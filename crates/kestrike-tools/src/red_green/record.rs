@@ -36,8 +36,6 @@ pub struct Record<'a> {
     pub carried: &'a [(Text, Text)],
     /// The resolved directory both legs build in.
     pub cargo_target_dir: &'a Path,
-    /// Each script the legs run, by file name, with the SHA-256 of its bytes.
-    pub scripts: &'a [(&'a str, String)],
     /// The tool executable's SHA-256 digest.
     pub executable: Option<&'a str>,
     /// Each leg run, by its name, `base` or `head`.
@@ -139,10 +137,6 @@ pub fn record(record: &Record) -> Result<String, NonFinite> {
         .carried
         .iter()
         .map(|(path, blob)| object([("path", string(path)), ("blob", string(blob))]));
-    let scripts = record
-        .scripts
-        .iter()
-        .map(|(name, digest)| (*name, Value::String(Text::from(digest.as_str()))));
     let executable = record
         .executable
         .map_or(Value::Null, |digest| Value::String(Text::from(digest)));
@@ -163,7 +157,6 @@ pub fn record(record: &Record) -> Result<String, NonFinite> {
         ("head", string(record.head)),
         ("carried", Value::Array(carried.collect())),
         ("cargo_target_dir", string(&target_dir)),
-        ("scripts", object(scripts)),
         ("tool", object([("executable", executable)])),
         ("legs", object(legs)),
         ("result", string(&result)),

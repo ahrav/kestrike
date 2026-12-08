@@ -1,6 +1,6 @@
 //! These tests cover build-lock lifetime and signal handling.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
@@ -10,30 +10,23 @@ use std::time::{Duration, Instant};
 
 use super::standins::{recorder, stub_runner};
 use super::support::{
-    Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, Place, SPAWN, SPAWNED, assert_alive,
-    assert_gone, at, keys, pid_in, private_dir, read, root, state_of, text, wait_for, write,
+    Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, PROGRAM, Place, SPAWN, SPAWNED, assert_alive,
+    assert_gone, at, keys, pid_in, read, state_of, text, wait_for, write,
 };
 use crate::process_support::{Pinned, Stat};
 
 const ENDS: Duration = Duration::from_secs(30);
 
-pub fn stub_top(fx: &Fixture) -> PathBuf {
-    let top = fx.root.join("top");
-    let scripts = top.join("scripts");
-    if !scripts.exists() {
-        private_dir(&top);
-        private_dir(&scripts);
-        fs::copy(
-            root().join("scripts/select-tests.py"),
-            scripts.join("select-tests.py"),
-        )
-        .expect("the selector is copied");
-        write(
-            &scripts.join("reproduce-test.py"),
-            stub_runner(&root().join("scripts/reproduce-test.py")),
-        );
+/// `stub_env` writes the stub runner into the fixture's root once and returns the fixture's
+/// environment with `extra` set and [`PROGRAM`] naming the stub, which the role's legs then start.
+pub fn stub_env(fx: &Fixture, extra: &[(&str, &OsStr)]) -> Vec<(OsString, OsString)> {
+    let stub = fx.root.join("stub-runner");
+    if !stub.exists() {
+        stub_runner(&stub, &fx.root.join("stub-starts"));
     }
-    top
+    let mut vars = extra.to_vec();
+    vars.push((PROGRAM, stub.as_os_str()));
+    fx.with_env(&vars)
 }
 
 /// A signal-stopped run exits with status `128 + signal`, leaves stdout empty, writes no receipt and
@@ -457,8 +450,8 @@ fn a_signal_waits_once_the_runner_has_exited() {
     let fx = Fixture::new();
     fx.plan(r#"{"base": {"stub": "fifo"}}"#);
     let place = fx.place("base-fed");
-    let running = fx.spawn_tool(&Call {
-        top: Some(stub_top(&fx)),
+    let running = fx.spawn(&Call {
+        env: Some(stub_env(&fx, &[])),
         ..Call::default()
     });
     running.signal_at(&place, libc::SIGTERM);
@@ -500,8 +493,8 @@ fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
         let fx = Fixture::new();
         fx.plan(plan);
         let place = fx.place(&format!("{last}-fed"));
-        let running = fx.spawn_tool(&Call {
-            top: Some(stub_top(&fx)),
+        let running = fx.spawn(&Call {
+            env: Some(stub_env(&fx, &[])),
             ..Call::default()
         });
         running.signal_at(&place, libc::SIGTERM);
@@ -757,4 +750,53 @@ fn a_marker_that_is_no_regular_file_or_holds_no_canonical_ids_is_refused() {
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{text:?}");
     }
     assert!(start.elapsed() < ENDS, "each refusal returns at once");
+}
+
+/// A runner that answers the run's SIGTERM with exit 2 and the verdict of a group it cannot stop ends
+/// the run with exit 1 and a line that quotes the verdict. A runner that answers with the same exit
+/// and other words, or with exit 5 and the same words, ends it as the interruption.
+#[test]
+fn a_runner_that_cannot_stop_its_group_is_a_failed_stop_and_no_interruption() {
+    let unstopped =
+        "rejected input: supervise: the group of x cannot be stopped: its leader outlived the stop";
+    for (code, verdict, failed) in [
+        (2, unstopped, true),
+        (2, "rejected input: the build named 0 executables", false),
+        (5, unstopped, false),
+    ] {
+        let fx = Fixture::new();
+        let ready = fx.state.join("runner-ready");
+        let stub = fx.root.join("unstopped-runner");
+        super::support::executable(
+            &stub,
+            &format!(
+                "#!/bin/sh\ntrap 'printf \"%s\\n\" \"{verdict}\"; exit {code}' TERM\n: > '{}'\nwhile :; do \
+                 /bin/sleep 0.05; done\n",
+                ready.display()
+            ),
+        );
+        let running = fx.spawn(&Call {
+            env: Some(fx.with_env(&[(PROGRAM, stub.as_os_str())])),
+            ..Call::default()
+        });
+        wait_for(&ready);
+        running.signal(libc::SIGTERM);
+        let done = running.finish();
+        if failed {
+            assert_eq!(done.code, 1, "{}", done.shown());
+            assert_eq!(done.stdout, "", "{}", done.shown());
+            assert!(
+                done.stderr.contains(&format!(
+                    "red-green: the runner could not stop its process group: {unstopped}"
+                )),
+                "{}",
+                done.shown()
+            );
+            assert_eq!(fx.receipts(), Vec::<PathBuf>::new());
+            fx.assert_checkout_unchanged();
+        } else {
+            stopped(&fx, &done, libc::SIGTERM);
+        }
+        assert_eq!(fx.worktrees(), 1, "{}", done.shown());
+    }
 }
