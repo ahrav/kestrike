@@ -3,11 +3,12 @@
 //! mutant for each listed invariant.
 
 use std::iter::repeat_n;
+use std::sync::LazyLock;
 
 use super::dispatch::Module;
-use super::{Case, Command, Depth, Family, Refusal, Traces, forms};
+use super::{Case, Command, Declaration, Depth, Family, Refusal, Trace, Traces, forms};
 use crate::fixtures::case::grouped;
-use crate::json::Integer;
+use crate::json::{Integer, Object, Value};
 
 #[cfg(test)]
 #[path = "creation_tests.rs"]
@@ -123,14 +124,24 @@ fn steps(recipe: &[String]) -> Vec<&str> {
     recipe.iter().map(String::as_str).collect()
 }
 
-fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+type Recipe = Vec<String>;
+type Run = (&'static str, (Recipe, &'static str));
+
+struct Schedules {
+    create: Recipe,
+    attached: Recipe,
+    runs: [Run; 3],
+    raced: Recipe,
+    met_fence: Recipe,
+}
+
+static SCHEDULES: LazyLock<Schedules> = LazyLock::new(|| {
     let create = op(0, "createShard", 1, 4);
     let attached = [op(0, "provision", 0, 1), op(0, "attach", 1, 2)].concat();
     let race: Vec<String> = [0, 1, 1, 0, 1, 0, 1, 1, 1]
         .iter()
         .map(|proc| format!("request({proc})"))
         .collect();
-    let witnesses = witnesses();
     #[rustfmt::skip]
     let runs = [
         ("creation-run-create-then-replay", (
@@ -144,21 +155,38 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             r#"st.ev.res == "conflict" and st.vol.host == 1 and st.witnesses == Set(1) and st.hosts == Set(1)"#)),
     ];
     let raced = [op(0, "createShard", 1, 1), op(1, "createShard", 1, 1), race].concat();
-    let fence = vec!["fence(0)".to_string()];
     let met_fence = [
         op(1, "createShard", 1, 1),
         create.clone(),
-        fence.clone(),
-        vec!["request(1)".to_string(); 2],
+        vec!["fence(0)".into(), "request(1)".into(), "request(1)".into()],
     ]
     .concat();
+    Schedules {
+        create,
+        attached,
+        runs,
+        raced,
+        met_fence,
+    }
+});
+
+fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let Schedules {
+        create,
+        attached,
+        runs,
+        raced,
+        met_fence,
+    } = &*SCHEDULES;
+    let fence = vec!["fence(0)".into()];
+    let witnesses = witnesses();
     let found = row(&witnesses, "ShardFoundAtTheFirstRead")?;
     #[rustfmt::skip]
     let beside = [
-        ("ShardFoundAtTheFirstRead", raced, row(&witnesses, "RaceLostToTheSameCreation")?.clone()),
-        ("ShardConflictAtTheFirstRead", row(&runs, "creation-run-racing-creations")?.0.clone(),
+        ("ShardFoundAtTheFirstRead", raced.clone(), row(&witnesses, "RaceLostToTheSameCreation")?.clone()),
+        ("ShardConflictAtTheFirstRead", row(runs, "creation-run-racing-creations")?.0.clone(),
             format!("{} and {PROC}.pc == 6", ends("read", "createShard", "shard", "conflict"))),
-        ("PageCreateRefusedOnAnEmptyPage", met_fence, row(&witnesses, "FencedPageUnderARetry")?.clone()),
+        ("PageCreateRefusedOnAnEmptyPage", met_fence.clone(), row(&witnesses, "FencedPageUnderARetry")?.clone()),
         ("RaceLostToTheSameCreation", [create.clone(), op(1, "createShard", 1, 1)].concat(), found.clone()),
         ("FencedPageUnderARetry", [create.clone(), fence, op(1, "createShard", 1, 1)].concat(),
             format!("{found} and st.pages.get(0).fenced")),
@@ -170,9 +198,9 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             (r#"st' = {...stored, procs: st.procs.set(p, ended(proc, "unknown")), ev:"#,
              concat!(r#"st' = {...stored, procs: st.procs.set(p, ended(proc, "unknown")), witnesses: "#,
                      r#"if (proc.op == "attach") st.witnesses.union(Set(proc.arg)) else st.witnesses, ev:"#))),
-        ("OneAttachForLife", [attached, op(1, "attach", 2, 2)].concat(),
+        ("OneAttachForLife", [attached.clone(), op(1, "attach", 2, 2)].concat(),
             ("    else ended(p, \"conflict\")\n  pure def event", "    else {...p, pc: 1, vver: s.vol.ver}\n  pure def event")),
-        ("CreationReturnsItsOwnRecord", [create, op(1, "createShard", 2, 1)].concat(),
+        ("CreationReturnsItsOwnRecord", [create.clone(), op(1, "createShard", 2, 1)].concat(),
             (r#"ended(p, if (s.shard.id == p.arg) "found" else "conflict")"#, r#"ended(p, "found")"#)),
         ("PagesBeforeTheShard", op(0, "createShard", 1, 2),
             ("(if (s.shard.exists) replayed(s, p) else {...p, pc: 1})", "(if (s.shard.exists) replayed(s, p) else {...p, pc: 5})")),
@@ -201,7 +229,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         f.extra = format!("  val beside = not({unmet}) and (turn == {len} implies ({ending}))\n");
         cases.push(Case::try_from(f)?);
     }
-    for (name, (recipe, outcome)) in &runs {
+    for (name, (recipe, outcome)) in runs {
         cases.extend(forms::directed(FAMILY_NAME, name, &steps(recipe), outcome)?);
     }
     for (invariant, recipe, mutation) in mutants {
@@ -219,6 +247,93 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
+const FIXTURES: &str = "crates/kestrike/src/failover/creation_replay_fixtures";
+const MODEL: &str = "creation.qnt";
+const DIRECTED_SEED: u64 = 0x2184;
+const STEPS: usize = 24;
+
+type DirectedRecipes = Vec<(String, Recipe)>;
+
+#[rustfmt::skip]
+static DIRECTED: LazyLock<DirectedRecipes> = LazyLock::new(|| {
+    let Schedules { runs, raced, met_fence, .. } = &*SCHEDULES;
+    let actions = |steps: &[&str]| steps.iter().map(|step| (*step).into()).collect::<Recipe>();
+    let mut directed: DirectedRecipes = runs.iter().map(|(name, (recipe, _))| {
+        (name.trim_start_matches("creation-run-").replace('-', "_"), recipe.clone())
+    }).collect();
+    let mut fenced = met_fence.clone();
+    fenced.push("request(1)".into());
+    directed.extend([
+        ("racing_creations_of_one_record", raced.clone()),
+        ("fenced_page_under_a_retry", fenced),
+        ("unknown_outcomes_and_retries", [op(0, "createShard", 1, 1), actions(&[r#"unknown(0, "commit")"#]),
+            op(0, "createShard", 1, 4), actions(&[r#"unknown(0, "lost")"#]), op(0, "createShard", 1, 5),
+            actions(&[r#"unknown(0, "hold")"#, "release"]), op(1, "createShard", 1, 1)].concat()),
+        ("held_create_after_the_winner", [op(0, "createShard", 2, 3), actions(&[r#"unknown(0, "hold")"#]),
+            op(1, "createShard", 1, 6), actions(&["release"]), op(0, "createShard", 2, 1), actions(&["fence(1)"])].concat()),
+        ("volume_unknown_outcomes", [op(0, "attach", 1, 1), op(0, "provision", 0, 0), actions(&[r#"unknown(0, "commit")"#]),
+            op(0, "provision", 0, 2), op(0, "attach", 1, 1), op(1, "attach", 2, 1), actions(&[r#"unknown(0, "lost")"#, "request(1)"]),
+            op(0, "attach", 1, 1), op(1, "provision", 0, 2)].concat()),
+        ("racing_attaches", [op(0, "provision", 0, 1), op(0, "attach", 1, 1), op(1, "attach", 2, 1),
+            actions(&["request(1)", "request(0)"]), op(0, "attach", 1, 1)].concat()),
+        ("held_attach_lands", [op(0, "provision", 0, 1), op(0, "attach", 1, 1),
+            actions(&[r#"unknown(0, "hold")"#, "release"]), op(0, "attach", 1, 1)].concat()),
+    ].map(|(name, recipe)| (name.into(), recipe)));
+    directed
+});
+
+static ACTIONS: LazyLock<Vec<Vec<&'static str>>> =
+    LazyLock::new(|| DIRECTED.iter().map(|(_, recipe)| steps(recipe)).collect());
+
+pub(crate) struct ReplayTrace {
+    pub name: String,
+    pub seed: u64,
+    pub steps: usize,
+    pub recipe: Option<&'static [&'static str]>,
+}
+
+pub(crate) fn replay_traces() -> impl Iterator<Item = ReplayTrace> {
+    let directed = DIRECTED
+        .iter()
+        .zip(ACTIONS.iter())
+        .map(|((name, _), recipe)| ReplayTrace {
+            name: name.clone(),
+            seed: DIRECTED_SEED,
+            steps: recipe.len(),
+            recipe: Some(recipe),
+        });
+    let seeded = (0x2185..=0x2194).map(|seed| ReplayTrace {
+        name: format!("step_{seed:x}"),
+        seed,
+        steps: STEPS,
+        recipe: None,
+    });
+    directed.chain(seeded)
+}
+
+fn declaration(_: &Case) -> Result<Declaration, Refusal> {
+    let traces = replay_traces()
+        .map(|trace| {
+            let mut metadata = Object::new();
+            metadata.insert("seed", Value::String(format!("{:#x}", trace.seed).into()));
+            metadata.insert("steps", Value::Integer(Integer::from(trace.steps)));
+            if let Some(recipe) = trace.recipe {
+                metadata.insert(
+                    "recipe",
+                    Value::Array(
+                        recipe
+                            .iter()
+                            .map(|&action| Value::String(action.into()))
+                            .collect(),
+                    ),
+                );
+            }
+            Trace::new(trace.name, MODEL, metadata)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Declaration::new(FIXTURES, FAMILY_NAME, traces)
+}
+
 pub(super) const FAMILY: Family = Family {
     constants: &[("BOUND", BOUND)],
     module: &Module {
@@ -232,5 +347,5 @@ pub(super) const FAMILY: Family = Family {
         }
         forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
     },
-    binds_traces: Traces::Pending,
+    binds_traces: Traces::Bound(declaration),
 };

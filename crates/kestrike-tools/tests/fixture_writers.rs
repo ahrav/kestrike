@@ -35,7 +35,7 @@ struct Writer {
 }
 
 /// Each `case.qnt` text is the case module of one directed and one seeded trace of the model.
-const WRITERS: [Writer; 12] = [
+const WRITERS: [Writer; 13] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -374,6 +374,40 @@ const WRITERS: [Writer; 12] = [
         seeded: (
             "step_b",
             "module putCase {\n  import put(BOUND = 10).* from \"./put\"\n}\n",
+        ),
+    },
+    Writer {
+        tool: "creation_fixtures",
+        style: Style::Format,
+        model: "creation",
+        fixtures: "crates/kestrike/src/failover/creation_replay_fixtures",
+        count: 26,
+        recipes: &[
+            "create_then_replay",
+            "racing_creations",
+            "attach_once",
+            "racing_creations_of_one_record",
+            "fenced_page_under_a_retry",
+            "unknown_outcomes_and_retries",
+            "held_create_after_the_winner",
+            "volume_unknown_outcomes",
+            "racing_attaches",
+            "held_attach_lands",
+        ],
+        directed: (
+            "create_then_replay",
+            concat!(
+                "module creationCase {\n  import creation(BOUND = 9).* from \"./creation\"\n  action recipe = any {\n",
+                "    all { Set(0).contains(turn), begin(0, \"createShard\", 1) },\n",
+                "    all { Set(1, 2, 3, 4).contains(turn), request(0) },\n",
+                "    all { Set(5).contains(turn), begin(1, \"createShard\", 1) },\n",
+                "    all { Set(6, 8).contains(turn), request(1) },\n",
+                "    all { Set(7).contains(turn), begin(1, \"createShard\", 2) },\n  }\n}\n",
+            ),
+        ),
+        seeded: (
+            "step_2185",
+            "module creationCase {\n  import creation(BOUND = 24).* from \"./creation\"\n}\n",
         ),
     },
 ];
@@ -791,6 +825,179 @@ exec "${0%/*}/quint" "$@"
             "{}: Quint's standard output",
             writer.tool
         );
+    }
+}
+
+const CREATION_RECORDING: &str = include_str!("../src/quint_check/creation_fixtures_recorded.json");
+
+fn creation_writer() -> &'static Writer {
+    WRITERS
+        .iter()
+        .find(|writer| writer.tool == "creation_fixtures")
+        .unwrap()
+}
+
+#[test]
+fn creation_fixture_writer_matches_the_recorded_files_and_calls() {
+    let recorded = parsed(CREATION_RECORDING);
+    let Some(Value::Array(rows)) = recorded.get("traces") else {
+        panic!("recorded trace rows must be an array");
+    };
+    let writer = creation_writer();
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let quint = stand_in(&scratch.0, writer, &output, reply);
+    let result = write_traces(writer, &quint, &output);
+    let success = object(recorded.get("success"), "success");
+    let Some(Value::Integer(code)) = success.get("exit") else {
+        panic!("the recorded success has an exit code");
+    };
+    assert_eq!(
+        result.status.code().unwrap().to_string(),
+        code.to_string(),
+        "{}",
+        stderr(&result)
+    );
+    assert_eq!(
+        result.stdout,
+        text(success.get("stdout"), "stdout").as_bytes()
+    );
+    assert_eq!(stderr(&result), text(success.get("stderr"), "stderr"));
+    assert_eq!(rows.len(), writer.count);
+    let mut names = Vec::new();
+    for value in rows {
+        let row = object(Some(value), "trace row");
+        let name = text(row.get("name"), "trace name");
+        let digest = |path: PathBuf| kestrike_tools::python::hexdigest(&fs::read(path).unwrap());
+        assert_eq!(
+            digest(output.join(format!("{name}.itf.json"))),
+            text(row.get("output"), "trace digest"),
+            "{name}"
+        );
+        for (file, hash) in object(row.get("inputs"), "trace inputs").iter() {
+            let file = file.to_str().unwrap();
+            assert_eq!(
+                digest(output.join(name).join(file)),
+                text(Some(hash), "input digest"),
+                "{name}/{file}"
+            );
+        }
+        names.push(name);
+    }
+    let calls = fs::read_to_string(scratch.0.join("replies/calls")).unwrap();
+    assert_eq!(calls.lines().collect::<Vec<_>>(), names);
+}
+
+#[test]
+fn creation_fixture_writer_matches_the_recorded_refusals() {
+    let recorded = parsed(CREATION_RECORDING);
+    let rows = object(recorded.get("refusals"), "refusals");
+    let writer = creation_writer();
+    let names = [
+        "missing",
+        "short",
+        "no_format",
+        "bad_json",
+        "missing_output",
+        "child_failed",
+    ];
+    assert_eq!(rows.len(), names.len());
+    for case in names {
+        let row = object(rows.get(case), case);
+        let scratch = Scratch::new();
+        let out = scratch.0.join("out");
+        let raw = row
+            .get("raw")
+            .filter(|value| **value != Value::Null)
+            .map(|value| text(Some(value), "raw trace"));
+        let actual = match (case, raw) {
+            ("missing", _) => run(writer.tool, &[]),
+            (_, Some(raw)) => {
+                let quint = stand_in(&scratch.0, writer, &out, |_| raw.into());
+                write_traces(writer, &quint, &out)
+            }
+            _ => {
+                let quint = scratch.0.join("quint");
+                let script = if case == "child_failed" {
+                    "#!/bin/sh\necho 'child refused' >&2\nexit 7\n"
+                } else {
+                    "#!/bin/sh\nexit 0\n"
+                };
+                write_script(&quint, script);
+                write_traces(writer, &quint, &out)
+            }
+        };
+        let Some(Value::Integer(code)) = row.get("exit") else {
+            panic!("exit code is an integer");
+        };
+        assert_eq!(
+            actual.status.code().unwrap().to_string(),
+            code.to_string(),
+            "{case}"
+        );
+        assert_eq!(
+            actual.stdout,
+            text(row.get("stdout"), "stdout").as_bytes(),
+            "{case}"
+        );
+        let reason = text(row.get("reason"), "reason");
+        let diagnostic = |reason: &str| {
+            match case {
+            "missing" => format!("usage: creation_fixtures [-h] --quint QUINT --output OUTPUT\ncreation_fixtures: {reason}\n"),
+            "short" => format!("creation_fixtures: {reason}\n"),
+            "no_format" if reason == "KeyError: 'format'" => "creation_fixtures: <output>/create_then_replay.itf.json: the trace has no '#meta' record with a 'format'\n".into(),
+            "bad_json" if reason.starts_with("json.decoder.JSONDecodeError: Expecting value:") => "creation_fixtures: <output>/create_then_replay.itf.json: expected a value at byte 0\n".into(),
+            "missing_output" if reason.starts_with("FileNotFoundError: [Errno 2] ") => format!("creation_fixtures: <output>/create_then_replay.itf.json: {}\n", io::Error::from_raw_os_error(libc::ENOENT)),
+            "child_failed" if reason.starts_with("subprocess.CalledProcessError: ") => {
+                let status = reason.split_once(" returned non-zero exit status ").unwrap().1.trim_end_matches('.');
+                format!("creation_fixtures: create_then_replay: Quint ended with exit status: {status}\n")
+            }
+            _ => panic!("{case}: unrecognized Python refusal {reason}"),
+        }
+        };
+        let expected = |reason| {
+            format!(
+                "{}{}",
+                text(row.get("child_stderr"), "child stderr"),
+                diagnostic(reason)
+            )
+        };
+        let observed = stderr(&actual).replace(out.to_str().unwrap(), "<output>");
+        let check = |reason| {
+            (observed == expected(reason))
+                .then_some(())
+                .ok_or(observed.as_str())
+        };
+        assert_eq!(check(reason), Ok(()), "{case}");
+        if case == "short" {
+            assert_eq!(check("altered short-trace refusal"), Err(observed.as_str()));
+        }
+        let Some(Value::Array(entries)) = row.get("entries") else {
+            panic!("entries must be an array");
+        };
+        if case == "missing" {
+            assert!(!out.exists());
+            assert!(entries.is_empty());
+            continue;
+        }
+        let mut actual: Vec<_> = fs::read_dir(&out)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        actual.sort();
+        assert_eq!(
+            actual,
+            entries
+                .iter()
+                .map(|value| text(Some(value), "entry"))
+                .collect::<Vec<_>>(),
+            "{case}"
+        );
+        let file = out.join("create_then_replay.itf.json");
+        match raw {
+            Some(raw) => assert_eq!(fs::read_to_string(file).unwrap(), raw, "{case}"),
+            None => assert!(!file.exists(), "{case}"),
+        }
     }
 }
 

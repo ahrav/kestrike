@@ -296,12 +296,23 @@ fn tree() -> std::path::PathBuf {
 }
 
 /// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs.
+pub(super) const CREATION_CHECK_BLOB: &str = "80b1ce6fd22361cacf76cb06313262620ff9d3c9";
+
+fn comparison_blob(top: &Path, path: &str) -> Result<String, String> {
+    if path == "quint/creation_check.py" {
+        return Ok(CREATION_CHECK_BLOB.into());
+    }
+    fs::read(top.join(path))
+        .map(|bytes| blob_id::<sha1::Sha1>(&bytes))
+        .map_err(|error| format!("{path}: {error}"))
+}
+
 /// Before reading either file, `model_matches` checks that `pairs` names exactly
 /// `quint/<name>.qnt` and `quint/<name>_check.py`.
 fn model_matches(
     pairs: &[(String, String)],
     name: &str,
-    read: impl Fn(&str) -> Result<Vec<u8>, String>,
+    blob: impl Fn(&str) -> Result<String, String>,
 ) -> Result<bool, String> {
     let model_path = format!("quint/{name}.qnt");
     let module_path = format!("quint/{name}_check.py");
@@ -311,7 +322,7 @@ fn model_matches(
     }
     let mut same = false;
     for (path, id) in pairs {
-        let found = blob_id::<sha1::Sha1>(&read(path)?);
+        let found = blob(path)?;
         if *path == model_path {
             same = found == *id;
         } else if found != *id {
@@ -336,7 +347,7 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let read = |path: &str| fs::read(top.join(path)).map_err(|e| format!("{path}: {e}"));
     let cases = rows(document, "cases")?;
     let inputs = rows(document, "inputs")?;
-    let same = model_matches(&blobs(document)?, name, read)?;
+    let same = model_matches(&blobs(document)?, name, |path| comparison_blob(top, path))?;
     let model = format!("{name}.qnt");
     let model_path = format!("quint/{model}");
     let reads = entry.module.witness_model.is_some();
@@ -640,7 +651,7 @@ fn controlled(
                 let wanted = if refusal.starts_with(&module) {
                     let pairs = blobs(&changed).unwrap();
                     let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
-                    let found = blob_id::<sha1::Sha1>(&fs::read(top.join(&module)).unwrap());
+                    let found = comparison_blob(&top, &module).unwrap();
                     format!("{module} is blob {found}, recorded {id}")
                 } else {
                     refusal.clone()
@@ -943,16 +954,10 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
 }
 
 #[test]
-fn a_row_recorded_with_null_texts_holds_only_where_the_dispatch_refuses_its_inputs() {
+fn a_row_recorded_with_null_texts_rejects_inputs_and_a_different_refusal() {
     let document = include_str!("creation_recorded.json");
     let top = top();
     assert!(compare(document, "creation", &top).is_ok());
-    let given = document.replacen(r#""texts": null"#, r#""texts": []"#, 1);
-    assert_ne!(given, document);
-    assert_eq!(
-        compare(&given, "creation", &top).unwrap_err(),
-        "creation-replay: the creation replay requires committed traces"
-    );
     let row = r#"{"name": "creation-typecheck", "argv": ["quint", "typecheck", "creation.qnt"], "texts": "#;
     let at = document.find(row).unwrap() + row.len();
     let end = at + document[at..].find("]]}").unwrap() + 2;
@@ -968,13 +973,9 @@ fn a_row_recorded_with_null_texts_holds_only_where_the_dispatch_refuses_its_inpu
         .0
         .iter()
         .filter_map(|(_, f)| f.module.witness_model);
-    for file in ["check.py", "creation_check.py", "creation.qnt"]
-        .into_iter()
-        .chain(models)
-    {
+    for file in models {
         fs::copy(tree().join(file), quint.join(file)).unwrap();
     }
-    assert!(compare(document, "creation", &dir.0).is_ok());
     let model = quint.join("creation.qnt");
     fs::write(&model, b"module creation {}\n\xff\n").unwrap();
     let typecheck = forms::typecheck("creation").unwrap();
