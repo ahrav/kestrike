@@ -385,6 +385,7 @@ without a report.
 import argparse
 import atexit
 import collections
+import contextlib
 import hashlib
 import importlib.util
 import itertools
@@ -582,14 +583,23 @@ def load_script(name, path):
 @cache
 def scan_tool_binary():
     """Build the tools binary once, into a fresh directory of this process's own under the checkout's `target/` that
-    `atexit` removes, and return its path; a failed build is a `Crash` with the launcher's last line."""
+    `atexit` removes, and return its path. The launcher runs in a session of its own, whose group this process kills
+    past 900 seconds; a failed build is a `Crash` with the last line of the launcher's last 64 KiB of output."""
     built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-", dir=(ROOT / "target").mkdir(exist_ok=True) or ROOT / "target"))
     atexit.register(shutil.rmtree, built, ignore_errors=True)
-    done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare", "limits"],
-                          stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
+                                                            "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
+        group = done.pid
+        try:
+            done.wait(timeout=900)
+        except subprocess.TimeoutExpired:
+            os.killpg(group, signal.SIGKILL)
+            done.wait()
+        log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
+        tail = log.read()
     binary = next(built.glob("*/debug/kestrike-tools"), None)
     if done.returncode or binary is None:
-        raise Crash(f"the tools binary is not built: {(done.stderr.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
+        raise Crash(f"the tools binary is not built: {(tail.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
     return binary
 
 
@@ -608,7 +618,7 @@ def scan_tool_document(tool, words, accepted=(0,)):
             done.wait()
         last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
         if done.returncode in accepted and not err:
-            return done.returncode, json.loads(out.decode("utf-8"))
+            return done.returncode, strict_json(out.decode("utf-8"))
     except (OSError, ValueError, RecursionError) as error:
         raise Crash(f"{tool} gave no JSON document: {error}; {last}") from error
     raise Crash(f"{tool} exited {done.returncode}: {last}")
@@ -4045,6 +4055,9 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
+    if lanes.is_dir() and any(path.name.startswith(("evidence-barriers-", "evidence-tag-compare-")) for path in lanes.iterdir()):
+        with contextlib.suppress(Crash):
+            scan_tool_binary()
     for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
         left = ends - time.monotonic()
         if left <= 0:
