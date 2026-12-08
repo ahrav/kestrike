@@ -234,7 +234,9 @@ impl Served {
         })
     }
 
-    /// `stop` closes the child's input, kills the child, reaps it and joins the reader thread.
+    /// `stop` closes the child's input, kills the child and reaps it. It joins the reader thread
+    /// only where `reader.is_finished()`; a reader still blocked on the output pipe is detached and
+    /// its next `send` fails on the dropped receiver.
     fn stop(&mut self) {
         if let Some(serving) = self.serving.take() {
             let Serving {
@@ -247,7 +249,9 @@ impl Served {
             let _ = child.kill();
             let _ = child.wait();
             drop(answers);
-            let _ = reader.join();
+            if reader.is_finished() {
+                let _ = reader.join();
+            }
         }
     }
 
