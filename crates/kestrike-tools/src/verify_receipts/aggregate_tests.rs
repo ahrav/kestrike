@@ -20,6 +20,7 @@ use crate::verify_receipts::starts::Limit;
 struct Planted {
     now: Duration,
     step: Duration,
+    steps: Vec<Duration>,
     refusals: &'static str,
     reads: Vec<(String, u32)>,
     judged: Vec<(String, u32)>,
@@ -30,10 +31,20 @@ impl Planted {
         Self {
             now: Duration::ZERO,
             step: Duration::ZERO,
+            steps: Vec::new(),
             refusals: "[]",
             reads: Vec::new(),
             judged: Vec::new(),
         }
+    }
+
+    fn advance(&mut self) {
+        let step = if self.steps.is_empty() {
+            self.step
+        } else {
+            self.steps.remove(0)
+        };
+        self.now += step;
     }
 }
 
@@ -48,7 +59,7 @@ impl Children for Planted {
 
     fn read(&mut self, evidence: &Path, limit: Limit) -> Result<Value, Crash> {
         self.reads.push((name(evidence), limit.seconds()));
-        self.now += self.step;
+        self.advance();
         let planted = |file: &str| fs::read_to_string(evidence.join(file)).ok();
         if let Some(reason) = planted("crash") {
             return Err(Crash::new(Text::from(reason)));
@@ -65,7 +76,7 @@ impl Children for Planted {
 
     fn judge(&mut self, _: &Object, evidence: &Path, limit: Limit) -> Result<Value, Crash> {
         self.judged.push((name(evidence), limit.seconds()));
-        self.now += self.step;
+        self.advance();
         if self.refusals == "crash" {
             return Err(Crash::new(Text::from("judging ran past 300 s")));
         }
@@ -408,8 +419,9 @@ fn the_reads_and_the_judgments_share_the_aggregates_time() {
         ("search", None, None, None),
         ("verus", None, None, None),
     ]);
-    // Each read takes 199.5 s of the 600 s: the third read gets the 201 s left, rounded up
-    // from 200.5, the fourth the 2 s left, and no time is left for a judgment.
+    // Two 199.5 s reads leave 201 s for the third read. Three leave 1.5 s for the fourth, whose
+    // child limit rounds up to 2 s and whose reason rounds the 1.5 s share half to even. No
+    // time is left for a judgment.
     let mut children = Planted::new();
     children.now = Duration::from_secs(1000);
     children.step = Duration::from_millis(199_500);
@@ -417,12 +429,35 @@ fn the_reads_and_the_judgments_share_the_aggregates_time() {
     let limits: Vec<u32> = children.reads.iter().map(|(_, seconds)| *seconds).collect();
     assert_eq!(limits, [300, 300, 201, 2]);
     assert!(children.judged.is_empty());
-    for lane in ["campaigns", "fuzz", "search", "verus"] {
+    for lane in ["campaigns", "fuzz", "search"] {
         assert_eq!(
             reason(&verdict, lane),
             "credit refused: ['unbound-input']",
             "{lane}"
         );
+    }
+    assert_eq!(
+        reason(&verdict, "verus"),
+        "the lane's artifact evidence-verus-77-2 is left unread: reading evidence-verus-77-2 ran past 2 s"
+    );
+    // Two 199.75 s reads leave 200.5 s for the third. The timeout reason rounds the 200.5 s
+    // share to 200 s, and the timeout check uses the full 200.5 s.
+    for (third, reason_of_search) in [
+        (
+            200_750,
+            "the lane's artifact evidence-search-77-2 is left unread: reading evidence-search-77-2 ran past 200 s",
+        ),
+        (200_250, "credit refused: ['unbound-input']"),
+    ] {
+        let mut children = Planted::new();
+        children.step = Duration::from_millis(199_750);
+        children.steps = vec![
+            Duration::from_millis(199_750),
+            Duration::from_millis(199_750),
+            Duration::from_millis(third),
+        ];
+        let verdict = judged(lanes, &domains, &mut children).unwrap();
+        assert_eq!(reason(&verdict, "search"), reason_of_search, "{third}");
     }
     // With 300 s for each read, the third artifact is reached with no time left and is left
     // unread by name, and the lanes read before it are refused for the judgment's time.
@@ -582,5 +617,24 @@ fn an_expected_identity_that_is_empty_is_a_fault() {
     assert_eq!(
         fault,
         "ValueError: the aggregate needs a nonempty expected revision, run and attempt: {'revision': 'r1', 'run': '', 'attempt': '2'}"
+    );
+}
+
+#[test]
+fn an_entry_whose_status_cannot_be_read_is_a_fault() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("aggregate");
+    let lanes = scratch.0.join("lanes");
+    let domains = domains(&[("campaigns", None, None, None)]);
+    plant(&lanes, "evidence-campaigns-77-2", &[("receipt.json", "{}")]);
+    let mode = |bits: u32| fs::set_permissions(&lanes, fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o500);
+    assert!(judged(&lanes, &domains, &mut Planted::new()).is_ok());
+    mode(0o400);
+    let fault = judged(&lanes, &domains, &mut Planted::new()).unwrap_err();
+    mode(0o700);
+    assert!(
+        fault.starts_with("PermissionError: [Errno 13] Permission denied: "),
+        "{fault}"
     );
 }
