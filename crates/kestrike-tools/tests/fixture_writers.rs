@@ -1443,12 +1443,15 @@ fn limited(
     bounded(command, limit, disposition)
 }
 
-/// `bounded` runs `command` with the file size limit `limit`, soft and hard, and `SIGXFSZ` at `disposition`.
+/// `bounded` runs `command` with the file size limit `limit`, soft and hard, `SIGXFSZ` at `disposition` and
+/// `SIGXFSZ` unblocked, so `disposition` governs delivery when a write triggers the signal. A failed `signal`
+/// fails the start, so each case runs under the disposition it names.
 fn bounded(mut command: Command, limit: usize, disposition: libc::sighandler_t) -> Output {
     let limit = libc::rlim_t::try_from(limit).expect("the limit fits rlim_t");
     // SAFETY: the closure calls `setrlimit`, `signal`, `sigemptyset`, `sigaddset` and `sigprocmask`, which
-    // allocate nothing and take no lock; it reads the copied `limit` and `disposition` and writes one local
-    // `sigset_t`, which `sigemptyset` initializes before `sigaddset` and `sigprocmask` read it.
+    // allocate nothing and take no lock on glibc; it reads the copied `limit` and `disposition` and writes one
+    // local `sigset_t`. All-zero bytes are a valid `sigset_t`, and `sigemptyset` initializes it before
+    // `sigaddset` and `sigprocmask` read it.
     unsafe {
         command.pre_exec(move || {
             let bound = libc::rlimit {
@@ -1458,7 +1461,9 @@ fn bounded(mut command: Command, limit: usize, disposition: libc::sighandler_t) 
             if libc::setrlimit(libc::RLIMIT_FSIZE, &bound) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            libc::signal(libc::SIGXFSZ, disposition);
+            if libc::signal(libc::SIGXFSZ, disposition) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut set);
             libc::sigaddset(&mut set, libc::SIGXFSZ);

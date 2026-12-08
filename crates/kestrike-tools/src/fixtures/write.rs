@@ -422,16 +422,14 @@ fn read_trace(
     close: &mut impl FnMut(File) -> io::Result<()>,
 ) -> Result<(Object, u32), String> {
     let opened = File::open(file).map_err(at(file))?;
-    let mode = opened
-        .metadata()
-        .map(|status| status.permissions().mode() & 0o777);
-    let bytes = match mode {
-        Ok(_) => drained(opened, close),
-        Err(_) => close(opened).map(|()| Vec::new()),
+    let mode = match opened.metadata() {
+        Ok(status) => status.permissions().mode() & 0o777,
+        Err(error) => {
+            drop(close(opened));
+            return Err(at(file)(error));
+        }
     };
-    let (mode, bytes) = mode
-        .and_then(|mode| bytes.map(|bytes| (mode, bytes)))
-        .map_err(at(file))?;
+    let bytes = drained(opened, close).map_err(at(file))?;
     let parsed = String::from_utf8(bytes)
         .map_err(|error| error.to_string())
         .and_then(|text| json::parse(&text).map_err(|error| error.to_string()));
