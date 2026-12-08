@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use crate::fis_support::process::{Running, spawn};
 use crate::pre_push_checks::push::{Run, fresh, signal, top};
-use crate::process_support::{Pinned, Stat};
+use crate::process_support::{Pinned, Stat, marker as read_marker};
 use crate::restart::{bounded, executable};
 use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
 use crate::scratch_support::scratch_root;
@@ -369,13 +369,23 @@ impl Drop for Lane {
     }
 }
 
-fn pid_record(lane: &Lane, name: &str) -> String {
+fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
     let path = lane.path(name);
-    match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+    let bytes = match read_marker(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => panic!("{}: {error}", path.display()),
-    }
+    };
+    let text =
+        std::str::from_utf8(&bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    Some(
+        text.split_whitespace()
+            .map(|pid| {
+                numbered(OsStr::new(pid))
+                    .unwrap_or_else(|| panic!("{}: invalid PID {pid:?}", path.display()))
+            })
+            .collect(),
+    )
 }
 
 /// The first PID in `pids` marks the start of a long command and triggers SIGINT to the workflow step.
@@ -404,7 +414,7 @@ pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
     }
     let step = lane.start(shell);
     let begun = Instant::now();
-    while pid_record(lane, "pids").split_whitespace().next().is_none() {
+    while pid_record(lane, "pids").as_ref().is_none_or(Vec::is_empty) {
         if step.ended() {
             let (status, stdout, stderr) = step.wait(HANG);
             panic!("{job} exited {status} before starting its long command: {stdout}\n{stderr}");
@@ -421,11 +431,12 @@ pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
         assert!(stopped.elapsed() < HANG, "{job} did not stop");
         std::thread::sleep(PASS);
     }
-    let launched = lane.read("pids");
-    let handled = pid_record(lane, "pids.stopped");
+    let launched = pid_record(lane, "pids").expect("the start record still exists");
+    assert!(!launched.is_empty(), "{job} lost its start record");
+    let handled = pid_record(lane, "pids.stopped").unwrap_or_default();
     let missing: Vec<_> = launched
-        .split_whitespace()
-        .filter(|pid| !handled.split_whitespace().any(|record| record == *pid))
+        .into_iter()
+        .filter(|pid| !handled.contains(pid))
         .collect();
     assert!(
         missing.is_empty(),

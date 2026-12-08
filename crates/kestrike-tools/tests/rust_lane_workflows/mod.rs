@@ -502,6 +502,7 @@ fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
         }
         if HOSTED.contains(&name) {
             assert_in("    runs-on: ubuntu-24.04\n", body);
+            assert_not_in("self-hosted", body);
             continue;
         }
         let found = captured(&runs_on, body);
@@ -539,19 +540,8 @@ fn software_jobs_use_only_dedicated_build_runner_roles() {
     assert_eq!(software.names().collect::<BTreeSet<_>>(), expected);
     assert_eq!(hardware.names().collect::<BTreeSet<_>>(), hardware_jobs);
     let jobs = software.union(hardware);
-    let pool = compiled(
-        r#"(?m)^    runs-on: \[self-hosted, linux, x64, (?:kestrike-ci-heavy|"\$\{\{ .+ \}\}")\]$"#,
-    );
     let controller_dependency = compiled(r"needs:.*fis-controller");
     for (name, body) in jobs.iter() {
-        if let Some(selector) = pinned_runner(name) {
-            assert_in(&format!("    runs-on: {selector}\n"), body);
-        } else if HOSTED.contains(&name) {
-            assert_in("    runs-on: ubuntu-24.04\n", body);
-            assert_not_in("self-hosted", body);
-        } else {
-            assert!(pool.is_match(body), "job {name}: {body}");
-        }
         assert!(
             !controller_dependency.is_match(body),
             "{name} waits on the controller suite"
@@ -601,7 +591,10 @@ fn controller_process_cases(controller: &str) {
     let count: usize = fs::read_dir(&sources)
         .expect("the FIS controller tests directory lists")
         .map(|entry| entry.expect("the directory entry lists").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.as_encoded_bytes().ends_with(b".rs"))
+        })
         .map(|path| {
             fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
@@ -614,8 +607,13 @@ fn controller_process_cases(controller: &str) {
     let (_, tail) = controller
         .split_once("\n      - name: FIS controller process cases\n")
         .expect("the FIS controller job has a process-cases step");
-    let (_, _block) = before(tail, "\n      - ")
-        .split_once("\n        run: |\n")
+    let step = before(tail, "\n      - ");
+    let _block = step
+        .strip_prefix("        run: |\n")
+        .or_else(|| {
+            step.split_once("\n        run: |\n")
+                .map(|(_, block)| block)
+        })
         .expect("the process-cases step has a literal run block");
     #[cfg(target_os = "linux")]
     run_controller_cases(_block);

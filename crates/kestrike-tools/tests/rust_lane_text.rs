@@ -1024,9 +1024,12 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             r#"  step {name} deadline \d+m env PEAK_RSS_RECORD="\$EVIDENCE/{name}-peak\.txt" "\$\{{built\[@\]\}}" "#
         )
     };
+    let selection = r#""\$\{STABLE_CARGO\[@\]\}" test --locked --workspace"#;
     let build_and_list = [
         r"\n  step clippy [^\n]*\n(?:  #[^\n]*\n)*",
-        r#"  built=\(python3 scripts/peak-rss\.py run "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --no-run\)\n"#,
+        r"  built=\(python3 scripts/peak-rss\.py run ",
+        selection,
+        r" --no-run\)\n",
         r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n"#,
         &recorded("build-worker"), r"--test sim_worker\n",
         &recorded("build-net"), r"--test net_unit\n",
@@ -1039,7 +1042,9 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         r#"  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"#,
-        r#"  LIST=\(deadline \d+m "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace\)\n  listings --cfg ordinary\n"#,
+        r"  LIST=\(deadline \d+m ",
+        selection,
+        r"\)\n  listings --cfg ordinary\n",
     ].concat();
     assert!(
         compiled(&build_and_list).is_match(lane),
@@ -1175,13 +1180,15 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
         tests.len()
     );
     let directory = top().join("verification/rc11/litmus");
-    let names: BTreeSet<_> = std::fs::read_dir(&directory)
+    let mut names: Vec<_> = std::fs::read_dir(&directory)
         .expect("RC11 litmus directory lists")
         .map(|entry| entry.expect("RC11 litmus entry lists").path())
         .filter(|path| file_name(path).as_encoded_bytes().ends_with(b".litmus"))
         .map(|path| Text::from_os(path.file_stem().expect("a litmus file has a stem")))
         .collect();
-    let declared: BTreeSet<_> = tests.iter().map(|(name, _)| name.clone()).collect();
+    let mut declared: Vec<_> = tests.iter().map(|(name, _)| name.clone()).collect();
+    names.sort_unstable();
+    declared.sort_unstable();
     assert_eq!(names, declared);
 }
 
