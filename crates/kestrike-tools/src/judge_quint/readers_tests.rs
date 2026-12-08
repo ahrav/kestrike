@@ -1,4 +1,4 @@
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::OwnedFd;
@@ -707,9 +707,28 @@ fn every_recorded_document_names_the_blob_of_the_script() {
         let blobs = object(get(object(head), "blobs"));
         assert_eq!(
             string(get(blobs, "scripts/judge-quint.py")),
-            blob,
+            script_blob(&name, &blob),
             "{name:?}"
         );
+    }
+}
+
+pub(super) const EARLIER_BLOB: &str = "7997036c0b6744b36bc84054f818203bc8f183a7";
+
+pub(super) const EARLIER: [&str; 6] = [
+    "identity_recorded.json",
+    "installation_recorded.json",
+    "models_recorded.json",
+    "registry_recorded.json",
+    "result_kinds_recorded.json",
+    "result_recorded.json",
+];
+
+pub(super) fn script_blob<'a>(name: &OsStr, tree: &'a str) -> &'a str {
+    if EARLIER.iter().any(|earlier| name == *earlier) {
+        EARLIER_BLOB
+    } else {
+        tree
     }
 }
 

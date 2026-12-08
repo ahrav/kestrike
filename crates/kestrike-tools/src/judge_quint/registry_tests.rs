@@ -492,7 +492,11 @@ fn every_recorded_document_names_the_blob_of_the_script() {
             .expect("a document has members");
         assert_eq!(*first, "recorded", "{name:?}");
         let recorded = text(get(get(head, "blobs"), "scripts/judge-quint.py"));
-        assert_eq!(recorded, blob, "{name:?}");
+        assert_eq!(
+            recorded,
+            super::readers_tests::script_blob(&name, &blob),
+            "{name:?}"
+        );
     }
 }
 

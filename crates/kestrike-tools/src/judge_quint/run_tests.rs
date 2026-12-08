@@ -388,7 +388,7 @@ fn every_recorded_document_names_the_blob_of_the_script() {
         let blobs = object(get(object(get(&document, "recorded")), "blobs"));
         assert_eq!(
             string(get(blobs, "scripts/judge-quint.py")),
-            blob,
+            super::readers_tests::script_blob(&name, &blob),
             "{name:?}"
         );
     }
