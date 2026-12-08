@@ -69,6 +69,8 @@ pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
 pub type InputTexts = Vec<(String, String)>;
 type Argv = fn(&Case, &OsStr, &Path, Option<u16>, Option<&str>) -> Result<Vec<OsString>, Refusal>;
 
+pub(super) const DETECT_WITNESS_REPLAY: &str = "detect-witness-replay";
+
 /// Co-registered members of a group share one static module and its interleaved generator.
 pub(super) struct Module {
     /// Source-relative UTF-8 model; the generator receives its text with normalized line endings.
@@ -89,7 +91,18 @@ pub struct Family {
 /// Registration names must be unique and strictly ascending for binary lookup.
 pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
-pub const DISPATCH: Dispatch = Dispatch(&[("session", &super::session::FAMILY)]);
+pub const DISPATCH: Dispatch = Dispatch(&[
+    ("burst", &super::burst::FAMILY),
+    ("gate", &super::gate::FAMILY),
+    ("grace", &super::grace::FAMILY),
+    ("lookup", &super::lookup::FAMILY),
+    ("loss", &super::loss::LOSS),
+    ("reclaim", &super::reclaim::FAMILY),
+    ("register", &super::register::FAMILY),
+    ("session", &super::session::FAMILY),
+    ("settle", &super::settle::FAMILY),
+    ("watchdog", &super::watchdog::FAMILY),
+]);
 
 /// Ordered cases and the normalized witness texts from their load.
 pub struct LoadedCases<'d> {
@@ -165,6 +178,7 @@ impl Dispatch {
     /// When `replay_traces` returns `Ok(Some(declared))`, `inputs` verifies `declared.directory()`, joined
     /// to the parent of `source` or to `source` where it has no parent, against the models under `source`
     /// before the family reads its input texts.
+    /// A replay named [`DETECT_WITNESS_REPLAY`] requires committed traces in every family.
     pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         let family = self.family_checks(case)?;
         let f = case.fields();
