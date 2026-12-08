@@ -2,8 +2,10 @@
 
 pub mod cgroup;
 pub mod files;
+pub mod judging;
 pub mod listing;
 pub mod reach;
+pub mod run;
 pub mod settings;
 pub mod stopper;
 pub mod sweep;
@@ -13,7 +15,11 @@ pub use files::{
     RunError, TAIL_BYTES, create_new, open_at, open_regular, read_bounded, read_json, replace_file,
     sha256, text_of, write_new,
 };
+pub use judging::{
+    JUDGE_WAIT, Judges, Note, Places, RECEIPT_BYTES, evidence_digests, receipt_accepted, result,
+};
 pub use listing::{Line, parse_listing, swept};
+pub use run::{ENVIRONMENT, Start, run_scenario};
 pub use settings::{Judge, Judged, Settings};
 pub use stopper::{POLL, STOP_WAIT, Stopper};
 pub use sweep::{
