@@ -7993,8 +7993,10 @@ is its place. Two processes each run one operation at a time, an end or a
 gone mark, one store request a step. A write commits only at the version its
 operation read; a write's reply may be lost with or without its commit.
 `bind` is any other writer: it proposes an instance for an entry, and the
-write commits where the successor rule's instance clause admits it. The
-constant `ROOT` chooses the record a search starts on, one of four.
+write commits where the successor rule's instance clause admits it: the
+instance stays, or the entry binds none, is its host's live attach and takes
+an instance that no attach or ended entry binds. The constant `ROOT` chooses
+the record a search starts on, one of four.
 
 The model leaves out, and so the replay of its traces does not show:
 
@@ -8004,9 +8006,12 @@ The model leaves out, and so the replay of its traces does not show:
 - a new entry: no action adds one, so a host's latest entry never moves;
 - the listings of a gone mark: the mark reads the volume record twice and
   writes, and sees no listing;
-- a second held write: at most one write is held at a time.
+- a second held write: at most one write is held at a time;
+- a write that changes two entries or appends one: each write of the model
+  changes one entry;
+- a root that holds two entries on one instance: none of the four does.
 
-`safety` is the conjunction of nine invariants:
+`safety` is the conjunction of eleven invariants:
 
 | Invariant | Statement |
 |---|---|
@@ -8019,6 +8024,8 @@ The model leaves out, and so the replay of its traces does not show:
 | `NoLiveAttachTakesNone` | An attach that is not its host's live attach keeps the instance it holds. |
 | `BoundTakesNoSecond` | An entry that binds an instance keeps it. |
 | `GoneNamesItsInstance` | Every gone entry that the root did not hold gone names an instance. |
+| `OneEntryBindsAnInstance` | No two attach or ended entries bind one instance, in every state reached from a root whose record held no such two. |
+| `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
 
 ## Parked table model
 
