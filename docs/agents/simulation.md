@@ -584,7 +584,13 @@ nothing under the crate does not name the plant. One limit of the merge
 base's tree stands beside it: that tree holds no link outside `src`, so a
 default root that is a link at the merge base is absent from it, and where
 the merge base holds two default roots, one of them such a link, and the
-change removes the link, the target reads as decided in both trees. A walk
+change removes the link, the target reads as decided in both trees. The
+command writes that tree from the names Git lists for the merge base, each
+file and link by its last name inside the directory that holds it, and ends
+the run with the reason on standard error, the lane's error line and no
+verdict where a name has an empty, `.` or `..` component, where a name is
+listed twice or below a file or a link, and where a link under `src` is
+absolute or leaves the tree, by its text or through another link. A walk
 that starts at a target's root reads files of the tree, so a proof module
 outside the crate, behind a root outside it, is found; a walk from the
 library's roots reads files of the crate alone. The changed paths are read

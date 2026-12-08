@@ -1048,6 +1048,29 @@ fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() 
     faulted(&alone, "the walk from a target's root");
 }
 
+/// By its text the link `leaving` stays in the merge base's tree: `src/hop/../../outside` is
+/// `crates/kestrike/outside`. In the extracted tree `hop` is the `crates` directory, so `leaving`
+/// names `outside` beside the extraction's directory.
+#[test]
+fn a_link_out_of_the_merge_base_s_tree_through_another_link_ends_the_run_with_no_verdict() {
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        checkout.link("crates/kestrike/src/hop", "../..");
+        checkout.link("crates/kestrike/src/leaving", "hop/../../outside");
+    });
+    let (code, out, err) = checkout.ran(library);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        matches!(lines[..], [line] if line.starts_with("::error::rust-lane.sh failed at line ")),
+        "{out}"
+    );
+    let refusal = "plants-due: 'crates/kestrike/src/leaving' is a link to 'hop/../../outside', \
+                   which resolves outside the extraction's directory\n";
+    assert_eq!(err, refusal);
+    let left = fs::read_dir(checkout.scratch.join("tmp")).expect("the directory lists");
+    assert_eq!(left.count(), 0, "the extraction's directory is removed");
+}
+
 #[test]
 fn a_launcher_that_fails_leaves_each_target_undecided_and_ends_no_run() {
     let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
