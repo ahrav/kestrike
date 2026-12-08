@@ -483,6 +483,34 @@ fn stale_finds_a_scenario_that_judges_no_such_row() {
 }
 
 #[test]
+fn stale_ends_the_check_for_a_row_the_script_s_encoder_takes_no_digest_of() {
+    let ledger = |levels: usize| {
+        format!(
+            r#"{{"scenarios": [{{"id": "s", "judge": "j.py", "invariants": ["i"], "x": {}{}}}],
+            "invariants": [{{"id": "i", "judge": "k.py"}}]}}"#,
+            "[".repeat(levels),
+            "]".repeat(levels)
+        )
+    };
+    let mut checker = Checker::new(object(&ledger(986)), Arguments::default());
+    let fresh = receipt(&checker, "i", "held");
+    assert_eq!(
+        checker.stale(&Text::from("i"), &fresh).expect("987 levels"),
+        None
+    );
+    let mut checker = Checker::new(object(&ledger(987)), Arguments::default());
+    let fresh = receipt(&checker, "i", "held");
+    let refused = checker
+        .stale(&Text::from("i"), &fresh)
+        .expect_err("988 levels");
+    assert_eq!(
+        refused.line().to_string(),
+        "validate_contract: the check itself failed and decided nothing: RecursionError: maximum \
+         recursion depth exceeded while encoding a JSON object"
+    );
+}
+
+#[test]
 fn stale_ends_the_check_for_a_mapped_path_with_a_nul_and_run_of_passes_it_on() {
     let scratch = Scratch::new("chaos-contract-run");
     let mut checker = checker(Some(tree(&scratch)));

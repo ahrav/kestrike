@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::python_text::{SYSTEM_CLASSES, system_at, unencodable};
 use crate::chaos_contract::reads::{
-    RECEIPT_DEPTH, RECORD_DEPTH, Refusal, document, memory, resolved, text_of,
+    EVIDENCE_ROW_DEPTH, RECEIPT_DEPTH, RECORD_DEPTH, Refusal, document, memory, resolved,
+    row_digest_under, text_of,
 };
 use crate::chaos_contract::run::Run;
 use crate::chaos_contract::values::{Rows, as_dict, get, is_string, text};
-use crate::chaos_judges::core::row_digest;
 use crate::json::{self, Object, Text, Value};
 use crate::ownership::{self, PathError};
 use crate::python::{equal, hex, str_3_9};
@@ -240,7 +240,10 @@ impl Checker {
                     let detail = "run.json holds no scenario_row, the digest of the scenario row the run started with";
                     self.add(Some(&id), "malformed-run", Text::from(detail));
                     run.usable = false;
-                } else if !equal(digest, &Value::String(Text::from(row_digest(row)))) {
+                } else if !equal(
+                    digest,
+                    &Value::String(Text::from(row_digest_under(row, EVIDENCE_ROW_DEPTH)?)),
+                ) {
                     let detail = text!(
                         "the row ",
                         str_3_9(get(row, "id")),

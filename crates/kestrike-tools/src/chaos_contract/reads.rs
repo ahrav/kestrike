@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::chaos_contract::python_json::raised;
 use crate::chaos_contract::python_text::{self, Raised, system, undecodable, unencodable};
+use crate::chaos_judges::core::{nesting, row_digest};
 use crate::environ::Environ;
 use crate::git;
 use crate::json::{self, Object, Text, Unfit, Value};
@@ -33,6 +34,30 @@ pub(super) const BLOB_DEPTH: usize = 992;
 pub(super) const RECEIPT_DEPTH: usize = 991;
 /// As [`LEDGER_DEPTH`], for `run.json` and for a line of `history.jsonl`.
 pub(super) const RECORD_DEPTH: usize = 989;
+/// The nested arrays and objects of a row, the row counted, that the script's digest of the row
+/// takes where it judges a receipt stale.
+pub(super) const STALE_ROW_DEPTH: usize = 987;
+/// As [`STALE_ROW_DEPTH`], where the script compares a row with its run's record.
+pub(super) const EVIDENCE_ROW_DEPTH: usize = 988;
+
+/// `row_digest_under` is [`row_digest`] of a `row` that nests at most `depth` arrays and objects
+/// outside its `status`, the row counted.
+///
+/// # Errors
+///
+/// `row_digest_under` returns the `RecursionError` refusal of the script's encoder for a deeper row.
+pub(super) fn row_digest_under(row: &Object, depth: usize) -> Result<String, Refusal> {
+    let members = row
+        .iter()
+        .filter(|(name, _)| name.to_str() != Some("status"));
+    let levels = members.map(|(_, member)| nesting(member)).max();
+    if levels.unwrap_or(0).saturating_add(1) > depth {
+        return Err(Refusal::failed(Text::from(
+            "RecursionError: maximum recursion depth exceeded while encoding a JSON object",
+        )));
+    }
+    Ok(row_digest(row))
+}
 
 const CHUNK: usize = 1 << 20;
 
