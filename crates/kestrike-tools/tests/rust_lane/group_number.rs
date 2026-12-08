@@ -275,6 +275,7 @@ const COUNTED: &str = concat!(
 /// to `sleep` whose name holds a line feed, which their `stat` records carry.
 #[test]
 fn a_member_left_behind_a_reaped_leader_is_still_ended() {
+    const DRAIN_LIMIT: &str = "the drain's limit";
     let member = "trap '' TERM; sleep 600 > /dev/null 2>&1 &";
     let stop = format!(
         "setsid bash -c \"{member}\" &\nCHILD=$!\nwait \"$CHILD\" || true\n\
@@ -292,9 +293,11 @@ fn a_member_left_behind_a_reaped_leader_is_still_ended() {
             vec!["-TERM", "-KILL"],
         ),
         (
-            "the drain's limit",
+            DRAIN_LIMIT,
             format!(
-                "{COUNTED}code=0\ndeadline --drain 600 bash -c \"{member}\" || code=$?\n\
+                "{COUNTED}{MARKED}code=0\n\
+                 deadline --drain 600 bash -c \"{member} \
+                 ln -s -- \\\"/proc/\\$!/stat\\\" \\\"\\$EVIDENCE/drain-member\\\"\" || code=$?\n\
                  exit \"$code\"\n"
             ),
             0,
@@ -321,7 +324,17 @@ fn a_member_left_behind_a_reaped_leader_is_still_ended() {
     ];
     for (row, body, code, sent) in rows {
         let lane = Lane::new();
-        let step = ran(&lane, &program(&body));
+        let mut shell = program(&body);
+        if row == DRAIN_LIMIT {
+            let listing = format!("members=({TABLE})");
+            assert_eq!(
+                shell.matches(&listing).count(),
+                1,
+                "the drain lists by {listing}"
+            );
+            shell = shell.replace(&listing, r#"members=("$EVIDENCE/drain-member")"#);
+        }
+        let step = ran(&lane, &shell);
         let log = kills(&lane);
         assert_eq!(step.code, Some(code), "{row}: {}", out(&lane));
         assert_eq!(signals(&log.group), sent, "{row}: {:?}", log.group);
@@ -330,9 +343,13 @@ fn a_member_left_behind_a_reaped_leader_is_still_ended() {
             "{row}: {:?}",
             log.group
         );
-        if row == "the drain's limit" {
+        if row == DRAIN_LIMIT {
             let waits = lane.read("evidence/sleeps");
-            assert_eq!(waits, "0.1\n".repeat(300), "{row}: the drain's waits");
+            assert_eq!(
+                waits,
+                format!("kill\n{}kill\n", "0.1\n".repeat(300)),
+                "{row}: the drain's signals and waits"
+            );
         }
         assert_eq!(untracked(&lane), [], "{row}: the member survived");
     }
