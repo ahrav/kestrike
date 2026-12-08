@@ -1,14 +1,25 @@
 {
  "recorded": {
-  "commit": "033fa111a82954826b4a099422c4ddcf5bfb6ce7",
-  "python": "3.9.25",
-  "command": "python3 -I -B recorder.py 033fa111a82954826b4a099422c4ddcf5bfb6ce7 <checkout> observer_recorded.json supervise_recorded.json"
+  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+  "blobs": {
+   "scripts/hardware-lane.py": "1e353d5d2597a7036225570dbe0c15c9662eb969",
+   "scripts/reproduce-test.py": "628a70ce01803ebde8059e9edd6e02b53981e88a",
+   "scripts/select-tests.py": "84629a5c5fe63e1706d18a49f043febe83d628e3"
+  },
+  "interpreter": "3.9.25",
+  "machine": "aarch64",
+  "command": "python3 -I -B supervise-recorder.py COMMIT CHECKOUT supervise_recorded.json > supervise_recorded.next",
+  "in_source": {
+   "fault": "the recorder's write of a group's marker fails with a stand-in ENOSPC, and the case's with an id nested past a marker's depth; the case replaces the fault's text and the id's name in the two recorded sentences",
+   "members": "a group marker's members, which the case's process table gives",
+   "spawn": "the kind of the error of a spawn that fails, compared in place of the script's text"
+  },
+  "recorder": "# The recorder captures the hardware lane's readiness wait, observation relay and case start at COMMIT.\n# Usage: python3 -I -B supervise-recorder.py COMMIT CHECKOUT supervise_recorded.json > supervise_recorded.next\n# COMMIT selects the three scripts; CHECKOUT identifies the repository containing COMMIT.\n# The recorder copies the script blobs into a scratch directory with git --no-replace-objects cat-file\n# and loads the scripts from that directory, so the results reflect the blobs at COMMIT.\n# Each row's inputs come from the named document: `name` and `log` of a wait_after row, `name` and each\n# poll's `writes` of a relay row, `name` and `argv` of a supervise row. Every other member is recorded here.\nimport argparse, hashlib, importlib.util, json, os, platform, subprocess, sys, tempfile\nfrom pathlib import Path\n\nCOMMIT, CHECKOUT, INPUTS = sys.argv[1], sys.argv[2], json.load(open(sys.argv[3]))\nPATHS = [\"scripts/hardware-lane.py\", \"scripts/reproduce-test.py\", \"scripts/select-tests.py\"]\n\n\ndef git(*words):\n    return subprocess.run([\"git\", \"--no-replace-objects\", \"-C\", CHECKOUT, *words], capture_output=True, check=True).stdout\n\n\nROOT = tempfile.mkdtemp(prefix=\"supervise-recorder-\")\nos.mkdir(os.path.join(ROOT, \"scripts\"))\nBLOBS = {}\nfor path in PATHS:\n    data = git(\"cat-file\", \"blob\", f\"{COMMIT}:{path}\")\n    BLOBS[path] = hashlib.sha1(b\"blob %d\\0\" % len(data) + data).hexdigest()\n    assert BLOBS[path] == git(\"rev-parse\", \"--verify\", f\"{COMMIT}:{path}\").decode().strip(), path\n    with open(os.path.join(ROOT, path), \"wb\") as out:\n        out.write(data)\nspec = importlib.util.spec_from_file_location(\"hardware_lane\", os.path.join(ROOT, PATHS[0]))\nlane_file = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(lane_file)\n\nVOLATILE = (\"monotonic_ns\", \"wall_diagnostic\", \"host\")\nCASE = {\"id\": \"the::case\", \"deadline\": 30, \"grace\": 5, \"closes_on_sigterm\": False, \"restoration\": \"none\"}\nBOOT = \"0123abcd-0000-4000-8000-00000000beef\"\nwith open(os.path.join(ROOT, \"boot\"), \"w\") as out:\n    out.write(BOOT + \"\\n\")\nlane_file.BOOT_ID = os.path.join(ROOT, \"boot\")\n# The stand-in process table lists no process, so a group's marker records no member.\nos.mkdir(os.path.join(ROOT, \"proc\"))\nmembers = lane_file.group_members\nlane_file.group_members = lambda pgid: members(pgid, Path(ROOT, \"proc\"))\n\n\ndef stable(event):\n    return {name: value for name, value in event.items() if name not in VOLATILE}\n\n\ndef scratch(name):\n    place = Path(ROOT, name)\n    place.mkdir()\n    return place\n\n\ndef a_lane(place, role_name, role):\n    lane = lane_file.Lane.__new__(lane_file.Lane)\n    lane.args = argparse.Namespace(episode=\"e1\", profile=\"host-pair\", role=role_name, custody=str(place / \"custody\"))\n    lane.role, lane.terminated, lane.held, lane.case, lane.case_group = role, None, [], None, None\n    lane.receipt = {\"hardware\": {\"first_failure\": None}}\n    lane.observer = lane_file.Observer(str(place / \"observer\"), \"e1\", \"host-pair\", role_name)\n    lane.run = argparse.Namespace(spawning=False, child=None, pending=None, package_root=str(place))\n    return lane\n\n\nclass Clock:\n    \"\"\"The stand-in clock starts at 0 and moves by each sleep alone, so a wait takes a fixed count of polls.\"\"\"\n\n    def __init__(self):\n        self.now, self.sleeps = 0.0, 0\n\n    def monotonic(self):\n        return self.now\n\n    def monotonic_ns(self):\n        return int(self.now * 1e9)\n\n    def time(self):\n        return self.now\n\n    def sleep(self, seconds):\n        self.now += seconds\n        self.sleeps += 1\n\n\ndef wait_after_row(at, row):\n    place = scratch(f\"wait-{at}\")\n    (place / \"observer\").mkdir()\n    (place / \"observer\" / \"e1.jsonl\").write_text(row[\"log\"])\n    lane = a_lane(place, \"client\", {\"after\": \"owner\"})\n    lane.wait = 0.3\n    snapshots, role_events = [], lane.observer.role_events\n    lane.observer.role_events = lambda role: snapshots.append(role) or role_events(role)\n    clock, lane_file.time = lane_file.time, Clock()\n    recorded = {\"name\": row[\"name\"], \"log\": row[\"log\"], \"result\": None, \"raises\": None}\n    try:\n        ack = lane.wait_after(CASE)\n        recorded[\"result\"] = None if ack is None else stable(ack)\n    except lane_file.FAULTS as error:\n        recorded.update(raises=type(error).__name__, text=str(error))\n    recorded.update(snapshots=len(snapshots), sleeps=lane_file.time.sleeps)\n    lane_file.time = clock\n    return recorded\n\n\ndef relay_row(at, row):\n    place = scratch(f\"relay-{at}\")\n    streams = [place / \"case.stdout\", place / \"case.stderr\"]\n    for stream in streams:\n        stream.write_bytes(b\"\")\n    if row[\"name\"] == \"an append that fails\":\n        (place / \"observer\").write_text(\"\")\n    lane = a_lane(place, \"owner\", {})\n    relayed, entry, polls = {stream: 0 for stream in streams}, {}, []\n    for poll in row[\"polls\"]:\n        for stream, piece in zip(streams, poll[\"writes\"]):\n            with stream.open(\"ab\") as out:\n                out.write(bytes.fromhex(piece))\n        before, raised = len(entry.get(\"observed\", [])), None\n        try:\n            lane.relay(CASE, entry, relayed)\n        except OSError as error:\n            raised = type(error).__name__\n        fresh = [[event[\"name\"], event[\"detail\"], event[\"case\"], event[\"after\"]]\n                 for event in entry.get(\"observed\", [])[before:]]\n        polls.append({\"writes\": poll[\"writes\"], \"raises\": raised, \"offsets\": list(relayed.values()),\n                      \"observed\": fresh})\n    return {\"name\": row[\"name\"], \"polls\": polls}\n\n\ndef supervise_row(at, row):\n    name = row[\"name\"]\n    place = scratch(f\"supervise-{at}\")\n    custody = place / \"custody\"\n    argv = [word.replace(\"<scratch>\", str(place)) for word in row[\"argv\"]]\n    if name == \"a spawn that fails\":\n        Path(argv[0]).parent.mkdir()\n        Path(argv[0]).write_text(\"#!/bin/sh\\n\")\n        Path(argv[0]).chmod(0o644)\n    if name == \"a sentinel that cannot be written\":\n        custody.write_text(\"\")\n    entry = {\"id\": \"the::case\"}\n    if name == \"a group marker that fails beside a custody\":\n        entry[\"custody\"] = \"held: earlier\"\n    lane = a_lane(place, \"owner\", {})\n    written, write = {}, lane_file.write_custody_marker\n\n    def marker(directory, stem, **record):\n        if name.startswith(\"a group marker that fails\") and not stem.startswith(\"starting-\"):\n            raise OSError(28, \"no space for the group's marker\")\n        write(directory, stem, **record)\n        written[stem] = (Path(directory) / f\"{stem}.json\").read_text()\n        if name == \"a signal recorded by the sentinel's write\":\n            lane.terminated = 15\n\n    lane_file.write_custody_marker = marker\n    recorded = {\"name\": name, \"argv\": row[\"argv\"], \"result\": None, \"raises\": None, \"text\": None}\n    try:\n        recorded[\"result\"] = lane.supervise(CASE, entry, argv, {\"PATH\": \"/usr/bin:/bin\"},\n                                            place / \"case.stdout\", place / \"case.stderr\")\n    except lane_file.Stop as stop:\n        recorded[\"result\"] = {\"code\": stop.code, \"reason\": str(stop)}\n    except OSError as error:\n        recorded.update(raises=type(error).__name__, text=str(error))\n    lane_file.write_custody_marker = write\n    entry.pop(\"seconds\", None)\n    files = {path.name: path.read_text() for path in sorted(custody.iterdir())} if custody.is_dir() else None\n    recorded.update(entry=entry, first_failure=lane.receipt[\"hardware\"][\"first_failure\"],\n                    ran=(place / \"ran\").exists(), written=written, files=files,\n                    listing=None if files is None else sorted(files))\n    text = json.dumps(recorded).replace(str(custody), \"<custody>\").replace(str(place), \"<scratch>\")\n    text = text.replace(f\"starting-{os.getpid()}\", \"starting-<pid>\")\n    text = text.replace(f'\\\\\"supervisor\\\\\": {os.getpid()}', '\\\\\"supervisor\\\\\": <pid>')\n    if lane.case_group is not None:\n        pgid = lane.case_group\n        for old, new in ((f'\"{pgid}\"', '\"<pgid>\"'), (f\"{pgid}.json\", \"<pgid>.json\"),\n                         (f'\\\\\"pgid\\\\\": {pgid}', '\\\\\"pgid\\\\\": <pgid>'), (f\"process group {pgid} \", \"process group <pgid> \")):\n            text = text.replace(old, new)\n    return json.loads(text)\n\n\ndocument = {\n    \"recorded\": {\n        \"commit\": git(\"rev-parse\", \"--verify\", f\"{COMMIT}^{{commit}}\").decode().strip(),\n        \"blobs\": BLOBS,\n        \"interpreter\": platform.python_version(),\n        \"machine\": platform.machine(),\n        \"command\": \"python3 -I -B supervise-recorder.py COMMIT CHECKOUT supervise_recorded.json > supervise_recorded.next\",\n        \"in_source\": {\n            \"fault\": \"the recorder's write of a group's marker fails with a stand-in ENOSPC, and the case's with an \"\n                     \"id nested past a marker's depth; the case replaces the fault's text and the id's name in \"\n                     \"the two recorded sentences\",\n            \"members\": \"a group marker's members, which the case's process table gives\",\n            \"spawn\": \"the kind of the error of a spawn that fails, compared in place of the script's text\",\n        },\n        \"recorder\": open(__file__).read(),\n    },\n    \"wait_after\": [wait_after_row(at, row) for at, row in enumerate(INPUTS[\"wait_after\"])],\n    \"relay\": [relay_row(at, row) for at, row in enumerate(INPUTS[\"relay\"])],\n    \"supervise\": [supervise_row(at, row) for at, row in enumerate(INPUTS[\"supervise\"])],\n}\njson.dump(document, sys.stdout, indent=1)\nprint()\n"
  },
  "wait_after": [
   {
    "name": "ready",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n",
-   "snapshots": 1,
    "result": {
     "episode": "e1",
     "ordinal": 2,
@@ -17,18 +28,22 @@
     "kind": "ack",
     "acknowledges": 1,
     "case": "the::case"
-   }
+   },
+   "raises": null,
+   "snapshots": 1,
+   "sleeps": 0
   },
   {
    "name": "end",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"start\"}\n{\"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"end\"}\n",
+   "result": null,
+   "raises": null,
    "snapshots": 1,
-   "result": null
+   "sleeps": 0
   },
   {
    "name": "ready then end",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n{\"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"end\"}\n",
-   "snapshots": 1,
    "result": {
     "episode": "e1",
     "ordinal": 3,
@@ -37,12 +52,14 @@
     "kind": "ack",
     "acknowledges": 1,
     "case": "the::case"
-   }
+   },
+   "raises": null,
+   "snapshots": 1,
+   "sleeps": 0
   },
   {
    "name": "end then ready",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"end\"}\n{\"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n",
-   "snapshots": 1,
    "result": {
     "episode": "e1",
     "ordinal": 3,
@@ -51,30 +68,38 @@
     "kind": "ack",
     "acknowledges": 2,
     "case": "the::case"
-   }
+   },
+   "raises": null,
+   "snapshots": 1,
+   "sleeps": 0
   },
   {
    "name": "neither",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"start\"}\n",
-   "snapshots": null,
-   "result": null
+   "result": null,
+   "raises": null,
+   "snapshots": 6,
+   "sleeps": 6
   },
   {
    "name": "a ready of another profile",
    "log": "{\"ordinal\": 1, \"profile\": \"spdk-volume\", \"role\": \"owner\", \"kind\": \"ready\"}\n",
-   "snapshots": null,
-   "result": null
+   "result": null,
+   "raises": null,
+   "snapshots": 6,
+   "sleeps": 6
   },
   {
    "name": "a ready of another role",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"client-b\", \"kind\": \"ready\"}\n",
-   "snapshots": null,
-   "result": null
+   "result": null,
+   "raises": null,
+   "snapshots": 6,
+   "sleeps": 6
   },
   {
    "name": "a later ready",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"start\"}\n{\"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n{\"ordinal\": 3, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n",
-   "snapshots": 1,
    "result": {
     "episode": "e1",
     "ordinal": 4,
@@ -83,42 +108,55 @@
     "kind": "ack",
     "acknowledges": 2,
     "case": "the::case"
-   }
+   },
+   "raises": null,
+   "snapshots": 1,
+   "sleeps": 0
   },
   {
    "name": "an event with no kind",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
-   "snapshots": 1,
+   "result": null,
    "raises": "KeyError",
-   "text": "'kind'"
+   "text": "'kind'",
+   "snapshots": 1,
+   "sleeps": 0
   },
   {
    "name": "a ready with no ordinal",
    "log": "{\"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n",
-   "snapshots": 1,
+   "result": null,
    "raises": "KeyError",
-   "text": "'ordinal'"
+   "text": "'ordinal'",
+   "snapshots": 1,
+   "sleeps": 0
   },
   {
    "name": "an end ahead of an event with no kind",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"end\"}\n{\"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
-   "snapshots": 1,
+   "result": null,
    "raises": "KeyError",
-   "text": "'kind'"
+   "text": "'kind'",
+   "snapshots": 1,
+   "sleeps": 0
   },
   {
    "name": "an event of this profile with no role",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"kind\": \"ready\"}\n",
-   "snapshots": 1,
+   "result": null,
    "raises": "KeyError",
-   "text": "'role'"
+   "text": "'role'",
+   "snapshots": 1,
+   "sleeps": 0
   },
   {
    "name": "a line that is a JSON list",
    "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"start\"}\n[1, 2]\n",
-   "snapshots": 1,
+   "result": null,
    "raises": "AttributeError",
-   "text": "'list' object has no attribute 'get'"
+   "text": "'list' object has no attribute 'get'",
+   "snapshots": 1,
+   "sleeps": 0
   }
  ],
  "relay": [
@@ -130,6 +168,7 @@
       "fffe20646961676e6f737469630a",
       ""
      ],
+     "raises": null,
      "offsets": [
       14,
       0
@@ -141,6 +180,7 @@
       "6f6273657276653a20746f726e20c2",
       ""
      ],
+     "raises": null,
      "offsets": [
       14,
       0
@@ -152,6 +192,7 @@
       "b5732077686f6c650a",
       "6f6273657276653a20616674657220746865207069656365730a"
      ],
+     "raises": null,
      "offsets": [
       38,
       26
@@ -159,7 +200,7 @@
      "observed": [
       [
        "torn",
-       "µs whole",
+       "\u00b5s whole",
        "the::case",
        {}
       ],
@@ -181,6 +222,7 @@
       "6f6273657276653a206120310b6f6273657276653a206220320c6f6273657276653a206320331c6f6273657276653a206420341d6f6273657276653a206520351e6f6273657276653a20662036c2856f6273657276653a20672037e280a86f6273657276653a20682038e280a96f6273657276653a206920390d6f6273657276653a206a2031300d0a6f6273657276653a206b2031310a",
       ""
      ],
+     "raises": null,
      "offsets": [
       151,
       0
@@ -264,6 +306,7 @@
       "6f6273657276653a20616c6f6e650a6f6273657276653a20206c656164696e670a6f6273657276653a7820790a4f6273657276653a207a20310a206f6273657276653a207720320a6f6273657276653a2074776f20207370616365730a",
       ""
      ],
+     "raises": null,
      "offsets": [
       93,
       0
@@ -299,6 +342,7 @@
       "6f6273657276653a206561726c792031",
       "6f6273657276653a206c6174652032"
      ],
+     "raises": null,
      "offsets": [
       0,
       0
@@ -310,6 +354,7 @@
       "",
       "0a"
      ],
+     "raises": null,
      "offsets": [
       0,
       16
@@ -328,6 +373,7 @@
       "0a",
       ""
      ],
+     "raises": null,
      "offsets": [
       17,
       16
@@ -351,6 +397,7 @@
       "6f6273657276653a200a6f6273657276653a2020640a",
       ""
      ],
+     "raises": null,
      "offsets": [
       22,
       0
@@ -376,11 +423,11 @@
    "name": "an append that fails",
    "polls": [
     {
-     "raises": "FileExistsError",
      "writes": [
       "646961676e6f737469630a6f6273657276653a206120310a6f6273657276653a206220320a746f726e",
       "6f6273657276653a206320330a"
      ],
+     "raises": "FileExistsError",
      "offsets": [
       37,
       0
@@ -392,132 +439,142 @@
  ],
  "supervise": [
   {
+   "name": "a signal recorded by the sentinel's write",
    "argv": [
     "/bin/sh",
     "-c",
     "echo > ran"
    ],
-   "entry": {
-    "id": "the::case"
-   },
-   "files": {},
-   "first_failure": null,
-   "listing": [],
-   "name": "a signal recorded by the sentinel's write",
-   "ran": false,
    "result": {
     "code": 5,
     "reason": "interrupted by signal 15 before the::case started"
    },
+   "raises": null,
+   "text": null,
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": null,
+   "ran": false,
    "written": {
     "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
-   }
+   },
+   "files": {},
+   "listing": []
   },
   {
+   "name": "a sentinel that cannot be written",
    "argv": [
     "/bin/sh",
     "-c",
     "echo > ran"
    ],
-   "entry": {
-    "id": "the::case"
-   },
-   "files": null,
-   "first_failure": null,
-   "listing": null,
-   "name": "a sentinel that cannot be written",
-   "ran": false,
    "result": {
     "code": 2,
     "reason": "the::case's custody sentinel could not be written under <custody>: [Errno 17] File exists: '<custody>'"
    },
-   "written": {}
+   "raises": null,
+   "text": null,
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": null,
+   "ran": false,
+   "written": {},
+   "files": null,
+   "listing": null
   },
   {
+   "name": "a case that exits",
    "argv": [
     "/bin/sh",
     "-c",
     "echo > ran"
    ],
+   "result": 0,
+   "raises": null,
+   "text": null,
    "entry": {
     "id": "the::case"
+   },
+   "first_failure": null,
+   "ran": true,
+   "written": {
+    "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n",
+    "<pgid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"running: process group <pgid> started the::case; its supervisor has not recorded an end\", \"episode\": \"e1\", \"members\": {}, \"pgid\": <pgid>, \"profile\": \"host-pair\", \"role\": \"owner\"}\n"
    },
    "files": {
     "<pgid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"running: process group <pgid> started the::case; its supervisor has not recorded an end\", \"episode\": \"e1\", \"members\": {}, \"pgid\": <pgid>, \"profile\": \"host-pair\", \"role\": \"owner\"}\n"
    },
-   "first_failure": null,
    "listing": [
     "<pgid>.json"
-   ],
-   "name": "a case that exits",
-   "ran": true,
-   "result": 0,
-   "written": {
-    "<pgid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"running: process group <pgid> started the::case; its supervisor has not recorded an end\", \"episode\": \"e1\", \"members\": {}, \"pgid\": <pgid>, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
-    "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
-   }
+   ]
   },
   {
+   "name": "a group marker that fails beside a custody",
    "argv": [
     "/bin/true"
    ],
+   "result": 0,
+   "raises": null,
+   "text": null,
    "entry": {
-    "custody": "held: earlier; its marker could not be written under <custody> ([Errno 28] no space for the group's marker), so take this host offline",
-    "id": "the::case"
-   },
-   "files": {
-    "starting-<pid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
+    "id": "the::case",
+    "custody": "held: earlier; its marker could not be written under <custody> ([Errno 28] no space for the group's marker), so take this host offline"
    },
    "first_failure": null,
-   "listing": [
-    "starting-<pid>.json"
-   ],
-   "name": "a group marker that fails beside a custody",
    "ran": false,
-   "result": 0,
    "written": {
     "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
-   }
-  },
-  {
-   "argv": [
-    "/bin/true"
-   ],
-   "entry": {
-    "id": "the::case"
    },
    "files": {
     "starting-<pid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
    },
-   "first_failure": "the::case's custody marker could not be written under <custody>: [Errno 28] no space for the group's marker",
    "listing": [
     "starting-<pid>.json"
-   ],
-   "name": "a group marker that fails",
-   "ran": false,
-   "result": 0,
-   "written": {
-    "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
-   }
+   ]
   },
   {
+   "name": "a group marker that fails",
+   "argv": [
+    "/bin/true"
+   ],
+   "result": 0,
+   "raises": null,
+   "text": null,
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": "the::case's custody marker could not be written under <custody>: [Errno 28] no space for the group's marker",
+   "ran": false,
+   "written": {
+    "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
+   },
+   "files": {
+    "starting-<pid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
+   },
+   "listing": [
+    "starting-<pid>.json"
+   ]
+  },
+  {
+   "name": "a spawn that fails",
    "argv": [
     "<scratch>/unrunnable-47/case"
    ],
-   "code": null,
+   "result": null,
+   "raises": "PermissionError",
+   "text": "[Errno 13] Permission denied: '<scratch>/unrunnable-47/case'",
    "entry": {
     "id": "the::case"
    },
-   "files": {},
    "first_failure": null,
-   "listing": [],
-   "name": "a spawn that fails",
-   "raises": "PermissionError",
    "ran": false,
-   "text": "[Errno 13] Permission denied: '<scratch>/unrunnable-47/case'",
    "written": {
     "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
-   }
+   },
+   "files": {},
+   "listing": []
   }
  ]
 }

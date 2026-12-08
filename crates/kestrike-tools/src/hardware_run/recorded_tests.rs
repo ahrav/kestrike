@@ -151,6 +151,24 @@ pub(crate) fn admitted(
     Ok(document)
 }
 
+/// `rows_of` returns the rows of an admitted document's family that is an array of objects.
+pub(crate) fn rows_of(document: &Object, family: &str) -> Vec<Object> {
+    let Some(Value::Array(rows)) = document.get(family) else {
+        panic!("the admitted document holds the array {family}");
+    };
+    rows.iter()
+        .map(|row| match row {
+            Value::Object(row) => row.clone(),
+            other => panic!("a row of {family} is an object, not {other:?}"),
+        })
+        .collect()
+}
+
+pub(crate) fn output<'a>(row: &'a Object, name: &str) -> &'a Value {
+    row.get(name)
+        .unwrap_or_else(|| panic!("the row lacks its recorded {name}"))
+}
+
 /// `stored` returns the bytes of the blob `path` names at [`COMMIT`], read by
 /// `git --no-replace-objects cat-file blob` in the checkout that holds this crate.
 fn stored(path: &str) -> Vec<u8> {
