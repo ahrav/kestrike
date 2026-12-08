@@ -1,8 +1,15 @@
 //! Each sweep runs in a scratch directory of its own with the test executable as its roles: the
 //! case `a_role_stands_in` plays the plan the directory `stand` holds for its profile and role.
+//!
+//! The hardware lane script produced the rows in `sweep_recorded.json` at the commit and the blobs
+//! named in the fixture's head. The head's `in_source` member names each expected value the cases
+//! state themselves. When replay behavior intentionally differs from a recorded script rule,
+//! maintainers remove the rows governed by that rule, identify each removed row and the reason for
+//! removal, and set `Family.rows` to the remaining row count.
 
 use super::*;
 use crate::hardware_host::Kernel;
+use crate::hardware_run::recorded::{Family, MANIFEST, SCRIPTS, admitted};
 use crate::paths::tests::Scratch;
 use crate::restart::{rerun, started_again};
 use std::os::unix::fs::PermissionsExt;
@@ -14,6 +21,40 @@ const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
 const LIMIT: Duration = Duration::from_secs(60);
 const TOKEN: &str = "KESTRIKE_TOOLS_SWEEP_SIGNALLED";
 const ROOT: &str = "KESTRIKE_TOOLS_SWEEP_ROOT";
+
+/// The families of the recorded document with the pinned count of rows and the recorded outputs
+/// of each. A `supported` row is one edit, and a `seconds` row one role with its sum.
+const FAMILIES: [Family; 4] = [
+    Family {
+        name: "supported",
+        rows: 21,
+        outputs: &["path", "value"],
+    },
+    Family {
+        name: "sweeps",
+        rows: 31,
+        outputs: &["result", "started", "reserved", "markers", "again"],
+    },
+    Family {
+        name: "kills",
+        rows: 26,
+        outputs: &["output", "receipt", "sent"],
+    },
+    Family {
+        name: "seconds",
+        rows: 35,
+        outputs: &["profile", "role", "seconds"],
+    },
+];
+
+/// The recorded document, admitted against the three scripts and the manifest its recorder read.
+fn data() -> Value {
+    let blobs = [SCRIPTS[0], SCRIPTS[1], SCRIPTS[2], MANIFEST];
+    match admitted(DATA, "source", &blobs, &FAMILIES) {
+        Ok(document) => Value::Object(document),
+        Err(refusal) => panic!("sweep_recorded.json: {refusal}"),
+    }
+}
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -46,7 +87,7 @@ fn dotted(label: &str) -> String {
     label.replace('/', ".")
 }
 fn rows(names: &[&str]) -> Vec<Value> {
-    let data = parsed(DATA);
+    let data = data();
     let found: Vec<Value> = list(field(&data, "sweeps"))
         .iter()
         .filter(|row| names.contains(&string(field(row, "name"))))
@@ -80,7 +121,7 @@ fn edit(manifest: &mut Value, edit: &Value) {
 /// manifest. `manifest` applies the recorded `supported` edits if `row` contains that key, then
 /// applies the row's own edits.
 fn manifest(row: &Value) -> Value {
-    let data = parsed(DATA);
+    let data = data();
     let mut manifest = parsed(&fs::read_to_string(hl::manifest_path(&top())).unwrap());
     if let Some(keep) = object(row).get("keep") {
         let Value::Object(top) = &mut manifest else {
@@ -419,9 +460,19 @@ impl Place {
     }
 }
 
+/// The seconds the tool counts for one case's close beyond the 50 s the recorded script counts:
+/// the tool's close also waits for the group behind its SIGKILL.
+const CLOSE_BEYOND_THE_SCRIPT: f64 =
+    CLOSE_SECONDS - (2.0 * hl::STOP_SECONDS + hl::CONTROLLER_SECONDS);
+
+/// The exit and the standard output of a recorded result. The sweep writes its lines to one
+/// stream, so the recorded standard error is held to the empty text.
 fn pair(result: &Value) -> (i32, String) {
-    let result = list(result);
-    (number(&result[0]), string(&result[1]).to_owned())
+    let [code, out, err] = list(result) else {
+        panic!("a recorded result holds an exit and two streams")
+    };
+    assert_eq!(string(err), "", "the recorded standard error");
+    (number(code), string(out).to_owned())
 }
 
 fn replay(names: &[&str]) {
@@ -448,7 +499,15 @@ fn replayed(place: &Place, row: &Value) {
         "{name}: each marker names its dead role's process"
     );
     let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
-    assert_eq!(got, pair(field(row, "result")), "{name}");
+    let mut recorded = pair(field(row, "result"));
+    if name == "budget-supported" {
+        let script = "need up to 3975.0 s";
+        assert!(recorded.1.contains(script), "{name}: {}", recorded.1);
+        let beyond = 3975.0 + 2.0 * CLOSE_BEYOND_THE_SCRIPT;
+        let tool = format!("need up to {} s", repr_float(beyond));
+        recorded.1 = recorded.1.replace(script, &tool);
+    }
+    assert_eq!(got, recorded, "{name}");
     let mut recorded: Vec<(String, Vec<String>)> = object(field(row, "started"))
         .iter()
         .map(|(label, argv)| {
@@ -458,49 +517,115 @@ fn replayed(place: &Place, row: &Value) {
         .collect();
     recorded.sort();
     assert_eq!(place.started(&pids), recorded, "{name}");
+    let reserved = object(field(row, "reserved"));
+    assert_eq!(reserved.len(), recorded.len(), "{name}: the reservations");
     for (label, _) in &recorded {
         let held = fs::read_to_string(place.at("stand").join(format!("{label}.lock")));
-        assert_eq!(held.unwrap(), "1", "{name}: {label} holds the reservation");
+        let count = reserved.get(&label.replacen('.', "/", 1)).map(json::text);
+        assert_eq!(held.ok(), count, "{name}: {label} holds the reservation");
     }
-    if let Some(recorded) = object(row).get("markers") {
-        let recorded = object(recorded).iter();
-        let recorded: Vec<(String, String)> = recorded
-            .map(|(name, text)| (name.to_str().unwrap().to_owned(), string(text).to_owned()))
-            .collect();
-        assert_eq!(markers, recorded, "{name}");
+    match field(row, "markers") {
+        Value::Null => assert!(
+            !place.at("custody").is_dir(),
+            "{name}: no custody directory stands"
+        ),
+        recorded => {
+            let recorded = object(recorded).iter();
+            let recorded: Vec<(String, String)> = recorded
+                .map(|(name, text)| (name.to_str().unwrap().to_owned(), string(text).to_owned()))
+                .collect();
+            assert!(
+                place.at("custody").is_dir(),
+                "{name}: the custody directory"
+            );
+            assert_eq!(markers, recorded, "{name}");
+        }
     }
-    if let Some(again) = object(row).get("again") {
-        let (code, text) = place.swept(row, &place.run(), place.heard(None));
-        let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
-        assert_eq!(got, pair(again), "{name}, again");
+    match field(row, "again") {
+        Value::Null => {}
+        again => {
+            let (code, text) = place.swept(row, &place.run(), place.heard(None));
+            let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
+            assert_eq!(got, pair(again), "{name}, again");
+        }
     }
+}
+
+const REFUSED: [&str; 16] = [
+    "platform-unnamed",
+    "platform-unknown",
+    "platform-ambient",
+    "manifest-malformed",
+    "role-file-relative",
+    "role-file-directory",
+    "role-file-line",
+    "roles-undeclared",
+    "roles-blank",
+    "custody-under-file",
+    "custody-read-only",
+    "role-file-lacks",
+    "budget-supported",
+    "budget-unsupported",
+    "episode-invalid",
+    "observer-log-stands",
+];
+const HOST_HELD: [&str; 2] = ["host-reserved", "custody-held"];
+const GROUPS: [&str; 2] = ["groups-joined", "groups-apart"];
+const BUDGET_MET: [&str; 1] = ["budget-met"];
+const ROLE_HELD: [&str; 1] = ["role-held"];
+const SUPERVISOR_DEAD: [&str; 1] = ["supervisor-dead"];
+const KILL_ROLES: [&str; 4] = [
+    "kill-sent",
+    "kill-withheld",
+    "kill-of-another-role",
+    "kill-receipt-unnamed",
+];
+const SIGNALLED: [&str; 2] = ["interrupted-by-term", "interrupted-by-int"];
+const WORDS: [&str; 2] = ["words-named", "words-default"];
+
+/// Each recorded sweep row stands in one of the lists the replay cases run, and each listed name is
+/// a recorded row.
+#[test]
+fn every_recorded_sweep_row_is_replayed_by_one_case() {
+    let lists: [&[&str]; 9] = [
+        &REFUSED,
+        &HOST_HELD,
+        &GROUPS,
+        &BUDGET_MET,
+        &ROLE_HELD,
+        &SUPERVISOR_DEAD,
+        &KILL_ROLES,
+        &SIGNALLED,
+        &WORDS,
+    ];
+    let mut replayed: Vec<&str> = lists
+        .iter()
+        .flat_map(|names| names.iter().copied())
+        .collect();
+    replayed.sort_unstable();
+    let data = data();
+    let mut recorded: Vec<&str> = list(field(&data, "sweeps"))
+        .iter()
+        .map(|row| string(field(row, "name")))
+        .collect();
+    recorded.sort_unstable();
+    assert_eq!(replayed, recorded);
+    assert_eq!(replayed.len(), 31);
+    let second = |row: &&Value| field(row, "again") != &Value::Null;
+    assert_eq!(
+        list(field(&data, "sweeps")).iter().filter(second).count(),
+        1
+    );
 }
 
 #[test]
 fn each_refusal_ahead_of_the_first_role_gives_its_recorded_line_and_exit() {
-    replay(&[
-        "platform-unnamed",
-        "platform-unknown",
-        "platform-ambient",
-        "manifest-malformed",
-        "role-file-relative",
-        "role-file-directory",
-        "role-file-line",
-        "roles-undeclared",
-        "roles-blank",
-        "custody-under-file",
-        "custody-read-only",
-        "role-file-lacks",
-        "budget-supported",
-        "budget-unsupported",
-        "episode-invalid",
-        "observer-log-stands",
-    ]);
+    replay(&REFUSED);
 }
 
 #[test]
 fn a_reserved_host_and_a_held_marker_each_end_the_sweep_with_exit_4() {
-    replay(&["host-reserved", "custody-held"]);
+    replay(&HOST_HELD);
 }
 
 /// In `groups-joined` the second and third profiles are both kept off the row, and the unrun
@@ -508,17 +633,17 @@ fn a_reserved_host_and_a_held_marker_each_end_the_sweep_with_exit_4() {
 /// row, and its unrun line stands behind that report.
 #[test]
 fn consecutive_profiles_kept_off_the_row_start_as_one_group() {
-    replay(&["groups-joined", "groups-apart"]);
+    replay(&GROUPS);
 }
 
 #[test]
 fn a_budget_the_roles_meet_admits_them_and_the_largest_exit_is_the_sweeps() {
-    replay(&["budget-met"]);
+    replay(&BUDGET_MET);
 }
 
 #[test]
 fn a_role_that_exits_4_stops_its_group_and_every_later_role() {
-    replay(&["role-held"]);
+    replay(&ROLE_HELD);
 }
 
 /// The second sweep takes the reservation the first one closed. The case runs in a test process
@@ -526,31 +651,26 @@ fn a_role_that_exits_4_stops_its_group_and_every_later_role() {
 /// fork and its exec.
 #[test]
 fn a_dead_supervisor_leaves_its_marker_which_holds_the_next_sweep() {
-    let row = &rows(&["supervisor-dead"])[0];
+    let row = &rows(&SUPERVISOR_DEAD)[0];
     let name = "a_dead_supervisor_leaves_its_marker_which_holds_the_next_sweep";
     in_child(name, row, |place| replayed(place, row));
 }
 
 #[test]
 fn a_kill_role_whose_receipt_shows_no_kill_is_the_one_that_frees_the_host() {
-    replay(&[
-        "kill-sent",
-        "kill-withheld",
-        "kill-of-another-role",
-        "kill-receipt-unnamed",
-    ]);
+    replay(&KILL_ROLES);
 }
 
 #[test]
 fn a_recorded_signal_reaches_the_running_role_and_keeps_the_later_roles_unrun() {
-    replay(&["interrupted-by-term", "interrupted-by-int"]);
+    replay(&SIGNALLED);
 }
 
 /// The recorded words of `words-named` read back through the role's own option reader with the
 /// values the sweep was given.
 #[test]
 fn a_role_starts_with_the_sweeps_words_behind_its_own() {
-    replay(&["words-named", "words-default"]);
+    replay(&WORDS);
     let row = &rows(&["words-named"])[0];
     let argv = list(field(field(row, "started"), "clockbound-host/host")).iter();
     let argv: Vec<OsString> = argv.map(|word| string(word).into()).collect();
@@ -571,7 +691,7 @@ fn a_role_starts_with_the_sweeps_words_behind_its_own() {
 /// kill.
 #[test]
 fn a_receipt_counts_as_a_kill_unless_each_of_its_cases_reads_without_one() {
-    let data = parsed(DATA);
+    let data = data();
     let kills = list(field(&data, "kills"));
     assert_eq!(kills.len(), 26);
     let place = Place::new();
@@ -582,7 +702,13 @@ fn a_receipt_counts_as_a_kill_unless_each_of_its_cases_reads_without_one() {
             fs::write(&receipt, text.to_str().unwrap()).unwrap();
         }
         let output = string(field(row, "output")).replace("{receipt}", receipt.to_str().unwrap());
-        let recorded = !matches!(field(row, "sent"), Value::Bool(false));
+        let recorded = match field(row, "sent") {
+            Value::Bool(sent) => *sent,
+            fault => {
+                assert_eq!(string(fault), "TypeError", "{}", json::text(row));
+                true
+            }
+        };
         let sent = sent_kill(&decoded(output.as_bytes()));
         assert_eq!(sent, recorded, "{}", json::text(row));
     }
@@ -592,7 +718,13 @@ fn a_receipt_counts_as_a_kill_unless_each_of_its_cases_reads_without_one() {
 
 #[test]
 fn a_roles_seconds_are_the_recorded_sum_for_every_role_of_the_committed_manifest() {
-    let data = parsed(DATA);
+    let data = data();
+    let committed = fs::read(hl::manifest_path(&top())).unwrap();
+    assert_eq!(
+        crate::red_green::tree::blob_id::<sha1::Sha1>(&committed),
+        MANIFEST.1,
+        "the committed manifest is the blob the rows were recorded over"
+    );
     let document = manifest(&parsed(r#"{"supported": true}"#));
     let profiles = object(field(&document, "profiles"));
     let recorded = list(field(&data, "seconds"));
@@ -603,8 +735,11 @@ fn a_roles_seconds_are_the_recorded_sum_for_every_role_of_the_committed_manifest
         };
         let (profile, role) = (Text::from(string(profile)), Text::from(string(role)));
         let roles = roles_of(profiles.get_text(&profile).unwrap());
-        let summed = role_seconds(&profile, roles, &role, roles.get_text(&role).unwrap());
-        assert_eq!(Some(summed), seconds_of(seconds), "{profile}/{role}");
+        let declared = roles.get_text(&role).unwrap();
+        let summed = role_seconds(&profile, roles, &role, declared);
+        let beyond = CLOSE_BEYOND_THE_SCRIPT * cases(object(declared)).len() as f64;
+        let script = seconds_of(seconds).expect("a recorded sum is a number");
+        assert_eq!(summed, script + beyond, "{profile}/{role}");
     }
 }
 
