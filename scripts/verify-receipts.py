@@ -331,13 +331,12 @@ receipt derived from the evidence, under the run identity the saved receipt
 records, must equal the saved one, or it is `unbound-input`; evidence that
 cannot be read or judged is that lane's `unbound-input`, and its saved
 `credit.json` is left unread. The barrier lane's credited flag and site
-verdicts come from the `judge` command of the tool `scan-barriers` on its
-`extents.json` and the committed declaration: a saved report that refused
-stays refused, a saved positive report that differs from the judgment is
-`raw-scan-mismatch`, a missing or malformed `extents.json` is `unbound-input`,
-and so is a `receipt.json` other than the receipt derived from the evidence.
-`credit --job barriers` writes and judges that receipt the same way, and
-`credit --job barriers --receipt R` judges an imported one.
+verdicts come from the tool `scan-barriers`' `judge` on its `extents.json` and
+the committed declaration: a saved report that refused stays refused, a saved
+positive report that differs from the judgment is `raw-scan-mismatch`, a
+missing or malformed `extents.json` is `unbound-input`, and so is a
+`receipt.json` other than the receipt derived from the evidence. `credit --job
+barriers` writes, judges and, with `--receipt R`, imports that receipt so.
 A checker lane's credit is judged again in this process by its judge with
 host false, as an imported checker receipt's is: the RC11, GenMC, Kani and
 TLC judges then check the toolchain identity from the record alone and take
@@ -584,6 +583,19 @@ def load_script(name, path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def scan_tool_document(tool, words, accepted=(0,)):
+    """Return the exit and the one JSON document of `bash scripts/tool.sh TOOL WORDS` run here on /dev/null, or `Crash`."""
+    done, last = None, ""
+    try:
+        done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), tool, *words], stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        last = (done.stderr.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
+        if done.returncode in accepted:
+            return done.returncode, json.loads(done.stdout.decode("utf-8"))
+    except (OSError, ValueError, RecursionError) as error:
+        raise Crash(f"{tool} gave no JSON document: {error}; {last}") from error
+    raise Crash(f"{tool} exited {done.returncode}: {last}")
 
 
 def load_tlc_runner(fault=Crash):
@@ -3686,24 +3698,12 @@ BARRIER_EVIDENCE = ("report.json", "identity.json", "extents.json", "pins.txt", 
 SCAN_FIELDS = ("credited", "sha256", "sites", "machine")
 
 
-def tool_document(tool, *words, accept=(0,)):
-    """Return the exit of `bash ROOT/scripts/tool.sh TOOL WORDS`, read from `/dev/null`, with the one JSON document it prints; an exit outside `accept`, a failed start and any other output are a `Crash`."""
-    try:
-        done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), tool, *words], stdin=subprocess.DEVNULL, capture_output=True, check=False)
-        said = (done.stderr.decode(errors="replace").strip().splitlines() or [""])[-1]
-        return done.returncode, json.loads(done.stdout if done.returncode in accept else b"")
-    except (OSError, ValueError) as error:
-        raise Crash(f"{tool} {words[0]}: {locals().get('said') or error}") from error
-
-
 def judged_scan(evidence):
     """Return the scan fields the tool's `judge` derives from the lane's `extents.json` and the committed declaration, or None with the reason no judgment ran: an extents record that is missing, is no JSON or holds a malformed extent."""
-    _, document = tool_document("scan-barriers", "judge", "--extents", str(evidence / "extents.json"), accept=(0, 1, 2))
+    _, document = scan_tool_document("scan-barriers", ["judge", "--extents", str(evidence / "extents.json")], accepted=(0, 1, 2))
     if not isinstance(document, dict) or "refused" in document:
         raise Crash(str(document["refused"] if isinstance(document, dict) else "scan-barriers judge printed no JSON object"))
-    shape = document.get("malformed") or {}
-    unbound = f"the lane holds no extents.json to judge its scan from: {document['unread']}" if "unread" in document else shape and "extents.json is malformed: " + (f"{shape['class']}({shape['sentence']!r})" if "sentence" in shape else f"{shape['class']}: {shape['statement']}")
-    return (None, unbound) if unbound else (document, None)
+    return (None, f"the lane holds no extents.json to judge its scan from: {document['unread']}" if "unread" in document else "extents.json is malformed: " + (f"{shape['class']}({shape['sentence']!r})" if "sentence" in shape else f"{shape['class']}: {shape['statement']}")) if "unread" in document or (shape := document.get("malformed")) else (document, None)
 
 
 def barrier_receipt(evidence):

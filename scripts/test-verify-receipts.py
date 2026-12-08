@@ -3094,13 +3094,13 @@ def lane_receipt(job, module, evidence):
 JUDGED = {row["extents"] if isinstance(row["extents"], str) else json.dumps(row["extents"], sort_keys=True): (row["exit"], row["document"]) for row in read_json(ROOT / "scripts/scan-tool-fixtures/barrier-judgments.json")["rows"]}
 
 
-def recorded_judgment(_tool, *words, accept=()):
+def recorded_judgment(_tool, words, accepted=()):
     """The exit and document the tool `scan-barriers` printed for the extents record at the last word, from the recorded rows; a record no row holds is a `KeyError` that names it."""
     text = Path(words[-1]).read_text() if Path(words[-1]).is_file() else "absent"
     return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
 
 
-setattr(verify, "tool_document", recorded_judgment)
+setattr(verify, "scan_tool_document", recorded_judgment)
 
 
 def barrier_extents(credited=True):
@@ -3117,7 +3117,7 @@ def barrier_evidence(path, credited=True):
     (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
     ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "barriers"}
     identity = {"revision": REVISION, "ci": dict(ci), "executable": "/build/kestrike-1", "sha256": extents["sha256"]}
-    report = {**recorded_judgment("scan-barriers", path / "extents.json")[1], "ci": dict(ci), "identity": identity, "executable": identity["executable"]}
+    report = {**recorded_judgment("scan-barriers", [path / "extents.json"])[1], "ci": dict(ci), "identity": identity, "executable": identity["executable"]}
     (path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     (path / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
     (path / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
