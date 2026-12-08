@@ -27,7 +27,7 @@ fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
     );
 }
 
-fn declaration(family: &str, name: String) -> CaseFields {
+pub(super) fn declaration(family: &str, name: String) -> CaseFields {
     CaseFields {
         family: family.into(),
         ..CaseFields::new(name)

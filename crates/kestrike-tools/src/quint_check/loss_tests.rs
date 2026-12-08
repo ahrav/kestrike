@@ -352,20 +352,7 @@ fn a_free_count_below_one_and_a_checkpoint_outside_its_run_or_recipe_refuse_with
                 let free = count(change.get("free").unwrap());
                 let changed = made.iter_mut().find(|r| r.name == root).unwrap();
                 changed.free = free;
-                let bound = i64::try_from(changed.prefix.len()).unwrap() + free;
-                let result = generate(&made, &checkpoints());
-                if let Ok(cases) = &result {
-                    let safety = cases
-                        .iter()
-                        .find(|c| c.fields().name == format!("loss-safety-{root}"))
-                        .unwrap();
-                    assert_eq!(
-                        safety.fields().settings.entries(),
-                        [("BOUND".to_owned(), bound.to_string())]
-                    );
-                    assert_eq!(depth(safety), Some((bound + 1).to_string().as_str()));
-                }
-                result
+                generate(&made, &checkpoints())
             }
             "checkpoints" => {
                 let points: Vec<(&str, Vec<(i64, &str)>)> = change
@@ -594,6 +581,16 @@ fn the_instance_imports_the_cases_bound_or_nine_and_each_mutation_needs_one_targ
     );
     let named = named();
     let two = &named["loss-mutant-isolated-observation-clears-hold"];
+    let missing_component = root.0.join("absent/..");
+    assert!(
+        inputs(&missing, &missing_component)
+            .unwrap_err()
+            .to_string()
+            .starts_with(&format!(
+                "{}: ",
+                missing_component.join("loss.qnt").display()
+            ))
+    );
     for model in [String::new(), format!("{LATCH}{LATCH_WRITE}{LATCH}")] {
         std::fs::write(&path, model).unwrap();
         assert_eq!(
@@ -1002,6 +999,63 @@ fn a_root_with_no_free_action_after_its_prefix_is_refused() {
 }
 
 #[test]
+fn a_root_with_one_free_action_sets_the_recorded_bound_on_all_its_cases() {
+    let affected = [
+        "loss-safety-opened",
+        "loss-reach-witnessLatchDue",
+        "loss-reach-witnessReplacementLatch",
+        "loss-reach-witnessCreateLatch",
+        "loss-reach-witnessIssued",
+        "loss-reach-witnessCrash",
+        "loss-reach-witnessUnknownWrite",
+        "loss-reach-witnessReleaseUnheld",
+        "loss-reach-witnessRetireNamed",
+        "loss-mutant-replacement-skips-latch",
+        "loss-mutant-latch-writes-unheld",
+        "loss-mutant-hold-writes-unheld",
+        "loss-mutant-others-forced-to-zero",
+        "loss-mutant-replacement-latches-isolated",
+        "loss-mutant-create-holds-isolated",
+        "loss-mutant-release-unheld",
+        "loss-mutant-create-skips-issue",
+    ];
+    let normal = cases();
+    let mut made = roots();
+    made.iter_mut().find(|r| r.name == "opened").unwrap().free = 1;
+    let generated = generate(&made, &checkpoints()).unwrap();
+    assert_eq!(generated.len(), normal.len());
+    let mut changed = Vec::new();
+    for (case, normal) in generated.iter().zip(&normal) {
+        let mut expected = normal.fields().clone();
+        if affected.contains(&expected.name.as_str()) {
+            changed.push(case.fields().name.as_str());
+            expected.settings.insert("BOUND".into(), "6".into());
+            if expected.name == "loss-safety-opened" {
+                expected.depth = Some(Depth::from(Integer::from(7u64)));
+            }
+        }
+        assert_eq!(case.fields(), &expected, "{}", expected.name);
+    }
+    assert_eq!(changed, affected);
+}
+
+#[test]
+fn a_root_bound_and_depth_can_exceed_i64() {
+    let mut made = roots();
+    made.iter_mut().find(|r| r.name == "opened").unwrap().free = i64::MAX;
+    let generated = generate(&made, &checkpoints()).unwrap();
+    let opened = generated
+        .iter()
+        .find(|case| case.fields().name == "loss-safety-opened")
+        .unwrap();
+    assert_eq!(
+        opened.fields().settings.entries(),
+        [("BOUND".into(), "9223372036854775812".into())]
+    );
+    assert_eq!(depth(opened), Some("9223372036854775813"));
+}
+
+#[test]
 fn a_checkpoint_outside_its_run_or_its_recipe_is_refused() {
     let name = "loss-run-host-loss";
     let length = i64::try_from(runs().iter().find(|r| r.0 == name).unwrap().1.len()).unwrap();
@@ -1022,12 +1076,14 @@ fn a_checkpoint_outside_its_run_or_its_recipe_is_refused() {
             sentence
         );
     }
-    let cases = generate(&roots(), &[(name, vec![(1, "true"), (length, "true")])]).unwrap();
+    let cases = generate(&roots(), &[(name, vec![(length, "last"), (1, "first")])]).unwrap();
     let run = cases.iter().find(|c| c.fields().name == name).unwrap();
-    assert!(
-        run.fields()
-            .extra
-            .starts_with("  val runSafety = safety and (turn == 1 implies (true)) and (turn == 7 implies (true)) and (turn == 7 implies (")
+    assert_eq!(
+        run.fields().extra,
+        concat!(
+            "  val runSafety = safety and (turn == 7 implies (last)) and (turn == 1 implies (first))",
+            " and (turn == 7 implies (not(st.rcpts.get(1).exists) and st.calls == Set() and st.shards.get(1).g == 1))\n",
+        )
     );
 }
 

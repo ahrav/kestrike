@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::{Class, Refusal, STATE, left_out, plain};
+use super::{Class, Owed, Plain, Refusal, STATE, Version, commits, flip_reason, left_out, plain};
 use crate::heap;
 use crate::json::{self, Integer, MAX_DEPTH, Object, Value};
 use crate::paths::tests::on_main_thread_stack;
@@ -257,16 +257,23 @@ fn a_value_nested_past_the_reader_s_depth_refuses_as_a_recursion() {
 #[test]
 fn a_thousand_nested_containers_read_and_one_more_refuses() {
     let reads = std::thread::Builder::new().stack_size(2 << 20).spawn(|| {
-        let scalar = |depth: usize| {
-            (0..depth).fold(Value::Integer(Integer::from(7u64)), |inner, _| {
-                Value::Array(vec![inner])
-            })
+        let wrap = |depth, value| (0..depth).fold(value, |inner, _| Value::Array(vec![inner]));
+        let scalar = |depth| wrap(depth, Value::Integer(Integer::from(7u64)));
+        let object = || Value::Object(Object::new());
+        let member = || {
+            let mut object = Object::new();
+            object.insert("member", Value::Array(Vec::new()));
+            Value::Object(object)
         };
         for (containers, value) in [
             (MAX_DEPTH, nested(MAX_DEPTH - 1)),
             (MAX_DEPTH, scalar(MAX_DEPTH)),
+            (MAX_DEPTH, wrap(MAX_DEPTH - 1, object())),
+            (MAX_DEPTH, wrap(MAX_DEPTH - 2, member())),
             (MAX_DEPTH + 1, nested(MAX_DEPTH)),
             (MAX_DEPTH + 1, scalar(MAX_DEPTH + 1)),
+            (MAX_DEPTH + 1, wrap(MAX_DEPTH, object())),
+            (MAX_DEPTH + 1, wrap(MAX_DEPTH - 1, member())),
         ] {
             let got = plain(&value).map(|_| ()).map_err(|refusal| refusal.class());
             let expected = if containers > MAX_DEPTH {
@@ -281,6 +288,179 @@ fn a_thousand_nested_containers_read_and_one_more_refuses() {
         .expect("a thread starts")
         .join()
         .expect("the reads end");
+}
+
+fn event_mut(state: &mut Value) -> &mut Object {
+    let state = members_mut(state).get_mut(STATE).unwrap();
+    members_mut(members_mut(state).get_mut("ev").unwrap())
+}
+
+#[test]
+fn retirement_scan_counts_the_write_at_retire_or_a_changed_record_after_an_unknown_reply() {
+    let write = "two processes meet the retirement test and the earlier in the map is named";
+    let lost = "a lost retirement reply over a record whose sequence is in another order";
+    for (source, step, member, replacement) in [(write, 3, "pc", "named"), (lost, 3, "act", "read")]
+    {
+        let recorded = row(source);
+        let mut states = items(at(recorded, "states"))[..=step].to_vec();
+        assert!(agrees(recorded, &left_out(&states)), "{source}");
+        event_mut(&mut states[step]).insert(member, Value::String(replacement.into()));
+        assert_eq!(left_out(&states), Ok(None), "{source}: {member}");
+    }
+}
+
+#[test]
+fn a_flip_scan_stops_at_its_candidate_s_reread_and_continues_past_other_events() {
+    let source = row("a settling write ahead of a flip's lost spare reply");
+    let states = items(at(source, "states"));
+    assert!(agrees(source, &left_out(states)));
+    let reason = "state 4: the settling write of process 1 precedes a shard write of process 2";
+    for (process, act, pc, found) in [
+        (2u64, "read", "reread", None),
+        (0, "read", "reread", Some(reason)),
+        (2, "read", "shard", Some(reason)),
+        (2, "write", "reread", Some(reason)),
+    ] {
+        let mut history = states.to_vec();
+        history.insert(5, states[5].clone());
+        let event = event_mut(&mut history[5]);
+        event.insert("proc", Value::Integer(Integer::from(process)));
+        event.insert("act", Value::String(act.into()));
+        event.insert("pc", Value::String(pc.into()));
+        assert_eq!(
+            left_out(&history),
+            Ok(found.map(Text::from)),
+            "{process} {act} {pc}"
+        );
+    }
+    let mut history = states.to_vec();
+    event_mut(&mut history[5]).insert("act", Value::String("read".into()));
+    assert_eq!(left_out(&history), Ok(None));
+}
+
+fn process_mut(state: &mut Value, process: usize) -> &mut Object {
+    let state = members_mut(state).get_mut(STATE).unwrap();
+    let procs = members_mut(state).get_mut("procs").unwrap();
+    let Value::Array(entries) = members_mut(procs).get_mut("#map").unwrap() else {
+        panic!("the processes are a map");
+    };
+    let Value::Array(pair) = &mut entries[process] else {
+        panic!("a process entry is a pair");
+    };
+    assert_eq!(utf8(at(members(&pair[0]), "#bigint")), process.to_string());
+    members_mut(&mut pair[1])
+}
+
+#[test]
+fn the_naming_scan_continues_only_while_the_candidate_flips() {
+    let source = row("a displacing flip that leaves its flip ahead of its naming write");
+    let mut states = items(at(source, "states")).to_vec();
+    assert_eq!(left_out(&states), Ok(None));
+    process_mut(&mut states[3], 2).insert("op", Value::String("flip".into()));
+    assert_eq!(
+        left_out(&states),
+        Ok(Some(Text::from(
+            "state 2: the attach of volume 1 precedes the naming write of process 2"
+        )))
+    );
+    process_mut(&mut states[3], 2).insert("op", Value::String("abandon".into()));
+    assert_eq!(left_out(&states), Ok(None));
+}
+
+#[test]
+fn an_attach_ignores_its_own_process_s_retirement() {
+    let source = row("one process meets both attach tests");
+    let mut states = items(at(source, "states")).to_vec();
+    assert!(agrees(source, &left_out(&states)));
+    event_mut(&mut states[2]).insert("proc", Value::Integer(Integer::from(2u64)));
+    assert_eq!(
+        left_out(&states),
+        Ok(Some(Text::from(
+            "state 3: a shard write precedes the settling write of process 2"
+        )))
+    );
+}
+
+#[test]
+fn a_settling_write_ignores_its_own_process_s_later_shard_write() {
+    let source = row("a settling write ahead of a flip's lost spare reply");
+    let mut states = items(at(source, "states")).to_vec();
+    assert!(agrees(source, &left_out(&states)));
+    process_mut(&mut states[3], 2).insert("op", Value::String("idle".into()));
+    let own = process_mut(&mut states[3], 1);
+    own.insert("op", Value::String("flip".into()));
+    own.insert("pc", Value::String("spare".into()));
+    event_mut(&mut states[5]).insert("proc", Value::Integer(Integer::from(1u64)));
+    assert_eq!(left_out(&states), Ok(None));
+}
+
+#[test]
+fn the_lookahead_scans_return_their_first_fault() {
+    let number = |n: u64| Plain::Atom(Value::Integer(Integer::from(n)));
+    let states = |source| {
+        items(at(row(source), "states"))
+            .iter()
+            .map(plain)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let q = number(2);
+    for (source, owed, words) in [
+        (
+            "a lost retirement reply whose post-state lacks the volume records",
+            Owed::Retirement,
+            "no key 'vrecs'",
+        ),
+        (
+            "a retiring abandon whose process lacks its operation ahead of its write",
+            Owed::Retirement,
+            "no key 'op'",
+        ),
+        (
+            "a state without an event ahead of a retirement write",
+            Owed::Retirement,
+            "no key 'ev'",
+        ),
+        (
+            "a lost naming reply whose post-state lacks the volume records",
+            Owed::Naming,
+            "no key 'vrecs'",
+        ),
+    ] {
+        let error = commits(&states(source), 2, &q, owed).unwrap_err();
+        assert_eq!(
+            (error.class(), error.to_string().as_str()),
+            (Class::KeyError, words),
+            "{source}"
+        );
+    }
+    let source = "a flip scan over a state without processes";
+    let error = flip_reason(&states(source), 4, &number(1), &number(1)).unwrap_err();
+    assert_eq!(
+        (error.class(), error.to_string().as_str()),
+        (Class::KeyError, "no key 'procs'")
+    );
+}
+
+#[test]
+fn overflowed_version_sums_compare_by_value_with_either_operand_holding_the_larger_count() {
+    let number =
+        |digits: &str| Plain::Atom(Value::Integer(Integer::from_digits(false, digits).unwrap()));
+    let high = number(&"9".repeat(4300));
+    let low = number(&format!("{}8", "9".repeat(4299)));
+    let named = high.plus(1).unwrap();
+    let same = low.plus(2).unwrap();
+    assert!(matches!(
+        (&named, &same),
+        (Version::Past(..), Version::Past(..))
+    ));
+    assert!(named.equal(&same));
+    assert!(same.equal(&named));
+    for later in [high.plus(2).unwrap(), low.plus(3).unwrap()] {
+        assert!(matches!(later, Version::Past(..)));
+        assert!(!named.equal(&later));
+        assert!(!later.equal(&named));
+    }
 }
 
 fn members_mut(value: &mut Value) -> &mut Object {
@@ -421,6 +601,20 @@ fn a_tagged_payload_counts_as_a_level_of_nesting() {
                 Ok(())
             };
             assert_eq!(got, expected, "{tag}: {containers} containers");
+        }
+        for (arrays, expected) in [(996, Ok(())), (997, Err(Class::RecursionError))] {
+            let mut object = Object::new();
+            object.insert(
+                "#map",
+                Value::Array(vec![Value::Array(vec![
+                    Value::Array(Vec::new()),
+                    Value::Null,
+                ])]),
+            );
+            let value =
+                (0..arrays).fold(Value::Object(object), |inner, _| Value::Array(vec![inner]));
+            let got = plain(&value).map(|_| ()).map_err(|refusal| refusal.class());
+            assert_eq!(got, expected, "#map key behind {arrays} arrays");
         }
         for (arrays, expected) in [
             (998, Err(Class::TypeError)),

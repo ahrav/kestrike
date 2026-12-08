@@ -1118,13 +1118,6 @@ fn guard_runs() -> Vec<(
     )]
 }
 
-fn declaration(name: String) -> CaseFields {
-    CaseFields {
-        family: "loss".into(),
-        ..CaseFields::new(name)
-    }
-}
-
 fn bounded(bound: impl ToString) -> Settings {
     let mut settings = Settings::default();
     settings.insert("BOUND".into(), bound.to_string());
@@ -1214,7 +1207,7 @@ fn generate(
     let mut cases = vec![forms::typecheck("loss")?];
     cases.push(Case::try_from(CaseFields {
         command: Command::Replay,
-        ..declaration("loss-replay".into())
+        ..forms::declaration("loss", "loss-replay".into())
     })?);
     for root in roots {
         let len = root.prefix.len();
@@ -1233,7 +1226,7 @@ fn generate(
                 rooted(&root.prefix, None)
             ),
             depth: Some(Depth::after(&limit)),
-            ..declaration(format!("loss-safety-{}", root.name))
+            ..forms::declaration("loss", format!("loss-safety-{}", root.name))
         })?);
     }
     for &(witness, name) in WITNESSES {
@@ -1248,7 +1241,7 @@ fn generate(
                 "{}  val unreached = not({witness})\n",
                 rooted(&root.prefix, None)
             ),
-            ..declaration(format!("loss-reach-{witness}"))
+            ..forms::declaration("loss", format!("loss-reach-{witness}"))
         })?);
     }
     let runs = runs();
@@ -1285,7 +1278,7 @@ fn generate(
             after: Some((root.prefix.len() + 1).into()),
             extra: rooted(&root.prefix, stand),
             mutations,
-            ..declaration(format!("loss-mutant-{name}"))
+            ..forms::declaration("loss", format!("loss-mutant-{name}"))
         })?);
     }
     for (name, statement, recipe, mutations) in run_mutants() {
@@ -1295,7 +1288,7 @@ fn generate(
             settings: bounded(recipe.len()),
             recipe,
             mutations,
-            ..declaration(format!("loss-mutant-{name}"))
+            ..forms::declaration("loss", format!("loss-mutant-{name}"))
         })?);
     }
     for &(name, statement, root, mutations, refusal) in GUARDS {
@@ -1306,7 +1299,7 @@ fn generate(
             settings: bounded(&limit),
             step: Some("rooted".into()),
             mutations: pairs(mutations),
-            ..declaration(format!("loss-guard-{name}"))
+            ..forms::declaration("loss", format!("loss-guard-{name}"))
         };
         let stand = stand(root.name)?;
         cases.push(Case::try_from(CaseFields {
@@ -1345,7 +1338,7 @@ fn generate(
                 root.prefix.len(),
                 stand(root.name)?
             ),
-            ..declaration(format!("loss-block-{name}"))
+            ..forms::declaration("loss", format!("loss-block-{name}"))
         })?);
     }
     for (name, statement, recipe, mutations, outcome) in guard_runs() {
@@ -1354,7 +1347,7 @@ fn generate(
             recipe,
             mutations,
             settings: bounded(len),
-            ..declaration(format!("loss-guard-{name}"))
+            ..forms::declaration("loss", format!("loss-guard-{name}"))
         };
         cases.push(Case::try_from(CaseFields {
             invariant: Some("guarded".into()),
