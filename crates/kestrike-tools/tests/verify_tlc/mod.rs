@@ -3,12 +3,11 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
@@ -16,7 +15,7 @@ use kestrike_tools::python;
 use crate::judge_tlc::fixture::{
     BINARY, Fixture, REVISION, Ran, checkout, int, member, parsed, ran, text, texts,
 };
-use crate::restart::{executable, waitable};
+use crate::restart::{bounded, executable};
 
 /// The bytes a planted link's target holds before `judge` runs.
 const PLANTED: &[u8] = b"bytes the link's target holds\n";
@@ -152,8 +151,8 @@ fn builder(fixture: &Fixture, label: &str, tool: Option<&str>, body: &str) -> Pa
 /// `scheduled` from the checkout's top. The child's environment unsets `GITHUB_STEP_SUMMARY`, sets
 /// `TMPDIR` to a new directory under the fixture's root, and puts `bin` first on `PATH` when
 /// supplied. Dropping the fixture removes that directory and any builds the verifier leaves there.
-/// The child's standard output and standard error are pipes. If the child exceeds
-/// [`VERIFIER_WITHIN`], `credit` kills and reaps the child, then panics.
+/// The child's standard output and standard error are pipes. [`bounded`] runs the child in a process
+/// group of its own and stops that group past [`VERIFIER_WITHIN`].
 fn credit(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Ran {
     let temp = fixture.scratch(&format!("tmp-{label}"));
     made(&temp);
@@ -184,45 +183,12 @@ fn credit(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Ran {
         }
         command.env("PATH", path);
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    waitable().unwrap_or_else(|reason| panic!("the verifier is not started: {reason}"));
-    let mut child = command.spawn().expect("the verifier starts");
-    let stdout = drained(child.stdout.take());
-    let stderr = drained(child.stderr.take());
-    let deadline = Instant::now() + VERIFIER_WITHIN;
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the verifier is waited on") {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("the verifier ends within {VERIFIER_WITHIN:?}");
-        }
-        thread::sleep(Duration::from_millis(50));
-    };
+    let output = bounded(command, VERIFIER_WITHIN);
     Ran {
-        code: status.code(),
-        stdout: joined(stdout),
-        stderr: joined(stderr),
+        code: output.status.code(),
+        stdout: output.stdout,
+        stderr: output.stderr,
     }
-}
-
-fn drained(stream: Option<impl Read + Send + 'static>) -> Option<JoinHandle<Vec<u8>>> {
-    stream.map(|mut stream| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stream.read_to_end(&mut bytes).expect("the stream reads");
-            bytes
-        })
-    })
-}
-
-fn joined(reader: Option<JoinHandle<Vec<u8>>>) -> Vec<u8> {
-    reader.map_or_else(Vec::new, |reader| reader.join().expect("the reader ends"))
 }
 
 /// `quoted` panics where `path` holds a single quote, which would end the shell's quoted word.
