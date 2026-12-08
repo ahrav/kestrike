@@ -72,7 +72,7 @@ Pull requests and pushes to `main` run, in dependency order:
    step's output and the listings among them, and requires the case's
    passing line in
    `unheld.txt`; the workspace receipt requires that file of every
-   completed lane, and `scripts/verify-receipts.py credit` reads the
+   completed lane, and `verify-receipts credit` reads the
    line again. Where the probe does not exit 0 in that time, the suite
    runs unheld and the reason goes to the lane's standard error. A
    runner offers the hold with Linux 6.2 or later and `landlock` in
@@ -834,7 +834,7 @@ when the step's test selection or the nightly pin changes.
   [the Quint guide](../../quint/README.md) lays out. The judge refuses a
   join of one host shard and one GitHub shard, a host run's name in a CI
   variable and a number in the host variable. A host join's receipt credits
-  at `scripts/verify-receipts.py credit --job quint --receipt` and in the
+  at `verify-receipts credit --job quint --receipt` and in the
   acceptance and readiness judges, as an unsharded host run's does; the
   workflow's aggregate credits a receipt of the workflow's run alone.
   The original deadline was about twice the 186 minutes the 508 cases of
@@ -2489,7 +2489,7 @@ further roots and crash cells. It is the nightly lane that selects ignored
 tests of the `kestrike` library target.
 
 Lane policy lives once, in `FAST_JOBS`, `HEAVY_JOBS`, `ADVISORY_JOBS`,
-`PENDING_JOBS`, and `EVENT_HEAVY` of `scripts/verify-receipts.py`; its `gate`
+`PENDING_JOBS`, and `EVENT_HEAVY` of the tool `verify-receipts`; its `gate`
 command judges job results and its `aggregate` command judges receipts. Run
 the event matrix, fail-closed cases, and catalog admission before publishing a
 change. A skipped proof lane is not proof credit.
@@ -2955,7 +2955,7 @@ branch or a remote commit this clone lacks, and runs the checks those files
 require:
 
 - `bash scripts/tool.sh select-tests check` and
-  `python3 scripts/verify-receipts.py admit` for a change to the test inventory
+  `bash scripts/tool.sh verify-receipts admit` for a change to the test inventory
   or registry, the test selector (`crates/kestrike-tools/src/selector/`), the receipt scripts and their judges
   (`scripts/judge-*.py`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
@@ -3788,7 +3788,7 @@ the regression files, their crates' `Cargo.toml` and the module files on their
 paths, `narrate/rules.rs`, the history sources, the `site.path` file of each
 escape whose fix is not delivered, and, for a model reference, the `tla/` and
 `quint/` models, the TLC configurations and the Quint case modules. After
-moving or renaming such a file, run `python3 scripts/verify-receipts.py admit`
+moving or renaming such a file, run `bash scripts/tool.sh verify-receipts admit`
 yourself; CI runs the selection and reconciliation checks on every PR.
 
 Where a tip's checks hold the admission, the tool starts
@@ -3820,7 +3820,7 @@ clone, and git merge-base still answered for that name`. The tool makes the
 two reads one after the other and judges by the listing it made first.
 In a clone without the hook, after a change to an
 `invariant` of `verification/obligations.json`, run
-`python3 scripts/verify-receipts.py admit --base origin/main` yourself.
+`bash scripts/tool.sh verify-receipts admit --base origin/main` yourself.
 The script reads its `--base` argument as Git reads any revision, a tag or a
 local branch of that name first, so in a clone where another ref answers to
 `origin/main`, a tag or a branch of that name among them, pass the id that
@@ -4242,7 +4242,7 @@ pull request that cites a mutation report, follow
 - Rust lanes are evidence only when the qualified runner ran them and the job
   summary credits each lane. Each lane writes `receipt.json` and `credit.json`
   into its `evidence-LANE-RUN-ATTEMPT` artifact (the barrier lane's
-  `report.json` serves as its receipt), and `scripts/verify-receipts.py`
+  `report.json` serves as its receipt), and the tool `verify-receipts`
   credits `verification/obligations.json` only from a completed receipt bound
   to the revision. The gate's aggregate takes the expected revision, run and
   attempt from the workflow's `github.sha`, `github.run_id` and
@@ -4274,7 +4274,7 @@ pull request that cites a mutation report, follow
   the value the fold left.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
-  `scripts/verify-receipts.py admit` refuses a record with neither as
+  `verify-receipts admit` refuses a record with neither as
   `control-ratchet` unless it stands on `verification/control-less.json`, the
   list of records that had neither when the ratchet began; the list excuses
   the missing control and reason alone. No pull request adds an entry to the
@@ -4326,7 +4326,7 @@ pull request that cites a mutation report, follow
   test is the seeded test that pins it. A reviewer checks that TEXT names the
   intended failure in the base leg's attempt output. The receipt is a local
   record that the pull request cites: it credits no lane or obligation, and
-  `scripts/verify-receipts.py` does not read it. The command trusts
+  the tool `verify-receipts` does not read it. The command trusts
   `--artifacts` and each of its parents as given: a user who can write one of
   them can replace the run directory, send the runner's writes by name into
   files the starter owns, and supply the evidence the receipt digests, so name
@@ -4403,7 +4403,7 @@ pull request that cites a mutation report, follow
 
 `verification/intake/` holds one JSON row per file for each escape, incident,
 contract change and disagreement, and `exclusions/` holds one file per
-exclusion. `python3 scripts/verify-receipts.py admit` refuses a malformed row
+exclusion. `bash scripts/tool.sh verify-receipts admit` refuses a malformed row
 under the code `intake` and prints the open escapes, disagreements and
 exclusions. A row's `id` is its file name and its `kind` is `escape`,
 `incident`, `contract-change` or `disagreement`.
@@ -4528,7 +4528,7 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   record whose `invariant` the pull request changes: the record's id is the
   `reference` of the row's `property_action`, or stands whole in `changed`,
   with no letter, digit or `-` beside it.
-- `python3 scripts/verify-receipts.py admit --base REF` holds that rule for a
+- `bash scripts/tool.sh verify-receipts admit --base REF` holds that rule for a
   changed `invariant`. It compares each record's `invariant` with the text at
   the merge base of REF and `HEAD` and refuses, under the code
   `contract-change`, a changed one that no `contract-change` row absent from
