@@ -2,10 +2,12 @@
 //! result breaks a rule, with the code of the rule's verdict and a reason that names the broken
 //! property. Every row edits one field of the healthy fixture.
 
-use std::fs;
-use std::os::unix::fs::symlink;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
+use std::path::Path;
 
 use kestrike_tools::json::{Integer, Value};
+use kestrike_tools::judge_tlc::READ_BOUND;
 use kestrike_tools::python::hexdigest;
 
 use super::fixture::{
@@ -72,8 +74,7 @@ fn the_identity_record_is_held_to_the_registry_and_the_committed_models() {
 
 /// Another worker count, a command without its tier, another interpreter and a missing `tlc.argv` are
 /// each a tool failure, and `judge` gives a `tlc.argv` that is not UTF-8 the missing command's reason.
-/// For an output path through a link to itself, the test accepts either reason: a path that does not
-/// resolve or a command that differs from the lane's.
+/// `judge` reports an unresolved output path when a link in the path points to itself.
 #[test]
 fn the_recorded_command_is_held_to_the_lane_s_command() {
     let workers = |fixture: &mut Fixture| word(fixture, "--workers", "1");
@@ -112,12 +113,11 @@ fn the_recorded_command_is_held_to_the_lane_s_command() {
     symlink(&looped, &looped).expect("the loop is made");
     let output = looped.join("tlc").to_str().expect("UTF-8").to_owned();
     word(&mut fixture, "--output", &output);
-    let judged = fixture.refused(2, "the lane");
+    let judged = fixture.refused(2, "names a path that does not resolve: ");
     let reason = judged.reason();
-    assert!(
-        reason.contains("names a path that does not resolve") || reason.contains("the lane ran"),
-        "{reason}"
-    );
+    assert!(reason.starts_with("the lane's command ["), "{reason}");
+    let resolve = format!("names a path that does not resolve: symlink loop from {output}");
+    assert!(reason.ends_with(&resolve), "{reason}");
 }
 
 /// The runner's exit 124, 130 or 143 is an interrupted run, incomplete with the completion `timeout`;
@@ -454,5 +454,100 @@ fn a_recorded_time_other_than_a_finite_count_of_seconds_is_malformed_evidence() 
         eprintln!("seconds: {seconds:?}");
         set(&mut fixture, "put", "seconds", seconds);
         fixture.refused(2, "malformed evidence: put records");
+    }
+}
+
+fn made_dir(path: &Path) {
+    DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+/// A `pins.txt` that is not UTF-8 or is a directory makes an otherwise credited run a tool failure
+/// that credits no case. For an already refused run, the judge appends the receipt input's error to
+/// the reason behind `; `.
+#[test]
+fn an_unreadable_receipt_input_is_a_tool_failure_with_no_case() {
+    let mut fixture = Fixture::new();
+    let rows: [(&str, i64, bool, &str); 3] = [
+        ("bytes that are not UTF-8", 0, false, ""),
+        ("a directory", 0, true, ""),
+        (
+            "an interrupted run",
+            124,
+            false,
+            "the run was interrupted (exit 124); ",
+        ),
+    ];
+    for (label, exit, directory, lead) in rows {
+        eprintln!("row: {label}");
+        fixture.exit = exit;
+        fixture.write();
+        let pins = fixture.evidence.join("pins.txt");
+        fs::remove_file(&pins).expect("pins.txt is removed");
+        let tail = if directory {
+            made_dir(&pins);
+            format!("[Errno 21] Is a directory: '{}'", pins.display())
+        } else {
+            fs::write(&pins, b"\xff\n").expect("pins.txt writes");
+            "pins.txt is not UTF-8 from byte 0".to_owned()
+        };
+        let judged = fixture.judged();
+        let reason = format!("{lead}a receipt input is unreadable: {tail}");
+        judged.refused(2, &reason);
+        assert_eq!(judged.reason(), reason);
+        assert_eq!(member(&judged.report, "cases"), &object(Vec::new()));
+        let bounds = member(&judged.receipt, "bounds");
+        assert_eq!(member(bounds, "cases"), &object(Vec::new()));
+        assert_eq!(member(&judged.receipt, "completion"), &text("tool failure"));
+    }
+}
+
+/// `planted` replaces the evidence file `below` with a link to a copy of its bytes, a directory, or a
+/// sparse file one byte past [`READ_BOUND`].
+fn planted(fixture: &Fixture, below: &str, kind: &str) {
+    let path = fixture.evidence.join(below);
+    let copy = fixture.scratch("copy");
+    fs::copy(&path, &copy).expect("the file is copied");
+    fs::remove_file(&path).expect("the file is removed");
+    match kind {
+        "link" => symlink(&copy, &path).expect("the link is made"),
+        "directory" => made_dir(&path),
+        _ => {
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .expect("the file is made");
+            file.set_len(READ_BOUND + 1).expect("the file grows");
+        }
+    }
+}
+
+/// The evidence reader refuses a link, a directory and a file past [`READ_BOUND`] at `tlc.argv` and at
+/// a case's `tlc.log`; the reason is the reader's caller's prefix followed by the read error. A link's
+/// target holds the bytes the evidence records, so only the reader's refusal fails the run.
+#[test]
+fn an_evidence_input_that_is_no_regular_file_within_the_bound_is_refused() {
+    let larger = format!("larger than {READ_BOUND} bytes");
+    for (below, lead) in [
+        ("tlc.argv", "the lane recorded no runner command or exit: "),
+        ("tlc/put/tlc.log", "put has no tlc.log: "),
+    ] {
+        for kind in ["link", "directory", "sparse"] {
+            eprintln!("row: {below} {kind}");
+            let mut fixture = Fixture::new();
+            fixture.write();
+            planted(&fixture, below, kind);
+            let path = fixture.evidence.join(below);
+            let tail = match kind {
+                "link" => format!("{below} is a symbolic link"),
+                "directory" => format!("[Errno 21] Is a directory: '{}'", path.display()),
+                _ => larger.clone(),
+            };
+            fixture.judged().refused(2, &format!("{lead}{tail}"));
+        }
     }
 }

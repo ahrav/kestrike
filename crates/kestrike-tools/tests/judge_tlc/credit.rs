@@ -4,13 +4,14 @@
 //! evidence.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python::hexdigest;
 
 use super::fixture::{
-    Fixture, checkout, completes, copied, get, int, killed, member, object, parsed, ran, text,
-    texts,
+    Fixture, JAR, REPORT_END, checkout, completes, copied, get, int, killed, member, object,
+    parsed, put, ran, text, texts,
 };
 
 /// `unreached` is the span report of the healthy fixture: only `put` lists line 2 of
@@ -30,12 +31,10 @@ fn unreached() -> Value {
     ])
 }
 
-/// `read_counts` is the healthy fixture's `unreached_read`. `cases` counts the completing `pr` cases
-/// without a mutation that target `Recovery.tla`, `Lifecycle.tla` or `Identity.tla`; `span_lines`
-/// counts one line for each action of such a case's `coverage`, or for its `Tick`, and one more for
-/// `put`'s unreached span.
-fn read_counts() -> Value {
-    let models = ["Recovery.tla", "Lifecycle.tla", "Identity.tla"];
+/// `read_counts` is the healthy fixture's `unreached_read` over `models`. `cases` counts the completing
+/// `pr` cases without a mutation that target one of `models`; `span_lines` counts one line for each
+/// action of such a case's `coverage`, or for its `Tick`, and one more for `put`'s unreached span.
+fn read_counts(models: &[&str]) -> Value {
     let read: Vec<_> = checkout()
         .tier("pr")
         .into_iter()
@@ -51,6 +50,10 @@ fn read_counts() -> Value {
         ("span_lines", int(lines as u64)),
     ])
 }
+
+const SPAN_MODELS: [&str; 3] = ["Recovery.tla", "Lifecycle.tla", "Identity.tla"];
+const SPAN_REFUSAL: &str =
+    "identity: span Identity 9999:1-9999:2 lies outside the text of tla/Identity.tla";
 
 fn sorted(value: &Value) -> String {
     json::line_sorted(value)
@@ -177,7 +180,7 @@ fn a_complete_pr_run_is_credited_with_every_case_s_bounds() {
     assert_eq!(sorted(member(report, "unreached")), sorted(&unreached()));
     assert_eq!(
         sorted(member(report, "unreached_read")),
-        sorted(&read_counts())
+        sorted(&read_counts(&SPAN_MODELS))
     );
     let inputs = member(receipt, "inputs");
     for name in ["report.json", "identity.json", "tlc.argv", "results.json"] {
@@ -228,8 +231,14 @@ fn evidence_moved_off_the_lane_is_judged_alike_only_away_from_its_host() {
     let moved = fixture.scratch("moved").join("evidence-tlc-7-1");
     copied(&fixture.evidence, &moved);
     let derived = |fixture: &Fixture| {
+        let saved = ["report.json", "receipt.json"]
+            .map(|name| fs::read(moved.join(name)).expect("the saved document reads"));
         let ran = ran(&mut fixture.command(&fixture.words_at("derive", &moved)));
         assert_eq!(ran.code, Some(0), "{ran}");
+        for (name, bytes) in ["report.json", "receipt.json"].iter().zip(&saved) {
+            let after = fs::read(moved.join(name)).expect("the saved document reads");
+            assert_eq!(&after, bytes, "{name}");
+        }
         parsed(&ran.stdout)
     };
     let pair = derived(&fixture);
@@ -281,4 +290,89 @@ fn evidence_moved_off_the_lane_is_judged_alike_only_away_from_its_host() {
     let named = own.replacen("Evidence: ", "Evidence: /elsewhere", 1);
     fs::write(fixture.evidence.join("tlc.txt"), named).expect("tlc.txt writes");
     fixture.judged().refused(2, "the runner's output names");
+}
+
+/// `credited` asserts exit 0 with an empty standard error, a report of code 0 with a null reason, and a
+/// receipt that lists every `pr` case as executed.
+fn credited(judged: &super::fixture::Judged) {
+    assert_eq!(
+        (judged.ran.code, judged.ran.err()),
+        (Some(0), String::new())
+    );
+    assert_eq!(
+        (
+            member(&judged.report, "code"),
+            member(&judged.report, "reason")
+        ),
+        (&int(0), &Value::Null)
+    );
+    let names = checkout().names("pr");
+    let listed: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(member(&judged.receipt, "executed"), &texts(&listed));
+    assert_eq!(
+        member(&judged.receipt, "executions"),
+        &int(names.len() as u64)
+    );
+}
+
+#[test]
+fn a_kill_credits_from_a_step_of_a_later_action_of_its_mutated_set() {
+    let mut fixture = Fixture::new();
+    assert_eq!(checkout().step("admit-over-share"), "Admit");
+    fixture.rewrite("admit-over-share", "tlc.log", |log| {
+        assert!(log.contains("State 2: <Admit("), "{log}");
+        log.replacen("State 2: <Admit(", "State 2: <Refuse(", 1)
+    });
+    let log = fixture.log("admit-over-share", "tlc.log");
+    assert!(
+        !log.contains("<Admit(") && log.contains("<Refuse("),
+        "{log}"
+    );
+    credited(&fixture.judge());
+}
+
+/// The span report runs behind the credit decision, so a span it refuses changes one model's member of
+/// `unreached` and leaves the run credited.
+#[test]
+fn a_refused_span_read_leaves_the_run_credited() {
+    let mut fixture = Fixture::new();
+    let past = "  line 9999, col 1 to line 9999, col 2 of module Identity: 0\n";
+    fixture.rewrite("identity", "tlc.log", |log| {
+        assert!(log.contains(REPORT_END), "{log}");
+        log.replacen(REPORT_END, &format!("{past}{REPORT_END}"), 1)
+    });
+    let judged = fixture.judge();
+    credited(&judged);
+    let mut wanted = unreached();
+    put(&mut wanted, "tla/Identity.tla", text(SPAN_REFUSAL));
+    let report = &judged.report;
+    assert_eq!(sorted(member(report, "unreached")), sorted(&wanted));
+    let others = ["Recovery.tla", "Lifecycle.tla"];
+    assert_eq!(
+        sorted(member(report, "unreached_read")),
+        sorted(&read_counts(&others))
+    );
+}
+
+#[test]
+fn the_host_credits_recorded_paths_that_resolve_to_the_judged_ones() {
+    let mut fixture = Fixture::new();
+    let linked = fixture.scratch("linked.jar");
+    symlink(JAR, &linked).expect("the jar's link is made");
+    let alias = fixture.scratch("alias");
+    symlink(&fixture.evidence, &alias).expect("the evidence's link is made");
+    let named = |fixture: &mut Fixture, at: usize, path: &std::path::Path| {
+        let argv = fixture
+            .argv
+            .as_mut()
+            .expect("the fixture records a command");
+        argv[at] = path.to_str().expect("UTF-8").to_owned();
+    };
+    named(&mut fixture, 3, &linked);
+    named(&mut fixture, 9, &alias.join("tlc"));
+    credited(&fixture.judge());
+    let other = fixture.scratch("other.jar");
+    symlink("/opt/tlc/other.jar", &other).expect("the other jar's link is made");
+    named(&mut fixture, 3, &other);
+    fixture.refused(2, "the lane ran");
 }

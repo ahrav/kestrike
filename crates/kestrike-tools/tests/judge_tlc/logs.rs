@@ -193,7 +193,8 @@ fn each_log_reports_what_the_runner_s_case_declares() {
 
 /// A kill case's counterexample must take a step of an action of its mutated set, and a case with a
 /// nonempty `ends` must end its counterexample with a step of an action that `ends` lists; a log that
-/// breaks either rule is an outcome mismatch.
+/// breaks either rule is an outcome mismatch. A well-formed step of another action behind the declared
+/// last step breaks the second rule.
 #[test]
 fn a_counterexample_steps_through_the_mutation_and_ends_as_declared() {
     let pr = checkout().tier("pr");
@@ -217,7 +218,18 @@ fn a_counterexample_steps_through_the_mutation_and_ends_as_declared() {
     };
     let stepless = edit(kill.name.clone(), format!("<{step}("));
     let unended = edit(ending.name.clone(), format!("<{last}(1) "));
-    let rows: [Row<'_>; 2] = [
+    let named = format!("State 2: <{last}(1) line 1, col 1 to line 1, col 2 of module M>\n");
+    let other = "State 3: <Unrelated(1) line 1, col 1 to line 1, col 2 of module M>\n";
+    let overrun = {
+        let name = ending.name.clone();
+        move |fixture: &mut Fixture| {
+            assert!(fixture.log(&name, "tlc.log").contains(&named), "{named}");
+            fixture.rewrite(&name, "tlc.log", |held| {
+                held.replacen(&named, &format!("{named}{other}"), 1)
+            });
+        }
+    };
+    let rows: [Row<'_>; 3] = [
         (
             "a counterexample without a step of the mutated actions",
             &stepless,
@@ -230,6 +242,15 @@ fn a_counterexample_steps_through_the_mutation_and_ends_as_declared() {
         (
             "a counterexample that ends with another step",
             &unended,
+            1,
+            format!(
+                "{}'s tlc.log records a counterexample that does not end with a step of [",
+                ending.name
+            ),
+        ),
+        (
+            "a counterexample that takes the last step and then another",
+            &overrun,
             1,
             format!(
                 "{}'s tlc.log records a counterexample that does not end with a step of [",
