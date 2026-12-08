@@ -591,9 +591,9 @@ def load_script(name, path):
 
 @cache
 def scan_tool_binary():
-    """Build the tools binary once, into a fresh directory of this process's own that `atexit` removes, and return its
-    path; a failed build is a `Crash` with the launcher's last line."""
-    built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
+    """Build the tools binary once, into a fresh directory of this process's own under the checkout's `target/` that
+    `atexit` removes, and return its path; a failed build is a `Crash` with the launcher's last line."""
+    built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-", dir=(ROOT / "target").mkdir(exist_ok=True) or ROOT / "target"))
     atexit.register(shutil.rmtree, built, ignore_errors=True)
     done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "judge-tlc", "-h"],
                           stdin=subprocess.DEVNULL, capture_output=True, check=False)
@@ -604,7 +604,7 @@ def scan_tool_binary():
 
 
 # The bounds of one start, far above a judgment's measured cost: under a second and about 10 KB of output.
-SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(1 << 20))
+SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(64 << 20))
 
 
 def scan_tool_document(tool, words, accepted=(0,)):
