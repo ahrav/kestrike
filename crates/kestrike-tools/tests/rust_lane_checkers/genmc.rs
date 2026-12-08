@@ -65,26 +65,39 @@ fn packages() -> Packages {
     }
 }
 
+impl Packages {
+    fn restored(&self) -> Result<(), String> {
+        match fs::symlink_metadata(&self.link) {
+            Ok(entry) if entry.file_type().is_symlink() => {
+                fs::remove_file(&self.link).map_err(|error| error.to_string())?;
+            }
+            Ok(_) => return Err("it stands and is no symbolic link".to_owned()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        match &self.original {
+            Some(original) => symlink(original, &self.link).map_err(|error| error.to_string()),
+            None => Ok(()),
+        }
+    }
+}
+
 impl Drop for Packages {
     fn drop(&mut self) {
-        let restored = match fs::remove_file(&self.link) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => match &self.original {
-                Some(original) => symlink(original, &self.link),
-                None => Ok(()),
-            },
+        let Err(reason) = self.restored() else {
+            return;
         };
         // A panic raised while the thread already unwinds aborts the test process.
-        if let Err(error) = restored
-            && !thread::panicking()
-        {
-            panic!("{} is not restored: {error}", self.link.display());
+        if thread::panicking() {
+            eprintln!("{} is not restored: {reason}", self.link.display());
+        } else {
+            panic!("{} is not restored: {reason}", self.link.display());
         }
     }
 }
 
 /// A cached toolchain in the form `verification/genmc/provision.sh` writes, under the `Lane`'s home
-/// directory, with the environment each lane of the case starts in. `packages` drops behind
+/// directory, with the environment each lane of the case starts in. `_packages` drops behind
 /// `lane`, so the `Lane` stops its marked processes before the link is restored and the lock freed.
 struct Toolchain {
     lane: Lane,

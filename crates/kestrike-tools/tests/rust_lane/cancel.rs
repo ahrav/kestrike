@@ -29,10 +29,13 @@ struct Step(Child);
 
 impl Drop for Step {
     fn drop(&mut self) {
+        let Err(reason) = stopped(&mut self.0) else {
+            return;
+        };
         // A panic raised while the thread already unwinds aborts the test process.
-        if let Err(reason) = stopped(&mut self.0)
-            && !thread::panicking()
-        {
+        if thread::panicking() {
+            eprintln!("the step's shell is not stopped: {reason}");
+        } else {
             panic!("the step's shell is not stopped: {reason}");
         }
     }
