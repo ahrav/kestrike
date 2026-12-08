@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{LAST_DAY, Reading, seconds, since_epoch};
+use super::{LAST_DAY, Reading, civil, seconds, since_epoch};
 use crate::chaos_contract::support_tests::{fixed, object};
 use crate::chaos_contract::{Arguments, Checker};
 use crate::chaos_judges::core::row_digest;
@@ -105,6 +105,40 @@ fn since_epoch_rounds_down_on_both_sides_of_the_epoch() {
     assert_eq!(since_epoch(UNIX_EPOCH - Duration::from_secs(1)), -1);
     assert_eq!(since_epoch(UNIX_EPOCH - Duration::from_millis(500)), -1);
     assert_eq!(since_epoch(UNIX_EPOCH - Duration::from_millis(1_500)), -2);
+}
+
+const SAMPLED: i64 = 1_796_766_427;
+
+#[test]
+#[ignore = "a child of civil_follows_the_zone_file_of_the_process, which sets TZ for it"]
+fn civil_prints_its_correction() {
+    let read = civil(SAMPLED).expect("the fields of a time in 2026");
+    println!("correction={}", SAMPLED - read);
+}
+
+#[test]
+fn civil_follows_the_zone_file_of_the_process() {
+    let correction = |zone: &str| {
+        let child = std::process::Command::new(std::env::current_exe().expect("this executable"))
+            .args([
+                "--exact",
+                "chaos_contract::run::tests::civil_prints_its_correction",
+            ])
+            .args(["--ignored", "--nocapture"])
+            .env("TZ", zone)
+            .output()
+            .expect("the child starts");
+        assert!(child.status.success(), "{child:?}");
+        let said = String::from_utf8(child.stdout).expect("UTF-8");
+        let line = said
+            .lines()
+            .find_map(|line| line.strip_prefix("correction="));
+        line.expect("the child's line").to_owned()
+    };
+    assert_eq!(correction("UTC"), "0");
+    if Path::new("/usr/share/zoneinfo/right/UTC").exists() {
+        assert_eq!(correction("right/UTC"), "27");
+    }
 }
 
 #[test]
@@ -315,6 +349,14 @@ fn tree(scratch: &Scratch) -> Text {
     for name in ["j.py", "k.py", "h.py"] {
         std::fs::write(scratch.0.join(name), name).expect("a scratch file");
     }
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let planted = scratch.0.join(crate::chaos_contract::tools::PACKAGE);
+    for path in crate::judges::files("chaos_harness").expect("the build lists the harness") {
+        let to = planted.join(path);
+        std::fs::create_dir_all(to.parent().expect("a hashed file stands in a directory"))
+            .expect("the library's directory");
+        std::fs::copy(package.join(path), &to).expect("a hashed file of the harness");
+    }
     Text::from(scratch.0.to_str().expect("a UTF-8 path"))
 }
 
@@ -379,11 +421,49 @@ fn stale_gives_each_reason_in_its_order() {
             with(fresh.clone(), "harness", Value::Object(rebuilt)),
             Some("chaos-run-scenario differs from the build that produced it"),
         ),
-        (fresh, None),
+        (fresh.clone(), None),
     ];
     for (receipt, expected) in cases {
         assert_eq!(reason(receipt).as_deref(), expected);
     }
+    let hashed = crate::judges::files("chaos_harness").expect("the build lists the harness");
+    let changed = scratch
+        .0
+        .join(crate::chaos_contract::tools::PACKAGE)
+        .join(hashed.first().expect("a hashed file"));
+    std::fs::write(&changed, b"another library").expect("a hashed file changes in the tree");
+    assert_eq!(
+        reason(with(fresh, "harness", Value::Object(built))).as_deref(),
+        Some("chaos-run-scenario differs from the build that produced it")
+    );
+}
+
+#[test]
+fn stale_requires_the_harness_tool_in_a_receipt_a_judge_tool_wrote() {
+    let ledger = r#"{"scenarios": [{"id": "s", "judge": "chaos-judge-validity s", "invariants": ["i"]}],
+        "invariants": [{"id": "i", "judge": "chaos-judge-invariant i"}]}"#;
+    let mut checker = Checker::new(object(ledger), Arguments::default());
+    let mut judge = Object::new();
+    judge.insert(Text::from("chaos-judge-invariant"), digest(b"a library"));
+    let command = Value::Array(vec![string("chaos-judge-invariant"), string("i")]);
+    let judged = with(receipt(&checker, "i", "held"), "command", command);
+    let judged = with(judged, "judge", Value::Object(judge));
+    let mut reason = |receipt: Object| {
+        checker
+            .stale(&Text::from("i"), &receipt)
+            .expect("no refusal")
+            .map(|reason| reason.to_string())
+    };
+    assert_eq!(
+        reason(judged.clone()).as_deref(),
+        Some("its harness digests leave out chaos-run-scenario")
+    );
+    let mut harness = Object::new();
+    harness.insert(Text::from("chaos-run-scenario"), digest(b"a library"));
+    assert_eq!(
+        reason(with(judged, "harness", Value::Object(harness))),
+        None
+    );
 }
 
 #[test]
@@ -442,8 +522,9 @@ fn stale_ends_the_check_for_a_mapped_path_with_a_nul_and_run_of_passes_it_on() {
 fn stale_ends_the_check_for_a_root_or_a_mapped_path_no_file_name_encodes() {
     let surrogate = Text::from_code_points([0x61, 0xd800]).expect("a lone surrogate");
     let root = Text::from_code_points([0x2f, 0xd800]).expect("a lone surrogate");
-    let words = "validate_contract: the check itself failed and decided nothing: UnicodeEncodeError: \
-                 the path holds a surrogate that no file name encodes";
+    let lead = "validate_contract: the check itself failed and decided nothing: UnicodeEncodeError: \
+                'utf-8' codec can't encode character '\\ud800' in position";
+    let words = format!("{lead} 1: surrogates not allowed");
     let mut unencodable = checker(Some(root));
     let fresh = receipt(&unencodable, "i", "held");
     let mut first = Object::new();
@@ -471,7 +552,9 @@ fn stale_ends_the_check_for_a_root_or_a_mapped_path_no_file_name_encodes() {
         .expect_err("the root");
     assert_eq!(refused.line().to_string(), words);
     let scratch = Scratch::new("chaos-contract-run");
-    let mut checker = checker(Some(tree(&scratch)));
+    let top = tree(&scratch);
+    let place = top.code_points().count() + 2;
+    let mut checker = checker(Some(top));
     let mut harness = Object::new();
     harness.insert(surrogate, digest(b""));
     let planted = with(
@@ -482,6 +565,9 @@ fn stale_ends_the_check_for_a_root_or_a_mapped_path_no_file_name_encodes() {
     let refused = checker
         .stale(&Text::from("i"), &planted)
         .expect_err("the path");
-    assert_eq!(refused.line().to_string(), words);
+    assert_eq!(
+        refused.line().to_string(),
+        format!("{lead} {place}: surrogates not allowed")
+    );
     assert!(Path::new(&scratch.0).join("k.py").exists());
 }

@@ -139,7 +139,13 @@ fn judge_takes_a_chaos_tool_s_name_for_its_command_and_tests_any_other_word_as_a
     let scratch = Scratch::new("chaos-contract-ledger");
     let root = Text::from(scratch.0.to_str().expect("a UTF-8 path"));
     let mut checker = checker(r#"{"invariants": [{"id": "a"}]}"#, Some(root));
-    for word in ["chaos-judge-invariant", "chaos-judge-invariants"] {
+    let words = [
+        "chaos-judge-invariant",
+        "chaos-judge-invariants",
+        "chaos-run-scenario",
+        "chaos-reach-probe",
+    ];
+    for word in words {
         checker
             .judge(
                 Some(&Text::from("a")),
@@ -149,7 +155,11 @@ fn judge_takes_a_chaos_tool_s_name_for_its_command_and_tests_any_other_word_as_a
     }
     assert_eq!(
         findings(&checker),
-        ["a: missing-judge-script: chaos-judge-invariants does not exist under --root"]
+        [
+            "a: missing-judge-script: chaos-judge-invariants does not exist under --root",
+            "a: missing-judge-script: chaos-run-scenario does not exist under --root",
+            "a: missing-judge-script: chaos-reach-probe does not exist under --root",
+        ]
     );
 }
 

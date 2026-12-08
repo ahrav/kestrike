@@ -30,14 +30,21 @@ pub fn library(tool: &Text) -> Option<&'static str> {
         .map(|(_, library)| *library)
 }
 
+/// `judge_tool` holds for the six judge tools, whose library is `chaos_judges`. A ledger row's judge
+/// command starts with one of them or with a script's path.
+pub fn judge_tool(tool: &Text) -> bool {
+    library(tool) == Some("chaos_judges")
+}
+
 /// `directory` is the library's directory as a path below the repository's top, with a trailing
 /// slash, as `frozen_paths` names a directory.
 pub fn directory(library: &str) -> Text {
     Text::from(format!("{PACKAGE}/src/{library}/"))
 }
 
-/// `digest_of` computes the build digest of `library` over the bytes `bytes` reads for each of its
-/// hashed paths, relative to the package, in the order `judges::files` gives them; `None` where a
+/// `digest_of` computes the build digest of `library`. It calls `bytes` once for each hashed path,
+/// in the order `judges::files` gives them, with the path below the repository's top (`PACKAGE`, a
+/// slash and the package-relative path), and gives `None` for a name outside the judges or where a
 /// read gives none.
 pub fn digest_of(library: &str, mut bytes: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<String> {
     let mut lines = String::new();

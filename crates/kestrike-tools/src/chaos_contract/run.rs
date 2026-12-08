@@ -5,22 +5,57 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
+use crate::chaos_contract::python_text::unencodable;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::scenarios::judge_words;
-use crate::chaos_contract::tools::library;
+use crate::chaos_contract::tools::{judge_tool, library};
 use crate::chaos_contract::values::{
     Rows, as_dict, as_list, digests, get, inside, is_string, names, one_of, text,
 };
 use crate::chaos_judges::core::{row_digest, stamp};
 use crate::json::{Object, Text, Value};
-use crate::python::{equal, repr, str_of};
+use crate::python::{equal, repr_3_9, str_3_9};
 use crate::text::text;
 
 /// The seconds since the Unix epoch, rounded down.
 pub type Clock = fn() -> i64;
 
+/// `system_clock` reads `SystemTime::now()` and converts the whole seconds through `gmtime_r`, as
+/// Python's `datetime.now(timezone.utc)` does. Under a zone file with leap seconds, such as
+/// `TZ=right/UTC`, a successful conversion subtracts the leap-second correction at the sampled
+/// instant. If `civil` returns `None`, `system_clock` returns the raw seconds.
 pub fn system_clock() -> i64 {
-    since_epoch(SystemTime::now())
+    let raw = since_epoch(SystemTime::now());
+    civil(raw).unwrap_or(raw)
+}
+
+/// `civil` gives the seconds since the Unix epoch of the calendar fields `gmtime_r` reads for `raw`,
+/// a second of 60 read as 59, and `None` where `gmtime_r` gives no fields or a year outside 0 to
+/// 9999.
+fn civil(raw: i64) -> Option<i64> {
+    let seconds = libc::time_t::try_from(raw).ok()?;
+    let mut fields = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: `gmtime_r` reads the `time_t` behind its first pointer and writes one `tm` behind its
+    // second. Both point to storage of this frame, and the fields are read after a non-null return.
+    let fields = unsafe {
+        if libc::gmtime_r(&seconds, fields.as_mut_ptr()).is_null() {
+            return None;
+        }
+        fields.assume_init()
+    };
+    let year = fields.tm_year.checked_add(1900)?;
+    if !(0..=9999).contains(&year) {
+        return None;
+    }
+    let stamp = format!(
+        "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        fields.tm_mon.checked_add(1)?,
+        fields.tm_mday,
+        fields.tm_hour,
+        fields.tm_min,
+        fields.tm_sec.min(59)
+    );
+    (stamp.len() == 20 && stamp.is_ascii()).then(|| self::seconds(&stamp))
 }
 
 /// `since_epoch` gives the whole seconds from the Unix epoch to `now`, rounded down on both sides of
@@ -217,9 +252,9 @@ impl Checker {
                     "receipt ",
                     stem,
                     ".json names row ",
-                    repr(row),
+                    repr_3_9(row),
                     " of run ",
-                    repr(run_id)
+                    repr_3_9(run_id)
                 ));
             } else if SHARED
                 .iter()
@@ -276,10 +311,12 @@ impl Checker {
     }
 
     /// `stale` gives the first reason that `receipt`, filed under `stem`, no longer describes the ledger
-    /// and the tree: its rows, its scenario's members, its command, its judge map and, with a root, the
-    /// digest of each file its judge and harness maps name.
+    /// and the tree: its rows, its scenario's members, its command, its judge map, the harness map of a
+    /// judge-written receipt (the harness map must name `chaos-run-scenario`), and, with a root, each
+    /// member of its judge and harness maps: a file's digest, or for a chaos tool the digest
+    /// `judges::tree_digest` computes from the tool's library under the root.
     pub fn stale(&mut self, stem: &Text, receipt: &Object) -> Result<Option<Text>, Refusal> {
-        let named = str_of(get(receipt, "scenario"));
+        let named = str_3_9(get(receipt, "scenario"));
         let scenario = self.scenarios.get(&named);
         let row = self
             .scenarios
@@ -318,13 +355,24 @@ impl Checker {
                 "its judge digests leave out the script that judged it",
             )));
         }
+        let native = matches!(command.first(), Some(Value::String(tool)) if judge_tool(tool));
+        let runner = crate::tools::chaos_run_scenario::NAME;
+        if native && as_dict(get(receipt, "harness")).get(runner).is_none() {
+            return Ok(Some(Text::from(
+                "its harness digests leave out chaos-run-scenario",
+            )));
+        }
         if given(&self.args.root).is_none() {
             return Ok(None);
         }
         for kind in ["judge", "harness"] {
             for (path, digest) in as_dict(get(receipt, kind)).iter() {
                 if let Some(library) = library(path) {
-                    let built = crate::judges::digest(library).map(Text::from);
+                    let built = self
+                        .root
+                        .as_ref()
+                        .and_then(|root| crate::judges::tree_digest(library, root).ok())
+                        .map(Text::from);
                     if !equal(&built.map_or(Value::Null, Value::String), digest) {
                         return Ok(Some(text!(
                             path,
@@ -335,9 +383,17 @@ impl Checker {
                 }
                 let differs = if inside(&Value::String(path.clone())) {
                     let (Some(root), Some(name)) = (self.root.as_ref(), path.to_os()) else {
-                        return Err(Refusal::failed(Text::from(
-                            "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
-                        )));
+                        let root = self.args.root.clone().unwrap_or_default();
+                        let joined = if root.ends_with(&Text::from("/")) {
+                            text!(root, path)
+                        } else {
+                            text!(root, "/", path)
+                        };
+                        let words = "UnicodeEncodeError: surrogates not allowed";
+                        return Err(unencodable(&joined).map_or_else(
+                            || Refusal::failed(Text::from(words)),
+                            |raised| Refusal::raised_by(&raised),
+                        ));
                     };
                     let found = match self.files.sha256_file(&root.join(name))? {
                         Some(found) => Value::String(Text::from(found)),

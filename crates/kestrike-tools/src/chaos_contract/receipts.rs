@@ -10,7 +10,7 @@ use crate::chaos_contract::run::{Reading, Run};
 use crate::chaos_contract::tools::{directory, library};
 use crate::chaos_contract::values::{Rows, as_dict, as_list, get, is_string, row_id, text, under};
 use crate::json::{Integer, Object, Text, Value};
-use crate::python::{equal, repr_3_9, str_3_9, str_of};
+use crate::python::{equal, repr_3_9, str_3_9};
 use crate::text::text;
 
 /// `detail` is [`str_3_9`] of the receipt's `detail` member, and the empty text where the member is
@@ -99,18 +99,18 @@ impl Checker {
         let mut runs = std::mem::take(&mut self.runs);
         let scenarios = std::mem::take(&mut self.scenarios);
         let mut order: Vec<usize> = (0..runs.len()).filter(|&at| runs[at].usable).collect();
-        order.sort_by_cached_key(|&at| str_of(&runs[at].started));
+        order.sort_by_cached_key(|&at| str_3_9(&runs[at].started));
         for &at in &order {
             let run = &runs[at];
-            let Some(row) = scenarios.get(&str_of(&run.scenario)) else {
+            let Some(row) = scenarios.get(&str_3_9(&run.scenario)) else {
                 continue;
             };
             if Self::verdict(row, run) == Reading::Incomplete {
                 let detail = text!(
                     "a ",
-                    str_of(&run.mode),
+                    str_3_9(&run.mode),
                     " run of ",
-                    str_of(&run.scenario),
+                    str_3_9(&run.scenario),
                     " lacks a receipt for a listed invariant or for validity"
                 );
                 let id = run.id.clone();
@@ -131,7 +131,7 @@ impl Checker {
             if is_string(&run.mode, "control") && !named.contains(&run.id) {
                 let detail = text!(
                     "no invariant's control names scenario ",
-                    str_of(&run.scenario),
+                    str_3_9(&run.scenario),
                     " with the defect ",
                     repr_3_9(&run.defect)
                 );

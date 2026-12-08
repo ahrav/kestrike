@@ -91,8 +91,8 @@ fn read_text_reads_each_line_end_as_a_line_feed_and_refuses_bytes_that_are_no_ut
     assert_eq!(
         read_text(&given).expect_err("no UTF-8").line().to_string(),
         format!(
-            "validate_contract: cannot read {}: UnicodeDecodeError: the bytes are no UTF-8 from \
-             offset 10",
+            "validate_contract: cannot read {}: 'utf-8' codec can't decode byte 0xff in position 10: \
+             invalid start byte",
             path.display()
         )
     );

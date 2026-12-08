@@ -1,5 +1,6 @@
 //! The checker compares the ledger with its freeze: the rows with a frozen ledger, and for a freeze
-//! commit, the frozen paths' files and the receipts' judge and harness files with that commit's blobs.
+//! commit, the frozen paths' files and the receipts' judge and harness members with that commit's
+//! blobs: a file with its blob, a chaos tool with the blobs of its library.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -8,7 +9,10 @@ use std::path::{Path, PathBuf};
 
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::project::yaml_list;
-use crate::chaos_contract::reads::{Refusal, git, load, memory, parsed};
+use crate::chaos_contract::python_text::{self, unencodable};
+use crate::chaos_contract::reads::{
+    BLOB_DEPTH, FROZEN_DEPTH, Refusal, blob_document, git, load_under, memory,
+};
 use crate::chaos_contract::tools::{PACKAGE, digest_of, library};
 use crate::chaos_contract::values::{as_dict, as_list, get, inside, row_id, rows_by_id, under};
 use crate::chaos_judges::core::row_digest;
@@ -20,14 +24,16 @@ use crate::python::{equal, hexdigest, repr_3_9};
 use crate::text::text;
 
 fn system(error: ownership::PathError) -> Refusal {
-    Refusal::failed(text!("OSError: ", error.error().to_string()))
+    Refusal::raised_by(&python_text::system_at(error.error(), error.path()))
 }
 
 fn os(text: &Text) -> Result<OsString, Refusal> {
     text.to_os().ok_or_else(|| {
-        Refusal::failed(Text::from(
-            "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
-        ))
+        let words = "UnicodeEncodeError: surrogates not allowed";
+        unencodable(text).map_or_else(
+            || Refusal::failed(Text::from(words)),
+            |raised| Refusal::raised_by(&raised),
+        )
     })
 }
 
@@ -48,7 +54,17 @@ fn listed(record: &Text) -> Result<(Text, Text, Text), Refusal> {
     }
 }
 
-fn walked(directory: &Path, relative: &[u8], found: &mut BTreeSet<Text>) -> Result<(), Refusal> {
+/// The frozen script under Python 3.9.25 walks a directory that stands this many levels below a
+/// frozen entry where the directory holds no directory, and ends in a `RecursionError` where it
+/// holds a directory or a link to one.
+const WALK_DEPTH: usize = 992;
+
+fn walked(
+    directory: &Path,
+    relative: &[u8],
+    level: usize,
+    found: &mut BTreeSet<Text>,
+) -> Result<(), Refusal> {
     let Ok(listing) = std::fs::read_dir(directory) else {
         return Ok(());
     };
@@ -69,6 +85,11 @@ fn walked(directory: &Path, relative: &[u8], found: &mut BTreeSet<Text>) -> Resu
                 || (kind.is_symlink()
                     && std::fs::metadata(&path).is_ok_and(|status| status.is_dir()))
         });
+        if folder && level >= WALK_DEPTH {
+            return Err(Refusal::failed(Text::from(
+                "RecursionError: maximum recursion depth exceeded while calling a Python object",
+            )));
+        }
         if folder && !ownership::is_link(&path).map_err(system)? {
             folders.push((path, inner));
         } else {
@@ -77,7 +98,7 @@ fn walked(directory: &Path, relative: &[u8], found: &mut BTreeSet<Text>) -> Resu
     }
     for (path, inner) in folders {
         if !std::fs::symlink_metadata(&path).is_ok_and(|status| status.is_symlink()) {
-            walked(&path, &inner, found)?;
+            walked(&path, &inner, level + 1, found)?;
         }
     }
     Ok(())
@@ -101,7 +122,7 @@ impl Checker {
     /// calls and reads of the frozen paths' comparison.
     pub fn freeze(&mut self, environ: &Environ) -> Result<(), Refusal> {
         let baseline = match self.args.frozen.clone().filter(|frozen| !frozen.is_empty()) {
-            Some(frozen) => load(&frozen)?.0,
+            Some(frozen) => load_under(&frozen, FROZEN_DEPTH)?.0,
             None => self.baseline(environ)?,
         };
         for key in ["schema", "system"] {
@@ -179,9 +200,7 @@ impl Checker {
 
     fn git_root(&self) -> Result<PathBuf, Refusal> {
         self.root.clone().ok_or_else(|| {
-            Refusal::failed(Text::from(
-                "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
-            ))
+            Refusal::failed(Text::from("UnicodeEncodeError: surrogates not allowed"))
         })
     }
 
@@ -235,7 +254,7 @@ impl Checker {
                 commit
             )));
         };
-        let baseline = match parsed(&blob).map_err(memory)? {
+        let baseline = match blob_document(&blob, BLOB_DEPTH).map_err(memory)? {
             Ok(Value::Object(baseline)) => baseline,
             Ok(_) => Object::new(),
             Err(error) => {
@@ -244,7 +263,7 @@ impl Checker {
                     " at ",
                     commit,
                     " is not JSON: ",
-                    error.class()
+                    error.class
                 )));
             }
         };
@@ -255,7 +274,9 @@ impl Checker {
     /// `frozen_paths` compares the files on disk under the freeze commit's frozen paths with the
     /// commit's blobs and modes, passing over the ledger and each entry reached through a symbolic
     /// link, and compares each judge and harness digest a usable run's receipt records with the
-    /// SHA-256 of the commit's blob at its path. It returns after the `no-frozen-paths` finding where
+    /// SHA-256 of the commit's blob at its path, or for a chaos tool's name with the digest
+    /// [`frozen_build`] computes from the commit's blobs of the tool's library. It returns after the
+    /// `no-frozen-paths` finding where
     /// every path of the commit's project file lies outside the repository. [`Checker::baseline`]
     /// calls it with `ledger` and `project` relative to `root` after it checks the commit's id.
     ///
@@ -390,7 +411,7 @@ impl Checker {
                 every.insert(stripped);
                 continue;
             }
-            walked(&target, &pure, &mut every)?;
+            walked(&target, &pure, 0, &mut every)?;
         }
         for path in every {
             if path == *ledger || under(&path, &unread) {
@@ -412,30 +433,34 @@ impl Checker {
             }
         }
         let mut digests: BTreeMap<Text, Value> = BTreeMap::new();
+        let mut builds: BTreeMap<&'static str, Option<Value>> = BTreeMap::new();
         let mut unfrozen: BTreeSet<(Text, &str)> = BTreeSet::new();
         let mut stale: Vec<(Text, Text)> = Vec::new();
         for run in self.runs.iter().filter(|run| run.usable) {
             for (stem, receipt) in run.receipts.iter() {
                 for kind in ["judge", "harness"] {
                     for (path, digest) in as_dict(get(receipt, kind)).iter() {
-                        let built = library(path);
-                        let frozen = blobs.get(path);
-                        if built.is_none() && frozen.is_none() {
-                            unfrozen.insert((path.clone(), kind));
-                            continue;
-                        }
-                        let known = match (digests.get(path), built, frozen) {
+                        let known = match (digests.get(path), library(path), blobs.get(path)) {
                             (Some(known), _, _) => known.clone(),
                             (None, Some(library), _) => {
-                                let Some(known) = frozen_build(environ, root, &blobs, library)?
-                                else {
+                                let built = match builds.get(library) {
+                                    Some(built) => built.clone(),
+                                    None => {
+                                        let built = frozen_build(environ, root, &blobs, library)?;
+                                        builds.insert(library, built.clone());
+                                        built
+                                    }
+                                };
+                                let Some(known) = built else {
                                     unfrozen.insert((path.clone(), kind));
                                     continue;
                                 };
-                                digests.insert(path.clone(), known.clone());
                                 known
                             }
-                            (None, None, None) => continue,
+                            (None, None, None) => {
+                                unfrozen.insert((path.clone(), kind));
+                                continue;
+                            }
                             (None, None, Some(frozen)) => {
                                 let id = os(&frozen.id)?;
                                 let words =

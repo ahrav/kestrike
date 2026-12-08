@@ -12,6 +12,7 @@ use crate::chaos_contract::values::{
 };
 use crate::json::{Object, Text, Value};
 use crate::paths::pure_os;
+use crate::python::repr_3_9;
 use crate::text::text;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,7 +45,7 @@ pub struct Checker {
     pub(super) frozen: Vec<Text>,
     /// The runs the receipts give, in the order they are read.
     pub(super) runs: Vec<Run>,
-    /// The check's reads of files, which answer each path's digests and mode from its first read.
+    /// The [`Files`] the checks ask for each digest, mode and record of the tree.
     pub(super) files: Files,
     /// The clock [`Checker::stamp`] reads.
     pub(super) clock: Clock,
@@ -129,7 +130,7 @@ impl Checker {
             let detail = text!(
                 table.name(),
                 " field ",
-                name.repr(),
+                repr_3_9(&Value::String(name.clone())),
                 " is not part of the schema"
             );
             self.add(row, "unknown-field", detail);

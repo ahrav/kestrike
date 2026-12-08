@@ -1,19 +1,279 @@
 use std::ffi::OsString;
+use std::io::{self, Write};
 
+use super::{BUFFERED, encoded, escapes, written};
 use crate::chaos_contract::run;
+use crate::json::Text;
 
 fn ended(args: &[&str]) -> (u8, String, String) {
+    ended_in(args, &[])
+}
+
+fn ended_in(args: &[&str], environ: &[(&str, &str)]) -> (u8, String, String) {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let environ = environ
+        .iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = run(
-        "validate_contract.py",
-        &args,
-        &Vec::new(),
-        &mut out,
-        &mut err,
-    );
+    let code = run("validate_contract.py", &args, &environ, &mut out, &mut err);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
     (code, text(out), text(err))
+}
+
+/// A stream whose every write fails with the error number 28.
+struct Full;
+
+impl Write for Full {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(28))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+const REQUIRED: &str =
+    "validate_contract.py: error: the following arguments are required: ledger\n";
+
+#[test]
+fn the_usage_wraps_at_the_columns_of_the_environment() {
+    let pad = " ".repeat(28);
+    let narrow = "usage: validate_contract.py\n       [-h]\n       [--root ROOT]\n       [--project PROJECT]\n       \
+                  [--receipts RECEIPTS]\n       [--build BUILD]\n       [--freeze-commit FULL-ID | --frozen FROZEN]\n       \
+                  [--claim | --check-claim FILE]\n       ledger\n";
+    let default = format!(
+        "usage: validate_contract.py [-h] [--root ROOT] [--project PROJECT]\n{pad}[--receipts RECEIPTS] [--build BUILD]\n\
+         {pad}[--freeze-commit FULL-ID | --frozen FROZEN]\n{pad}[--claim | --check-claim FILE]\n{pad}ledger\n"
+    );
+    for (columns, usage) in [
+        ("20", narrow.to_owned()),
+        (
+            "40",
+            format!(
+                "usage: validate_contract.py [-h]\n{pad}[--root ROOT]\n{pad}[--project PROJECT]\n{pad}[--receipts RECEIPTS]\n\
+                 {pad}[--build BUILD]\n{pad}[--freeze-commit FULL-ID | --frozen FROZEN]\n{pad}[--claim | --check-claim FILE]\n\
+                 {pad}ledger\n"
+            ),
+        ),
+        (
+            "60",
+            format!(
+                "usage: validate_contract.py [-h] [--root ROOT]\n{pad}[--project PROJECT]\n{pad}[--receipts RECEIPTS]\n\
+                 {pad}[--build BUILD]\n{pad}[--freeze-commit FULL-ID | --frozen FROZEN]\n{pad}[--claim | --check-claim FILE]\n\
+                 {pad}ledger\n"
+            ),
+        ),
+        (
+            "100",
+            format!(
+                "usage: validate_contract.py [-h] [--root ROOT] [--project PROJECT] [--receipts RECEIPTS]\n\
+                 {pad}[--build BUILD] [--freeze-commit FULL-ID | --frozen FROZEN]\n{pad}[--claim | --check-claim FILE]\n\
+                 {pad}ledger\n"
+            ),
+        ),
+        (
+            "200",
+            "usage: validate_contract.py [-h] [--root ROOT] [--project PROJECT] [--receipts RECEIPTS] [--build BUILD] \
+             [--freeze-commit FULL-ID | --frozen FROZEN] [--claim | --check-claim FILE] ledger\n"
+                .to_owned(),
+        ),
+        ("x", default.clone()),
+        ("0", default.clone()),
+    ] {
+        let (code, out, err) = ended_in(&[], &[("COLUMNS", columns)]);
+        assert_eq!((code, out.as_str()), (2, ""), "{columns}");
+        assert_eq!(err, format!("{usage}{REQUIRED}"), "{columns}");
+    }
+    let (_, _, err) = ended(&[]);
+    assert_eq!(err, format!("{default}{REQUIRED}"));
+}
+
+#[test]
+fn the_help_wraps_at_thirty_columns() {
+    let (code, out, err) = ended_in(&["-h"], &[("COLUMNS", "30")]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let recorded = "usage: validate_contract.py\n       [-h] [--root ROOT]\n       [--project PROJECT]\n       \
+                    [--receipts RECEIPTS]\n       [--build BUILD]\n       [--freeze-commit FULL-ID | --frozen FROZEN]\n       \
+                    [--claim | --check-claim FILE]\n       ledger\n\nValidate a chaos campaign\ncontract and render its\n\
+                    readiness claim.\n\npositional arguments:\n  ledger\n\noptional arguments:\n  -h, --help\n        show this help\n        \
+                    message and exit\n  --root ROOT\n        repository root:\n        check judge scripts,\n        receipt digests and\n        \
+                    frozen paths against\n        the tree\n  --project PROJECT\n        chaos/project.yaml\n  --receipts RECEIPTS\n        \
+                    directory of judge\n        and probe receipts:\n        check every status\n        against them\n  --build BUILD\n        \
+                    full digest of the\n        build now on the\n        copy, as the harness\n        records it: a status\n        \
+                    about another build\n        is a finding\n\nfreeze:\n  --freeze-commit FULL-ID\n        compare rows and\n        \
+                    frozen paths with\n        this commit, which\n        the owner names by\n        its full id\n  --frozen FROZEN\n        \
+                    compare rows with a\n        saved copy of the\n        frozen ledger\n\nclaim:\n  --claim\n        print READINESS.md\n        \
+                    for a valid contract\n  --check-claim FILE\n        report a\n        READINESS.md that\n        differs from what\n        \
+                    --claim prints\n";
+    assert_eq!(out, recorded);
+}
+
+#[test]
+fn an_exclusive_pair_is_refused_at_its_place_in_the_command_line() {
+    let decided = "validate_contract: the check itself failed and decided nothing: IndexError: string index out of range\n";
+    for (args, line) in [
+        (
+            &["--frozen", "f", "--freeze-commit"][..],
+            "validate_contract.py: error: argument --freeze-commit: expected one argument\n",
+        ),
+        (
+            &["--frozen", "f", "--freeze-commit", "c", "--root"][..],
+            "validate_contract.py: error: argument --freeze-commit: not allowed with argument --frozen\n",
+        ),
+        (
+            &["--check-claim", "x", "--claim=y"][..],
+            "validate_contract.py: error: argument --claim: ignored explicit argument 'y'\n",
+        ),
+        (
+            &["--frozen", "f", "--fr", "--freeze-commit", "c"][..],
+            "validate_contract.py: error: ambiguous option: --fr could match --freeze-commit, --frozen\n",
+        ),
+        (
+            &["--claim", "--root", "--che", "x"][..],
+            "validate_contract.py: error: argument --root: expected one argument\n",
+        ),
+        (
+            &["--frozen", "f", "--", "--freeze-commit", "c"][..],
+            "validate_contract.py: error: unrecognized arguments: c\n",
+        ),
+        (
+            &["--free", "c", "--froz", "f", "--bogus"][..],
+            "validate_contract.py: error: argument --frozen: not allowed with argument --freeze-commit\n",
+        ),
+        (
+            &["--cl", "--che=x"][..],
+            "validate_contract.py: error: argument --check-claim: not allowed with argument --claim\n",
+        ),
+        (
+            &["-h=", "--frozen", "f", "--freeze-commit", "c"][..],
+            decided,
+        ),
+        (&["-h="][..], decided),
+        (&["-h=", "l.json"][..], decided),
+        (
+            &["--frozen", "f", "--freeze-commit", "c", "-h="][..],
+            "validate_contract.py: error: argument --freeze-commit: not allowed with argument --frozen\n",
+        ),
+        (
+            &["--help=", "-h="][..],
+            "validate_contract.py: error: argument -h/--help: ignored explicit argument ''\n",
+        ),
+        (
+            &["-hh="][..],
+            "validate_contract.py: error: argument -h/--help: ignored explicit argument '='\n",
+        ),
+        (
+            &["--claim=\u{323b0}"][..],
+            "validate_contract.py: error: argument --claim: ignored explicit argument '\\U000323b0'\n",
+        ),
+        (
+            &["--help=\u{378}x"][..],
+            "validate_contract.py: error: argument -h/--help: ignored explicit argument '\\u0378x'\n",
+        ),
+    ] {
+        let (code, out, err) = ended(args);
+        assert_eq!((code, out.as_str()), (2, ""), "{args:?}");
+        let last = err.split_inclusive('\n').next_back().unwrap_or_default();
+        assert_eq!(last, line, "{args:?}");
+        assert_eq!(err.starts_with("usage: "), line != decided, "{args:?}");
+    }
+}
+
+#[test]
+fn a_failed_write_ends_as_the_script_does_by_its_length() {
+    let ignored = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n\
+                   OSError: [Errno 28] No space left on device\n";
+    let mut err = Vec::new();
+    let code = run(
+        "validate_contract.py",
+        &[OsString::from("-h")],
+        &Vec::new(),
+        &mut Full,
+        &mut err,
+    );
+    assert_eq!(
+        (code, String::from_utf8(err).expect("UTF-8").as_str()),
+        (120, ignored)
+    );
+    let mut err = Vec::new();
+    let short = vec![b'a'; BUFFERED - 1];
+    assert_eq!(written(&mut Full, &mut err, &short, 1).ok(), Some(120));
+    assert_eq!(String::from_utf8(err).expect("UTF-8"), ignored);
+    let mut err = Vec::new();
+    let refusal = written(&mut Full, &mut err, &vec![b'a'; BUFFERED], 1).expect_err("refused");
+    assert_eq!(
+        refusal.line().to_string(),
+        "validate_contract: the check itself failed and decided nothing: OSError: [Errno 28] No space left on device"
+    );
+    assert!(err.is_empty());
+    let code = run(
+        "validate_contract.py",
+        &[],
+        &Vec::new(),
+        &mut Vec::new(),
+        &mut Full,
+    );
+    assert_eq!(code, 120);
+}
+
+#[test]
+fn a_claim_with_a_surrogate_is_written_or_refused_by_the_locale() {
+    let claim = |codes: &[u32]| {
+        let opening = "# Readiness claim: K".chars().map(u32::from);
+        Text::from_code_points(opening.chain(codes.iter().copied()).chain([u32::from('S')]))
+            .expect("code points")
+    };
+    let refused = |codes: &[u32], escapes: bool| {
+        let refusal = encoded(&claim(codes), escapes).expect_err("refused");
+        refusal.line().to_string()
+    };
+    let lead = "validate_contract: the check itself failed and decided nothing: UnicodeEncodeError: 'utf-8' codec can't encode";
+    assert_eq!(
+        encoded(&claim(&[0xDC80]), true).ok(),
+        Some(b"# Readiness claim: K\x80S".to_vec())
+    );
+    assert_eq!(
+        refused(&[0xDC80], false),
+        format!("{lead} character '\\udc80' in position 20: surrogates not allowed")
+    );
+    for escapes in [true, false] {
+        assert_eq!(
+            refused(&[0xD800], escapes),
+            format!("{lead} character '\\ud800' in position 20: surrogates not allowed")
+        );
+    }
+    assert_eq!(
+        refused(&[0xDC80, 0xD800], true),
+        format!("{lead} character '\\ud800' in position 21: surrogates not allowed")
+    );
+    assert_eq!(
+        refused(&[0xDC80, 0xD800], false),
+        format!("{lead} characters in position 20-21: surrogates not allowed")
+    );
+    let environ = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+            .collect()
+    };
+    for (pairs, escaping) in [
+        (&[][..], true),
+        (&[("LC_ALL", "C.UTF-8")][..], true),
+        (&[("LC_ALL", "C")][..], true),
+        (&[("LC_ALL", "POSIX")][..], true),
+        (&[("LC_ALL", "en_US.UTF-8")][..], false),
+        (&[("LANG", "en_US.UTF-8")][..], false),
+        (&[("LC_CTYPE", "en_US.UTF-8")][..], false),
+        (&[("LC_ALL", "C"), ("LANG", "en_US.UTF-8")][..], true),
+        (
+            &[("LC_ALL", ""), ("LC_CTYPE", "C"), ("LANG", "en_US.UTF-8")][..],
+            true,
+        ),
+    ] {
+        assert_eq!(escapes(&environ(pairs)), escaping, "{pairs:?}");
+    }
 }
 
 #[test]

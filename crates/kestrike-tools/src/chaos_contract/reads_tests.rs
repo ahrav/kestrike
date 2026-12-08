@@ -3,7 +3,7 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{Contents, EVIDENCE_BOUND, Files, LEDGER_BOUND, Refusal, contents, git, load};
+use super::{Files, Refusal, blob_document, git, load, load_under, read_text};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::json::{Text, Value};
@@ -32,7 +32,7 @@ fn written(scratch: &Scratch, name: &str, data: &[u8], mode: u32) -> PathBuf {
 }
 
 #[test]
-fn files_give_a_regular_file_its_mode_and_digests_and_a_second_ask_the_first_read() {
+fn files_give_a_regular_file_its_mode_and_digests_and_each_ask_the_file_as_it_stands() {
     let scratch = Scratch::new("chaos-contract-reads");
     let mut files = Files::new();
     for (name, mode, recorded) in [
@@ -48,20 +48,10 @@ fn files_give_a_regular_file_its_mode_and_digests_and_a_second_ask_the_first_rea
         );
     }
     let path = scratch.0.join("plain");
-    assert_eq!(
-        files.sha256_file(&path).expect("no refusal").as_deref(),
-        Some(SHA256_ONE)
-    );
-    fs::write(&path, b"two").expect("the file changes");
-    assert_eq!(
-        files.sha256_file(&path).expect("no refusal").as_deref(),
-        Some(SHA256_ONE)
-    );
+    let sha256 = |files: &mut Files, path: &Path| files.sha256_file(path).expect("no refusal");
+    assert_eq!(sha256(&mut files, &path).as_deref(), Some(SHA256_ONE));
     let spelled = PathBuf::from(format!("{}/./plain/", scratch.0.display()));
-    assert_eq!(
-        files.sha256_file(&spelled).expect("no refusal").as_deref(),
-        Some(SHA256_ONE)
-    );
+    assert_eq!(sha256(&mut files, &spelled).as_deref(), Some(SHA256_ONE));
     assert_eq!(
         files.blob_id(&path, &Text::new()).expect("no refusal"),
         BLOB_SHA1_ONE
@@ -70,35 +60,43 @@ fn files_give_a_regular_file_its_mode_and_digests_and_a_second_ask_the_first_rea
         files.blob_id(&path, &wide()).expect("no refusal"),
         BLOB_SHA256_ONE
     );
-    assert_eq!(
-        Files::new()
-            .sha256_file(&path)
-            .expect("no refusal")
-            .as_deref(),
-        Some(SHA256_TWO)
-    );
+    fs::write(&path, b"two").expect("the file changes");
+    assert_eq!(sha256(&mut files, &path).as_deref(), Some(SHA256_TWO));
+    assert_eq!(sha256(&mut files, &spelled).as_deref(), Some(SHA256_TWO));
+    fs::set_permissions(&path, Permissions::from_mode(0o755)).expect("the mode changes");
+    assert_eq!(files.tree_mode(&path).expect("no refusal"), "100755");
 }
 
 #[test]
-fn files_answer_a_path_made_after_a_failed_first_read_from_that_read() {
+fn files_answer_a_path_made_after_a_failed_ask_from_the_new_file() {
     let scratch = Scratch::new("chaos-contract-reads");
     let path = scratch.0.join("later");
     let mut files = Files::new();
-    assert_eq!(files.sha256_file(&path).expect("no refusal"), None);
-    written(&scratch, "later", b"one", 0o644);
     assert_eq!(files.sha256_file(&path).expect("no refusal"), None);
     assert_eq!(files.tree_mode(&path).expect("no refusal"), "");
     assert_eq!(
         files.blob_id(&path, &Text::new()).expect("no refusal"),
         "unreadable"
     );
+    assert_eq!(files.read_object(&path).expect("no refusal"), None);
+    written(&scratch, "later", br#"{"a": 1}"#, 0o644);
     assert_eq!(
-        Files::new()
-            .sha256_file(&path)
-            .expect("no refusal")
-            .as_deref(),
-        Some(SHA256_ONE)
+        files.sha256_file(&path).expect("no refusal").as_deref(),
+        Some(SHA256_OBJECT)
     );
+    assert_eq!(files.tree_mode(&path).expect("no refusal"), "100644");
+    let (object, digest) = files
+        .read_object(&path)
+        .expect("no refusal")
+        .expect("an object");
+    assert_eq!(digest, SHA256_OBJECT);
+    assert!(matches!(object.get("a"), Some(Value::Integer(one)) if one.to_string() == "1"));
+    fs::write(&path, br#"{"a": 2}"#).expect("the file changes");
+    let (object, _) = files
+        .read_object(&path)
+        .expect("no refusal")
+        .expect("an object");
+    assert!(matches!(object.get("a"), Some(Value::Integer(two)) if two.to_string() == "2"));
 }
 
 #[test]
@@ -138,58 +136,6 @@ fn files_read_a_link_as_its_target_text_and_give_it_no_file_digest() {
 }
 
 #[test]
-fn contents_reads_a_file_of_the_bound_and_refuses_one_byte_more() {
-    let scratch = Scratch::new("chaos-contract-reads");
-    let path = written(&scratch, "four", b"four", 0o644);
-    let opened = || fs::File::open(&path).expect("the file opens");
-    assert!(matches!(
-        contents(opened(), 4),
-        Ok(Contents::Bytes(_, data)) if data == b"four"
-    ));
-    assert!(matches!(contents(opened(), 3), Ok(Contents::Large)));
-    let directory = fs::File::open(&scratch.0).expect("the directory opens");
-    assert!(matches!(contents(directory, 4), Ok(Contents::Irregular)));
-}
-
-#[test]
-fn a_file_past_its_bound_ends_the_check() {
-    let scratch = Scratch::new("chaos-contract-reads");
-    let evidence = scratch.0.join("evidence");
-    fs::File::create(&evidence)
-        .and_then(|file| file.set_len(EVIDENCE_BOUND + 1))
-        .expect("a sparse file one byte past the evidence bound");
-    let mut files = Files::new();
-    let expected = format!(
-        "validate_contract: {} holds more than {EVIDENCE_BOUND} bytes",
-        evidence.display()
-    );
-    let refused = files.sha256_file(&evidence).expect_err("past the bound");
-    assert_eq!(line(&refused), expected);
-    fs::write(&evidence, b"one").expect("the file shrinks");
-    let refused = files
-        .sha256_file(&evidence)
-        .expect_err("the first read's refusal");
-    assert_eq!(line(&refused), expected);
-    assert_eq!(
-        Files::new()
-            .sha256_file(&evidence)
-            .expect("no refusal")
-            .as_deref(),
-        Some(SHA256_ONE)
-    );
-    let ledger = scratch.0.join("ledger");
-    fs::File::create(&ledger)
-        .and_then(|file| file.set_len(LEDGER_BOUND + 1))
-        .expect("a sparse file one byte past the ledger bound");
-    let given = Text::from(ledger.to_str().expect("a UTF-8 path"));
-    let refused = load(&given).expect_err("past the bound");
-    assert_eq!(
-        line(&refused),
-        format!("validate_contract: {given} holds more than {LEDGER_BOUND} bytes")
-    );
-}
-
-#[test]
 fn a_path_with_a_nul_ends_the_check_and_reads_as_no_object() {
     let path = PathBuf::from("a\0b");
     let mut files = Files::new();
@@ -198,129 +144,230 @@ fn a_path_with_a_nul_ends_the_check_and_reads_as_no_object() {
         "validate_contract: the check itself failed and decided nothing: ValueError: embedded null byte"
     );
     assert_eq!(Files::new().read_object(&path).expect("no refusal"), None);
+    assert_eq!(
+        line(&load(&Text::from("a\0b")).expect_err("a NUL")),
+        "validate_contract: cannot read a\0b: ValueError: embedded null byte"
+    );
 }
 
+fn nested(levels: usize) -> Vec<u8> {
+    format!(
+        "{{\"a\": {}{}}}",
+        "[".repeat(levels - 1),
+        "]".repeat(levels - 1)
+    )
+    .into_bytes()
+}
+
+const DEEP: &str = "RecursionError: maximum recursion depth exceeded while decoding a JSON array from a \
+                    unicode string";
+
+/// Each row gives the case name, ledger bytes, and diagnostic suffix the frozen script printed after
+/// `cannot read <path>: ` under Python 3.9.25.
 #[test]
-fn load_and_read_object_read_each_document_as_the_parse_classes_it() {
+fn load_words_each_refusal_as_the_script_does() {
     let scratch = Scratch::new("chaos-contract-reads");
-    let deep = |levels: usize| {
-        let inner = levels - 1;
-        format!("{{\"a\": {}{}}}", "[".repeat(inner), "]".repeat(inner))
+    let digits = |count: usize| format!("{{\"a\": {}}}", "9".repeat(count)).into_bytes();
+    let wide = |count: usize| {
+        format!(
+            "ValueError: Exceeds the limit (4300) for integer string conversion: value has {count} \
+             digits; use sys.set_int_max_str_digits() to increase the limit"
+        )
     };
-    let digits = |count: usize| format!("{{\"a\": {}}}", "9".repeat(count));
-    let refused = [
-        ("list", b"[]".to_vec(), "{} is not a JSON object"),
+    let decode = |words: &str| format!("JSONDecodeError: {words}");
+    let rows: Vec<(&str, Vec<u8>, String)> = vec![
         (
             "bytes",
             b"{\"a\": \"\xff\"}".to_vec(),
-            "cannot read {}: UnicodeDecodeError: the bytes are no UTF-8 from offset 7",
+            "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 7: invalid start byte"
+                .to_owned(),
         ),
         (
-            "cut",
-            b"{\"a\": ".to_vec(),
-            "cannot read {}: JSONDecodeError: ",
+            "ends-short",
+            b"{\"a\": \"\xe2\x82".to_vec(),
+            "UnicodeDecodeError: 'utf-8' codec can't decode bytes in position 7-8: unexpected end of data"
+                .to_owned(),
         ),
         (
-            "wide",
-            digits(4301).into_bytes(),
-            "cannot read {}: ValueError: ",
+            "continuation",
+            b"{\"a\": \"\xe2\x28\xa1\"}".to_vec(),
+            "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe2 in position 7: invalid continuation byte"
+                .to_owned(),
+        ),
+        ("cut", b"{\"a\": ".to_vec(), decode("Expecting value: line 1 column 7 (char 6)")),
+        ("empty", Vec::new(), decode("Expecting value: line 1 column 1 (char 0)")),
+        ("wide", digits(4301), wide(4301)),
+        ("negative", format!("{{\"a\": -{}}}", "9".repeat(4301)).into_bytes(), wide(4301)),
+        ("deep", nested(994), DEEP.to_owned()),
+        ("deep-then-bad", format!("{}x", "[".repeat(994)).into_bytes(), DEEP.to_owned()),
+        (
+            "bad-then-deep",
+            format!("[x{}", "[".repeat(994)).into_bytes(),
+            decode("Expecting value: line 1 column 2 (char 1)"),
         ),
         (
-            "deep",
-            deep(257).into_bytes(),
-            "cannot read {}: ValueError: the document nests deeper than the parser reads",
+            "returns",
+            b"{\r\n\"a\": x}".to_vec(),
+            decode("Expecting value: line 2 column 6 (char 7)"),
+        ),
+        (
+            "wide-char",
+            "{\"\u{e9}\": x}".as_bytes().to_vec(),
+            decode("Expecting value: line 1 column 7 (char 6)"),
+        ),
+        (
+            "control",
+            b"{\"a\": \"b\tc\"}".to_vec(),
+            decode("Invalid control character at: line 1 column 9 (char 8)"),
+        ),
+        (
+            "escape",
+            b"{\"a\": \"\\q\"}".to_vec(),
+            decode("Invalid \\escape: line 1 column 8 (char 7)"),
+        ),
+        (
+            "uescape",
+            b"{\"a\": \"\\u12G4\"}".to_vec(),
+            decode("Invalid \\uXXXX escape: line 1 column 9 (char 8)"),
+        ),
+        (
+            "open",
+            b"{\"a\": \"bc".to_vec(),
+            decode("Unterminated string starting at: line 1 column 7 (char 6)"),
+        ),
+        ("extra", b"{} x".to_vec(), decode("Extra data: line 1 column 4 (char 3)")),
+        (
+            "comma",
+            b"{\"a\": 1 \"b\": 2}".to_vec(),
+            decode("Expecting ',' delimiter: line 1 column 9 (char 8)"),
+        ),
+        (
+            "colon",
+            b"{\"a\" 1}".to_vec(),
+            decode("Expecting ':' delimiter: line 1 column 6 (char 5)"),
+        ),
+        (
+            "key",
+            b"{a: 1}".to_vec(),
+            decode("Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
+        ),
+        (
+            "bom",
+            b"\xef\xbb\xbf{}".to_vec(),
+            decode("Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)"),
         ),
     ];
-    for (name, data, words) in refused {
+    for (name, data, words) in rows {
         let path = written(&scratch, name, &data, 0o644);
         let given = Text::from(path.to_str().expect("a UTF-8 path"));
-        let expected = format!(
-            "validate_contract: {}",
-            words.replace("{}", &given.to_string())
+        assert_eq!(
+            line(&load(&given).expect_err(name)),
+            format!("validate_contract: cannot read {given}: {words}"),
+            "{name}"
         );
-        let found = line(&load(&given).expect_err(name));
-        assert!(found.starts_with(&expected), "{name}: {found}");
         assert_eq!(
             Files::new().read_object(&path).expect("no refusal"),
             None,
             "{name}"
         );
     }
-    for (name, data) in [("at-bound", deep(256)), ("digits", digits(4300))] {
-        let path = written(&scratch, name, data.as_bytes(), 0o644);
+}
+
+#[test]
+fn load_reads_a_file_of_any_kind_and_names_the_pure_path_in_a_system_error() {
+    let scratch = Scratch::new("chaos-contract-reads");
+    let top = scratch.0.to_str().expect("a UTF-8 path");
+    fs::create_dir(scratch.0.join("folder")).expect("a directory");
+    let refused = |given: &str| line(&load(&Text::from(given)).expect_err(given));
+    assert_eq!(
+        refused(&format!("{top}/folder")),
+        format!(
+            "validate_contract: cannot read {top}/folder: IsADirectoryError: [Errno 21] Is a \
+             directory: '{top}/folder'"
+        )
+    );
+    assert_eq!(
+        refused(&format!("{top}/folder//./absent")),
+        format!(
+            "validate_contract: cannot read {top}/folder//./absent: FileNotFoundError: [Errno 2] \
+             No such file or directory: '{top}/folder/absent'"
+        )
+    );
+    assert_eq!(
+        refused("/dev/null"),
+        "validate_contract: cannot read /dev/null: JSONDecodeError: Expecting value: line 1 \
+         column 1 (char 0)"
+    );
+    let path = written(&scratch, "list", b"[]", 0o644);
+    let given = path.to_str().expect("a UTF-8 path");
+    assert_eq!(
+        refused(given),
+        format!("validate_contract: {given} is not a JSON object")
+    );
+    assert_eq!(
+        line(&read_text(&Text::from(format!("{top}/absent").as_str())).expect_err("absent")),
+        format!(
+            "validate_contract: cannot read {top}/absent: [Errno 2] No such file or directory: \
+             '{top}/absent'"
+        )
+    );
+}
+
+#[test]
+fn each_read_takes_the_nesting_the_recursion_limit_leaves_at_its_call() {
+    let scratch = Scratch::new("chaos-contract-reads");
+    let digits = format!("{{\"a\": {}}}", "9".repeat(4300));
+    for (name, data) in [("fits", nested(993)), ("digits", digits.into_bytes())] {
+        let path = written(&scratch, name, &data, 0o644);
         let given = Text::from(path.to_str().expect("a UTF-8 path"));
         assert!(load(&given).is_ok(), "{name}");
-        assert!(
-            Files::new()
-                .read_object(&path)
-                .expect("no refusal")
-                .is_some(),
-            "{name}"
-        );
     }
+    let path = written(&scratch, "record", &nested(989), 0o644);
+    let read = |path: &Path| Files::new().read_object(path).expect("no refusal");
+    assert!(read(&path).is_some());
+    let path = written(&scratch, "deep-record", &nested(990), 0o644);
+    assert_eq!(read(&path), None);
+    let given = Text::from(path.to_str().expect("a UTF-8 path"));
+    assert!(load_under(&given, 991).is_ok());
+    let path = written(&scratch, "saved", &nested(992), 0o644);
+    let given = Text::from(path.to_str().expect("a UTF-8 path"));
+    assert_eq!(
+        line(&load_under(&given, 991).expect_err("992 levels")),
+        format!("validate_contract: cannot read {given}: {DEEP}")
+    );
     let path = written(&scratch, "repeated", br#"{"a": 1, "b": 2, "a": 3}"#, 0o644);
     let (object, _) = load(&Text::from(path.to_str().expect("a UTF-8 path"))).expect("an object");
     let names: Vec<String> = object.iter().map(|(name, _)| name.to_string()).collect();
     assert_eq!(names, ["a", "b"]);
     assert!(matches!(object.get("a"), Some(Value::Integer(three)) if three.to_string() == "3"));
-    let path = written(&scratch, "object", br#"{"a": 1}"#, 0o644);
-    let (_, digest) = Files::new()
-        .read_object(&path)
-        .expect("no refusal")
-        .expect("an object");
-    assert_eq!(digest, SHA256_OBJECT);
-    let mut files = Files::new();
+}
+
+#[test]
+fn a_blob_reads_a_byte_outside_utf_8_as_its_surrogate() {
+    let read = |blob: &[u8]| blob_document(blob, 992).expect("the reader has room");
+    let Ok(Value::Object(object)) = read(b"{\"a\": \"b\xffc\"}") else {
+        panic!("an object");
+    };
+    let Some(Value::String(member)) = object.get("a") else {
+        panic!("a text");
+    };
     assert_eq!(
-        files.sha256_file(&path).expect("no refusal").as_deref(),
-        Some(SHA256_OBJECT)
+        member.code_points().collect::<Vec<u32>>(),
+        [0x62, 0xDCFF, 0x63]
     );
-    assert!(files.read_object(&path).expect("no refusal").is_some());
-    let mut changed = Files::new();
-    changed.sha256_file(&path).expect("no refusal");
-    fs::write(&path, br#"{"a": 2}"#).expect("the file changes");
-    assert_eq!(changed.read_object(&path).expect("no refusal"), None);
-    let mut first = Files::new();
-    let (object, digest) = first
-        .read_object(&path)
-        .expect("no refusal")
-        .expect("an object");
-    fs::write(&path, br#"{"a": 1}"#).expect("the file changes back");
-    assert_ne!(digest, SHA256_OBJECT);
-    assert_eq!(first.sha256_file(&path).expect("no refusal"), Some(digest));
-    assert_eq!(
-        first
-            .read_object(&path)
-            .expect("no refusal")
-            .map(|(object, _)| object),
-        Some(object)
-    );
-    for given in ["ledger.json/", "ledger.json/."] {
-        written(&scratch, "ledger.json", br#"{"a": 1}"#, 0o644);
-        let spelled = format!("{}/{given}", scratch.0.display());
-        assert!(load(&Text::from(spelled.as_str())).is_ok(), "{given}");
-    }
-    let mut slashed = Files::new();
-    let spelled = PathBuf::from(format!("{}/", path.display()));
-    assert_eq!(
-        slashed
-            .sha256_file(&spelled)
-            .expect("no refusal")
-            .as_deref(),
-        Some(SHA256_OBJECT)
-    );
-    fs::write(&path, b"one").expect("the file changes");
-    assert_eq!(
-        slashed.sha256_file(&path).expect("no refusal").as_deref(),
-        Some(SHA256_OBJECT)
-    );
-    for given in [scratch.0.to_str().expect("a UTF-8 path"), "/dev/null"] {
+    for blob in [&b"{\"a\": \xff}"[..], b"{\"a\": \"\\\xff\"}", b"{"] {
         assert_eq!(
-            line(&load(&Text::from(given)).expect_err(given)),
-            format!(
-                "validate_contract: cannot read {given}: OSError: the path names no regular file"
-            )
+            read(blob).expect_err("no JSON").class,
+            "JSONDecodeError",
+            "{blob:?}"
         );
     }
+    let deep = format!("{}{}", "[".repeat(993), "]".repeat(993));
+    assert_eq!(
+        read(deep.as_bytes()).expect_err("993 levels").class,
+        "RecursionError"
+    );
+    assert!(read(&deep.as_bytes()[1..deep.len() - 1]).is_ok());
 }
 
 fn stand_in(scratch: &Scratch, body: &str) -> Environ {
@@ -379,11 +426,9 @@ fn git_refuses_where_no_git_starts() {
     let scratch = Scratch::new("chaos-contract-git");
     let environ = vec![(OsString::from("PATH"), scratch.0.clone().into_os_string())];
     let refused = git(&environ, Path::new("/"), &[OsStr::new("status")]).expect_err("no git");
-    assert!(
-        line(&refused).starts_with(
-            "validate_contract: the check itself failed and decided nothing: OSError: "
-        ),
-        "{}",
-        line(&refused)
+    assert_eq!(
+        line(&refused),
+        "validate_contract: the check itself failed and decided nothing: FileNotFoundError: \
+         [Errno 2] No such file or directory: 'git'"
     );
 }
