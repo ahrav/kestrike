@@ -641,6 +641,10 @@ fn open_fifo(path: &Path, write: bool) -> File {
 }
 
 /// The control arm shows that the held reader detects a read through a second handle of the FIFO.
+///
+/// The writer stays open through the check, so an empty FIFO reads as `WouldBlock` whether or not a
+/// child that another test thread forks holds a copy of the write end. The held reader reads once
+/// into a buffer one byte longer than `abc`, so the comparison detects missing and extra bytes.
 #[test]
 fn a_fifo_is_refused_with_its_bytes_left_unread() {
     for drained in [false, true] {
@@ -662,10 +666,14 @@ fn a_fifo_is_refused_with_its_bytes_left_unread() {
                 refusal_at(&path, "not a regular file")
             );
         }
+        let mut left = [0; 4];
+        let count = match held.read(&mut left) {
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+            Err(error) => panic!("the held reader reads: {error}"),
+        };
+        assert_eq!(&left[..count], if drained { &b""[..] } else { b"abc" });
         drop(writer);
-        let mut left = Vec::new();
-        held.read_to_end(&mut left).expect("the held reader reads");
-        assert_eq!(left, if drained { &b""[..] } else { b"abc" });
     }
 }
 
