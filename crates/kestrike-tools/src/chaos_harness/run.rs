@@ -28,10 +28,10 @@ use crate::python;
 use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
-use super::files::{replace_file, sha256};
+use super::files::{at, replace_file, sha256};
 use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, result};
 use super::settings::{Judge, Settings};
-use super::stopper::{POLL, STOP_WAIT, Stopper};
+use super::stopper::{self, POLL, STOP_WAIT, Stopper};
 use super::sweep::{CHECKPOINT_BYTES, Fault, LINE_BYTES, OUTPUT_BYTES, Plan, Sweep, Swept};
 
 /// The variables of its own environment the harness passes to each campaign command, beside
@@ -55,9 +55,93 @@ pub struct Start<'a> {
     pub tool: &'a str,
     pub digest: &'a str,
     pub judges: &'a [Judge<'a>],
-    /// The program and the leading words that start a tool of this crate. The list is nonempty and
-    /// its first word is a path that holds a slash.
+    /// The program and the leading words that start a tool of this crate. The list is nonempty.
     pub program: &'a [OsString],
+}
+
+/// `OPTIONAL` lists the usage options in the order the script's argument reader prints them.
+const OPTIONAL: [&str; 7] = [
+    "[-h]",
+    "[--control DEFECT]",
+    "[--archive ARCHIVE]",
+    "[--campaign CAMPAIGN]",
+    "[--roots ROOTS]",
+    "[--cgroup-root CGROUP_ROOT]",
+    "[--dry-run]",
+];
+const POSITIONAL: [&str; 2] = ["scenario", "run-id"];
+/// The script's argument reader wraps its usage and help at this width, two columns short of a
+/// terminal of 80 columns.
+const WIDTH: usize = 78;
+const PREFIX: &str = "usage: ";
+
+/// The help text behind the usage block, as the script's argument reader prints it at [`WIDTH`].
+const HELP: &str = "
+Run one chaos scenario as one campaign sweep and judge it.
+
+positional arguments:
+  scenario
+  run-id
+
+optional arguments:
+  -h, --help            show this help message and exit
+  --control DEFECT      run as a control of this defect
+  --archive ARCHIVE     the simulation archive that campaign sim archive wrote
+  --campaign CAMPAIGN   the campaign binary
+  --roots ROOTS         the directory the new sweep root <roots>/<run-id> and
+                        the harness's directory <roots>/<run-id>.harness are
+                        made in; neither may exist
+  --cgroup-root CGROUP_ROOT
+                        the delegated cgroup root; default:
+                        $CAMPAIGN_CGROUP_ROOT
+  --dry-run             check the ledger, the scenario and the run id, then
+                        stop";
+
+/// `wrapped` starts a new line when the current line contains a part and the running byte count
+/// plus the next part's byte length reaches [`WIDTH`]. `taken` initializes the first line's byte
+/// count. Every output line starts with `indent` spaces, and an oversized part occupies a line by
+/// itself.
+fn wrapped(parts: &[&str], indent: usize, taken: usize) -> Vec<String> {
+    let (mut lines, mut line) = (Vec::new(), Vec::<&str>::new());
+    let mut length = taken;
+    for part in parts {
+        if length.saturating_add(part.len()) >= WIDTH && !line.is_empty() {
+            lines.push(format!("{}{}", " ".repeat(indent), line.join(" ")));
+            line.clear();
+            length = indent.saturating_sub(1);
+        }
+        line.push(part);
+        length = length.saturating_add(part.len()).saturating_add(1);
+    }
+    if !line.is_empty() {
+        lines.push(format!("{}{}", " ".repeat(indent), line.join(" ")));
+    }
+    lines
+}
+
+/// `usage` gives the usage block of `tool` in the form of the script's argument reader: the option
+/// parts wrap behind the tool's name and the positional parts start a line of their own. A tool
+/// whose name with [`PREFIX`] passes three quarters of [`WIDTH`] stands alone on the first line.
+fn usage(tool: &str) -> String {
+    let taken = PREFIX.len().saturating_sub(1);
+    let long = PREFIX.len().saturating_add(tool.len()).saturating_mul(4) > WIDTH * 3;
+    let lines = if long {
+        let indent = PREFIX.len();
+        let mut lines = vec![tool.to_owned()];
+        lines.extend(wrapped(&OPTIONAL, indent, taken));
+        lines.extend(wrapped(&POSITIONAL, indent, taken));
+        lines
+    } else {
+        let indent = PREFIX.len().saturating_add(tool.len()).saturating_add(1);
+        let parts = [&[tool][..], &OPTIONAL].concat();
+        let mut lines = wrapped(&parts, indent, taken);
+        if let Some(first) = lines.first_mut() {
+            *first = first.split_off(indent);
+        }
+        lines.extend(wrapped(&POSITIONAL, indent, indent.saturating_sub(1)));
+        lines
+    };
+    format!("{PREFIX}{}", lines.join("\n"))
 }
 
 const VALUE: Kind = Kind::Value {
@@ -302,7 +386,7 @@ pub fn run_scenario(
 
 /// `run_under` is [`run_scenario`] with `open` opening the delegated cgroup root a name gives, for
 /// which [`run_scenario`] passes [`Root::open`].
-fn run_under(
+pub fn run_under(
     start: &Start<'_>,
     args: &[OsString],
     environ: &Environ,
@@ -328,11 +412,9 @@ fn harness(
     err: &mut dyn Write,
 ) -> Result<u8, Refused> {
     let tool = start.tool;
-    let usage = format!(
-        "usage: {tool} <scenario-id> <run-id> [--control DEFECT] (--archive DIR --campaign PATH \
-         --roots DIR [--cgroup-root DIR] | --dry-run)"
-    );
-    let reader = Reader::new(tool, &usage, &usage, Prefixes::Refuse, &OPTIONS);
+    let usage = usage(tool);
+    let help = format!("{usage}\n{HELP}");
+    let reader = Reader::new(tool, &usage, &help, Prefixes::Refuse, &OPTIONS);
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
         Parsed::Help(text) => {
@@ -390,12 +472,6 @@ fn harness(
             let head = text!("run id ", run_id, " names an earlier run: ");
             return Err(Refused(text!(head, below, " exists")));
         }
-    }
-    let pathed = |word: &OsString| word.as_bytes().contains(&b'/');
-    if !start.program.first().is_some_and(pathed) {
-        let rule =
-            "the judges' program is no path: its caller gives a first word that holds a slash";
-        return Err(Refused(Text::from(rule)));
     }
     if values.flag("--dry-run") {
         let profiles = settings.profiles.join(",");
@@ -484,19 +560,19 @@ impl Run<'_> {
             let _ = process::mask(libc::SIG_UNBLOCK, &handled);
             refusal
         };
-        let made = fs::create_dir_all(self.receipts.parent().unwrap_or(self.receipts))
-            .and_then(|()| fs::create_dir(self.receipts))
-            .and_then(|()| fs::create_dir_all(plan.out.parent().unwrap_or(&plan.out)))
-            .and_then(|()| fs::create_dir(&plan.out))
-            .and_then(|()| fs::DirBuilder::new().mode(0o700).create(&plan.scratch));
-        made.map_err(|error| {
+        let above = |path: &Path| path.parent().unwrap_or(path).to_owned();
+        let (receipts, evidence) = (self.receipts, &plan.out);
+        let made = at(fs::create_dir_all(above(receipts)), &above(receipts))
+            .and_then(|()| at(fs::create_dir(receipts), receipts))
+            .and_then(|()| at(fs::create_dir_all(above(evidence)), &above(evidence)))
+            .and_then(|()| at(fs::create_dir(evidence), evidence))
+            .and_then(|()| {
+                let scratch = fs::DirBuilder::new().mode(0o700).create(&plan.scratch);
+                at(scratch, &plan.scratch)
+            });
+        made.map_err(|fault| {
             let rule = " names an earlier run or its directories cannot be made: ";
-            unblocked(Refused(text!(
-                "run id ",
-                plan.run_id,
-                rule,
-                error.to_string()
-            )))
+            unblocked(Refused(text!("run id ", plan.run_id, rule, fault.words())))
         })?;
         let kept = |name: &&str| {
             Some((
@@ -524,11 +600,13 @@ impl Run<'_> {
         let mut stopper = Stopper::new(&INTERRUPT, &plan.settings.deadline_s);
         let record = plan.out.join("run.json");
         let first = written(&recorded.record(plan, &swept, &End::default()));
-        replace_file(&record, &first).map_err(|error| {
+        replace_file(&record, &first).map_err(|fault| {
             let head = text!("cannot write chaos/runs/", plan.run_id, "/run.json: ");
-            unblocked(Refused(text!(head, error.to_string())))
+            unblocked(Refused(text!(head, fault.words())))
         })?;
-        process::install_handlers().map_err(failed)?;
+        process::install_handlers()
+            .and_then(|()| stopper::record_last())
+            .map_err(failed)?;
         let mut counted = BTreeSet::new();
         let mut end = End::default();
         let mut sweep = Sweep {

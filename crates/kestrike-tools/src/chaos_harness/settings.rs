@@ -10,7 +10,8 @@ use crate::json::{Integer, Object, Text, Value};
 use crate::python;
 use crate::text::{strip_str, text};
 
-use super::files::{parsed, read_bounded};
+use super::files::{parsed, read_bounded, unparsed};
+use super::sweep::Fault;
 
 /// A judge tool the harness may start, with the digest a receipt of that judge names.
 #[derive(Clone, Copy, Debug)]
@@ -58,13 +59,32 @@ fn rows_in<'a>(ledger: &'a Object, name: &str) -> Result<&'a [Value], Lacking> {
         Some(Value::Array(listed)) => Ok(listed),
         Some(Value::Object(members)) if members.is_empty() => Ok(&[]),
         Some(Value::String(text)) if text.is_empty() => Ok(&[]),
-        Some(Value::Object(_) | Value::String(_)) => Err(no_row()),
-        Some(_) => Err(("TypeError", Text::from("a section is no list of rows"))),
+        Some(Value::Object(_) | Value::String(_)) => Err(no_row(&Value::String(Text::new()))),
+        Some(other) => {
+            let words = format!("'{}' object is not iterable", python::type_name(other));
+            Err(("TypeError", Text::from(words)))
+        }
     }
 }
 
-fn no_row() -> Lacking {
-    ("TypeError", Text::from("a row is no object"))
+/// `no_row` gives the interpreter's words for the read of a member by its name from `value`, a
+/// list, a string, a number, a truth value or `null`.
+fn no_row(value: &Value) -> Lacking {
+    let words = match value {
+        Value::Array(_) => String::from("list indices must be integers or slices, not str"),
+        Value::String(_) => String::from("string indices must be integers"),
+        other => format!("'{}' object is not subscriptable", python::type_name(other)),
+    };
+    ("TypeError", Text::from(words))
+}
+
+fn unhashable(value: &Value) -> Lacking {
+    let words = format!("unhashable type: '{}'", python::type_name(value));
+    ("TypeError", Text::from(words))
+}
+
+fn quoted(text: &Text) -> String {
+    python::repr_3_9(&Value::String(text.clone()))
 }
 
 /// `keyed` returns the rows of a section a run reads by their ids.
@@ -73,10 +93,9 @@ fn keyed<'a>(ledger: &'a Object, name: &str) -> Result<Vec<&'a Object>, Text> {
     member(ledger, name).map_err(failed)?;
     let mut rows = Vec::new();
     for row in rows_in(ledger, name).map_err(failed)? {
-        let row = object(row).ok_or_else(no_row).map_err(failed)?;
-        if matches!(row.get("id"), Some(Value::Array(_) | Value::Object(_))) {
-            let words = Text::from("a row's id is a list or an object");
-            return Err(failed(("TypeError", words)));
+        let row = object(row).ok_or_else(|| no_row(row)).map_err(failed)?;
+        if let Some(id @ (Value::Array(_) | Value::Object(_))) = row.get("id") {
+            return Err(failed(unhashable(id)));
         }
         rows.push(row);
     }
@@ -87,8 +106,11 @@ fn keyed<'a>(ledger: &'a Object, name: &str) -> Result<Vec<&'a Object>, Text> {
 /// comma-separated list of profile names.
 fn profiles_of(load: &Object) -> Result<Vec<String>, Lacking> {
     let reference = member(load, "reference")?;
-    let reference =
-        string(reference).ok_or(("AttributeError", Text::from("load.reference is no string")))?;
+    let reference = string(reference).ok_or_else(|| {
+        let kind = python::type_name(reference);
+        let words = format!("'{kind}' object has no attribute 'split'");
+        ("AttributeError", Text::from(words))
+    })?;
     let names: Option<Vec<String>> = reference.partition(b';').0.to_str().map(|listed| {
         let stripped = |name| strip_str(name).to_owned();
         listed.split(',').map(stripped).collect()
@@ -99,7 +121,7 @@ fn profiles_of(load: &Object) -> Result<Vec<String>, Lacking> {
             let shown = Text::from_code_points(reference.code_points().take(80))
                 .expect("the code points of a text");
             let rule = "load.reference names no profile set before its first `;`: ";
-            ("ValueError", text!(rule, shown.repr()))
+            ("ValueError", text!(rule, quoted(&shown)))
         })
 }
 
@@ -116,7 +138,7 @@ fn counts_of(load: &Object) -> Result<Object, Lacking> {
         let key = key.filter(|key| is_count_key(key));
         let amount = whole(value).filter(|&amount| *amount >= Integer::from(0_u64));
         let (Some(key), Some(_)) = (key, amount) else {
-            let (value, keys) = (python::repr(value), LOAD_KEYS.join(", "));
+            let (value, keys) = (python::repr_3_9(value), LOAD_KEYS.join(", "));
             let rule = " or count_<key> with a whole number of at least 0, under a key of lowercase \
                         letters, digits and underscores";
             let head = text!("load.", name, " is ", value);
@@ -128,8 +150,21 @@ fn counts_of(load: &Object) -> Result<Object, Lacking> {
     Ok(counts)
 }
 
+/// `scripted` accepts `chaos/judges/<family>/<file>.py` when both names contain one or more
+/// lowercase ASCII letters, digits, or underscores.
+fn scripted(tool: &str) -> bool {
+    let word = |word: &str| {
+        let lower = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+        !word.is_empty() && word.bytes().all(lower)
+    };
+    let path = tool.strip_prefix("chaos/judges/");
+    let parts = path.and_then(|path| path.strip_suffix(".py")?.split_once('/'));
+    parts.is_some_and(|(family, file)| word(family) && word(file))
+}
+
 /// `judge_of` returns the tool of a row's `judge`, which is `<judge tool> <row id>` for a tool of
-/// `judges`.
+/// `judges`. A missing `judge` produces `KeyError`. For an invalid command, `ValueError` gives the
+/// expected path pattern if every tool satisfies `scripted`; otherwise it lists the tools.
 fn judge_of(name: &str, row: &Object, judges: &[Judge<'_>]) -> Result<String, Lacking> {
     let command = member(row, "judge")?;
     let words = string(command).map(Text::split).unwrap_or_default();
@@ -139,9 +174,15 @@ fn judge_of(name: &str, row: &Object, judges: &[Judge<'_>]) -> Result<String, La
     };
     tool.map(|judge| judge.tool.to_owned()).ok_or_else(|| {
         let tools: Vec<&str> = judges.iter().map(|judge| judge.tool).collect();
-        let head = text!("the judge of ", name, " is ", python::repr(command));
-        let rule = text!("; a judge is one of ", tools.join(", "), " and its row id");
-        ("ValueError", text!(head, rule))
+        let form = match tools.iter().all(|tool| scripted(tool)) {
+            true => String::from("chaos/judges/<family>/<file>.py"),
+            false => format!("one of {}", tools.join(", ")),
+        };
+        let head = text!("the judge of ", name, " is ", python::repr_3_9(command));
+        (
+            "ValueError",
+            text!(head, "; a judge is ", form, " and its row id"),
+        )
     })
 }
 
@@ -155,14 +196,11 @@ fn listed_of<'a>(row: &'a Object, scenario: &str) -> Result<Vec<&'a str>, Lackin
     let Value::Array(listed) = listed else {
         return Err(rule());
     };
-    if listed
+    if let Some(held) = listed
         .iter()
-        .any(|name| matches!(name, Value::Array(_) | Value::Object(_)))
+        .find(|name| matches!(name, Value::Array(_) | Value::Object(_)))
     {
-        return Err((
-            "TypeError",
-            Text::from("invariants holds a list or an object"),
-        ));
+        return Err(unhashable(held));
     }
     let mut names = Vec::new();
     for name in listed {
@@ -185,10 +223,15 @@ impl Settings {
         let unread =
             |(class, words): Lacking| text!("cannot read chaos/ledger.json: ", class, ": ", words);
         let path = top.join("chaos").join("ledger.json");
-        let data = read_bounded(&path, LEDGER_BYTES)
-            .map_err(|error| unread(("RunError", error.words().clone())))?;
-        let parsed = parsed(&data)
-            .map_err(|error| unread((error.class(), Text::from(error.to_string()))))?;
+        let failed = |fault: Fault| text!("the harness failed: ", fault.shown());
+        let data = read_bounded(&path, LEDGER_BYTES).map_err(|fault| match fault {
+            Fault::Run(error) => unread(("RunError", error.words().clone())),
+            fault => failed(fault),
+        })?;
+        let parsed = parsed(&data).map_err(|error| match unparsed(error) {
+            Ok(error) => unread((error.class(), Text::from(error.to_string()))),
+            Err(fault) => failed(fault),
+        })?;
         let Value::Object(ledger) = parsed else {
             return Err(unread((
                 "TypeError",
@@ -198,7 +241,7 @@ impl Settings {
         let mut ids = Vec::new();
         for name in ["fences", "invariants", "scenarios"] {
             for row in rows_in(&ledger, name).map_err(unread)? {
-                let row = object(row).ok_or_else(no_row).map_err(unread)?;
+                let row = object(row).ok_or_else(|| no_row(row)).map_err(unread)?;
                 ids.push(member(row, "id").map_err(unread)?);
             }
         }
@@ -206,14 +249,14 @@ impl Settings {
         let mut shared: Vec<Text> = ids
             .iter()
             .filter(twice)
-            .map(|id| python::str_of(id))
+            .map(|id| python::str_3_9(id))
             .collect();
         shared.sort();
         if let Some(shared) = shared.first() {
             let rule = " to more than one row";
             return Err(text!(
                 "chaos/ledger.json gives the id ",
-                shared.repr(),
+                quoted(shared),
                 rule
             ));
         }
@@ -230,13 +273,13 @@ impl Settings {
         let Some((id, row)) = id.and_then(|id| Some((id, named(&scenarios, id)?))) else {
             return Err(text!(
                 "no scenario ",
-                scenario.repr(),
+                quoted(scenario),
                 " in chaos/ledger.json"
             ));
         };
         let needed = || -> Result<_, Lacking> {
             let load = member(&row, "load")?;
-            let load = object(load).ok_or(("TypeError", Text::from("load is no object")))?;
+            let load = object(load).ok_or_else(|| no_row(load))?;
             let (profiles, counts) = (profiles_of(load)?, counts_of(load)?);
             let numbers = [
                 member(load, "workers")?,

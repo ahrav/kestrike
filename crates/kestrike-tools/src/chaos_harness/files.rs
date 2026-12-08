@@ -1,23 +1,25 @@
 //! The harness opens each record it reads once, without following a link at the last name and
 //! without blocking, and checks the opened file's kind. It creates each file it writes exclusively.
 
-use std::alloc::{Layout, handle_alloc_error};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
 
-use crate::chaos_judges::core::{ParseError, ReadError, parse, read_regular};
+use crate::chaos_judges::core::{ParseError, parse};
 use crate::chaos_replay::opened_at;
 use crate::fixtures::close;
 use crate::json::{Text, Value};
-use crate::python::hex;
+use crate::python::{self, hex};
+use crate::python_errors::os_error_text;
 use crate::text::text;
+
+use super::sweep::Fault;
 
 /// The harness reads at most the last `TAIL_BYTES` bytes of a command's capture file.
 pub const TAIL_BYTES: u64 = 8000;
@@ -45,8 +47,27 @@ impl std::fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
-fn unread(path: &Path, error: &io::Error) -> RunError {
-    RunError(text!("cannot read ", path, ": ", error.to_string()))
+/// `os_words` words a failed system call as the script's interpreter words an `OSError`:
+/// `[Errno <code>] <the system's text>`, then `: <named>` where the call names a file. `named` is
+/// the quoted path or the descriptor's number. An error without a system code keeps its own words.
+pub(super) fn os_words(error: &io::Error, named: Option<&str>) -> Text {
+    let Some(code) = error.raw_os_error() else {
+        return Text::from(error.to_string());
+    };
+    let head = os_error_text(code, None);
+    Text::from(named.map_or(head.clone(), |named| format!("{head}: {named}")))
+}
+
+pub(super) fn quoted(path: &Path) -> String {
+    python::repr_3_9(&Value::String(Text::from_os(path.as_os_str())))
+}
+
+pub(super) fn at<T>(result: io::Result<T>, path: &Path) -> Result<T, Fault> {
+    result.map_err(|error| Fault::Named(error, quoted(path)))
+}
+
+fn unread(path: &Path, words: &Text) -> RunError {
+    RunError(text!("cannot read ", path, ": ", words))
 }
 
 pub(super) fn absent(path: &Path) -> RunError {
@@ -89,46 +110,55 @@ pub fn open_at(
 /// # Errors
 ///
 /// `cannot read <path>: <error>` for any other failed open, a link at the last name included, and
-/// `<path> is no regular file` for an opened entry of another kind.
-pub fn open_regular(
-    directory: Option<BorrowedFd<'_>>,
-    path: &Path,
-) -> Result<Option<File>, RunError> {
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+/// `<path> is no regular file` for an opened entry whose metadata identifies it as neither a
+/// regular file nor a directory. A directory is the system fault `EISDIR` that names the
+/// descriptor's number.
+pub fn open_regular(directory: Option<BorrowedFd<'_>>, path: &Path) -> Result<Option<File>, Fault> {
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let file = match open_at(directory, path, flags) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(unread(path, &error)),
+        Err(error) => return Err(unread(path, &os_words(&error, Some(&quoted(path)))).into()),
     };
     match file.metadata() {
         Ok(status) if status.is_file() => Ok(Some(file)),
-        Ok(_) => Err(RunError(text!(path, " is no regular file"))),
-        Err(error) => Err(unread(path, &error)),
+        Ok(status) if status.is_dir() => {
+            let error = io::Error::from_raw_os_error(libc::EISDIR);
+            Err(Fault::Named(error, file.as_raw_fd().to_string()))
+        }
+        Ok(_) => Err(RunError(text!(path, " is no regular file")).into()),
+        Err(error) => Err(Fault::Os(error)),
     }
 }
 
 /// # Errors
 ///
-/// `parsed` returns [`parse`]'s result unless the reader fails to reserve memory. On reservation
-/// failure, `parsed` calls the allocation error handler.
+/// `parsed` returns [`parse`]'s error, a failed reservation of memory included.
 pub fn parsed(data: &[u8]) -> Result<Value, ParseError> {
-    match parse(data) {
-        Err(ParseError::Memory(unfit)) => {
-            let layout = Layout::from_size_align(unfit.bytes(), 1).unwrap_or(Layout::new::<u8>());
-            handle_alloc_error(layout)
-        }
-        parsed => parsed,
+    parse(data)
+}
+
+/// `unparsed` separates the parse errors a reader of the harness words from the one it lets pass: a
+/// failed reservation of memory is the fault `MemoryError` with no words.
+pub(super) fn unparsed(error: ParseError) -> Result<ParseError, Fault> {
+    match error {
+        ParseError::Memory(_) => Err(Fault::Shape("MemoryError", Text::new())),
+        caught => Ok(caught),
     }
 }
 
 /// `read_bounded` refuses an absent, linked, special or unreadable file and one of more than
-/// `bound` bytes.
-pub fn read_bounded(path: &Path, bound: u64) -> Result<Vec<u8>, RunError> {
-    read_regular(None, path, bound).map_err(|error| match error {
-        ReadError::System(error) if error.kind() == io::ErrorKind::NotFound => absent(path),
-        ReadError::System(error) => unread(path, &error),
-        other => RunError(other.sentence()),
-    })
+/// `bound` bytes. A directory is the system fault of [`open_regular`].
+pub fn read_bounded(path: &Path, bound: u64) -> Result<Vec<u8>, Fault> {
+    let file = open_regular(None, path)?.ok_or_else(|| absent(path))?;
+    let mut data = Vec::new();
+    let read = file.take(bound.saturating_add(1)).read_to_end(&mut data);
+    read.map_err(|error| unread(path, &os_words(&error, None)))?;
+    if u64::try_from(data.len()).map_or(true, |length| length > bound) {
+        let bound = bound.to_string();
+        return Err(RunError(text!(path, " holds more than ", bound, " bytes")).into());
+    }
+    Ok(data)
 }
 
 /// `read_json` reads one JSON document of at most `bound` bytes whose objects name each member
@@ -136,19 +166,15 @@ pub fn read_bounded(path: &Path, bound: u64) -> Result<Vec<u8>, RunError> {
 ///
 /// # Errors
 ///
-/// The errors of [`read_bounded`], and `cannot read <path>: <class>: <words>` with the first 200
-/// code points of the parse error's words.
-pub fn read_json(path: &Path, bound: u64) -> Result<Value, RunError> {
-    parsed(&read_bounded(path, bound)?).map_err(|error| {
+/// The errors of [`read_bounded`], `cannot read <path>: <class>: <words>` with the first 200
+/// code points of the parse error's words, and the fault `MemoryError` for a failed reservation.
+pub fn read_json(path: &Path, bound: u64) -> Result<Value, Fault> {
+    let data = read_bounded(path, bound)?;
+    parsed(&data).or_else(|error| {
+        let error = unparsed(error)?;
         let words: String = error.to_string().chars().take(200).collect();
-        RunError(text!(
-            "cannot read ",
-            path,
-            ": ",
-            error.class(),
-            ": ",
-            words
-        ))
+        let class = error.class();
+        Err(RunError(text!("cannot read ", path, ": ", class, ": ", words)).into())
     })
 }
 
@@ -173,10 +199,15 @@ pub(super) fn hashed(source: &mut File, mut copy: Option<&mut File>) -> io::Resu
 
 /// # Errors
 ///
-/// `sha256` refuses an absent, linked, special or unreadable file.
+/// `sha256` refuses an absent, linked, special or unreadable file, a directory included.
 pub fn sha256(path: &Path) -> Result<String, RunError> {
-    let mut file = open_regular(None, path)?.ok_or_else(|| absent(path))?;
-    hashed(&mut file, None).map_err(|error| unread(path, &error))
+    let opened = match open_regular(None, path) {
+        Ok(opened) => opened,
+        Err(Fault::Run(error)) => return Err(error),
+        Err(fault) => return Err(unread(path, &fault.words())),
+    };
+    let mut file = opened.ok_or_else(|| absent(path))?;
+    hashed(&mut file, None).map_err(|error| unread(path, &os_words(&error, None)))
 }
 
 /// `create_new` creates the file at `path` with `mode` and opens it for writing.
@@ -194,13 +225,12 @@ pub fn create_new(path: &Path, mode: u32) -> io::Result<File> {
 ///
 /// # Errors
 ///
-/// The errors of [`create_new`], of the write and of the close. A write past the soft file size
-/// limit can return `EFBIG` if the writing thread blocks `SIGXFSZ` or the process ignores the signal
-/// or handles it and resumes.
-pub fn write_new(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
-    let mut file = create_new(path, 0o644)?;
+/// The errors of [`create_new`], which name `path`, of the write and of the close. A write past the
+/// soft file size limit returns `EFBIG` in a process that ignores `SIGXFSZ`.
+pub fn write_new(path: &Path, text: impl AsRef<[u8]>) -> Result<(), Fault> {
+    let mut file = at(create_new(path, 0o644), path)?;
     file.write_all(text.as_ref())?;
-    close(file)
+    Ok(close(file)?)
 }
 
 /// `replace_file` writes `text` whole to the new file `.<name>.new` beside `path`, syncs it, renames
@@ -215,30 +245,33 @@ pub fn write_new(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
 ///
 /// `InvalidInput` for a `path` without a file name, ahead of any change. Else the error of the
 /// removal of an entry at `.<name>.new`, of the exclusive create, the write, the sync, the close,
-/// the rename or the directory's sync. A write past the soft file size limit can return `EFBIG`
-/// if the writing thread blocks `SIGXFSZ` or the process ignores the signal or handles it and
-/// resumes.
-pub fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+/// the rename or the directory's sync. The removal and the create name `.<name>.new`, and the
+/// rename names both paths. A write past the soft file size limit returns `EFBIG` in a process
+/// that ignores `SIGXFSZ`.
+pub fn replace_file(path: &Path, text: &str) -> Result<(), Fault> {
     let Some(file_name) = path.file_name() else {
-        return Err(io::ErrorKind::InvalidInput.into());
+        return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     };
     let mut name = std::ffi::OsString::from(".");
     name.push(file_name);
     name.push(".new");
     let beside = path.with_file_name(name);
     match fs::remove_file(&beside) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(Fault::Named(error, quoted(&beside)));
+        }
         _ => {}
     }
-    let mut file = create_new(&beside, 0o644)?;
+    let mut file = at(create_new(&beside, 0o644), &beside)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     close(file)?;
-    fs::rename(&beside, path)?;
+    fs::rename(&beside, path)
+        .map_err(|error| Fault::Named(error, format!("{} -> {}", quoted(&beside), quoted(path))))?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
-    File::open(parent.unwrap_or(Path::new(".")))?.sync_all()
+    Ok(File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?)
 }
 
 /// `text_of` returns the last 2,000 code points of the last [`TAIL_BYTES`] bytes of a capture file,
@@ -253,8 +286,8 @@ pub fn text_of(path: &Path) -> Text {
     };
     let bytes = match open_regular(None, path) {
         Ok(None) => return Text::from("unreadable: no capture file"),
-        Ok(Some(file)) => tail(file).map_err(|error| Text::from(error.to_string())),
-        Err(error) => Err(error.0),
+        Ok(Some(file)) => tail(file).map_err(|error| os_words(&error, None)),
+        Err(fault) => Err(fault.words()),
     };
     match bytes {
         Ok(bytes) => {

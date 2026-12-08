@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -21,8 +22,9 @@ use crate::process;
 use crate::python;
 use crate::text::text;
 
-use super::files::{create_new, parsed, read_bounded, sha256, text_of, write_new};
+use super::files::{at, create_new, parsed, read_bounded, sha256, text_of, write_new};
 use super::settings::{Judge, Judged};
+use super::stopper::close_inherited;
 use super::sweep::Fault;
 
 pub use crate::chaos_replay::JUDGE_WAIT;
@@ -41,8 +43,8 @@ pub type Decided = (String, Option<Code>);
 pub struct Judges<'a> {
     /// The checkout's top, which is each judge's working directory.
     pub top: &'a Path,
-    /// The program and the leading words ahead of a judge tool's name. The list is nonempty and its
-    /// first word is a path that holds a slash.
+    /// `started` uses the first element as the executable and passes the remaining elements before
+    /// `row.tool`. An empty slice yields an `InvalidInput` error note.
     pub program: &'a [OsString],
     /// Each judge tool of the caller with the digest a receipt of that tool names.
     pub table: &'a [Judge<'a>],
@@ -77,7 +79,7 @@ impl Places<'_> {
 /// `evidence_digests` returns the fault of a listing or a read that fails.
 pub fn evidence_digests(folder: &Path) -> Result<Object, Fault> {
     let mut found = Vec::new();
-    for entry in fs::read_dir(folder)? {
+    for entry in at(fs::read_dir(folder), folder)? {
         let entry = entry?;
         let kind = entry.file_type()?;
         let name = Text::from_os(&entry.file_name());
@@ -184,14 +186,15 @@ impl Judges<'_> {
     /// reaped the judge.
     fn started(&self, row: &Judged, places: &Places<'_>) -> Result<i32, Text> {
         let name = row.id.as_str();
-        let unrun = |error: io::Error| {
+        let unrun = |fault: Fault| {
             let head = text!("run_scenario: cannot run the judge of ", name, ": ");
-            text!(head, error.to_string())
+            text!(head, fault.words())
         };
-        let stderr = create_new(&places.capture(name, ".err"), 0o600).map_err(unrun)?;
-        let stdout = create_new(&places.capture(name, ".out"), 0o600).map_err(unrun)?;
+        let (err, out) = (places.capture(name, ".err"), places.capture(name, ".out"));
+        let stderr = at(create_new(&err, 0o600), &err).map_err(unrun)?;
+        let stdout = at(create_new(&out, 0o600), &out).map_err(unrun)?;
         let Some((program, leading)) = self.program.split_first() else {
-            return Err(unrun(io::ErrorKind::InvalidInput.into()));
+            return Err(unrun(io::Error::from(io::ErrorKind::InvalidInput).into()));
         };
         let mut command = Command::new(program);
         command.args(leading).args([&row.tool, name, "--evidence"]);
@@ -200,9 +203,16 @@ impl Judges<'_> {
         command.env_clear().current_dir(self.top);
         command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
         environ::give(&mut command, self.environ);
+        // SAFETY: the hook runs in the forked child before `exec` and calls
+        // `file_size_signal_default`, which its contract states is async-signal-safe.
+        unsafe {
+            command.pre_exec(process::file_size_signal_default);
+        }
+        close_inherited(&mut command);
         let spawned = environ::check(self.environ).and_then(|()| command.spawn());
         drop(command);
-        let mut child = spawned.map_err(unrun)?;
+        let mut child = at(spawned, Path::new(program)).map_err(unrun)?;
+        let unrun = |error: io::Error| unrun(Fault::Os(error));
         match process::exited_within(&mut child, self.wait, None) {
             Ok(Some(status)) => Ok(python::returncode(status)),
             Ok(None) => {
@@ -300,7 +310,8 @@ impl Judges<'_> {
         let Some(scenario) = rows.first() else {
             return Ok((codes, said));
         };
-        fs::DirBuilder::new().mode(0o700).create(places.staging)?;
+        let staging = places.staging;
+        at(fs::DirBuilder::new().mode(0o700).create(staging), staging)?;
         let texted = |text: &str| Value::String(Text::from(text));
         for row in rows {
             let Some(tool) = self.table.iter().find(|judge| judge.tool == row.tool) else {

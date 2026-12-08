@@ -21,7 +21,7 @@ fn fifo(path: &Path) {
     );
 }
 
-fn words<T: std::fmt::Debug>(result: Result<T, RunError>) -> String {
+fn words<T: std::fmt::Debug, E: std::fmt::Display>(result: Result<T, E>) -> String {
     result.expect_err("the read is refused").to_string()
 }
 
@@ -77,9 +77,12 @@ fn open_regular_gives_none_for_no_entry_and_refuses_a_link_a_fifo_and_a_director
         words(bounded(move || open_regular(None, &opened))),
         format!("{} is no regular file", pipe.display())
     );
-    assert_eq!(
-        words(open_regular(None, &directory)),
-        format!("{} is no regular file", directory.display())
+    let refused = open_regular(None, &directory).expect_err("a directory");
+    let shown = refused.shown().to_string();
+    let number = shown.strip_prefix("IsADirectoryError: [Errno 21] Is a directory: ");
+    assert!(
+        number.is_some_and(|number| number.parse::<u32>().is_ok()),
+        "the script's fdopen names the descriptor's number: {shown}"
     );
     let below = directory.join("file/below");
     let refused = words(open_regular(None, &below));
@@ -212,10 +215,12 @@ fn sha256_hashes_a_regular_file_past_one_block_and_refuses_every_other_entry() {
     let link = directory.join("link");
     symlink(&file, &link).expect("the link");
     assert!(words(sha256(&link)).starts_with("cannot read "));
-    assert_eq!(
-        words(sha256(&directory)),
-        format!("{} is no regular file", directory.display())
+    let refused = words(sha256(&directory));
+    let head = format!(
+        "cannot read {}: [Errno 21] Is a directory: ",
+        directory.display()
     );
+    assert!(refused.starts_with(&head), "{refused}");
 }
 
 #[test]
@@ -240,8 +245,8 @@ fn create_new_and_write_new_leave_an_existing_entry_as_it_is() {
     let taken = |path: &Path| {
         let error = write_new(path, "second\n").expect_err("an entry stands at the path");
         assert_eq!(
-            error.kind(),
-            io::ErrorKind::AlreadyExists,
+            error.to_string(),
+            format!("[Errno 17] File exists: '{}'", path.display()),
             "{}",
             path.display()
         );
@@ -257,7 +262,11 @@ fn create_new_and_write_new_leave_an_existing_entry_as_it_is() {
     fifo(&directory.join("fifo"));
     let pipe = directory.join("fifo");
     let error = bounded(move || write_new(&pipe, "second\n")).expect_err("a FIFO stands");
-    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    let shown = error.shown().to_string();
+    assert!(
+        shown.starts_with("FileExistsError: [Errno 17] File exists: '"),
+        "{shown}"
+    );
     let log = create_new(&directory.join("log"), 0o600).expect("a new file");
     assert_eq!(
         log.metadata().expect("the log").permissions().mode() & 0o077,
@@ -305,8 +314,8 @@ fn replace_file_refuses_a_path_without_a_file_name_ahead_of_any_change() {
     ] {
         let refused = replace_file(&path, "text\n").expect_err("no file name");
         assert_eq!(
-            refused.kind(),
-            io::ErrorKind::InvalidInput,
+            refused.shown(),
+            Fault::Os(io::ErrorKind::InvalidInput.into()).shown(),
             "{}",
             path.display()
         );

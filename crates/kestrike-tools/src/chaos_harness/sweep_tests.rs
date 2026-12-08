@@ -806,7 +806,10 @@ fn a_status_whose_profiles_are_no_object_stops_the_run_with_its_class() {
     );
     let (fault, swept) = bench.sweep(&Interrupt::new());
     let shown = fault.expect_err("profiles as a list").shown().to_string();
-    assert_eq!(shown, "AttributeError: the status's profiles are no object");
+    assert_eq!(
+        shown,
+        "AttributeError: 'list' object has no attribute 'get'"
+    );
     assert_eq!(
         swept.sweep_elapsed_s,
         Some(Value::Integer(Integer::from(120_u64)))
@@ -815,11 +818,12 @@ fn a_status_whose_profiles_are_no_object_stops_the_run_with_its_class() {
 
 #[test]
 fn a_line_of_the_suspects_log_is_copied_without_wall_clock_members_or_byte_for_byte() {
+    let copied = |line: &[u8]| copy_line(line).expect("a line the parser reserves memory for");
     assert_eq!(
-        copy_line(br#"{"b": 1, "a": {"busy_us": 2, "operations_per_s": 1.5, "c": 1e3}}"#),
+        copied(br#"{"b": 1, "a": {"busy_us": 2, "operations_per_s": 1.5, "c": 1e3}}"#),
         b"{\"a\": {\"c\": 1000.0}, \"b\": 1}\n"
     );
-    assert_eq!(copy_line(b" [1, 2] "), b"[1, 2]\n");
+    assert_eq!(copied(b" [1, 2] "), b"[1, 2]\n");
     for kept in [
         &b"{\"a\": 1, \"a\": 2}"[..],
         b"\xff",
@@ -827,7 +831,7 @@ fn a_line_of_the_suspects_log_is_copied_without_wall_clock_members_or_byte_for_b
         b"{\"a\":",
         b"\xef\xbb\xbf{}",
     ] {
-        assert_eq!(copy_line(kept), [kept, b"\n"].concat());
+        assert_eq!(copied(kept), [kept, b"\n"].concat());
     }
 }
 

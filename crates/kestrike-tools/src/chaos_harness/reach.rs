@@ -320,6 +320,7 @@ impl Probe {
         environ::check(&self.environ).map_err(|_| String::from("stopped by ValueError"))?;
         environ::give(&mut command, &self.environ);
         process::session(&mut command);
+        super::stopper::close_inherited(&mut command);
         let mut child = process::exec_last(&mut command, Environment::Cleared)
             .and_then(|()| command.spawn())
             .map_err(|error| format!("cannot run {program}: {}", class(&error)))?;
@@ -542,7 +543,8 @@ fn probe_within(
         }
         (Ok(()), [command, scope]) if command == "token-scope" => probe.token_scope(scope),
         _ => Err(format!(
-            "usage: {tool} identity | aws PROBE-ARGUMENTS | token-scope workflow"
+            "usage: {tool} identity | aws PROBE-ARGUMENTS | token-scope workflow; see the file's \
+             docstring"
         )),
     };
     let failed = |err: &mut dyn Write, cause: &str| {

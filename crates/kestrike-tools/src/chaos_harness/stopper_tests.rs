@@ -26,7 +26,7 @@ impl Bench {
         fs::read_to_string(self.path(name)).unwrap_or_default()
     }
 
-    fn run(&self, stopper: &mut Stopper<'_>, name: &str) -> Result<Option<i32>, RunError> {
+    fn run(&self, stopper: &mut Stopper<'_>, name: &str) -> Result<Option<i32>, Fault> {
         let argv = [self.path("campaign").into_os_string(), OsString::from(name)];
         let environ = vec![(OsString::from("KEPT"), OsString::from("kept"))];
         let out = self.path(&format!("{name}.out"));
@@ -120,17 +120,20 @@ fn a_capture_file_that_stands_and_a_program_that_cannot_start_are_refused_by_the
         "",
         "the command started beside a standing capture file"
     );
-    fs::remove_file(bench.path("campaign")).expect("the stand-in");
+    let program = bench.path("campaign");
+    fs::remove_file(&program).expect("the stand-in");
     let refused = bench.run(&mut stopper, "confirm").expect_err("no program");
-    assert!(
-        refused.to_string().starts_with("cannot start confirm: "),
-        "{refused}"
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "cannot start confirm: [Errno 2] No such file or directory: '{}'",
+            program.display()
+        )
     );
     let (out, err) = (bench.path("none.out"), bench.path("none.err"));
     let mut stopper = Stopper::new(&interrupt, &seconds(3600));
     let refused = stopper.run(&[], &Vec::new(), &bench.0.0, &out, &err);
-    let words = refused.expect_err("no program and no word").to_string();
-    assert!(words.starts_with("cannot start : "), "{words}");
+    refused.expect_err("no program and no word");
     assert!(
         stopper.deadline.is_none(),
         "an empty argument vector starts no deadline"

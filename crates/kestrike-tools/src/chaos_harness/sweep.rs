@@ -21,15 +21,15 @@ use crate::chaos_judges::core::values::{member, object};
 use crate::chaos_judges::core::{distinct, finite, row_digest, without_wall_clock};
 use crate::environ::{self, Environ};
 use crate::fixtures::close;
-use crate::host_stop_controller::os_error_class;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::python;
+use crate::python_errors::os_error_class;
 use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
 use super::files::{
-    RunError, absent, create_new, hashed, open_regular, parsed, read_json, sha256, text_of,
-    write_new,
+    RunError, absent, at, create_new, hashed, open_regular, os_words, parsed, read_json, sha256,
+    text_of, unparsed, write_new,
 };
 use super::listing::{Line, parse_listing};
 use super::settings::Settings;
@@ -42,12 +42,13 @@ pub const LINE_BYTES: u64 = 1 << 24;
 /// The most bytes the harness reads of one command's JSON output.
 pub const OUTPUT_BYTES: u64 = 1 << 28;
 
-/// Why a run stopped early: a record it could not read, a failed system call, or a campaign record of
-/// another shape than the harness reads.
+/// A fault ends a run early. `Named` holds a failed system call with the quoted path or the
+/// descriptor's number its words name, and `Shape` holds a class and its words.
 #[derive(Debug)]
 pub enum Fault {
     Run(RunError),
     Os(io::Error),
+    Named(io::Error, String),
     Shape(&'static str, Text),
 }
 
@@ -56,7 +57,8 @@ impl Fault {
     pub fn words(&self) -> Text {
         match self {
             Self::Run(error) => error.words().clone(),
-            Self::Os(error) => Text::from(error.to_string()),
+            Self::Os(error) => os_words(error, None),
+            Self::Named(error, named) => os_words(error, Some(named)),
             Self::Shape(_, words) => words.clone(),
         }
     }
@@ -65,10 +67,24 @@ impl Fault {
     pub fn shown(&self) -> Text {
         let class = match self {
             Self::Run(_) => "RunError",
-            Self::Os(error) => error.raw_os_error().map_or("OSError", os_error_class),
+            Self::Os(error) | Self::Named(error, _) => {
+                error.raw_os_error().map_or("OSError", os_error_class)
+            }
             Self::Shape(class, _) => class,
         };
         text!(class, ": ", self.words())
+    }
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.words().fmt(f)
+    }
+}
+
+impl PartialEq for Fault {
+    fn eq(&self, other: &Self) -> bool {
+        self.shown() == other.shown()
     }
 }
 
@@ -161,7 +177,7 @@ pub struct Swept {
 /// `digest`.
 pub fn stage(source: &Path, target: &Path, digest: &str) -> Result<(), Fault> {
     let mut file = open_regular(None, source)?.ok_or_else(|| absent(source))?;
-    let mut copy = create_new(target, 0o700)?;
+    let mut copy = at(create_new(target, 0o700), target)?;
     let copied = hashed(&mut file, Some(&mut copy))?;
     close(copy)?;
     if copied != digest {
@@ -174,13 +190,17 @@ pub fn stage(source: &Path, target: &Path, digest: &str) -> Result<(), Fault> {
 /// `copy_line` returns one complete line of `suspects.jsonl` with wall-clock members removed and
 /// sorted member names. If [`parsed`] refuses the input, `copy_line` returns the input bytes followed
 /// by a line feed.
-pub fn copy_line(line: &[u8]) -> Vec<u8> {
+///
+/// # Errors
+///
+/// `copy_line` returns `MemoryError` if the parser cannot reserve memory.
+pub fn copy_line(line: &[u8]) -> Result<Vec<u8>, Fault> {
     let mut copy = match parsed(line) {
         Ok(value) => json::line_sorted(&without_wall_clock(&value)).into_bytes(),
-        Err(_) => line.to_vec(),
+        Err(error) => unparsed(error).map(|_| line.to_vec())?,
     };
     copy.push(b'\n');
-    copy
+    Ok(copy)
 }
 
 /// `copy_suspects` copies each complete line of the root's `suspects.jsonl` through [`copy_line`]
@@ -193,7 +213,7 @@ pub fn copy_line(line: &[u8]) -> Vec<u8> {
 /// [`LINE_BYTES`] bytes with its line feed.
 pub fn copy_suspects(source: &Path, target: &Path) -> Result<(), Fault> {
     let file = open_regular(None, source)?;
-    let mut copy = BufWriter::new(create_new(target, 0o644)?);
+    let mut copy = BufWriter::new(at(create_new(target, 0o644), target)?);
     if let Some(file) = file {
         let mut lines = BufReader::new(file);
         let mut raw = Vec::new();
@@ -209,7 +229,7 @@ pub fn copy_suspects(source: &Path, target: &Path) -> Result<(), Fault> {
                 return Err(RunError::new(text!(source, rule)).into());
             }
             if let Some(line) = raw.strip_suffix(b"\n") {
-                copy.write_all(&copy_line(line))?;
+                copy.write_all(&copy_line(line)?)?;
             }
         }
     }
@@ -253,7 +273,7 @@ impl Sweep<'_, '_> {
         let mut environ = self.environ.clone();
         let root = self.cgroup.path().as_os_str().to_owned();
         environ::set(&mut environ, "CAMPAIGN_CGROUP_ROOT", root);
-        Ok(self.stopper.run(&argv, &environ, scratch, &out, &err)?)
+        self.stopper.run(&argv, &environ, scratch, &out, &err)
     }
 
     /// `run` writes evidence for one sweep. `Ok(true)` requires all of the following:
@@ -280,9 +300,8 @@ impl Sweep<'_, '_> {
             let rule = " is no absolute path: a command runs in the harness's directory";
             return Err(RunError::new(text!(relative, rule)).into());
         }
-        DirBuilder::new()
-            .mode(0o700)
-            .create(scratch.join("listing"))?;
+        let listing = scratch.join("listing");
+        at(DirBuilder::new().mode(0o700).create(&listing), &listing)?;
         stage(&plan.campaign, &plan.staged(), &plan.binary)?;
         let artifacts = scratch.join("listing").into_os_string();
         let capabilities = ["sim", "capabilities", "--archive"].map(OsString::from);
@@ -439,9 +458,10 @@ impl Sweep<'_, '_> {
         let entries = match object(&status).and_then(|status| status.get("profiles")) {
             None => &empty,
             Some(Value::Object(entries)) => entries,
-            Some(_) => {
-                let words = Text::from("the status's profiles are no object");
-                return Err(Fault::Shape("AttributeError", words));
+            Some(other) => {
+                let kind = python::type_name(other);
+                let words = format!("'{kind}' object has no attribute 'get'");
+                return Err(Fault::Shape("AttributeError", Text::from(words)));
             }
         };
         let string = |text: &str| Value::String(Text::from(text));

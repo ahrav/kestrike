@@ -115,7 +115,7 @@ fn a_section_is_read_as_its_items_and_the_first_failing_row_decides() {
         let items = changed(r#"[{"id": "ks-fence"}]"#, section);
         assert_eq!(
             refused(&items),
-            format!("{head}TypeError: a row is no object")
+            format!("{head}TypeError: string indices must be integers")
         );
     }
     let first = changed(r#"[{"id": "ks-fence"}]"#, r#"[{"name": "x"}, 7]"#);
@@ -123,8 +123,21 @@ fn a_section_is_read_as_its_items_and_the_first_failing_row_decides() {
     let first = changed(r#"[{"id": "ks-fence"}]"#, r#"[7, {"name": "x"}]"#);
     assert_eq!(
         refused(&first),
-        format!("{head}TypeError: a row is no object")
+        format!("{head}TypeError: 'int' object is not subscriptable")
     );
+    for (row, words) in [
+        ("[7]", "list indices must be integers or slices, not str"),
+        ("null", "'NoneType' object is not subscriptable"),
+        ("1.5", "'float' object is not subscriptable"),
+        ("true", "'bool' object is not subscriptable"),
+    ] {
+        let first = changed(r#"{"id": "ks-fence"}"#, row);
+        assert_eq!(
+            refused(&first),
+            format!("{head}TypeError: {words}"),
+            "{row}"
+        );
+    }
     let none = r#"{"invariants": [], "scenarios": {}}"#;
     assert_eq!(
         refused(none),
@@ -170,11 +183,15 @@ fn a_ledger_that_cannot_be_read_is_refused_with_its_class() {
     );
     assert_eq!(
         refused(&changed(r#"[{"id": "ks-fence"}]"#, "7")),
-        format!("{head}TypeError: a section is no list of rows")
+        format!("{head}TypeError: 'int' object is not iterable")
+    );
+    assert_eq!(
+        refused(&changed(r#"[{"id": "ks-fence"}]"#, "null")),
+        format!("{head}TypeError: 'NoneType' object is not iterable")
     );
     assert_eq!(
         refused(&changed(r#"{"id": "ks-fence"}"#, r#""ks-fence""#)),
-        format!("{head}TypeError: a row is no object")
+        format!("{head}TypeError: string indices must be integers")
     );
     assert_eq!(
         refused(&changed(r#"{"id": "ks-fence"}"#, r#"{"name": "ks-fence"}"#)),
@@ -223,7 +240,7 @@ fn a_ledger_without_its_scenarios_or_invariants_and_an_id_that_is_a_list_fail_th
     let list = changed(r#"{"id": "ks-two","#, r#"{"id": ["ks-two"],"#);
     assert_eq!(
         refused(&list),
-        format!("{head}TypeError: a row's id is a list or an object")
+        format!("{head}TypeError: unhashable type: 'list'")
     );
 }
 
@@ -334,7 +351,7 @@ fn a_row_that_lacks_what_a_run_needs_is_refused_with_the_class_and_the_rule() {
     lacks(
         r#"["ks-two", "ks-one"]"#,
         r#"["ks-two", ["ks-one"]]"#,
-        "TypeError: invariants holds a list or an object",
+        "TypeError: unhashable type: 'list'",
     );
     lacks(
         r#"["ks-two", "ks-one"]"#,
