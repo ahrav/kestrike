@@ -458,46 +458,83 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
     })
 }
 
-/// `collected` reads the standard output of `child` on a thread of its own and its standard error on
-/// the calling thread, each to its end, then waits for `child`. A failed read kills `child` ahead of
-/// that wait.
+/// `collected` reads the standard output and the standard error of `child` to their ends in one poll
+/// loop, then waits for `child`. A failed read kills `child` ahead of that wait.
 ///
 /// # Errors
 ///
-/// Either output pipe is missing, the reader thread cannot start, a read fails, the kill behind a
-/// failed read fails, or the wait fails.
+/// Either output pipe is missing, a pipe cannot be made nonblocking, a poll or a read fails, the
+/// kill behind a failed read fails, or the wait fails.
+#[cfg(target_os = "linux")]
 pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
-    use std::io::Read as _;
     let read = match child.stdout.take().zip(child.stderr.take()) {
         None => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the child's standard output and standard error are not both piped",
         )),
-        Some((mut out, mut err)) => std::thread::scope(|scope| {
-            let reader = std::thread::Builder::new().spawn_scoped(scope, move || {
-                let mut bytes = Vec::new();
-                out.read_to_end(&mut bytes).map(|_| bytes)
-            });
-            let mut errors = Vec::new();
-            let errored = err.read_to_end(&mut errors).map(|_| errors);
-            if errored.is_err() {
-                child.kill()?;
-            }
-            let outed = reader.and_then(|handle| handle.join().expect("the reader thread returns"));
-            Ok::<_, io::Error>((outed, errored))
-        })
-        .and_then(|(outed, errored)| Ok((outed?, errored?))),
+        Some((out, err)) => drained_pipes([
+            File::from(OwnedFd::from(out)),
+            File::from(OwnedFd::from(err)),
+        ]),
     };
     if read.is_err() {
         child.kill()?;
     }
     let status = child.wait()?;
-    let (stdout, stderr) = read?;
+    let [stdout, stderr] = read?;
     Ok(Output {
         status,
         stdout,
         stderr,
     })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn collected(child: Child) -> io::Result<Output> {
+    child.wait_with_output()
+}
+
+/// `drained_pipes` reads both `pipes` to their ends in one poll loop and returns each one's bytes. A
+/// read returning `Interrupted` or `WouldBlock` leaves its pipe open for another poll; `Ok(0)`
+/// closes it.
+///
+/// # Errors
+///
+/// A pipe cannot be made nonblocking, or a poll or a read fails.
+#[cfg(target_os = "linux")]
+fn drained_pipes(pipes: [File; 2]) -> io::Result<[Vec<u8>; 2]> {
+    let mut pipes = pipes.map(Some);
+    for pipe in pipes.iter().flatten() {
+        nonblocking(pipe.as_fd())?;
+    }
+    let mut held = [Vec::new(), Vec::new()];
+    let mut chunk = vec![0; 1 << 16];
+    while pipes.iter().any(Option::is_some) {
+        let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
+            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        if polled(&mut fds, -1)?.is_none() {
+            continue;
+        }
+        for ((pipe, fd), bytes) in pipes.iter_mut().zip(&fds).zip(&mut held) {
+            let Some(file) = pipe.as_mut().filter(|_| fd.revents != 0) else {
+                continue;
+            };
+            match file.read(&mut chunk) {
+                Ok(0) => *pipe = None,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(held)
 }
 
 /// `drained` reads the standard output and the standard error of `child`, started with both piped,
