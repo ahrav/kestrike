@@ -6,6 +6,7 @@ mod checks;
 mod errors;
 mod fixture;
 mod group;
+mod hold;
 mod raw;
 mod roles;
 mod runs;
@@ -29,7 +30,7 @@ const PLACE: &str = "KESTRIKE_PEAK_CASE";
 
 fn files() -> Scratch {
     let root = Scratch::new("peak");
-    for role in ["runner", "memory"] {
+    for role in ["runner", "memory", "prober", "changer"] {
         let script = format!(
             "#!/bin/sh\n{PLACE}={}\nexport {PLACE}\n{}: > \"${{{PLACE}}}/{role}.args\" || exit 125\nfor arg do printf '%s\\0' \"$arg\" >> \"${{{PLACE}}}/{role}.args\" || exit 125; done\nexec {} --exact peak_rss::roles::{role} --nocapture 3>&1 >/dev/null\n",
             shell_word(&root.0),

@@ -6,15 +6,27 @@
 
 #[cfg(target_os = "linux")]
 pub mod bridge;
+mod burst;
 mod case;
 mod dispatch;
 pub mod forms;
+mod gate;
+mod grace;
+mod lookup;
+mod loss;
 mod projection;
+mod reclaim;
+mod register;
 mod run_table;
 mod session;
 mod session_argv;
 mod session_cases;
 mod settings;
+mod settle;
+pub mod standbys;
+pub mod tenure;
+mod traces;
+mod watchdog;
 
 #[cfg(test)]
 mod case_tests;
@@ -32,3 +44,4 @@ pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
+pub use traces::{Declaration, Trace, Traces, verify_fixtures};
