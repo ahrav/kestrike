@@ -1,6 +1,6 @@
-//! The judgment of a Quint case's log and exit status: the facts of a run that reached the case's declared
-//! outcome, or the class and sentence of its refusal. The judgment is a function of its arguments; the
-//! caller supplies the log, the status and the dispatch's values of one case.
+//! A Quint case's judgment: the facts of a run whose log and exit status pass the checks of its
+//! command, or the class and sentence of its refusal. The judgment is a function of its arguments: the
+//! dispatch, the case, the log, the status and the session model of one load.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -28,7 +28,8 @@ pub enum Refused {
     Mismatch(String),
     /// The command stopped before its declared outcome completed.
     Incomplete(String),
-    /// A dispatch refusal, or a number or a pair of the log that the judgment cannot read.
+    /// A dispatch refusal, a command without a verdict for its family, a log number or pair the
+    /// judgment cannot read, or a `BOUND` it cannot read or print.
     Value(String),
     /// A loop or a prefix of the trace names a state that holds no block.
     Key(String),
@@ -42,6 +43,12 @@ pub struct SessionModel {
 }
 
 impl SessionModel {
+    /// `new` takes the actions and witness names from `text`, the session model's text with normalized
+    /// line endings, from the same load that lists the cases.
+    ///
+    /// # Errors
+    ///
+    /// `new` returns the refusal of [`model_actions`] where `text` holds no `step` block.
     pub fn new(text: &str) -> Result<Self, Refusal> {
         let witnesses = forms::witnesses(text).map(str::to_owned).collect();
         let actions = model_actions(text)?;
@@ -197,20 +204,25 @@ fn lasso(log: &str) -> Result<Value, Refused> {
             "no peer's lasso shows the displaced pending handshake ({displaced}), a repeated CONFIRM ({repeat}) and its mismatch under the foreign pending handshake ({mismatch})"
         )));
     }
-    Ok(Value::Array(
-        [start, end.clone()].map(Value::Integer).into(),
-    ))
+    let pair = [start, end.clone()].map(Value::Integer);
+    Ok(Value::Array(pair.into()))
 }
 
 /// `judge` returns the facts of `case`'s run, which `log` and `status` record, as [`Value`] members in
 /// their order: the counts of a replay, the traces, lengths and witnesses of a simulation, and for a TLC
 /// case its state counts, its depth (null where the log names none), a violation's trace length and the
-/// broken variant's loop. A passing typecheck returns an empty object.
+/// broken variant's loop. A passing typecheck returns an empty object. Only the TLC arm reads the
+/// case's `expected`; a typecheck, a replay or a simulation passes on status 0 and its log checks.
+/// `session` comes from the load that lists `case`. `status` nests within
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, because a refusal writes out a non-integer
+/// status whole.
 ///
 /// # Errors
 ///
 /// `judge` first returns [`Refused::Mismatch`] for a status that is no integer, then
-/// [`Refused::Incomplete`] for an integer outside `0..=255` or equal to 124, 130, 137 or 143.
+/// [`Refused::Incomplete`] for an integer outside `0..=255` or equal to 124, 130, 137 or 143, then
+/// [`Refused::Value`] for a family the dispatch refuses, all before reading `log`. The command's checks
+/// follow; only the lasso's walk over the trace's states returns [`Refused::Key`].
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -220,13 +232,19 @@ pub fn judge(
 ) -> Result<Object, Refused> {
     let constants = dispatch.constants(case).unwrap_or_default();
     let bound = constants.entries().iter().find(|(name, _)| name == "BOUND");
-    let family = dispatch.family_checks(case);
-    let family = family.map(|_| case.fields().family == "session");
-    let (steps, bound) = (
+    let bound = bound.map(|(_, text)| text.as_str());
+    let family = dispatch
+        .family_checks(case)
+        .map(|_| case.fields().family == "session");
+    verdict(
+        case,
+        log,
+        status,
+        family,
         dispatch.replay_steps(case),
-        bound.map(|(_, text)| text.as_str()),
-    );
-    verdict(case, log, status, family, steps, bound, session)
+        bound,
+        session,
+    )
 }
 
 fn verdict(
@@ -256,10 +274,7 @@ fn verdict(
         return Ok(Object::new());
     }
     if let Some(steps) = steps.map_err(value)? {
-        let Some(facts) = replayed(log, passed, &steps)? else {
-            refuse! { Mismatch, f.name, "core replay failed or reported no agreement" }
-        };
-        return Ok(facts);
+        return replayed(&f.name, log, passed, &steps);
     }
     match f.command {
         Command::Tlc | Command::Typecheck => checked(case, log, code, bound),
@@ -272,7 +287,7 @@ fn verdict(
     }
 }
 
-/// `error_word` tests `log` for `\berror\b` under the word boundaries of Python 3.9.
+/// `error_word` tests `log` for `(?i)\berror\b` under the word boundaries of Python 3.9.
 fn error_word(log: &str) -> bool {
     let word = |c: Option<char>| c.is_some_and(python::is_word);
     let edges = |at: regex::Match| {
@@ -289,20 +304,20 @@ fn reported<'l>(pattern: &Regex, log: &'l str, passed: bool) -> Option<regex::Ca
     report.filter(|_| passed && log.contains("test result: ok. 1 passed;"))
 }
 
-fn replayed(log: &str, passed: bool, steps: &[Integer]) -> Result<Option<Object>, Refused> {
+fn replayed(name: &str, log: &str, passed: bool, steps: &[Integer]) -> Facts {
     let Some(report) = reported(&CORE, log, passed) else {
-        return Ok(None);
+        refuse! { Mismatch, name, "core replay failed or reported no agreement" }
     };
     let traces = number(&report[1])?;
     if traces != Integer::from(steps.len()) {
-        return Ok(None);
+        refuse! { Mismatch, name, "core replay failed or reported no agreement" }
     }
     let actions = number(&report[2])?;
     if Integer::sum(steps).as_ref() != Some(&actions) {
-        return Ok(None);
+        refuse! { Mismatch, name, "core replay failed or reported no agreement" }
     }
     let [traces, actions] = [traces, actions].map(Value::Integer);
-    Ok(Some(members([("traces", traces), ("actions", actions)])))
+    Ok(members([("traces", traces), ("actions", actions)]))
 }
 
 fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Facts {
@@ -327,11 +342,8 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
         refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions reaching {reaching}" }
     }
     let [traces, actions, longest] = [traces, actions, longest].map(Value::Integer);
-    let mut facts = members([
-        ("traces", traces),
-        ("actions", actions),
-        ("longest", longest),
-    ]);
+    let mut facts = members([("traces", traces), ("actions", actions)]);
+    facts.insert("longest", longest);
     facts.insert("per_action", Value::Object(per_action));
     Ok(facts)
 }
@@ -359,8 +371,7 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     if *explored != number(SAMPLES)? {
         refuse! { Mismatch, name, "the simulation explored {explored} traces of {SAMPLES}" }
     }
-    let states = Integer::sum([&number(STEPS)?, &Integer::from(1u64)]);
-    if states.is_some_and(|states| shortest < states) {
+    if shortest <= number(STEPS)? {
         refuse! { Mismatch, name, "the shortest trace holds {shortest} states, short of {STEPS} steps" }
     }
     let longest = number(&lengths[1])?;
@@ -421,7 +432,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         refuse! { Mismatch, name, "recipe stopped before its final action" }
     }
     if let Some(want) = f.depth.as_ref().filter(|want| ok && shown != want.as_str()) {
-        refuse! { Mismatch, name, "the search reached depth {shown}, not {}", want.as_str() }
+        refuse! { Mismatch, name, "the search reached depth {shown}, not {}", int(want.as_str())? }
     }
     let counts = Value::Array(counts.into_iter().map(Value::Integer).collect());
     let depth = depth.map_or(Value::Null, Value::Integer);
