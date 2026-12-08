@@ -270,7 +270,7 @@ whose measurement and deadlines pass the rules of the `qualified-envelope`
 tool (a record of the job's domain with every figure a
 positive number below `FIGURE_BOUND` and the peak within its
 memory, and each deadline a positive whole number of minutes at least the
-lane's own factor times the measured seconds), and, for asan, whose
+lane's factor times the measured seconds plus, for the qemu run alone, each namespace member's deadline and drain), and, for asan, whose
 selection report attributes at least one executed test to each module the
 inventory's `asan` entry requires. A qemu
 receipt further needs a measurement taken on the envelope's host machine that

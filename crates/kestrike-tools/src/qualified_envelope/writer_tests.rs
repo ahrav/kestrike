@@ -1408,16 +1408,19 @@ const ENVELOPED_QEMU: [&str; 5] = ["artifact", "host", "inputs", "executable", "
 fn the_verifier_credits_the_fields_the_writer_fills() {
     let source = include_str!("../../../../scripts/verify-receipts.py");
     let table = |name| {
+        let named = source
+            .lines()
+            .filter(|s| s.split(|c: char| !(c.is_alphanumeric() || c == '_')).next() == Some(name));
+        assert_eq!(named.count(), 1, "{name} must have one literal definition");
         let prefix = format!("\n{name} = {{");
-        let mut definitions = source.split(&prefix).skip(1);
-        let (body, _) = definitions.next().unwrap().split_once("\n}").unwrap();
-        assert!(definitions.next().is_none());
+        let (_, definition) = source.split_once(&prefix).expect(name);
+        let (body, _) = definition.split_once("\n}").expect(name);
         let fields = format!("{{{body}\n}}")
             .replace('(', "[")
             .replace(')', "]")
             .replace(": None", ": null");
         let trailing = regex::Regex::new(r",\s*}").unwrap();
-        json::parse_unique(&trailing.replace_all(&fields, "}")).unwrap()
+        json::parse_unique(&trailing.replace_all(&fields, "}")).expect(name)
     };
     let keys = |record: &Value| -> Vec<String> {
         object(record, "field table")
@@ -1431,6 +1434,11 @@ fn the_verifier_credits_the_fields_the_writer_fills() {
     expected.sort_unstable();
     assert_eq!(common, expected);
     let domains = table("ENVELOPED");
+    let mut names = keys(&domains);
+    names.sort_unstable();
+    let mut expected = super::super::DEADLINES.map(|(domain, _)| domain.name());
+    expected.sort_unstable();
+    assert_eq!(names, expected);
     for (domain, fields) in [
         ("asan", ENVELOPED_ASAN.as_slice()),
         ("qemu", ENVELOPED_QEMU.as_slice()),

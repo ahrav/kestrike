@@ -29,6 +29,26 @@ fn line<'a>(content: &'a str, prefix: &str) -> &'a str {
         .unwrap()
 }
 
+fn lineage(record: &str) -> String {
+    let names = [
+        "Source",
+        "Patches",
+        "Build inputs",
+        "Compilers",
+        "Configure",
+        "Archive",
+    ];
+    if record
+        .lines()
+        .filter_map(|s| s.split_once(": "))
+        .any(|(k, _)| names.contains(&k))
+    {
+        kestrike_tools::python::hexdigest(record.as_bytes())
+    } else {
+        "unrecorded".into()
+    }
+}
+
 fn written(cmd: &mut Command) -> Value {
     let run = finished(cmd.spawn().unwrap().into());
     assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""));
@@ -55,10 +75,7 @@ fn budgets(envelope: &Value, measured: &Value, lane: &str, names: [&str; 2]) {
 
 #[test]
 fn the_committed_asan_measurement_supports_the_lane_scripts_deadlines() {
-    let install = top()
-        .join(GEN)
-        .join("installs")
-        .join(format!("{PORTABLE}-asan"));
+    let install = top().join(format!("{GEN}/installs/{PORTABLE}-asan"));
     let record = fs::read_to_string(&install).unwrap();
     let bindings = top()
         .join(GEN)
@@ -74,12 +91,13 @@ fn the_committed_asan_measurement_supports_the_lane_scripts_deadlines() {
         "--compilers=cc",
         "--configure=c",
         "--archives=a",
-        "--lineage=unrecorded",
         "--rustc=rustc",
         "--llvm=llvm",
         "--record",
     ])
     .arg(&install)
+    .arg("--lineage")
+    .arg(lineage(&record))
     .arg("--bindings")
     .arg(bindings)
     .arg("--runtime")
@@ -92,7 +110,24 @@ fn the_committed_asan_measurement_supports_the_lane_scripts_deadlines() {
         value(&fs::read_to_string(top().join("verification/asan/measurement.json")).unwrap());
     assert_eq!(member(&measured, &["cpus"]), &value("4"));
     assert_eq!(member(&measured, &["memory_mib"]), &value("12288"));
-    budgets(&written(&mut cmd), &measured, "ASAN", ["build", "run"]);
+    cmd.env("GITHUB_RUN_ID", "77")
+        .env("GITHUB_RUN_ATTEMPT", "2");
+    let envelope = written(&mut cmd);
+    budgets(&envelope, &measured, "ASAN", ["build", "run"]);
+    for (e, run, attempt) in [
+        (envelope, "77", "2"),
+        (
+            written(
+                cmd.env_remove("GITHUB_RUN_ID")
+                    .env_remove("GITHUB_RUN_ATTEMPT"),
+            ),
+            "local",
+            "local",
+        ),
+    ] {
+        assert_eq!(member(&e, &["run"]), &Value::String(run.into()));
+        assert_eq!(member(&e, &["attempt"]), &Value::String(attempt.into()));
+    }
 }
 
 #[test]
@@ -112,12 +147,11 @@ fn the_committed_qemu_measurement_moves_with_the_pending_job() {
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => panic!("{error}"),
     };
-    assert_eq!(
-        pending
-            .lines()
-            .any(|s| s.trim_start().starts_with("\"qemu\":")),
-        measured.is_none()
-    );
+    let pending = format!("{{{}}}", pending.trim_end().trim_end_matches(','));
+    let Value::Object(jobs) = json::parse_unique(&pending).expect("PENDING_JOBS string map") else {
+        unreachable!()
+    };
+    assert_eq!(jobs.get("qemu").is_some(), measured.is_none());
     let install = top().join(GEN).join("installs").join(PORTABLE);
     let record = fs::read_to_string(&install).unwrap();
     let output = top()
@@ -140,10 +174,11 @@ fn the_committed_qemu_measurement_moves_with_the_pending_job() {
         "qemu",
         "--compilers=cc",
         "--configure=c",
-        "--lineage=unrecorded",
         "--host-kernel=kernel",
-        "--artifact",
     ])
+    .arg("--lineage")
+    .arg(lineage(&record))
+    .arg("--artifact")
     .arg(&artifact);
     for key in ["--inputs", "--executable", "--initrd"] {
         cmd.arg(key).arg(&artifact);
@@ -188,23 +223,16 @@ fn the_committed_qemu_measurement_moves_with_the_pending_job() {
     }
     let envelope = written(&mut cmd);
     budgets(&envelope, &measured, "QEMU", ["handshake", "run"]);
-    assert_eq!(
-        member(&envelope, &["header_digest"]),
-        &Value::String(header.into())
-    );
-    assert_eq!(
-        member(&envelope, &["generator_digest"]),
-        &Value::String(generator.into())
-    );
-    assert_eq!(
-        member(&envelope, &["install"]),
-        &Value::String(
-            install
-                .strip_prefix(top())
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .into()
-        )
-    );
+    let relative = install.strip_prefix(top()).unwrap().to_str().unwrap();
+    for (key, expected) in [
+        ("header_digest", header),
+        ("generator_digest", generator),
+        ("install", relative),
+    ] {
+        assert_eq!(
+            member(&envelope, &[key]),
+            &Value::String(expected.into()),
+            "{key}"
+        );
+    }
 }

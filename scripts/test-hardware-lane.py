@@ -3999,7 +3999,7 @@ class CISelection(unittest.TestCase):
         self.assertEqual(SMOKE_TESTS, ("MappingsFormat", "HostFacts", "ReadinessWait", "StopProof", "ProcessFiles", "CISelection"))
 
     def test_each_hardware_dependency_selects_the_full_suite(self):
-        for path in sorted(HARDWARE_PATHS) + [tree + "src/lib.rs" for tree in HARDWARE_TREES]:
+        for path in sorted(HARDWARE_PATHS | {tree + "src/lib.rs" for tree in HARDWARE_TREES} | {"crates/kestrike-tools/src/tools/qualified_envelope.rs", "crates/kestrike-tools/src/qualified_envelope/writer.rs"}):
             with self.subTest(path=path):
                 head = self.commit(path)
                 self.assertIsNone(self.selection("pull_request", self.base, head))

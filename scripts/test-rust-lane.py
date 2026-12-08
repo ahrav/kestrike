@@ -2414,7 +2414,7 @@ class LaneCancellation(unittest.TestCase):
         ):
             with self.subTest(case=name):
                 if name == "refused envelope" and os.geteuid() == 0:
-                    continue
+                    self.skipTest("root can read the mode-000 runtime archive")
                 shutil.rmtree(self.dir / "evidence", ignore_errors=True)
                 shutil.rmtree(self.dir / "install", ignore_errors=True)
                 shutil.rmtree(self.dir / "sysroot", ignore_errors=True)
@@ -2584,6 +2584,7 @@ class LaneCancellation(unittest.TestCase):
         env = dict(self.env, STUB_LIST=str(self.dir / "stub-list.txt"), STUB_IGNORED=str(self.dir / "stub-ignored.txt"),
                    STUB_BUILD=str(self.dir / "stub-build.txt"), STUB_ENV=str(calls), GITHUB_RUN_ATTEMPT="3", GITHUB_RUN_ID="70",
                    RUNNER_NAME=self.QEMU_MEASURED["host"]["runners"][0] if not measured else self.measured["host"]["runners"][0])
+        subprocess.run(["bash", "scripts/tool.sh", "qualified-envelope", "-h"], cwd=ROOT, env=env, check=True, capture_output=True, timeout=900)
         lane = subprocess.run(["bash", "scripts/rust-lane.sh", "qemu"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
         evidence = self.dir / "evidence"
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", "qemu", "--evidence", str(evidence)],
@@ -3086,8 +3087,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn('\n  LIST=(deadline "${ASAN_LIST_MINUTES}m" ', lane)
         self.assertTrue(lane.endswith('\n  judge "${ASAN_RUN_MINUTES}m" --cfg asan'), lane[-80:])
         self.assertEqual(len(re.findall(r"\bdeadline ", lane)), 4, "the lane's deadlines are its builds' and its listings'")
-        measured = json.loads((ROOT / "verification/asan/measurement.json").read_text())
-        failover = -(-(4 * measured["build_failover_seconds"]) // 60)
+        failover = int(subprocess.run(["bash", "scripts/tool.sh", "qualified-envelope", "minutes", "asan", "build-failover"], cwd=ROOT, capture_output=True, check=True, timeout=900).stdout)
         nested = [minutes["BUILD"]] * 2 + [failover] + [minutes["LIST"]] * 2 + [minutes["RUN"]]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))

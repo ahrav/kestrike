@@ -1158,7 +1158,7 @@ litmus() {
 }
 
 # Deadlines in minutes for the guest's ready handshake and for its run;
-# qualified-envelope refuses either below its factor times the
+# qualified-envelope rounds up after adding the run's unscaled namespace deadlines and drains to the scaled
 # basis verification/qemu/measurement.json records under the runner quota.
 QEMU_HANDSHAKE_MINUTES=5
 QEMU_RUN_MINUTES=15
