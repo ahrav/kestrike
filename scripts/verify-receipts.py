@@ -612,16 +612,32 @@ def judge_call(job, call):
         raise Crash(str(error)) from error
 
 
-def kani_prepare():
-    """Build the tools crate once into a new private directory ahead of the aggregate's first fork, so every start
-    of `judge-kani` in a contained child execs that binary and no child builds."""
+def kani_prepare(seconds):
+    """Build the tools crate once into a new private directory ahead of the first contained judgment of a Kani lane,
+    so every start of `judge-kani` in a contained child execs that binary and no child builds; a caller that has set
+    `KANI_BUILD` starts no build. The build runs in a process group of its own, which receives SIGKILL once `seconds`
+    pass; a build that fails leaves `KANI_BUILD` empty and its reason in `KANI_UNBUILT`."""
+    if KANI_BUILD:
+        return
     directory = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
     atexit.register(shutil.rmtree, directory, True)
-    built = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(directory), "judge-kani", "-h"],
-                           stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    try:
+        built = subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(directory), "judge-kani", "-h"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    except OSError as error:
+        KANI_UNBUILT[:] = [f"the private build of judge-kani cannot start: {error}"]
+        return
+    try:
+        err = built.communicate(timeout=max(seconds, 0))[1]
+    except subprocess.TimeoutExpired:
+        os.killpg(built.pid, signal.SIGKILL)
+        built.communicate()
+        KANI_UNBUILT[:] = [f"the private build of judge-kani ran past the aggregate's {int(seconds)} s left"]
+        return
     binaries = sorted(directory.glob("*/debug/kestrike-tools"))
     if built.returncode or len(binaries) != 1:
-        raise Crash(f"the private build of judge-kani ended with exit {built.returncode}: {built.stderr.decode('utf-8', 'replace')[-2000:]}")
+        KANI_UNBUILT[:] = [f"the private build of judge-kani ended with exit {built.returncode}: {err.decode('utf-8', 'replace')[-2000:]}"]
+        return
     KANI_BUILD[:] = [str(binaries[0]), str(ROOT)]
 
 
@@ -633,7 +649,8 @@ def kani_run(*words):
     process holds that pipe's write end until `communicate` has read both streams to their end."""
     seconds = REJUDGE_SECONDS if CHILD_DEADLINE is None else int(CHILD_DEADLINE - time.monotonic()) - KANI_MARGIN
     if CHILD_DEADLINE is not None and (not KANI_BUILD or seconds < 1):
-        raise Crash(f"judge-kani {' '.join(words)} has {seconds} s and {len(KANI_BUILD) and 'a' or 'no'} private build in a contained child")
+        raise Crash(f"judge-kani {' '.join(words)} has {seconds} s and {len(KANI_BUILD) and 'a' or 'no'} private build in a contained child"
+                    + "".join(f": {reason}" for reason in KANI_UNBUILT))
     command = [*(KANI_BUILD or ["bash", str(ROOT / "scripts/tool.sh")]), "bounded-start", "--seconds", str(seconds),
                "--bytes", str(RESULT_BYTES), "--", "judge-kani", *words]
     read, write = os.pipe()
@@ -674,7 +691,7 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     environment names, a GitHub run and attempt or a host run.
     """
     if job == "kani":
-        derived = json.loads(kani_run("derive", "--evidence", str(evidence), *(["--revision", revision] if revision else []), "--profile", module))
+        derived = json.loads(kani_run("derive", f"--evidence={evidence}", *(["--revision", revision] if revision else []), "--profile", module))
         return derived["receipt"], same_json(derived["report"], read_json(Path(evidence) / "report.json"))
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
     report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
@@ -4159,9 +4176,9 @@ RESULT_BYTES = 64 << 20
 # checkout, the artifact download and the steps after it.
 AGGREGATE_SECONDS = 600
 # The seconds a contained child keeps behind its last start of `judge-kani`, so the tool's own limit ends ahead of
-# the parent's kill of the child; the private build every such start execs, and the contained child's deadline on
-# the monotonic clock, None outside one.
-KANI_MARGIN, KANI_BUILD, CHILD_DEADLINE = 15, [], None
+# the parent's kill of the child; the private build every such start execs, the reason a private build failed, and
+# the contained child's deadline on the monotonic clock, None outside one.
+KANI_MARGIN, KANI_BUILD, KANI_UNBUILT, CHILD_DEADLINE = 15, [], [], None
 
 
 def contained(call, what, seconds=None):
@@ -4281,8 +4298,6 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
-    if lanes.is_dir() and any(path.name.startswith("evidence-kani-") for path in lanes.iterdir()):
-        kani_prepare()
     for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
         left = ends - time.monotonic()
         if left <= 0:
@@ -4310,6 +4325,8 @@ def aggregate(lanes, event, expected, inventory):
                         "reason": f"the artifact {evidence.name} is not of the run and attempt its receipt records"}]
         key = (receipt.get("job"), receipt.get("module"))
         found.setdefault(key, []).append((evidence, receipt, refusals))
+    if any(job == "kani" for job, _ in found):
+        kani_prepare(ends - time.monotonic())
     lanes_out, complete = [], True
     for key in sorted(set(domains) | set(found), key=lambda key: (key[0] or "", key[1] or "")):
         job, module = key
