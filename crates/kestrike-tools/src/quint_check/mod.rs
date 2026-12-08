@@ -20,6 +20,7 @@ mod session_argv;
 mod session_cases;
 mod settings;
 mod settle;
+pub mod tenure;
 mod traces;
 mod watchdog;
 
