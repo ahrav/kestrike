@@ -82,6 +82,7 @@ mod stop;
 mod within;
 
 pub use clock::{Clocks, System};
+pub(crate) use custody::group_census;
 pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict};
 pub use facts::{FactsError, Kernel, device_identities, host_facts, read};
 pub use launch::{RevisionError, git_revision, git_revision_until, mappings_facts};
@@ -93,4 +94,7 @@ pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
 pub use registry::{registry_rows, registry_rows_under};
 pub use reservation::{Reservation, reserve_host};
 pub(crate) use stop::send;
-pub use stop::{Custody, Leader, Marked, StopError, group_alive, group_running, stopped};
+pub use stop::{
+    Custody, Leader, Marked, StopError, dumping, group_alive, group_dumping, group_running,
+    stop_proved, stopped,
+};

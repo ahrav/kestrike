@@ -1,0 +1,210 @@
+//! [`Lane::kill`] sends SIGKILL to a case's group at the role's declared point, behind the host's
+//! kill marker `killed-<episode>.json`, and waits the case's grace for the group to end.
+
+use super::held::{Held, held};
+use super::lane::{Case, Error, Lane, failure};
+use super::supervise::Supervised;
+use crate::hardware_host::{
+    Clocks, Leader, POLL, group_alive, group_census, send, unmark_sentinel, write_custody_marker,
+};
+use crate::host_stop::{Delivered, Record};
+use crate::json::{Integer, Object, Value};
+use crate::python::repr;
+use crate::text::{Text, text};
+
+impl<C: Clocks> Lane<'_, C> {
+    /// `kill` returns the leader's status beside the result of its steps. A leader that ended with an
+    /// empty group makes `kill` return its status before the marker's write. A marker write failure
+    /// or a signal recorded behind the marker's write withholds the kill: `kill` sets the entry's
+    /// `stop` and takes [`Lane::close`], and the status is `None`. Behind the SIGKILL the marker
+    /// stays; `kill` appends the `killed` event, waits `case.grace` for the leader and its group to
+    /// end, relays the case's last observations, and hands a group that still stands to
+    /// [`Lane::leave_killed`].
+    pub(super) fn kill(
+        &mut self,
+        case: &Case,
+        entry: &mut Object,
+        supervised: &mut Supervised,
+        controller: Option<&Text>,
+        seconds: f64,
+    ) -> (Option<i32>, Result<(), Error>) {
+        match self.killed(case, entry, supervised) {
+            Ok(Sent::Status(status)) => (status, Ok(())),
+            Ok(Sent::Left(status)) => {
+                supervised.keep_in_custody();
+                (status, Ok(()))
+            }
+            Ok(Sent::Withheld) => (
+                None,
+                self.close(case, entry, supervised, controller, seconds),
+            ),
+            Err(error) => (None, Err(error)),
+        }
+    }
+
+    fn killed(
+        &mut self,
+        case: &Case,
+        entry: &mut Object,
+        supervised: &Supervised,
+    ) -> Result<Sent, Error> {
+        let child = supervised.child(self.id)?;
+        let pid = child.id();
+        let status = |pid| match held(pid).map_err(Error::Process)? {
+            Held::Ended(status) => Ok(Some(status)),
+            Held::Running => Ok(None),
+            Held::Gone => Err(Error::Process(std::io::Error::from_raw_os_error(
+                libc::ECHILD,
+            ))),
+        };
+        let leader = Leader::new(child).map_err(Error::Custody)?;
+        let alive = |lane: &Self| group_alive(&leader, &lane.proc).map_err(Error::Processes);
+        if let Some(ended) = status(pid)?
+            && !alive(self)?
+        {
+            return Ok(Sent::Status(Some(ended)));
+        }
+        let name = format!("killed-{}", Text::from_os(&self.role.episode));
+        let mut record = Object::new();
+        record.insert("pgid", Value::Null);
+        record.insert("episode", Value::String(Text::from_os(&self.role.episode)));
+        record.insert("profile", Value::String(self.role.profile.clone()));
+        record.insert("role", Value::String(self.role.name.clone()));
+        record.insert("case", Value::String(case.id.clone()));
+        record.insert(
+            "custody",
+            Value::String(Text::from(
+                "the killed owner's host awaits the deployment owner's containment",
+            )),
+        );
+        if let Err(error) = write_custody_marker(&self.directory, &name, &record, &self.boot) {
+            self.fail(text!(
+                &case.id,
+                " was not killed: its kill marker could not be written under ",
+                &self.directory,
+                ": ",
+                &error.sentence()
+            ));
+            let withheld = "kill withheld: its marker could not be written";
+            entry.insert("stop", Value::String(Text::from(withheld)));
+            return Ok(Sent::Withheld);
+        }
+        if let Some(signal) = self.interrupt.recorded() {
+            unmark_sentinel(&self.directory, &name);
+            entry.insert("stop", Value::String(text!("lane signal ", signal)));
+            return Ok(Sent::Withheld);
+        }
+        send(&leader, libc::SIGKILL).map_err(Error::Custody)?;
+        let delivered = Delivered::new();
+        let mut signals = Record::new(&delivered);
+        let mut fields = Object::new();
+        fields.insert("case", Value::String(case.id.clone()));
+        match self
+            .observer
+            .append(&mut self.clocks, &mut signals, "killed", fields)
+        {
+            Ok(event) => entry.insert("killed", event.map_or(Value::Null, Value::Object)),
+            Err(error) if failure(&error) => {
+                let shown = error.to_string();
+                let mut unrecorded = Object::new();
+                unrecorded.insert("unrecorded", Value::String(Text::from(shown.as_str())));
+                entry.insert("killed", Value::Object(unrecorded));
+                self.fail(text!(&case.id, " could not record its kill: ", shown));
+            }
+            Err(error) => return Err(Error::Observer(error)),
+        }
+        let begun = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+        loop {
+            if status(pid)?.is_some() && !alive(self)? {
+                break;
+            }
+            let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+            if std::time::Duration::from_nanos(now.saturating_sub(begun)).as_secs_f64()
+                >= case.grace
+            {
+                break;
+            }
+            self.clocks
+                .sleep(&mut signals, POLL)
+                .map_err(Error::Sleep)?;
+        }
+        let mut relayed = std::mem::take(&mut self.relayed);
+        let relay = self.relay(case, entry, &mut relayed);
+        self.relayed = relayed;
+        match relay {
+            Err(Error::Observer(error)) if failure(&error) => {}
+            other => other?,
+        }
+        let ended = status(pid)?;
+        if ended.is_some() && !alive(self)? {
+            return Ok(Sent::Status(ended));
+        }
+        let behind = text!(
+            &case.grace_shown,
+            " s after the SIGKILL of the role's kill point"
+        );
+        let members = self.members(pid)?;
+        let left = if members.is_empty() {
+            text!(
+                "process group ",
+                pid.to_string(),
+                " not reaped ",
+                behind,
+                ": no member holds memory, and each awaits its parent's wait"
+            )
+        } else {
+            text!(
+                "members ",
+                repr(&Value::Array(members)),
+                " of process group ",
+                pid.to_string(),
+                " alive ",
+                behind,
+                ": the kill has not completed"
+            )
+        };
+        self.leave_killed(entry, pid, &left)?;
+        Ok(Sent::Left(ended))
+    }
+
+    pub(super) fn members(&self, pgid: u32) -> Result<Vec<Value>, Error> {
+        members_of(&self.proc, pgid)
+    }
+
+    /// `leave_killed` records custody of a group that took SIGKILL and still stands: the entry's
+    /// `custody` starts with `unknown: ` followed by `left`, the lane rewrites the group's custody
+    /// marker, and the group joins the lane's held groups for an operator.
+    pub(super) fn leave_killed(
+        &mut self,
+        entry: &mut Object,
+        pgid: u32,
+        left: &Text,
+    ) -> Result<(), Error> {
+        let custody = text!("unknown: ", left, "; the group is left for an operator");
+        entry.insert("custody", Value::String(custody));
+        let _ = self
+            .custody
+            .mark_custody(pgid, entry, None)
+            .map_err(Error::Custody)?;
+        let Some(Value::String(custody)) = entry.get("custody") else {
+            return Err(Error::Entry);
+        };
+        self.held.push((pgid, custody.clone()));
+        Ok(())
+    }
+}
+
+enum Sent {
+    /// `Status` carries the leader's status once the process group has ended.
+    Status(Option<i32>),
+    /// The group still stands behind its SIGKILL and is in the lane's custody.
+    Left(Option<i32>),
+    Withheld,
+}
+
+pub(super) fn members_of(proc: &std::path::Path, pgid: u32) -> Result<Vec<Value>, Error> {
+    let census = group_census(proc, &Integer::from(u64::from(pgid))).map_err(Error::Processes)?;
+    let mut members: Vec<Integer> = census.into_iter().map(|(pid, _)| pid).collect();
+    members.sort();
+    Ok(members.into_iter().map(Value::Integer).collect())
+}

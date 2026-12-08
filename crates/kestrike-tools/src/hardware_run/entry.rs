@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use super::environment::assignments;
 use super::options::{Options, read};
+use super::role::Execution;
 use crate::args::Parsed;
 use crate::environ::Environ;
 use crate::fixtures::close;
@@ -107,18 +108,15 @@ fn receipt(args: &Options, manifest: Text, file: Value) -> Object {
     ])
 }
 
-struct Prepared<'a> {
-    #[cfg_attr(not(test), expect(dead_code))]
-    wait: f64,
-    #[cfg_attr(not(test), expect(dead_code))]
-    environment: Environ,
-    #[cfg_attr(not(test), expect(dead_code))]
-    run: Run<'a>,
-    observer: Observer,
-    #[cfg_attr(not(test), expect(dead_code))]
-    receipt: Object,
-    #[cfg_attr(not(test), expect(dead_code))]
-    manifest: Object,
+pub(super) struct Prepared<'a> {
+    pub(super) wait: f64,
+    pub(super) environment: Environ,
+    pub(super) run: Run<'a>,
+    pub(super) run_artifacts: std::path::PathBuf,
+    pub(super) run_environ: &'a Environ,
+    pub(super) observer: Observer,
+    pub(super) receipt: Object,
+    pub(super) manifest: Object,
 }
 
 #[derive(Debug)]
@@ -221,11 +219,15 @@ fn prepare<'a>(
         }
         None => Value::Null,
     };
-    let run = Run::new(request(args)?, interrupt, ambient);
+    let request = request(args)?;
+    let run_artifacts = request.artifacts.clone();
+    let run = Run::new(request, interrupt, ambient);
     Ok(Prepared {
         wait,
         environment,
         run,
+        run_artifacts,
+        run_environ: ambient,
         observer: observer(args),
         receipt: receipt(args, digest, file),
         manifest: document,
@@ -246,6 +248,33 @@ fn request(args: &Options) -> Result<Request, Failure> {
     })
 }
 
+/// `behind_the_lane` makes SIGTERM and SIGINT record into `interrupt` whatever disposition the
+/// process inherited, refuses a start with SIGCHLD ignored, and marks every descriptor above 2
+/// close-on-exec, so a child closes an inherited sweep reservation at its exec.
+fn behind_the_lane(interrupt: &'static Interrupt) -> Result<(), Text> {
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: `Interrupt::record` runs a lock-free compare-exchange and a lock-free bounded
+        // increment, so the action is async-signal-safe.
+        unsafe { signal_hook::low_level::register(signal, move || interrupt.record(signal)) }
+            .map_err(|error| text!("the signal handlers are not installed: ", error.to_string()))?;
+    }
+    crate::process::refuse_ignored_sigchld().map_err(Text::from)?;
+    const ZERO: libc::c_long = 0;
+    let last = libc::c_long::from(libc::c_int::MAX);
+    let flags = libc::c_long::from(libc::CLOSE_RANGE_CLOEXEC as libc::c_int);
+    // SAFETY: `close_range` reads its three integer arguments and touches no memory; the six
+    // `c_long` words are the number musl's `syscall` reads.
+    let closed = unsafe { libc::syscall(libc::SYS_close_range, 3, last, flags, ZERO, ZERO, ZERO) };
+    if closed == -1 {
+        let error = io::Error::last_os_error();
+        return Err(text!(
+            "the inherited descriptors cannot be marked close-on-exec: ",
+            error.to_string()
+        ));
+    }
+    Ok(())
+}
+
 fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Result<u8> {
     stream.write_all(bytes)?;
     stream.flush()?;
@@ -261,16 +290,19 @@ fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Result<u8> {
 /// with status 2. An encodable refusal then returns 2 on `out`; an unencodable one returns 1 on `err`.
 /// The manifest, role file and existing observer log must fit in memory. The caller trusts their
 /// directories and ignores `SIGXFSZ` for observer writes. The observer timeout bounds the lock wait.
-/// A successful preparation ends with a refusal before the run directory opens.
+/// Behind a successful preparation `run` records SIGTERM and SIGINT into its interrupt, refuses an
+/// ignored SIGCHLD, marks each inherited descriptor above 2 close-on-exec, and runs the role with the
+/// rows `registry` returns for the manifest's `profiles`; an `Err` of `registry` is the role's first
+/// failure with code 2.
 ///
 /// # Errors
 ///
 /// Returns a failed write or flush of either output stream.
-pub fn run<E>(
+pub fn run<E: std::fmt::Display>(
     top: &Path,
     arguments: &[OsString],
-    _host: &RoleHost<'_>,
-    _registry: impl FnOnce(&Value) -> Result<(), E>,
+    host: &RoleHost<'_>,
+    registry: impl FnOnce(&Value) -> Result<Object, E>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> io::Result<u8> {
@@ -281,17 +313,34 @@ pub fn run<E>(
         Parsed::Refused { code, text } => return written(err, text.as_bytes(), code),
     };
     let ambient = OnceCell::new();
-    let interrupt = Interrupt::new();
-    let (observer, reason) = match prepare(&args, &interrupt, &ambient) {
-        Ok(lane) => (
-            lane.observer,
-            Text::from("this library does not run a role past its lane yet"),
-        ),
-        Err(Failure::Refused(reason)) => (observer(&args), reason),
+    let interrupt: &'static Interrupt = Box::leak(Box::new(Interrupt::new()));
+    let reason = match prepare(&args, interrupt, &ambient) {
+        Ok(prepared) => match behind_the_lane(interrupt) {
+            Ok(()) => {
+                let mut execution = Execution::new(&args, host, prepared, interrupt);
+                let profiles = execution
+                    .prepared
+                    .manifest
+                    .get("profiles")
+                    .expect("checked profiles")
+                    .clone();
+                let ended = match registry(&profiles) {
+                    Ok(rows) => {
+                        execution.rows = rows;
+                        execution.execute()
+                    }
+                    Err(error) => Err(execution.faulted(Text::from(error.to_string())).into()),
+                };
+                return execution.finish(ended, out, err);
+            }
+            Err(reason) => reason,
+        },
+        Err(Failure::Refused(reason)) => reason,
         Err(Failure::ResolutionFault(reason)) => {
             return written(err, format!("hardware-lane: {reason}\n").as_bytes(), 1);
         }
     };
+    let observer = observer(&args);
     let status = fields([("status", Value::Integer(u64::from(REJECTED).into()))]);
     let _ = observer.append(
         &mut System,

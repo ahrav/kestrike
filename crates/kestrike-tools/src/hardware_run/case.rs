@@ -1,0 +1,556 @@
+//! [`Execution::run_case`] runs one case of a role: its two listings, the checks of its inputs and
+//! its predecessor's readiness, its start under supervision, its end, and the verdicts that decide
+//! whether the case fails the role.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use super::entry::object;
+use super::lane::Case;
+use super::role::{Execution, Halt};
+use crate::environ::Environ;
+use crate::hardware_host::{self as hh, read};
+use crate::hardware_lane::{self as hl, CHANNEL, MAPPINGS_FORMAT, PATH_INPUTS};
+use crate::host_stop::{Delivered, Record};
+use crate::json::{Integer, Object, Value};
+use crate::python::{repr, truthy};
+use crate::selector::parse_summaries;
+use crate::test_run::{Supervised, supervise};
+use crate::text::{Text, text};
+
+fn string(value: &Value) -> Text {
+    match value {
+        Value::String(text) => text.clone(),
+        _ => Text::new(),
+    }
+}
+
+fn names(values: &[Text]) -> Value {
+    Value::Array(values.iter().cloned().map(Value::String).collect())
+}
+
+pub(super) fn integer(value: i64) -> Value {
+    let digits = value.unsigned_abs().to_string();
+    Value::Integer(Integer::from_digits(value < 0, &digits).expect("decimal digits"))
+}
+
+impl Execution<'_> {
+    pub(super) fn run_case(&mut self, executable: &Path, case: &Object) -> Result<(), Halt> {
+        let id = string(case.get("id").expect("checked id"));
+        let mut entry = Object::new();
+        entry.insert("id", Value::String(id.clone()));
+        for key in ["expected", "restoration"] {
+            entry.insert(key, case.get(key).cloned().unwrap_or(Value::Null));
+        }
+        let ran = self.case_body(executable, case, &id, &mut entry);
+        if let Some(Value::Array(cases)) = self.section().get_mut("cases") {
+            cases.push(Value::Object(entry));
+        }
+        ran
+    }
+
+    fn case_body(
+        &mut self,
+        executable: &Path,
+        case: &Object,
+        id: &Text,
+        entry: &mut Object,
+    ) -> Result<(), Halt> {
+        let cause = match self.rows.get_text(id) {
+            Some(Value::Object(row)) => row.get("cause").cloned().unwrap_or(Value::Null),
+            _ => return Err(self.faulted(text!("KeyError: ", id.repr()))),
+        };
+        entry.insert("registry_cause", cause);
+        let stem = hl::artifact_name(id);
+        let dir = self
+            .prepared
+            .run
+            .dir()
+            .expect("the run directory stands behind the build")
+            .to_owned();
+        let package_root = self
+            .prepared
+            .run
+            .package_root()
+            .and_then(Text::to_os)
+            .map(PathBuf::from);
+        let expected = case.get("expected").cloned().unwrap_or(Value::Null);
+        let mut counts = Vec::new();
+        for (name, flag) in [("listed", None), ("ignored", Some("--ignored"))] {
+            let out = dir.join(format!("{stem}.{name}"));
+            let err = dir.join(format!("{stem}.{name}.stderr"));
+            let mut argv: Vec<OsString> =
+                vec![executable.into(), "--list".into(), "--exact".into()];
+            argv.extend(flag.map(OsString::from));
+            argv.push(id.to_os().unwrap_or_default());
+            let status = match supervise(
+                self.interrupt,
+                &argv,
+                &out,
+                &err,
+                package_root.as_deref(),
+                self.prepared.run_environ,
+            ) {
+                Ok(Supervised::Exited(status)) => status,
+                Ok(Supervised::Unstarted(error)) => {
+                    let reason =
+                        text!("the listing of ", id, " did not start: ", error.to_string());
+                    return Err(self.faulted(reason));
+                }
+                Err(stop) => return Err(self.halted(stop)),
+            };
+            let wanted = text!(id, ": test");
+            let listed = if status == 0 {
+                let lines = read(&out).unwrap_or_default();
+                let count = lines
+                    .splitlines()
+                    .iter()
+                    .filter(|line| **line == wanted)
+                    .count();
+                i64::try_from(count).unwrap_or(i64::MAX)
+            } else {
+                -1
+            };
+            entry.insert(name, integer(listed));
+            counts.push(integer(listed));
+        }
+        if counts
+            .iter()
+            .any(|count| !crate::python::equal(count, &expected))
+        {
+            self.fail(text!(
+                id,
+                " listed ",
+                repr(&counts[0]),
+                " and ignored ",
+                repr(&counts[1]),
+                ", declared ",
+                repr(&expected)
+            ));
+            return Ok(());
+        }
+        let inputs: Vec<Text> = match case.get("inputs") {
+            Some(Value::Array(names)) => names.iter().map(string).collect(),
+            _ => Vec::new(),
+        };
+        let value_of = |environment: &Environ, name: &Text| {
+            name.to_str()
+                .and_then(|name| crate::environ::get(environment, name))
+                .map(|value| Text::from_os(value))
+        };
+        let environment = self.prepared.environment.clone();
+        let missing: Vec<Text> = inputs
+            .iter()
+            .filter(|name| {
+                value_of(&environment, name).is_none() && !CHANNEL.iter().any(|c| **name == *c)
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            self.fail(text!(id, " lacks inputs ", repr(&names(&missing))));
+            return Ok(());
+        }
+        if let Some(Value::String(evidence)) = self.profile().get("evidence").cloned()
+            && !evidence.is_empty()
+        {
+            let path =
+                value_of(&environment, &evidence).unwrap_or_else(|| Text::from("/nonexistent"));
+            let opened = path.to_os().map(PathBuf::from).and_then(|path| {
+                File::open(&path)
+                    .ok()
+                    .filter(|file| file.metadata().is_ok_and(|status| status.is_file()))
+            });
+            let Some(mut file) = opened else {
+                let unrun = text!("no abrupt-death evidence named by ", &evidence);
+                entry.insert("unrun", Value::String(unrun.clone()));
+                self.fail(text!(id, " unrun: ", unrun));
+                return Ok(());
+            };
+            let mut bytes = Vec::new();
+            if let Err(error) = std::io::Read::read_to_end(&mut file, &mut bytes) {
+                return Err(self.faulted(Text::from(error.to_string())));
+            }
+            let digest = crate::python::hexdigest(&bytes);
+            let mut named = Object::new();
+            named.insert("path", Value::String(path));
+            named.insert("sha256", Value::String(Text::from(digest)));
+            entry.insert("evidence", Value::Object(named));
+        }
+        let channel = inputs.iter().any(|name| *name == CHANNEL[0]);
+        if channel && self.args.controller.as_ref().is_none_or(Text::is_empty) {
+            let unrun = Text::from(
+                "no containment controller to fence the endpoint and contain the device and host",
+            );
+            entry.insert("unrun", Value::String(unrun.clone()));
+            self.fail(text!(id, " unrun: ", unrun));
+            return Ok(());
+        }
+        for name in PATH_INPUTS {
+            if inputs.iter().any(|input| *input == name) {
+                let value = value_of(&environment, &Text::from(name)).unwrap_or_default();
+                if !value.as_bytes().starts_with(b"/") {
+                    self.fail(text!(
+                        id,
+                        " names a relative ",
+                        name,
+                        " ",
+                        value.repr(),
+                        "; the lane takes an absolute path"
+                    ));
+                    return Ok(());
+                }
+            }
+        }
+        let role = self.role().clone();
+        let mut declared: Vec<Text> = inputs.clone();
+        if let Some(Value::Object(env)) = role.get("env") {
+            declared.extend(env.iter().map(|(name, _)| name.clone()));
+        }
+        declared.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+        declared.dedup();
+        let mut given = Object::new();
+        for name in &declared {
+            if let Some(value) = value_of(&environment, name) {
+                given.insert(name.clone(), Value::String(value));
+            }
+        }
+        entry.insert("inputs", Value::Object(given.clone()));
+        let path = match hl::mappings_path(&given) {
+            Ok(path) => path,
+            Err(fault) => return Err(self.faulted(fault)),
+        };
+        let facts = match &path {
+            Value::String(path) => path.to_os().and_then(|path| hh::mappings_facts(&path)),
+            _ => None,
+        };
+        entry.insert("mappings", facts.map_or(Value::Null, Value::Object));
+        let names_path = PATH_INPUTS
+            .iter()
+            .any(|name| inputs.iter().any(|input| *input == *name));
+        if names_path {
+            match hl::mappings_identity(entry) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.fail(text!(
+                        id,
+                        " names no readable mappings file of format ",
+                        MAPPINGS_FORMAT,
+                        " at ",
+                        repr(&path)
+                    ));
+                    return Ok(());
+                }
+                Err(fault) => return Err(self.faulted(fault)),
+            }
+            let platform = match self.section().get("platform") {
+                Some(Value::Object(platform)) => platform.clone(),
+                _ => Object::new(),
+            };
+            let name = self.args.platform.clone().unwrap_or_default();
+            match hl::function_gap(&name, &platform, entry) {
+                Ok(None) => {}
+                Ok(Some(gap)) => {
+                    self.fail(text!(id, " ", gap));
+                    return Ok(());
+                }
+                Err(fault) => return Err(self.faulted(fault)),
+            }
+        }
+        let differing = match hl::declared_inputs_differ(&role, &Value::Object(given.clone())) {
+            Ok(differing) => differing,
+            Err(fault) => return Err(self.faulted(fault)),
+        };
+        if !differing.is_empty() {
+            let env = role.get("env").cloned().unwrap_or(Value::Null);
+            self.fail(text!(
+                id,
+                " inputs ",
+                repr(&Value::Object(differing)),
+                " differ from the role's declared ",
+                repr(&env)
+            ));
+            return Ok(());
+        }
+        let checked = match Case::new(case) {
+            Ok(checked) => checked,
+            Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
+        };
+        if let Some(Value::String(after)) = role.get("after") {
+            let wait = std::time::Duration::from_secs_f64(self.prepared.wait);
+            let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
+            let ack = match lane.wait_after(&checked, wait) {
+                Ok(ack) => ack,
+                Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
+            };
+            entry.insert("ack", ack.clone().map_or(Value::Null, Value::Object));
+            if ack.is_none() {
+                self.fail(text!(
+                    id,
+                    " started without the ",
+                    after,
+                    " role's readiness"
+                ));
+                return Ok(());
+            }
+        }
+        let mut env: Environ = environment
+            .iter()
+            .filter(|(name, _)| {
+                name != "RUNNER_TRACKING_ID" && !name.as_bytes().starts_with(b"KESTRIKE_")
+            })
+            .cloned()
+            .collect();
+        for (name, value) in given.iter() {
+            if let (Some(name), Some(value)) = (name.to_str(), value_text(value).to_os()) {
+                crate::environ::set(&mut env, name, value);
+            }
+        }
+        crate::environ::set(&mut env, "KESTRIKE_EPISODE", self.args.episode.clone());
+        let arguments = match hl::case_arguments(case) {
+            Ok(arguments) => arguments,
+            Err(fault) => return Err(self.faulted(fault)),
+        };
+        let mut command = vec![Value::String(Text::from_os(executable.as_os_str()))];
+        command.extend(arguments);
+        entry.insert("command", Value::Array(command.clone()));
+        let argv: Vec<OsString> = command
+            .iter()
+            .map(|word| value_text(word).to_os().unwrap_or_default())
+            .collect();
+        let stdout = dir.join(format!("{stem}.stdout"));
+        let stderr = dir.join(format!("{stem}.stderr"));
+        if let Some(signal) = self.terminated() {
+            self.fail(text!(
+                "interrupted by signal ",
+                signal,
+                " before ",
+                id,
+                " started"
+            ));
+            return Ok(());
+        }
+        let opened = if channel {
+            match self.open_channel(
+                &checked, &dir, &stem, &mut given, &mut env, &stdout, &stderr,
+            ) {
+                Ok(opened) => Some(opened),
+                Err(error) => {
+                    let reason = text!(
+                        "the containment channel of ",
+                        id,
+                        " cannot be made: ",
+                        error.to_string()
+                    );
+                    return Err(self.faulted(reason));
+                }
+            }
+        } else {
+            None
+        };
+        if opened.is_some() {
+            entry.insert("inputs", Value::Object(given.clone()));
+        }
+        let started = self.supervised_case(
+            &checked,
+            entry,
+            &argv,
+            &env,
+            package_root.as_deref(),
+            &stdout,
+            &stderr,
+        );
+        if matches!(started, Ok(Some(_))) {
+            let after_facts = match hl::mappings_path(&given) {
+                Ok(Value::String(path)) => path.to_os().and_then(|path| hh::mappings_facts(&path)),
+                _ => None,
+            };
+            entry.insert(
+                "mappings_after",
+                after_facts
+                    .and_then(|facts| facts.get("sha256").cloned())
+                    .unwrap_or(Value::Null),
+            );
+        }
+        if let Some(opened) = opened {
+            let exchanges = self.close_channel(opened);
+            entry.insert("channel", Value::Array(exchanges));
+        }
+        match started? {
+            None => Ok(()),
+            Some(status) => self.after_case(case, id, entry, status, &stdout, &stderr, channel),
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn after_case(
+        &mut self,
+        case: &Object,
+        id: &Text,
+        entry: &mut Object,
+        status: Option<i32>,
+        stdout: &Path,
+        stderr: &Path,
+        channel: bool,
+    ) -> Result<(), Halt> {
+        let status_value = status.map_or(Value::Null, |status| integer(i64::from(status)));
+        entry.insert("exit", status_value.clone());
+        let mut fields = Object::new();
+        fields.insert("case", Value::String(id.clone()));
+        fields.insert("status", status_value);
+        let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
+        let delivered = Delivered::new();
+        let appended = lane.observer.append(
+            &mut lane.clocks,
+            &mut Record::new(&delivered),
+            "exit",
+            fields,
+        );
+        match appended {
+            Ok(event) => entry.insert("end", event.map_or(Value::Null, Value::Object)),
+            Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
+        }
+        let mut output = read(stdout).unwrap_or_default();
+        output.push_str("\n");
+        output.push_text(&read(stderr).unwrap_or_default());
+        let prefix = Text::from("test result:");
+        let summary: Vec<Text> = output
+            .splitlines()
+            .into_iter()
+            .filter(|line| line.starts_with(&prefix))
+            .collect();
+        entry.insert("summary", names(&summary));
+        let parsed = parse_summaries(&Text::join("\n", &summary)).unwrap_or_default();
+        let counts = match parsed.as_slice() {
+            [(_, only)] if only.lines() == 1 => Some(only),
+            _ => None,
+        };
+        let executed = counts.and_then(|counts| Integer::sum([counts.passed(), counts.failed()]));
+        entry.insert(
+            "executed",
+            match (counts, executed) {
+                (None, _) => Value::Null,
+                (Some(_), Some(sum)) => Value::Integer(sum),
+                (Some(_), None) => Value::Null,
+            },
+        );
+        let witnesses: Vec<Text> = match case.get("witnesses") {
+            Some(Value::Array(witnesses)) => witnesses.iter().map(string).collect(),
+            _ => Vec::new(),
+        };
+        let mut witness_counts = Object::new();
+        let mut missing = Vec::new();
+        for witness in &witnesses {
+            let seen = count(&output, witness);
+            if seen == 0 {
+                missing.push(witness.clone());
+            }
+            witness_counts.insert(
+                witness.clone(),
+                integer(i64::try_from(seen).unwrap_or(i64::MAX)),
+            );
+        }
+        entry.insert("witness_counts", Value::Object(witness_counts));
+        entry.insert("missing_witnesses", names(&missing));
+        let role = self.role().clone();
+        let closed = match role.get("closing") {
+            Some(Value::String(closing)) if !closing.is_empty() && output.contains(closing) => {
+                Value::String(closing.clone())
+            }
+            _ => Value::Null,
+        };
+        entry.insert("closed", closed.clone());
+        if role.get("kill").is_some() {
+            if entry.get("custody").is_some() && entry.get("killed").is_some() {
+                self.fail(text!(id, "'s process group outlived its scheduled SIGKILL"));
+            } else if entry.get("killed").is_none() || status != Some(-libc::SIGKILL) {
+                let shown = status.map_or_else(|| "None".to_owned(), |status| status.to_string());
+                self.fail(text!(
+                    id,
+                    " was not killed at its declared point; exit ",
+                    shown
+                ));
+            } else if !missing.is_empty() {
+                self.fail(text!(id, " lacks witnesses ", repr(&names(&missing))));
+            }
+            return Ok(());
+        }
+        let Some(status) = status else {
+            let stop = entry.get("stop").map(string).unwrap_or_default();
+            self.fail(text!(id, " stopped by ", stop, "; its output is cut off"));
+            return Ok(());
+        };
+        if truthy(&closed) {
+            self.fail(text!(
+                id,
+                " closed on a SIGTERM the lane did not send; its run was cut short"
+            ));
+            return Ok(());
+        }
+        let expected = case.get("expected").cloned().unwrap_or(Value::Null);
+        let passing = counts.is_some_and(|counts| {
+            counts.failed().to_string() == "0"
+                && crate::python::equal(&Value::Integer(counts.passed().clone()), &expected)
+        });
+        if status != 0 || !passing {
+            self.fail(text!(
+                id,
+                " exited ",
+                status,
+                " with ",
+                repr(&names(&summary))
+            ));
+            return Ok(());
+        }
+        if entry.get("descendants").is_some() {
+            self.fail(text!(id, " left descendants running"));
+            return Ok(());
+        }
+        if !missing.is_empty() {
+            self.fail(text!(id, " lacks witnesses ", repr(&names(&missing))));
+            return Ok(());
+        }
+        if channel {
+            let exchanges = match entry.get("channel") {
+                Some(Value::Array(exchanges)) => exchanges.clone(),
+                _ => Vec::new(),
+            };
+            let one = exchanges.len() == 1
+                && exchanges.iter().all(|exchange| {
+                    let exchange = object(exchange);
+                    matches!(exchange.get("acknowledged"), Some(Value::Bool(true)))
+                        && matches!(exchange.get("census"), Some(Value::Array(census)) if !census.is_empty())
+                });
+            if !one {
+                self.fail(text!(
+                    id,
+                    " made ",
+                    exchanges.len(),
+                    " containment exchanges, not one acknowledged with a census"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn value_text(value: &Value) -> Text {
+    string(value)
+}
+
+fn count(text: &Text, needle: &Text) -> usize {
+    if needle.is_empty() {
+        return text.code_points().count() + 1;
+    }
+    let (haystack, needle) = (text.as_bytes(), needle.as_bytes());
+    let (mut seen, mut at) = (0, 0);
+    while let Some(found) = haystack[at..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+    {
+        seen += 1;
+        at += found + needle.len();
+    }
+    seen
+}

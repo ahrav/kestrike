@@ -1,0 +1,114 @@
+use super::lane::{Case, Error};
+use super::role::{Execution, Halt};
+use super::supervise::{Ended, Start};
+use crate::environ::Environ;
+use crate::hardware_host::unmark_custody;
+use crate::host_stop::{Delivered, Record};
+use crate::json::{Object, Value};
+use crate::test_run::Stop;
+use crate::text::{Text, text};
+use std::ffi::OsString;
+use std::path::Path;
+
+impl Execution<'_> {
+    /// `supervised_case` returns `Ok(None)` if it reads a recorded signal after appending `start`
+    /// and before calling `lane.supervise`. An append failure or a supervision refusal returns `Err`.
+    /// For a started case, `Ok(Some(status))` carries the exit code or negated signal of an exit,
+    /// `None` for a close, and the leader's status behind a kill.
+    #[expect(clippy::too_many_arguments)]
+    pub(super) fn supervised_case(
+        &mut self,
+        case: &Case,
+        entry: &mut Object,
+        argv: &[OsString],
+        environ: &Environ,
+        cwd: Option<&Path>,
+        stdout: &Path,
+        stderr: &Path,
+    ) -> Result<Option<Option<i32>>, Halt> {
+        let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
+        let mut fields = Object::new();
+        fields.insert("case", Value::String(case.id.clone()));
+        let delivered = Delivered::new();
+        let appended = lane.observer.append(
+            &mut lane.clocks,
+            &mut Record::new(&delivered),
+            "start",
+            fields,
+        );
+        match appended {
+            Ok(event) => entry.insert("start", event.map_or(Value::Null, Value::Object)),
+            Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
+        }
+        if let Some(signal) = self.terminated() {
+            self.fail(text!(
+                "interrupted by signal ",
+                signal,
+                " before ",
+                &case.id,
+                " started"
+            ));
+            return Ok(None);
+        }
+        let start = Start {
+            argv,
+            environ,
+            cwd,
+            stdout,
+            stderr,
+        };
+        let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
+        let mut supervised = match lane.supervise(case, entry, &start) {
+            Ok(supervised) => supervised,
+            Err(Error::Refused { code, reason }) => {
+                return Err(self.halted(Stop::Refused { code, reason }));
+            }
+            Err(Error::Start(stop)) => return Err(self.halted(stop)),
+            Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
+        };
+        let controller = self.args.controller.clone();
+        let seconds = self.args.controller_seconds;
+        let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
+        let (mut status, acted) = match supervised.ended() {
+            Ok(Ended::Exited {
+                status,
+                descendants,
+            }) => {
+                let status = *status;
+                let acted = if *descendants {
+                    lane.contain_or_hold(case, entry, &supervised, controller.as_ref(), seconds)
+                } else {
+                    Ok(())
+                };
+                (Some(status), acted)
+            }
+            Ok(Ended::Stopped(_)) => (
+                None,
+                lane.close(case, entry, &supervised, controller.as_ref(), seconds),
+            ),
+            Ok(Ended::Kill) => {
+                lane.kill(case, entry, &mut supervised, controller.as_ref(), seconds)
+            }
+            Ok(Ended::Dumped(_)) => (None, Ok(())),
+            Err(error) => (None, Err(Error::Panicked(Text::from(error.to_string())))),
+        };
+        let ended = lane.end(&mut supervised, entry);
+        let reaped = supervised.reaped();
+        if matches!(supervised.ended(), Ok(Ended::Kill)) && status.is_some() {
+            status = reaped.or(status);
+        }
+        if entry.get("stop").is_some()
+            && let Some(reaped) = reaped
+        {
+            entry.insert("reaped", super::case::integer(i64::from(reaped)));
+        }
+        let pid = supervised.pid();
+        if ended.is_ok() && lane.held().iter().all(|(group, _)| *group != pid) {
+            unmark_custody(&lane.directory, pid);
+        }
+        if let Err(error) = acted.and(ended) {
+            return Err(self.faulted(Text::from(error.to_string())));
+        }
+        Ok(Some(status))
+    }
+}

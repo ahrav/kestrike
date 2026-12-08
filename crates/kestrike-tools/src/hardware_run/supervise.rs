@@ -20,7 +20,8 @@ use super::held::{Held, held};
 use super::lane::{Case, Error, Lane, failure};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, group_alive, read, unmark_sentinel, write_custody_marker,
+    Clocks, Leader, Marked, POLL, dumping, group_alive, read, send, unmark_sentinel,
+    write_custody_marker,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -52,6 +53,10 @@ pub enum Ended {
     Stopped(Text),
     /// The role reached its kill point after becoming ready.
     Kill,
+    /// At a deadline, lane signal or kill point, `watch` sends SIGSTOP if the kernel dumps the
+    /// leader's core, and returns `Dumped` with the entry's `stop` if the leader still runs
+    /// `case.grace` behind that stop.
+    Dumped(Text),
 }
 
 /// `Supervised` holds the leader unreaped for [`Lane::end`]. Dropping it before [`Lane::end`] leaves
@@ -63,6 +68,7 @@ pub struct Supervised {
     case_id: Text,
     // The caller holds the exclusive lane borrow across the claim, so relaxed ordering suffices.
     close_started: AtomicBool,
+    left_killed: AtomicBool,
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
@@ -108,6 +114,20 @@ impl Supervised {
 
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    pub fn reaped(&mut self) -> Option<i32> {
+        if self.ending != Ending::Passed
+            || self.in_custody
+            || self.left_killed.load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        self.child.try_wait().ok().flatten().map(python::returncode)
+    }
+
+    pub(super) fn keep_in_custody(&self) {
+        self.left_killed.store(true, Ordering::Relaxed);
     }
 
     /// Why the case ended, or the error that left it to the ending step.
@@ -216,6 +236,7 @@ impl<C: Clocks> Lane<'_, C> {
             child,
             case_id: case.id.clone(),
             close_started: AtomicBool::new(false),
+            left_killed: AtomicBool::new(false),
             started,
             ended,
             ending: Ending::Open,
@@ -296,6 +317,20 @@ impl<C: Clocks> Lane<'_, C> {
         started: u64,
     ) -> Result<Ended, Error> {
         let mut relayed = streams(start);
+        let watched = self.watched(case, entry, child, start, started, &mut relayed);
+        self.relayed = relayed;
+        watched
+    }
+
+    fn watched(
+        &mut self,
+        case: &Case,
+        entry: &mut Object,
+        child: &Child,
+        start: &Start<'_>,
+        started: u64,
+        relayed: &mut [(PathBuf, u64)],
+    ) -> Result<Ended, Error> {
         let mut ready_at = None;
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
@@ -304,7 +339,7 @@ impl<C: Clocks> Lane<'_, C> {
                 Held::Running => {}
                 Held::Ended(status) => {
                     self.note_ready(case, entry, start, &mut ready_at)?;
-                    self.note_observations(case, entry, &mut relayed)?;
+                    self.note_observations(case, entry, relayed)?;
                     let descendants = self.survivors(child, entry)?;
                     return Ok(Ended::Exited {
                         status,
@@ -317,28 +352,78 @@ impl<C: Clocks> Lane<'_, C> {
             }
             let failed = match self.note_ready(case, entry, start, &mut ready_at)? {
                 Some(reason) => Some(reason),
-                None => self.note_observations(case, entry, &mut relayed)?,
+                None => self.note_observations(case, entry, relayed)?,
             };
             if let Some(reason) = failed {
                 return Ok(Ended::Stopped(reason));
             }
             let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
-            let reason = if seconds(now, started) > case.deadline {
+            let late = seconds(now, started) > case.deadline;
+            let signal = self.interrupt.recorded();
+            let due = match (self.role.kill, ready_at) {
+                (Some(kill), Some(ready_at)) => seconds(now, ready_at) >= kill,
+                _ => false,
+            };
+            if (late || signal.is_some() || due)
+                && let Some(died) = dumping(child.id(), &self.proc).map_err(Error::Processes)?
+            {
+                // The kernel drops SIGSTOP for the leader it dumps and stops each other member, so
+                // the leader's wait status keeps the signal the case died by.
+                let leader = Leader::new(child).map_err(Error::Custody)?;
+                send(&leader, libc::SIGSTOP).map_err(Error::Custody)?;
+                let begun = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+                loop {
+                    match held(child.id()).map_err(Error::Process)? {
+                        Held::Ended(status) => {
+                            self.note_ready(case, entry, start, &mut ready_at)?;
+                            self.note_observations(case, entry, relayed)?;
+                            let descendants = self.survivors(child, entry)?;
+                            return Ok(Ended::Exited {
+                                status,
+                                descendants,
+                            });
+                        }
+                        Held::Gone => {
+                            return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
+                        }
+                        Held::Running => {}
+                    }
+                    let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+                    if seconds(now, begun) >= case.grace {
+                        break;
+                    }
+                    self.clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
+                }
+                let died = if died == 0 {
+                    "a core-dumping signal".to_owned()
+                } else {
+                    format!("signal {died}")
+                };
+                let stop = text!(
+                    died,
+                    "; the kernel still dumped the case's core after its grace of ",
+                    &case.grace_shown,
+                    " s"
+                );
+                entry.insert("stop", Value::String(stop.clone()));
+                return Ok(Ended::Dumped(stop));
+            }
+            let reason = if late {
                 Some(Text::from("deadline"))
             } else {
-                self.interrupt
-                    .recorded()
-                    .map(|signal| text!("lane signal ", signal))
+                signal.map(|signal| text!("lane signal ", signal))
             };
             if let Some(reason) = reason {
                 entry.insert("stop", Value::String(reason.clone()));
+                // A readiness line the case wrote ahead of the deadline or the signal proves its
+                // close handler, so the close judges by a read made behind them.
+                if let Some(failed) = self.note_ready(case, entry, start, &mut ready_at)? {
+                    return Ok(Ended::Stopped(failed));
+                }
                 return Ok(Ended::Stopped(reason));
             }
-            if let (Some(kill), Some(ready_at)) = (self.role.kill, ready_at) {
-                let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
-                if seconds(now, ready_at) >= kill {
-                    return Ok(Ended::Kill);
-                }
+            if due {
+                return Ok(Ended::Kill);
             }
             self.clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
         }
@@ -485,7 +570,7 @@ impl<C: Clocks> Lane<'_, C> {
             let elapsed = Value::Float(seconds(*now, started));
             entry.insert("seconds", python::round(&elapsed, 3).unwrap_or(elapsed));
         }
-        let ended = if supervised.in_custody {
+        let ended = if supervised.in_custody || supervised.left_killed.load(Ordering::Relaxed) {
             Ok(())
         } else {
             match held(pid) {

@@ -3,7 +3,9 @@
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::held::{Held, held};
@@ -16,6 +18,60 @@ use crate::text::Text;
 
 const REAP: Duration = Duration::from_secs(10);
 const PIPE_READ_BYTES: usize = 32_768;
+
+#[derive(Debug, Default)]
+pub(super) struct Gate {
+    pub(super) closing: Mutex<bool>,
+}
+
+#[derive(Clone, Debug)]
+#[expect(dead_code)]
+pub(super) struct Marks {
+    pub(super) directory: PathBuf,
+    pub(super) boot: PathBuf,
+    pub(super) episode: Text,
+    pub(super) profile: Text,
+    pub(super) role: Text,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Left {
+    pub(super) custody: Text,
+    pub(super) failure: Option<Text>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Asked {
+    pub(super) code: Option<i32>,
+    pub(super) out: String,
+    pub(super) left: Option<Left>,
+}
+
+pub(super) fn ask_marked(
+    controller: Text,
+    seconds: f64,
+    verb: Text,
+    request: Object,
+    marks: &Marks,
+    gate: Option<&Gate>,
+) -> Asked {
+    let _ = marks;
+    if let Some(gate) = gate
+        && *gate.closing.lock().unwrap_or_else(PoisonError::into_inner)
+    {
+        return Asked {
+            code: None,
+            out: "not relayed: the lane had begun to close the case".to_owned(),
+            left: None,
+        };
+    }
+    let (code, out) = ask(controller, seconds, verb, request);
+    Asked {
+        code,
+        out,
+        left: None,
+    }
+}
 
 /// `ask` splits `controller` and runs the command in a new session with `verb` and the JSON
 /// request as trailing arguments. The caller supplies a request within the JSON nesting limit

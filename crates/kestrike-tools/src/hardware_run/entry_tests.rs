@@ -179,7 +179,7 @@ impl Place {
                 &top(),
                 args,
                 &host,
-                |_| -> Result<(), ()> { panic!("preflight called the registry") },
+                |_| -> Result<Object, String> { panic!("preflight called the registry") },
                 out,
                 err,
             )

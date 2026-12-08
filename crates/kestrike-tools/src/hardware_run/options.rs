@@ -57,7 +57,6 @@ const OPTIONS: &[Opt] = &[
 pub(super) struct Options {
     pub manifest: PathBuf,
     pub artifacts: PathBuf,
-    #[cfg_attr(not(test), expect(dead_code))]
     pub custody: PathBuf,
     pub cargo: OsString,
     pub platform: Option<Text>,
@@ -67,7 +66,6 @@ pub(super) struct Options {
     pub observer: OsString,
     pub controller: Option<Text>,
     pub environment: Option<PathBuf>,
-    #[cfg_attr(not(test), expect(dead_code))]
     pub controller_seconds: f64,
     pub run_id: Option<Text>,
 }

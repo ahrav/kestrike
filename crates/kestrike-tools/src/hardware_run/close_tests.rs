@@ -12,7 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::hardware_host::group_running;
+use crate::hardware_host::{group_alive, group_running};
+use crate::hardware_run::ask;
 use crate::hardware_run::lane::tests::{Place, entry, role};
 use crate::hardware_run::{Ended, Start};
 use crate::host_stop::Interrupted;
