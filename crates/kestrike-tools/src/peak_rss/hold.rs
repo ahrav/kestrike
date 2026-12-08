@@ -714,7 +714,8 @@ fn answer(directory: &[u8], path: &[u8], bound: u64, ended: Option<i32>, report:
 /// deadline expires `bound` seconds after the fork, which it kills and reaps; a child that ends by a
 /// signal or with another code gives no line. Where the kernel refuses the `SIGKILL`, `probe` polls
 /// the child with `bound` as the grace period, checking the child before checking elapsed time.
-/// It returns 1 with the line `peak-rss: kill: <error>`.
+/// It returns 1 with the line `peak-rss: kill: <error>`, or `peak-rss: waitpid: <error>` where a
+/// poll of that grace period fails.
 ///
 /// # Safety
 ///

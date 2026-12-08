@@ -349,11 +349,15 @@ def first_tool_call():
         return None, None, f"the launcher's first call of peak-rss did not start: {error}"
     try:
         _, stderr = launcher.communicate(timeout=1800)
-    except subprocess.TimeoutExpired:
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         os.killpg(launcher.pid, signal.SIGKILL)
-        launcher.communicate()
-        return None, None, "the launcher's first call of peak-rss did not end in 1800 seconds"
-    last = stderr.strip().splitlines()[-1:]
+        try:
+            launcher.communicate(timeout=60)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            launcher.kill()
+            launcher.wait()
+        return None, None, f"the launcher's first call of peak-rss did not end in 1800 seconds or failed: {error}"
+    last = stderr.splitlines()[-1:]
     missing = (r"tool\.sh: no rustup on PATH|tool\.sh: the pinned toolchain \S+ is not installed; install it with: "
                r"rustup toolchain install \S+")
     if launcher.returncode == 127 and last and re.fullmatch(missing, last[0]):
@@ -4434,11 +4438,11 @@ class LaneCancellation(unittest.TestCase):
         record = self.dir / "peak-rss.txt"
         env = dict(os.environ, RUSTUP_TOOLCHAIN=stable, RUSTUP_AUTO_INSTALL="0", PEAK_RSS_RECORD=str(record),
                    CARGO_TARGET_DIR=str(self.dir / "target"))
+        built = f"target/tools/{self.needs_the_tool()}/debug/kestrike-tools"
         cargo = shutil.which("cargo")
         probe = cargo and subprocess.run(["rustc", "-vV"], env=env, capture_output=True, text=True, timeout=60, check=False)
         if not probe or probe.returncode or f"\nrelease: {stable}\n" not in probe.stdout:
             self.skipTest(f"no cargo and rustc {stable} on PATH; the cases below start the pinned stable's Cargo")
-        built = f"target/tools/{self.needs_the_tool()}/debug/kestrike-tools"
         self.assertTrue(os.access(ROOT / built, os.X_OK), "Cargo starts the file as the program")
         env["BUILT"] = built
         lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]

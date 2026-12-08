@@ -383,7 +383,7 @@ fn a_refused_kill_names_the_send_and_waits_for_the_child_no_longer_than_its_grac
     let (call, _) = stopped(running, refused, grace).unwrap_err();
     assert_eq!(call, "kill");
     assert!(
-        began.elapsed() < Duration::from_secs(30),
+        began.elapsed() < Duration::from_secs(5),
         "{:?}",
         began.elapsed()
     );
