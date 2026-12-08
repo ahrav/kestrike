@@ -453,8 +453,12 @@ fn miri_classes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         let id = shown(&row.key().id);
         let cause = row.object().get("cause").cloned();
         let twin = |field: &str| {
-            let id = row.key().id.to_str()?;
-            row_field(loaded, "ordinary", "kestrike", id, field)
+            let rows = loaded.registry.rows().iter();
+            rows.map(|other| (other.key(), other))
+                .find(|(key, _)| {
+                    key.cfg == "ordinary" && key.target == "kestrike" && key.id == row.key().id
+                })
+                .and_then(|(_, other)| other.object().get(field).cloned())
         };
         match twin("class") {
             Some(class) => {

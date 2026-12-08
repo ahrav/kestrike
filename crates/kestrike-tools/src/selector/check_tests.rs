@@ -957,3 +957,33 @@ fn a_miri_row_of_another_cause_than_its_ordinary_row_is_a_problem() {
         )]
     );
 }
+
+#[test]
+fn a_miri_row_whose_id_holds_a_lone_surrogate_finds_its_ordinary_twin() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let rows = rows(registry);
+        let twin = |row: &Value, cfg: &str| {
+            field(row, "cfg") == cfg
+                && !["interpreter-exclusion", "brittle-bound"].contains(&field(row, "class"))
+        };
+        let ordinary: Vec<String> = rows
+            .iter()
+            .filter(|row| twin(row, "ordinary") && field(row, "target") == "kestrike")
+            .map(|row| field(row, "id").to_owned())
+            .collect();
+        let id = rows
+            .iter()
+            .find(|row| twin(row, "miri") && ordinary.iter().any(|id| id == field(row, "id")))
+            .map(|row| field(row, "id").to_owned())
+            .expect("a miri row of another class with an ordinary twin");
+        let codes = id.chars().map(u32::from).chain([0xdcff]);
+        let renamed = Text::from_code_points(codes).expect("code points of a text");
+        for row in rows.iter_mut().filter(|row| field(row, "id") == id) {
+            if let Value::Object(object) = row {
+                object.insert("id", Value::String(renamed.clone()));
+            }
+        }
+    });
+    assert_eq!(rule(&scratch, super::miri_classes), Vec::<String>::new());
+}
