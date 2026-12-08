@@ -1,6 +1,7 @@
-//! The binding-end family declares its cases by root: each root is a number `ROOT` takes, searched to its own
-//! `BOUND`. Its witnesses are predicates over the model's state that the cases state themselves, and its
-//! committed traces bind to [`declaration`].
+//! The binding-end family declares its cases by root: each root is a number `ROOT` takes. A root's safety,
+//! reach and blocked cases search to its row of `BOUNDS`, and a case with a recipe takes the recipe's length
+//! as its `BOUND`. Its witnesses are predicates over the model's state that the cases state themselves, and
+//! its committed traces bind to [`declaration`].
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -23,40 +24,41 @@ pub const FAMILY: &str = "endbind";
 pub const MODEL: &str = "endbind.qnt";
 pub const CONSTANTS: &[(&str, &str)] = &[("BOUND", "9"), ("ROOT", "1")];
 #[rustfmt::skip]
-pub const ROOTS: &[(&str, &str)] = &[("stuck", "1"), ("free", "2"), ("stored", "3"), ("ended", "4")];
+const ROOTS: &[(&str, &str)] = &[("stuck", "1"), ("free", "2"), ("stored", "3"), ("ended", "4")];
 #[rustfmt::skip]
-pub const BOUNDS: &[(&str, &str)] = &[("stuck", "9"), ("free", "8"), ("stored", "8"), ("ended", "9")];
+const BOUNDS: &[(&str, &str)] = &[("stuck", "9"), ("free", "8"), ("stored", "8"), ("ended", "9")];
 
-pub type Recipe = Vec<String>;
+type Recipe = Vec<String>;
 /// A mutation's target and replacement.
-pub type Mutation = (String, String);
+type Mutation = (String, String);
+type Change = (&'static str, &'static str);
 
-/// `lookup` panics where `root` names no row of `table`; every caller passes a root of [`ROOTS`].
-fn lookup(table: &[(&str, &'static str)], root: &str) -> &'static str {
+/// `row` panics where `key` names no row of `table`; every caller names a row its table holds.
+fn row(table: &[(&str, &'static str)], key: &str) -> &'static str {
     table
         .iter()
-        .find(|(name, _)| *name == root)
+        .find(|(name, _)| *name == key)
         .map(|(_, value)| *value)
-        .expect("each table holds a row for every root")
+        .expect("the table holds the row its caller names")
 }
 
-pub fn end(proc: u32, host: u32, lookup: u32, requests: usize) -> Recipe {
-    let mut steps = vec![format!(r#"begin({proc}, "end", {host}, {lookup})"#)];
+fn end(proc: u32, host: u32, inst: u32, requests: usize) -> Recipe {
+    let mut steps = vec![format!(r#"begin({proc}, "end", {host}, {inst})"#)];
     steps.extend(std::iter::repeat_n(format!("request({proc})"), requests));
     steps
 }
 
-pub fn gone(proc: u32, host: u32, requests: usize) -> Recipe {
+fn gone(proc: u32, host: u32, requests: usize) -> Recipe {
     let mut steps = vec![format!(r#"begin({proc}, "gone", {host}, 0)"#)];
     steps.extend(std::iter::repeat_n(format!("request({proc})"), requests));
     steps
 }
 
-pub fn ends(act: &str, operation: &str, res: &str) -> String {
+fn ends(act: &str, operation: &str, res: &str) -> String {
     format!(r#"st.ev.act == "{act}" and st.ev.op == "{operation}" and st.ev.res == "{res}""#)
 }
 
-pub fn holds(entry: u32, host: u32, kind: &str, inst: u32) -> String {
+fn holds(entry: u32, host: u32, kind: &str, inst: u32) -> String {
     format!(r#"st.entries[{entry}] == {{host: {host}, kind: "{kind}", inst: {inst}}}"#)
 }
 
@@ -64,19 +66,26 @@ fn steps(literal: &[&str]) -> Recipe {
     literal.iter().map(|&step| step.into()).collect()
 }
 
-pub const BOUND_NOW: &str = "st.was[e].inst == 0 and st.entries[e].inst != 0";
-pub const LISTED: &str = r#"st.entries.indices().exists(e => st.entries[e].kind == "{}" and st.entries[e].inst == st.ev.lookup)"#;
-pub const NAMED: &str = "st.was[st.ev.seq]";
+const BOUND_NOW: &str = "st.was[e].inst == 0 and st.entries[e].inst != 0";
+const NAMED: &str = "st.was[st.ev.seq]";
 
 fn listed(kind: &str) -> String {
-    LISTED.replace("{}", kind)
+    format!(
+        r#"st.entries.indices().exists(e => st.entries[e].kind == "{kind}" and st.entries[e].inst == st.ev.lookup)"#
+    )
+}
+
+fn over(res: &str, kind: &str) -> String {
+    format!(
+        r#"st.ev.act == "bind" and st.ev.res == "{res}" and first(st.was, st.ev.seq) and st.was.indices().exists(o => st.was[o].kind == "{kind}" and st.was[o].inst == st.ev.inst)"#
+    )
 }
 
 /// Witness names and predicates by root, in [`ROOTS`] order.
-pub type Witnesses = Vec<(&'static str, Vec<(&'static str, String)>)>;
+type Witnesses = Vec<(&'static str, Vec<(&'static str, String)>)>;
 
 #[rustfmt::skip]
-pub static WITNESSES: LazyLock<Witnesses> = LazyLock::new(|| {
+static WITNESSES: LazyLock<Witnesses> = LazyLock::new(|| {
     let bind = |res: &str, rest: &str| format!(r#"st.ev.act == "bind" and st.ev.res == "{res}" and {rest}"#);
     let ending = r#"st.ev.act == "write" and st.ev.op == "end" and "#;
     let stuck = vec![
@@ -99,10 +108,12 @@ pub static WITNESSES: LazyLock<Witnesses> = LazyLock::new(|| {
         ("FirstInstanceInTheWriteThatEndsIt", bind("admitted", r#"st.ev.kind == "ended""#)),
         ("SecondInstanceRefused", bind("refused", &format!("{NAMED}.inst != 0 and st.ev.inst != 0"))),
         ("LostInstanceRefused", bind("refused", &format!("{NAMED}.inst != 0 and st.ev.inst == 0"))),
+        ("FirstInstanceRefusedOverALiveAttachsInstance", over("refused", "attach")),
     ];
     let free = vec![
         ("BoundToAGoneEntrysInstance", format!(
             r#"{ending}st.entries.indices().exists(e => {BOUND_NOW} and st.entries.indices().exists(g => st.entries[g].kind == "gone" and st.entries[g].inst == st.entries[e].inst))"#)),
+        ("FirstInstanceAGoneEntryHeld", over("admitted", "gone")),
     ];
     let stored = vec![
         ("InstanceRefusedOnAnEndedEntry", bind("refused", &format!(r#"{NAMED}.kind == "ended" and {NAMED}.inst == 0"#))),
@@ -118,27 +129,35 @@ pub static WITNESSES: LazyLock<Witnesses> = LazyLock::new(|| {
         ("EndRefusedWithNoLiveEntry", ends("read", "end", "nolive")),
         ("GoneMarked", ends("write", "gone", "gone")),
         ("GoneFound", ends("read", "gone", "found")),
-        ("GoneRefusedOverASharedInstance", ends("read", "gone", "moved")),
+        ("FirstInstanceRefusedOverAnEndedEntrysInstance", over("refused", "ended")),
         ("GoneWriteRefused", ends("write", "gone", "condition")),
     ];
     vec![("stuck", stuck), ("free", free), ("stored", stored), ("ended", ended)]
 });
 
-/// `witness` panics where `root` holds no witness named `name`; every caller names a row of [`WITNESSES`].
-fn witness(root: &str, name: &str) -> &'static str {
+/// `witnesses` panics where `root` has no row of [`WITNESSES`]; every caller passes a root of [`ROOTS`].
+fn witnesses(root: &str) -> &'static [(&'static str, String)] {
     WITNESSES
         .iter()
         .find(|(at, _)| *at == root)
-        .and_then(|(_, rows)| rows.iter().find(|(known, _)| *known == name))
+        .map(|(_, rows)| rows.as_slice())
+        .expect("every root holds witnesses")
+}
+
+/// `witness` panics where `root` holds no witness named `name`; every caller names a row of [`WITNESSES`].
+fn witness(root: &str, name: &str) -> &'static str {
+    witnesses(root)
+        .iter()
+        .find(|(known, _)| *known == name)
         .map(|(_, reached)| reached.as_str())
         .expect("the witness stands under its root")
 }
 
 /// Each run is its name, its root, its recipe and the outcome its last step reaches.
-pub type Runs = Vec<(&'static str, &'static str, Recipe, String)>;
+type Runs = Vec<(&'static str, &'static str, Recipe, String)>;
 
 #[rustfmt::skip]
-pub static RUNS: LazyLock<Runs> = LazyLock::new(|| {
+static RUNS: LazyLock<Runs> = LazyLock::new(|| {
     let binding_end = [end(0, 3, 0, 2), end(0, 3, 2, 2), end(0, 2, 0, 4), end(0, 3, 2, 2), end(0, 3, 3, 4),
                        end(1, 3, 0, 3), gone(1, 3, 3)].concat();
     vec![
@@ -157,14 +176,15 @@ pub static RUNS: LazyLock<Runs> = LazyLock::new(|| {
     ]
 });
 
-pub const FIRST: &str = "es[e].inst == 0 and live(es, es[e].host) == e";
-pub const BINDS: &str =
+const FIRST: &str = "es[e].inst == 0 and live(es, es[e].host) == e";
+const FREE: (&str, &str) = ("(first(es, e) and not(taken(es, inst)))", "first(es, e)");
+const BINDS: &str =
     "    else {...p, pc: 2, ver: s.ver, seq: last, kind: \"ended\", inst: p.lookup}\n";
-pub const NO_ROW: (&str, &str) = (
+const NO_ROW: (&str, &str) = (
     "    else if (p.lookup == 0) ended(p, \"norow\")\n",
     "    else if (p.lookup == 0) {...p, pc: 2, ver: s.ver, seq: last, kind: \"ended\", inst: 0}\n",
 );
-pub const TAKEN: (&str, &str) = (
+const TAKEN: (&str, &str) = (
     "    else if (taken(es, p.lookup)) ended(p, \"taken\")\n",
     "",
 );
@@ -175,10 +195,10 @@ fn mutation((old, new): (&str, &str)) -> Mutation {
 
 /// Each mutant is its name, its root, the invariant its recipe's last step violates, the recipe and the
 /// mutation.
-pub type Mutants = Vec<(&'static str, &'static str, &'static str, Recipe, Mutation)>;
+type MutantRows = Vec<(&'static str, &'static str, &'static str, Recipe, Mutation)>;
 
 #[rustfmt::skip]
-pub static MUTANTS: LazyLock<Mutants> = LazyLock::new(|| {
+static MUTANTS: LazyLock<MutantRows> = LazyLock::new(|| {
     let unbound = BINDS.replace("inst: p.lookup", "inst: 0");
     let attached = BINDS.replace(r#"kind: "ended""#, r#"kind: "attach""#);
     vec![
@@ -198,21 +218,23 @@ pub static MUTANTS: LazyLock<Mutants> = LazyLock::new(|| {
          mutation((FIRST, r#"es[e].inst == 0 and es[e].kind == "attach""#))),
         ("rule-binds-a-second-instance", "stuck", "BoundTakesNoSecond", steps(&[r#"bind(1, "attach", 3)"#]),
          mutation((FIRST, "live(es, es[e].host) == e"))),
+        ("rule-binds-an-ended-entrys-instance", "ended", "OneEntryBindsAnInstance",
+         steps(&[r#"bind(2, "attach", 2)"#]), mutation(FREE)),
+        ("rule-binds-a-live-attachs-instance", "stuck", "OneEntryBindsAnInstance",
+         steps(&[r#"bind(2, "ended", 2)"#]), mutation(FREE)),
+        ("rule-moves-a-witnessed-entry", "ended", "WitnessHolds",
+         [gone(0, 2, 1), steps(&[r#"bind(2, "attach", 2)"#, "request(0)"])].concat(), mutation(FREE)),
         ("witness-without-an-instance", "stored", "GoneNamesItsInstance", gone(0, 2, 3),
          mutation(("    else if (es[last].kind != \"ended\" or es[last].inst == 0) -1\n",
                    "    else if (es[last].kind != \"ended\") -1\n    else if (es[last].inst == 0) last\n"))),
     ]
 });
 
-/// A blocked mutant is its name, its root, the witness its search leaves unreached and the mutation.
-pub const BLOCKED: &[(&str, &str, &str, (&str, &str))] = &[(
-    "end-counts-a-gone-instance",
-    "free",
-    "BoundToAGoneEntrysInstance",
-    (
-        r#"es[e].inst == inst and (es[e].kind == "attach" or es[e].kind == "ended"))"#,
-        "es[e].inst == inst)",
-    ),
+/// A blocked mutant is its name, its root, the witnesses its search leaves unreached and the mutation.
+#[rustfmt::skip]
+const BLOCKED: &[(&str, &str, &[&str], Change)] = &[(
+    "end-counts-a-gone-instance", "free", &["BoundToAGoneEntrysInstance", "FirstInstanceAGoneEntryHeld"],
+    (r#"es[e].inst == inst and (es[e].kind == "attach" or es[e].kind == "ended"))"#, "es[e].inst == inst)"),
 )];
 
 fn rooted(bound: &str, root: &str) -> Settings {
@@ -233,19 +255,19 @@ fn declared(name: String, settings: Settings, invariant: &str, expected: Expecte
 }
 
 /// `cases` gives the typecheck, then each root's safety and reach cases, each run and its `-reached` case,
-/// each mutant and the blocked mutant: 55 cases.
+/// each mutant and the blocked mutant: 60 cases.
 ///
 /// # Errors
 ///
 /// `cases` propagates the first refusal of [`Case::try_from`].
 pub fn cases() -> Result<Vec<Case>, Refusal> {
     let mut cases = vec![forms::typecheck(FAMILY)?];
-    for (&(root, number), (_, witnesses)) in ROOTS.iter().zip(WITNESSES.iter()) {
-        let settings = rooted(lookup(BOUNDS, root), number);
+    for &(root, number) in ROOTS {
+        let settings = rooted(row(BOUNDS, root), number);
         let name = format!("endbind-{root}-safety");
         let safety = declared(name, settings.clone(), "safety", Expected::Ok);
         cases.push(Case::try_from(safety)?);
-        for (witness, reached) in witnesses {
+        for (witness, reached) in witnesses(root) {
             let name = format!("endbind-{root}-reach-{witness}");
             let mut reach = declared(name, settings.clone(), "unreached", Expected::Violation);
             reach.extra = format!("  val unreached = not({reached})\n");
@@ -258,32 +280,28 @@ pub fn cases() -> Result<Vec<Case>, Refusal> {
             let mut fields = run.fields().clone();
             fields
                 .settings
-                .insert("ROOT".into(), lookup(ROOTS, root).into());
+                .insert("ROOT".into(), row(ROOTS, root).into());
             cases.push(Case::try_from(fields)?);
         }
     }
-    for (name, root, invariant, recipe, mutation) in MUTANTS.iter() {
-        let settings = rooted(&recipe.len().to_string(), lookup(ROOTS, root));
-        let mut mutant = declared(
-            format!("endbind-mutant-{name}"),
-            settings,
-            invariant,
-            Expected::Violation,
-        );
+    for (name, root, invariant, recipe, change) in MUTANTS.iter() {
+        let settings = rooted(&recipe.len().to_string(), row(ROOTS, root));
+        let name = format!("endbind-mutant-{name}");
+        let mut mutant = declared(name, settings, invariant, Expected::Violation);
         mutant.recipe.clone_from(recipe);
-        mutant.mutations.push(mutation.clone());
+        mutant.mutations.push(change.clone());
         cases.push(Case::try_from(mutant)?);
     }
-    for &(name, root, reached, change) in BLOCKED {
-        let settings = rooted(lookup(BOUNDS, root), lookup(ROOTS, root));
-        let mut blocked = declared(
-            format!("endbind-mutant-{name}"),
-            settings,
-            "unreached",
-            Expected::Ok,
-        );
+    for &(name, root, unreached, change) in BLOCKED {
+        let settings = rooted(row(BOUNDS, root), row(ROOTS, root));
+        let name = format!("endbind-mutant-{name}");
+        let mut blocked = declared(name, settings, "unreached", Expected::Ok);
         blocked.mutations.push(mutation(change));
-        blocked.extra = format!("  val unreached = not({})\n", witness(root, reached));
+        let reached: Vec<_> = unreached
+            .iter()
+            .map(|w| format!("({})", witness(root, w)))
+            .collect();
+        blocked.extra = format!("  val unreached = not({})\n", reached.join(" or "));
         cases.push(Case::try_from(blocked)?);
     }
     Ok(cases)
@@ -301,21 +319,11 @@ fn read(path: &Path) -> Result<String, Refusal> {
 
 /// A setting the case leaves unset takes its value from [`CONSTANTS`], which holds `BOUND` and `ROOT`.
 fn setting<'c>(case: &'c Case, name: &str) -> &'c str {
-    case.fields()
-        .settings
-        .entries()
+    let given = case.fields().settings.entries();
+    given
         .iter()
         .find(|(key, _)| key == name)
-        .map_or_else(
-            || {
-                CONSTANTS
-                    .iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| *value)
-                    .expect("CONSTANTS holds BOUND and ROOT")
-            },
-            |(_, value)| value.as_str(),
-        )
+        .map_or_else(|| row(CONSTANTS, name), |(_, value)| value.as_str())
 }
 
 /// `inputs` gives `endbind.qnt` after the case's mutations and `case.qnt`, the module `endbindCase` that
@@ -330,11 +338,8 @@ pub fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = format!("{}{}", f.extra, fixtures::case::grouped(Some(&recipe)));
-    let bindings = format!(
-        "BOUND = {}, ROOT = {}",
-        setting(case, "BOUND"),
-        setting(case, "ROOT")
-    );
+    let (bound, root) = (setting(case, "BOUND"), setting(case, "ROOT"));
+    let bindings = format!("BOUND = {bound}, ROOT = {root}");
     let instance = fixtures::case::module("endbindCase", FAMILY, &bindings, &extra);
     Ok(vec![(MODEL.into(), model), ("case.qnt".into(), instance)])
 }
@@ -352,40 +357,34 @@ pub fn command(
     port: Option<u16>,
 ) -> Result<Vec<OsString>, Refusal> {
     let f = case.fields();
+    let refuse = |reason: &str| Refusal(format!("{}: {reason}", f.name));
     match f.command {
-        Command::Replay => Err(Refusal(format!(
-            "{}: the endbind replay has no declared command",
-            f.name
-        ))),
+        Command::Replay => Err(refuse("the endbind replay has no declared command")),
         Command::Typecheck => Ok(forms::typecheck_argv(quint, MODEL)),
         Command::Tlc | Command::Simulate => {
             let invariant = f
                 .invariant
                 .as_deref()
-                .ok_or_else(|| Refusal(format!("{}: a verify names an invariant", f.name)))?;
+                .ok_or_else(|| refuse("a verify names an invariant"))?;
             let step = (!f.recipe.is_empty()).then_some("recipe");
+            let main = "endbindCase";
             Ok(forms::verify_argv(
-                quint,
-                directory,
-                port,
-                "endbindCase",
-                invariant,
-                step,
+                quint, directory, port, main, invariant, step,
             ))
         }
     }
 }
 
 pub const FIXTURES: &str = "crates/kestrike/src/failover/endbind_replay_fixtures";
-pub const STEPS: usize = 24;
+const STEPS: usize = 24;
 const SEED: usize = 0x3154;
 
 /// Each directed trace is its name, its root and its recipe: the runs of [`RUNS`], then seven recipes of
 /// their own.
-pub type Recipes = Vec<(String, &'static str, Recipe)>;
+type Recipes = Vec<(String, &'static str, Recipe)>;
 
 #[rustfmt::skip]
-pub static RECIPES: LazyLock<Recipes> = LazyLock::new(|| {
+static RECIPES: LazyLock<Recipes> = LazyLock::new(|| {
     let mut recipes: Recipes = RUNS
         .iter()
         .map(|(name, root, recipe, _)| {
@@ -406,7 +405,9 @@ pub static RECIPES: LazyLock<Recipes> = LazyLock::new(|| {
           end(0, 1, 1, 2), gone(0, 3, 3), end(0, 3, 3, 2)].concat()),
         ("racing_gone_marks", "ended", [gone(0, 2, 1), gone(1, 2, 3), steps(&["request(0)"]), gone(0, 2, 1)].concat()),
         ("gone_mark_meets_a_shared_instance", "ended",
-         [gone(0, 2, 1), steps(&[r#"bind(2, "attach", 2)"#, "request(0)"]), gone(0, 2, 1)].concat()),
+         [gone(0, 2, 1), steps(&[r#"bind(2, "attach", 2)"#, r#"bind(2, "ended", 2)"#, r#"bind(2, "attach", 1)"#,
+                                 r#"bind(2, "ended", 1)"#, "request(0)", "request(0)", r#"bind(2, "attach", 2)"#]),
+          gone(0, 2, 1)].concat()),
         ("gone_write_outcomes", "ended",
          [gone(0, 2, 2), steps(&[r#"unknown(0, "hold")"#, r#"bind(2, "attach", 3)"#, "deliver"]), gone(0, 2, 2),
           steps(&[r#"unknown(0, "lost")"#]), gone(0, 2, 2), gone(1, 2, 2),
@@ -428,7 +429,7 @@ fn metadata(root: &str, seed: usize, steps: usize) -> Object {
 
 /// `declaration` gives the traces under [`FIXTURES`] by the `#meta` key `endbind`: each directed trace of
 /// [`RECIPES`] under the seed `0x3154` with its recipe, then for the root at index `at` of [`ROOTS`] the
-/// four seeded traces `step_<root>_<seed in hex>` from the seed `0x3155 + 32 * at`, each of [`STEPS`] steps.
+/// four seeded traces `step_<root>_<seed in hex>` from the seed `0x3155 + 32 * at`, each of 24 steps.
 ///
 /// # Errors
 ///

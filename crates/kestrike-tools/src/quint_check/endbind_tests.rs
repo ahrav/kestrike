@@ -77,10 +77,17 @@ fn declarations(expected: &[Value], actual: &[Case]) -> bool {
 #[test]
 fn the_cases_are_the_recorded_rows_less_the_replay_in_order() {
     let expected = rows("cases");
-    assert_eq!(expected.len(), 56);
+    assert_eq!(expected.len(), 61);
     assert_eq!(text(get(&expected[1], "name")), "endbind-replay");
     let actual = cases().unwrap();
-    assert_eq!(actual.len(), 55);
+    assert_eq!(actual.len(), 60);
+    let held: Vec<_> = expected
+        .iter()
+        .map(fields)
+        .filter(|f| f.name != "endbind-replay")
+        .collect();
+    let declared: Vec<_> = actual.iter().map(|c| c.fields().clone()).collect();
+    assert_eq!(declared, held);
     assert!(declarations(&expected, &actual));
     let mut with_replay = actual.clone();
     with_replay.insert(1, Case::try_from(fields(&expected[1])).unwrap());
@@ -111,7 +118,7 @@ fn compare(model: &[u8], mut notices: impl Write) {
     assert_eq!(same, hexdigest(model) == text(&head("model_sha256")));
     let cases = cases().unwrap();
     let recorded = rows("inputs");
-    assert_eq!(recorded.len(), 55);
+    assert_eq!(recorded.len(), 60);
     let written = if same {
         model.to_vec()
     } else {
@@ -152,7 +159,9 @@ fn compare(model: &[u8], mut notices: impl Write) {
 
 #[test]
 fn recorded_argv_and_texts_hold_and_model_copy_digests_hold_under_the_recorded_model_alone() {
-    compare(&fs::read(source().join(MODEL)).unwrap(), std::io::stderr());
+    let mut passed = Vec::new();
+    compare(&fs::read(source().join(MODEL)).unwrap(), &mut passed);
+    eprint!("{}", String::from_utf8(passed).unwrap());
     let mut notices = Vec::new();
     compare(b"other\r\n", &mut notices);
     let expected: Vec<_> = cases()
@@ -198,8 +207,28 @@ fn the_declaration_is_the_recorded_one_entry_by_entry_in_order() {
 fn the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts() {
     let declared = declaration().unwrap();
     let directory = top().join(declared.directory());
-    assert_eq!(fs::read_dir(&directory).unwrap().count(), 27);
+    let traces = fs::read_dir(&directory)
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_str().unwrap().ends_with(".itf.json")
+        })
+        .count();
+    assert_eq!(traces, 27);
     verify_fixtures(&directory, &source(), declared.key(), declared.traces()).unwrap();
+    let changed = Scratch::new("endbind-model");
+    let mut model = fs::read(source().join(MODEL)).unwrap();
+    model.push(b'\n');
+    fs::write(changed.0.join(MODEL), model).unwrap();
+    assert_eq!(
+        verify_fixtures(&directory, &changed.0, declared.key(), declared.traces())
+            .unwrap_err()
+            .to_string(),
+        format!(
+            "{}: fixture model, recipe or bounds drifted",
+            declared.traces()[0].name()
+        )
+    );
     let mut traces = declared.traces().to_vec();
     let (name, model) = (traces[0].name().to_owned(), traces[0].model().to_owned());
     let mut metadata = traces[0].metadata().clone();
@@ -314,6 +343,14 @@ fn the_recorded_replay_row_has_no_command_and_the_dispatch_knows_no_endbind() {
             .to_string(),
         "endbind-typecheck: unknown family endbind"
     );
+    assert_eq!(
+        DISPATCH
+            .family_checks(&typecheck)
+            .err()
+            .unwrap()
+            .to_string(),
+        "endbind-typecheck: unknown family endbind"
+    );
 }
 
 #[test]
@@ -340,4 +377,44 @@ fn a_missing_or_undecodable_model_names_its_path() {
         seen.push(state.to_owned());
     }
     assert_eq!(seen, ["missing", "invalid"]);
+}
+
+#[test]
+fn the_recorded_head_names_the_history_commit_and_its_two_blobs_beside_the_tree_model() {
+    let history = head("history");
+    let id = |v: &Value| {
+        let id = text(v);
+        assert!(id.len() == 40 && crate::git::is_object_id(id), "{id}");
+        id.to_owned()
+    };
+    assert_eq!(
+        id(get(&history, "commit")),
+        "6cba7cd51b7b9d869d373e3296f01ca84f9152b4"
+    );
+    let blobs: Vec<_> = object(get(&history, "blobs"))
+        .iter()
+        .map(|(path, blob)| (path.to_str().unwrap().to_owned(), id(blob)))
+        .collect();
+    let expected = [
+        (
+            "quint/endbind_check.py",
+            "d58be071df9042a5081d31ab23fc2bb9c50bfa12",
+        ),
+        (
+            "quint/endbind_fixtures.py",
+            "5751281c7b39c15bd09fb950568dd9a6a1bb24b9",
+        ),
+    ];
+    assert_eq!(blobs.len(), expected.len());
+    for ((path, blob), (want, id)) in blobs.iter().zip(expected) {
+        assert_eq!((path.as_str(), blob.as_str()), (want, id));
+        assert!(!top().join(path).exists(), "{path}");
+    }
+    let tree: Vec<_> = recorded_tests::blobs(DOCUMENT)
+        .unwrap()
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(tree, ["quint/endbind.qnt"]);
+    assert!(top().join(&tree[0]).is_file());
 }
