@@ -8,8 +8,8 @@ use kestrike_tools::json::{self, Value};
 
 use crate::pre_push_checks::push::top;
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::Lane;
-use crate::rust_lane::fixture::copy_with_cpu;
+use crate::rust_lane::fixture::{copy_with_cpu, git_env};
+use crate::rust_lane::{Lane, led_by};
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, native_pins, new_dir, new_file, uname};
 
 pub(crate) const LLVM: &str = "LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n";
@@ -26,7 +26,6 @@ pub(crate) struct Scan {
     ci: (&'static str, &'static str, &'static str),
 }
 
-#[derive(Clone, Copy)]
 enum Inspection<'a> {
     Barriers { demangler: &'a str },
     TagComparison { job: &'static str, objdump: &'a str },
@@ -57,7 +56,7 @@ impl Scan {
     }
 
     fn new(cpuinfo: &str, machine: &str, inspection: Inspection<'_>, aliased: bool) -> Self {
-        let lane = Lane::new();
+        let lane = Lane::new_named("rust lane scan-");
         let parent = if aliased {
             lane.path("actual")
         } else {
@@ -72,6 +71,7 @@ impl Scan {
         native_pins(lane.dir(), &lane.bin());
         uname(&lane.bin(), machine);
         symlink(top().join("verification"), root.join("verification")).unwrap();
+        symlink(lane.bin(), root.join("scan-bin")).unwrap();
         let (scripts, ci, demangler) = match inspection {
             Inspection::Barriers { demangler } => (
                 &["scan-barriers.py"][..],
@@ -97,7 +97,9 @@ impl Scan {
         let callers = if tag {
             1
         } else {
-            let expected = document(&top().join("verification/barriers/expected.json"));
+            let manifest =
+                fs::read_to_string(top().join("verification/barriers/expected.json")).unwrap();
+            let expected = json::parse_unique(&manifest).unwrap();
             let Some(Value::Array(callers)) = field(&expected, "callers") else {
                 panic!("the barrier manifest names its callers")
             };
@@ -158,7 +160,9 @@ impl Scan {
         let mut command = self
             .lane
             .lane(start, Path::new("scripts/rust-lane.sh"), &[kind]);
+        git_env(&mut command);
         command
+            .env("PATH", led_by(Path::new("./scan-bin")))
             .env("HOME", self.lane.path("home"))
             .env("EVIDENCE", &self.evidence)
             .env("STUB_RUN", self.lane.path("build.json"))
@@ -181,12 +185,10 @@ fn version_tool(lane: &Lane, name: &str, version: &str, otherwise: &str) {
     );
 }
 
-pub(crate) fn read(path: &Path) -> String {
-    fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
-
-pub(crate) fn document(path: &Path) -> Value {
-    json::parse_unique(&read(path)).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+#[track_caller]
+pub(crate) fn document(lane: &Lane, path: &Path) -> Value {
+    json::parse_unique(&lane.read_path(path))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 pub(crate) fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {

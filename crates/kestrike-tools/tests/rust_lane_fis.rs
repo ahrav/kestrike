@@ -25,20 +25,32 @@ fn cancelled_fis_step_leaves_no_process() {
     let fis = Fis::new(concat!(
         "[ \"$1 $2\" != 'fis-controller --help' ] || exit 0\n",
         "trap 'echo \"$$\" >> \"$STUB_PIDS.stopped\"; sleep 1; exit 130' INT TERM\n",
-        "echo \"$$\" >> \"$STUB_PIDS\"\nwhile :; do sleep 0.1; done\n",
+        "echo 'fixture campaign started'\necho \"$$\" >> \"$STUB_PIDS\"\nwhile :; do sleep 0.1; done\n",
     ));
-    let jobs = workflow::lane_commands(&workflow::read(HARDWARE_WORKFLOW));
+    let jobs = workflow::workflow_jobs(&workflow::read(HARDWARE_WORKFLOW));
+    let mut steps = workflow::run_values(jobs.get("fis"))
+        .into_iter()
+        .filter(|run| workflow::lane_calls(run).any(|lane| lane == "fis"));
+    let run = steps.next().expect("the FIS step has a run command");
+    assert!(steps.next().is_none(), "the FIS step has one run command");
+    let form =
+        Regex::new(r"\Aexec timeout --kill-after=[0-9]+s [0-9]+m bash scripts/rust-lane\.sh fis\z")
+            .unwrap();
+    assert!(form.is_match(&run), "unsupported FIS run command: {run:?}");
+    let script = fis.lane.path("step.sh");
+    new_file(&script, format!("{run}\n").as_bytes());
     let mut command = fis.lane.command("env");
-    command.current_dir(&fis.root).args([
-        "--default-signal=INT",
-        "bash",
-        "--noprofile",
-        "--norc",
-        "-eo",
-        "pipefail",
-        "-c",
-        jobs.get("fis"),
-    ]);
+    command
+        .current_dir(&fis.root)
+        .args([
+            "--default-signal=INT",
+            "bash",
+            "--noprofile",
+            "--norc",
+            "-eo",
+            "pipefail",
+        ])
+        .arg(&script);
     git_env(&mut command);
     command
         .env("MODULE", "credit_model")
@@ -56,7 +68,11 @@ fn cancelled_fis_step_leaves_no_process() {
         "started: {started}; stopped: {stopped}"
     );
     assert_eq!(fis.lane.read("evidence/exit.txt"), "143\n");
-    assert!(fis.lane.read("summary.md").contains("### FIS: interrupted"));
+    let summary = fis.lane.read("summary.md");
+    assert!(
+        summary.contains("### FIS: interrupted\nfixture campaign started\n"),
+        "{summary}"
+    );
 }
 
 #[test]
@@ -71,6 +87,9 @@ fn the_fis_lane_builds_the_library_tests_before_its_campaign() {
     ));
     let command = || {
         let mut command = fis.command(&fis.root);
+        command
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("RUSTUP_TOOLCHAIN", "unexpected-fixture-toolchain");
         for (name, file) in [
             ("STUB_ENV", "cargo-calls"),
             ("STUB_ENV_DUMP", "cargo-env"),
@@ -270,9 +289,13 @@ struct Fis {
 
 impl Fis {
     fn new(tool: &str) -> Self {
+        Self::with_swaps(tool, &[])
+    }
+
+    fn with_swaps(tool: &str, swaps: &[(&str, &str)]) -> Self {
         let lane = Lane::new();
         let root = lane.path("root");
-        lane_copy(&root, &[]);
+        lane_copy(&root, swaps);
         for name in [
             "hardware-profiles.json",
             "hardware-lane.py",
@@ -280,7 +303,7 @@ impl Fis {
             "select-tests.py",
         ] {
             let path = Path::new("scripts").join(name);
-            symlink(top().join(&path), root.join(path)).unwrap();
+            new_file(&root.join(&path), &fs::read(top().join(path)).unwrap());
         }
         new_file(&root.join("scripts/tool.sh"), tool.as_bytes());
         new_file(&lane.path("run"), BUILD.as_bytes());
@@ -300,21 +323,28 @@ impl Fis {
 
 #[test]
 fn the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept() {
-    for aliased in [false, true] {
-        let fis = Fis::new(concat!(
-            "[ \"$1 $2\" != 'fis-controller --help' ] || exit 0\n",
-            "artifacts= previous=\nfor argument; do\n",
-            "  if [ \"$previous\" = --artifacts ]; then artifacts=$argument; fi\n",
-            "  previous=$argument\ndone\n",
-            "artifacts=$(realpath --relative-to=. \"$artifacts\") || exit 1\n",
-            "status=$(git status --porcelain --untracked-files=all) || exit 1\n",
-            "stray=\nwhile IFS= read -r line; do\n",
-            "  [[ $line == '?? '* ]] || continue\n",
-            "  path=${line:3}\n",
-            "  [[ $path == \"$artifacts/\"* ]] || stray+=$path$'\\n'\n",
-            "done <<< \"$status\" || exit 1\nstray=${stray%$'\\n'}\n",
-            "echo \"stray [$stray]\"\n[ -z \"$stray\" ]\n",
-        ));
+    for (aliased, stray) in [(false, false), (true, false), (false, true)] {
+        let missing = [(
+            "--artifacts \"$EVIDENCE\" --observer",
+            "--artifacts missing/first/second --observer",
+        )];
+        let fis = Fis::with_swaps(
+            concat!(
+                "[ \"$1 $2\" != 'fis-controller --help' ] || exit 0\n",
+                "artifacts= previous=\nfor argument; do\n",
+                "  if [ \"$previous\" = --artifacts ]; then artifacts=$argument; fi\n",
+                "  previous=$argument\ndone\n",
+                "artifacts=$(realpath --canonicalize-missing --relative-to=. \"$artifacts\") || exit 1\n",
+                "status=$(git status --porcelain --untracked-files=all) || exit 1\n",
+                "stray=\nwhile IFS= read -r line; do\n",
+                "  [[ $line == '?? '* ]] || continue\n",
+                "  path=${line:3}\n",
+                "  [[ $path == \"$artifacts/\"* ]] || stray+=$path$'\\n'\n",
+                "done <<< \"$status\" || exit 1\nstray=${stray%$'\\n'}\n",
+                "echo \"stray [$stray]\"\n[ -z \"$stray\" ]\n",
+            ),
+            if stray { &missing } else { &[] },
+        );
         for args in [
             &["init", "-q"][..],
             &["add", "."],
@@ -333,10 +363,18 @@ fn the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept() {
         new_dir(&evidence);
         new_file(&evidence.join("toolchains.txt"), b"installed\n");
         let mut command = fis.command(&cwd);
-        command.env("EVIDENCE", &evidence);
+        command
+            .env("EVIDENCE", &evidence)
+            .env_remove("PYTHONDONTWRITEBYTECODE");
         let step = fis.lane.run(command);
-        let log = fs::read_to_string(evidence.join("fis.txt"));
-        assert_eq!(step.code, Some(0), "{step:?}; {log:?}");
-        assert!(log.unwrap().contains("stray []"));
+        let log = fis.lane.read_path(&fis.root.join("evidence/fis.txt"));
+        assert_eq!(step.code, Some(i32::from(stray)), "{step:?}; {log:?}");
+        assert!(!fis.root.join("scripts/__pycache__").exists());
+        let expected = if stray {
+            "stray [evidence/fis-build.txt\nevidence/fis.txt\nevidence/toolchains.txt]\n"
+        } else {
+            "stray []\n"
+        };
+        assert_eq!(log, expected);
     }
 }

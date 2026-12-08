@@ -28,6 +28,7 @@ mod lock;
 mod records;
 pub(crate) mod scan;
 mod support;
+pub(crate) mod tree;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
@@ -42,6 +43,7 @@ use crate::pre_push_checks::push::{Run, fresh};
 use crate::process_support::{Pinned, Stat};
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
+use tree::{EVIDENCE_LIMIT, Tree};
 
 /// [`Lane::run`] and the stop path of the lock cases measure this timeout on the monotonic clock,
 /// each from a reading taken before the lane's start.
@@ -115,6 +117,8 @@ const PINS: [(&str, &str); 11] = [
 /// `SIGKILL` to each process it finds still carrying its marker and removes the directory.
 pub(crate) struct Lane {
     dir: PathBuf,
+    parent: Tree,
+    tree: Tree,
     env: Vec<(OsString, OsString)>,
     marker: String,
 }
@@ -129,9 +133,20 @@ impl Lane {
     /// `PATH`, where `/dev/urandom` cannot be read, and where the path of `bin/`, which lies under
     /// `CARGO_TARGET_TMPDIR`, holds a `:` and so cannot stand as one entry of `PATH`.
     pub(crate) fn new() -> Self {
+        Self::new_named("rust-lane-")
+    }
+
+    pub(crate) fn new_named(prefix: &str) -> Self {
         let marker = marker();
+        let parent = Tree::hold(scratch_root()).expect("hold the scratch parent");
+        let dir = fresh(scratch_root(), prefix);
+        let tree = parent
+            .directory(Path::new(dir.file_name().unwrap()))
+            .expect("hold the lane tree");
         let mut lane = Self {
-            dir: fresh(scratch_root(), "rust-lane-"),
+            dir,
+            parent,
+            tree,
             env: Vec::new(),
             marker,
         };
@@ -178,9 +193,27 @@ impl Lane {
     /// # Panics
     ///
     /// `read` panics where the file cannot be read or holds no UTF-8 text.
+    #[track_caller]
     pub(crate) fn read(&self, relative: &str) -> String {
-        let path = self.path(relative);
-        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        self.read_path(&self.path(relative))
+    }
+
+    pub(crate) fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    #[track_caller]
+    pub(crate) fn read_path(&self, path: &Path) -> String {
+        String::from_utf8(self.bytes(path))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    }
+
+    #[track_caller]
+    pub(crate) fn bytes(&self, path: &Path) -> Vec<u8> {
+        let relative = path
+            .strip_prefix(&self.dir)
+            .expect("evidence is in lane scratch");
+        self.tree.bytes(relative, EVIDENCE_LIMIT)
     }
 
     /// `command` configures `program` with the lane's environment over the test process's own. A
@@ -347,7 +380,9 @@ impl Drop for Lane {
     /// panics on either.
     fn drop(&mut self) {
         let ended = self.ended();
-        let removal = fs::remove_dir_all(&self.dir);
+        let removal = self
+            .tree
+            .clear_and_detach(&self.parent, Path::new(self.dir.file_name().unwrap()));
         if std::thread::panicking() {
             return;
         }
@@ -486,7 +521,7 @@ fn removed(name: &OsStr) -> bool {
     runner || name.starts_with(b"STUB_") || name.starts_with(b"BASH_FUNC_")
 }
 
-fn marker() -> String {
+pub(crate) fn marker() -> String {
     let mut bytes = [0u8; 16];
     File::open("/dev/urandom")
         .and_then(|mut random| random.read_exact(&mut bytes))

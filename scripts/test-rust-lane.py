@@ -76,7 +76,6 @@ CHECKER_LANES = ("rc11",)
 # A lane whose cases run in a job other than the one that judges and credits them: the Quint shards run the cases
 # and the `quint` job joins their evidence.
 RUNNERS = {"quint": "quint-shard"}
-MARGIN_MINUTES = 10
 SIGINT_GRACE = 7.5
 # The seconds a case gives an event it waits for and then judges: the end of a stopped step, a process's leaving.
 # The figure bounds a hang. No case passes or fails by how long the event took within it.

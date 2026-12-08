@@ -391,7 +391,8 @@ fn the_plants_lane_is_due_for_the_plants_a_change_reaches() {
         crate::rust_lane_hosts::new_file(&changed, b"changed\n");
         for path in paths {
             if path.ends_with(".py") {
-                std::fs::hard_link(&changed, f.root.join(path)).unwrap();
+                let (parent, leaf) = f.tree.parent(std::path::Path::new(path), false).unwrap();
+                parent.link(&changed, &leaf).unwrap();
             } else {
                 f.append(path, "changed\n");
             }

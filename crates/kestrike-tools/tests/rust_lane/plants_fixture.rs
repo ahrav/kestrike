@@ -5,14 +5,17 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use kestrike_tools::json::{self, Value};
 
-use crate::pre_push_checks::push::{Run, top, which};
-use crate::restart::{executable, shell_word};
+use super::role::{RUN, expected_cache};
+use crate::pre_push_checks::push::{Run, top};
+use crate::restart::executable;
 use crate::rust_lane::Lane;
 use crate::rust_lane::fixture::{copy_with_cpu, git, git_env, stop_at};
-use crate::rust_lane::scan::{field, read, string};
+use crate::rust_lane::scan::{field, string};
+use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree};
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, new_file};
 
 pub(super) const SOURCE: &str = "crates/kestrike/src/a";
@@ -42,20 +45,20 @@ pub(super) struct Plants {
     pub(super) lane: Lane,
     pub(super) root: PathBuf,
     pub(super) head: String,
+    pub(super) tree: Tree,
     store: Store,
 }
 
 impl Plants {
     pub(super) fn new(store: &Store, cut: bool) -> Self {
+        let cut_run = [("deadline \"${PLANTS_RUN_MINUTES}m\"", "deadline 1")];
+        Self::with_swaps(store, if cut { &cut_run } else { &[] })
+    }
+
+    pub(super) fn with_swaps(store: &Store, swaps: &[(&str, &str)]) -> Self {
         let lane = Lane::new();
         let root = lane.path("root");
-        let cut_run = [("deadline \"${PLANTS_RUN_MINUTES}m\"", "deadline 1")];
-        copy_with_cpu(
-            &lane,
-            &root,
-            AARCH64_CPUINFO,
-            if cut { &cut_run } else { &[] },
-        );
+        copy_with_cpu(&lane, &root, AARCH64_CPUINFO, swaps);
         let verifier = "scripts/verify-receipts.py";
         let bytes = fs::read(top().join(verifier)).expect("the tracked verifier reads");
         new_file(&root.join(verifier), &bytes);
@@ -68,10 +71,12 @@ impl Plants {
             symlink(top().join(&path), root.join(path)).unwrap();
         }
         new_file(&root.join("scripts/tool.sh"), LAUNCHER.as_bytes());
+        let tree = lane.tree().directory(Path::new("root")).unwrap();
         let mut result = Self {
             lane,
             root,
             head: String::new(),
+            tree,
             store: store.clone(),
         };
         for (path, contents) in [
@@ -111,61 +116,57 @@ impl Plants {
         self.git(&["rev-parse", "HEAD"])
     }
 
+    #[track_caller]
     pub(super) fn write(&self, path: &str, text: &str) {
-        let path = self.root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        if path.is_file() {
-            fs::remove_file(&path).unwrap();
-        }
-        new_file(&path, text.as_bytes());
+        let (parent, leaf) = self.tree.parent(Path::new(path), true).unwrap();
+        parent.replace(&leaf, text.as_bytes()).unwrap();
     }
 
+    #[track_caller]
     pub(super) fn remove(&self, path: &str) {
-        let path = self.root.join(path);
-        if path.is_dir() {
-            fs::remove_dir_all(path).unwrap();
-        } else {
-            fs::remove_file(path).unwrap();
-        }
+        let (parent, leaf) = self.tree.parent(Path::new(path), false).unwrap();
+        parent.remove(&leaf).unwrap();
     }
 
+    #[track_caller]
     pub(super) fn append(&self, path: &str, extra: &str) {
-        let held = self.root.join(path);
-        let mut text = if held.exists() {
-            read(&held)
-        } else {
-            String::new()
-        };
-        text.push_str(extra);
-        self.write(path, &text);
+        let (parent, leaf) = self.tree.parent(Path::new(path), true).unwrap();
+        let mut bytes = parent
+            .optional(&leaf, EVIDENCE_LIMIT)
+            .unwrap()
+            .unwrap_or_default();
+        bytes.extend_from_slice(extra.as_bytes());
+        parent.replace(&leaf, &bytes).unwrap();
+    }
+
+    pub(super) fn bind_role(&self, command: &mut Command) {
+        command
+            .env("STUB_FIXTURE", self.lane.dir())
+            .env("STUB_TREE", self.lane.tree().for_child())
+            .env("STUB_TEST", std::env::current_exe().unwrap())
+            .env("STUB_TEST_CASE", RUN);
     }
 
     fn prepare_tools(&self) {
+        self.lane
+            .tree()
+            .make_directory(OsStr::new("fallback"))
+            .unwrap();
         executable(
             &self.lane.bin().join("cargo"),
             concat!(
                 "#!/bin/bash\n",
-                "printf '%s | target=%s\\n' \"$*\" \"$CARGO_TARGET_DIR\" >> \"$STUB_FIXTURE/cargo-calls\"\n",
-                "mkdir -p \"$CARGO_TARGET_DIR/debug\" || exit 64\n",
-                "printf '#!/bin/sh\\n' > \"$CARGO_TARGET_DIR/debug/campaign\" || exit 64\n",
+                "PLANT_LOG=$(printf '%s | target=%s' \"$*\" \"${CARGO_TARGET_DIR:-}\")$'\\n' \\\n",
+                "STUB_PLANT_ROLE=build \"$STUB_TEST\" --exact \"$STUB_TEST_CASE\" --nocapture >/dev/null || exit 64\n",
                 "exit \"$STUB_BUILD_EXIT\"\n",
             ),
         );
         executable(&self.lane.bin().join("nproc"), "#!/bin/sh\necho 64\n");
-        let mktemp = shell_word(&which("mktemp"));
         executable(
             &self.lane.bin().join("mktemp"),
-            &format!(
-                concat!(
-                    "#!/bin/bash\n[ \"$#\" -eq 2 ] && [ \"$1\" = -d ] || exit 64\n",
-                    "case $2 in\n",
-                    "  /tmp/plants.XXXXXX)\n",
-                    "    printf '%s\\n' \"$2\" > \"$STUB_FIXTURE/fallback-template\" || exit 64\n",
-                    "    exec {} -d \"$STUB_FIXTURE/tmp/plants.XXXXXX\" ;;\n",
-                    "  \"$STUB_FIXTURE/\"*/plants.XXXXXX) exec {} \"$@\" ;;\n",
-                    "  *) exit 64 ;;\nesac\n",
-                ),
-                mktemp, mktemp
+            concat!(
+                "#!/bin/bash\n[ \"$#\" -eq 2 ] && [ \"$1\" = -d ] || exit 64\n",
+                "PLANT_OPERAND=\"$2\" STUB_PLANT_ROLE=allocate \"$STUB_TEST\" --exact \"$STUB_TEST_CASE\" --nocapture 3>&1 >/dev/null || exit 64\n",
             ),
         );
     }
@@ -200,7 +201,16 @@ impl Plants {
         self.lane.run(command)
     }
 
-    pub(super) fn run(&self, score: Option<&Value>, settings: Settings<'_>) -> PlantRun {
+    pub(super) fn run(&self, score: Option<&Value>, settings: Settings<'_>) -> PlantRun<'_> {
+        if self
+            .lane
+            .tree()
+            .optional(Path::new("allocated"), EVIDENCE_LIMIT)
+            .unwrap()
+            .is_some()
+        {
+            self.lane.tree().remove(Path::new("allocated")).unwrap();
+        }
         let mut words = vec!["plants"];
         words.extend_from_slice(settings.ids);
         let mut command = self.lane.lane(&self.root, Path::new(SCRIPT), &words);
@@ -213,12 +223,16 @@ impl Plants {
         let evidence = settings
             .evidence
             .map_or_else(|| self.lane.path("evidence"), Path::to_path_buf);
+        assert!(
+            evidence.starts_with(self.lane.dir()),
+            "evidence is inside lane scratch"
+        );
+        self.bind_role(&mut command);
         command
             .env("EVIDENCE", &evidence)
             .env_remove("RUSTUP_TOOLCHAIN")
             .env_remove("RUNNER_TEMP")
             .env("HOME", self.lane.path("home"))
-            .env("STUB_FIXTURE", self.lane.dir())
             .env("STUB_BUILD_EXIT", settings.build_exit.to_string())
             .env("STUB_SLEEP", settings.sleep.to_string())
             .env("STUB_RUNNER_EXIT", settings.code.to_string())
@@ -235,13 +249,30 @@ impl Plants {
                 .env("STUB_SCORE", json::text(score))
                 .env("STUB_SENTENCE", sentence.to_str().unwrap());
         }
+        let mut runner_temp = None;
+        let tmp = self.lane.path("tmp");
+        let mut tmpdir = Some(tmp.as_os_str());
         for &(name, value) in settings.env {
+            assert!(
+                !matches!(name, "EVIDENCE") && !name.starts_with("STUB_"),
+                "use the fixture settings for {name}"
+            );
+            match name {
+                "RUNNER_TEMP" => runner_temp = value,
+                "TMPDIR" => tmpdir = value,
+                _ => (),
+            }
             if let Some(value) = value {
                 command.env(name, value);
             } else {
                 command.env_remove(name);
             }
         }
+        let temp = runner_temp
+            .or(tmpdir)
+            .map(Path::new)
+            .unwrap_or(Path::new("/tmp"));
+        command.env("STUB_TEMPLATE", temp.join("plants.XXXXXX"));
         let step = if settings.stop {
             stop_at(
                 &self.lane,
@@ -254,8 +285,9 @@ impl Plants {
         };
         PlantRun {
             step,
+            read_evidence: settings.read_evidence.unwrap_or(&evidence).to_owned(),
             evidence,
-            dir: self.lane.dir().to_owned(),
+            lane: &self.lane,
         }
     }
 }
@@ -271,22 +303,25 @@ pub(super) struct Settings<'a> {
     pub(super) reason: &'a str,
     pub(super) judge_exit: u8,
     pub(super) evidence: Option<&'a Path>,
+    pub(super) read_evidence: Option<&'a Path>,
     pub(super) env: &'a [(&'a str, Option<&'a OsStr>)],
 }
 
-pub(super) struct PlantRun {
+pub(super) struct PlantRun<'a> {
     step: Run,
     pub(super) evidence: PathBuf,
-    dir: PathBuf,
+    read_evidence: PathBuf,
+    lane: &'a Lane,
 }
 
-impl PlantRun {
+impl PlantRun<'_> {
+    #[track_caller]
     pub(super) fn expect(&self, code: i32) {
         assert_eq!(self.step.code, Some(code), "{:?}", self.step);
     }
 
     pub(super) fn read(&self, file: &str) -> String {
-        read(&self.evidence.join(file))
+        self.lane.read_path(&self.read_evidence.join(file))
     }
 
     pub(super) fn args(&self) -> Vec<String> {
@@ -298,7 +333,8 @@ impl PlantRun {
     }
 
     fn words(&self, file: &str) -> Vec<String> {
-        read(&self.dir.join(file))
+        self.lane
+            .read(file)
             .strip_suffix('\0')
             .unwrap()
             .split('\0')
@@ -307,12 +343,12 @@ impl PlantRun {
     }
 
     pub(super) fn calls(&self) -> String {
-        let path = self.dir.join("cargo-calls");
-        match fs::read_to_string(path) {
-            Ok(calls) => calls,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => panic!("cargo-calls: {error}"),
-        }
+        let bytes = self
+            .lane
+            .tree()
+            .optional(Path::new("cargo-calls"), EVIDENCE_LIMIT)
+            .unwrap_or_else(|error| panic!("cargo-calls: {error}"));
+        String::from_utf8(bytes.unwrap_or_default()).expect("cargo-calls holds UTF-8")
     }
 
     pub(super) fn cache(&self) -> PathBuf {
@@ -325,43 +361,43 @@ impl PlantRun {
                 )
             })
             .unwrap_or_else(|| panic!("campaign build missing: {log}"));
-        assert!(target.ends_with("-plants"), "{log}");
-        PathBuf::from(target)
+        let expected = self.lane.dir().join(expected_cache());
+        assert_eq!(Path::new(target), expected, "{log}");
+        expected
     }
 }
 
-const LAUNCHER: &str = r#"[ "$1" = plant-runner ] || exit 64
+const LAUNCHER: &str = r#"plant_role() {
+  STUB_PLANT_ROLE="$1" "$STUB_TEST" --exact "$STUB_TEST_CASE" --nocapture >/dev/null
+}
+[ "$1" = plant-runner ] || exit 64
 shift
 if [ "$1" = judge ]; then
   shift
-  printf '%s\0' "$@" > "$STUB_FIXTURE/judge" || exit 64
+  printf '%s\0' "$@" | plant_role judge || exit 64
   if [ -n "$STUB_REASON" ]; then
     printf '%s\n' "$STUB_REASON"
     exit 1
   fi
   exit "$STUB_JUDGE_EXIT"
 fi
-printf '%s\0' "$@" > "$STUB_FIXTURE/argv" || exit 64
-printf '%s\n' "${RUSTUP_TOOLCHAIN:-}" > "$STUB_FIXTURE/toolchain" || exit 64
+printf '%s\0' "$@" | plant_role argv || exit 64
+printf '%s\n' "${RUSTUP_TOOLCHAIN:-}" | plant_role toolchain || exit 64
 printf '%s\n' "launcher: a line ahead of the runner's" 'work: /work/made' >&2
 campaign=
 while [ "$#" -gt 0 ]; do
   case $1 in
-    --campaign) [ "$#" -ge 2 ] || exit 2; campaign=$2; shift 2 ;;
+    --campaign) [ "$#" -ge 2 ] && [ -z "$campaign" ] && [ -n "$2" ] || exit 2; campaign=$2; shift 2 ;;
     --workers|--work) [ "$#" -ge 2 ] || exit 2; shift 2 ;;
     --plant=*) shift ;;
     --plant) [ "$#" -ge 2 ] && [[ $2 != -* ]] || exit 2; shift 2 ;;
     *) exit 2 ;;
   esac
 done
-if [ -n "${STUB_REBUILT+x}" ]; then
-  printf '%s' "$STUB_REBUILT" > "$CARGO_TARGET_DIR/debug/campaign" || exit 64
-fi
-cat "$campaign" > "$STUB_FIXTURE/campaign-ran" || exit 64
+PLANT_OPERAND="$campaign" plant_role handoff || exit 64
 if [ "$STUB_SLEEP" -ne 0 ]; then sleep "$STUB_SLEEP"; fi
 if [ -n "${STUB_SCORE+x}" ]; then
-  mkdir -p target/plants || exit 64
-  printf '%s' "$STUB_SCORE" > target/plants/score.json || exit 64
+  plant_role score || exit 64
   printf '%s\n' "$STUB_SENTENCE"
 fi
 exit "$STUB_RUNNER_EXIT"

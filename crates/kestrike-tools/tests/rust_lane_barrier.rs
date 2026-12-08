@@ -9,7 +9,7 @@ use kestrike_tools::python::hexdigest;
 
 use crate::pre_push_checks::push::top;
 use crate::rust_lane::scan::{
-    LLVM, Scan, TEST_PROFILE, X86_CPUINFO, build_env, document, field, read, string,
+    LLVM, Scan, TEST_PROFILE, X86_CPUINFO, build_env, document, field, string,
 };
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, new_dir};
 
@@ -33,21 +33,21 @@ fn the_barrier_scan_requires_the_pinned_demangler_before_building() {
         command.env("LLVM", llvm);
         let step = scan.lane.run(command);
         assert_eq!(step.code, Some(1), "{step:?}");
-        let failure = read(&scan.evidence.join("failure.txt"));
+        let failure = scan.lane.read_path(&scan.evidence.join("failure.txt"));
         assert!(failure.contains(message), "{failure}");
         assert!(!scan.evidence.join("build.json").exists());
     }
     let scan = fixture(AARCH64_CPUINFO);
     let step = scan.lane.run(scan.command(&scan.root));
     assert!(
-        read(&scan.evidence.join("failure.txt")).contains("the barrier scan exited 2"),
+        scan.lane
+            .read_path(&scan.evidence.join("failure.txt"))
+            .contains("the barrier scan exited 2"),
         "{step:?}"
     );
-    let report = document(&scan.evidence.join("report.json"));
+    let report = document(&scan.lane, &scan.evidence.join("report.json"));
     let demangler = field(&report, "demangler").unwrap();
-    let command = Value::Array(vec![string(
-        scan.lane.bin().join("llvm-cxxfilt-22").to_str().unwrap(),
-    )]);
+    let command = Value::Array(vec![string("./scan-bin/llvm-cxxfilt-22")]);
     assert_eq!(field(demangler, "command"), Some(&command));
     assert_eq!(
         field(demangler, "version"),
@@ -65,7 +65,7 @@ fn the_lane_pins_name_the_aarch64_core_and_keep_the_x86_cache_key() {
         let step = scan.lane.run(scan.command(&scan.root));
         let path = scan.evidence.join("pins.txt");
         assert!(path.exists(), "{step:?}");
-        let pins = read(&path);
+        let pins = scan.lane.read_path(&path);
         let key = hexdigest(format!("{cpu} 1.99.0").as_bytes());
         assert!(pins.contains(&format!("; CPU {cpu}\n")), "{pins}");
         assert!(
@@ -77,7 +77,9 @@ fn the_lane_pins_name_the_aarch64_core_and_keep_the_x86_cache_key() {
     let step = scan.lane.run(scan.command(&scan.root));
     assert_eq!(step.code, Some(1), "{step:?}");
     assert!(
-        read(&scan.evidence.join("failure.txt")).contains("names no CPU model"),
+        scan.lane
+            .read_path(&scan.evidence.join("failure.txt"))
+            .contains("names no CPU model"),
         "{step:?}"
     );
     assert!(!scan.evidence.join("pins.txt").exists());
@@ -94,11 +96,14 @@ fn the_barrier_identity_names_the_scanned_build_and_binds_its_revision() {
     assert_eq!(step.code, Some(1), "{step:?}");
     let evidence = &scan.evidence;
     assert!(
-        read(&evidence.join("failure.txt")).contains("the barrier scan exited 2"),
+        scan.lane
+            .read_path(&evidence.join("failure.txt"))
+            .contains("the barrier scan exited 2"),
         "{step:?}"
     );
-    let identity = document(&evidence.join("identity.json"));
+    let identity = document(&scan.lane, &evidence.join("identity.json"));
     let mut git = scan.lane.command("git");
+    crate::rust_lane::fixture::git_env(&mut git);
     git.current_dir(top()).args(["rev-parse", "HEAD"]);
     let git = scan.lane.run(git);
     assert_eq!(git.code, Some(0), "{git:?}");
@@ -128,7 +133,13 @@ fn the_barrier_identity_names_the_scanned_build_and_binds_its_revision() {
         Some(&json::parse(r#"["neon", "lse"]"#).unwrap())
     );
     assert_eq!(
-        json::text_sorted(field(&document(&evidence.join("report.json")), "identity").unwrap()),
+        json::text_sorted(
+            field(
+                &document(&scan.lane, &evidence.join("report.json")),
+                "identity"
+            )
+            .unwrap()
+        ),
         json::text_sorted(&identity)
     );
     assert!(scan.lane.read("summary.md").contains(&format!("- revision {revision}, run 4242 attempt 2; the scan gates rust-gate and credits no obligation record\n")));
@@ -167,19 +178,27 @@ fn a_relative_evidence_with_a_parent_step_reaches_the_judges_writer_folded_and_a
         }
         let evidence = &scan.evidence;
         assert!(
-            read(&evidence.join("failure.txt")).contains("the barrier scan exited 2"),
+            scan.lane
+                .read_path(&evidence.join("failure.txt"))
+                .contains("the barrier scan exited 2"),
             "{step:?}"
         );
         assert_eq!(
-            json::text_sorted(field(&document(&evidence.join("report.json")), "identity").unwrap()),
-            json::text_sorted(&document(&evidence.join("identity.json")))
+            json::text_sorted(
+                field(
+                    &document(&scan.lane, &evidence.join("report.json")),
+                    "identity"
+                )
+                .unwrap()
+            ),
+            json::text_sorted(&document(&scan.lane, &evidence.join("identity.json")))
         );
     }
     for relative in [false, true] {
         let scan = fixture(AARCH64_CPUINFO);
         let linked = scan.lane.path("linked");
         new_dir(&linked);
-        symlink(linked, &scan.evidence).unwrap();
+        symlink(&linked, &scan.evidence).unwrap();
         let mut command = scan.command(&scan.root);
         if relative {
             command.env("EVIDENCE", "../evidence");
@@ -187,11 +206,17 @@ fn a_relative_evidence_with_a_parent_step_reaches_the_judges_writer_folded_and_a
         let step = scan.lane.run(command);
         assert_eq!(step.code, Some(1), "{step:?}");
         assert!(
-            read(&scan.evidence.join("failure.txt")).contains("the build identity was refused"),
+            scan.lane
+                .read_path(&linked.join("failure.txt"))
+                .contains("the build identity was refused"),
             "{step:?}"
         );
-        assert!(read(&scan.evidence.join("identity.txt")).contains("a symbolic link"));
-        let mut files: Vec<_> = fs::read_dir(&scan.evidence)
+        assert!(
+            scan.lane
+                .read_path(&linked.join("identity.txt"))
+                .contains("a symbolic link")
+        );
+        let mut files: Vec<_> = fs::read_dir(&linked)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .filter(|name| name.to_str().unwrap().ends_with(".json"))

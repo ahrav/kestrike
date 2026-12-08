@@ -5,14 +5,17 @@
 mod due;
 #[path = "rust_lane/plants_fixture.rs"]
 mod fixture;
+#[path = "rust_lane/plants_role.rs"]
+mod role;
 
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
+use kestrike_tools::json::text_sorted;
 use regex::Regex;
 
-use crate::rust_lane::scan::{document, read};
+use crate::rust_lane::scan::document;
 use crate::rust_lane_hosts::{new_dir, new_file};
 use fixture::{Plants, Settings, store};
 
@@ -43,7 +46,7 @@ fn the_plants_lane_leaves_no_directory_of_the_run_behind_a_copy_that_fails() {
     new_dir(&full);
     crate::restart::executable(
         &full.join("cp"),
-        "#!/bin/sh\nprintf 'a part' > \"$2\"\nexit 1\n",
+        "#!/bin/sh\nPLANT_OPERAND=\"$2\" STUB_PLANT_ROLE=copy-part \"$STUB_TEST\" --exact \"$STUB_TEST_CASE\" --nocapture >/dev/null || exit 64\nexit 1\n",
     );
     let path = std::env::join_paths(
         [full, f.lane.bin()]
@@ -140,7 +143,14 @@ fn the_plants_lane_credits_a_score_where_its_evidence_is_the_score_s_directory()
     let score = f.score(None);
     let run = f.run(Some(&score), Settings::default());
     run.expect(0);
-    assert_eq!(document(&place.join("score.json")), score);
+    assert_eq!(
+        text_sorted(&document(&f.lane, &place.join("score.json"))),
+        text_sorted(&score)
+    );
+    assert_eq!(
+        run.judge()[0],
+        format!("--score={}/score.json", run.evidence.display())
+    );
     assert!(!run.evidence.join("failure.txt").exists());
 }
 
@@ -187,6 +197,7 @@ fn the_plants_lane_judges_no_score_of_an_earlier_run() {
         f.run(Some(&f.score(None)), Settings::default()).expect(0);
         let checkout_score = f.root.join("target/plants/score.json");
         assert!(checkout_score.exists());
+        f.lane.tree().remove(Path::new("judge")).unwrap();
         let run = f.run(
             None,
             Settings {
@@ -201,6 +212,7 @@ fn the_plants_lane_judges_no_score_of_an_earlier_run() {
         );
         assert!(!run.evidence.join("score.json").exists());
         assert!(!checkout_score.exists());
+        assert!(!f.lane.path("judge").exists());
     }
 }
 
@@ -306,11 +318,11 @@ fn link_to_other_score(f: &Plants, link: &str) -> std::path::PathBuf {
     } else {
         "score.json"
     });
-    fs::create_dir_all(kept.parent().unwrap()).unwrap();
-    new_file(&kept, b"kept\n");
-    let place = f.root.join(link);
-    fs::create_dir_all(place.parent().unwrap()).unwrap();
-    symlink(outside, place).unwrap();
+    let relative = kept.strip_prefix(f.lane.dir()).unwrap();
+    let (parent, leaf) = f.lane.tree().parent(relative, true).unwrap();
+    parent.create(&leaf, b"kept\n").unwrap();
+    let (parent, name) = f.tree.parent(Path::new(link), true).unwrap();
+    parent.symlink(&outside, &name).unwrap();
     kept
 }
 
@@ -325,6 +337,7 @@ fn the_plants_lane_removes_no_score_behind_a_linked_score_directory() {
                 Some(&f.score(None)),
                 Settings {
                     evidence: evidence.as_deref(),
+                    read_evidence: named.then(|| kept.parent().unwrap()),
                     ..Settings::default()
                 },
             );
@@ -335,7 +348,7 @@ fn the_plants_lane_removes_no_score_behind_a_linked_score_directory() {
                     "{link} is a link; the score's directory must be a directory of the checkout\n"
                 )
             );
-            assert_eq!(read(&kept), "kept\n");
+            assert_eq!(f.lane.read_path(&kept), "kept\n");
             assert!(!f.lane.path("argv").exists());
             assert_eq!(run.calls(), "");
         }
@@ -372,7 +385,7 @@ fn the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_link_it_refuses(
                 "{link} is a link; the score's directory must be a directory of the checkout\n"
             )
         );
-        assert_eq!(read(&kept), "kept\n");
+        assert_eq!(f.lane.read_path(&kept), "kept\n");
         assert!(!f.lane.path("argv").exists());
     }
 }
@@ -404,11 +417,14 @@ fn the_plants_lane_runs_the_store_with_the_head_s_campaign_and_credits_its_score
     assert_eq!(args[2..], ["--workers", "28"]);
     assert_eq!(
         f.lane.read("campaign-ran"),
-        read(&cache.join("debug/campaign"))
+        f.lane.read_path(&cache.join("debug/campaign"))
     );
     assert_eq!(f.lane.read("toolchain"), "1.99.0\n");
     assert_eq!(run.read("exit.txt"), "0\n");
-    assert_eq!(document(&run.evidence.join("score.json")), score);
+    assert_eq!(
+        text_sorted(&document(&f.lane, &run.evidence.join("score.json"))),
+        text_sorted(&score)
+    );
     assert_eq!(
         run.read("runner.txt"),
         format!("1 of 2 plants at commit {}\n", f.head)
@@ -471,7 +487,7 @@ fn the_plants_lane_hands_the_runner_a_copy_of_the_campaign_it_built_in_a_directo
         run.expect(i32::from(code != 0 || cut));
         assert_eq!(f.lane.read("campaign-ran"), "#!/bin/sh\n");
         assert_eq!(
-            read(&run.cache().join("debug/campaign")),
+            f.lane.read_path(&run.cache().join("debug/campaign")),
             "another head's build\n"
         );
         let args = run.args();
@@ -486,7 +502,7 @@ fn the_plants_lane_hands_the_runner_a_copy_of_the_campaign_it_built_in_a_directo
         let parent = handed.parent().unwrap();
         let expected = if variable.is_none() {
             assert_eq!(f.lane.read("fallback-template"), "/tmp/plants.XXXXXX\n");
-            f.lane.path("tmp")
+            f.lane.path("fallback")
         } else {
             place
         };
@@ -494,4 +510,162 @@ fn the_plants_lane_hands_the_runner_a_copy_of_the_campaign_it_built_in_a_directo
         assert!(directory_name.is_match(parent.file_name().unwrap().to_str().unwrap()));
         assert!(!parent.exists());
     }
+}
+
+#[test]
+fn a_plants_build_refuses_an_inherited_target_before_writing() {
+    let outside = crate::rust_lane::Lane::new();
+    let target = outside.path("neighbor");
+    new_dir(&target);
+    let f = Plants::with_swaps(
+        &store(),
+        &[(
+            "  export CARGO_TARGET_DIR=\"$HOME/.cache/kestrike-target/$CACHE_KEY${1:+-$1}\"\n",
+            "  :\n",
+        )],
+    );
+    for sentinel in [false, true] {
+        let kept = target.join("debug/campaign");
+        if sentinel {
+            new_dir(kept.parent().unwrap());
+            new_file(&kept, b"neighbor campaign\n");
+        }
+        let run = f.run(
+            None,
+            Settings {
+                env: &[("CARGO_TARGET_DIR", Some(target.as_os_str()))],
+                ..Settings::default()
+            },
+        );
+        run.expect(1);
+        assert!(run.read("campaign.txt").contains("unexpected operand"));
+        assert!(
+            run.calls()
+                .contains(&format!("target={}", target.display()))
+        );
+        if sentinel {
+            assert_eq!(outside.read_path(&kept), "neighbor campaign\n");
+        } else {
+            assert!(!kept.parent().unwrap().exists());
+        }
+    }
+    for target in [None, Some(std::ffi::OsStr::new(""))] {
+        let run = f.run(
+            None,
+            Settings {
+                env: &[("CARGO_TARGET_DIR", target)],
+                ..Settings::default()
+            },
+        );
+        run.expect(1);
+        assert!(
+            run.read("campaign.txt")
+                .contains("CARGO_TARGET_DIR is missing")
+        );
+    }
+}
+
+fn plant_role(f: &Plants, operation: &str) -> std::process::Command {
+    let mut cmd = f.lane.command(std::env::current_exe().unwrap());
+    f.bind_role(&mut cmd);
+    cmd.args(["--exact", role::RUN, "--nocapture"])
+        .env("STUB_PLANT_ROLE", operation);
+    cmd
+}
+
+#[test]
+fn plant_writers_and_handoff_refuse_paths_outside_their_owned_entries() {
+    let f = Plants::new(&store(), false);
+    let file = f.lane.path("tmp/campaign");
+    new_file(&file, b"run copy");
+    new_file(&f.lane.path("allocated"), b"tmp/campaign");
+    let outside = f.lane.path("outside");
+    new_dir(&outside);
+    let kept = outside.join("campaign");
+    new_file(&kept, b"kept");
+    let mut cmd = plant_role(&f, "copy-part");
+    cmd.env("PLANT_OPERAND", &kept);
+    let copy = f.lane.run(cmd);
+    assert_eq!(copy.code, Some(101), "{copy:?}");
+    assert!(copy.stderr.contains("unexpected operand"), "{copy:?}");
+    assert_eq!(f.lane.read_path(&kept), "kept");
+
+    let mut cmd = plant_role(&f, "handoff");
+    cmd.env("PLANT_OPERAND", &kept);
+    let handoff = f.lane.run(cmd);
+    assert_eq!(handoff.code, Some(101), "{handoff:?}");
+    assert!(handoff.stderr.contains("unexpected operand"), "{handoff:?}");
+    assert!(!f.lane.path("campaign-ran").exists());
+
+    new_file(&f.lane.path("cache-inode"), b"unused on target refusal");
+    let mut cmd = plant_role(&f, "handoff");
+    cmd.env("PLANT_OPERAND", &file)
+        .env("STUB_REBUILT", "replacement")
+        .env("CARGO_TARGET_DIR", &outside);
+    let rebuild = f.lane.run(cmd);
+    assert_eq!(rebuild.code, Some(101), "{rebuild:?}");
+    assert!(rebuild.stderr.contains("unexpected operand"), "{rebuild:?}");
+    assert!(!outside.join("debug").exists());
+    assert!(!f.lane.path("campaign-ran").exists());
+
+    fs::remove_file(&file).unwrap();
+    symlink(&kept, &file).unwrap();
+    let mut cmd = plant_role(&f, "handoff");
+    cmd.env("PLANT_OPERAND", &file);
+    let linked = f.lane.run(cmd);
+    assert_eq!(linked.code, Some(101), "{linked:?}");
+    assert!(!f.lane.path("campaign-ran").exists());
+    fs::remove_file(&file).unwrap();
+    new_file(&file, &[0; 4097]);
+    let mut cmd = plant_role(&f, "handoff");
+    cmd.env("PLANT_OPERAND", &file);
+    let large = f.lane.run(cmd);
+    assert_eq!(large.code, Some(101), "{large:?}");
+    assert!(
+        large.stderr.contains("expected a bounded regular file"),
+        "{large:?}"
+    );
+    assert!(!f.lane.path("campaign-ran").exists());
+}
+
+#[test]
+fn the_score_writer_refuses_links_and_an_existing_score() {
+    for link in [Some("target"), Some("target/plants"), None] {
+        let f = Plants::new(&store(), false);
+        let kept = match link {
+            Some(link) => link_to_other_score(&f, link),
+            None => {
+                f.write("target/plants/score.json", "kept\n");
+                f.root.join("target/plants/score.json")
+            }
+        };
+        let mut cmd = plant_role(&f, "score");
+        cmd.env("STUB_SCORE", "replacement");
+        let run = f.lane.run(cmd);
+        assert_eq!(run.code, Some(101), "{link:?}: {run:?}");
+        assert_eq!(f.lane.read_path(&kept), "kept\n");
+    }
+}
+
+#[test]
+fn the_plants_allocator_refuses_a_linked_parent_and_a_different_template() {
+    let f = Plants::new(&store(), false);
+    let outside = f.lane.path("outside");
+    new_dir(&outside);
+    let link = f.lane.path("link");
+    symlink(&outside, &link).unwrap();
+    let mut cmd = plant_role(&f, "allocate");
+    cmd.env("STUB_TEMPLATE", f.lane.path("tmp/plants.XXXXXX"))
+        .env("PLANT_OPERAND", outside.join("plants.XXXXXX"));
+    let wrong = f.lane.run(cmd);
+    assert_eq!(wrong.code, Some(101), "{wrong:?}");
+    assert!(wrong.stderr.contains("unexpected operand"), "{wrong:?}");
+    let mut cmd = plant_role(&f, "allocate");
+    let operand = link.join("plants.XXXXXX");
+    cmd.env("STUB_TEMPLATE", &operand)
+        .env("PLANT_OPERAND", &operand);
+    let linked = f.lane.run(cmd);
+    assert_eq!(linked.code, Some(101), "{linked:?}");
+    assert!(entries(&outside).is_empty());
+    assert!(!f.lane.path("allocated").exists());
 }
