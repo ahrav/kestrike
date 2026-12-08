@@ -713,7 +713,7 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
         let rustc = lane.bin().join("rustc");
         fs::remove_file(&rustc).expect("the lane's rustc is removed");
         executable(&rustc, &format!("#!/usr/bin/env bash\n{stand_in}\n"));
-        cleared(&lane.path("summary.md"));
+        cleared(&lane.path("summary.md"), false);
         let ran = lane.run(bash(&lane, &program));
         assert_eq!(ran.code, Some(1), "{case}: {}", ran.stderr);
         first(&format!(r"\A::error::{reason}\z"), &ran.stdout);
@@ -747,7 +747,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
     let lane = Lane::new();
     let evidence = lane.path("evidence");
     for (case, name) in cases {
-        cleared(&evidence);
+        cleared(&evidence, true);
         let checkout = lane.path(name);
         made(&checkout);
         let mut command = lane.command("bash");
@@ -829,7 +829,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
             "[package]\nname = \"spaced\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
         fs::write(package.join("Cargo.toml"), package_manifest).expect("the package is written");
         fs::write(package.join("src/lib.rs"), member).expect("the member is written");
-        cleared(&record);
+        cleared(&record, false);
         let mut command = Command::new("bash");
         command
             .arg("-c")
@@ -851,16 +851,17 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
     }
 }
 
-/// `cleared` removes the file or directory tree at `path` if present.
+/// `cleared` removes the file at `path`, or the directory tree where `tree` holds, if present.
 ///
 /// # Panics
 ///
-/// Where the lookup or the removal fails with an error other than `NotFound`.
-fn cleared(path: &Path) {
-    let removed = match fs::symlink_metadata(path) {
-        Ok(kind) if kind.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(error) => Err(error),
+/// Where the removal fails with an error other than `NotFound`, a directory at a file's path or a
+/// file at a tree's path among them.
+fn cleared(path: &Path, tree: bool) {
+    let removed = if tree {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
     };
     match removed {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {

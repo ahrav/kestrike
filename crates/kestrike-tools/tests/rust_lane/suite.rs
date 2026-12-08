@@ -828,7 +828,8 @@ impl Suite {
     }
 
     /// `command` configures the lane's `bash` to run [`Suite::program`] in the checkout. It takes
-    /// each of [`CONTROLS`] out ahead of [`Arranged::env`] and `COPY_PID` out behind it.
+    /// each of [`CONTROLS`] and `PEAK_RSS_HOLD` out ahead of [`Arranged::env`] and `COPY_PID` out
+    /// behind it.
     fn command(&self, arranged: &Arranged) -> Command {
         let mut command = self.lane.command("bash");
         command
@@ -836,7 +837,8 @@ impl Suite {
             .current_dir(self.checkout())
             .env("EVIDENCE", self.evidence())
             .env("TMPDIR", self.base.join("tmp"))
-            .env("HOME", &self.base);
+            .env("HOME", &self.base)
+            .env_remove("PEAK_RSS_HOLD");
         for control in CONTROLS {
             command.env_remove(control);
         }
@@ -1145,6 +1147,10 @@ fn the_lines_take_the_library_s_controls_from_the_case_alone() {
         );
     }
     assert!(set.contains(&(OsStr::new("COPY_PID"), None)), "{set:?}");
+    assert!(
+        set.contains(&(OsStr::new("PEAK_RSS_HOLD"), None)),
+        "{set:?}"
+    );
 }
 
 #[test]
@@ -1155,11 +1161,14 @@ fn a_case_s_own_marker_is_refused_before_the_lines_start() {
 }
 
 /// A binary's wrapper exits 125 at an open descriptor 3, so the inner case passes only where the
-/// lines' shell starts with descriptors 0, 1 and 2 alone.
+/// test process's writable descriptor 3 stays out of the lines' shell.
 #[test]
 fn a_test_process_with_descriptor_3_open_runs_a_suite_case_to_its_pass() {
     let case = "rust_lane_held::the_lane_takes_no_digest_of_the_unheld_run_s_own_output";
-    let spare = File::open("/dev/null").expect("the null device opens");
+    let spare = OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("the null device opens");
     let fd = spare.as_raw_fd();
     let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
     command.args(["--exact", case, "--test-threads", "1"]);
