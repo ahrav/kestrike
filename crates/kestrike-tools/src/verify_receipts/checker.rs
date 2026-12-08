@@ -9,6 +9,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::credit::CheckerAnswers;
 use super::evidence::named;
 use super::fault::Fault;
 use super::register::strict_json;
@@ -444,39 +445,6 @@ impl<'a> Judges<'a> {
         Self { starts, limit }
     }
 
-    /// # Errors
-    ///
-    /// `declaration` returns a `KeyError` fault for a `job` outside [`CHECKERS`] and the crash
-    /// of [`checker_declaration`] as a `Crash` fault.
-    pub fn declaration(&self, job: &str) -> Result<Value, Fault> {
-        let checker = Checker::of(job).ok_or_else(|| unknown(job))?;
-        Ok(checker_declaration(self.starts, self.limit, checker)?)
-    }
-
-    /// `profile_cases` returns the cases a run of the profile `module` judges. For `genmc` the
-    /// answer comes from calling [`genmc::profile::profile_cases`] in-process with `expected`
-    /// and `module`. For `kani` the answer is the lines `judge-kani cases --profile=<module>`
-    /// prints, and for `tlc` the lines `judge-tlc profile-cases --profile=<module>` prints; both
-    /// tools read their own declaration.
-    ///
-    /// # Errors
-    ///
-    /// `profile_cases` returns a `KeyError` fault for any other `job`, the fault [`judge_fault`]
-    /// gives an error of the GenMC library, and the `Crash` faults of [`Judges::lines`].
-    pub fn profile_cases(
-        &self,
-        job: &str,
-        expected: &Value,
-        module: &Value,
-    ) -> Result<Vec<Value>, Fault> {
-        match job {
-            "genmc" => genmc::profile::profile_cases(expected, module).map_err(judge_fault),
-            "kani" => self.lines("judge-kani", "cases", module),
-            "tlc" => self.lines("judge-tlc", "profile-cases", module),
-            _ => Err(unknown(job)),
-        }
-    }
-
     /// `evidence_files` returns the names `judge-kani evidence-files --profile=<module>` prints:
     /// the evidence files a completed Kani receipt of that profile binds beside the lane's fixed
     /// files.
@@ -484,16 +452,8 @@ impl<'a> Judges<'a> {
     /// # Errors
     ///
     /// `evidence_files` returns the `Crash` faults of [`Judges::lines`].
-    pub fn evidence_files(&self, module: &Value) -> Result<Vec<Value>, Fault> {
+    pub fn evidence_files(&self, module: &Text) -> Result<Vec<Value>, Fault> {
         self.lines("judge-kani", "evidence-files", module)
-    }
-
-    /// `blocked_cases` returns a `Crash` fault for every declaration when asked to list the
-    /// cases the Quint manifest withholds at an external gate.
-    pub fn blocked_cases(&self, _declared: &Value) -> Result<Object, Fault> {
-        let sentence = "the Quint judge's blocked cases cannot be read: judge-quint has no command \
-                        that prints them";
-        Err(Crash::new(Text::from(sentence)).into())
     }
 
     /// `lines` starts `<tool> <command> --profile=<module>` and reads its output as UTF-8 lines
@@ -502,18 +462,13 @@ impl<'a> Judges<'a> {
     /// # Errors
     ///
     /// `lines` returns a `Crash` fault: `profile <repr> is not declared` with no start for a
-    /// `module` that is no text or holds a surrogate no path encodes, the crash of
-    /// [`Starts::output`], and `<tool> <command> printed no lines of names: <reason>` for an
-    /// output that is no UTF-8, whose last line has no line feed, or that holds an empty line or
-    /// one line twice.
-    fn lines(&self, tool: &str, command: &str, module: &Value) -> Result<Vec<Value>, Fault> {
-        let profile = match module {
-            Value::String(name) => name.to_os(),
-            _ => None,
-        };
-        let Some(profile) = profile else {
-            let shown = python::repr_3_9(module);
-            return Err(Crash::new(text!("profile ", shown, " is not declared")).into());
+    /// `module` that holds a surrogate no path encodes, the crash of [`Starts::output`], and
+    /// `<tool> <command> printed no lines of names: <reason>` for an output that is no UTF-8,
+    /// whose last line has no line feed, or that holds an empty line or one line twice.
+    fn lines(&self, tool: &str, command: &str, module: &Text) -> Result<Vec<Value>, Fault> {
+        let Some(profile) = module.to_os() else {
+            let sentence = text!("profile ", module.repr(), " is not declared");
+            return Err(Crash::new(sentence).into());
         };
         let words = [OsString::from(command), option("--profile", &profile)];
         let printed = self.starts.output(tool, &words, self.limit, &[])?;
@@ -549,5 +504,42 @@ impl<'a> Judges<'a> {
             .into_iter()
             .map(|name| Value::String(Text::from(name)))
             .collect())
+    }
+}
+
+impl CheckerAnswers for Judges<'_> {
+    /// # Errors
+    ///
+    /// `declaration` returns a `KeyError` fault for a `job` outside [`CHECKERS`] and the crash
+    /// of [`checker_declaration`] as a `Crash` fault.
+    fn declaration(&mut self, job: &str) -> Result<Value, Fault> {
+        let checker = Checker::of(job).ok_or_else(|| unknown(job))?;
+        Ok(checker_declaration(self.starts, self.limit, checker)?)
+    }
+
+    /// For `genmc` the answer comes from calling [`genmc::profile::profile_cases`] in-process
+    /// with `expected` and `module`. For `kani` the answer is the lines `judge-kani cases
+    /// --profile=<module>` prints, and for `tlc` the lines `judge-tlc profile-cases
+    /// --profile=<module>` prints; both tools read their own declaration.
+    ///
+    /// # Errors
+    ///
+    /// `profile_cases` returns a `KeyError` fault for any other `job`, the fault [`judge_fault`]
+    /// gives an error of the GenMC library, and the `Crash` faults of [`Judges::lines`].
+    fn profile_cases(
+        &mut self,
+        job: &str,
+        expected: &Value,
+        module: &Text,
+    ) -> Result<Vec<Value>, Fault> {
+        match job {
+            "genmc" => {
+                let profile = Value::String(module.clone());
+                genmc::profile::profile_cases(expected, &profile).map_err(judge_fault)
+            }
+            "kani" => self.lines("judge-kani", "cases", module),
+            "tlc" => self.lines("judge-tlc", "profile-cases", module),
+            _ => Err(unknown(job)),
+        }
     }
 }
