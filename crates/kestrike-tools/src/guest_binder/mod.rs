@@ -7,6 +7,7 @@
 //! The finished-console readers compute from their arguments, count Unicode scalar values and
 //! split words with [`crate::text::words`]. [`decode_console`] counts normalized code points across reads. [`log_console`] delivers the
 //! text within the character budget after each part's flush.
+//! [`Supervision`] owns QEMU's session and judges the flushed console within the run's deadlines.
 
 mod check;
 mod console;

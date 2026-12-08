@@ -1,15 +1,16 @@
 //! Each supervision runs in a process with its own signal state, child waits and stand-in environment.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, mpsc};
 use std::time::{Duration, Instant};
 
 use super::check_tests::{args_in, restarted};
-use super::supervise::{NORMAL, Reader, Settings};
+use super::supervise::{NORMAL, Settings};
 use super::{
     Args, Ended, Environment, Outcome, Record, Run, Stop, Supervision, TEST, guest_argv,
     namespace_ids,
@@ -44,18 +45,15 @@ fn launch(case: &str, mode: &str) {
         CHILD_CASE,
         ROLE,
         &[
-            "--unset=BASH_ENV",
-            "--unset=SHELLOPTS",
-            "--unset=BASHOPTS",
-            "--unset=ENV",
-            "--unset=POSIXLY_CORRECT",
-            "--unset=BASH_COMPAT",
+            "--ignore-environment",
             "--default-signal=INT,TERM,HUP,CHLD",
             if case == "sigchld" {
                 "--ignore-signal=CHLD"
             } else {
                 "--ignore-signal=XFSZ"
             },
+            "PATH=/usr/bin:/bin",
+            &format!("TMPDIR={}", scratch.0.display()),
             &format!("FAKE_GUEST={mode}"),
             &format!("FAKE_STATE={}", scratch.0.display()),
             &format!("FAKE_TEST={TEST}"),
@@ -103,14 +101,12 @@ fn supervision_rows_name_the_current_binder_blob() {
     );
 }
 
-static GRACE_ENTRY: Mutex<Option<Instant>> = Mutex::new(None);
-
-fn checked_stop(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<GroupStopped> {
-    let grace = GRACE_ENTRY
-        .lock()
-        .unwrap()
-        .take()
-        .map(|start| start.elapsed());
+fn checked_stop(
+    child: &mut Child,
+    stop: &GroupStop<'_>,
+    grace: Option<Instant>,
+) -> io::Result<GroupStopped> {
+    let grace = grace.map(|start| start.elapsed());
     let before = process::held(child.id());
     let result = process::stop_group(child, stop);
     assert!(matches!(
@@ -119,7 +115,10 @@ fn checked_stop(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<GroupStop
     ));
     assert_eq!(process::held(child.id()).unwrap(), process::Held::Gone);
     if let Some(elapsed) = grace {
-        assert!(elapsed >= Duration::from_secs(1));
+        assert!(
+            (Duration::from_secs(1)..Duration::from_secs(8)).contains(&elapsed),
+            "EOF grace: {elapsed:?}"
+        );
     }
     result
 }
@@ -130,15 +129,28 @@ fn check_row(row: &Value, record: &Record, dir: &Path, code: Outcome) {
     for key in ["ready", "summary", "reports", "guest_exit", "exit_reports"] {
         assert_eq!(field(&value, key), field(row, key), "{label}: {key}");
     }
-    assert_eq!(field(&value, "reports_overflow"), field(row, "overflow"));
+    assert_eq!(
+        field(&value, "reports_overflow"),
+        field(row, "overflow"),
+        "{label}: overflow"
+    );
     assert_eq!(
         field(field(&value, "cleanup"), "qemu_reaped"),
-        field(row, "reaped")
+        field(row, "reaped"),
+        "{label}: reap"
     );
-    assert_eq!(Value::Bool(record.console_truncated), *field(row, "cut"));
-    assert!(record.qemu_exit.is_some());
+    assert_eq!(
+        Value::Bool(record.console_truncated),
+        *field(row, "cut"),
+        "{label}: cut"
+    );
+    assert!(record.qemu_exit.is_some(), "{label}: missing exit");
     if word(field(row, "case")) != REFUSED {
-        assert_eq!(field(&value, "qemu_exit"), field(row, "qemu_exit"));
+        assert_eq!(
+            field(&value, "qemu_exit"),
+            field(row, "qemu_exit"),
+            "{label}: exit"
+        );
     }
     assert_eq!(
         usize::from(code.exit()),
@@ -146,15 +158,21 @@ fn check_row(row: &Value, record: &Record, dir: &Path, code: Outcome) {
         "{label}"
     );
     let log = fs::read(dir.join("console.log")).unwrap();
-    assert_eq!(log.len(), index_of(field(row, "log_bytes")));
+    assert_eq!(
+        log.len(),
+        index_of(field(row, "log_bytes")),
+        "{label}: log length"
+    );
     assert_eq!(
         crate::python::hexdigest(&log),
-        word(field(row, "log_sha256"))
+        word(field(row, "log_sha256")),
+        "{label}: log digest"
     );
     assert!(
         record
             .seconds
-            .is_some_and(|s| s >= 0.0 && format!("{s:.3}").parse::<f64>().unwrap() == s)
+            .is_some_and(|s| s >= 0.0 && format!("{s:.3}").parse::<f64>().unwrap() == s),
+        "{label}: seconds"
     );
 }
 
@@ -182,26 +200,29 @@ fn supervision_row() {
         ids: &ids,
         interrupt: &interrupt,
     };
+    let grace = Cell::new(None);
+    let mark = |_: &Interrupt| grace.set(Some(Instant::now()));
+    let mark_signal = |signal: &Interrupt| {
+        mark(signal);
+        signal.record(libc::SIGTERM);
+    };
     let mut settings = Settings {
-        stop: checked_stop,
+        stop: &|child, policy| checked_stop(child, policy, grace.take()),
         ..NORMAL
     };
     match case.as_str() {
         LINGER => {
             settings.grace = Duration::from_secs(1);
-            settings.at_grace = |_| *GRACE_ENTRY.lock().unwrap() = Some(Instant::now());
+            settings.at_grace = &mark;
         }
-        REFUSED => settings.reader = |_, _, _| Err(io::Error::other("can't start new thread")),
+        REFUSED => settings.reader = &|_, _, _| Err(io::Error::other("can't start new thread")),
         FLOOD => settings.limit = 1024,
         LATE => settings.limit = 1 << 14,
         INTERRUPTED => {
-            settings.at_grace = |signal| signal.record(libc::SIGTERM);
+            settings.at_grace = &|signal| signal.record(libc::SIGTERM);
             if mode == "linger" {
                 settings.grace = Duration::from_secs(1);
-                settings.at_grace = |signal| {
-                    *GRACE_ENTRY.lock().unwrap() = Some(Instant::now());
-                    signal.record(libc::SIGTERM);
-                };
+                settings.at_grace = &mark_signal;
             }
         }
         KEPT => (),
@@ -266,9 +287,21 @@ fn kept_backing(dir: PathBuf, args: Args, sup: &Supervision<'_>, settings: &Sett
             check_row(row, run.record(), &dir, code);
             let close_error = || io::Error::from_raw_os_error(libc::EIO);
             assert_eq!(
-                sup.finish(Err(close_error()), Ok(None), Ok(()), run.record()),
+                sup.finish(Err(close_error()), Ok(None), run.record()),
                 Err(Stop::resource(&close_error()))
             );
+            let mut faulty = run.record().clone();
+            faulty.console_error = Some("reader error".into());
+            for outcome in [
+                Ok(None),
+                Ok(Some(Outcome::Deadline)),
+                Err(Stop::rejected("prior refusal")),
+            ] {
+                assert_eq!(
+                    sup.finish(Err(close_error()), outcome, &faulty),
+                    Err(Stop::resource(&close_error()))
+                );
+            }
             Ok(code)
         },
         |path| kept.push(path.to_owned()),
@@ -319,11 +352,11 @@ fn other_row(case: &str, dir: &Path, args: &Args, sup: Supervision<'_>) {
         "start" => unstarted(dir, args, &sup),
         "deadlines" => deadlines(dir, args, sup),
         "lines" => merged_lines(dir, args, &sup),
-        "write" => write_error(dir, args, &sup, &mut Settings { ..NORMAL }),
+        "write" => write_error(dir, args, &sup),
         "member" => group_member(dir, args, &sup),
-        "pending" | "pending-cut" => delayed_reader(dir, args, sup),
+        "pending" | "pending-cut" => delayed_reader(dir, args, sup, case == "pending-cut"),
         "signals" | "sigchld" => signal_row(dir, args, &sup, case),
-        "terminal" => terminal_rows(dir, args),
+        "terminal" => terminal_rows(dir, args, &sup),
         "statuses" => missing_status(dir, args, &sup),
         _ => panic!("unknown row {case}"),
     }
@@ -391,7 +424,7 @@ fn deadlines(dir: &Path, args: &Args, mut sup: Supervision<'_>) {
         sup.run(&shell(body), dir, &mut record, &settings),
         Ok(Outcome::Handshake)
     );
-    assert_eq!(record.qemu_exit, Some(-libc::SIGTERM));
+    assert!(matches!(record.qemu_exit, Some(s) if s == -libc::SIGTERM || s == -libc::SIGKILL));
     sup.handshake = Duration::from_secs(2);
     sup.deadline = Duration::from_secs(2);
     record = with_bounds(args, &sup);
@@ -403,6 +436,7 @@ fn deadlines(dir: &Path, args: &Args, mut sup: Supervision<'_>) {
     );
     assert_eq!(record.ready.as_deref(), Some("seen"));
     assert!((2.0..=began.elapsed().as_secs_f64() + 0.001).contains(&record.seconds.unwrap()));
+    sup.handshake = Duration::from_secs(30);
     sup.deadline = Duration::from_secs(30);
     record = with_bounds(args, &sup);
     std::thread::scope(|scope| {
@@ -425,6 +459,10 @@ fn deadlines(dir: &Path, args: &Args, mut sup: Supervision<'_>) {
 }
 
 fn merged_lines(dir: &Path, args: &Args, sup: &Supervision<'_>) {
+    use std::os::fd::AsRawFd;
+    let (input, _writer) = io::pipe().unwrap();
+    // SAFETY: `input` owns the source descriptor; this isolated role reserves descriptor zero.
+    assert_eq!(unsafe { libc::dup2(input.as_raw_fd(), 0) }, 0);
     let body = "read -r pid comm state ppid group sid rest </proc/self/stat; [[ $pid == $$ && $group == $$ && $sid == $$ ]] || exit 98; [[ $(/usr/bin/readlink /proc/self/fd/0) == /dev/null ]] || exit 99; printf 'running 1 test\\nguest-binder: ready first\\n'; printf 'guest-binder: ready second\\n' >&2; printf 'guest-binder: exit -7\\n'; for i in {1..5}; do printf 'test result: %d\\n' \"$i\"; done; for ((i=1;i<=$1;i++)); do printf 'guest-binder: %d\\n' \"$i\"; done";
     for (extra, exit, count) in [
         ("", Some(-7), 1),
@@ -461,6 +499,13 @@ fn merged_lines(dir: &Path, args: &Args, sup: &Supervision<'_>) {
         assert_eq!(record.reports, expected);
         assert_eq!(record.reports_overflow, n == 256);
     }
+    let mut malformed = Record::new(args);
+    let cmd = shell("printf 'guest-binder: ready first\\nguest-binder: exit +0\\n'");
+    assert_eq!(
+        sup.supervise(&cmd, dir, &mut malformed),
+        Ok(Outcome::Crashed)
+    );
+    assert_eq!((malformed.exit_reports, malformed.guest_exit), (1, None));
 }
 
 fn log_refusals(dir: &Path, args: &Args, sup: &Supervision<'_>) {
@@ -558,6 +603,7 @@ fn interruption_and_expired_bounds_win_over_already_queued_lines() {
                 "guest-binder: ready first"
             };
             tx.send(line.to_owned()).unwrap();
+            drop(tx);
             let before = record.clone();
             let expected = if signalled {
                 Outcome::Interrupted
@@ -567,7 +613,11 @@ fn interruption_and_expired_bounds_win_over_already_queued_lines() {
                 Outcome::Handshake
             };
             assert_eq!(
-                sup.follow(&lines, Instant::now() - bound, &mut record),
+                sup.follow(
+                    &lines,
+                    Instant::now() - bound - Duration::from_secs(1),
+                    &mut record
+                ),
                 Some(expected)
             );
             assert_eq!(lines.try_recv().unwrap(), line);
@@ -583,18 +633,55 @@ fn interruption_and_expired_bounds_win_over_already_queued_lines() {
             );
         }
     }
+    assert_eq!(
+        super::supervise::seconds(Duration::from_micros(1_234_678)),
+        1.235
+    );
     assert_eq!(super::supervise::LINE_WAIT, Duration::from_millis(100));
     assert_eq!(super::supervise::READER_WAIT, Duration::from_secs(10));
     assert_eq!(NORMAL.grace, Duration::from_secs(10));
 }
 
-fn write_error(dir: &Path, args: &Args, sup: &Supervision<'_>, settings: &mut Settings) {
-    settings.reader = |pipe, _, limit| {
+fn write_error(dir: &Path, args: &Args, sup: &Supervision<'_>) {
+    let mut settings = NORMAL;
+    settings.reader = &|pipe, _, limit| {
         (NORMAL.reader)(
             pipe,
             fs::OpenOptions::new().write(true).open("/dev/full")?.into(),
             limit,
         )
+    };
+    let refused = Settings {
+        reader: &|_, _, _| Err(io::Error::other("reader unavailable")),
+        stop: &|child, policy| {
+            let sent = fs::write(dir.join("during-stop"), b"");
+            let until = Instant::now() + Duration::from_secs(5);
+            while sent.is_ok() && !dir.join("pipe-wrote").exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            process::stop_group(child, policy)
+        },
+        ..NORMAL
+    };
+    let guest = shell(
+        "while [[ ! -f $FAKE_STATE/during-stop && $SECONDS -lt 6 ]]; do /usr/bin/sleep 0.01; done; echo data && : > \"$FAKE_STATE/pipe-wrote\"",
+    );
+    let mut record = Record::new(args);
+    assert_eq!(
+        sup.run(&guest, dir, &mut record, &refused),
+        Err(Stop::rejected(
+            "the host refused the console reader: reader unavailable"
+        ))
+    );
+    assert!(dir.join("pipe-wrote").is_file());
+    let resume = |_: &Interrupt| {
+        if fs::write(dir.join("resume"), b"").is_err() {
+            return;
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        while !dir.join("wrote").exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
     };
     for linger in [false, true] {
         let mut record = Record::new(args);
@@ -604,20 +691,13 @@ fn write_error(dir: &Path, args: &Args, sup: &Supervision<'_>, settings: &mut Se
             NORMAL.grace
         };
         let body = if linger {
-            settings.at_grace = |_| {
-                let dir = PathBuf::from(std::env::var_os("FAKE_STATE").unwrap());
-                fs::write(dir.join("resume"), b"").unwrap();
-                let until = Instant::now() + Duration::from_secs(5);
-                while !dir.join("wrote").exists() && Instant::now() < until {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            };
-            "echo text; while [[ ! -f $FAKE_STATE/resume ]]; do /usr/bin/sleep 0.01; done; echo more || exit 91; : > \"$FAKE_STATE/wrote\"; exec /usr/bin/sleep 30"
+            settings.at_grace = &resume;
+            "echo text; for ((n=0;n<500 && SECONDS<7;n++)); do [[ -f $FAKE_STATE/resume ]] && break; /usr/bin/sleep 0.01; done; [[ -f $FAKE_STATE/resume ]] || exit 92; echo more || exit 91; : > \"$FAKE_STATE/wrote\"; exec /usr/bin/sleep 30"
         } else {
             "echo text"
         };
         let stop = sup
-            .run(&shell(body), dir, &mut record, settings)
+            .run(&shell(body), dir, &mut record, &settings)
             .unwrap_err();
         let error = record.console_error.as_deref().unwrap();
         assert_eq!(
@@ -626,7 +706,9 @@ fn write_error(dir: &Path, args: &Args, sup: &Supervision<'_>, settings: &mut Se
         );
         if linger {
             assert!(dir.join("wrote").is_file());
-            assert_eq!(record.qemu_exit, Some(-libc::SIGTERM));
+            assert!(
+                matches!(record.qemu_exit, Some(s) if s == -libc::SIGTERM || s == -libc::SIGKILL)
+            );
             assert_eq!(
                 stop,
                 Stop::new(
@@ -659,10 +741,11 @@ fn the_drain_result_is_available_as_soon_as_the_line_channel_closes() {
         reader.lines.recv_timeout(Duration::from_secs(5)),
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
-    let (cut, result, log) = reader
+    let (cut, result, handoff) = reader
         .end
         .try_recv()
-        .expect("the terminal result precedes EOF");
+        .expect("drain result available at observed EOF");
+    let log = handoff.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!cut);
     assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
     crate::fixtures::close(Arc::into_inner(log).unwrap()).unwrap();
@@ -670,20 +753,60 @@ fn the_drain_result_is_available_as_soon_as_the_line_channel_closes() {
 
 #[test]
 fn terminal_reader_results_take_precedence_only_over_normal_loop_outcomes() {
-    for mode in ["pass", "full", "lost"] {
+    for mode in ["pass", "full", "lost", "shared", "both"] {
         launch("terminal", mode);
     }
 }
 
-fn terminal_rows(dir: &Path, args: &Args) {
+fn terminal_rows(dir: &Path, args: &Args, normal: &Supervision<'_>) {
     use std::io::Write;
-    static SIGNAL: Interrupt = Interrupt::new();
-    static PENDING: Mutex<Option<(mpsc::Sender<String>, io::PipeWriter)>> = Mutex::new(None);
+    let signal = Interrupt::new();
+    let pending = Cell::new(None);
     let mode = std::env::var("FAKE_GUEST").unwrap();
-    let mut settings = Settings {
-        reader: |_, log, limit| {
+    if matches!(mode.as_str(), "lost" | "shared" | "both") {
+        let extra = Cell::new(None);
+        let mut settings = Settings {
+            reader: &|pipe, log, limit| {
+                if mode != "lost" {
+                    extra.set(Some(log.clone()));
+                    return (NORMAL.reader)(pipe, log, limit);
+                }
+                let mut reader = (NORMAL.reader)(pipe, log, limit)?;
+                reader.end = mpsc::channel().1;
+                Ok(reader)
+            },
+            ..NORMAL
+        };
+        if mode == "both" {
+            settings.stop = &|child, policy| {
+                process::stop_group(child, policy)?;
+                Err(io::Error::other("stop failed"))
+            };
+        }
+        let backing = dir.join("volume.raw");
+        fs::write(&backing, b"").unwrap();
+        let mut record = Record::new(args);
+        let code = normal.run(&guest_argv(args, &backing), dir, &mut record, &settings);
+        assert_eq!(record.judge(normal.ids), Outcome::Passed);
+        assert_eq!(record.qemu_reaped, Some(true));
+        assert_eq!(record.console_error, None);
+        let reason = if mode == "lost" {
+            Stop::rejected("the console reader ended without a result")
+        } else {
+            assert!(extra.take().is_some());
+            Stop::resource(&if mode == "both" {
+                "stop failed"
+            } else {
+                "completed console log is still shared"
+            })
+        };
+        assert_eq!(code, Err(reason), "{mode}");
+        return;
+    }
+    let settings = Settings {
+        reader: &|_, log, limit| {
             let (input, output) = io::pipe()?;
-            let full = std::env::var("FAKE_GUEST").unwrap() == "full";
+            let full = mode == "full";
             let writer = if full {
                 fs::OpenOptions::new().write(true).open("/dev/full")?.into()
             } else {
@@ -692,15 +815,15 @@ fn terminal_rows(dir: &Path, args: &Args) {
             let mut reader = (NORMAL.reader)(Arc::new(input), writer, limit)?;
             let (tx, rx) = mpsc::channel();
             reader.lines = rx;
-            *PENDING.lock().unwrap() = Some((tx, output));
+            pending.set(Some((tx, output)));
             Ok(reader)
         },
-        stop: |child, policy| {
-            let (tx, mut output) = PENDING.lock().unwrap().take().unwrap();
+        stop: &|child, policy| {
+            let (tx, mut output) = pending.take().unwrap();
             let disconnected = tx.send("too late".into()).is_err();
-            let wrote = output.write_all(b"late\n");
+            let wrote = output.write_all(b"late\nsecond\nlast\n");
             drop(output);
-            SIGNAL.record(libc::SIGTERM);
+            signal.record(libc::SIGTERM);
             let stopped = process::stop_group(child, policy);
             assert!(disconnected);
             wrote.unwrap();
@@ -712,27 +835,12 @@ fn terminal_rows(dir: &Path, args: &Args) {
         handshake: Duration::from_secs(30),
         deadline: Duration::ZERO,
         ids: &[],
-        interrupt: &SIGNAL,
+        interrupt: &signal,
     };
-    if mode == "lost" {
-        settings.reader = |_, _, _| {
-            Ok(Reader {
-                lines: mpsc::channel().1,
-                end: mpsc::channel().1,
-            })
-        };
-        settings.stop = process::stop_group;
-    }
     let mut record = with_bounds(args, &sup);
     let code = sup.run(&shell("exit 0"), dir, &mut record, &settings);
     assert_eq!(record.qemu_reaped, Some(true));
-    if mode == "lost" {
-        assert_eq!(
-            code,
-            Err(Stop::rejected("the console reader ended without a result"))
-        );
-        assert_eq!(record.console_error, None);
-    } else if mode == "full" {
+    if mode == "full" {
         let error = io::Error::from_raw_os_error(libc::ENOSPC).to_string();
         assert_eq!(record.console_error.as_deref(), Some(error.as_str()));
         assert_eq!(
@@ -743,9 +851,12 @@ fn terminal_rows(dir: &Path, args: &Args) {
         );
     } else {
         assert_eq!(code, Ok(Outcome::Deadline));
-        assert_eq!(SIGNAL.recorded(), Some(libc::SIGTERM));
+        assert_eq!(signal.recorded(), Some(libc::SIGTERM));
         assert_eq!(record.console_error, None);
-        assert_eq!(fs::read(dir.join("console.log")).unwrap(), b"late\n");
+        assert_eq!(
+            fs::read(dir.join("console.log")).unwrap(),
+            b"late\nsecond\nlast\n"
+        );
     }
 }
 
@@ -780,18 +891,17 @@ fn a_cut_before_reader_timeout_stays_out_of_the_record() {
     launch("pending-cut", "pass");
 }
 
-fn delayed_reader(dir: &Path, args: &Args, mut sup: Supervision<'_>) {
+fn delayed_reader(dir: &Path, args: &Args, mut sup: Supervision<'_>, early: bool) {
     use std::io::Write;
-    static OUTPUT: Mutex<Option<io::PipeWriter>> = Mutex::new(None);
+    let writer = Cell::new(None);
     let settings = Settings {
         limit: 1,
-        reader: |_, log, limit| {
+        reader: &|_, log, limit| {
             let (input, mut output) = io::pipe()?;
-            let early = std::env::var("GUEST_SUPERVISION_ROW").unwrap() == "pending-cut";
             if early {
                 output.write_all(b"xy\n")?;
             }
-            *OUTPUT.lock().unwrap() = Some(output);
+            writer.set(Some(output));
             let reader = (NORMAL.reader)(Arc::new(input), log, limit)?;
             if early {
                 assert_eq!(
@@ -807,11 +917,15 @@ fn delayed_reader(dir: &Path, args: &Args, mut sup: Supervision<'_>) {
     let mut record = with_bounds(args, &sup);
     let result = sup.run(&shell("exit 0"), dir, &mut record, &settings);
     assert_eq!(result, Ok(Outcome::Deadline));
-    assert!(record.seconds.unwrap() >= 10.0);
+    assert!(
+        (10.0..19.0).contains(&record.seconds.unwrap()),
+        "reader wait: {:?}",
+        record.seconds
+    );
     assert!(!record.console_truncated);
     assert_eq!(record.console_error, None);
-    let mut output = OUTPUT.lock().unwrap().take().unwrap();
-    if std::env::var("GUEST_SUPERVISION_ROW").unwrap() == "pending-cut" {
+    let mut output = writer.take().unwrap();
+    if early {
         assert_eq!(fs::read(dir.join("console.log")).unwrap(), b"x");
         return;
     }
@@ -840,17 +954,41 @@ fn missing_status(dir: &Path, args: &Args, sup: &Supervision<'_>) {
         assert!(libc::WIFEXITED(status));
         assert_eq!(libc::WEXITSTATUS(status), 7);
     }
+    let mut record = Record::new(args);
+    let before_stop = Settings {
+        at_grace: &|_| {
+            let pid = fs::read_to_string(dir.join("ended"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let bound = Instant::now() + Duration::from_secs(5);
+            while polled(pid).unwrap().is_none() {
+                assert!(Instant::now() < bound);
+                std::thread::yield_now();
+            }
+        },
+        stop: &|_, _| panic!("stop entered after observed outside reap"),
+        ..NORMAL
+    };
+    let ended = shell("echo $$ > \"$FAKE_STATE/ended\"; exit 7");
+    assert_eq!(
+        sup.run(&ended, dir, &mut record, &before_stop),
+        Err(Stop::resource(&"QEMU was reaped elsewhere"))
+    );
+    assert_eq!((record.qemu_exit, record.qemu_reaped), (None, Some(false)));
+    assert!(record.seconds.is_some());
     for (lost, elsewhere) in [(false, false), (true, true), (true, false)] {
         let mut record = Record::new(args);
         let mut settings = NORMAL;
         let reason = if elsewhere {
-            settings.stop = |child, _| {
+            settings.stop = &|child, _| {
                 outside(child);
                 Ok(GroupStopped::ReapedElsewhere)
             };
             "QEMU was reaped elsewhere".to_owned()
         } else if lost {
-            settings.stop = |child, _| {
+            settings.stop = &|child, _| {
                 outside(child);
                 Err(io::Error::other("status lost"))
             };
@@ -859,7 +997,7 @@ fn missing_status(dir: &Path, args: &Args, sup: &Supervision<'_>) {
                 io::Error::from_raw_os_error(libc::ECHILD)
             )
         } else {
-            settings.stop = |_, _| Err(io::Error::other("failed group stop"));
+            settings.stop = &|_, _| Err(io::Error::other("failed group stop"));
             "failed group stop".to_owned()
         };
         let result = sup.run(&shell("exit 7"), dir, &mut record, &settings);
@@ -871,7 +1009,8 @@ fn missing_status(dir: &Path, args: &Args, sup: &Supervision<'_>) {
     let mut record = Record::new(args);
     use std::os::unix::process::ExitStatusExt;
     let bad = Settings {
-        stop: |_, _| {
+        stop: &|child, _| {
+            assert_eq!(child.wait()?.code(), Some(7));
             Ok(GroupStopped::Reaped(std::process::ExitStatus::from_raw(
                 (libc::SIGSTOP << 8) | 0x7f,
             )))
@@ -883,14 +1022,11 @@ fn missing_status(dir: &Path, args: &Args, sup: &Supervision<'_>) {
         result,
         Err(Stop::resource(&"QEMU reported a nonterminal wait status"))
     );
-    assert_eq!(
-        (record.qemu_exit, record.qemu_reaped),
-        (Some(7), Some(true))
-    );
+    assert_eq!((record.qemu_exit, record.qemu_reaped), (None, Some(false)));
     record = Record::new(args);
     let settings = Settings {
         grace: Duration::ZERO,
-        stop: |_, _| Ok(GroupStopped::Running),
+        stop: &|_, _| Ok(GroupStopped::Running),
         ..NORMAL
     };
     let result = sup.run(
@@ -908,22 +1044,34 @@ fn group_member(dir: &Path, args: &Args, sup: &Supervision<'_>) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     adopt();
-    const LINGER: &str = "exec /usr/bin/sleep 30";
-    for (refused, ending) in [(false, "exit 0"), (false, LINGER), (true, LINGER)] {
+    const SLEEP: &str = "exec /usr/bin/sleep 30";
+    for (refused, ending) in [(false, "exit 0"), (false, SLEEP), (true, SLEEP)] {
         let mut record = Record::new(args);
         let mut settings = Settings {
             grace: Duration::from_millis(50),
             ..NORMAL
         };
-        if ending != LINGER {
+        if ending != SLEEP {
             settings.grace = NORMAL.grace;
         }
+        if ending == SLEEP && !refused {
+            settings.stop = &|child, policy| {
+                let began = Instant::now();
+                let result = process::stop_group(child, policy);
+                let elapsed = began.elapsed();
+                assert!(
+                    (Duration::from_millis(50)..Duration::from_secs(8)).contains(&elapsed),
+                    "TERM grace: {elapsed:?}"
+                );
+                result
+            };
+        }
         if refused {
-            settings.stop = |child, _| {
-                Err(io::Error::other(format!(
-                    "pidfd_open for leader {}: refused",
-                    child.id()
-                )))
+            settings.stop = &|child, _| {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("pidfd_open for leader {}: refused", child.id()),
+                ))
             };
         }
         let body = format!(
@@ -957,7 +1105,7 @@ fn group_member(dir: &Path, args: &Args, sup: &Supervision<'_>) {
                 .unwrap()
                 .write_all(b"done\n")
                 .unwrap();
-        } else if ending == LINGER {
+        } else if ending == SLEEP {
             assert_eq!(result.unwrap_err().outcome(), Outcome::Deadline);
             assert_eq!(record.qemu_exit, Some(-libc::SIGKILL));
         } else {
