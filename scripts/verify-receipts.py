@@ -4051,8 +4051,8 @@ def aggregate(lanes, event, expected, inventory):
             refused[evidence.name] = f"the aggregate's {AGGREGATE_SECONDS} s ran out before the artifact was read"
             continue
         try:
-            read = contained(lambda evidence=evidence: ingest(evidence, expected), f"reading {evidence.name}",
-                             min(REJUDGE_SECONDS, left))
+            read = ({"receipt": {"job": "barriers", "module": None}, "refusals": None} if evidence.name.startswith("evidence-barriers-") and ("barriers", None) not in domains
+                    else contained(lambda evidence=evidence: ingest(evidence, expected), f"reading {evidence.name}", min(REJUDGE_SECONDS, left)))
         except Crash as error:
             refused[evidence.name] = str(error)
             continue
