@@ -471,7 +471,7 @@ fn tenure_s_prune_refuses_what_items_cannot_split() {
                 || result.contains(" ends in a doc comment")
         })
         .collect();
-    assert_eq!(split.len(), 30);
+    assert_eq!(split.len(), 50);
     for row in &split {
         let found = prune(
             text(field(row, "model")),
