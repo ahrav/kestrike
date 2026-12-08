@@ -86,6 +86,35 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+pub(super) fn unmutated(case: &Case) -> Result<Case, Refusal> {
+    let mut fields = case.fields().clone();
+    fields.mutations.clear();
+    Case::try_from(fields)
+}
+
+pub(super) fn texts_hold(
+    case: &Case,
+    recorded: &[(String, String)],
+    source: &Path,
+    model: &str,
+    same: bool,
+) -> Result<(), String> {
+    let name = &case.fields().name;
+    let got = DISPATCH.inputs(case, source).map_err(|e| e.to_string())?;
+    let files = |texts: &[(String, String)]| -> Vec<String> {
+        texts.iter().map(|(file, _)| file.clone()).collect()
+    };
+    if files(&got) != files(recorded) {
+        return Err(format!("{name}: the input texts differ in name"));
+    }
+    for ((file, body), (_, digest)) in got.iter().zip(recorded) {
+        if (same || file != model) && hexdigest(body.as_bytes()) != *digest {
+            return Err(format!("{name}: {file} differs from its recorded digest"));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn recorded_blobs_pair_distinct_paths_with_full_lowercase_object_ids() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
