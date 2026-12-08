@@ -2,14 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::admission::Admitted;
+use super::admission::{Admitted, admit_using};
 use super::binding::{got, object};
 use super::cell::{member, section};
+use super::parse::Decode;
 use super::statistics::{fault, gathered, grow, room, shown};
 use super::{
-    Arm, Counts, ENVELOPE, Kind, Lane, ObligationIds, Position, RUN_FIELDS, Refusal, Run, admit,
-    campaign_id, campaign_seed, check, declared_cells, judge_cell, pacing, revisions, safety_gaps,
-    schedule, undeclared, worst,
+    Arm, Counts, ENVELOPE, Kind, Lane, ObligationIds, Position, RUN_FIELDS, Refusal, Run,
+    campaign_id, campaign_seed, check, declared_cells, judge_cell, pacing, parse, revisions,
+    safety_gaps, schedule, undeclared, worst,
 };
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
@@ -306,11 +307,31 @@ pub fn judge(
     campaign_sha256: Option<&Text>,
     judge_sha256: &Text,
 ) -> Result<Value, Refusal> {
+    judge_using(
+        document,
+        digest,
+        ids,
+        campaign,
+        (lane, parse),
+        campaign_sha256,
+        judge_sha256,
+    )
+}
+
+pub(super) fn judge_using(
+    document: &Value,
+    digest: &Text,
+    ids: &ObligationIds,
+    campaign: &Value,
+    (lane, decode): (&Lane<'_>, Decode),
+    campaign_sha256: Option<&Text>,
+    judge_sha256: &Text,
+) -> Result<Value, Refusal> {
     let campaign = shaped(campaign)?;
     manifest_qualification(document)?;
     let open_items = check(document, ids)?;
     let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
-        judge_runs(lane, document, digest, cell, runs, pair)
+        judge_runs(lane, document, digest, cell, runs, pair, decode)
     };
     judged(
         document,
@@ -748,6 +769,7 @@ fn judge_runs(
     cell: &Cell,
     runs: &[Placed<'_>],
     pair: &Revisions<'_>,
+    decode: Decode,
 ) -> Result<Value, Refusal> {
     let (q_value, q) = qualification(document)?;
     let protocol = section(q, "protocol", "qualification")?;
@@ -795,6 +817,7 @@ fn judge_runs(
         q_value,
         q,
         pair,
+        decode,
     };
     let mut bound = BTreeSet::new();
     let outcome = admitted(&judging, cell, &order, &mut bound);
@@ -805,6 +828,7 @@ fn judge_runs(
             result.insert("identity", admitted.identity);
             result
         }
+        Err(refusal) if refusal.ends_command() => return Err(refusal),
         Err(refusal) => unjudged(vec![reason(&refusal)]),
     };
     result.insert(
@@ -906,6 +930,7 @@ struct Judging<'j> {
     q_value: &'j Value,
     q: &'j Object,
     pair: &'j Revisions<'j>,
+    decode: Decode,
 }
 
 fn admitted(
@@ -920,6 +945,7 @@ fn admitted(
         digest,
         q,
         pair,
+        decode,
         ..
     } = *judging;
     let mut taken: Vec<Taken<'_>> = Vec::new();
@@ -932,8 +958,14 @@ fn admitted(
         } else {
             pair.candidate
         };
-        let entry = admit(
-            lane, document, digest, run.run, &run.id, revision, pair.seed,
+        let entry = admit_using(
+            lane,
+            document,
+            digest,
+            run.run,
+            &run.id,
+            (revision, pair.seed),
+            decode,
         )?;
         let roles = match &interface_roles {
             Some(roles) => roles,

@@ -12,10 +12,12 @@ use std::path::{Path, PathBuf};
 
 use super::binding::object;
 use super::cell::{member, section};
+use super::documents::{obligation_ids_using, read_document_using};
+use super::judgment::judge_using;
+use super::parse::parse_command;
 use super::{
     Counts, Form, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, campaign_id, campaign_seed, check,
-    declared_cells, judge, obligation_ids, parse, read_document, read_file, render, revisions,
-    schedule, write_receipt,
+    declared_cells, read_file, render, revisions, schedule, write_receipt,
 };
 use crate::args::{
     Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any, integer, integer_check,
@@ -197,10 +199,10 @@ fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Wri
 fn commanded(top: &Path, word: &str, values: &Values) -> Result<(String, u8), Refusal> {
     let manifest =
         argument_path(values.get("--manifest"), "manifest")?.unwrap_or_else(|| top.join(MANIFEST));
-    let (document, digest) = read_document(&manifest, Form::Text)?;
+    let (document, digest) = read_document_using(&manifest, Form::Text, parse_command)?;
     let catalog = argument_path(values.get("--obligations"), "catalog")?
         .unwrap_or_else(|| top.join(OBLIGATIONS));
-    let ids = obligation_ids(&catalog, Form::Text)?;
+    let ids = obligation_ids_using(&catalog, Form::Text, parse_command)?;
     match word {
         "check" => Ok((checked(&document, &ids)?, 0)),
         "schedule" => Ok((scheduled(values, &document, &Text::from(digest), &ids)?, 0)),
@@ -385,7 +387,7 @@ fn judged(
 ) -> Result<(String, u8), Refusal> {
     let path = argument_path(values.get("--campaign"), "campaign")?.unwrap_or_default();
     let data = read_file(&path, Form::Text, &Text::from("campaign"), None)?;
-    let campaign = parse(&data, &text!("campaign ", path.as_path()))?;
+    let campaign = parse_command(&data, &text!("campaign ", path.as_path()))?;
     let campaign_sha256 = Text::from(python::hexdigest(&data));
     drop(data);
     let judge_sha256 = judges::digest("hit_gate").ok_or_else(|| {
@@ -393,12 +395,12 @@ fn judged(
             "the build holds no digest of the judge hit_gate",
         ))
     })?;
-    let receipt = judge(
+    let receipt = judge_using(
         document,
         digest,
         ids,
         &campaign,
-        &lane,
+        (&lane, parse_command),
         Some(&campaign_sha256),
         &Text::from(judge_sha256),
     )?;

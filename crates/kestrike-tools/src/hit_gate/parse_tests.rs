@@ -4,7 +4,7 @@
 //! Where the script reads bytes as UTF-16, UTF-32 or UTF-8 with a surrogate, and where its parser stops
 //! near 990 levels of nesting, the row holds the parse's refusal or value, a stated difference.
 
-use super::parse;
+use super::{parse, parse_command};
 use crate::hit_gate::Kind;
 use crate::json;
 use crate::text::Text;
@@ -98,4 +98,29 @@ fn bytes_that_are_no_utf8_are_refused_as_no_json() {
         Err("x is not JSON: the bytes are not UTF-8 from byte 4".to_owned())
     );
     assert_eq!(parsed(b"[1, 2]".to_vec()), Ok("[1, 2]".to_owned()));
+}
+
+#[test]
+fn the_command_counts_containers_in_the_input_before_duplicate_keys_are_replaced() {
+    let what = Text::from("input");
+    let literal = json::Value::String(Text::from("\\\"{[".repeat(950)));
+    let quoted = json::text(&literal);
+    assert_eq!(parse_command(quoted.as_bytes(), &what), Ok(literal));
+    let hidden = format!(
+        "{{\"value\": {}0{}, \"value\": 1}}",
+        "[".repeat(900),
+        "]".repeat(900)
+    );
+    assert_eq!(
+        parsed(hidden.as_bytes().to_vec()),
+        Ok("{\"value\": 1}".to_owned())
+    );
+    let refusal =
+        parse_command(hidden.as_bytes(), &what).expect_err("the earlier value reaches depth 901");
+    assert!(refusal.ends_command());
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        refusal.to_string(),
+        "input is not JSON: nesting deeper than 900 levels"
+    );
 }
