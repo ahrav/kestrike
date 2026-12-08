@@ -1235,27 +1235,23 @@ fn every_recorded_document_names_the_blob_of_the_script() {
         .collect();
     names.sort();
     assert!(names.contains(&OsString::from(NAME)), "{names:?}");
-    for script in ["scripts/judge-tlc.py"] {
-        let bytes = match fs::read(checkout().join(script)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("{script}: {error}"),
+    let script = "scripts/judge-tlc.py";
+    assert!(
+        fs::symlink_metadata(checkout().join(script)).is_err(),
+        "{script} stands in the tree"
+    );
+    for name in &names {
+        let content = fs::read_to_string(directory.join(name)).expect("a recorded document reads");
+        let Ok(Value::Object(document)) = json::parse(&content) else {
+            panic!("{name:?} is no JSON object");
         };
-        let blob = blob_id::<Sha1>(&bytes);
-        for name in &names {
-            let content =
-                fs::read_to_string(directory.join(name)).expect("a recorded document reads");
-            let Ok(Value::Object(document)) = json::parse(&content) else {
-                panic!("{name:?} is no JSON object");
-            };
-            let (first, head) = document.iter().next().expect("a document has members");
-            assert_eq!(*first, "recorded", "{name:?}");
-            assert_eq!(
-                string(get(object(get(object(head), "blobs")), script)),
-                blob,
-                "{name:?} {script}"
-            );
-        }
+        let (first, head) = document.iter().next().expect("a document has members");
+        assert_eq!(*first, "recorded", "{name:?}");
+        let blob = string(get(object(get(object(head), "blobs")), script));
+        assert!(
+            blob.len() == 40 && blob.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "{name:?} {script}: {blob}"
+        );
     }
 }
 

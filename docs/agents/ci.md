@@ -3438,7 +3438,11 @@ require:
   `CAP_DAC_READ_SEARCH`, root among them, records other results. Every
   recorder, the runner's six and the judge's one, refuses another interpreter
   release; the recorder of the archive also refuses another `zipfile.py` than
-  the one its text names by digest and another zlib than 1.2.11. Once every
+  the one its text names by digest and another zlib than 1.2.11, and reads
+  the blob of the judge's deleted script, so its saved text drops that
+  script from its list and its blob from its opening ahead of a new
+  recording. The judge's recorder ran on that script and records no rows
+  again. Once every
   recorder has run, the outputs take the documents' places; a recorder
   refuses a checkout that holds a change,
   so an output written over its document fails the next recorder. A
@@ -3502,7 +3506,7 @@ from the tree; their cases start no test executable again, so it names neither
 directory of that helper. A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the
 runner's script and the inputs each recorded document of the runner's module
-names, adds the judge's script, the registry and the base of each declared
+names, adds the registry and the base of each declared
 case, and fails where one of them does not select the row; it holds the
 files as a list of its own too, so a new file is added to that list and to
 the row's. A library
