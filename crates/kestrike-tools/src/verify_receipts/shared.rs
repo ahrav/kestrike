@@ -62,7 +62,7 @@ impl std::error::Error for Unread {}
 /// `system` writes an error that carries an OS code as `[Errno N] <text>`, with the standard
 /// library's ` (os error N)` suffix removed, and any other error as its own text. A `name` follows
 /// as `: <name>`.
-fn system(error: &io::Error, name: Option<&str>) -> String {
+pub(super) fn system(error: &io::Error, name: Option<&str>) -> String {
     let shown = error.to_string();
     let mut text = match error.raw_os_error() {
         Some(code) => format!(

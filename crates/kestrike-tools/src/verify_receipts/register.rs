@@ -1,0 +1,364 @@
+//! [`register_rows`] rejects symbolic links when opening the register and its `exclusions` directory,
+//! reads each `*.json` regular file once with a [`REGISTER_BYTES`] limit relative to the descriptor
+//! of the directory that listed it, and closes every descriptor it opened before it returns. Each
+//! refusal names its entry relative to the register and reaches the caller's sink in read order.
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, OsStr};
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+use super::shared::{
+    NUMBER_BYTES, READ_DEPTH, bounded_read, depth, longest_number, spelled, system,
+};
+use crate::json::{self, Object, StrictError, Text, Unnumber, Value};
+use crate::python;
+use crate::text::text;
+
+/// The most bytes a row or an exclusion file holds.
+pub const REGISTER_BYTES: u64 = 1 << 20;
+
+const LINK: &str = "is a link; the register holds regular files";
+const STRANGER: &str = "is no row or exclusion of the register";
+const UNLISTED: &str = "the register directory cannot be listed: ";
+
+/// `strict_json` reads `text` as one JSON value whose objects hold each member name once and whose
+/// numbers are finite.
+///
+/// # Errors
+///
+/// `strict_json` reports the first error: a number of more than [`NUMBER_BYTES`] bytes; then, in
+/// the text's order, `holds <token>, which is no JSON value` for `NaN`, `Infinity` and `-Infinity`
+/// and `holds <token>, which is no finite number` for a token whose nearest double is infinite,
+/// each at its token, `repeats the member <repr>` where the repeating object closes, and the
+/// reader's own sentence for any other fault and for a reservation the allocator refuses; then a
+/// text that reads and nests deeper than [`READ_DEPTH`] levels.
+pub(super) fn strict_json(text: &str) -> Result<Value, String> {
+    if longest_number(text) > NUMBER_BYTES {
+        return Err(format!(
+            "it holds a number of more than {NUMBER_BYTES} bytes"
+        ));
+    }
+    let read = json::try_parse_finite(text).map_err(|unfit| unfit.to_string())?;
+    let value = read.map_err(|refused| match refused {
+        StrictError::Repeated(name, _) => format!(
+            "repeats the member {}",
+            python::repr_3_9(&Value::String(name))
+        ),
+        StrictError::Number(Unnumber::Constant(token)) => {
+            format!("holds {token}, which is no JSON value")
+        }
+        StrictError::Number(Unnumber::Range(token)) => {
+            format!("holds {token}, which is no finite number")
+        }
+        other => other.to_string(),
+    })?;
+    if depth(text) > READ_DEPTH {
+        return Err(format!("it nests deeper than {READ_DEPTH} levels"));
+    }
+    Ok(value)
+}
+
+/// `Files` stores one register directory's JSON objects by file stem. Iteration follows the order
+/// in which `keep` first receives each stem, and a later object of a stem replaces the earlier one
+/// in place.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Files {
+    members: Vec<(Text, Object)>,
+    places: HashMap<Text, usize>,
+}
+
+impl Files {
+    fn keep(&mut self, stem: Text, file: Object) {
+        match self.places.get(&stem) {
+            Some(&at) => self.members[at].1 = file,
+            None => {
+                self.places.insert(stem.clone(), self.members.len());
+                self.members.push((stem, file));
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn get(&self, stem: &Text) -> Option<&Object> {
+        self.places.get(stem).map(|&at| &self.members[at].1)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&Text, &Object)> {
+        self.members.iter().map(|(stem, file)| (stem, file))
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+}
+
+impl FromIterator<(Text, Object)> for Files {
+    fn from_iter<I: IntoIterator<Item = (Text, Object)>>(files: I) -> Self {
+        let mut kept = Self::default();
+        for (stem, file) in files {
+            kept.keep(stem, file);
+        }
+        kept
+    }
+}
+
+/// `Sink` receives the refused entry's register-relative name followed by the refusal reason.
+pub type Sink<'a> = dyn FnMut(Text, Text) + 'a;
+
+/// `errno` returns the address of the calling thread's `errno`.
+fn errno() -> *mut libc::c_int {
+    // SAFETY: `__errno_location` returns a pointer to the calling thread's `errno` that remains
+    // valid for the thread's lifetime.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        libc::__errno_location()
+    }
+    // SAFETY: `__error` returns a pointer to the calling thread's `errno` that remains valid for
+    // the thread's lifetime.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    unsafe {
+        libc::__error()
+    }
+}
+
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the name holds a NUL byte"))
+}
+
+fn anchor(parent: Option<&File>) -> libc::c_int {
+    parent.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd)
+}
+
+/// `kind_at` returns the file type bits for `name` itself, including a symbolic link's own type.
+/// It resolves relative names from `parent` when supplied and from the working directory
+/// otherwise.
+fn kind_at(parent: Option<&File>, name: &CStr) -> io::Result<libc::mode_t> {
+    let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is a NUL-terminated string and `status` a writable `stat`, both live for the
+    // call, and the borrow of `parent` keeps its descriptor open across it; `fstatat` writes the
+    // whole `stat` when it returns 0.
+    let read = unsafe {
+        libc::fstatat(
+            anchor(parent),
+            name.as_ptr(),
+            status.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` returned 0, so it initialized `status`.
+    Ok(unsafe { status.assume_init() }.st_mode & libc::S_IFMT)
+}
+
+/// `open_at` opens `name` with `O_RDONLY`, `O_NOFOLLOW`, `O_CLOEXEC` and `flags`. It resolves
+/// relative names from `parent` when supplied and from the working directory otherwise.
+fn open_at(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags;
+    // SAFETY: `name` is a NUL-terminated string live for the call, and the borrow of `parent` keeps
+    // its descriptor open across it.
+    let descriptor = unsafe { libc::openat(anchor(parent), name.as_ptr(), flags) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `descriptor` is a new open descriptor that this call alone owns.
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+/// `names` lists the entries of the open `directory` other than `.` and `..`. It reads them through
+/// a duplicate descriptor, which shares the read position of `directory`, and closes the duplicate
+/// before it returns.
+fn names(directory: &File) -> io::Result<Vec<CString>> {
+    // SAFETY: `directory` keeps the descriptor open, and `F_DUPFD_CLOEXEC` takes an integer minimum
+    // descriptor as its third argument.
+    let copy = unsafe { libc::fcntl(directory.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `copy` is an open descriptor that `fdopendir` takes over on success.
+    let stream = unsafe { libc::fdopendir(copy) };
+    if stream.is_null() {
+        let error = io::Error::last_os_error();
+        // SAFETY: `fdopendir` failed, so `copy` is still this call's to close, once.
+        unsafe { libc::close(copy) };
+        return Err(error);
+    }
+    let mut names = Vec::new();
+    let read = loop {
+        // SAFETY: `errno` returns a pointer to the calling thread's `errno`. A null from `readdir`
+        // with `errno` still 0 is the end of the directory, and any other value is the read's error.
+        unsafe { *errno() = 0 };
+        // SAFETY: `stream` is an open directory stream that this loop alone reads.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            let error = io::Error::last_os_error();
+            break match error.raw_os_error() {
+                Some(0) => Ok(()),
+                _ => Err(error),
+            };
+        }
+        // SAFETY: `readdir` returned a live entry whose `d_name` is NUL-terminated. The raw place
+        // projection addresses the first byte of `d_name` even when the record holds fewer bytes
+        // than the field's declared length.
+        let name = unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast::<libc::c_char>()) };
+        if name != c"." && name != c".." {
+            names.push(name.to_owned());
+        }
+    };
+    // SAFETY: `stream` is open and closed here once, which closes `copy`.
+    let closed = unsafe { libc::closedir(stream) };
+    read?;
+    if closed != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(names)
+}
+
+fn quoted(name: &OsStr) -> String {
+    python::repr_3_9(&Value::String(Text::from_os(name)))
+}
+
+/// `open_directory` opens the directory `name`. It resolves relative names from `parent` when
+/// supplied and from the working directory otherwise. It reports a link to `refuse` under `record`
+/// with `LINK`. If the status read or the open fails, it reports the failure under `record` with
+/// `UNLISTED`, the system's error and the name.
+fn open_directory(
+    name: &OsStr,
+    parent: Option<&File>,
+    record: &str,
+    refuse: &mut Sink<'_>,
+) -> Option<File> {
+    let opened = c_name(name).and_then(|name| {
+        if kind_at(parent, &name)? == libc::S_IFLNK {
+            return Ok(None);
+        }
+        open_at(parent, &name, libc::O_DIRECTORY).map(Some)
+    });
+    match opened {
+        Ok(Some(directory)) => return Some(directory),
+        Ok(None) => refuse(record.into(), LINK.into()),
+        Err(error) => refuse(
+            record.into(),
+            text!(UNLISTED, system(&error, Some(&quoted(name)))),
+        ),
+    }
+    None
+}
+
+/// `object_of` opens the entry `name` of `directory` with `O_NONBLOCK`, reads it through
+/// [`bounded_read`] with the [`REGISTER_BYTES`] limit, decodes the bytes as UTF-8 and reads the
+/// text with [`strict_json`]. `object_of` returns `Ok(None)` for a parsed JSON value of any type
+/// other than object.
+fn object_of(directory: &File, name: &CStr) -> Result<Option<Object>, String> {
+    let shown = || quoted(OsStr::from_bytes(name.to_bytes()));
+    let file = open_at(Some(directory), name, libc::O_NONBLOCK)
+        .map_err(|error| system(&error, Some(&shown())))?;
+    let bytes = bounded_read(file, REGISTER_BYTES).map_err(|unread| unread.to_string())?;
+    let text = str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+    Ok(match strict_json(text)? {
+        Value::Object(members) => Some(members),
+        _ => None,
+    })
+}
+
+/// `read_register` returns the objects of the `*.json` regular files of the open `directory` by
+/// stem, and the names of the directories it holds. It takes the names in [`Text`] order and reads
+/// each entry's kind relative to `directory`. It opens qualifying regular files relative to the
+/// same directory. It reports to `refuse`, under `prefix` and the entry's name: a failed kind read,
+/// a link, and an entry that is neither a directory nor a regular file named `<stem>.json` with a
+/// stem of one byte or more. Under `prefix` and the stem it reports a file that [`object_of`]
+/// cannot read or that holds another value than an object. A listing that fails causes
+/// `read_register` to call `refuse` with `prefix` stripped of trailing `/` characters, using `.` if
+/// the result is empty. It then returns two empty collections.
+fn read_register(directory: &File, prefix: &str, refuse: &mut Sink<'_>) -> (Files, Vec<CString>) {
+    let (mut found, mut nested) = (Files::default(), Vec::new());
+    let mut listed = match names(directory) {
+        Ok(listed) => listed,
+        Err(error) => {
+            let whole = prefix.trim_end_matches('/');
+            let record = if whole.is_empty() { "." } else { whole };
+            refuse(record.into(), text!(UNLISTED, system(&error, None)));
+            return (found, nested);
+        }
+    };
+    listed.sort_by_cached_key(|name| Text::from_os(OsStr::from_bytes(name.to_bytes())));
+    for name in listed {
+        let entry = Text::from_os(OsStr::from_bytes(name.to_bytes()));
+        let record = text!(prefix, entry);
+        let kind = match kind_at(Some(directory), &name) {
+            Ok(kind) => kind,
+            Err(error) => {
+                let shown = quoted(OsStr::from_bytes(name.to_bytes()));
+                let reason = text!("cannot be read: ", system(&error, Some(&shown)));
+                refuse(record, reason);
+                continue;
+            }
+        };
+        let stem = name.to_bytes().strip_suffix(b".json");
+        match (kind, stem) {
+            (libc::S_IFLNK, _) => refuse(record, LINK.into()),
+            (libc::S_IFDIR, _) => nested.push(name),
+            (libc::S_IFREG, Some(stem)) if !stem.is_empty() => {
+                let stem = Text::from_os(OsStr::from_bytes(stem));
+                let record = text!(prefix, stem);
+                match object_of(directory, &name) {
+                    Ok(Some(file)) => found.keep(stem, file),
+                    Ok(None) => refuse(record, text!(entry, " is no JSON object")),
+                    Err(error) => refuse(record, text!(entry, " is no JSON object: ", error)),
+                }
+            }
+            _ => refuse(record, STRANGER.into()),
+        }
+    }
+    (found, nested)
+}
+
+/// `read_exclusions` returns the objects of the directory `exclusions` of the open register `root`
+/// where `nested` names it. It reports every other name of `nested`, and every directory inside
+/// `exclusions`, to `refuse` with `STRANGER`.
+fn read_exclusions(root: &File, nested: &[CString], refuse: &mut Sink<'_>) -> Files {
+    let mut exclusions = Files::default();
+    for name in nested {
+        let name = OsStr::from_bytes(name.to_bytes());
+        if name != "exclusions" {
+            refuse(Text::from_os(name), STRANGER.into());
+            continue;
+        }
+        let Some(directory) = open_directory(name, Some(root), "exclusions", refuse) else {
+            continue;
+        };
+        let (found, deeper) = read_register(&directory, "exclusions/", refuse);
+        exclusions = found;
+        for other in deeper {
+            let other = Text::from_os(OsStr::from_bytes(other.to_bytes()));
+            refuse(text!("exclusions/", other), STRANGER.into());
+        }
+    }
+    exclusions
+}
+
+/// `register_rows` returns the rows of the register `directory` and the files of its `exclusions`
+/// directory, each by stem. It opens `directory` in the form of [`spelled`] and reports a register
+/// that is a link or cannot be opened under `.`; such a register gives no row and no exclusion.
+/// `register_rows` reports refusals from the root scan first. It then visits root directories by
+/// name, scanning `exclusions` at its turn and reporting each other directory with `STRANGER`.
+pub fn register_rows(directory: &Path, refuse: &mut Sink<'_>) -> (Files, Files) {
+    let Some(root) = open_directory(spelled(directory).as_os_str(), None, ".", refuse) else {
+        return (Files::default(), Files::default());
+    };
+    let (rows, nested) = read_register(&root, "", refuse);
+    let exclusions = read_exclusions(&root, &nested, refuse);
+    (rows, exclusions)
+}

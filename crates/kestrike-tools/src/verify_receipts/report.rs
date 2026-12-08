@@ -14,7 +14,7 @@ pub(super) struct Output {
     pub stderr: String,
 }
 
-pub(super) struct Refusal {
+pub struct Refusal {
     pub code: &'static str,
     pub record: Value,
     pub reason: Text,

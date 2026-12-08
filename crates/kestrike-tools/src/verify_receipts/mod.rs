@@ -4,21 +4,39 @@
 //! before submitting those inputs.
 
 mod arguments;
+mod contract;
 mod entry;
 mod gate;
 mod policy;
+mod ratchet;
+mod records;
+mod register;
 mod report;
 mod results;
+mod rows;
 mod shapes;
 mod shared;
 
+pub use contract::{
+    Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
+    names_record,
+};
 pub use entry::run;
+pub use ratchet::ratchet_judgment;
+pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
+pub use report::Refusal;
+pub use rows::{
+    Target, cause_gaps, cited_sources, covered_ids, disagreement_gaps, exclusion_gaps,
+    regression_target, repeats, repo_file, repo_relative, site_gaps, tally_gaps,
+};
 pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
 pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
     same_json,
 };
 
+#[cfg(all(test, target_os = "linux"))]
+mod contract_tests;
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
@@ -26,7 +44,13 @@ mod entry_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
+mod ratchet_tests;
+#[cfg(test)]
 mod recorded_tests;
+#[cfg(test)]
+mod register_tests;
+#[cfg(test)]
+mod rows_tests;
 #[cfg(test)]
 mod shapes_tests;
 #[cfg(test)]
