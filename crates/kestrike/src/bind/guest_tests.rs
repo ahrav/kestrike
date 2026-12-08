@@ -1,7 +1,7 @@
 //! The binder over the real sysfs kernel inside a disposable QEMU guest,
 //! whose emulated NVMe controller sits behind the guest's IOMMU.
 //!
-//! `scripts/guest-binder.py` starts the guest and supplies the case's
+//! `scripts/tool.sh guest-binder` starts the guest and supplies the case's
 //! `KESTRIKE_GUEST_*` inputs; run the case by exact ID among the ignored
 //! cases:
 //!
@@ -36,7 +36,7 @@ use super::kind::DeviceRequest;
 use super::wc::WcManifest;
 
 fn input(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see scripts/guest-binder.py"))
+    std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see scripts/tool.sh guest-binder"))
 }
 
 fn report(line: &str) {
@@ -117,7 +117,7 @@ fn pci_identity(text: &str) -> (u16, u16) {
 }
 
 #[test]
-#[ignore = "needs the disposable QEMU guest scripts/guest-binder.py starts, with its KESTRIKE_GUEST_* inputs"]
+#[ignore = "needs the disposable QEMU guest scripts/tool.sh guest-binder starts, with its KESTRIKE_GUEST_* inputs"]
 fn the_binder_binds_and_releases_the_guest_s_controller() {
     let volume = input("KESTRIKE_GUEST_VOLUME");
     let controller = ControllerIdentity {
