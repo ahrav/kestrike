@@ -76,7 +76,6 @@ jobs:
           python3 scripts/test-judge-quint.py
           python3 scripts/test-scan-barriers.py
           python3 scripts/test-scan-tag-compare.py
-          python3 scripts/test-guest-binder.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check

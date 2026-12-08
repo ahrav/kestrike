@@ -1218,7 +1218,7 @@ guest_inputs() {
 }
 
 # The guest lane: the ignored guest binder case run by exact ID inside the
-# disposable QEMU guest scripts/guest-binder.py starts from the provisioned
+# disposable QEMU guest the tool guest-binder (scripts/tool.sh) starts from the provisioned
 # inputs. The lane builds the kestrike library tests at this revision
 # against the portable install the artifact reference names (its install
 # record and archives must be the ones the reference names), with its
@@ -1279,7 +1279,9 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
     --handshake-minutes "$QEMU_HANDSHAKE_MINUTES" --run-minutes "$QEMU_RUN_MINUTES" 2> "$EVIDENCE/envelope.txt") \
     || fail "the qualified envelope was refused: $(cat "$EVIDENCE/envelope.txt")"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
-  RUN=(python3 scripts/guest-binder.py --qemu "$GUEST_QEMU" --kernel "$GUEST_KERNEL" --initrd "$initrd"
+  [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") \
+    || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
+  RUN=(bash scripts/tool.sh guest-binder --qemu "$GUEST_QEMU" --kernel "$GUEST_KERNEL" --initrd "$initrd"
     --artifacts "$EVIDENCE/guest" --accel "$GUEST_ACCEL" --memory-mib "$GUEST_MEMORY_MIB" --cpus "$GUEST_CPUS"
     --backing-mib "$GUEST_BACKING_MIB" --handshake-seconds $((QEMU_HANDSHAKE_MINUTES * 60))
     --deadline-seconds $((QEMU_RUN_MINUTES * 60)))
@@ -1289,6 +1291,7 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
   rm -rf "$EVIDENCE/guest"
   mkdir -p "$EVIDENCE/guest"
   deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}" > "$EVIDENCE/guest.txt" 2>&1 || code=$?
+  [ "$code" -ne 127 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
   # The harness exits 5 for an interruption and 6 for its run deadline; both are the lane's timeout.
   [ "$code" -ne 5 ] && [ "$code" -ne 6 ] || code=124
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
