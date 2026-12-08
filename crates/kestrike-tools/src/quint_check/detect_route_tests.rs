@@ -208,12 +208,13 @@ fn a_replay_named_for_the_detect_witnesses_binds_the_witness_traces_in_every_fam
         assert_eq!(DISPATCH.replay_traces(&replay).unwrap(), witness, "{name}");
         let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
         assert_eq!(steps.is_empty(), name != "detect", "{name}");
-        let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+        let read = (family.inputs)(&replay, &source());
         assert_eq!(
-            texts,
-            (family.inputs)(&replay, &source()).unwrap(),
-            "{name}"
+            read.is_err(),
+            name == "join",
+            "{name}: the join family alone refuses a case name outside its projections"
         );
+        assert_eq!(DISPATCH.inputs(&replay, &source()), read, "{name}");
         let top = Scratch::new("detect-witness-family");
         let quint = made_dirs(&top.0, "quint");
         assert_eq!(
