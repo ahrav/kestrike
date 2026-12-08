@@ -1313,7 +1313,7 @@ def terminations_raised():
     def terminated(number, _frame):
         raise Terminated(number)
     previous = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGHUP)}
-    caught = [number for number, handler in previous.items() if handler is not signal.SIG_IGN]
+    caught = [number for number, handler in previous.items() if handler not in (signal.SIG_IGN, None)]
     for number in caught:
         signal.signal(number, terminated)
     try:

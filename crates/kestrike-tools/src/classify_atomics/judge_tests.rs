@@ -1143,6 +1143,7 @@ fn a_lone_surrogate_in_a_census_name_reads_as_text_no_source_holds() {
         };
         e.insert("text", parsed(r#""let guard = x\ud800.try_lock()""#));
         push(s, "operations", parsed(r#""x\ud801""#));
+        push(s, "operations", parsed(r#""x\udb80\udc00""#));
     });
     let judgment = judged(&census, &[]);
     let expected = [

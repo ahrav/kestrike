@@ -7309,8 +7309,9 @@ class CensusTool(unittest.TestCase):
                 verify.census_judgment({"records": []}, {})
             self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
         finally:
-            signal.signal(signal.SIGHUP, previous)
-            signal.signal(signal.SIGTERM, terminate)
+            for number, handler in ((signal.SIGHUP, previous), (signal.SIGTERM, terminate)):
+                if handler is not None:
+                    signal.signal(number, handler)
         self.assertEqual(seen[0][0], signal.SIG_IGN)
         self.assertNotIn(seen[0][1], (signal.SIG_IGN, signal.SIG_DFL))
 
