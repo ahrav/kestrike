@@ -70,7 +70,7 @@ fn embedded_nul() -> Refusal {
     Refusal::failed(Text::from("ValueError: embedded null byte"))
 }
 
-fn memory(unfit: Unfit) -> Refusal {
+pub(super) fn memory(unfit: Unfit) -> Refusal {
     Refusal::failed(text!("MemoryError: ", unfit.to_string()))
 }
 
@@ -213,7 +213,7 @@ fn unopened(path: &Path) -> Entry {
 /// # Errors
 ///
 /// The outer error is a reservation the JSON reader cannot make.
-fn parsed(data: &[u8]) -> Result<Result<Value, ParseError>, Unfit> {
+pub(super) fn parsed(data: &[u8]) -> Result<Result<Value, ParseError>, Unfit> {
     let text = match std::str::from_utf8(data) {
         Ok(text) => text,
         Err(error) => return Ok(Err(ParseError::Unicode(error.valid_up_to()))),
@@ -295,6 +295,28 @@ impl Files {
         })
     }
 
+    /// `bytes` gives the bytes of a second read of `path` where that read finds a regular file whose
+    /// SHA-256 equals the first read's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::sha256_file`].
+    pub fn bytes(&mut self, path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
+        let Some(first) = self.entry(path)?.sha256.clone() else {
+            return Ok(None);
+        };
+        let name = pure(path.as_os_str());
+        Ok(
+            match open(&name, false).and_then(|file| contents(file, EVIDENCE_BOUND)) {
+                Ok(Contents::Bytes(_, data)) if hexdigest(&data) == first => Some(data),
+                Ok(Contents::Large) => {
+                    return Err(large(Text::from_os(name.as_os_str()), EVIDENCE_BOUND));
+                }
+                _ => None,
+            },
+        )
+    }
+
     /// `read_object` gives the JSON object of a regular file's bytes with their SHA-256, from the
     /// path's read in `Files`. Where a digest ask made that read, a second read parses the bytes, and its
     /// object stands where its SHA-256 equals the first read's. It gives `None` for a path with a NUL,
@@ -351,6 +373,33 @@ fn object_of(data: &[u8]) -> Result<Option<Object>, Refusal> {
 /// allocation. `<path>` is the argument as given.
 pub fn load(path: &Text) -> Result<(Object, String), Refusal> {
     let cannot = |words: Text| Refusal::fatal(text!("cannot read ", path, ": ", words));
+    let data = bounded(path, cannot)?;
+    match parsed(&data).map_err(memory)? {
+        Ok(Value::Object(object)) => Ok((object, hexdigest(&data))),
+        Ok(_) => Err(Refusal::fatal(text!(path, " is not a JSON object"))),
+        Err(error) => Err(cannot(text!(error.class(), ": ", error.to_string()))),
+    }
+}
+
+/// `read_text` reads `path` as [`load`] does and decodes its bytes as strict UTF-8.
+///
+/// # Errors
+///
+/// The refusals of [`load`] for the read, and `cannot read <path>: <words>` for bytes that are no
+/// UTF-8.
+pub fn read_text(path: &Text) -> Result<Text, Refusal> {
+    let cannot = |words: Text| Refusal::fatal(text!("cannot read ", path, ": ", words));
+    let data = bounded(path, cannot)?;
+    match String::from_utf8(data) {
+        Ok(decoded) => Ok(Text::from(decoded)),
+        Err(error) => {
+            let error = ParseError::Unicode(error.utf8_error().valid_up_to());
+            Err(cannot(text!(error.class(), ": ", error.to_string())))
+        }
+    }
+}
+
+fn bounded(path: &Text, cannot: impl Fn(Text) -> Refusal) -> Result<Vec<u8>, Refusal> {
     let Some(name) = path.to_os() else {
         return Err(cannot(Text::from(
             "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
@@ -366,11 +415,24 @@ pub fn load(path: &Text) -> Result<(Object, String), Refusal> {
             "OSError: the path names no regular file",
         ))),
         Contents::Large => Err(large(path.clone(), LEDGER_BOUND)),
-        Contents::Bytes(_, data) => match parsed(&data).map_err(memory)? {
-            Ok(Value::Object(object)) => Ok((object, hexdigest(&data))),
-            Ok(_) => Err(Refusal::fatal(text!(path, " is not a JSON object"))),
-            Err(error) => Err(cannot(text!(error.class(), ": ", error.to_string()))),
-        },
+        Contents::Bytes(_, data) => Ok(data),
+    }
+}
+
+/// `regular` reads `path` as [`Files`] reads it, under [`EVIDENCE_BOUND`], and gives the words of a
+/// failed open or read, of an entry that is no regular file and of a file past the bound.
+pub(super) fn regular(path: &Path) -> Result<Vec<u8>, Text> {
+    let system = |error: io::Error| text!("OSError: ", error.to_string());
+    let file = open(path, false).map_err(system)?;
+    match contents(file, EVIDENCE_BOUND).map_err(system)? {
+        Contents::Irregular => Err(Text::from("OSError: the path names no regular file")),
+        Contents::Large => Err(text!(
+            path,
+            " holds more than ",
+            EVIDENCE_BOUND.to_string(),
+            " bytes"
+        )),
+        Contents::Bytes(_, data) => Ok(data),
     }
 }
 

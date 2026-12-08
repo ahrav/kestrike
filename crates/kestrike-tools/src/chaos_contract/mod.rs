@@ -3,13 +3,16 @@
 
 pub mod checker;
 pub mod ledger;
+pub mod project;
 pub mod reads;
+pub mod receipt_files;
 pub mod run;
 pub mod scenarios;
 pub mod values;
 
 pub use checker::{Arguments, Checker};
-pub use reads::{EVIDENCE_BOUND, Files, LEDGER_BOUND, Refusal, git, load};
+pub use project::{PROJECT_LISTS, cell, claim, yaml_list};
+pub use reads::{EVIDENCE_BOUND, Files, LEDGER_BOUND, Refusal, git, load, read_text};
 pub use run::{Clock, Run, system_clock};
 pub use values::{
     Parameters, Rows, SHA256, Table, as_dict, as_list, digests, get, inside, names, number,
