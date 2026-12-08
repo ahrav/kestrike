@@ -376,13 +376,37 @@ def load_judge(name):
     return module
 
 
-genmc = load_judge("genmc")
-rc11, check_config = genmc.rc11, genmc.check_config
+rc11 = load_judge("rc11")
 verus = load_judge("verus")
 install_digest, code_text = verus.install_digest, verus.code_text
 Refusal, sha256, read_json, single = rc11.Refusal, rc11.sha256, rc11.read_json, rc11.single
 CREDITED, MISMATCH, TOOL_FAILURE, INCOMPLETE = rc11.CREDITED, rc11.MISMATCH, rc11.TOOL_FAILURE, rc11.INCOMPLETE
 VERDICTS, INTERRUPTED = rc11.VERDICTS, rc11.INTERRUPTED
+# The words ahead of `bounded-start` in the start of `judge-genmc config`, and that start's limit in seconds.
+TOOL, TOOL_SECONDS = ["bash", str(ROOT / "scripts/tool.sh")], 300
+
+
+def check_config(evidence):
+    """Refuse the recorded cargo configuration unless `judge-genmc config` passes it: exit 0 with both streams empty.
+    Exit 2 with standard output empty and one `judge-genmc: ` line is the tool's refusal, whose words are the reason;
+    every other end is refused with the command, its exit and its standard error. `bounded-start` ends its tool once
+    its standard input closes, so the judge holds that pipe's write end until `communicate` has read both streams."""
+    command = [*TOOL, "bounded-start", "--seconds", str(TOOL_SECONDS), "--bytes", "65536", "--", "judge-genmc", "config",
+               "--evidence", str(evidence)]
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = child.communicate()
+    finally:
+        os.close(read)
+        os.close(write)
+    words = err.decode("utf-8", "replace")
+    if child.returncode == 0 and not out and not err:
+        return
+    if child.returncode == 2 and not out and words.startswith("judge-genmc: ") and words.find("\n") == len(words) - 1:
+        raise Refusal(TOOL_FAILURE, words[len("judge-genmc: "):-1])
+    end = f"signal {-child.returncode}" if child.returncode < 0 else f"exit {child.returncode}"
+    raise Refusal(TOOL_FAILURE, f"{' '.join(command)} ended with {end} and standard error {words!r}")
 
 
 def declaration(path=EXPECTED, comparison=True):

@@ -30,11 +30,6 @@ if _spec is None or _spec.loader is None:
 judge_kani = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(judge_kani)
 EXPECTED = judge_kani.declaration()
-_fixture_spec = importlib.util.spec_from_file_location("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
-if _fixture_spec is None or _fixture_spec.loader is None:
-    raise SystemExit("test-judge-kani: scripts/test-judge-genmc.py cannot be loaded")
-genmc_fixture = importlib.util.module_from_spec(_fixture_spec)
-_fixture_spec.loader.exec_module(genmc_fixture)
 
 
 def sha256(path):
@@ -182,7 +177,7 @@ def configuration_faults(config, manifest, tree, roots, build, configs):
     exemption; this is a source lint and does not see a directive that a format string assembles.
     """
     faults = []
-    if judge_kani.TOML.loads(config) != {"target": judge_kani.genmc.ADMITTED_TARGET}:
+    if judge_kani.TOML.loads(config) != json.loads(LSE_CONFIG):
         faults.append("the config file is not the admitted target table")
     if list(configs) != [".cargo/config.toml"]:
         faults.append(f"the repository holds Cargo config files {sorted(configs)}")
@@ -1205,13 +1200,20 @@ class JudgeKani(unittest.TestCase):
         self.write_runs(config=LSE_CONFIG)
         report, _ = self.judge()
         self.assertEqual((report["code"], report["verdict"]), (0, "credited"), report)
-        for name, config, refused in genmc_fixture.lse_target_variants(LSE_CONFIG):
+        for name, config, refused in json.loads((ROOT / "scripts/judge-genmc-fixtures/lse-target-variants.json").read_text()):
             with self.subTest(variant=name):
                 self.write_runs(config=json.dumps(config))
                 report, receipt = self.judge()
                 self.assertEqual(report["code"], 2, report)
                 self.assertTrue(report["reason"].endswith(f"the cargo configuration sets {refused}"), report)
                 self.assertEqual(receipt["executed"], [])
+
+    def test_a_start_that_ends_neither_clean_nor_in_the_tools_refusal_is_refused_with_its_exit(self):
+        line = "bounded-start: the limit of 300 seconds passed\n"
+        with mock.patch.object(judge_kani, "TOOL", ["sh", "-c", f"printf '{line}' >&2; exit 125", "tool.sh"]), self.assertRaises(judge_kani.Refusal) as refused:
+            judge_kani.check_config(self.evidence)
+        self.assertEqual(refused.exception.code, judge_kani.TOOL_FAILURE)
+        self.assertTrue(str(refused.exception).endswith(f" ended with exit 125 and standard error {line!r}"), refused.exception)
 
     def test_the_committed_configuration_is_admitted_and_guarded(self):
         # No enabled job builds for aarch64, so this check watches the config file and the guard together.
