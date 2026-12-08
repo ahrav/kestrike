@@ -55,7 +55,7 @@ def load(name, path):
 
 
 genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
-subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples"], cwd=ROOT, capture_output=True, check=True)
+subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples"], cwd=ROOT, capture_output=True, check=True, timeout=900)
 LANES = ("preflight", "workspace", "campaigns", "search", "fuzz-smoke", "long-run", "search-nightly", "isa-x86-64", "isa-aarch64", "loom", "miri", "asan", "qemu", "sweep", "rc11", "verus", "genmc", "kani", "tlc", "quint", "fuzz", "quarantine",
          "hardware", "fis", "barriers", "tag-compare-x86-64", "tag-compare-aarch64")
 # The jobs that need a native AArch64 host, and their runner selectors.
@@ -2077,7 +2077,7 @@ class LaneCancellation(unittest.TestCase):
         """
         declared = json.loads((ROOT / "scripts/test-inventory.json").read_text())["qualified"][lane]
         selection = [test for row in declared["rows"] for test in row["tests"]]
-        sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane], cwd=ROOT, capture_output=True, text=True, check=True).stdout)
+        sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane], cwd=ROOT, capture_output=True, text=True, check=True, timeout=120).stdout)
         header, ignores = sample["header"], sample["ignored"]
         names = [*(selection if not declared["ignored"] else []), "filler::an_unselected_case", *ignores]
 
