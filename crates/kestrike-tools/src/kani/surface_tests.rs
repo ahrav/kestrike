@@ -559,7 +559,7 @@ fn the_listed_harnesses_equal_the_declared_ones() {
 fn config(text: &str) -> Result<(), Error> {
     let evidence = scratch();
     put(&evidence, "cargo-config.json", text.as_bytes());
-    check_kani_config(&evidence)
+    check_kani_config(&super::super::evidence::Evidence::new(&evidence))
 }
 
 #[test]
@@ -610,7 +610,9 @@ fn an_env_name_that_starts_with_kani_refuses_the_first_in_sorted_order() {
 fn an_unreadable_configuration_refuses() {
     let evidence = scratch();
     assert_eq!(
-        refused(check_kani_config(&evidence)),
+        refused(check_kani_config(&super::super::evidence::Evidence::new(
+            &evidence
+        ))),
         format!(
             "unreadable {}/cargo-config.json: No such file or directory (os error 2)",
             evidence.display()

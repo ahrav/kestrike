@@ -392,6 +392,7 @@ without a report.
 """
 
 import argparse
+import atexit
 import collections
 import hashlib
 import importlib.util
@@ -402,10 +403,12 @@ import os
 import re
 import resource
 import selectors
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from functools import cache, partial
@@ -478,12 +481,12 @@ CHECKER_JOBS = {
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
 CHECKER_JUDGES = {name: ROOT / ("scripts/scan-tag-compare.py" if name in TAG_COMPARE else f"scripts/judge-{name}.py")
-                  for name in CHECKER_JOBS}
+                  for name in CHECKER_JOBS if name != "kani"}
 TLC_RUNNER = ROOT / "tla/check.py"
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
-HOSTED = ("rc11", "genmc", "kani", "tlc")
+HOSTED = ("rc11", "genmc", "tlc")
 
 
 def lane_evidence(job, module):
@@ -609,12 +612,45 @@ def judge_call(job, call):
         raise Crash(str(error)) from error
 
 
+def kani_prepare():
+    """Build the tools crate once into a new private directory ahead of the aggregate's first fork, so every start
+    of `judge-kani` in a contained child execs that binary and no child builds."""
+    directory = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
+    atexit.register(shutil.rmtree, directory, True)
+    built = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(directory), "judge-kani", "-h"],
+                           stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    binaries = sorted(directory.glob("*/debug/kestrike-tools"))
+    if built.returncode or len(binaries) != 1:
+        raise Crash(f"the private build of judge-kani ended with exit {built.returncode}: {built.stderr.decode('utf-8', 'replace')[-2000:]}")
+    KANI_BUILD[:] = [str(binaries[0]), str(ROOT)]
+
+
 def kani_run(*words):
-    """Return the standard output of `bash scripts/tool.sh judge-kani WORDS`; another exit than 0, or a byte on standard error, is a `Crash`."""
-    done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "judge-kani", *words], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-    if done.returncode or done.stderr:
-        raise Crash(f"bash scripts/tool.sh judge-kani {' '.join(words)} exits {done.returncode}: {done.stderr.strip()[-2000:]}")
-    return done.stdout
+    """Return the standard output of `judge-kani WORDS`, started through `bounded-start` under `RESULT_BYTES` and
+    `REJUDGE_SECONDS`, or in a contained child under its deadline's seconds less `KANI_MARGIN`, at its clean end:
+    exit 0 with standard error empty. Every other end is a `Crash`, and a contained child with no private build or
+    under a second left starts nothing. `bounded-start` ends its tool once its standard input closes, so this
+    process holds that pipe's write end until `communicate` has read both streams to their end."""
+    seconds = REJUDGE_SECONDS if CHILD_DEADLINE is None else int(CHILD_DEADLINE - time.monotonic()) - KANI_MARGIN
+    if CHILD_DEADLINE is not None and (not KANI_BUILD or seconds < 1):
+        raise Crash(f"judge-kani {' '.join(words)} has {seconds} s and {len(KANI_BUILD) and 'a' or 'no'} private build in a contained child")
+    command = [*(KANI_BUILD or ["bash", str(ROOT / "scripts/tool.sh")]), "bounded-start", "--seconds", str(seconds),
+               "--bytes", str(RESULT_BYTES), "--", "judge-kani", *words]
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = child.communicate()
+    except OSError as error:
+        raise Crash(f"{' '.join(command)} cannot start: {error}") from error
+    finally:
+        os.close(read)
+        os.close(write)
+    if child.returncode or err:
+        raise Crash(f"{' '.join(command)} ended with exit {child.returncode} and standard error {err.decode('utf-8', 'replace')[-2000:]!r}")
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Crash(f"{' '.join(command)} printed no UTF-8: {error}") from error
 kani_tool = cache(kani_run)
 
 
@@ -3904,6 +3940,10 @@ RESULT_BYTES = 64 << 20
 # The wall time one aggregate spends reading and judging lanes: the rust-gate job's 15 minutes less five for the
 # checkout, the artifact download and the steps after it.
 AGGREGATE_SECONDS = 600
+# The seconds a contained child keeps behind its last start of `judge-kani`, so the tool's own limit ends ahead of
+# the parent's kill of the child; the private build every such start execs, and the contained child's deadline on
+# the monotonic clock, None outside one.
+KANI_MARGIN, KANI_BUILD, CHILD_DEADLINE = 15, [], None
 
 
 def contained(call, what, seconds=None):
@@ -3912,9 +3952,12 @@ def contained(call, what, seconds=None):
     `REJUDGE_BYTES` of address space beyond this process's, or raise `Crash` with the reason it returned none: an
     exception of any class, a child that ran past the deadline or wrote more than `RESULT_BYTES` and was killed, or
     one that ended without a result."""
+    global CHILD_DEADLINE
+    seconds = REJUDGE_SECONDS if seconds is None else seconds
     reader, writer = os.pipe()
     pid = os.fork()
     if pid == 0:
+        CHILD_DEADLINE = time.monotonic() + seconds
         os.close(reader)
         code = 1
         try:
@@ -3932,7 +3975,6 @@ def contained(call, what, seconds=None):
         finally:
             os._exit(code)
     os.close(writer)
-    seconds = REJUDGE_SECONDS if seconds is None else seconds
     chunks, read, deadline = [], 0, time.monotonic() + seconds
     with os.fdopen(reader, "rb") as pipe, selectors.DefaultSelector() as waiting:
         waiting.register(pipe, selectors.EVENT_READ)
@@ -4020,6 +4062,8 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
+    if lanes.is_dir() and any(path.name.startswith("evidence-kani-") for path in lanes.iterdir()):
+        kani_prepare()
     for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
         left = ends - time.monotonic()
         if left <= 0:

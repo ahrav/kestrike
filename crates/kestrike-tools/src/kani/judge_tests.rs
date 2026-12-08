@@ -315,7 +315,7 @@ fn a_failed_check_in_a_later_batch_is_a_mismatch_that_names_the_batch_and_credit
     fixture.write_runs("pr", |names| verified(names, Some(&failing)));
     let refused = judge(
         &checkout(),
-        &fixture.evidence,
+        &super::super::evidence::Evidence::new(&fixture.evidence),
         &expected,
         &crate::genmc::refusal::read_json(&fixture.evidence.join("identity.json"))
             .expect("the identity reads"),

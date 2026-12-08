@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use super::*;
 use crate::environ::{give, set};
 use crate::json::parse;
+use crate::kani::evidence::Evidence;
 use crate::paths::tests::Scratch;
 
 const DECLARATION: &str = r#"{"kani": "0.68.0", "package": "kestrike",
@@ -311,17 +312,17 @@ fn the_run_of_another_profile_or_without_a_record_is_refused() {
     let scratch = Scratch::new("kani-run-profile");
     let evidence = &scratch.0;
     assert_eq!(
-        refused(check_run(evidence, "scheduled", 2)),
+        refused(check_run(&Evidence::new(evidence), "scheduled", 2)),
         failed("the evidence holds no run record kani-run.json")
     );
     fs::write(evidence.join(RUN_RECORD), r#"{"profile": "pr"}"#).expect("the record is written");
     assert_eq!(
-        refused(check_run(evidence, "scheduled", 2)),
+        refused(check_run(&Evidence::new(evidence), "scheduled", 2)),
         failed("kani-run.json records a run of the 'pr' profile, not 'scheduled'")
     );
     let text = crate::json::indented(&record("{}")).expect("the record writes");
     fs::write(evidence.join(RUN_RECORD), text).expect("the record is written");
-    let read = check_run(evidence, "scheduled", 2).expect("the record passes");
+    let read = check_run(&Evidence::new(evidence), "scheduled", 2).expect("the record passes");
     assert!(equal(&read, &record("{}")), "{read:?}");
 }
 
@@ -495,7 +496,7 @@ fn provenance(changes: &str, batch: &str) -> Result<(), Error> {
         .replace("\"runs\"", &format!("{changes} \"runs\""))
         .replace("}]", &format!("{batch}}}]")),
     );
-    check_provenance(&scratch.0, &run, Some(REVISION))
+    check_provenance(&Evidence::new(&scratch.0), &run, Some(REVISION))
 }
 
 #[test]
@@ -517,7 +518,7 @@ fn a_judged_revision_that_is_no_commit_object_id_is_refused() {
         ),
     ] {
         assert_eq!(
-            refused(check_provenance(&scratch.0, &run, revision)),
+            refused(check_provenance(&Evidence::new(&scratch.0), &run, revision)),
             failed(&format!(
                 "the judged revision {shown} is no commit object id; a judgment binds a resolved revision"
             ))
@@ -575,7 +576,11 @@ fn batch_files_in(present: &[&[u8]], count: usize, recorded: usize) -> Result<()
             .expect("the file is written");
     }
     fs::write(scratch.0.join("kani-run.json"), "").expect("the record is written");
-    check_batch_files(&scratch.0, "scheduled", &batch_files(count)[..recorded])
+    check_batch_files(
+        &Evidence::new(&scratch.0),
+        "scheduled",
+        &batch_files(count)[..recorded],
+    )
 }
 
 #[test]
@@ -651,7 +656,7 @@ impl Batch {
 
     fn read(&self, entry: &Value, workers: &str) -> Result<(u64, String), Error> {
         read_batch(
-            &self.scratch.0,
+            &Evidence::new(&self.scratch.0),
             &self.expected,
             &names(&["m::a", "m::b"]),
             &self.files,
@@ -1055,12 +1060,14 @@ fn the_record_follows_the_lane_batch_by_batch_and_the_judge_reads_it() {
     );
     let evidence = lane.evidence();
     assert_eq!(
-        check_run(&evidence, "scheduled", 2).expect("the judge reads the record"),
+        check_run(&Evidence::new(&evidence), "scheduled", 2).expect("the judge reads the record"),
         run
     );
-    check_provenance(&evidence, &run, Some(&lane.revision)).expect("the provenance matches");
+    check_provenance(&Evidence::new(&evidence), &run, Some(&lane.revision))
+        .expect("the provenance matches");
     let files = batch_files(2);
-    check_batch_files(&evidence, "scheduled", &files).expect("the batch files match");
+    check_batch_files(&Evidence::new(&evidence), "scheduled", &files)
+        .expect("the batch files match");
     let expected = declaration(&lane.top(), true).expect("the declaration loads");
     let planned = batches(&expected, Some("scheduled")).expect("the profile cuts");
     let codes: Vec<Option<u64>> = entries
@@ -1070,7 +1077,7 @@ fn the_record_follows_the_lane_batch_by_batch_and_the_judge_reads_it() {
             let workers = member(&run, "workers").expect("workers");
             Some(
                 read_batch(
-                    &evidence,
+                    &Evidence::new(&evidence),
                     &expected,
                     &planned[at],
                     &files[at],

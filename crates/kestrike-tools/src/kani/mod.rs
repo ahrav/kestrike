@@ -18,6 +18,7 @@
 pub mod command;
 pub mod compare;
 pub mod declaration;
+pub mod evidence;
 pub mod identity;
 pub mod judge;
 pub mod output;

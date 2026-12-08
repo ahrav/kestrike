@@ -15,10 +15,11 @@ use std::path::Path;
 use std::process::{Output, Stdio};
 
 use super::declaration::{BatchFiles, Declaration, batch_files, batches, declaration};
+use super::evidence::{Entry, Evidence};
 use super::{KINDS, RUN_RECORD, WORKERS, is_batch_file, located_batch};
 use crate::decimal::nearest_double;
 use crate::environ::Environ;
-use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, listed, lookup, member, read_json};
+use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, listed, lookup, member};
 use crate::git::is_object_id;
 use crate::json::{Integer, Object, Value, indented};
 use crate::ownership::PathError;
@@ -157,14 +158,13 @@ pub fn check_stop(
 
 /// `check_run` reads [`RUN_RECORD`] from `evidence`, refuses a record of another `profile`, and checks
 /// it with [`check_record`].
-pub fn check_run(evidence: &Path, profile: &str, count: usize) -> Result<Value, Error> {
-    let path = evidence.join(RUN_RECORD);
-    if !is_file(&path)? {
+pub fn check_run(evidence: &Evidence, profile: &str, count: usize) -> Result<Value, Error> {
+    if evidence.file(RUN_RECORD)?.is_none() {
         return Err(failure(format!(
             "the evidence holds no run record {RUN_RECORD}"
         )));
     }
-    let run = read_json(&path)?;
+    let run = evidence.json(RUN_RECORD)?;
     if let Value::Object(record) = &run {
         let recorded = record.get("profile");
         if !matches!(recorded, Some(Value::String(text)) if *text == profile) {
@@ -348,8 +348,12 @@ fn spanned(entry: &Object, number: usize) -> Error {
 
 /// `check_provenance` refuses a run record whose run, or any batch of it, ran at another revision than
 /// `revision`, on a changed tree, or against another `Cargo.lock` than the evidence's.
-pub fn check_provenance(evidence: &Path, run: &Value, revision: Option<&str>) -> Result<(), Error> {
-    let lock = Value::String(Text::from(sha256(&evidence.join("Cargo.lock"))?));
+pub fn check_provenance(
+    evidence: &Evidence,
+    run: &Value,
+    revision: Option<&str>,
+) -> Result<(), Error> {
+    let lock = Value::String(Text::from(file_digest(evidence, "Cargo.lock")?));
     let Some(revision) = revision.filter(|revision| is_object_id(revision)) else {
         return Err(failure(format!(
             "the judged revision {} is no commit object id; a judgment binds a resolved revision",
@@ -399,7 +403,7 @@ pub fn check_provenance(evidence: &Path, run: &Value, revision: Option<&str>) ->
 /// `check_batch_files` refuses an evidence directory whose batch files differ from those of the
 /// recorded batches `files`.
 pub fn check_batch_files(
-    evidence: &Path,
+    evidence: &Evidence,
     profile: &str,
     files: &[BatchFiles],
 ) -> Result<(), Error> {
@@ -409,8 +413,8 @@ pub fn check_batch_files(
         .map(Text::from)
         .collect();
     let mut present = BTreeSet::new();
-    for entry in fs::read_dir(evidence).map_err(|error| os(evidence, error))? {
-        let name = Text::from_os(&entry.map_err(|error| os(evidence, error))?.file_name());
+    for name in evidence.names()? {
+        let name = Text::from_os(&name);
         if names_batch_file(&name) {
             present.insert(name);
         }
@@ -450,7 +454,7 @@ fn names_batch_file(name: &Text) -> bool {
 /// so the bytes whose digest matches `entry` are the bytes judged. `workers` is the record's worker
 /// count.
 pub fn read_batch(
-    evidence: &Path,
+    evidence: &Evidence,
     expected: &Declaration,
     names: &[String],
     files: &BatchFiles,
@@ -459,7 +463,7 @@ pub fn read_batch(
 ) -> Result<(u64, String), Error> {
     let mut read = Vec::with_capacity(KINDS.len());
     for name in files.names() {
-        read.push(read_bytes(&evidence.join(name))?);
+        read.push(file_bytes(evidence, name)?);
     }
     for (kind, data) in KINDS.iter().zip(&read) {
         let digest = Value::String(Text::from(hexdigest(data)));
@@ -770,11 +774,11 @@ fn record_in(
     out: &mut dyn Write,
     environ: &Environ,
 ) -> Result<(), Error> {
-    let evidence = record.evidence;
+    let evidence = Evidence::new(record.evidence);
     if record.action == "begin" {
         return begin(top, record, clock, environ);
     }
-    let mut run = read_json(&evidence.join(RUN_RECORD))?;
+    let mut run = evidence.json(RUN_RECORD)?;
     let expected = declaration(top, true)?;
     let profile = match &run {
         Value::Object(object) => match object.get("profile") {
@@ -837,7 +841,7 @@ fn record_in(
     };
     match record.action {
         "batch" => {
-            let entry = batch_entry(top, record, environ, count, index, elapsed)?;
+            let entry = batch_entry(top, &evidence, record, environ, count, index, elapsed)?;
             if let Some(Value::Array(entries)) = object.get_mut("runs") {
                 entries.push(Value::Object(entry));
             }
@@ -846,13 +850,13 @@ fn record_in(
         _ => object.insert("complete", Value::Bool(recorded == count && !timed_out)),
     }
     check_record(&run, count)?;
-    let mut codes = recorded_codes(evidence, &run, count)?;
+    let mut codes = recorded_codes(&evidence, &run, count)?;
     if record.action == "batch" {
         codes.truncate(recorded);
         codes.push(None);
     }
     check_stop(&run, &codes, &profile, count)?;
-    write_run(evidence, &run)
+    write_run(record.evidence, &run)
 }
 
 #[cfg(target_os = "linux")]
@@ -900,25 +904,22 @@ fn begin(top: &Path, record: &Record, clock: &dyn Clock, environ: &Environ) -> R
 #[cfg(target_os = "linux")]
 fn batch_entry(
     top: &Path,
+    evidence: &Evidence,
     record: &Record,
     environ: &Environ,
     count: usize,
     index: usize,
     elapsed: f64,
 ) -> Result<Object, Error> {
-    let evidence = record.evidence;
     let files = &batch_files(count)[index - 1];
-    let argv_path = evidence.join(&files.argv);
-    let argv = if is_file(&argv_path)? {
-        let text = crate::rust_text::utf8_text(&argv_path).map_err(|unread| match unread {
-            crate::rust_text::Unreadable::Io(error) => {
-                Error::Os(io::Error::new(error.error().kind(), error))
-            }
-            crate::rust_text::Unreadable::NotUtf8(refusal) => failure(refusal.to_string()),
-        })?;
-        Text::from(text).splitlines()
-    } else {
-        Vec::new()
+    let argv = match evidence.file(&files.argv)?.as_deref() {
+        Some(Entry::File { bytes, .. }) => {
+            let path = evidence.path().join(&files.argv);
+            let text = crate::rust_text::utf8_decoded(&path, bytes.clone())
+                .map_err(|refusal| failure(refusal.to_string()))?;
+            Text::from(text).splitlines()
+        }
+        _ => Vec::new(),
     };
     let start = seconds(record.start, "--start")?;
     let end = rounded(elapsed);
@@ -937,11 +938,9 @@ fn batch_entry(
         .collect();
     let mut digests = Object::new();
     for (kind, name) in KINDS.iter().zip(files.names()) {
-        let path = evidence.join(name);
-        let digest = if is_file(&path)? {
-            Value::String(Text::from(sha256(&path)?))
-        } else {
-            Value::Null
+        let digest = match evidence.file(name)?.as_deref() {
+            Some(Entry::File { sha256, .. }) => Value::String(Text::from(sha256.as_str())),
+            _ => Value::Null,
         };
         digests.insert(*kind, digest);
     }
@@ -1049,15 +1048,17 @@ fn write_run(evidence: &Path, run: &Value) -> Result<(), Error> {
         .map_err(|refusal| failure(refusal.to_string()))
 }
 
-fn recorded_codes(evidence: &Path, run: &Value, count: usize) -> Result<Vec<Option<u64>>, Error> {
+fn recorded_codes(
+    evidence: &Evidence,
+    run: &Value,
+    count: usize,
+) -> Result<Vec<Option<u64>>, Error> {
     let recorded = listed(member(run, "runs")?, "the recorded batches")?.len();
     let mut codes = Vec::with_capacity(recorded);
     for files in batch_files(count).iter().take(recorded) {
-        let path = evidence.join(&files.exit);
-        codes.push(if is_file(&path)? {
-            super::output::exit_status(&read_bytes(&path)?)
-        } else {
-            None
+        codes.push(match evidence.file(&files.exit)?.as_deref() {
+            Some(Entry::File { bytes, .. }) => super::output::exit_status(bytes),
+            _ => None,
         });
     }
     Ok(codes)
@@ -1078,6 +1079,26 @@ fn is_file(path: &Path) -> Result<bool, Error> {
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>, Error> {
     fs::read(path).map_err(|error| os(path, error))
+}
+
+/// `file_bytes` returns `ENOENT` for an absent evidence file and the tool failure
+/// `<name> is no regular file` for `Entry::Irregular`.
+fn file_bytes(evidence: &Evidence, name: &str) -> Result<Vec<u8>, Error> {
+    match &*evidence.entry(OsStr::new(name))? {
+        Entry::File { bytes, .. } => Ok(bytes.clone()),
+        Entry::Absent => Err(os(
+            &evidence.path().join(name),
+            io::Error::from_raw_os_error(libc::ENOENT),
+        )),
+        Entry::Irregular => Err(failure(format!("{name} is no regular file"))),
+    }
+}
+
+fn file_digest(evidence: &Evidence, name: &str) -> Result<String, Error> {
+    match &*evidence.entry(OsStr::new(name))? {
+        Entry::File { sha256, .. } => Ok(sha256.clone()),
+        _ => file_bytes(evidence, name).map(|bytes| hexdigest(&bytes)),
+    }
 }
 
 fn sha256(path: &Path) -> Result<String, Error> {

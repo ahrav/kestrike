@@ -8,10 +8,11 @@
 //! the digest of every input the judgment read, and a refused one each committed input it can read.
 
 use std::env;
-use std::fs;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::declaration::{Declaration, batch_files, batches, declaration, gap_assumptions};
+use super::evidence::{Entry, Evidence};
 use super::identity::{Host, check_identity, pin_lines, sha256};
 use super::output::{HarnessResult, judge_batch};
 use super::run::{check_batch_files, check_provenance, check_run, check_stop, read_batch};
@@ -20,10 +21,10 @@ use super::surface::{
 };
 use super::{EXPECTED, INVENTORY, MANIFESTS, RUN_RECORD, VERUS, is_batch_file, located_batch};
 use crate::genmc::evidence::check_config;
-use crate::genmc::refusal::{Code, Error, Refusal, member, read_json, tool_failure};
+use crate::genmc::refusal::{Code, Error, Refusal, member, tool_failure};
 use crate::json::{Integer, Object, Value};
 use crate::judges;
-use crate::text::Text;
+use crate::text::{Text, newlines};
 
 /// The package directory of the tools crate, relative to the checkout's top, under which
 /// [`judges::files`] names the judge's hashed sources.
@@ -54,22 +55,30 @@ const BOUND: [&str; 7] = [
 /// # Errors
 ///
 /// A tool failure naming the missing file or the decoding error; [`Error::Os`] for a failed read.
-pub fn check_bound(evidence: &Path) -> Result<(), Error> {
+pub fn check_bound(evidence: &Evidence) -> Result<String, Error> {
+    let mut read = Vec::new();
     for name in ["pins.txt", "Cargo.lock"] {
-        if !evidence.join(name).is_file() {
-            return Err(tool_failure(format!(
-                "the evidence holds no regular file {name}, which a credited receipt binds"
-            )));
+        match evidence.file(name)? {
+            Some(entry) => read.push(entry),
+            None => {
+                return Err(tool_failure(format!(
+                    "the evidence holds no regular file {name}, which a credited receipt binds"
+                )));
+            }
         }
     }
-    let pins = fs::read(evidence.join("pins.txt")).map_err(Error::Os)?;
-    if let Err(error) = std::str::from_utf8(&pins) {
-        return Err(tool_failure(format!(
+    let Entry::File { bytes: pins, .. } = &*read[0] else {
+        return Err(Error::Index(
+            "check_bound read pins.txt as a file".to_owned(),
+        ));
+    };
+    match std::str::from_utf8(pins) {
+        Ok(text) => Ok(text.to_owned()),
+        Err(error) => Err(tool_failure(format!(
             "pins.txt is not UTF-8: {}",
-            decode_error(&pins, &error)
-        )));
+            decode_error(pins, &error)
+        ))),
     }
-    Ok(())
 }
 
 pub(crate) fn decode_error(bytes: &[u8], error: &std::str::Utf8Error) -> String {
@@ -91,7 +100,7 @@ pub(crate) fn decode_error(bytes: &[u8], error: &std::str::Utf8Error) -> String 
 /// The first refusal of the checks in the module's order; the error of a failed read.
 pub fn judge(
     top: &Path,
-    evidence: &Path,
+    evidence: &Evidence,
     expected: &Declaration,
     record: &Value,
     profile: Option<&str>,
@@ -99,8 +108,7 @@ pub fn judge(
     host: &Host,
 ) -> Result<Vec<(String, HarnessResult)>, Error> {
     check_identity(expected, record, host)?;
-    check_bound(evidence)?;
-    let pins = fs::read_to_string(evidence.join("pins.txt")).map_err(Error::Os)?;
+    let pins = newlines(check_bound(evidence)?);
     let lines: Vec<String> = Text::from(pins.as_str())
         .splitlines()
         .iter()
@@ -113,9 +121,9 @@ pub fn judge(
     }
     check_manifests(top)?;
     check_surface(top, expected)?;
-    check_config(evidence)?;
+    check_config(evidence.path())?;
     check_kani_config(evidence)?;
-    check_inventory(expected, &read_json(&evidence.join("kani-list.json"))?)?;
+    check_inventory(expected, &evidence.json("kani-list.json")?)?;
     let planned = batches(expected, profile)?;
     let profile = profile.expect("batches accepted a named profile");
     let files = batch_files(planned.len());
@@ -209,28 +217,25 @@ pub fn judge_sources() -> Vec<String> {
 ///
 /// `inputs` returns the error of a failed evidence read and an error of [`committed`] other than a
 /// refusal; with `credited` true, also the refusal of [`committed`] and a failed checkout read.
-pub fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> {
-    let mut names: Vec<String> = BOUND.iter().map(|name| (*name).to_owned()).collect();
-    if evidence.is_dir() {
-        let mut present = Vec::new();
-        for entry in fs::read_dir(evidence).map_err(Error::Os)? {
-            let name = entry
-                .map_err(Error::Os)?
-                .file_name()
-                .to_string_lossy()
-                .into_owned();
-            if is_batch_file(&name) {
-                present.push(name);
-            }
-        }
-        present.sort();
-        names.extend(present);
-    }
+pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object, Error> {
+    let mut names: Vec<OsString> = BOUND.iter().map(OsString::from).collect();
+    let mut present: Vec<OsString> = evidence
+        .names()?
+        .into_iter()
+        .filter(|name| name.to_str().is_some_and(is_batch_file))
+        .collect();
+    present.sort();
+    names.extend(present);
     let mut digests = Object::new();
     for name in names {
-        let path = evidence.join(&name);
-        if path.is_file() {
-            digests.insert(name, string(sha256(&path)?));
+        match evidence.entry(&name) {
+            Ok(entry) => {
+                if let Entry::File { sha256, .. } = &*entry {
+                    digests.insert(Text::from_os(&name), string(sha256.clone()));
+                }
+            }
+            Err(error) if credited => return Err(error),
+            Err(_) => {}
         }
     }
     let files = match committed(top) {
@@ -310,10 +315,11 @@ pub fn derive(
     profile: Option<&str>,
     host: &Host,
 ) -> Result<(Value, Value), Error> {
-    let judged = declaration(top, true).and_then(|expected| {
-        let record = read_json(&evidence.join("identity.json"))?;
-        judge(top, evidence, &expected, &record, profile, revision, host)
-    });
+    let evidence = &Evidence::new(evidence);
+    let expected = declaration(top, true)?;
+    let judged = evidence
+        .json("identity.json")
+        .and_then(|record| judge(top, evidence, &expected, &record, profile, revision, host));
     let outcome = match judged {
         Ok(results) => Outcome {
             code: 0,
@@ -335,7 +341,7 @@ pub fn derive(
         },
     };
     let report = report(&outcome, profile);
-    let receipt = receipt(top, evidence, revision, profile, &outcome)?;
+    let receipt = receipt(top, evidence, &expected, revision, profile, &outcome)?;
     Ok((report, receipt))
 }
 
@@ -370,17 +376,21 @@ fn report(outcome: &Outcome, profile: Option<&str>) -> Value {
 /// `receipt` returns the refusal of [`declaration`] and the error of [`inputs`].
 pub fn receipt(
     top: &Path,
-    evidence: &Path,
+    evidence: &Evidence,
+    expected: &Declaration,
     revision: Option<&str>,
     profile: Option<&str>,
     outcome: &Outcome,
 ) -> Result<Value, Error> {
-    let expected = declaration(top, true)?;
     let credited = outcome.code == 0;
-    let pins = evidence.join("pins.txt");
-    let provenance: Vec<Value> = if pins.is_file() {
-        let bytes = fs::read(&pins).map_err(Error::Os)?;
-        let text = Text::from(String::from_utf8_lossy(&bytes).into_owned());
+    let pins = evidence.file("pins.txt");
+    let pins = if credited {
+        pins?
+    } else {
+        pins.unwrap_or(None)
+    };
+    let provenance: Vec<Value> = if let Some(Entry::File { bytes, .. }) = pins.as_deref() {
+        let text = Text::from(String::from_utf8_lossy(bytes).into_owned());
         text.strip()
             .splitlines()
             .into_iter()
@@ -409,7 +419,7 @@ pub fn receipt(
             )));
         }
     }
-    assumptions.extend(gap_assumptions(&expected).into_iter().map(string));
+    assumptions.extend(gap_assumptions(expected).into_iter().map(string));
     let executions = if credited {
         let counts: Vec<Integer> = outcome
             .results

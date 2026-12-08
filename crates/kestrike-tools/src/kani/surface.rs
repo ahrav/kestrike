@@ -16,9 +16,10 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use super::declaration::Declaration;
+use super::evidence::Evidence;
 use super::{COMPILED, MANIFESTS};
 use crate::classes::{SPACE, WORD, captures_bounded, compiled, is_word};
-use crate::genmc::refusal::{Error, read_json, tool_failure};
+use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{self, Value};
 use crate::python::{iterated, repr, returncode, sorted, truthy, type_name};
 use crate::rust_text::{Unreadable, code_text, lexemes, source_text, utf8_text};
@@ -454,8 +455,8 @@ fn check_spellings(source: &Text, text: &str, declared: bool) -> Result<(), Erro
 /// The check returns a tool failure for an unreadable configuration, a non-object `alias`, or
 /// either prohibited setting. It returns [`Error::Type`] if a truthy `env` cannot be iterated, its
 /// names cannot be sorted, or it meets a non-string name.
-pub fn check_kani_config(evidence: &Path) -> Result<(), Error> {
-    let config = read_json(&evidence.join("cargo-config.json"))?;
+pub fn check_kani_config(evidence: &Evidence) -> Result<(), Error> {
+    let config = evidence.json("cargo-config.json")?;
     let Value::Object(config) = &config else {
         return Ok(());
     };
