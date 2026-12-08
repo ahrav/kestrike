@@ -658,7 +658,10 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
         "the lane's two bounds in seconds stay inside the workspace step's margin"
     );
     assert!(lane_text.contains("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n"));
-    first(r"\n  step census [^\n]*\n  peak_bound\n", lane_text);
+    first(
+        r"\n  step census deadline 1m bash scripts/tool\.sh classify-atomics check\n  peak_bound\n",
+        lane_text,
+    );
     first(r"\nLIBRARY_PEAK_MIB=\d+\n", &script);
     first(
         r"\nUNIT_TEST_PROCESSES=\('kestrike-\[0-9a-f\]\+' 'net_unit-\[0-9a-f\]\+' 'failover_unit-\[0-9a-f\]\+'\)\n",

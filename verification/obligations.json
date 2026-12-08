@@ -1212,7 +1212,7 @@
         "storage::volume::volume_tests::attach_refuses_each_invalid_input_distinctly_and_attaches_once"
       ],
       "controls": [],
-      "reference": "verification/atomics/census.json, which scripts/classify-atomics.py checks at every catalog admission; scripts/test-classify-atomics.py plants an omitted surface, a thread count taken from a counter's purpose, a witness-less covered site, a dangling check, a borrowed or misplaced lock, an omitted writer or caller, and ungated writes and accessor uses in planted source"
+      "reference": "verification/atomics/census.json, which `bash scripts/tool.sh classify-atomics check` checks at every catalog admission; the cases of crates/kestrike-tools/src/classify_atomics/judge_tests.rs plant an omitted surface, a thread count taken from a counter's purpose, a witness-less covered site, a dangling check, a borrowed or misplaced lock, an omitted writer or caller, and ungated writes and accessor uses in planted source"
     },
     {
       "id": "mc-correspondence-contract",
