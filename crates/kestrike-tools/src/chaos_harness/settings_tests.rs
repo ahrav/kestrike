@@ -61,13 +61,16 @@ fn a_run_takes_its_profiles_counts_numbers_and_judged_rows_from_the_scenario_row
         json::text(&Value::Object(settings.counts.clone())),
         r#"{"restarts":3,"a_b":0}"#
     );
-    let numbers = (
-        settings.workers,
-        settings.batch_s,
-        settings.for_s,
-        settings.deadline_s,
+    let numbers = [
+        &settings.workers,
+        &settings.batch_s,
+        &settings.for_s,
+        &settings.deadline_s,
+    ];
+    assert_eq!(
+        numbers.map(ToString::to_string),
+        ["28", "30", "120", "3600"]
     );
-    assert_eq!(numbers, (28, 30, 120, 3600));
     let judged: Vec<(&str, &str)> = settings
         .rows
         .iter()
@@ -79,10 +82,68 @@ fn a_run_takes_its_profiles_counts_numbers_and_judged_rows_from_the_scenario_row
         ("ks-one", "chaos-judge-invariant"),
     ];
     assert_eq!(judged, expected);
+    let payload = |at: usize| json::text(&Value::Object(settings.rows[at].row.clone()));
     assert_eq!(
-        settings.rows[1].row.get("id"),
-        Some(&Value::String(Text::from("ks-two")))
+        payload(1),
+        r#"{"id":"ks-two","judge":"chaos-judge-invariant ks-two"}"#
     );
+    assert_eq!(
+        payload(2),
+        r#"{"id":"ks-one","judge":"chaos-judge-invariant ks-one"}"#
+    );
+    assert!(
+        payload(0)
+            .starts_with(r#"{"id":"ks-upload","judge":"chaos-judge-validity ks-upload","load":{"#)
+    );
+    assert!(payload(0).ends_with(r#""deadline_s":3600,"invariants":["ks-two","ks-one"]}"#));
+}
+
+#[test]
+fn a_section_is_read_as_its_items_and_the_first_failing_row_decides() {
+    let empty = changed(r#"[{"id": "ks-fence"}]"#, "{}");
+    assert!(
+        read(&empty, "ks-upload").is_ok(),
+        "an empty object holds no rows"
+    );
+    let empty = changed(r#"[{"id": "ks-fence"}]"#, r#""""#);
+    assert!(
+        read(&empty, "ks-upload").is_ok(),
+        "an empty string holds no rows"
+    );
+    let head = "cannot read chaos/ledger.json: ";
+    for section in [r#"{"a": 1}"#, r#""rows""#] {
+        let items = changed(r#"[{"id": "ks-fence"}]"#, section);
+        assert_eq!(
+            refused(&items),
+            format!("{head}TypeError: a row is no object")
+        );
+    }
+    let first = changed(r#"[{"id": "ks-fence"}]"#, r#"[{"name": "x"}, 7]"#);
+    assert_eq!(refused(&first), format!("{head}KeyError: 'id'"));
+    let first = changed(r#"[{"id": "ks-fence"}]"#, r#"[7, {"name": "x"}]"#);
+    assert_eq!(
+        refused(&first),
+        format!("{head}TypeError: a row is no object")
+    );
+    let none = r#"{"invariants": [], "scenarios": {}}"#;
+    assert_eq!(
+        refused(none),
+        "no scenario 'ks-upload' in chaos/ledger.json"
+    );
+}
+
+#[test]
+fn a_number_of_a_run_is_read_at_any_width() {
+    let wide = changed(r#""workers": 28"#, r#""workers": 18446744073709551616"#);
+    let settings = read(&wide, "ks-upload").expect("a number past 64 bits");
+    assert_eq!(settings.workers.to_string(), "18446744073709551616");
+}
+
+#[test]
+fn a_scenario_whose_id_is_no_name_is_no_scenario_of_a_run() {
+    let ledger = LEDGER.replace("ks-upload", "KS_UPLOAD");
+    let refusal = read(&ledger, "KS_UPLOAD").expect_err("the id is no name");
+    assert_eq!(refusal, "no scenario 'KS_UPLOAD' in chaos/ledger.json");
 }
 
 #[test]
@@ -108,7 +169,7 @@ fn a_ledger_that_cannot_be_read_is_refused_with_its_class() {
         format!("{head}ValueError: the member 'a' stands twice in one object")
     );
     assert_eq!(
-        refused(&changed(r#"[{"id": "ks-fence"}]"#, r#"{"id": "ks-fence"}"#)),
+        refused(&changed(r#"[{"id": "ks-fence"}]"#, "7")),
         format!("{head}TypeError: a section is no list of rows")
     );
     assert_eq!(
@@ -133,6 +194,18 @@ fn an_id_two_rows_share_is_refused_across_the_three_sections() {
     assert_eq!(
         refused(&numbers),
         "chaos/ledger.json gives the id '1' to more than one row"
+    );
+    let nans = changed(r#"[{"id": "ks-fence"}]"#, r#"[{"id": NaN}, {"id": NaN}]"#);
+    assert_eq!(
+        refused(&nans),
+        "chaos/ledger.json gives the id 'nan' to more than one row"
+    );
+    let two = LEDGER.replace("ks-fence", "ks-upload");
+    let two = two.replace(r#"{"id": "ks-two","#, r#"{"id": "ks-one","#);
+    assert_eq!(
+        refused(&two),
+        "chaos/ledger.json gives the id 'ks-one' to more than one row",
+        "the first shared id in code point order is named, whatever its section"
     );
 }
 

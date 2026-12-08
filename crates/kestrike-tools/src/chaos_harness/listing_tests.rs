@@ -62,6 +62,18 @@ fn a_line_is_cut_at_its_first_colon_and_space_and_a_name_at_its_first_space() {
         listing, expected,
         "a tab ends no name on a fails or cluster line"
     );
+    let colons = parse_listing(&Text::from(
+        "profile: a: b class=x\nfails: a: b: c\ncluster: a:",
+    ));
+    let expected = vec![(Text::from("a:"), line("x", true, Some("b: c")))];
+    assert_eq!(
+        colons, expected,
+        "a line is cut at its first colon and space"
+    );
+    assert_eq!(
+        crate::json::text(&colons[0].1.value()),
+        r#"{"class":"x","cluster":true,"fails":"b: c"}"#
+    );
 }
 
 #[test]

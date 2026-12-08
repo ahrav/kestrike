@@ -1,4 +1,5 @@
-//! The chaos harness: the credential fence's probe and the checked file opens the harness shares.
+//! The chaos harness drives `campaign` through one run of a scenario and probes the credential fences
+//! of the chaos contract.
 
 pub mod cgroup;
 pub mod files;
