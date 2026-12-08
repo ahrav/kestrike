@@ -1816,6 +1816,9 @@ fn a_states_value_of_the_right_length_passes_the_count_whatever_its_type() {
             "an_exact_promise_succeeds_and_a_short_one_refuses",
         ),
         (&WRITERS[1], "passes"),
+        (&WRITERS[11], "incident"),
+        (&WRITERS[12], "conflict_ab"),
+        (&WRITERS[13], "Heartbeat"),
     ] {
         let scratch = Scratch::new();
         let output = scratch.0.join("out");
@@ -2060,8 +2063,8 @@ fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
 }
 
 #[test]
-fn a_kept_trace_short_of_its_recipe_exits_1_and_keeps_quints_bytes() {
-    for writer in kept() {
+fn a_kept_trace_short_of_its_recipe_or_one_state_long_exits_1_and_keeps_quints_bytes() {
+    for (writer, long) in kept().flat_map(|writer| [(writer, false), (writer, true)]) {
         let scratch = Scratch::new();
         let output = scratch.0.join("out");
         let short = |trace: &Committed| {
@@ -2069,7 +2072,12 @@ fn a_kept_trace_short_of_its_recipe_exits_1_and_keeps_quints_bytes() {
                 panic!("a reply parses as an object");
             };
             if let Some(Value::Array(states)) = data.get_mut("states") {
-                states.pop();
+                if long {
+                    let last = states.last().cloned().expect("a trace has states");
+                    states.push(last);
+                } else {
+                    states.pop();
+                }
             }
             json::text(&Value::Object(data))
         };
