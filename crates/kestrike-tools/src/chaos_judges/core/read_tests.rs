@@ -202,3 +202,22 @@ fn a_read_through_an_open_directory_takes_an_empty_name_as_missing_and_an_absolu
     let absolute = read_regular(Some(opened.as_fd()), &scratch.0.join("beside"), 16);
     assert_eq!(absolute.expect("an absolute name"), b"{}");
 }
+
+/// The frozen `read_regular` under Python 3.9.25 reads a relative name of 4,089 and of 4,095 bytes
+/// below the directory's descriptor and raises `[Errno 36] File name too long` for one of 4,097.
+#[test]
+fn a_relative_name_as_long_as_the_kernel_takes_reads_below_the_directory() {
+    let scratch = Scratch::new("chaos-judges-read");
+    written(&scratch.0, OsStr::new("a"), b"{}");
+    let opened = File::open(&scratch.0).expect("the directory opens");
+    for steps in [2044, 2047] {
+        let name = format!("{}a", "./".repeat(steps));
+        let read = read_regular(Some(opened.as_fd()), Path::new(&name), 16);
+        assert_eq!(read.expect("a long relative name"), b"{}", "{steps}");
+    }
+    let name = format!("{}a", "./".repeat(2048));
+    let long = read_regular(Some(opened.as_fd()), Path::new(&name), 16).expect_err("too long");
+    let (class, words) = long.raised(&Text::from("n"), 3);
+    let said = "[Errno 36] File name too long: 'n'";
+    assert_eq!((class, words.to_string().as_str()), ("OSError", said));
+}
