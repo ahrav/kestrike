@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use kestrike_tools::hook::Check;
 
-use super::push::{BINARY, Fixture, Run, STUB, Tool, finished, spawn_with_input};
+use super::push::{BINARY, Fixture, Run, Tool, finished, spawn_with_input};
 use super::sent::PROJECT;
 
 const LIMIT: u64 = 1024;
@@ -359,7 +359,8 @@ pub(crate) fn behind(path: &Path, kept: usize) -> String {
 }
 
 /// With `Some(ROOM)`, the scan announcement consumes the remaining space in `errors`, so the weakened-test
-/// scan's report write fails first. The recorded tip also changes a chaos record, which selects two checks.
+/// scan's report write fails first. The recorded tip also changes a chaos record, which selects the
+/// rows of `rows`.
 /// When `emptied` is true, the `git` wrapper truncates `errors` before running `git diff-tree`, which
 /// the guard invokes after the scans return, and the stand-in's log holds each check's start. The row
 /// `(Some(ROOM), recorded, true)` pushes to `fork` with `origin/main` at the tip from a clone whose
@@ -370,14 +371,13 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
     let mut fx = Fixture::new();
     let (base, plain) = unasserted(&fx);
     let recorded = fx.commit(&[
-        ("chaos/receipts/run/row.json", "{}"),
-        ("chaos/tools/validate_contract.py", STUB),
-        ("chaos/tests/test_judges.py", STUB),
+        ("chaos/tests/runs/run/run.json", "{}"),
+        ("scripts/tool.sh", super::chaos_checks::TOOL),
     ]);
     let errors = fx.temp.join("errors");
     fx.set("STUB_ERRORS", &errors);
     let limit = usize::try_from(ROOM).expect("the limit fits usize");
-    let rows = [Check::Contract, Check::Judges].map(|check| check.row().argv);
+    let rows = [Check::Contract].map(|check| check.row().argv);
     let started_checks: Vec<String> = rows
         .iter()
         .map(|argv| {

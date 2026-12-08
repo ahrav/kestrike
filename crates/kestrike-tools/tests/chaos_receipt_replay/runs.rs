@@ -12,6 +12,52 @@ fn place(tree: &Tree) -> PathBuf {
     PathBuf::from(written.trim_end())
 }
 
+/// A ledger judge whose first word names a tool of the binary starts that binary's judge when the
+/// replay's `argv[0]` is the binary's own path: the receipt records the tool's name as its command.
+/// The control arm names a judge word that no tool holds, and the binary refuses it.
+#[test]
+fn a_judge_word_that_names_a_tool_starts_the_binary_s_own_judge() {
+    for (word, written) in [
+        ("chaos-judge-invariant", true),
+        ("chaos-judge-nothing", false),
+    ] {
+        let tree = Tree::new(COPY);
+        tree.write(
+            "chaos/ledger.json",
+            &format!(
+                r#"{{"invariants": [{{"id": "row-a", "judge": "{word} row-a"}}], "scenarios": []}}"#
+            ),
+        );
+        let mut command = tree.command();
+        command.arg0(super::BINARY);
+        let run = finished(started(&mut command));
+        assert_eq!(run.code, Some(1), "{word}: {}", run.stderr);
+        let differs = "differs in key.command, ";
+        assert_eq!(
+            run.stdout.contains(differs),
+            written,
+            "{word}: {}",
+            run.stdout
+        );
+        if written {
+            assert!(
+                run.stdout
+                    .contains("the judge exits 2 with 'row-a: invalid: run.json "),
+                "{}",
+                run.stdout
+            );
+        } else {
+            assert!(
+                run.stdout
+                    .contains("has no receipt of its judge to compare with"),
+                "{}",
+                run.stdout
+            );
+        }
+        assert!(tree.left().is_empty(), "{:?}", tree.left());
+    }
+}
+
 #[test]
 fn an_accepted_tree_prints_no_line_exits_0_and_removes_the_scratch_tree_its_judge_ran_in() {
     let tree = Tree::new(COPY);

@@ -33,23 +33,22 @@ fn each_contract_input_selects_its_checks() {
     let contract = vec![Check::Contract];
     let both = vec![Check::Contract, Check::Judges];
     let judges = "crates/kestrike-tools/src/chaos_judges/core/forms.rs";
-    let library = vec![Check::Links];
     let judged = vec![Check::Links, Check::Judges];
     for (path, expected) in [
         ("chaos/READINESS.md", &both),
         (judges, &judged),
         ("crates/kestrike-tools/src/chaos_judges", &judged),
-        ("crates/kestrike-tools/src/chaos_harness/run.rs", &library),
-        ("crates/kestrike-tools/src/chaos_contract/run.rs", &library),
+        ("crates/kestrike-tools/src/chaos_harness/run.rs", &judged),
+        ("crates/kestrike-tools/src/chaos_contract/run.rs", &judged),
         (
             "crates/kestrike-tools/src/chaos_contracts/run.rs",
             &vec![Check::Links],
         ),
         ("chaos/tests/runs/fixture/run.json", &contract),
-        ("chaos/receipts/run/row.json", &contract),
+        ("chaos/receipts/run/row.json", &both),
         ("chaos/ledger.json", &both),
         ("chaos/project.yaml", &both),
-        ("chaos/approval-policy.md", &contract),
+        ("chaos/approval-policy.md", &both),
         ("chaos", &contract),
         ("chaos/ledger.json.old", &contract),
         ("chaos/project.yaml.example", &contract),

@@ -56,7 +56,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "kestrike-tools",
             "--lib",
             "--",
-            "chaos_judges::",
+            "chaos_",
         ],
         &[
             "cargo",
@@ -113,7 +113,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         assert_eq!(row.check as usize, at);
         assert_eq!(
             row.image,
-            matches!(row.check, Check::Links | Check::Contract | Check::Replay),
+            matches!(row.check, Check::Links | Check::Replay),
             "{:?}",
             row.check
         );

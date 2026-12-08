@@ -132,7 +132,7 @@ pub const ORDER: [Row; 12] = [
         ],
         held: Some(CONTRACT),
         tools_target: false,
-        image: true,
+        image: false,
     },
     Row {
         check: Check::Replay,
@@ -151,7 +151,7 @@ pub const ORDER: [Row; 12] = [
             "kestrike-tools",
             "--lib",
             "--",
-            "chaos_judges::",
+            "chaos_",
         ],
         held: Some(JUDGES),
         tools_target: true,
@@ -327,9 +327,19 @@ const RESTART: [&str; 2] = ["crates/kestrike-tools/src/restart/", RESTART_CASES]
 const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
 /// The directories whose change, at or under them, selects the judges' test.
-const JUDGES_DIRS: [&str; 1] = ["crates/kestrike-tools/src/chaos_judges/"];
+const JUDGES_DIRS: [&str; 4] = [
+    "chaos/receipts/",
+    "crates/kestrike-tools/src/chaos_contract/",
+    "crates/kestrike-tools/src/chaos_harness/",
+    "crates/kestrike-tools/src/chaos_judges/",
+];
 
-const JUDGES_FILES: [&str; 3] = [CONTRACT, "chaos/project.yaml", "chaos/READINESS.md"];
+const JUDGES_FILES: [&str; 4] = [
+    CONTRACT,
+    "chaos/project.yaml",
+    "chaos/approval-policy.md",
+    "chaos/READINESS.md",
+];
 
 /// The Rust sources that the judges' test reads, which select it only at a tip that holds it.
 pub(super) const JUDGES_SOURCES: [&str; 4] = [

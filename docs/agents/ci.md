@@ -3101,11 +3101,14 @@ require:
   lacks. On a host that is not Linux the row prints that this host does not
   run the replay and starts nothing, and the tool run by hand exits 1; neither
   is a replay that passed, so the replay of a tree pushed from such a host
-  runs on a Linux host. A change at or under
+  runs on a Linux host. A change at or under `chaos/receipts/`,
+  `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/` or
   `crates/kestrike-tools/src/chaos_judges/`, or to `chaos/ledger.json`,
-  `chaos/project.yaml` or `chaos/READINESS.md`, also runs the judges' cases,
-  `cargo test --locked --package kestrike-tools --lib -- chaos_judges::`,
-  built into `target/tools`, which read the three files;
+  `chaos/project.yaml`, `chaos/approval-policy.md` or `chaos/READINESS.md`,
+  also runs the chaos libraries' cases,
+  `cargo test --locked --package kestrike-tools --lib -- chaos_`, built into
+  `target/tools`;
 - the judges' cases, at a tip that holds
   `crates/kestrike-tools/src/chaos_judges/mod.rs`, for a change to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
@@ -3655,12 +3658,15 @@ module outside those lists that the cases compile against (`text`, `json`,
 case of the crate on a change to it once its workflow is enabled, and no CI
 job runs them until then.
 
-The contract check, the receipt replay and the links check start as the
-hook's own image, `/proc/self/exe <worktree> chaos-validate-contract ...`,
+The contract check starts as the tip's own launcher, `bash scripts/tool.sh
+chaos-validate-contract ...` in the tip's worktree, so the tip's own validator
+judges the tip's contract; a push that changes `chaos/` builds the tip's tools
+in the worktree once for each tip. The receipt replay and the links check start
+as the hook's own image, under the name the hook was started as,
 `/proc/self/exe <worktree> chaos-receipt-replay` and
-`/proc/self/exe <worktree> model-links check`; the replay's judges start as
-that image with `.` and the ledger row's judge words, and the links check's
-child starts as `python3 -I -B`. Each check starts with the
+`/proc/self/exe <worktree> model-links check`; the replay's judges start as the
+program of that name with `.` and the ledger row's judge words, and the links
+check's child starts as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 

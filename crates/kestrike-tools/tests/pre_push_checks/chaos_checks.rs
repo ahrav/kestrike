@@ -10,22 +10,34 @@ use super::push::directory;
 use super::push::{Fixture, STUB, ZERO};
 use super::sent::tracks_an_unrelated_root;
 
-pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
+pub const CONTRACT_CHECK: &str = "chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
+
+/// The root of the chaos judges' library; a tip that holds it holds their cases.
+pub const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
+
+/// The line the stand-in `cargo` logs for the judges' row.
+pub const JUDGES_RUN: &str = "cargo test --locked --package kestrike-tools --lib -- chaos_";
+
+/// The stand-in of `scripts/tool.sh` in a fixture's contract: it appends its arguments as one line to
+/// the file `STUB_LOG` names and exits with `STUB_<TOOL>`, the tool's name in capitals with `_` for
+/// `-`, or with 0 where that variable is unset.
+pub const TOOL: &str = "printf '%s\\n' \"$*\" >> \"$STUB_LOG\"\n\
+var=$(printf '%s' \"$1\" | tr 'abcdefghijklmnopqrstuvwxyz-' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_')\n\
+eval \"code=\\${STUB_$var:-0}\"\n\
+exit \"$code\"\n";
 
 pub const RUN: &str =
     "{\"system_build\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n";
 
-/// `contract` commits a chaos contract with the validator and the judges' test as stubs and returns the
-/// commit.
+/// `contract` commits a chaos contract with the tools launcher as [`TOOL`] and the judges' library root
+/// as a stub, and returns the commit.
 pub fn contract(fx: &Fixture) -> String {
     fx.commit(&[
         ("chaos/ledger.json", "{}\n"),
         ("chaos/READINESS.md", "r\n"),
-        ("chaos/tools/validate_contract.py", STUB),
-        ("chaos/tests/test_judges.py", STUB),
-        ("chaos/harness/run_scenario.py", "h\n"),
-        ("chaos/judges/core/common.py", "j\n"),
+        ("scripts/tool.sh", TOOL),
+        (JUDGES, "j\n"),
         ("chaos/receipts/fences/row.json", "{}\n"),
         ("chaos/runs/run/run.json", RUN),
         ("chaos/project.yaml", "out_of_scope:\n  - p\n"),
@@ -34,16 +46,15 @@ pub fn contract(fx: &Fixture) -> String {
     ])
 }
 
-/// A change to the claim runs the contract check, started as `python3 -I`.
+/// A change to a chaos file that no judges' case reads runs the contract check alone.
 #[test]
 fn a_chaos_change_runs_the_contract_check() {
     let fx = Fixture::new();
     let base = contract(&fx);
-    let head = fx.commit(&[("chaos/READINESS.md", "r\n\n")]);
+    let head = fx.commit(&[("chaos/survey.md", "s\n\n")]);
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), [CONTRACT_CHECK]);
-    assert_eq!(fx.isolated(), [CONTRACT_CHECK]);
 }
 
 /// A change to the calibration controls runs the judges' test at a tip that holds it and nothing at a tip
@@ -54,13 +65,13 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
     let base = contract(&fx);
     let held = fx.commit(&[(CONTROLS, "depth, n and k\n")]);
     fx.git(&["checkout", "-q", "--detach", &base]);
-    fx.git(&["rm", "-q", "--", "chaos/tests/test_judges.py"]);
+    fx.git(&["rm", "-q", "--", JUDGES]);
     fx.git(&["commit", "-q", "-m", "remove"]);
     let start = fx.git(&["rev-parse", "HEAD"]);
     let lacking = fx.commit(&[(CONTROLS, "depth, n and k\n")]);
     let run = fx.push(&[(&held, &base), (&lacking, &start)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), ["test_judges.py"]);
+    assert_eq!(fx.ran(), [JUDGES_RUN]);
 }
 
 /// A chaos change at a tip that holds `chaos/ledger.json` runs the replay after the contract check, and
@@ -71,7 +82,7 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
 fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure_blocks() {
     let fx = Fixture::new();
     let base = contract(&fx);
-    let head = fx.commit(&[("chaos/READINESS.md", "r\n\n")]);
+    let head = fx.commit(&[("chaos/survey.md", "s\n\n")]);
     let run = fx.push(&[(&head, &base)]);
     let short = &head[..12];
     let started = format!("pre-push: {short}: bash scripts/tool.sh chaos-receipt-replay\n");
@@ -79,7 +90,6 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
     assert!(run.stderr.contains(&started), "{}", run.stderr);
     assert_eq!(run.stdout, "", "{}", run.stderr);
     assert_eq!(fx.ran(), [CONTRACT_CHECK]);
-    assert_eq!(fx.isolated(), fx.ran());
     let refused = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
     let run = fx.push(&[(&refused, &head)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -100,7 +110,7 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
     fx.clear();
     let run = fx.push(&[(&removed, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, "test_judges.py"]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
     assert!(
         !run.stderr.contains("chaos-receipt-replay"),
         "{}",
@@ -569,22 +579,20 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     );
 }
 
-/// A failed contract check and a failed judges' test each fail the push, each started as `python3 -I`.
 #[test]
 fn a_failing_contract_check_or_judges_test_fails_the_push() {
     let fx = Fixture::new();
     let base = contract(&fx);
-    let head = fx.commit(&[("chaos/judges/core/common.py", "edited\n")]);
+    let head = fx.commit(&[(JUDGES, "edited\n"), ("chaos/READINESS.md", "r\n\n")]);
     let run = fx.push_with(
         &[(&head, &base)],
-        &[("validate_contract", 1), ("test_judges", 1)],
+        &[("chaos-validate-contract", 1), ("cargo", 1)],
     );
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, "test_judges.py"]);
-    assert_eq!(fx.isolated(), fx.ran());
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
     let listed: Vec<usize> = [
-        "python3 -I chaos/tools/validate_contract.py",
-        "python3 -I chaos/tests/test_judges.py",
+        "bash scripts/tool.sh chaos-validate-contract",
+        "cargo test --locked --package kestrike-tools --lib -- chaos_",
     ]
     .iter()
     .map(|failed| {
@@ -608,10 +616,10 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let base = contract(&fx);
     let mut tips = vec![base.clone()];
     let mut expected: Vec<String> = every.iter().map(|line| (*line).to_owned()).collect();
-    expected.extend([CONTRACT_CHECK.to_owned(), "test_judges.py".to_owned()]);
+    expected.extend([CONTRACT_CHECK.to_owned(), JUDGES_RUN.to_owned()]);
     for (removed, checks) in [
-        ("chaos/tests/test_judges.py", [CONTRACT_CHECK]),
-        ("chaos/ledger.json", ["test_judges.py"]),
+        (JUDGES, [CONTRACT_CHECK]),
+        ("chaos/ledger.json", [JUDGES_RUN]),
     ] {
         fx.git(&["checkout", "-q", "--detach", &base]);
         fx.git(&["rm", "-q", "--", removed]);
@@ -769,7 +777,13 @@ fn the_checkout_top_is_made_absolute_and_an_empty_one_is_refused() {
 fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file() {
     let mut fx = Fixture::new();
     let base = contract(&fx);
-    let head = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let head = fx.commit(&[
+        ("chaos/runs/run/run.json", "{}\n"),
+        (
+            "scripts/tool.sh",
+            "if [ \"$1\" = chaos-validate-contract ]; then /bin/mv \"$REPLACEMENT\" \"$IMAGE\"; fi\nexit 0\n",
+        ),
+    ]);
     let place = fx.temp.join("image");
     fs::create_dir(&place).expect("the image's directory is made");
     let (image, replacement) = (place.join("kestrike-tools"), place.join("replacement"));
@@ -788,10 +802,6 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
     );
     fx.set("REPLACEMENT", replacement.clone());
     fx.set("IMAGE", image.clone());
-    super::push::executable(
-        &fx.bin.join("python3"),
-        "#!/bin/sh\nif [ \"$2\" = chaos/tools/validate_contract.py ]; then /bin/mv \"$REPLACEMENT\" \"$IMAGE\"; fi\nexit 0\n",
-    );
     let mut command = fx.command(&image);
     command
         .arg(&fx.top)
@@ -806,7 +816,7 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
     );
     let contract = run
         .stderr
-        .find("chaos/tools/validate_contract.py")
+        .find("bash scripts/tool.sh chaos-validate-contract")
         .expect("the contract check's start line");
     let replay = run
         .stderr
@@ -835,9 +845,10 @@ fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge
     let mut fx = Fixture::new();
     let base = contract(&fx);
     fx.set("MARK", fx.logged(".judge"));
+    let starter = fx.bin.join("starter");
     super::push::executable(
-        &fx.bin.join("python3"),
-        "#!/bin/sh\nif [ \"$1\" = -I ] && [ \"$2\" = -B ]; then shift 2; exec /bin/sh \"$@\"; fi\nexit 0\n",
+        &starter,
+        "#!/bin/sh\nif [ \"$1\" = . ]; then shift; exec /bin/sh \"$@\"; fi\nexit 0\n",
     );
     let head = fx.commit(&[
         (
@@ -848,7 +859,10 @@ fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge
         ("chaos/receipts/run-a/row-a.json", &receipt("d")),
     ]);
     let judge;
-    let tool = fx.start(&Fixture::input(&[(&head, &base)]));
+    let mut command = fx.tool();
+    std::os::unix::process::CommandExt::arg0(&mut command, &starter);
+    command.current_dir(&fx.repo);
+    let tool = super::push::spawn_with_input(&mut command, Fixture::input(&[(&head, &base)]));
     judge = Judge::published(&fx.logged(".judge"));
     let pid = judge.pid;
     let record = |of: libc::pid_t| {

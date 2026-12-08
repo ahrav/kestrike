@@ -688,11 +688,6 @@ impl Fixture {
         self.lines(".cwd")
     }
 
-    /// `isolated` lists the lines of the runs whose first argument was `-I`.
-    pub fn isolated(&self) -> Vec<String> {
-        self.lines(".isolated")
-    }
-
     pub fn lines(&self, suffix: &str) -> Vec<String> {
         match fs::read_to_string(self.logged(suffix)) {
             Ok(text) => text.lines().map(str::to_owned).collect(),

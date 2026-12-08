@@ -67,15 +67,18 @@ block device.
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
   new file that `mktemp` makes in `chaos/`, which `chmod 644` and
   `mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
-  After a change to the chaos judges' library under
-  `crates/kestrike-tools/src/chaos_judges/`, to `chaos/ledger.json`,
-  `chaos/project.yaml` or `chaos/READINESS.md`, or to
+  After a change under `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/`,
+  `crates/kestrike-tools/src/chaos_judges/` or `chaos/receipts/`, to
+  `chaos/ledger.json`, `chaos/project.yaml`, `chaos/approval-policy.md` or
+  `chaos/READINESS.md`, or to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
   `crates/campaign-supervisor/src/campaign/seeds.rs` or
   `crates/campaign-supervisor/src/protocol/summary.rs`, also run
-  `cargo test -p kestrike-tools --lib -- chaos_judges::`, whose cases hold the
-  judges' copies of the supervisor's tables to those four files.
+  `cargo test -p kestrike-tools --lib -- chaos_`, the cases of the chaos
+  libraries, which hold the judges' copies of the supervisor's tables to those
+  four files.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
   each of them on the pushed tips that need it; no CI job runs them. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).

@@ -17,7 +17,7 @@ use super::chaos_checks::contract;
 use super::file_size::{ROOM, appending, behind, started};
 use super::lines::{fixture, line, planned};
 use super::push::{
-    BINARY, Fixture, Run, STUB, ZERO, executable, finished, signal_tool, spawn_with_input, which,
+    BINARY, Fixture, Run, ZERO, executable, finished, signal_tool, spawn_with_input, which,
 };
 use super::repository::{child, id};
 
@@ -850,7 +850,7 @@ fn a_failed_scan_leaves_the_later_scans_and_the_checks_to_run() {
     assert_eq!(fx.ran(), SELECTION);
 }
 
-/// The two announcements fill `errors` to the soft file size limit, so the scan's write of its refusal
+/// The scan announcements fill `errors` to the soft file size limit, so the scan's write of its refusal
 /// of `perf.data` fails and the scan returns 120. The `git` wrapper copies `errors` to `errors.kept`, then
 /// empties `errors`, at `git diff-tree`, which the guard runs after the scans.
 #[test]
@@ -859,16 +859,15 @@ fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_r
     let base = fx.base.clone();
     let head = fx.commit(&[
         ("perf.data", "\n"),
-        ("chaos/receipts/run/row.json", "{}"),
-        ("chaos/tools/validate_contract.py", STUB),
-        ("chaos/tests/test_judges.py", STUB),
+        ("chaos/tests/runs/run/run.json", "{}"),
+        ("scripts/tool.sh", super::chaos_checks::TOOL),
     ]);
     let errors = fx.temp.join("errors");
     fx.set("STUB_ERRORS", &errors);
     fx.wrap_git_around(
         r#"for word; do if [ "$word" = diff-tree ]; then cp "$STUB_ERRORS" "$STUB_ERRORS.kept"; : > "$STUB_ERRORS"; fi; done"#,
     );
-    let rows = [Check::Contract, Check::Judges].map(|check| check.row().argv);
+    let rows = [Check::Contract].map(|check| check.row().argv);
     let checks: Vec<String> = rows
         .iter()
         .map(|argv| {

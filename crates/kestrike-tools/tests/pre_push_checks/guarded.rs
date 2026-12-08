@@ -68,7 +68,7 @@ fn a_chaos_record_with_an_account_number_fails_the_push() {
     let head = fx.commit(&files);
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, "test_judges.py"]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, super::chaos_checks::JUDGES_RUN]);
     for (path, _, shown) in refused {
         assert_eq!(
             run.stderr.matches(&failed(shown, &head, REFUSED)).count(),
@@ -366,7 +366,7 @@ fn the_guard_s_failures_are_listed_before_the_checks_failures() {
     let fx = Fixture::new();
     let base = contract(&fx);
     let head = fx.commit(&[("chaos/receipts/run/row.json", LEAK)]);
-    let run = fx.push_with(&[(&head, &base)], &[("validate_contract", 1)]);
+    let run = fx.push_with(&[(&head, &base)], &[("chaos-validate-contract", 1)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let guard = run
         .stderr
@@ -374,11 +374,11 @@ fn the_guard_s_failures_are_listed_before_the_checks_failures() {
         .unwrap_or_else(|| panic!("the guard's failure is listed: {}", run.stderr));
     let check = run
         .stderr
-        .find("failed: python3 -I chaos/tools/validate_contract.py")
+        .find("failed: bash scripts/tool.sh chaos-validate-contract")
         .unwrap_or_else(|| panic!("the check's failure is listed: {}", run.stderr));
     let announced = run
         .stderr
-        .find("python3 -I chaos/tools/validate_contract.py")
+        .find("bash scripts/tool.sh chaos-validate-contract")
         .expect("the check is announced");
     assert!(announced < guard && guard < check, "{}", run.stderr);
 }
@@ -403,7 +403,7 @@ fn weakened_with_a_record(fx: &Fixture) -> (String, String) {
 fn the_scan_s_guard_s_and_checks_failures_are_listed_in_that_order() {
     let fx = Fixture::new();
     let (existing, head) = weakened_with_a_record(&fx);
-    let run = fx.push_with(&[(&head, &existing)], &[("validate_contract", 1)]);
+    let run = fx.push_with(&[(&head, &existing)], &[("chaos-validate-contract", 1)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let position = |line: &str| {
         run.stderr
@@ -414,7 +414,7 @@ fn the_scan_s_guard_s_and_checks_failures_are_listed_in_that_order() {
         "failed: scripts/tool.sh scan-weakened-tests --base {existing} --head {head}"
     ));
     let guard = position(&failed("chaos/receipts/run/row.json", &head, REFUSED));
-    let check = position("failed: python3 -I chaos/tools/validate_contract.py");
+    let check = position("failed: bash scripts/tool.sh chaos-validate-contract");
     assert!(scan < guard && guard < check, "{}", run.stderr);
 }
 
