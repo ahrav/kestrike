@@ -15,6 +15,12 @@ use crate::process::{
 /// The script, as a path below the checkout's top.
 const SCRIPT: &str = "quint/check.py";
 
+// `run` starts the script for every case, so it requires an empty `RUN_TABLE`.
+const _: () = assert!(
+    super::RUN_TABLE.is_empty(),
+    "a family of the run table runs through run_case, which the bridge does not call"
+);
+
 /// `run` starts `python3 <top>/quint/check.py` with `args`, in this process's working directory and
 /// environment and with its three streams, as the leader of a new session, and returns the child's
 /// exit code, or 128 plus the number of the signal that ended it. The first of SIGINT, SIGTERM and
