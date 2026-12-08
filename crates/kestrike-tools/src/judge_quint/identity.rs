@@ -41,6 +41,7 @@ use std::time::Duration;
 use regex::Regex;
 
 use super::installation::{REGISTRY, digest_error};
+use super::models::{JUDGE, with_judge};
 use super::readers::{read_below, write_output};
 use super::run::{CI_RUN, HOST_RUN, Run, RunKind, shard_run};
 use crate::classes::compiled;
@@ -54,6 +55,9 @@ use crate::paths::{join, parent_os, parts_os, pure_bytes};
 use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld, spawned};
 use crate::python::str_of;
 use crate::text::{self, Text, text};
+
+/// The directory of the sources whose digest the member [`JUDGE`] of the record's `models` holds.
+const JUDGE_SOURCES: &str = "crates/kestrike-tools/src/judge_quint";
 
 /// The file below the `node_modules` root whose text names the Apalache version Quint launches.
 const TAG_SOURCE: &str = "@informalsystems/quint/dist/src/apalache.js";
@@ -113,7 +117,8 @@ struct Installation {
 /// 6. `identity` digests the `node_modules` tree; [`TAG_SOURCE`] below that root gives the launched
 ///    Apalache version, the first capture of `DEFAULT_APALACHE_VERSION_TAG = '([^']+)'` or null;
 ///    `<quint> --version` then gives its whole text.
-/// 7. `identity` accepts the listing in `models` or returns its error unchanged.
+/// 7. `identity` accepts the listing in `models` or returns its error unchanged, and records it as
+///    [`with_judge`] gives it.
 /// 8. `identity` creates the evidence directory and any missing parent directories.
 /// 9. With a shard, `identity` adds the member `shard`: `index`; `ci` with the run and attempt, or
 ///    `host` with the run's name and `registry`, the SHA-256 of one read of the registry below
@@ -121,8 +126,9 @@ struct Installation {
 ///    `paths.quint`.
 /// 10. `identity` writes the record to `identity.json` with sorted keys, an indent of two and a
 ///     final line feed. It then writes `pins.txt`: one line each for the JDK, Node.js, Apalache and
-///     Quint, and one for each member of `models` whose name starts with `quint/`, in the listing's
-///     order.
+///     Quint, one for each member of `models` whose name starts with `quint/`, in the listing's
+///     order, and `- crates/kestrike-tools/src/judge_quint sha256 <digest>` with the member
+///     [`JUDGE`] that [`with_judge`] adds.
 ///
 /// A tool's text is its standard output followed by its standard error, each decoded on its own,
 /// with `str.strip()` whitespace trimmed from both ends. `identity` completes steps 1 to 7 before
@@ -190,8 +196,8 @@ pub(super) fn identity_within(
         quint: Tool { version, install },
         launched,
     };
-    let models = models?;
-    let mut record = found.record(paths, models);
+    let models = with_judge(models?);
+    let mut record = found.record(paths, &models);
     let evidence = openable(Path::new(paths.evidence))?;
     DirBuilder::new()
         .recursive(true)
@@ -204,7 +210,7 @@ pub(super) fn identity_within(
     let mut written = json::indented_by_nonfinite(&Value::Object(record), 2);
     written.push('\n');
     write_output(&evidence.join("identity.json"), &written)?;
-    let pins = found.pin_lines(paths, models);
+    let pins = found.pin_lines(paths, &models);
     let pins = pins.to_str().ok_or_else(|| {
         Error::Value("the pin lines hold a lone surrogate, which UTF-8 cannot encode".to_owned())
     })?;
@@ -323,6 +329,9 @@ impl Installation {
                     text!("- model or runner ", name, " sha256 ", str_of(digest))
                 }),
         );
+        if let Some(digest) = models.get(JUDGE) {
+            lines.push(text!("- ", JUDGE_SOURCES, " sha256 ", str_of(digest)));
+        }
         let mut pins = Text::join("\n", &lines);
         pins.push_str("\n");
         pins

@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::installation::{check_identity, trees, trees_by};
+use super::models::with_judge;
 use crate::genmc::case::tests::socket_at;
 use crate::genmc::refusal::Error;
 use crate::install_digest::DigestError;
@@ -311,6 +312,15 @@ fn argument<'a>(arguments: &'a Object, key: &str) -> &'a str {
     spelled
 }
 
+fn bound_record(record: &Value) -> Value {
+    let mut record = object(record).clone();
+    if let Some(Value::Object(models)) = record.get("models") {
+        let models = with_judge(models);
+        record.insert("models", Value::Object(models));
+    }
+    Value::Object(record)
+}
+
 fn outcome(row: &Object) -> Value {
     match string(get(row, "function")) {
         "check_identity" => {
@@ -323,7 +333,8 @@ fn outcome(row: &Object) -> Value {
                 },
             };
             let registry = object(get(row, "registry"));
-            match check_identity(registry, object(get(row, "record")), listing) {
+            let record = bound_record(get(row, "record"));
+            match check_identity(registry, object(&record), listing) {
                 Ok(()) => members(vec![("returned", Value::Null)]),
                 Err(error) => raised(&error, None),
             }

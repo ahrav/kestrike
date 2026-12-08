@@ -10,6 +10,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::models::with_judge;
 use super::readers::{joined, read_json};
 use crate::genmc::refusal::{Error, contains, lookup, member, tool_failure};
 use crate::install_digest::{DigestError, install_digest};
@@ -100,8 +101,9 @@ fn subscript<'v>(object: &'v Object, key: &str) -> Result<&'v Value, Error> {
 ///
 /// The java check passes where the declared version, written by [`str_of`] between double quotes,
 /// is a substring of a reported text, an element of a reported array by [`same`], or a key of a
-/// reported object. The remaining checks use [`equal`], and the `models` check compares the two
-/// objects member by member with [`same`], in any order of their members.
+/// reported object. The remaining checks use [`equal`], and the `models` check compares the record's
+/// `models` with the listing as [`with_judge`] gives it, member by member with [`same`], in any order
+/// of their members.
 ///
 /// The caller passes a registry and a record whose values each nest within
 /// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: `check_identity` writes a declared or reported
@@ -188,7 +190,7 @@ pub fn check_identity(
         )));
     }
     let found = record.get("models").unwrap_or(NULL);
-    if !listed(found, models?) {
+    if !listed(found, &with_judge(models?)) {
         return Err(tool_failure(
             "the model, runner or replay source changed since the identity was taken".to_owned(),
         ));

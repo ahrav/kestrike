@@ -13,6 +13,7 @@ use super::read_below;
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
 use crate::json::{Object, Value};
+use crate::judges;
 use crate::kani::compiled_sources;
 use crate::ownership::ignored;
 use crate::text::Text;
@@ -21,6 +22,38 @@ use crate::text::Text;
 pub const MODELS: &str = "quint";
 /// The endings of the names under [`MODELS`] that a judgment binds.
 pub const ENDINGS: [&str; 2] = [".qnt", ".py"];
+
+/// The judge whose compiled sources a judgment binds, by its name in [`judges::NAMES`].
+pub const JUDGE: &str = "judge_quint";
+
+/// The package directory below the checkout's top that [`judges::files`] names its paths under.
+const PACKAGE: &str = "crates/kestrike-tools";
+
+/// `judge_files` returns the checkout-relative source paths of [`JUDGE`] in the order
+/// [`judges::files`] gives them.
+pub fn judge_files() -> Vec<PathBuf> {
+    judges::files(JUDGE)
+        .expect("JUDGE stands in judges::NAMES")
+        .iter()
+        .map(|path| Path::new(PACKAGE).join(path))
+        .collect()
+}
+
+pub fn bound_files(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
+    let mut files = model_files(top, environ)?;
+    files.extend(judge_files());
+    Ok(files)
+}
+
+/// `with_judge` gives the identity record's `models`: the digests of the listing of
+/// [`model_files`] and then the member [`JUDGE`] with [`judges::digest`] of the sources this binary
+/// was built from.
+pub fn with_judge(models: &Object) -> Object {
+    let mut bound = models.clone();
+    let digest = judges::digest(JUDGE).expect("JUDGE stands in judges::NAMES");
+    bound.insert(JUDGE, Value::String(Text::from(digest)));
+    bound
+}
 
 /// The digest of each distinct listed path, in the order of its first place, with the error of a
 /// read that failed in place of its digest.
@@ -134,7 +167,7 @@ pub(super) fn digests_by(
 
 /// `rebuilt` gives an error of the class, the words and, for [`Error::Os`], the system error code or
 /// the kind of `error`.
-fn rebuilt(error: &Error) -> Error {
+pub(super) fn rebuilt(error: &Error) -> Error {
     match error {
         Error::Refusal(refusal) => Error::Refusal(refusal.clone()),
         Error::Os(error) => Error::Os(match error.raw_os_error() {

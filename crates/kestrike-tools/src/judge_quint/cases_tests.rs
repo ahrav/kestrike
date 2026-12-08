@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::cases::{Outcomes, Reads, RunPaths, judge_cases, pin_of, run_checks};
+use super::models::with_judge;
 use super::registry::Pinned;
 use super::result::RunnerView;
 use super::run::{Run, shard_run};
@@ -209,6 +210,19 @@ fn made(scratch: &Path, files: &Value) -> BTreeMap<String, Vec<u8>> {
     written
 }
 
+fn bound_record(record: Value) -> Value {
+    match record {
+        Value::Object(mut record) => {
+            if let Some(Value::Object(models)) = record.get("models") {
+                let models = with_judge(models);
+                record.insert("models", Value::Object(models));
+            }
+            Value::Object(record)
+        }
+        other => other,
+    }
+}
+
 fn run_of(shard: &Object) -> Run {
     let run = object(get(shard, "run"));
     let named = |key: &str| run.get(key).map(|value| Text::from(string(value)));
@@ -241,7 +255,7 @@ fn judged(row: &Object, cases: &[&str], root: &Path) -> Judged {
 /// recorded.
 fn checked(row: &Object, cases: &[&str], root: &Path) -> (Result<RunPaths, Error>, Reads) {
     let registry = filled_value(get(row, "registry"), root);
-    let record = filled_value(get(row, "record"), root);
+    let record = bound_record(filled_value(get(row, "record"), root));
     let models = object(get(row, "models"));
     let listing = match models.get("listing") {
         Some(listing) => Ok(object(listing)),
@@ -709,7 +723,7 @@ fn a_nul_in_the_evidence_directory_is_the_tool_failure_of_the_lane_files() {
         string(get(row, "registry_digest")),
     );
     let listing = object(get(object(get(row, "models")), "listing"));
-    let record = filled_value(get(row, "record"), &scratch.0);
+    let record = bound_record(filled_value(get(row, "record"), &scratch.0));
     let evidence = scratch.0.join("evi\0dence");
     let mut reads = Reads::new();
     let found = run_checks(
@@ -844,7 +858,7 @@ struct Set {
 fn judged_set(row: &Object, root: &Path) -> Set {
     let written = made(root, get(row, "files"));
     let registry = filled_value(get(row, "registry"), root);
-    let record = filled_value(get(row, "record"), root);
+    let record = bound_record(filled_value(get(row, "record"), root));
     let listing = object(get(object(get(row, "models")), "listing"));
     let cases: Vec<Case> = array(get(row, "cases"))
         .iter()

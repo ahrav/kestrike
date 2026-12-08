@@ -617,7 +617,7 @@ host for one commit's files and changes only when one of those files, or the set
 hashes, does; it covers neither another
 judge's module, the shared modules at the crate's root, a tool's root, the dependencies Cargo resolved,
 the toolchain nor the built image. The judges are `acceptance`, `hardware_lane`, `hit_gate`,
-`measurement_frame`, `readiness`, `recovery_packages`, `selector` and `sizing_worksheet`;
+`judge_quint`, `measurement_frame`, `readiness`, `recovery_packages`, `selector` and `sizing_worksheet`;
 `judges::digest` of `crates/kestrike-tools/src/judges.rs` gives a judge's digest by its name, and
 `LC_ALL=C sha256sum <the paths judges::files gives, in its order> | sha256sum` in `crates/kestrike-tools`
 prints it again, followed by two spaces and `-`. A file of a judge's directory that test code alone reads carries one of four left-out

@@ -1800,7 +1800,7 @@ fn an_owning_judge_off_the_receipts_keys_ends_the_import() {
 }
 
 /// `UNOWNED` lists the judge modules of the build that are exempt from a key in `OWNING.judges`.
-const UNOWNED: [&str; 1] = ["readiness"];
+const UNOWNED: [&str; 2] = ["judge_quint", "readiness"];
 
 /// Each judge module of the build outside [`UNOWNED`] stands in [`OWNING`] under its tool's name, the
 /// module's name with each `_` as `-`, the selector's being `select-tests`; a new judge owes a key in
