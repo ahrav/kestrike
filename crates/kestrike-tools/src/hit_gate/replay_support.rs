@@ -74,6 +74,11 @@ fn every_recorded_seam_row_is_used() {
             "60b4422f9847a6eae950fd10f3e936985fb45018e7feb95ab81ffe5a1f7f95d1",
         ),
         expected(
+            "arguments through command",
+            include_str!("command_args_recorded.json"),
+            "4ab40d49faa2af1e57e40e9eac94e1b893cb9064888edba9d261bb73cb9c4921",
+        ),
+        expected(
             "credit through command",
             include_str!("command_credit_recorded.json"),
             "75f3a420f89b961f9870c5b80cc6e85885be496dd8201d57931b20ed505b55a5",

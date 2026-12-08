@@ -274,7 +274,17 @@ impl Arranged {
             let kind = utf8(&step[0]);
             let bytes = match kind.as_str() {
                 "file" => Some(utf8(&step[2]).into_bytes()),
-                "document" => Some(document_text(&utf8(&step[2])).into_bytes()),
+                "document" => {
+                    let source = document_text(&utf8(&step[2]));
+                    let source = if let Some(edits) = step.get(3) {
+                        let mut document = json::parse_unique(&source).expect("manifest JSON");
+                        edit_document(&mut document, items(edits));
+                        json::line(&document)
+                    } else {
+                        source
+                    };
+                    Some(source.into_bytes())
+                }
                 "catalog" => Some(input("catalog").into_bytes()),
                 "utf-16" => {
                     let mut bytes = vec![0xff, 0xfe];
@@ -1767,6 +1777,34 @@ fn an_end_marker_is_refused_as_a_schedule_revision_at_the_tool_entry() {
     compare_replay(&found, &arranged.after(), expected)
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     assert_eq!((found.exit, found.out.as_str()), (2, ""));
+}
+
+fn replay_argument_rows(names: &[&str]) {
+    let recording = json::parse_unique(include_str!("command_args_recorded.json"))
+        .expect("the argument recording has unique keys");
+    let rows = members(at(members(&recording), "rows"));
+    for name in names {
+        let expected = members(at(rows, name));
+        let arranged = Arranged::of(expected);
+        let found = ran_at_tool_entry(&arranged);
+        compare_replay(&found, &arranged.after(), expected)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        crate::hit_gate::test_support::replay_support::used("arguments through command", name);
+    }
+}
+
+#[test]
+fn an_attached_end_marker_cannot_name_an_input_file() {
+    replay_argument_rows(&[
+        "an attached end marker as manifest",
+        "an attached end marker as catalog",
+        "an attached end marker as campaign",
+    ]);
+}
+
+#[test]
+fn an_attached_end_marker_is_refused_as_candidate() {
+    replay_argument_rows(&["an attached end marker as candidate"]);
 }
 
 #[test]
