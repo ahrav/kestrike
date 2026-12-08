@@ -137,8 +137,11 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
         fx.write(RUNTIME, ARCHIVE);
     }
     if case == Case::RefusedEnvelope {
-        std::fs::set_permissions(fx.lane.path(RUNTIME), std::fs::Permissions::from_mode(0))
-            .unwrap();
+        std::fs::set_permissions(
+            fx.lane.path(RUNTIME),
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
     }
     if case == Case::UnmeasuredThirdBuild {
         let measurement = "top/verification/asan/measurement.json";
