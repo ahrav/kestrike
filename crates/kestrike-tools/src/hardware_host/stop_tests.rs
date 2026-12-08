@@ -261,7 +261,7 @@ fn the_document_names_its_recording_and_holds_each_family_s_rows() {
 }
 
 #[test]
-fn every_recorded_tree_lists_the_script_s_running_members_or_gives_its_refusal() {
+fn every_recorded_tree_lists_the_script_s_running_members_by_ascending_pid() {
     let document = recorded();
     let running = rows(&document, "running");
     assert_eq!(running.len(), 8);
@@ -666,7 +666,7 @@ fn case(custody: Option<&str>) -> Object {
 }
 
 #[test]
-fn every_recorded_custody_row_writes_the_script_s_marker_or_its_sentences_or_gives_its_refusal() {
+fn every_recorded_custody_row_writes_the_script_s_marker_or_its_sentences() {
     let document = recorded();
     let marked = rows(&document, "custody");
     assert_eq!(marked.len(), 8);

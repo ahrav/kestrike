@@ -109,7 +109,7 @@ const KEYED_ROLES: [&str; 3] = [
 ];
 
 #[test]
-fn every_recorded_frontier_row_gives_the_script_s_event_and_line_or_its_fault() {
+fn every_recorded_frontier_row_gives_the_script_s_event_or_its_fault() {
     let rows = rows();
     assert_eq!(rows.len(), 22);
     let (mut appended_rows, mut faults, mut keyed) = (0, 0, 0);
