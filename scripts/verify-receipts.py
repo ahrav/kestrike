@@ -206,8 +206,8 @@ judged, and a receipt whose provenance is empty or differs from `pins.txt` is
 `missing-provenance`. Under Actions, `credit` appends its verdict to
 `GITHUB_STEP_SUMMARY`. `credit --receipt R --read-only` judges the same way and
 prints the same report, but leaves the evidence directory and the step summary
-as they were: it creates no directory and writes neither `credit.json` nor a
-summary line. A bound receipt names a digest for the inventory, the
+as they were: it creates no directory there and writes neither `credit.json` nor a
+summary line; a start of `judge-genmc` builds under `target/tools` where that build is stale. A bound receipt names a digest for the inventory, the
 registry and the catalog, a checker lane's receipt also names one for its
 declaration and every input the declaration binds (each litmus test the RC11
 declaration lists; the recipe, patches and kernel package the GenMC
@@ -338,8 +338,8 @@ stays refused, a saved positive report that differs from the judgment is
 `unbound-input`, and so is a `receipt.json` other than the receipt derived
 from the evidence. `credit --job barriers` writes and judges that receipt the
 same way, and `credit --job barriers --receipt R` judges an imported one.
-A checker lane's credit is judged again in this process by its judge with
-host false, as an imported checker receipt's is: the RC11, GenMC, Kani and
+A checker lane's credit is judged again by its judge with host false, in this process or, for GenMC, by
+the started `judge-genmc derive` from the shared binary under `target/tools`, as an imported checker receipt's is: the RC11, GenMC, Kani and
 TLC judges then check the toolchain identity from the record alone and take
 the lane's recorded command paths by their names. The lane's `report.json`
 must be the report that judgment produces and its receipt the derived one,
@@ -649,12 +649,12 @@ def genmc_json(*words):
         raise Crash(f"judge-genmc {' '.join(words)} printed no JSON value: {error}") from error
 
 
-def genmc_cases(profile):
+def genmc_cases(profile, declared):
     """Return the cases `judge-genmc cases` prints for `profile`: lines that each end in a line feed, each a case of
-    the GenMC declaration, none twice."""
-    out = genmc_tool("cases", "--profile", profile)
+    `declared`, the GenMC declaration its caller read before the start, none twice."""
+    out = genmc_tool("cases", f"--profile={profile}")
     cases = out[:-1].split("\n") if out[:-1] else []
-    if not out.endswith("\n") or len(set(cases)) != len(cases) or not set(cases) <= set(checker_declaration("genmc")["cases"]):
+    if not out.endswith("\n") or len(set(cases)) != len(cases) or not set(cases) <= set(declared["cases"]):
         raise Crash(f"judge-genmc cases --profile {profile} printed {out!r}, which is no list of declared cases")
     return cases
 
@@ -675,14 +675,14 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     `report.json` is the report that judgment produces.
 
     A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away
-    from the lane's host on import and at aggregation alike: a `HOSTED` judge runs no tool and reads no file that
-    the evidence's identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and takes the lane's recorded paths by their names under its checkout and evidence
+    from the lane's host on import and at aggregation alike: GenMC's is the started `judge-genmc derive`, and a `HOSTED` judge runs no tool and reads no file that
+    the evidence's identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources and starts `judge-genmc config`), and takes the lane's recorded paths by their names under its checkout and evidence
     directory. The toolchain files are checked by the lane's own judge step, on the host that ran them. The quint join
     judges the shard runs of `ci`, the run and attempt the caller expects, and with no `ci` those of the run the
     environment names, a GitHub run and attempt or a host run.
     """
     if job == "genmc":
-        pair = genmc_json("derive", "--profile", module, f"--evidence={evidence}", "--revision", revision or "")
+        pair = genmc_json("derive", f"--profile={module}", f"--evidence={evidence}", f"--revision={revision or ''}")
         if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
             raise Crash(f"judge-genmc derive printed {pair!r}, which is no report and receipt")
         return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
@@ -706,7 +706,7 @@ def credited_modules(job, module):
     if module not in expected["profiles"] and not (
             job == "tlc" and module in load_tlc_runner().PROFILES):
         return {module}
-    judged = set(genmc_cases(module) if job == "genmc" else judge_call(job, lambda judge: judge.profile_cases(expected, module)))
+    judged = set(genmc_cases(module, expected) if job == "genmc" else judge_call(job, lambda judge: judge.profile_cases(expected, module)))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
 
@@ -772,9 +772,8 @@ def checker_inputs(job):
     if job in TAG_COMPARE:
         return [CHECKER_JOBS[job], CHECKER_JUDGES[job], ROOT / "scripts/scan-barriers.py"]
     declaration = CHECKER_JOBS[job]
-    declared = read_json(declaration)
-    if "tests" in declared:
-        return [declaration, *(declaration.parent / "litmus" / f"{name}.litmus" for name in sorted(declared["tests"]))]
+    if job == "rc11":
+        return [declaration, *(declaration.parent / "litmus" / f"{name}.litmus" for name in sorted(read_json(declaration)["tests"]))]
     sources = genmc_json("declared-sources")
     if not isinstance(sources, list) or not all(isinstance(source, str) for source in sources):
         raise Crash(f"judge-genmc declared-sources printed {sources!r}, which is no list of paths")
@@ -3718,7 +3717,7 @@ def lane_domains(event, inventory):
     for module, declared in inventory["loom"].items():
         domains[("loom", module)] = (set(declared["tests"]) - set(declared["ignored"]), None)
     profile = "scheduled" if event == "schedule" else "pr"
-    cases = genmc_cases(profile)
+    cases = genmc_cases(profile, checker_declaration("genmc"))
     domains[("genmc", profile)] = (set(cases), None)
     for job in ("fuzz", "verus", "asan"):
         domains[(job, None)] = (None, None)
@@ -3876,7 +3875,7 @@ def saved_join_only(catalog):
 def recredit(select, catalog, inventory, receipt, evidence, expected):
     """Return the refusals credit gives a lane at aggregation, judged in this process from the lane's evidence at the
     expected revision against the committed catalog, inventory and registry, with no admission. A checker lane's
-    receipt is its judge's derive, run with host false and, for quint, over the shard runs of the expected run and
+    receipt is its judge's derive, run with host false (for GenMC the started `judge-genmc derive`) and, for quint, over the shard runs of the expected run and
     attempt; a fuzz lane's and a selection lane's is `build_receipt`'s. The derived receipt carries the saved receipt's
     `ci`, the run identity the lane recorded, and the lane's `report.json` must be the derived report and the saved
     receipt the derived one, or it is `unbound-input`; a refusing report.json therefore stays refused. Evidence that
@@ -4066,10 +4065,10 @@ def aggregate(lanes, event, expected, inventory):
     if not all(expected.get(name) for name in ("revision", "run", "attempt")):
         raise ValueError(f"the aggregate needs a nonempty expected revision, run and attempt: {expected}")
     attempt = expected["attempt"]
+    ends = time.monotonic() + AGGREGATE_SECONDS
     domains = lane_domains(event, inventory)
     select, catalog = load_select_tests(), read_catalog()
     found, other, unread, refused = {}, [], [], {}
-    ends = time.monotonic() + AGGREGATE_SECONDS
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")

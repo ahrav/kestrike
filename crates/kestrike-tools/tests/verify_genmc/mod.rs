@@ -3,10 +3,13 @@
 //! `judge-genmc judge` writes the evidence's report and receipt. [`bounded`] runs each start of the
 //! judge, the verifier and a stand-in with [`LIMIT`], reads both streams through pipes and kills the
 //! started process group at the deadline.
+//! Each verifier start runs [`ENTRY`], which sets the verifier's `GENMC` command prefix from the
+//! `genmc` argument of [`verified_in`]; [`verified`] passes [`BINARY`] and the checkout's top.
 //! Each verifier start unsets `GITHUB_STEP_SUMMARY`, which keeps the enclosing workflow's step summary
 //! unchanged.
 #![cfg(target_os = "linux")]
 
+mod ends;
 mod imported;
 mod rejudged;
 
@@ -393,11 +396,28 @@ impl Verdict {
 /// `verified` starts `python3` on `scripts/verify-receipts.py` with `args` in the checkout's top,
 /// removing the inherited `GITHUB_STEP_SUMMARY` before applying `env`.
 fn verified(args: &[&str], env: &[(&str, OsString)]) -> Verdict {
+    verified_in(&ROOT, &[BINARY, shown(&ROOT)], args, env)
+}
+
+const ENTRY: &str = "import importlib.util, json, sys\n\
+    spec = importlib.util.spec_from_file_location('verify_receipts', sys.argv[1])\n\
+    verify = importlib.util.module_from_spec(spec)\n\
+    sys.modules['verify_receipts'] = verify\n\
+    spec.loader.exec_module(verify)\n\
+    verify.GENMC = json.loads(sys.argv[2])\n\
+    sys.exit(verify.main(sys.argv[3:]))\n";
+
+/// `verified_in` is [`verified`] run in `cwd`, with `genmc` as the words ahead of `bounded-start` in
+/// each start of `judge-genmc`.
+fn verified_in(cwd: &Path, genmc: &[&str], args: &[&str], env: &[(&str, OsString)]) -> Verdict {
+    let words = Value::Array(genmc.iter().map(|word| text(word)).collect());
     let mut command = Command::new("python3");
     command
+        .args(["-c", ENTRY])
         .arg(ROOT.join("scripts/verify-receipts.py"))
+        .arg(json::line(&words))
         .args(args)
-        .current_dir(ROOT.as_path())
+        .current_dir(cwd)
         .env_remove("GITHUB_STEP_SUMMARY")
         .envs(env.iter().map(|(name, value)| (name, value)));
     let out: Output = bounded(command, LIMIT);

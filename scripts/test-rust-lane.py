@@ -3038,7 +3038,7 @@ class LaneCancellation(unittest.TestCase):
         (toolchain / "bin/cargo").chmod(0o755)
         (bundle / "toolchain").symlink_to(toolchain)
         (root / "home/complete").write_text("")
-        self.env.update(HOME=str(self.dir / "home"), KANI="0.68.0", KANI_PROFILE="pr")
+        self.env.update(HOME=str(self.dir / "home"), KANI="0.68.0", KANI_PROFILE="pr", RUSTUP_HOME=os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"), CARGO_HOME=os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"))
 
     def test_cancelled_kani_step_leaves_no_process(self):
         self.kani_toolchain()
