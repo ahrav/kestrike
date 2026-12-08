@@ -22,7 +22,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::installation::check_identity;
+use super::installation::{REGISTRY, check_identity};
 use super::readers::{joined, read_below, read_json, resolved};
 use super::run::{Run, RunKind, named_run, producer_path, run_record};
 use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, member, text, tool_failure};
@@ -31,9 +31,6 @@ use crate::ownership::{PathError, is_dir, is_file, is_link};
 use crate::paths::{name, parts_os};
 use crate::python::{ascii_digits, equal, int, repr, str_of, truthy};
 use crate::text::{Text, newlines, strip_str};
-
-/// The registry's path below the checkout's top, as a shard's refusal names it.
-const REGISTRY: &str = "verification/quint/expected.json";
 
 const NULL: &Value = &Value::Null;
 
@@ -244,7 +241,7 @@ fn failure(evidence: &Path, reads: &mut Reads) -> Result<Option<Value>, Error> {
 /// takes. It passes where its first line's last path component starts with `python3` and the rest
 /// is `quint/check.py`, `--quint`, the record's `quint.path` as recorded, `--workers`, the
 /// registry's `workers` as [`str_of`] writes it, `--output`, the output directory and, for a shard,
-/// `--case` and a name for each case in ascending byte order. For a single run the output directory
+/// `--case` and a name for each distinct case in ascending byte order. For a single run the output directory
 /// is the evidence's `quint` directory with its links resolved, and a command of exactly 8 lines is
 /// compared after `resolved_in` resolves its last line against `directory`. For a shard the output
 /// directory is the record's `shard.output`.
@@ -339,9 +336,15 @@ pub fn run_checks(
         }
     };
     let workers = str_of(subscript(registry, "workers")?);
-    let fixed = ["quint/check.py", "--quint", "--workers", "--output"].map(Text::from);
-    let [script, flag, count, target] = fixed;
-    let mut want = vec![script, flag, path, count, workers, target, output.clone()];
+    let mut want = vec![
+        Text::from("quint/check.py"),
+        Text::from("--quint"),
+        path,
+        Text::from("--workers"),
+        workers,
+        Text::from("--output"),
+        output.clone(),
+    ];
     want.extend(options);
     let python = argv
         .first()

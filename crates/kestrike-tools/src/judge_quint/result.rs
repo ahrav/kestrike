@@ -469,9 +469,28 @@ fn simulation(
     let samples = int(&Value::String(view.samples().into())).map_err(Error::Value)?;
     let names = || -> Result<bool, Error> {
         let found = listed(witnessed, "witnessed")?;
-        let found = sorted(found.iter().collect()).map_err(|pair| unordered("witnessed", &pair))?;
         let mut declared = view.witnesses();
         declared.sort_unstable();
+        let texts: Option<Vec<&Text>> = found
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        if let Some(mut texts) = texts {
+            if texts.len() != declared.len() {
+                return Ok(false);
+            }
+            texts.sort_unstable();
+            let mut wanted: Vec<Text> = declared
+                .iter()
+                .map(|name| Text::from(name.as_str()))
+                .collect();
+            wanted.sort_unstable();
+            return Ok(texts.into_iter().eq(wanted.iter()));
+        }
+        let found = sorted(found.iter().collect()).map_err(|pair| unordered("witnessed", &pair))?;
         Ok(found.len() == declared.len()
             && found.iter().zip(&declared).all(
                 |(found, name)| matches!(found, Value::String(text) if *text == name.as_str()),
