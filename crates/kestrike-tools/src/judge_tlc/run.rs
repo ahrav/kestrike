@@ -79,7 +79,7 @@ pub(super) fn holds(value: &Value, needle: &Text, what: &str) -> Result<bool, Er
 fn quoted_version(registry: &Value) -> Result<Text, Error> {
     let java = index(registry, "java", "the registry")?;
     let version = index(java, "version", "the registry's java")?;
-    Ok(Text::from(format!("\"{}\"", python::str_of(version))))
+    Ok(text::text!("\"", python::str_of(version), "\""))
 }
 
 fn shown(value: Option<&Value>) -> String {
@@ -189,7 +189,9 @@ fn recorded(
 ) -> Result<(Vec<Text>, crate::json::Integer), String> {
     let argv = strict(read(evidence, "tlc.argv", digests)?)?.splitlines();
     let exit = strict(read(evidence, "tlc.exit", digests)?)?;
-    let exit = python::int(&Value::String(exit.strip()))?;
+    let digits = Text::from(python::ascii_digits(&exit.to_string()));
+    let exit = python::int(&Value::String(digits.strip()))
+        .or_else(|_| python::int(&Value::String(exit.strip())))?;
     Ok((argv, exit))
 }
 
@@ -356,7 +358,7 @@ fn header(
     cases: &BTreeSet<String>,
     mut digests: BTreeMap<&'static str, String>,
 ) -> Result<Run, Error> {
-    let (results, digest) = read_json(evidence, Path::new("results.json"))?;
+    let (mut results, digest) = read_json(evidence, Path::new("results.json"))?;
     digests.insert("results.json", digest);
     let wanted = quoted_version(registry)?;
     let runtime = get(&results, "runtime", "results.json")?;
@@ -369,19 +371,34 @@ fn header(
             python::str_of(index(java, "version", "the registry's java")?)
         )));
     }
-    let listed = get(&results, "results", "results.json")?
-        .cloned()
-        .unwrap_or(Value::Array(Vec::new()));
-    let items = python::iterated(&listed).ok_or_else(|| {
-        Error::Type(format!(
-            "the results are a {}, which no loop walks",
-            python::type_name(&listed)
-        ))
-    })?;
+    let count = match get(&results, "results", "results.json")? {
+        None => 0,
+        Some(Value::Array(items)) => items.len(),
+        Some(Value::String(text)) if text.is_empty() => 0,
+        Some(Value::Object(object)) if object.is_empty() => 0,
+        Some(Value::String(_) | Value::Object(_)) => {
+            return Err(Error::Type(
+                "a result is a str, not a JSON object".to_owned(),
+            ));
+        }
+        Some(other) => {
+            return Err(Error::Type(format!(
+                "the results are a {}, which no loop walks",
+                python::type_name(other)
+            )));
+        }
+    };
+    let items = match &mut results {
+        Value::Object(object) => match object.get_mut("results") {
+            Some(Value::Array(items)) => std::mem::take(items),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
     let mut by_name = BTreeMap::new();
-    for result in items.iter() {
-        let case = get(result, "case", "a result")?;
-        by_name.insert(python::str_of(case.unwrap_or(&Value::Null)), result.clone());
+    for result in items {
+        let case = python::str_of(get(&result, "case", "a result")?.unwrap_or(&Value::Null));
+        by_name.insert(case, result);
     }
     let declared = index(
         index(registry, "jar", "the registry")?,
@@ -398,7 +415,7 @@ fn header(
     }
     let named: BTreeSet<Text> = by_name.keys().cloned().collect();
     let wanted: BTreeSet<Text> = cases.iter().map(|name| Text::from(name.as_str())).collect();
-    if named != wanted || python::len(&listed) != Some(by_name.len()) {
+    if named != wanted || count != by_name.len() {
         let list = |names: Vec<&Text>| texts_repr(&names.into_iter().cloned().collect::<Vec<_>>());
         return Err(tool_failure(format!(
             "the results for profile {profile} miss {}, add {} or repeat a case",
@@ -411,3 +428,7 @@ fn header(
         digests,
     })
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;
