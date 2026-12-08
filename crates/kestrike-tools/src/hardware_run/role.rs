@@ -480,13 +480,14 @@ impl From<Halt> for Ending {
     }
 }
 
-fn write_line(out: &mut dyn Write, line: &Text) -> io::Result<()> {
+pub(super) fn write_line(out: &mut dyn Write, line: &Text) -> io::Result<()> {
     let mut bytes = match line.to_os() {
         Some(os) => std::os::unix::ffi::OsStringExt::into_vec(os),
         None => line.repr().into_bytes(),
     };
     bytes.push(b'\n');
-    out.write_all(&bytes)
+    out.write_all(&bytes)?;
+    out.flush()
 }
 
 /// `relative` reads the `Component::Normal` names of both paths and writes `..` for each name of

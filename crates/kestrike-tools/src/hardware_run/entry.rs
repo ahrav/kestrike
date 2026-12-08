@@ -60,7 +60,7 @@ pub(super) fn cases(role: &Object) -> &[Value] {
 }
 
 /// Each predecessor can publish readiness during its last case, after waiting for its own predecessors.
-fn readiness_wait(profile: &Text, name: &Text, roles: &Object, role: &Value) -> f64 {
+pub(super) fn readiness_wait(profile: &Text, name: &Text, roles: &Object, role: &Value) -> f64 {
     // Each case budgets five lock waits: one each for the final readiness poll, acknowledgement, start, readiness and exit.
     const OBSERVER_OPERATIONS_PER_CASE: f64 = 5.0;
     let mut wait = 0.0;
@@ -275,7 +275,7 @@ fn behind_the_lane(interrupt: &'static Interrupt) -> Result<(), Text> {
     Ok(())
 }
 
-fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Result<u8> {
+pub(super) fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Result<u8> {
     stream.write_all(bytes)?;
     stream.flush()?;
     Ok(code)

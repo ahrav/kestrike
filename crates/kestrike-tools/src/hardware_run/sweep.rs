@@ -23,7 +23,7 @@
 //! file, and reads the receipt a kill role's output names, each with the caller's authority.
 
 use std::collections::BTreeSet;
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -32,14 +32,14 @@ use std::process::{Child, Command, ExitStatus};
 use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
 
-use super::entry::{RoleHost, cases, object};
+use super::entry::{RoleHost, cases, object, readiness_wait, written};
 use super::environment::assignments;
 use super::lane::seconds_of;
-use super::options::local_episode;
-use super::role::{CREDITED, REJECTED};
+use super::options::{local_episode, option, seconds as seconds_given};
+use super::role::{CREDITED, REJECTED, write_line};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::{self, Environ};
-use crate::fis_controller::SystemError;
+use crate::fis_controller::{SystemError, writable_and_searchable};
 use crate::fixtures::close;
 use crate::hardware_host::{POLL, Reservation, held_custody, mark_dead_supervisor, reserve_host};
 use crate::hardware_lane as hl;
@@ -71,34 +71,19 @@ const OBSERVER_OPERATIONS: f64 = 5.0;
 /// a killed controller plus the stop proof that follows it.
 const CLOSE_SECONDS: f64 = hl::STOP_SECONDS + hl::CONTROLLER_SECONDS + 20.0;
 
-const fn value(names: &'static [&'static str], check: crate::args::Check) -> Opt {
-    Opt {
-        names,
-        kind: Kind::Value {
-            required: false,
-            check,
-        },
-    }
-}
-
-fn budget(text: &Text) -> Result<f64, String> {
-    hl::finite_seconds(text).map_err(|error| match error {
-        hl::Error::NoNumber => format!("invalid finite_seconds value: {}", text.repr()),
-        other => other.to_string(),
-    })
-}
-
 const OPTIONS: &[Opt] = &[
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
     },
-    value(&["--manifest"], any),
-    value(&["--artifacts"], any),
-    value(&["--custody"], any),
-    value(&["--budget-seconds"], |text| budget(text).map(drop)),
-    value(&["--cargo"], any),
-    value(&["--platform"], any),
+    option(&["--manifest"], false, any),
+    option(&["--artifacts"], false, any),
+    option(&["--custody"], false, any),
+    option(&["--budget-seconds"], false, |text| {
+        seconds_given(text).map(drop)
+    }),
+    option(&["--cargo"], false, any),
+    option(&["--platform"], false, any),
 ];
 
 /// `budget` holds `--budget-seconds` as parsed seconds when supplied. Each other word a role
@@ -130,7 +115,7 @@ fn read(top: &Path, arguments: &[OsString], environ: &Environ) -> Parsed<Options
                 custody: word("--custody", hl::CUSTODY_DIR),
                 budget: given
                     .get("--budget-seconds")
-                    .map(|text| budget(&Text::from_os(text)).expect("checked seconds")),
+                    .map(|text| seconds_given(&Text::from_os(text)).expect("checked seconds")),
                 cargo: word("--cargo", "cargo"),
                 platform: given
                     .get("--platform")
@@ -193,33 +178,6 @@ fn fault(error: &io::Error, names: &[&Path]) -> Text {
     text!(class, ": ", SystemError::of(error, names).to_string())
 }
 
-/// Whether this account's real ids may write and search `directory`.
-fn writable(directory: &Path) -> bool {
-    let Ok(path) = CString::new(directory.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: `path` is a NUL-terminated string that outlives the call, and `access` only reads it.
-    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
-}
-
-/// `say` writes `line` in the bytes its text decodes from, or its `repr` where a code point
-/// encodes as no byte, then a line feed, and flushes `out`.
-fn say(out: &mut dyn Write, line: &Text) -> io::Result<()> {
-    let mut bytes = match line.to_os() {
-        Some(encoded) => encoded.into_vec(),
-        None => line.repr().into_bytes(),
-    };
-    bytes.push(b'\n');
-    out.write_all(&bytes)?;
-    out.flush()
-}
-
-fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Result<u8> {
-    stream.write_all(bytes)?;
-    stream.flush()?;
-    Ok(code)
-}
-
 /// A role's output as text: UTF-8 with each ill-formed sequence replaced by U+FFFD, and `\r\n`
 /// and `\r` read as `\n`.
 fn decoded(bytes: &[u8]) -> Text {
@@ -239,15 +197,7 @@ fn seconds(case: &Value, member: &str) -> f64 {
 /// last case, so the wait sums every case deadline and observer wait of each predecessor.
 fn role_seconds(profile: &Text, roles: &Object, name: &Text, role: &Value) -> f64 {
     let observed = OBSERVER_OPERATIONS * hl::OBSERVER_SECONDS;
-    let mut wait = 0.0;
-    hl::predecessors(profile, roles, name, role, |ancestor| {
-        wait += cases(object(ancestor))
-            .iter()
-            .map(|case| seconds(case, "deadline") + observed)
-            .sum::<f64>();
-    })
-    .expect("checked predecessor chain")
-    .expect("acyclic role chain");
+    let wait = readiness_wait(profile, name, roles, role);
     let own = cases(object(role)).iter().map(|case| {
         wait + seconds(case, "deadline") + seconds(case, "grace") + CLOSE_SECONDS + observed
     });
@@ -505,7 +455,7 @@ impl Sweep<'_> {
         for entry in fs::read_dir(custody).map_err(unusable)? {
             entry.map_err(unusable)?;
         }
-        if !writable(custody) {
+        if !writable_and_searchable(custody.as_os_str()) {
             return Err(rejected(text!(
                 "the custody directory ",
                 custody,
@@ -713,7 +663,7 @@ impl Sweep<'_> {
                 } else {
                     "this host is not provisioned for it"
                 };
-                say(out, &text!("- ", &role.label, ": unrun; ", reason))?;
+                write_line(out, &text!("- ", &role.label, ": unrun; ", reason))?;
             }
         }
         let mut pending: Vec<usize> = (0..progress.started.len()).collect();
@@ -757,7 +707,7 @@ impl Sweep<'_> {
             self.host.boot,
         );
         if let Some(line) = unwritten {
-            let _ = say(out, &line);
+            let _ = write_line(out, &line);
         }
     }
 
@@ -789,7 +739,7 @@ impl Sweep<'_> {
             "): ",
             output.strip()
         );
-        say(out, &line)?;
+        write_line(out, &line)?;
         let Exit::Ended(status) = role.exit else {
             unreachable!("a reported role has ended")
         };
@@ -800,7 +750,7 @@ impl Sweep<'_> {
                 -code,
                 " and its case's process group may still run"
             );
-            say(out, &text!("- ", &role.label, ": custody ", &custody))?;
+            write_line(out, &text!("- ", &role.label, ": custody ", &custody))?;
             self.mark(plan, role, &custody, out);
             code = i32::from(hl::HELD);
         }
@@ -881,7 +831,7 @@ impl Sweep<'_> {
                     "): ",
                     output.strip()
                 );
-                let _ = say(out, &line);
+                let _ = write_line(out, &line);
             }
             let code = exit_code(status);
             if code < 0 {
@@ -893,7 +843,7 @@ impl Sweep<'_> {
             }
         }
         if held.is_empty() {
-            say(out, &text!("rejected input: ", reason))?;
+            write_line(out, &text!("rejected input: ", reason))?;
             return Ok(REJECTED);
         }
         let line = text!(
@@ -903,7 +853,7 @@ impl Sweep<'_> {
             repr(&Value::Array(held)),
             "; contain the groups before releasing their memory"
         );
-        let _ = say(out, &line);
+        let _ = write_line(out, &line);
         Ok(hl::HELD)
     }
 
@@ -912,7 +862,7 @@ impl Sweep<'_> {
     /// `self.failed`'s result. After all groups complete, the sweep returns 4 when custody is held
     /// or a kill was sent, else 5 when a signal is recorded, else the largest exit of its roles.
     fn swept(&self, plan: &Admitted, out: &mut dyn Write) -> io::Result<u8> {
-        say(out, &Text::from(OPERATORS_BIND))?;
+        write_line(out, &Text::from(OPERATORS_BIND))?;
         let mut groups: Vec<Vec<&Profile>> = Vec::new();
         for profile in &plan.profiles {
             match groups.last_mut() {
@@ -938,11 +888,11 @@ impl Sweep<'_> {
         }
         if progress.killed {
             let line = "- the killed owner's host awaits the deployment owner's containment";
-            say(out, &Text::from(line))?;
+            write_line(out, &Text::from(line))?;
         }
         let line = "- a profile credits only through `judge` over every role's receipt; a sweep \
                     credits none";
-        say(out, &Text::from(line))?;
+        write_line(out, &Text::from(line))?;
         Ok(if progress.worst == hl::HELD || progress.killed {
             hl::HELD
         } else if self.interrupt.recorded().is_some() {
@@ -974,11 +924,11 @@ impl Sweep<'_> {
         };
         match refusal {
             Refusal::Rejected(reason) => {
-                say(out, &text!("rejected input: ", reason))?;
+                write_line(out, &text!("rejected input: ", reason))?;
                 Ok(REJECTED)
             }
             Refusal::Held(line) => {
-                say(out, &line)?;
+                write_line(out, &line)?;
                 Ok(hl::HELD)
             }
         }

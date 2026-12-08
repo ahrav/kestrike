@@ -141,6 +141,7 @@ pub use constants::{
 };
 pub use deadline::{Deadlines, call, duration, now, seconds, start};
 pub use deletion::Experiments;
+pub(crate) use entry::writable_and_searchable;
 pub use entry::{entry, run};
 pub use episode::{Episode, Invocation, Stopped};
 pub use error::{Error, Rejected};
