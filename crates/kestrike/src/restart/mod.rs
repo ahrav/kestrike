@@ -2,13 +2,28 @@
 
 #[path = "../../../kestrike-tools/tests/restart/own.rs"]
 mod own;
-#[allow(dead_code, reason = "the tools tests also query unclaimed tokens")]
+#[allow(
+    dead_code,
+    reason = "the tools tests also receive absolute paths and query unclaimed tokens"
+)]
 #[path = "../../../kestrike-tools/tests/restart/token.rs"]
 mod token;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub(crate) use token::started_again;
+const PREFIX: &str = "test-start";
+
+pub(crate) fn started_again(variable: &str) -> Option<PathBuf> {
+    token::answered(false, variable, || {
+        let name = std::env::var_os(variable)?;
+        if Path::new(&name).file_name()? != name
+            || !name.to_str()?.strip_prefix(PREFIX)?.starts_with('-')
+        {
+            return None;
+        }
+        token::claimed(std::env::temp_dir().join(name).into_os_string())
+    })
+}
 
 /// On drop, `Start` attempts to remove `place` only if it still names the held directory.
 pub(crate) struct Start {
@@ -19,7 +34,7 @@ pub(crate) struct Start {
 
 impl Start {
     pub(crate) fn of(variable: &'static str) -> Self {
-        let place = crate::scratch::own_dir(&std::env::temp_dir(), "test-start", 0o700);
+        let place = crate::scratch::own_dir(&std::env::temp_dir(), PREFIX, 0o700);
         let own = own::Own::of(&place);
         let start = Self {
             variable,
@@ -33,7 +48,10 @@ impl Start {
     pub(crate) fn env(&self) -> (&str, &str) {
         (
             self.variable,
-            self.place.to_str().expect("a UTF-8 token path"),
+            self.place
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("the generated token directory name is ASCII"),
         )
     }
 

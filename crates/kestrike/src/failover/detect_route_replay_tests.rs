@@ -577,11 +577,9 @@ fn a_trace_off_its_declared_recipe_fails_at_that_action() {
 
 pub(in crate::failover) struct ReplayScratch(std::path::PathBuf);
 impl ReplayScratch {
-    /// A directory of this call's own under the temporary directory, named
-    /// for `name`.
-    fn create(name: &str) -> ReplayScratch {
+    fn create(base: &std::path::Path, name: &str) -> ReplayScratch {
         ReplayScratch(crate::scratch::own_dir(
-            &std::env::temp_dir(),
+            base,
             &format!("{name}-replay"),
             0o700,
         ))
@@ -592,7 +590,7 @@ impl ReplayScratch {
     }
 
     pub(in crate::failover) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
-        let scratch = Self::create(name);
+        let scratch = Self::create(&std::env::temp_dir(), name);
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let status = crate::bind::fixture::status_quiet(
             std::process::Command::new("bash")
@@ -611,7 +609,7 @@ impl ReplayScratch {
     /// Runs `quint/<script> <args> --quint quint --output` into a scratch
     /// directory named for `name`.
     pub(in crate::failover) fn run(name: &str, script: &str, args: &[&str]) -> Self {
-        let scratch = Self::create(name);
+        let scratch = Self::create(&std::env::temp_dir(), name);
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let status = crate::bind::fixture::status_quiet(
             std::process::Command::new("python3")
@@ -642,6 +640,7 @@ impl Drop for ReplayScratch {
 fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
     use crate::exact_child::{ExactChild, Outcome, is_child};
     use crate::restart::{Start, started_again};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::time::{Duration, Instant};
 
     const CASE: &str = "failover::detect_route_replay_tests::a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop";
@@ -655,12 +654,23 @@ fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
         return;
     }
 
-    started_again(START).expect("the child claims its parent's token");
+    let base = started_again(START).expect("the child claims its parent's token");
     // SAFETY: Only the child calls `umask`, so the process-wide mask change stays in the child.
     unsafe { libc::umask(0) };
-    let earlier = ReplayScratch::create("detect-route-own");
+    let control = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o777)
+        .open(base.join("mode-control"))
+        .unwrap();
+    assert_eq!(
+        control.metadata().unwrap().permissions().mode() & 0o777,
+        0o777,
+        "creation in the private test directory preserves all permission bits"
+    );
+    let earlier = ReplayScratch::create(&base, "detect-route-own");
     std::fs::create_dir(earlier.0.join("kept")).unwrap();
-    let scratch = ReplayScratch::create("detect-route-own");
+    let scratch = ReplayScratch::create(&base, "detect-route-own");
     assert_ne!(scratch.0, earlier.0);
     assert!(
         std::fs::read_dir(&scratch.0).unwrap().next().is_none(),
@@ -670,9 +680,7 @@ fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
         earlier.0.join("kept").exists(),
         "the earlier run's contents stay"
     );
-    let mode = std::os::unix::fs::PermissionsExt::mode(
-        &std::fs::metadata(&scratch.0).unwrap().permissions(),
-    );
+    let mode = std::fs::metadata(&scratch.0).unwrap().permissions().mode();
     assert_eq!(
         mode & 0o777,
         0o700,
