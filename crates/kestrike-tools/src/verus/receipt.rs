@@ -11,13 +11,20 @@ use std::path::{Path, PathBuf};
 use super::declaration::NESTING;
 use super::inventory::{
     DECLARATION, Document, INVENTORY, encodable_sources, os, read_document, scanned_sources,
+    spelled_sources,
 };
 use super::judgment::{Judged, judge_held};
 use crate::environ::{self, Environ};
-use crate::genmc::refusal::{Code, Error, lines, tool_failure};
+#[cfg(target_os = "linux")]
+use crate::genmc::refusal::tool_failure;
+use crate::genmc::refusal::{Code, Error, lines};
+#[cfg(target_os = "linux")]
 use crate::git;
+#[cfg(target_os = "linux")]
 use crate::hit_gate::write_receipt;
-use crate::json::{self, Integer, Object, Value};
+#[cfg(target_os = "linux")]
+use crate::json;
+use crate::json::{Integer, Object, Value};
 use crate::ownership::{Opened, PathError, open_regular};
 use crate::paths::{pure_os, resolve_spelled_text};
 use crate::python::hexdigest;
@@ -69,22 +76,35 @@ fn pure(path: &Path) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(&pure_os(path.as_os_str().as_bytes())))
 }
 
-/// `committed` returns the declaration's path, the inventory's and the scanned sources of the
-/// declaration read from `top`, each joined to `top`, with the text each path is spelled by.
+/// `committed` returns the declaration's path, the inventory's and [`spelled_sources`] of the
+/// declaration read from `top`, each as the text that spells it under `top`.
 ///
 /// # Errors
 ///
 /// `committed` returns the refusal of a declaration that cannot be read and the errors of the reader
-/// and of [`scanned_sources`].
-pub fn committed(top: &Path) -> Result<Vec<(PathBuf, Text)>, Error> {
+/// and of [`spelled_sources`].
+pub fn committed(top: &Path) -> Result<Vec<Text>, Error> {
     let expected = read_document(&top.join(DECLARATION))?;
-    Ok(listed(top, scanned_sources(top, expected.value())?))
+    let mut files: Vec<Text> = documents(top)
+        .into_iter()
+        .map(|(_, spelled)| spelled)
+        .collect();
+    files.extend(spelled_sources(top, expected.value())?);
+    Ok(files)
 }
 
 fn listed(top: &Path, sources: Vec<(PathBuf, Text)>) -> Vec<(PathBuf, Text)> {
     let mut files = documents(top);
     files.extend(sources);
     files
+}
+
+fn under(evidence: &Path, name: &str) -> PathBuf {
+    if evidence == Path::new(".") {
+        PathBuf::from(name)
+    } else {
+        evidence.join(name)
+    }
 }
 
 fn named(error: PathError) -> Error {
@@ -152,7 +172,7 @@ fn relative(path: &Text, base: &Text) -> Option<Text> {
 fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> {
     let mut digests = Object::new();
     for name in EVIDENCE {
-        let path = evidence.join(name);
+        let path = under(evidence, name);
         let opened = open_regular(&path).map_err(named)?;
         if let Opened::File(mut file) = opened {
             let mut bytes = Vec::new();
@@ -319,7 +339,7 @@ fn derived(
     let evidence = pure(evidence);
     let (declaration, judged) = match read_document(&top.join(DECLARATION)) {
         Ok(declaration) => {
-            let judged = read_document(&evidence.join("identity.json")).and_then(|record| {
+            let judged = read_document(&under(&evidence, "identity.json")).and_then(|record| {
                 let held = declaration.held().into_iter().collect();
                 judge_held(top, &evidence, declaration.value(), record.value(), held)
             });
@@ -351,7 +371,7 @@ fn derived(
         ("results", results),
     ]);
     let inputs = inputs(top, &evidence, credited)?;
-    let provenance = provenance(&evidence.join("pins.txt"))?;
+    let provenance = provenance(&under(&evidence, "pins.txt"))?;
     let command = match declaration.as_ref().map(Document::value) {
         Some(Value::Object(members)) => members.get("command").cloned().unwrap_or(Value::Null),
         _ => Value::Null,
@@ -407,6 +427,7 @@ fn derived(
 /// # Errors
 ///
 /// `revision_of` returns a tool failure where SIGCHLD is ignored or Git does not start.
+#[cfg(target_os = "linux")]
 fn revision_of(top: &Path, environ: &Environ) -> Result<Value, Error> {
     crate::process::refuse_ignored_sigchld().map_err(tool_failure)?;
     let args = [
@@ -427,6 +448,7 @@ fn revision_of(top: &Path, environ: &Environ) -> Result<Value, Error> {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn write(path: &Path, text: &str) -> Result<(), Error> {
     write_receipt(path, text).map_err(|refusal| tool_failure(refusal.to_string()))
 }
@@ -440,6 +462,7 @@ fn write(path: &Path, text: &str) -> Result<(), Error> {
 ///
 /// `judged` returns the errors of [`revision_of`] and [`derive`] and a tool failure for a document the
 /// writer refuses.
+#[cfg(target_os = "linux")]
 pub fn judged(
     top: &Path,
     evidence: &Path,
@@ -460,7 +483,7 @@ pub fn judged(
     let evidence = pure(evidence);
     let mut written = json::indented_by_nonfinite(&report, 2);
     written.push('\n');
-    write(&evidence.join("report.json"), &written)?;
+    write(&under(&evidence, "report.json"), &written)?;
     if let Value::Object(receipt) = &mut receipt
         && let Some(Value::Object(inputs)) = receipt.get_mut("inputs")
     {
@@ -468,7 +491,7 @@ pub fn judged(
     }
     let mut kept = json::indented_by_nonfinite(&receipt, 2);
     kept.push('\n');
-    write(&evidence.join("receipt.json"), &kept)?;
+    write(&under(&evidence, "receipt.json"), &kept)?;
     let mut line = json::line_sorted(&report);
     line.push('\n');
     Ok((outcome.code, line, outcome.reason))

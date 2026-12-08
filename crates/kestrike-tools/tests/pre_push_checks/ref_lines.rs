@@ -5,7 +5,9 @@
 
 use std::fs;
 
-use super::push::{BINARY, Fixture, RECONCILE_FAILED, STUB, ZERO, finished, spawn_with_input, top};
+use super::push::{
+    BINARY, Fixture, RECONCILE_FAILED, STUB, VERUS_SOURCE, ZERO, finished, spawn_with_input, top,
+};
 
 fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
     let mut command = fx.command(BINARY);
@@ -136,14 +138,20 @@ fn an_unreadable_origin_main_fails_the_push_with_a_git_error() {
 /// A source path outside ASCII that the inventory names selects reconciliation under the C locale and
 /// under an ISO-8859-1 locale where the host has one installed, since the locale plays no part in what the
 /// tool reads.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_non_ascii_verus_source_selects_reconciliation_under_a_non_utf8_locale() {
     let mut fx = Fixture::new();
     let source = "crates/caf\u{e9}.rs";
+    let digest = "73324e1ab1db72ee9eb4fdf1c90a586d67e00ab58330d1cbfea26ecd0a77fa4d";
     let base = fx.commit(&[
         (
             "verification/verus/inventory.json",
-            &format!("{{\"sources\": {{\"{source}\": \"d\"}}}}"),
+            &format!(
+                "{{\"sources\": {{\"{VERUS_SOURCE}\": \"{digest}\", \"{source}\": \"{digest}\"}}, \"rows\": \
+                 [{{\"item\": \"v\", \"class\": \"excluded\", \"source\": \"{VERUS_SOURCE}\"}}, {{\"item\": \
+                 \"c\", \"class\": \"excluded\", \"source\": \"{source}\"}}]}}"
+            ),
         ),
         (source, "v\n"),
     ]);
@@ -168,5 +176,9 @@ fn a_non_ascii_verus_source_selects_reconciliation_under_a_non_utf8_locale() {
             "{locale}: {}",
             run.stderr
         );
+        let refusal = format!(
+            "judge-verus: inventory source {source} changed since its digest was reviewed\n"
+        );
+        assert!(run.stderr.contains(&refusal), "{locale}: {}", run.stderr);
     }
 }

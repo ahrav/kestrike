@@ -198,6 +198,7 @@ fn a_tip_without_a_comparison_base_is_scanned_for_research_artifacts() {
     );
     assert!(run.stderr.contains(&failed(&head)), "{}", run.stderr);
     assert_eq!(fx.ran(), EVERY);
+    assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
 #[test]
@@ -557,6 +558,7 @@ fn a_tip_with_a_parent_that_no_bound_reaches_is_refused_before_any_scan() {
         control.stderr
     );
     assert_eq!(fx.ran(), EVERY);
+    assert!(control.reconciled(&head), "{}", control.stderr);
 }
 
 /// The fork's remote-tracking ref reaches a commit that holds `perf.data` and that `origin/main` does

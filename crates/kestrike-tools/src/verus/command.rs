@@ -11,7 +11,9 @@ use super::declaration::{check_declaration, read_within};
 #[cfg(target_os = "linux")]
 use super::identity::identity;
 use super::inventory::check_inventory;
-use super::receipt::{Derived, OUTSIDE, committed, derive, judged};
+#[cfg(target_os = "linux")]
+use super::receipt::judged;
+use super::receipt::{Derived, OUTSIDE, committed, derive};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
@@ -85,12 +87,17 @@ fn usage(help: &str) -> &str {
 /// process's standard output, standard error and environment. The declaration is
 /// `verification/verus/expected.json` under `top`. `run` returns:
 ///
-/// - 0 with the help text, the declared command, the line of `identity` or the line of a matching
-///   `reconcile` on standard output and nothing on standard error;
+/// - 0 with the help text, the declared command, the line of `identity`, the line of a matching
+///   `reconcile`, the list of `committed` or the document of `derive` on standard output and nothing
+///   on standard error; `derive` returns 0 whatever code its report holds;
+/// - the report's code, 0 to 3, for `judge`, with the report as one line on standard output, the two
+///   documents written and, where the report has a reason, `judge-verus: <reason>` on standard error;
 /// - 2 with a usage fault, or with the diagnostic `judge-verus: <words>` of a refused declaration, on
 ///   standard error; with that diagnostic also for a refused install or record, a system error and a
-///   `version.json` without `verus` under `identity`, and for a refused inventory and an error of the
-///   operating system under `reconcile`;
+///   `version.json` without `verus` under `identity`, for a refused inventory and an error of the
+///   operating system under `reconcile`, for an error of the receipt's reads or of a document's write
+///   under `judge` and `derive`, and under `derive` alone for an `Error::Value` whose words hold
+///   [`OUTSIDE`];
 /// - 1 with the diagnostic `judge-verus: <statement>` on standard error for any [`Error`] outside
 ///   `Error::Refusal`, `Error::Os` and `Error::Key`, as for a declaration nested past the reader's
 ///   bound;
@@ -145,14 +152,7 @@ pub(crate) fn command(
     }
     let given = |name: &str| values.get(name).unwrap_or_default();
     if word == "judge" {
-        let revision = values.get("--revision");
-        return match judged(top, Path::new(given("--evidence")), revision, environ) {
-            Ok((code, line, reason)) => match printed(out, err, line.as_bytes()) {
-                0 => reason.map_or(code, |reason| refused(err, code, &reason)),
-                failed => failed,
-            },
-            Err(error) => ended(err, &error, false),
-        };
+        return judge(top, &values, environ, out, err);
     }
     if word == "derive" {
         let revision = Value::String(Text::from_os(given("--revision")));
@@ -171,7 +171,7 @@ pub(crate) fn command(
     if word == "committed" {
         return match committed(top) {
             Ok(files) => {
-                let paths = files.into_iter().map(|(_, spelled)| Value::String(spelled));
+                let paths = files.into_iter().map(Value::String);
                 let mut line = json::line(&Value::Array(paths.collect()));
                 line.push('\n');
                 printed(out, err, line.as_bytes())
@@ -191,8 +191,9 @@ pub(crate) fn command(
 }
 
 /// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
-/// the first `--` reads, help or a reader fault, an unknown parsed command, leftover arguments, and for
-/// `identity` an absent or empty `--evidence` and then an absent or empty `--verus`.
+/// the first `--` reads, help or a reader fault, an unknown parsed command, leftover arguments, and the
+/// first option a word needs that is absent or empty: `--evidence` and then `--verus` for `identity`,
+/// `--evidence` for `judge`, and `--evidence` and then `--revision` for `derive`.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     let classified = || {
         args.iter()
@@ -274,6 +275,35 @@ fn declared(top: &Path) -> Result<Vec<u8>, Error> {
 fn written(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
     stream.write_all(bytes)?;
     stream.flush()
+}
+
+#[cfg(target_os = "linux")]
+fn judge(
+    top: &Path,
+    values: &Values,
+    environ: &Environ,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let evidence = Path::new(values.get("--evidence").unwrap_or_default());
+    match judged(top, evidence, values.get("--revision"), environ) {
+        Ok((code, line, reason)) => match printed(out, err, line.as_bytes()) {
+            0 => reason.map_or(code, |reason| refused(err, code, &reason)),
+            failed => failed,
+        },
+        Err(error) => ended(err, &error, false),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn judge(
+    _top: &Path,
+    _values: &Values,
+    _environ: &Environ,
+    _out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    refused(err, 2, "judge needs Linux")
 }
 
 #[cfg(target_os = "linux")]

@@ -271,13 +271,16 @@ fn checked(row: &Object) -> Result<(), String> {
                 && credited == judged.items()
         }
         (Some("Refusal"), Err(Error::Refusal(refusal))) => {
+            let recorded = text(at(result, "words"));
+            let reason = placed.shown(refusal.reason());
+            let worded = match differs {
+                None => *recorded == Text::from(reason.as_str()),
+                Some("s") => recorded.to_str().is_none() && recorded.to_string() == reason,
+                letter => same_words(letter, &recorded.to_string(), &reason),
+            };
             count(at(result, "code")) == usize::from(refusal.code().exit())
                 && utf8(at(result, "completion")) == refusal.completion()
-                && same_words(
-                    differs,
-                    &text(at(result, "words")).to_string(),
-                    &placed.shown(refusal.reason()),
-                )
+                && worded
         }
         (Some(_), Err(Error::Os(error))) if differs == Some("o") => {
             i32::try_from(count(at(result, "errno"))).ok() == error.raw_os_error()

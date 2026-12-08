@@ -80,8 +80,11 @@ fn failed(reason: String) -> Error {
 ///
 /// `judge` returns the refusal of the first check that fails: a mismatch for the run's exit and
 /// results, an incomplete run with the completion `timeout` for the exits of [`INTERRUPTED`], and a
-/// tool failure for the rest. A failed read, a missing key, a link loop at a resolved path and a
-/// dependency name that holds a NUL pass on as their own classes.
+/// tool failure for the rest, a failed read of `verus.exit` or of the inventory among them. A failed
+/// read of `verus.argv`, `verus.txt`, a declared source, `verus.d`, `cargo.d`, `tree.txt` or
+/// `pins.txt` passes on as [`Error::Os`], a missing key as [`Error::Key`], a link loop at a resolved
+/// path as [`Error::Runtime`], and a dependency name that holds a NUL or a declared source name that
+/// encodes to no bytes as [`Error::Value`].
 pub fn judge(
     top: &Path,
     evidence: &Path,

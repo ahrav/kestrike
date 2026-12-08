@@ -1,8 +1,10 @@
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::{BOUND, Derived, committed, derive};
+use super::{BOUND, Derived, committed, derive, pure, under};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
@@ -236,6 +238,8 @@ fn missing_or_malformed_evidence_is_a_tool_failure() {
     let Derived { report, receipt } = derived(&placed_absent, &Environ::new());
     let reason = utf8(at(members(&report), "reason"));
     assert!(reason.starts_with("unreadable evidence: "), "{reason}");
+    assert_eq!(json::line(at(members(&report), "code")), "2");
+    assert_eq!(utf8(at(members(&report), "verdict")), "tool failure");
     assert_eq!(utf8(at(members(&receipt), "completion")), "tool failure");
     let placed = placed(row("credit-complete-run"));
     fs::write(placed.evidence().join("identity.json"), "[".repeat(100_000)).expect("written");
@@ -344,6 +348,150 @@ fn a_refused_receipt_binds_only_readable_inputs_inside_the_top() {
         error.to_string().contains("scripts/test-registry.json: "),
         "{error}"
     );
+}
+
+#[test]
+fn an_unreadable_command_record_exits_2_without_a_report() {
+    let args = ["judge", "--evidence", "{evidence}", "--revision", "r"];
+    let placed = placed(row("credit-complete-run"));
+    let argv = placed.evidence().join("verus.argv");
+    fs::set_permissions(&argv, fs::Permissions::from_mode(0)).expect("the mode is set");
+    if fs::File::open(&argv).is_ok() {
+        return;
+    }
+    let ended = ran(&placed, &args, &Environ::new());
+    fs::set_permissions(&argv, fs::Permissions::from_mode(0o600)).expect("the mode is set");
+    assert_eq!(
+        (ended.exit, ended.stdout.as_str()),
+        (2, ""),
+        "{}",
+        ended.stderr
+    );
+    assert!(ended.stderr.starts_with("judge-verus: ") && ended.stderr.matches('\n').count() == 1);
+    assert!(
+        ended.stderr.contains("evidence/verus.argv: "),
+        "{}",
+        ended.stderr
+    );
+    assert!(
+        document(&placed, "report.json").is_none() && document(&placed, "receipt.json").is_none()
+    );
+}
+
+#[test]
+fn the_receipt_binds_each_evidence_file_s_bytes_and_an_earlier_report() {
+    let placed = placed(row("credit-complete-run"));
+    fs::write(placed.evidence().join("report.json"), "an earlier report\n").expect("written");
+    let mut expected: Vec<(String, String)> = fs::read_dir(placed.evidence())
+        .expect("the evidence lists")
+        .map(|entry| {
+            let entry = entry.expect("an entry");
+            let bytes = fs::read(entry.path()).expect("an evidence file reads");
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                hexdigest(&bytes),
+            )
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(expected.len(), 9);
+    let Derived { receipt, .. } = derived(&placed, &Environ::new());
+    let inputs = members(at(members(&receipt), "inputs"));
+    for (name, digest) in &expected {
+        assert_eq!(utf8(at(inputs, name)), digest, "{name}");
+    }
+    assert_eq!(
+        fs::read_to_string(placed.evidence().join("report.json")).expect("the report reads"),
+        "an earlier report\n"
+    );
+    let revision = "0".repeat(40);
+    let args = [
+        "judge",
+        "--evidence",
+        "{evidence}",
+        "--revision",
+        revision.as_str(),
+    ];
+    assert_eq!(ran(&placed, &args, &Environ::new()).exit, 0);
+    let written = document(&placed, "report.json").expect("the report is written");
+    let saved = parsed(&document(&placed, "receipt.json").expect("the receipt is written"));
+    assert_eq!(
+        utf8(at(members(at(&saved, "inputs")), "report.json")),
+        hexdigest(written.as_bytes())
+    );
+    let Derived { report, receipt } = derived(&placed, &Environ::new());
+    assert_eq!(json::line_sorted(&report), written_line(&written));
+    assert_eq!(
+        json::line_sorted(&receipt),
+        json::line_sorted(&Value::Object(saved))
+    );
+}
+
+fn written_line(document: &str) -> String {
+    json::line_sorted(&json::parse(document).expect("the document is JSON"))
+}
+
+#[test]
+fn judge_without_a_revision_and_without_git_exits_2_with_one_line() {
+    let placed = placed(row("credit-complete-run"));
+    let empty = placed.top().join("no-programs");
+    fs::create_dir(&empty).expect("made");
+    let environ: Environ = vec![("PATH".into(), empty.into())];
+    let ended = ran(&placed, &["judge", "--evidence", "{evidence}"], &environ);
+    assert_eq!(
+        (ended.exit, ended.stdout.as_str()),
+        (2, ""),
+        "{}",
+        ended.stderr
+    );
+    assert!(
+        ended.stderr.starts_with("judge-verus: git: "),
+        "{}",
+        ended.stderr
+    );
+    assert_eq!(ended.stderr.matches('\n').count(), 1);
+    assert!(
+        document(&placed, "report.json").is_none() && document(&placed, "receipt.json").is_none()
+    );
+}
+
+#[test]
+fn committed_lists_a_declared_name_that_encodes_to_no_bytes() {
+    let placed = placed(row("credit-complete-run"));
+    let declaration = placed.top().join("verification/verus/expected.json");
+    let spelled = fs::read_to_string(&declaration).expect("the declaration reads");
+    fs::write(
+        &declaration,
+        spelled.replace("\"sources\": [", "\"sources\": [\"\\ud800.rs\", "),
+    )
+    .expect("written");
+    let ended = ran(&placed, &["committed"], &Environ::new());
+    assert_eq!((ended.exit, ended.stderr.as_str()), (0, ""));
+    assert!(
+        ended.stdout.ends_with(", \"{top}/\\ud800.rs\"]\n"),
+        "{}",
+        ended.stdout
+    );
+    assert!(
+        ended
+            .stdout
+            .contains("\"{top}/crates/kestrike/src/window.rs\""),
+        "{}",
+        ended.stdout
+    );
+}
+
+#[test]
+fn an_evidence_directory_spelled_as_a_dot_names_its_files_bare() {
+    for (evidence, joined) in [
+        (".", "identity.json"),
+        ("./", "identity.json"),
+        ("ev/.", "ev/identity.json"),
+        ("/ev", "/ev/identity.json"),
+    ] {
+        let path = under(&pure(Path::new(evidence)), "identity.json");
+        assert_eq!(path, Path::new(joined), "{evidence}");
+    }
 }
 
 fn bound_names(receipt: &Value) -> Vec<String> {

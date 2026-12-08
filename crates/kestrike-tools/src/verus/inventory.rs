@@ -248,6 +248,23 @@ fn sources(top: &Path, expected: &Value, encodable: bool) -> Result<Vec<Source>,
     Ok(found)
 }
 
+/// `spelled_sources` returns the texts of [`scanned_sources`] in its order, each declared name as
+/// [`spelled`] joins it, whether or not the name encodes to bytes.
+///
+/// # Errors
+///
+/// `spelled_sources` returns the errors of [`walk`] through [`os`].
+pub(super) fn spelled_sources(top: &Path, expected: &Value) -> Result<Vec<Text>, Error> {
+    let mut texts: Vec<Text> = sources(top, &Value::Null, false)?
+        .into_iter()
+        .map(|source| source.spelled)
+        .collect();
+    let mut names = source_names(expected).unwrap_or_default();
+    names.sort();
+    texts.extend(names.into_iter().map(|name| spelled(top, name)));
+    Ok(texts)
+}
+
 /// `source_digests` returns the `sources` map of `inventory`, which [`shape`] admits.
 ///
 /// # Errors
@@ -325,7 +342,7 @@ type Texts = HashMap<OsString, Result<String, NotUtf8>>;
 
 /// `Held` maps joined paths to retained file bytes. A `Document` contributes its bytes when its read
 /// opened a regular file.
-pub type Held<'b> = HashMap<OsString, Cow<'b, [u8]>>;
+pub(super) type Held<'b> = HashMap<OsString, Cow<'b, [u8]>>;
 
 /// `check_inventory` reads `verification/verus/expected.json` and `verification/verus/inventory.json`
 /// under `top` with [`read_document`]. It checks the declaration before reading the inventory, then
@@ -358,7 +375,7 @@ pub fn check_inventory(top: &Path) -> Result<(), Error> {
 ///
 /// `check_held` returns the first refusal of those steps, and the errors of the reads and the lookups
 /// they make.
-pub fn check_held<'b>(
+pub(super) fn check_held<'b>(
     top: &Path,
     expected: &Value,
     inventory: &'b Document,

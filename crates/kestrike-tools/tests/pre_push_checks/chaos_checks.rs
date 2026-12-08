@@ -620,6 +620,15 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let run = fx.push(&[(&tips[0], ZERO), (&tips[1], ZERO), (&tips[2], ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), expected);
+    for tip in &tips {
+        let line = super::push::reconcile_line(tip);
+        assert_eq!(
+            run.stderr.matches(&line).count(),
+            1,
+            "{tip}: {}",
+            run.stderr
+        );
+    }
 }
 
 /// The host stop controller's row runs with a sticky, world-writable `TMPDIR` because the row's worktree is under the checkout.

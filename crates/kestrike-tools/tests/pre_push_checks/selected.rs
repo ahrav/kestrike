@@ -184,6 +184,7 @@ fn an_intake_row_change_runs_selection_checks() {
 }
 
 /// A change to a source the Verus inventory names runs reconciliation.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_verus_source_change_runs_reconciliation() {
     let fx = Fixture::new();
@@ -478,6 +479,7 @@ fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_with_a_regist
         .chain(strings(&[LINKS_RUN]))
         .collect();
     assert_eq!(fx.ran(), expected);
+    assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
 /// Without `origin/main`, a tip that holds the links tool and its cases without the registry runs both
@@ -504,6 +506,7 @@ fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_that_keeps_on
         .chain(strings(&[LINKS_RUN]))
         .collect();
     assert_eq!(fx.ran(), expected);
+    assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
 /// The links check's child stays in the process group the hook gives the row, so a SIGTERM to the hook
@@ -693,6 +696,7 @@ fn an_edit_beside_an_ignored_test_runs_no_check() {
 }
 
 /// An inventory that is not JSON runs reconciliation on any change, and one that is no object too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_malformed_verus_inventory_runs_reconciliation() {
     let fx = Fixture::new();

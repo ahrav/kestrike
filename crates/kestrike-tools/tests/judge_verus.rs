@@ -56,6 +56,31 @@ fn ran(top: &Path, args: &[&str]) -> Output {
         .expect("the binary starts")
 }
 
+#[test]
+fn a_start_of_the_cut_script_exits_1_with_the_line_that_names_the_tool() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/judge-verus.py");
+    if !script.is_file() {
+        return;
+    }
+    let output = Command::new("python3")
+        .args(["-I", "-B"])
+        .arg(&script)
+        .arg("reconcile")
+        .stdin(Stdio::null())
+        .output()
+        .expect("python3 starts");
+    assert_eq!(
+        shown(&output),
+        (
+            Some(1),
+            String::new(),
+            "judge-verus: this file holds functions other judges load; start bash scripts/tool.sh \
+             judge-verus\n"
+                .to_owned()
+        )
+    );
+}
+
 fn shown(output: &Output) -> (Option<i32>, String, String) {
     let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).expect("the tool writes UTF-8");
     (

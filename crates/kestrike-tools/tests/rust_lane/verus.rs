@@ -228,11 +228,9 @@ fn the_verus_lane_stops_before_running_a_refused_or_empty_command() {
         ("STUB_EXIT", "0"),
     ]);
     assert_ne!(step.code, Some(0));
-    assert!(
-        verus.lane.path("identities").exists(),
-        "{}",
-        verus.failure()
-    );
+    let identities = verus.lane.read("identities");
+    assert_eq!(identities.lines().count(), 2, "{}", verus.failure());
+    assert_eq!(verus.fetches(), ["fetch"]);
 }
 
 /// The lane copies the dependency file beside the library artifact that the check's message names,
