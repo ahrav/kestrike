@@ -67,7 +67,7 @@ def recorded_tool(tool, words, accepted=(0,)):
 
 
 scan_tool_document, scan_tool_binary = verify.scan_tool_document, verify.scan_tool_binary
-verify.scan_tool_document, verify.scan_tool_binary = recorded_tool, lambda: None
+verify.scan_tool_document, verify.scan_tool_binary = recorded_tool, lambda: Path("built")
 # A fuzz lane record with the frame run, the campaign run and both parser runs finished.
 COMPLETED_FUZZ = {
     "seeds": 22, "runs": 184733, "seconds": 61,
@@ -4767,6 +4767,7 @@ class Aggregate(unittest.TestCase):
     def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
         self.fast()
         self.activate(verify.TAG_COMPARE, "heavy")
+        self.lane("evidence-tag-compare-x86-64-7-1", "tag-compare-x86-64", executed=["tag-decision"])
         scan_tool_binary.cache_clear()
         self.addCleanup(scan_tool_binary.cache_clear)
         with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), \
@@ -4775,17 +4776,53 @@ class Aggregate(unittest.TestCase):
         self.assertIn("workspace", lanes)
         self.assertEqual((str(scan_tool_binary()), register.called), ("the tools binary is not built: no room", False))
 
-    def test_the_parent_builds_the_tool_for_a_selected_scan_lane_alone_and_counts_no_link(self):
+    def test_the_parent_builds_the_tool_just_before_the_first_selected_barrier_artifact_s_fork_and_counts_no_link(self):
+        reached, contained = [], verify.contained
+        def logged(call, what, seconds=None):
+            reached.append(what)
+            return contained(call, what, seconds)
         def built():
-            calls.append(lanes)
-        self.activate(verify.TAG_COMPARE, "heavy")
-        for event, name, link, count in (("schedule", "evidence-tag-compare-x86-64-7-1", False, 1), ("schedule", "evidence-tag-compare-x86-64-7-1", True, 0),
-                                         ("pull_request", "evidence-tag-compare-x86-64-7-1", False, 0), ("schedule", "other", False, 1)):
-            calls, lanes = [], Path(tempfile.mkdtemp(dir=self.tmp.name))
-            (lanes / name).symlink_to(self.lanes, target_is_directory=True) if link else (lanes / name).mkdir()
-            with mock.patch.object(verify, "scan_tool_binary", built):
+            reached.append("build")
+            return Path("built")
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        with mock.patch.object(verify, "contained", logged), mock.patch.object(verify, "scan_tool_binary", built):
+            self.verdict("schedule")
+        at = reached.index("build")
+        self.assertEqual((reached.count("build"), reached[at + 1]), (1, "reading evidence-barriers-7-1"))
+        self.assertEqual({what for what in reached[:at] if what.startswith("reading ")}, {f"reading {path.name}" for path in self.lanes.iterdir()} - {"reading evidence-barriers-7-1"})
+        for event, link, report, count in (("schedule", True, True, 0), ("pull_request", False, True, 0), ("schedule", False, False, 0), ("schedule", False, True, 1)):
+            reached, lanes = [], Path(tempfile.mkdtemp(dir=self.tmp.name))
+            if link:
+                (lanes / "evidence-barriers-7-1").symlink_to(self.lanes / "evidence-barriers-7-1", target_is_directory=True)
+            else:
+                shutil.copytree(self.lanes / "evidence-barriers-7-1", lanes / "evidence-barriers-7-1")
+                if not report:
+                    (lanes / "evidence-barriers-7-1" / "report.json").unlink()
+            with mock.patch.object(verify, "contained", logged), mock.patch.object(verify, "scan_tool_binary", built):
                 verify.aggregate(lanes, event, expected("1"), self.INVENTORY)
-            self.assertEqual(len(calls), count, (event, name, link))
+            self.assertEqual(reached.count("build"), count, (event, link, report))
+
+    def test_the_parent_builds_the_tool_just_before_a_tag_comparison_receipt_is_judged_again_after_the_other_lanes(self):
+        reached, rejudged = [], verify.rejudged
+        def logged(select, catalog, inventory, receipt, evidence, expected, seconds=None):
+            reached.append(f"judging {evidence.name}")
+            return rejudged(select, catalog, inventory, receipt, evidence, expected, seconds)
+        def built():
+            reached.append("build")
+            return Path("built")
+        self.activate(verify.TAG_COMPARE, "heavy")
+        self.fast()
+        self.heavy("scheduled")
+        self.lane("evidence-tag-compare-x86-64-7-1", "tag-compare-x86-64", executed=["tag-decision"])
+        with mock.patch.object(verify, "rejudged", logged), mock.patch.object(verify, "scan_tool_binary", built):
+            complete, lanes, _ = self.verdict("schedule")
+        at = reached.index("build")
+        self.assertEqual((reached.count("build"), reached[at + 1:], lanes["tag-compare-x86-64"]["reason"]), (1, ["judging evidence-tag-compare-x86-64-7-1"], None))
+        self.assertTrue(at > 0 and all(what != "judging evidence-tag-compare-x86-64-7-1" for what in reached[:at]))
+        listed = [name for name in lanes if not lanes[name].get("pending")]
+        self.assertEqual(listed, sorted(listed, key=lambda name: tuple(name.split(" ", 1))))
 
     def test_a_selected_tag_comparison_lane_under_another_directory_name_starts_the_build_and_is_credited(self):
         calls = []
@@ -4793,7 +4830,7 @@ class Aggregate(unittest.TestCase):
         self.fast()
         self.heavy("scheduled")
         self.lane("tag-compare-lane-7-1", "tag-compare-x86-64", executed=["tag-decision"])
-        with mock.patch.object(verify, "scan_tool_binary", lambda: calls.append(None)):
+        with mock.patch.object(verify, "scan_tool_binary", lambda: calls.append(None) or Path("built")):
             complete, lanes, _ = self.verdict("schedule")
         self.assertEqual((len(calls), lanes["tag-compare-x86-64"]["reason"]), (1, None))
 
