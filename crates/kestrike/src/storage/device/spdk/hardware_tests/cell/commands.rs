@@ -112,8 +112,16 @@ fn state_path_ruled(base: &Base, owner: u32, form: StatePath) -> Result<(), Stri
             "a path of UTF-8 text with no white space".to_owned(),
         ));
     };
-    if matches!(form, StatePath::UnitEnvironment) && text.chars().any(char::is_control) {
-        return Err(stated("a path with no control character".to_owned()));
+    if matches!(form, StatePath::UnitEnvironment) {
+        if text.chars().any(char::is_control) {
+            return Err(stated("a path with no control character".to_owned()));
+        }
+        if text.chars().any(|ch| {
+            let point = u32::from(ch);
+            matches!(point, 0xfdd0..=0xfdef) || matches!(point & 0xffff, 0xfffe | 0xffff)
+        }) {
+            return Err(stated("a path with no Unicode noncharacter".to_owned()));
+        }
     }
     state_rule(&base.state, owner).map_err(stated)?;
     if !placed(&base.state) {

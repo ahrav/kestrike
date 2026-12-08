@@ -62,6 +62,7 @@ Required variables:
                              records with no such bound, so that an owner that stopped cleanly past
                              the bound still clears its custody mark and hands the device back.
                              stop accepts control characters in the state path for recovery; other commands refuse them.
+                             Commands other than stop refuse Unicode noncharacters in the state path.
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
