@@ -130,6 +130,16 @@ fn open_regular_opens_a_name_relative_to_a_held_directory() {
         assert_eq!(kind, io::ErrorKind::InvalidInput);
     }
     assert!(!directory.join("made").exists() && !directory.join("held/made").exists());
+    let truncating = libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC;
+    let refused = open_at(None, &directory.join("name"), truncating);
+    assert_eq!(
+        refused.expect_err("a creating open").kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        fs::read(directory.join("name")).expect("the file"),
+        b"outside"
+    );
 }
 
 #[test]
@@ -343,7 +353,11 @@ fn text_of_reads_the_tail_of_a_file_far_larger_than_memory_holds() {
     let (_scratch, directory) = scratch();
     let file = directory.join("sparse");
     let sparse = File::create(&file).expect("the file");
-    sparse.set_len(1 << 44).expect("a sparse file of 16 TiB");
+    match sparse.set_len(1 << 40) {
+        Ok(()) => {}
+        Err(error) if error.raw_os_error() == Some(libc::EFBIG) => return,
+        Err(error) => panic!("a sparse file of 1 TiB: {error}"),
+    }
     let tail = bounded(move || text_of(&file));
     assert_eq!(tail, "\0".repeat(2000).as_str());
 }

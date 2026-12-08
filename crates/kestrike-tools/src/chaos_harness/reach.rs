@@ -223,42 +223,34 @@ fn stopped(error: &io::Error) -> String {
     format!("stopped by {}", class(error))
 }
 
-/// `ended` sends SIGKILL to the process group of `child`, then reaps `child`. The caller holds
-/// `child` unreaped, so its PID identifies the group it leads.
+/// `ended` sends SIGKILL to the process group of `child`, then waits for `child` by its id until the
+/// kernel reports its exit or the signal that ended it. A status that reports a stop under a tracer
+/// makes `ended` wait again. The caller holds `child` unreaped, so its PID identifies the group it
+/// leads.
 ///
 /// # Errors
 ///
 /// The group signal's error, behind a SIGKILL to `child` alone and its reap. When that signal
-/// fails too, `ended` returns its error and leaves `child` unreaped.
-fn ended(child: &mut Child) -> io::Result<()> {
-    let group = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-    // SAFETY: `killpg` takes two integers and reads no memory of the caller.
-    let sent = match unsafe { libc::killpg(group, libc::SIGKILL) } {
+/// fails too, `ended` returns its error and leaves `child` unreaped. `ended` retries interrupted
+/// waits and returns any other `waitpid` error.
+fn ended(child: &Child) -> io::Result<()> {
+    let id = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
+    let sent = |sent: libc::c_int| match sent {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     };
-    if sent.is_err() {
-        child.kill()?;
-    }
-    child.wait()?;
-    sent
-}
-
-/// `unended` ends a command whose wait returned a status with no exit code and no signal: a stop
-/// under a tracer, which leaves the command alive but suspended. `unended` sends SIGKILL to the
-/// command's group and waits for the command by its id until the kernel reports its end.
-fn unended(child: &Child) -> io::Result<()> {
-    let id = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     // SAFETY: `killpg` takes two integers and reads no memory of the caller.
-    if unsafe { libc::killpg(id, libc::SIGKILL) } != 0 {
-        return Err(io::Error::last_os_error());
+    let group = sent(unsafe { libc::killpg(id, libc::SIGKILL) });
+    if group.is_err() {
+        // SAFETY: `kill` takes two integers and reads no memory of the caller.
+        sent(unsafe { libc::kill(id, libc::SIGKILL) })?;
     }
     loop {
         let mut status = 0;
         // SAFETY: `status` is writable storage for one integer and outlives the call.
         let reaped = unsafe { libc::waitpid(id, &mut status, 0) };
         if reaped == id && (libc::WIFEXITED(status) || libc::WIFSIGNALED(status)) {
-            return Ok(());
+            return group;
         }
         let error = io::Error::last_os_error();
         if reaped < 0 && error.kind() != io::ErrorKind::Interrupted {
@@ -285,6 +277,7 @@ struct Probe {
 
 impl Probe {
     fn new(inherited: &Environ, deadline: Duration) -> Self {
+        let start = Instant::now();
         let dropped = |name: &OsString| {
             (DROPPED.iter()).any(|prefix| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
         };
@@ -295,7 +288,7 @@ impl Probe {
         }
         let set = |name: &&str| environ::get(inherited, name).is_some();
         Self {
-            start: Instant::now(),
+            start,
             deadline,
             tokens: TOKENS.into_iter().filter(set).collect(),
             environ,
@@ -336,7 +329,7 @@ impl Probe {
             child.stderr.take().map(|stream| Box::new(stream) as _),
         ];
         let late = || format!("{program} ran past the probe's {seconds} s");
-        let cut = |child: &mut Child, cause: String| match ended(child) {
+        let cut = |child: &Child, cause: String| match ended(child) {
             Ok(()) => cause,
             Err(error) => stopped(&error),
         };
@@ -344,7 +337,7 @@ impl Probe {
             let sender = sender.clone();
             let reader = move || drop(sender.send((at, stream.map_or(Ok(Vec::new()), drained))));
             if let Err(error) = thread::Builder::new().spawn(reader) {
-                return Err(cut(&mut child, stopped(&error)));
+                return Err(cut(&child, stopped(&error)));
             }
         }
         drop(sender);
@@ -360,11 +353,11 @@ impl Probe {
                 Err(mpsc::RecvTimeoutError::Timeout) => late(),
                 Err(mpsc::RecvTimeoutError::Disconnected) => String::from("stopped by OSError"),
             };
-            return Err(cut(&mut child, cause));
+            return Err(cut(&child, cause));
         }
         let status = match process::exited_by(&mut child, Some(cutoff)) {
             Ok(Some(status)) => status,
-            Ok(None) => return Err(cut(&mut child, late())),
+            Ok(None) => return Err(cut(&child, late())),
             Err(error) => return Err(stopped(&error)),
         };
         let Some(code) = status
@@ -372,7 +365,7 @@ impl Probe {
             .or_else(|| status.signal().map(|signal| -signal))
         else {
             let cause = format!("{program} stopped under a tracer with no exit");
-            return Err(unended(&child).map_or_else(|error| stopped(&error), |()| cause));
+            return Err(cut(&child, cause));
         };
         if outputs.iter().any(|bytes| bytes.len() > LIMIT) {
             return Err(format!("{program} printed more than {LIMIT} bytes"));
@@ -519,8 +512,9 @@ fn unlisted() -> String {
 ///
 /// The caller must be the sole waiter of the probe's commands, and SIGCHLD must keep its default
 /// disposition or a handler, with `SA_NOCLDWAIT` clear, while `probe` runs: `probe` refuses a start
-/// under any other SIGCHLD disposition with exit 2. A write to `out` past the soft file size limit
-/// returns its error, and so exit 120, only when the caller ignores or catches SIGXFSZ.
+/// under any other SIGCHLD disposition with exit 2. A write to `out` or `err` past the soft file size
+/// limit can return `EFBIG`, and so exit 120 for `out`, if the writing thread blocks `SIGXFSZ` or the
+/// process ignores the signal or handles it and resumes.
 pub fn probe(
     tool: &str,
     args: &[OsString],
@@ -557,6 +551,7 @@ fn probe_within(
             .take(400)
             .collect();
         let _ = err.write_all(format!("{line}\n").as_bytes());
+        let _ = err.flush();
     };
     match answered {
         Ok((code, answer)) => {
