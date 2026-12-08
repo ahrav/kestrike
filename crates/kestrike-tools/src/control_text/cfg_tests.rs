@@ -269,10 +269,12 @@ fn every_part_of_a_list_is_asked() {
 fn a_name_outside_ascii_is_read_in_its_nfc_form() {
     check_rule("names");
     let doc = recorded();
-    let differences: Vec<_> = rows(&doc, "formulas")
+    let mut differences: Vec<_> = rows(&doc, "formulas")
         .filter_map(|row| object(row).get("difference").map(string))
         .collect();
-    assert_eq!(differences, [SURROGATE, SURROGATE, LATER, SURROGATE]);
+    differences.sort_unstable();
+    assert_eq!(differences, [SURROGATE, SURROGATE, SURROGATE, LATER]);
+    assert_eq!(name_of("\u{105d2}\u{307}"), "\u{105c9}");
     assert_eq!(
         cfg_formula("cafe\u{301}"),
         Ok(Formula(Node::Is {
@@ -317,7 +319,8 @@ fn changed_in(doc: &Value, source: &str) -> Vec<String> {
             let item = pinned_text(source, kind, name);
             let decorated = source[..source.find(item).unwrap()]
                 .lines()
-                .next_back()
+                .rev()
+                .find(|line| !(line.trim().is_empty() || line.starts_with(['#', ' ', '\t'])))
                 .is_some_and(|line| line.starts_with('@'));
             let digest = crate::python::hexdigest(item.as_bytes());
             if digest != string(field(field(pinned, member), name))
@@ -390,7 +393,7 @@ fn the_script_s_cfg_texts_hold_their_recorded_digests() {
             assert_eq!(changed_in(&doc, &changed), [name]);
         }
     }
-    let decorated = source.replacen("class Unparsed(", "@final\nclass Unparsed(", 1);
+    let decorated = source.replacen("class Unparsed(", "@final\n# kept\nclass Unparsed(", 1);
     assert_eq!(changed_in(&doc, &decorated), ["Unparsed"]);
     let other = format!("{source}\ndef unpinned_probe():\n    return 0\n");
     assert_eq!(changed_in(&doc, &other), Vec::<String>::new());
