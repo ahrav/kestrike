@@ -387,12 +387,9 @@ fn the_plants_lane_is_due_for_the_plants_a_change_reaches() {
     for (paths, removed, lines) in rows {
         let f = Plants::new(&store(), false);
         change(&f);
-        let changed = f.lane.path("changed");
-        crate::rust_lane_hosts::new_file(&changed, b"changed\n");
         for path in paths {
             if path.ends_with(".py") {
-                let (parent, leaf) = f.tree.parent(std::path::Path::new(path), false).unwrap();
-                parent.link(&changed, &leaf).unwrap();
+                f.copy_tracked(path);
             } else {
                 f.append(path, "changed\n");
             }

@@ -140,11 +140,6 @@ impl Tree {
             .write_all(contents)
     }
 
-    pub(crate) fn link(&self, source: &Path, dest: &Path) -> io::Result<()> {
-        single(dest.as_os_str())?;
-        fs::hard_link(source, self.path().join(dest))
-    }
-
     pub(crate) fn symlink(&self, source: &Path, dest: &Path) -> io::Result<()> {
         single(dest.as_os_str())?;
         std::os::unix::fs::symlink(source, self.path().join(dest))

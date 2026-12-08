@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -59,17 +58,6 @@ impl Plants {
         let lane = Lane::new();
         let root = lane.path("root");
         copy_with_cpu(&lane, &root, AARCH64_CPUINFO, swaps);
-        let verifier = "scripts/verify-receipts.py";
-        let bytes = fs::read(top().join(verifier)).expect("the tracked verifier reads");
-        new_file(&root.join(verifier), &bytes);
-        assert!(
-            fs::read(root.join(verifier)).unwrap() == bytes,
-            "the fixture verifier matches the tracked bytes"
-        );
-        for name in ["judge-rc11.py", "test-inventory.json"] {
-            let path = Path::new("scripts").join(name);
-            symlink(top().join(&path), root.join(path)).unwrap();
-        }
         new_file(&root.join("scripts/tool.sh"), LAUNCHER.as_bytes());
         let tree = lane.tree().directory(Path::new("root")).unwrap();
         let mut result = Self {
@@ -79,6 +67,13 @@ impl Plants {
             tree,
             store: store.clone(),
         };
+        for path in [
+            "scripts/verify-receipts.py",
+            "scripts/judge-rc11.py",
+            "scripts/test-inventory.json",
+        ] {
+            result.copy_tracked(path);
+        }
         for (path, contents) in [
             ("crates/kestrike/src/lib.rs", "mod a;\n"),
             (
@@ -114,6 +109,19 @@ impl Plants {
         self.git(&["add", "--all"]);
         self.git(&["commit", "--quiet", "--allow-empty", "-m", message]);
         self.git(&["rev-parse", "HEAD"])
+    }
+
+    #[track_caller]
+    pub(super) fn copy_tracked(&self, path: &str) {
+        let path = Path::new(path);
+        let (parent, leaf) = self.tree.parent(path, false).unwrap();
+        let bytes = fs::read(top().join(path)).unwrap();
+        parent.create(&leaf, &bytes).unwrap();
+        assert!(
+            parent.bytes(&leaf, EVIDENCE_LIMIT) == bytes,
+            "fixture copy of {} differs",
+            path.display()
+        );
     }
 
     #[track_caller]
