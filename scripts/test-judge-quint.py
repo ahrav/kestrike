@@ -274,10 +274,6 @@ class JudgeQuint(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "drifted"):
                 CHECK.inputs(CASES[family + "-replay"], ROOT / "quint")
 
-    def test_core_fixture_inputs_are_bound_to_the_runner_identity(self):
-        self.assertIn("crates/kestrike/src/failover/detect_route_fixtures/incident.itf.json", self.identity["models"])
-        self.assertIn("crates/kestrike/src/failover/detect_route_fixtures/conflict_ab.itf.json", self.identity["models"])
-
     def test_a_passing_blocked_case_reports_its_gate_and_receives_no_credit(self):
         report = self.judge()
         receipt = json.loads((self.evidence / "receipt.json").read_text())
@@ -429,11 +425,6 @@ class JudgeQuint(unittest.TestCase):
         recipe = declared['ExhaustedThenSilent'][1]['recipe']
         self.assert_fixtures_bind(ROOT / WITNESS_FIXTURES.FIXTURES, 'cores', declared, 'ExhaustedThenSilent',
                                   (('model_sha256', '0' * 64), ('recipe', recipe[::-1])))
-
-    def test_every_model_and_checker_under_quint_is_an_identity_input(self):
-        for path in sorted([*(ROOT / 'quint').glob('*.qnt'), *(ROOT / 'quint').glob('*check.py'), *(ROOT / 'quint').glob('*fixtures.py')]):
-            with self.subTest(path=path.name):
-                self.assertIn(str(path.relative_to(ROOT)), self.identity['models'])
 
     def test_core_rust_and_fixture_digests_are_identity_inputs(self):
         failover = 'crates/kestrike/src/failover/'

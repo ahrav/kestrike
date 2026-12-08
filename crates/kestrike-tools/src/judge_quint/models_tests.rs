@@ -1,0 +1,575 @@
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::io::Write as _;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use super::{Listing, MODELS, model_digests, model_files};
+use crate::environ::Environ;
+use crate::genmc::refusal::Error;
+use crate::git::{caller_environ, git_spawned};
+use crate::json::{self, Object, Value};
+use crate::kani::{COMPILED, MANIFESTS};
+use crate::paths::tests::Scratch;
+use crate::process::{self, Interrupt};
+use crate::python::hexdigest;
+use crate::text::Text;
+
+const RECORDED: &str = include_str!("models_recorded.json");
+/// The bound on each Git start of a case: `git init` and `git add` of a few files.
+const GIT_LIMIT: Duration = Duration::from_secs(30);
+
+static DOCUMENT: LazyLock<Object> = LazyLock::new(|| match json::parse_unique(RECORDED) {
+    Ok(Value::Object(document)) => document,
+    other => panic!("the recorded document is no JSON object: {other:?}"),
+});
+
+fn get<'a>(object: &'a Object, key: &str) -> &'a Value {
+    object
+        .get(key)
+        .unwrap_or_else(|| panic!("the member {key} stands"))
+}
+
+fn text(value: &Value) -> &Text {
+    match value {
+        Value::String(text) => text,
+        other => panic!("{other:?} is no text"),
+    }
+}
+
+fn string(value: &Value) -> &str {
+    text(value).to_str().expect("the text holds no surrogate")
+}
+
+fn object(value: &Value) -> &Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("{other:?} is no object"),
+    }
+}
+
+fn array(value: &Value) -> &[Value] {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("{other:?} is no array"),
+    }
+}
+
+fn integer(value: &Value) -> String {
+    match value {
+        Value::Integer(integer) => integer.to_string(),
+        other => panic!("{other:?} is no integer"),
+    }
+}
+
+fn rows() -> impl Iterator<Item = &'static Object> {
+    array(get(&DOCUMENT, "rows")).iter().map(object)
+}
+
+fn row(name: &str) -> &'static Object {
+    rows()
+        .find(|row| string(get(row, "name")) == name)
+        .unwrap_or_else(|| panic!("the row {name} stands"))
+}
+
+fn os(value: &Value) -> OsString {
+    text(value).to_os().expect("a path the recorder made")
+}
+
+fn build(top: &Path, tree: &Value) {
+    for entry in array(tree) {
+        let [name, kind, mode, data] = array(entry) else {
+            panic!("{entry:?} has four members");
+        };
+        let path = top.join(os(name));
+        match string(kind) {
+            "dir" => DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .expect("the directory is made"),
+            "file" => {
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .expect("the file is made");
+                file.write_all(text(data).as_bytes())
+                    .expect("the file is written");
+            }
+            "link" => symlink(os(data), &path).expect("the link is made"),
+            other => panic!("the kind {other}"),
+        }
+        if let Value::Integer(mode) = mode {
+            let mode: u32 = mode.to_string().parse().expect("a mode");
+            fs::set_permissions(&path, Permissions::from_mode(mode)).expect("the mode is set");
+        }
+    }
+}
+
+/// `git` runs `git -C <top> <args>` in `environ` under [`GIT_LIMIT`] and holds it to exit 0; the
+/// capture kills and reaps a Git that runs past the bound.
+fn git(top: &Path, environ: &Environ, args: &[&OsStr]) {
+    let child = git_spawned(environ, |git| {
+        git.arg("-C")
+            .arg(top)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .expect("git starts");
+    let output = process::captured_within(child, GIT_LIMIT, &Interrupt::new())
+        .expect("no signal is recorded")
+        .expect("the capture ends")
+        .expect("git ends within the bound");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+struct Built {
+    top: PathBuf,
+    environ: Environ,
+    closed: Vec<PathBuf>,
+    _scratch: Scratch,
+}
+
+impl Drop for Built {
+    fn drop(&mut self) {
+        for path in &self.closed {
+            let _ = fs::set_permissions(path, Permissions::from_mode(0o700));
+        }
+    }
+}
+
+fn listed(row: &Object, key: &str) -> Vec<OsString> {
+    array(get(row, key)).iter().map(os).collect()
+}
+
+fn built(row: &Object) -> Built {
+    let scratch = Scratch::new("models");
+    let top = scratch.0.join("top");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&top)
+        .expect("the top is made");
+    build(&top, get(row, "tree"));
+    let mut environ: Environ = vec![
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("GIT_CEILING_DIRECTORIES".into(), scratch.0.clone().into()),
+    ];
+    let state = string(get(row, "git"));
+    if state != "no repository" {
+        git(&top, &environ, &[OsStr::new("init"), OsStr::new("-q")]);
+        let tracked = listed(row, "tracked");
+        if !tracked.is_empty() {
+            let mut args = vec![OsStr::new("add"), OsStr::new("--")];
+            args.extend(tracked.iter().map(OsString::as_os_str));
+            git(&top, &environ, &args);
+        }
+    }
+    for path in listed(row, "deleted") {
+        fs::remove_file(top.join(path)).expect("the tracked file is removed");
+    }
+    let closed: Vec<PathBuf> = listed(row, "closed")
+        .into_iter()
+        .map(|path| top.join(path))
+        .collect();
+    for path in &closed {
+        fs::set_permissions(path, Permissions::from_mode(0o000)).expect("the entry is closed");
+    }
+    if state == "absent" {
+        let empty = top.join("nogit");
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&empty)
+            .expect("the directory is made");
+        environ[0].1 = empty.into();
+    }
+    Built {
+        top,
+        environ,
+        closed,
+        _scratch: scratch,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Ended {
+    Listed(Vec<Text>),
+    Digested(Vec<(Text, Text)>),
+    Refused(u8, String),
+    Os(Option<i32>),
+    Other(String),
+}
+
+fn ended(error: &Error, top: &Path) -> Ended {
+    match error {
+        Error::Refusal(refusal) => Ended::Refused(
+            refusal.code().exit(),
+            refusal
+                .reason()
+                .replace(top.to_str().expect("a UTF-8 scratch path"), "<top>"),
+        ),
+        Error::Os(error) => Ended::Os(error.raw_os_error()),
+        other => Ended::Other(format!("{other:?}")),
+    }
+}
+
+/// `held` checks `actual` against `expected`. Where `lead` is `Some(prefix)`, the recorded and the
+/// actual refusal words must both start with `prefix`; where it is `None`, they must match exactly.
+fn held(expected: &Value, actual: &Ended, lead: Option<&str>, name: &str) {
+    let expected = object(expected);
+    if let Some(value) = expected.get("value") {
+        let wanted = match value {
+            Value::Array(items) => {
+                Ended::Listed(items.iter().map(|item| text(item).clone()).collect())
+            }
+            Value::Object(map) => Ended::Digested(
+                map.iter()
+                    .map(|(key, digest)| (key.clone(), text(digest).clone()))
+                    .collect(),
+            ),
+            other => panic!("{name}: the value {other:?}"),
+        };
+        assert_eq!(*actual, wanted, "{name}");
+    } else if let Some(errno) = expected.get("errno") {
+        let errno: i32 = integer(errno).parse().expect("an errno");
+        assert_eq!(*actual, Ended::Os(Some(errno)), "{name}");
+    } else {
+        assert_eq!(string(get(expected, "raises")), "Refusal", "{name}");
+        let Ended::Refused(code, words) = actual else {
+            panic!("{name}: {actual:?} is no refusal");
+        };
+        assert_eq!(code.to_string(), integer(get(expected, "code")), "{name}");
+        let recorded = string(get(expected, "words"));
+        match lead {
+            Some(lead) => {
+                assert!(recorded.starts_with(lead), "{name}: {recorded}");
+                assert!(words.starts_with(lead), "{name}: {words}");
+            }
+            None => assert_eq!(words, recorded, "{name}"),
+        }
+    }
+}
+
+fn digested(listing: &Listing, top: &Path) -> Ended {
+    match listing.digests() {
+        Ok(map) => Ended::Digested(
+            map.iter()
+                .map(|(key, digest)| (key.clone(), text(digest).clone()))
+                .collect(),
+        ),
+        Err(error) => ended(&error, top),
+    }
+}
+
+/// `replay` builds the row's tree and holds `model_files` to its `files` and `model_digests` to its
+/// `digests`, or to `rust` where the row marks a stated difference.
+fn replay(row: &Object) {
+    let name = string(get(row, "name"));
+    let built = built(row);
+    let top = built.top.as_path();
+    let lead = row.get("lead").map(string);
+    let files = model_files(top, &built.environ);
+    let listing = match &files {
+        Ok(files) => Ended::Listed(
+            files
+                .iter()
+                .map(|path| Text::from_os(path.as_os_str()))
+                .collect(),
+        ),
+        Err(error) => ended(error, top),
+    };
+    held(get(row, "files"), &listing, lead, name);
+    let digests = match &files {
+        Ok(files) => digested(&model_digests(top, files), top),
+        Err(error) => ended(error, top),
+    };
+    let expected = row.get("rust").unwrap_or_else(|| get(row, "digests"));
+    held(expected, &digests, lead, name);
+}
+
+fn replayed(names: &[&str]) {
+    for name in names {
+        replay(row(name));
+    }
+}
+
+const SUFFIX: [&str; 5] = [
+    "a quint directory with b.py, a.qnt, A.qnt, a hidden .c.py and names that end otherwise",
+    "a directory named x.py under quint",
+    "a model in a directory below quint",
+    "a dangling link d.py under quint",
+    "a link under quint to a file beside it",
+];
+const QUINT_ORDER: [&str; 3] = [
+    "a checkout's layout: models, scripts and the two crates' tracked files",
+    "a quint directory with b.py, a.qnt, A.qnt, a hidden .c.py and names that end otherwise",
+    "names outside ASCII under quint",
+];
+const UNLISTED: [&str; 5] = [
+    "an absent quint",
+    "a quint that is a file",
+    "a quint that is a dangling link",
+    "a quint that may not be listed",
+    "a quint that is a link to a directory",
+];
+const TRACKED_ORDER: [&str; 5] = [
+    "tracked files a/b, a-b/c, a.b and a ahead of each other by components",
+    "an untracked file beside tracked ones",
+    "a tracked file outside the two crates",
+    "the two crate manifests untracked, with no tracked file",
+    "a tracked file with a space and a line feed in its name",
+];
+const REFUSED_LISTINGS: [&str; 3] = [
+    "a Git that cannot start",
+    "a top that is no repository, so Git exits other than 0",
+    "a tracked name that is no UTF-8",
+];
+const FAILED_READS: [&str; 9] = [
+    "a tracked file deleted from the worktree",
+    "an absent workspace manifest",
+    "a model that may not be read",
+    "a tracked file that may not be read",
+    "a directory named x.py under quint",
+    "a dangling link d.py under quint",
+    "a link under quint to a file beside it",
+    "a tracked link to a file",
+    "a quint that is a link to a directory",
+];
+/// `DIFFERING` names the rows whose `differs` member gives how their results differ from the
+/// script's.
+const DIFFERING: [&str; 12] = [
+    "a directory named x.py under quint",
+    "a quint that is a link to a directory",
+    "a dangling link d.py under quint",
+    "a link under quint to a file beside it",
+    "a model that may not be read",
+    "a tracked file deleted from the worktree",
+    "an absent workspace manifest",
+    "a Git that cannot start",
+    "a top that is no repository, so Git exits other than 0",
+    "a tracked name that is no UTF-8",
+    "a tracked link to a file",
+    "a tracked file that may not be read",
+];
+
+#[test]
+fn the_suffix_rule_lists_each_qnt_and_py_entry_directly_under_quint_of_any_kind() {
+    replayed(&SUFFIX);
+}
+
+#[test]
+fn the_quint_files_sort_by_name_ahead_of_the_manifests() {
+    replayed(&QUINT_ORDER);
+}
+
+#[test]
+fn a_quint_that_lists_as_no_directory_gives_no_entry() {
+    replayed(&UNLISTED);
+}
+
+#[test]
+fn the_manifests_stand_first_then_the_tracked_files_sorted_by_components() {
+    replayed(&TRACKED_ORDER);
+}
+
+#[test]
+fn a_listing_git_refuses_is_a_tool_failure_under_the_listings_lead() {
+    replayed(&REFUSED_LISTINGS);
+}
+
+#[test]
+fn a_failed_read_ends_the_digests_with_the_error_of_read_below() {
+    replayed(&FAILED_READS);
+}
+
+#[test]
+fn every_row_is_replayed_and_the_marked_rows_are_the_stated_differences() {
+    let mut named: Vec<&str> = [
+        &SUFFIX[..],
+        &QUINT_ORDER,
+        &UNLISTED,
+        &TRACKED_ORDER,
+        &REFUSED_LISTINGS,
+        &FAILED_READS,
+    ]
+    .concat();
+    named.push(DOUBLED);
+    named.sort_unstable();
+    named.dedup();
+    let mut all: Vec<&str> = rows().map(|row| string(get(row, "name"))).collect();
+    all.sort_unstable();
+    assert_eq!(named, all);
+    let mut marked: Vec<&str> = rows()
+        .filter(|row| row.get("differs").is_some())
+        .map(|row| string(get(row, "name")))
+        .collect();
+    marked.sort_unstable();
+    let mut differing = DIFFERING.to_vec();
+    differing.sort_unstable();
+    assert_eq!(marked, differing);
+}
+
+const DOUBLED: &str = "a checkout's layout: models, scripts and the two crates' tracked files";
+
+/// Each digest is the SHA-256 of the file's bytes.
+#[test]
+fn a_doubled_path_has_one_entry_whose_digest_is_of_its_bytes() {
+    replay(row(DOUBLED));
+    let built = built(row(DOUBLED));
+    let files = model_files(&built.top, &built.environ).expect("the tree lists");
+    for manifest in &MANIFESTS[1..] {
+        let count = files
+            .iter()
+            .filter(|path| path == &Path::new(manifest))
+            .count();
+        assert_eq!(count, 2, "{manifest}");
+    }
+    let listing = model_digests(&built.top, &files);
+    let mut distinct = files.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(listing.entries().count(), distinct.len());
+    for (name, digest) in listing.entries() {
+        let bytes =
+            fs::read(built.top.join(name.to_os().expect("a listed path"))).expect("the file reads");
+        assert_eq!(
+            digest.expect("the read succeeds"),
+            hexdigest(&bytes),
+            "{name}"
+        );
+    }
+}
+
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// `tracked` returns what `git ls-files -z` lists for `roots` of the checkout, sorted.
+fn tracked(roots: &[&str]) -> Vec<PathBuf> {
+    let child = git_spawned(&caller_environ(), |git| {
+        git.arg("-C")
+            .arg(checkout())
+            .args(["ls-files", "-z", "--"])
+            .args(roots)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .expect("git starts");
+    let output = process::captured_within(child, GIT_LIMIT, &Interrupt::new())
+        .expect("no signal is recorded")
+        .expect("the capture ends")
+        .expect("git ends within the bound");
+    assert!(output.status.success());
+    let mut names: Vec<PathBuf> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| PathBuf::from(OsStr::from_bytes(name)))
+        .collect();
+    names.sort();
+    names
+}
+
+/// On the checkout, the listing names each `.qnt` and `.py` file directly under `quint/` in name
+/// order, then the three manifests, then every file Git tracks under the two crates; each listed
+/// file reads.
+#[test]
+fn the_checkout_lists_every_model_and_script_under_quint_the_manifests_and_the_tracked_files() {
+    let top = checkout();
+    let files = model_files(&top, &caller_environ()).expect("the checkout lists");
+    let mut quint: Vec<PathBuf> = fs::read_dir(top.join(MODELS))
+        .expect("quint lists")
+        .map(|entry| entry.expect("quint lists").file_name())
+        .filter(|name| {
+            let name = name.as_bytes();
+            name.ends_with(b".qnt") || name.ends_with(b".py")
+        })
+        .map(|name| Path::new(MODELS).join(name))
+        .collect();
+    quint.sort();
+    assert!(quint.iter().any(|path| path.ends_with("check.py")));
+    assert!(
+        quint
+            .iter()
+            .any(|path| path.ends_with("creation_fixtures.py"))
+    );
+    assert!(quint.iter().any(|path| path.ends_with("detect.qnt")));
+    let mut wanted = quint;
+    wanted.extend(MANIFESTS.iter().map(PathBuf::from));
+    wanted.extend(tracked(&COMPILED));
+    assert_eq!(files, wanted);
+    for fixture in ["incident.itf.json", "conflict_ab.itf.json"] {
+        let path = Path::new("crates/kestrike/src/failover/detect_route_fixtures").join(fixture);
+        assert!(files.contains(&path), "{}", path.display());
+    }
+    let digests = model_digests(&top, &files)
+        .digests()
+        .expect("each listed file reads");
+    let mut distinct = files.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(digests.len(), distinct.len());
+}
+
+/// The listing keeps each failed read's error beside the digests of the reads that succeed, and
+/// `digests` returns the first failure in the listing's order.
+#[test]
+fn the_listing_keeps_each_failed_read_and_digests_returns_the_first() {
+    let scratch = Scratch::new("models");
+    let top = scratch.0.as_path();
+    build(
+        top,
+        &json::parse(
+            r#"[["a", "file", 420, "a\n"], ["d", "dir", 493, null], ["z", "file", 420, "z\n"]]"#,
+        )
+        .expect("a tree"),
+    );
+    let files: Vec<PathBuf> = ["a", "missing", "d", "z", "a"].map(PathBuf::from).to_vec();
+    let listing = model_digests(top, &files);
+    let entries: Vec<(String, Ended)> = listing
+        .entries()
+        .map(|(name, read)| {
+            let read = match read {
+                Ok(digest) => Ended::Listed(vec![Text::from(digest)]),
+                Err(error) => ended(error, top),
+            };
+            (name.to_string(), read)
+        })
+        .collect();
+    let digest = |bytes: &[u8]| Ended::Listed(vec![Text::from(hexdigest(bytes).as_str())]);
+    assert_eq!(
+        entries,
+        [
+            ("a".to_owned(), digest(b"a\n")),
+            ("missing".to_owned(), Ended::Os(Some(libc::ENOENT))),
+            (
+                "d".to_owned(),
+                Ended::Refused(2, "d is no regular file".to_owned())
+            ),
+            ("z".to_owned(), digest(b"z\n")),
+        ]
+    );
+    assert_eq!(digested(&listing, top), Ended::Os(Some(libc::ENOENT)));
+    assert_eq!(digested(&listing, top), Ended::Os(Some(libc::ENOENT)));
+    let read = model_digests(top, &files[3..]);
+    assert_eq!(
+        digested(&read, top),
+        Ended::Digested(vec![
+            (Text::from("z"), Text::from(hexdigest(b"z\n").as_str())),
+            (Text::from("a"), Text::from(hexdigest(b"a\n").as_str())),
+        ])
+    );
+}

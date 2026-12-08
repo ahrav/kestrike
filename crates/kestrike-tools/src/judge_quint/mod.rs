@@ -3,6 +3,8 @@
 #[cfg(target_os = "linux")]
 mod installation;
 #[cfg(target_os = "linux")]
+mod models;
+#[cfg(target_os = "linux")]
 mod readers;
 #[cfg(target_os = "linux")]
 mod result;
@@ -10,6 +12,8 @@ mod run;
 
 #[cfg(all(test, target_os = "linux"))]
 mod installation_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod models_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod readers_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -19,6 +23,8 @@ mod run_tests;
 
 #[cfg(target_os = "linux")]
 pub use installation::{check_identity, trees};
+#[cfg(target_os = "linux")]
+pub use models::{ENDINGS, Listing, MODELS, model_digests, model_files};
 #[cfg(target_os = "linux")]
 pub use readers::{Read, finite, joined, read_below, read_json, resolved, write_output};
 #[cfg(target_os = "linux")]
