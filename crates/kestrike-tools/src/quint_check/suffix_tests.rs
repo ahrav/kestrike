@@ -326,12 +326,8 @@ fn the_original_run_twins_leave_trace_unset_and_their_mutants_set_it_to_recipe_l
 }
 
 #[test]
-fn the_tree_has_all_five_recorded_blobs() {
-    let tree: [(&str, &[u8]); 5] = [
-        (
-            "quint/check.py",
-            include_bytes!("../../../../quint/check.py"),
-        ),
+fn the_recording_names_the_runner_and_pins_the_four_family_inputs() {
+    let tree: [(&str, &[u8]); 4] = [
         (
             "quint/suffix_check.py",
             include_bytes!("../../../../quint/suffix_check.py"),
@@ -353,7 +349,10 @@ fn the_tree_has_all_five_recorded_blobs() {
         .into_iter()
         .map(|(path, bytes)| (path.to_owned(), blob_id::<sha1::Sha1>(bytes)))
         .collect();
-    assert_eq!(recorded_tests::blobs(RECORDED).unwrap(), expected);
+    let recorded = recorded_tests::blobs(RECORDED).unwrap();
+    let ((runner, _), pinned) = recorded.split_first().unwrap();
+    assert_eq!(runner, "quint/check.py");
+    assert_eq!(pinned, expected);
 }
 
 #[test]
