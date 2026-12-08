@@ -2,7 +2,7 @@
 //!
 //! A start that hands in the child's environment and names its program by a bare name goes
 //! through `process::spawned`, which `git::spawned` calls, so one list of candidates spells every
-//! such start; [`MAKERS`] names the starts behind a hook, the starts by a path and the seven
+//! such start; [`MAKERS`] names the starts behind a hook, the starts by a path and the
 //! starts that keep the standard library's search. The test matches the
 //! source tokens of the Rust files Git tracks under `src/` whose names end neither in `_tests.rs`
 //! nor in `/tests.rs`, across all `cfg` branches. It holds each function that names
@@ -32,12 +32,14 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 35] = [
-    // `started_by` is the body of `process::spawned`: it names each command by one candidate's
-    // path, and by the bare program on the hook path. The second row is the command for a
-    // target other than Linux.
+const MAKERS: [(&str, &str); 37] = [
     ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
+    ("src/fixtures/quint.rs", "run"),
+    ("src/fis_controller/aws.rs", "child"),
+    ("src/guest_binder/check.rs", "version"),
+    ("src/tools/suite_with_selection/mod.rs", "architecture"),
+    ("src/tools/suite_with_selection/mod.rs", "judged"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
     ("src/chaos_harness/reach.rs", "run"),
@@ -49,6 +51,8 @@ const MAKERS: [(&str, &str); 35] = [
     ("src/links/child.rs", "start"),
     ("src/peak_rss/run.rs", "start"),
     ("src/plants/child.rs", "logged"),
+    ("src/quint_check/bridge.rs", "made"),
+    ("src/quint_check/bridge.rs", "run"),
     ("src/red_green/legs.rs", "run_leg"),
     ("src/test_run/supervise.rs", "start_leader"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
@@ -75,14 +79,6 @@ const MAKERS: [(&str, &str); 35] = [
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
     ("src/tools/measure_judge.rs", "collected"),
-    // The standard library searches for these programs along this process's `PATH`: the first
-    // word of the configured AWS command, the Quint program, the program `--qemu` names, and
-    // `uname`, Cargo and `python3` of `suite-with-selection`.
-    ("src/fis_controller/aws.rs", "child"),
-    ("src/fixtures/quint.rs", "run"),
-    ("src/guest_binder/check.rs", "version"),
-    ("src/tools/suite_with_selection/mod.rs", "architecture"),
-    ("src/tools/suite_with_selection/mod.rs", "judged"),
 ];
 
 fn ident(token: Option<&Token>, name: &str) -> bool {
