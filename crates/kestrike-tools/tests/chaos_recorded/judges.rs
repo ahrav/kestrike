@@ -4,9 +4,10 @@
 //!
 //! The receipt names the tool in `key.command[0]`, holds one member in `key.judge`, the tool's name
 //! with the digest of the judges' directory, and names the tool with the package's version in
-//! `run.interpreter`; `run.judged` is the time of the replay. The start line names the tool where
-//! the script names `python3 -I -B` and its own path. The replay compares the standard-error lines
-//! outside the argument reader's usage block.
+//! `run.interpreter`; `run.judged` is the time of the replay. The replay starts each family under
+//! its script's file name, the program name of the script's argument reader. The start line names
+//! that name where the script names `python3 -I -B` and its own path; every other line on standard
+//! error is the script's.
 //!
 //! Each row holds a rule of a frozen script. A change that departs from such a rule by intent
 //! retires the affected rows and records the reason for each retirement.
@@ -21,33 +22,15 @@ use kestrike_tools::json::Object;
 use kestrike_tools::judges::digest;
 
 use super::support::{
-    Outcome, Part, Tree, document, found, items_of, marked, replayed, rules, string, text_of,
-    with_exit, with_text,
+    Outcome, Part, Tree, document, found, items_of, replayed, rules, string, text_of, with_exit,
+    with_text,
 };
 
-/// Each judge script with the tool name the replay starts its family under.
-const TOOLS: [(&str, &str); 6] = [
-    ("chaos/judges/core/invariant.py", "chaos-judge-invariant"),
-    ("chaos/judges/core/validity.py", "chaos-judge-validity"),
-    (
-        "chaos/judges/ordering/figure.py",
-        "chaos-judge-ordering-figure",
-    ),
-    (
-        "chaos/judges/ordering/validity.py",
-        "chaos-judge-ordering-validity",
-    ),
-    ("chaos/judges/reach/reach.py", "chaos-judge-reach"),
-    (
-        "chaos/judges/reach/validity.py",
-        "chaos-judge-reach-validity",
-    ),
-];
-
-fn tool_of(row: &Object) -> &'static str {
+/// `tool_of` gives the file name of the row's script, the tool name the replay starts the row's
+/// family under.
+fn tool_of(row: &Object) -> &str {
     let script = text_of(row, "tool");
-    let found = TOOLS.iter().find(|(path, _)| *path == script);
-    found.map_or_else(|| panic!("{script} is no judge"), |(_, tool)| *tool)
+    script.rsplit('/').next().unwrap_or(script)
 }
 
 fn family_of(row: &Object) -> Box<dyn Family> {
@@ -86,27 +69,12 @@ fn judged(tree: &Tree, row: &Object) -> Outcome {
     }
 }
 
-/// `start_lines` gives the lines the Rust judge owes for the script's lines on standard error. It
-/// drops the lines from `usage: ` up to the script's error line. It expects the error line under
-/// the tool's name and the start line with the tool's name where the script names the interpreter
-/// and its own path.
+/// `start_lines` gives the lines the Rust judge owes for the script's lines on standard error: the
+/// script's lines, with the tool's name where the start line names the interpreter and the
+/// script's path.
 fn start_lines(row: &Object, recorded: &str) -> String {
     let (script, tool) = (text_of(row, "tool"), tool_of(row));
-    let program = script.rsplit('/').next().unwrap_or(script);
-    let error = format!("{program}: error: ");
-    let mut owed = String::new();
-    let mut usage = false;
-    for line in recorded.split_inclusive('\n') {
-        usage = (usage || line.starts_with("usage: ")) && !line.starts_with(&error);
-        if usage {
-            continue;
-        }
-        match line.strip_prefix(&error) {
-            Some(words) => owed.push_str(&format!("{tool}: error: {words}")),
-            None => owed.push_str(&line.replace(&format!("python3 -I -B {script}"), tool)),
-        }
-    }
-    owed
+    recorded.replace(&format!("python3 -I -B {script}"), tool)
 }
 
 /// `receipt` gives the receipt the Rust judge owes for the script's receipt `recorded`, with the
@@ -158,12 +126,11 @@ fn receipt(row: &Object, recorded: &str, gave: &[u8], since: &str) -> Result<Str
 fn adapter(since: &str) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<String, String> {
     move |row, part, recorded, gave| {
         let rules = rules(row, &["receipt", "start"]);
-        let owed = match part {
-            Part::Stderr if rules.contains(&"start") => start_lines(row, &recorded),
-            Part::File(_) if rules.contains(&"receipt") => receipt(row, &recorded, gave, since)?,
-            _ => recorded,
-        };
-        Ok(marked(&rules, owed, gave))
+        match part {
+            Part::Stderr if rules.contains(&"start") => Ok(start_lines(row, &recorded)),
+            Part::File(_) if rules.contains(&"receipt") => receipt(row, &recorded, gave, since),
+            _ => Ok(recorded),
+        }
     }
 }
 
@@ -231,7 +198,7 @@ fn an_altered_verdict_and_a_removed_refusal_make_the_replay_fail() {
             differences.iter().any(|one| one.starts_with("stdout: ")),
             "{name}: {differences:?}"
         );
-        let refused = first(&|row| text_of(row, "rule") == "form no arguments");
+        let refused = first(&|row| text_of(row, "rule") == "form receipt outside");
         assert_eq!(
             found(&document, refused, &judged, &adapt),
             [""; 0],
@@ -247,12 +214,16 @@ fn an_altered_verdict_and_a_removed_refusal_make_the_replay_fail() {
             differences.iter().any(|one| one.starts_with("exit: ")),
             "{name}: {differences:?}"
         );
-        let worded = first(&|row| rules(row, &["receipt", "start"]).contains(&"through Error: "));
-        assert_eq!(found(&document, worded, &judged, &adapt), [""; 0], "{name}");
-        let line = text_of(worded, "stdout").replace(": invalid: ", ": held: ");
+        let stopped = first(&|row| text_of(row, "stdout").contains(": incomplete: "));
+        assert_eq!(
+            found(&document, stopped, &judged, &adapt),
+            [""; 0],
+            "{name}"
+        );
+        let line = text_of(stopped, "stdout").replace(": incomplete: ", ": held: ");
         let differences = found(
             &document,
-            &with_text(worded, "stdout", &line),
+            &with_text(stopped, "stdout", &line),
             &judged,
             &adapt,
         );

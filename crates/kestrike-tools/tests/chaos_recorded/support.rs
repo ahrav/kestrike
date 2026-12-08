@@ -809,66 +809,22 @@ impl Outcome {
     }
 }
 
-/// `through` gives `recorded` with each line that holds `marker` replaced by the line of `gave` at
-/// the same place, if that line opens with the recorded line up to and including `marker`. The
-/// script's interpreter and the Rust library each compose the words behind the marker.
-pub fn through(recorded: &str, gave: &[u8], marker: &str) -> String {
-    let gave = String::from_utf8_lossy(gave);
-    let mut theirs = gave.split_inclusive('\n');
-    let mut owed = String::new();
-    for line in recorded.split_inclusive('\n') {
-        let other = theirs.next().unwrap_or_default();
-        let lead = line.find(marker).map(|at| &line[..at + marker.len()]);
-        match lead {
-            Some(lead) if other.starts_with(lead) => owed.push_str(other),
-            _ => owed.push_str(line),
-        }
-    }
-    owed
-}
-
-/// `behind` gives `recorded` with each line that holds `opener` and a later `: ` replaced by the
-/// line of `gave` at the same place, if that line opens with the recorded line up to and including
-/// that `: `. The script's interpreter and the Rust library each compose the words behind it.
-pub fn behind(recorded: &str, gave: &[u8], opener: &str) -> String {
-    let gave = String::from_utf8_lossy(gave);
-    let mut theirs = gave.split_inclusive('\n');
-    let mut owed = String::new();
-    for line in recorded.split_inclusive('\n') {
-        let other = theirs.next().unwrap_or_default();
-        let from = line.find(opener).map(|at| at + opener.len());
-        let lead = from.and_then(|from| Some(&line[..from + line[from..].find(": ")? + 2]));
-        match lead {
-            Some(lead) if other.starts_with(lead) => owed.push_str(other),
-            _ => owed.push_str(line),
-        }
-    }
-    owed
-}
-
-/// `rules` gives the names of the rules `row` is compared by: a name of `known`, or `through ` or
-/// `behind ` with any suffix, including an empty one. `rules` panics on any other name.
+/// `rules` gives the names of the rules `row` is compared by, each a name of `known`. `rules`
+/// panics on any other name.
 pub fn rules<'a>(row: &'a Object, known: &[&str]) -> Vec<&'a str> {
     let named = row.get("compare").and_then(array).unwrap_or_default();
     let named: Vec<&str> = named.iter().filter_map(string).collect();
     for name in &named {
-        let marked = name.starts_with("through ") || name.starts_with("behind ");
-        assert!(marked || known.contains(name), "{name} names no rule");
+        assert!(known.contains(name), "{name} names no rule");
     }
     named
 }
 
-/// `marked` applies the `through` and `behind` rules among `rules` to `recorded`.
-pub fn marked(rules: &[&str], recorded: String, gave: &[u8]) -> String {
-    let mut owed = recorded;
-    for rule in rules {
-        if let Some(marker) = rule.strip_prefix("through ") {
-            owed = through(&owed, gave, marker);
-        } else if let Some(opener) = rule.strip_prefix("behind ") {
-            owed = behind(&owed, gave, opener);
-        }
-    }
-    owed
+/// `unruled` gives a row's recorded text as the text the entry owes. It panics if the row names
+/// a rule.
+pub fn unruled(row: &Object, _: Part<'_>, recorded: String, _: &[u8]) -> Result<String, String> {
+    assert_eq!(rules(row, &[]), [""; 0]);
+    Ok(recorded)
 }
 
 pub fn with_text(row: &Object, key: &str, text: &str) -> Object {

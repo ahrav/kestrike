@@ -16,8 +16,8 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::json::Object;
 
 use super::support::{
-    Outcome, Part, Tree, document, found, items_of, marked, object, replayed, rules, string,
-    text_of, with_exit, with_text,
+    Outcome, Tree, document, found, items_of, object, replayed, string, text_of,
+    unruled as adapted, with_exit, with_text,
 };
 
 /// The entry uses `PROGRAM` in its usage text, so the replay supplies the recorded script name.
@@ -54,10 +54,6 @@ fn validated(tree: &Tree, row: &Object) -> Outcome {
         stderr,
         exit,
     }
-}
-
-fn adapted(row: &Object, _: Part<'_>, recorded: String, gave: &[u8]) -> Result<String, String> {
-    Ok(marked(&rules(row, &[]), recorded, gave))
 }
 
 /// `CODES` lists the script's finding codes. For each code, `every_finding_code_stands_in_a_row`
@@ -221,7 +217,7 @@ fn an_altered_finding_and_a_removed_refusal_make_the_replay_fail() {
         differences.iter().any(|one| one.starts_with("exit: ")),
         "{differences:?}"
     );
-    for id in ["claim-needs-a-project", "ledger-absent"] {
+    for id in ["claim-needs-a-project", "freeze-takes-a-full-id"] {
         let refused = row(id);
         assert_eq!(
             found(&document, refused, &validated, &adapted),

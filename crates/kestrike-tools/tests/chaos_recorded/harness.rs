@@ -19,8 +19,8 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::json::Object;
 
 use super::support::{
-    Outcome, Part, Tree, document, found, items_of, marked, object, replayed, rules, string,
-    text_of, with_exit, with_text,
+    Outcome, Tree, document, found, items_of, object, replayed, string, text_of,
+    unruled as adapted, with_exit, with_text,
 };
 
 /// The judge scripts a recorded ledger row can name.
@@ -92,27 +92,6 @@ fn probed(tree: &Tree, row: &Object) -> Outcome {
         stderr,
         exit,
     }
-}
-
-/// `adapted` gives the text the entry owes for `recorded` under the row's rules. Under `usage` the
-/// entry's last line on standard error is the script's last line, the argument reader's error line,
-/// and the lines ahead of it are the entry's own usage text. Under `help` the entry's standard
-/// output is its own usage text.
-fn adapted(row: &Object, part: Part<'_>, recorded: String, gave: &[u8]) -> Result<String, String> {
-    let rules = rules(row, &["usage", "help"]);
-    let theirs = String::from_utf8_lossy(gave);
-    let last = |text: &str| text.lines().last().map(str::to_owned);
-    if part == Part::Stderr && rules.contains(&"usage") {
-        return if last(&recorded) == last(&theirs) && theirs.ends_with('\n') {
-            Ok(theirs.into_owned())
-        } else {
-            Err(format!("the last line owed is {:?}", last(&recorded)))
-        };
-    }
-    if part == Part::Stdout && rules.contains(&"help") {
-        return Ok(theirs.into_owned());
-    }
-    Ok(marked(&rules, recorded, gave))
 }
 
 #[test]
