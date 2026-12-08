@@ -2,14 +2,15 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{
-    Document, digested, named as source_named, read_document, scanned_sources, shape,
-    source_digests, text as source_held, trusted,
+    Document, check_inventory, checked, digested, named as source_named, read_document, read_later,
+    scanned_sources, shape, source_digests, sources, text as source_held, trusted,
 };
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
@@ -18,6 +19,7 @@ use crate::paths::tests::Scratch;
 use crate::text::Text;
 use crate::verus::command::command;
 use crate::verus::command::tests::{at, count, items, members, script_blob, utf8};
+use crate::verus::declaration::source_names;
 
 /// The commit whose scripts the recorder ran to write the rows.
 const RECORDED_AT: &str = "abdebca490414bdcab5b85ce606e2915a0f6ac1e";
@@ -68,8 +70,12 @@ fn relative(name: &Text) -> PathBuf {
 }
 
 fn filled(text: &str, top: &Path, parent: &Path) -> String {
-    text.replace("{top}", &top.display().to_string())
-        .replace("{parent}", &parent.display().to_string())
+    let (top, parent) = (top.display().to_string(), parent.display().to_string());
+    assert!(
+        !parent.contains(|c: char| c == '"' || c == '\\' || c.is_control()),
+        "{parent} holds a character that a JSON string escapes"
+    );
+    text.replace("{top}", &top).replace("{parent}", &parent)
 }
 
 fn hex(digits: &str) -> Vec<u8> {
@@ -290,17 +296,37 @@ fn system(stderr: &str) -> Option<String> {
 
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
 
+/// `raised` is the start of the last line of the traceback a row records: the symlink loop of the
+/// package root for a `reads-` row, and the interpreter's recursion limit for a nested document.
+fn raised(name: &str) -> &'static str {
+    if name.starts_with("reads-") {
+        "RuntimeError: Symlink loop from "
+    } else {
+        "RecursionError: "
+    }
+}
+
 /// The escape the script's `repr` writes for U+0378, which Unicode 13.0 leaves unassigned.
 const UNASSIGNED: &str = "\\u0378";
 
 /// `held` uses the row's `differs` value to compare `entry` with the recorded result: `o` compares the
 /// converted OS error; `w` requires both lines to start with `kept` and the entry's standard error to
-/// equal `line`; `t` requires a recorded traceback and the entry's standard error equal to `line`,
-/// both with exit 1 and empty standard output; `v` requires the row's `entry` member to differ from
-/// the recorded result and to equal `entry`; `r` requires the recorded standard error to hold
-/// [`UNASSIGNED`] and `entry` to equal the recorded result with U+0378 in its place.
+/// equal `line`; `t` requires a recorded traceback that ends in the exception [`raised`] names and the
+/// entry's standard error equal to `line`, both with exit 1 and empty standard output; `n` requires
+/// that traceback with exit 1 and the entry's refusal `line` with exit 2; `v` requires the row's
+/// `entry` member to differ from the recorded result and to equal `entry`; `r` requires the recorded
+/// standard error to hold [`UNASSIGNED`] and `entry` to equal the recorded result with U+0378 in its
+/// place.
 fn held(row: &Object, entry: &Ended) -> bool {
     let recorded = ended(row);
+    let raised = recorded.exit == 1
+        && recorded.stdout.is_empty()
+        && recorded.stderr.starts_with(TRACEBACK)
+        && recorded
+            .stderr
+            .lines()
+            .last()
+            .is_some_and(|last| last.starts_with(raised(utf8(at(row, "name")))));
     let refused = |stderr: String| Ended {
         exit: 2,
         stdout: String::new(),
@@ -322,9 +348,7 @@ fn held(row: &Object, entry: &Ended) -> bool {
                 && *entry == refused(line.to_owned())
         }
         Some("t") => {
-            recorded.exit == 1
-                && recorded.stdout.is_empty()
-                && recorded.stderr.starts_with(TRACEBACK)
+            raised
                 && *entry
                     == Ended {
                         exit: 1,
@@ -332,6 +356,7 @@ fn held(row: &Object, entry: &Ended) -> bool {
                         stderr: utf8(at(row, "line")).to_owned(),
                     }
         }
+        Some("n") => raised && *entry == refused(utf8(at(row, "line")).to_owned()),
         Some("v") => {
             let stated = ended(members(at(row, "entry")));
             stated != recorded && *entry == stated
@@ -387,7 +412,7 @@ macro_rules! rules {
         $(
             #[test]
             fn $case() {
-                holds(stringify!($case));
+                holds(&[$($pattern),*]);
             }
         )*
     };
@@ -396,7 +421,7 @@ macro_rules! rules {
 rules! {
     the_inventory_has_its_shape: ["shape-*"],
     each_declared_source_has_a_digest_and_each_digest_a_row: ["rows-declared-source-without-a-digest", "rows-least-undigested-declared-source", "rows-digest-no-row-names", "rows-least-orphaned-digest", "reads-dotted-name-undigested"],
-    each_digested_source_is_a_regular_file_of_its_digest: ["inventory-stale-*", "inventory-digested-source-*", "rows-stale-digest-of-the-trusted-source", "reads-dotted-name-stale", "reads-digested-source-a-looping-link", "reads-absolute-digested-name", "utf8-digested-source-no-row-scans", "names-digested-*", "reads-digested-source-unreadable", "reads-declaration-with-*"],
+    each_digested_source_is_a_regular_file_of_its_digest: ["inventory-stale-*", "inventory-digested-source-*", "inventory-two-names-of-one-path-*", "rows-stale-digest-of-the-trusted-source", "reads-dotted-name-stale", "reads-digested-source-a-looping-link", "reads-absolute-digested-name", "utf8-digested-source-no-row-scans", "names-digested-*", "reads-digested-source-unreadable", "reads-declaration-with-*"],
     each_row_has_a_known_class_and_a_digested_source: ["rows-trusted-unknown-class", "rows-row-names-an-undigested-source", "rows-class-checked-ahead-of-the-digest", "rows-class-in-another-case", "rows-class-unassigned"],
     a_trusted_quote_names_one_occurrence_of_its_text: ["rows-trusted-quotes-*", "quotes-text-occurs-twice", "quotes-one-of-two-escapes-quoted", "quotes-the-one-occurrence-passes", "quotes-occurrences-counted-without-overlap", "quotes-a-quote-across-lines-and-a-crlf", "quotes-a-quote-that-holds-a-surrogate", "quotes-span-of-another-source-exempts-nothing", "quotes-unquoted-escape-ahead-of-a-quoted-one", "quotes-ending-inside-an-escape", "quotes-starting-inside-an-escape"],
     a_span_counts_code_points_of_the_decoded_text: ["quotes-span-counts-*"],
@@ -408,7 +433,7 @@ rules! {
     a_source_outside_utf8_is_refused_by_its_joined_path: ["utf8-scanned-source", "utf8-trusted-source", "utf8-production-source", "utf8-trusted-source-ahead-of-a-stale-text", "reads-dotted-name-outside-utf8", "names-declared-by-surrogates-outside-utf8"],
     the_declaration_is_checked_first: ["declaration-*"],
     the_credited_names_are_checked_over_the_scanned_texts: ["names-absent-function", "names-missing-module", "map-*", "names-package-root-absent", "names-a-prefix-of-a-function"],
-    the_scanned_sources_are_the_package_s_and_the_declared_ones: ["reads-dotted-name-passes", "reads-declared-*", "reads-package-*", "reads-absolute-declared-name-scanned", "reads-walk-*", "names-package-source-byte-outside-utf8"],
+    the_scanned_sources_are_the_package_s_and_the_declared_ones: ["reads-dotted-name-passes", "reads-declared-*", "reads-package-*", "reads-absolute-declared-name-scanned", "reads-walk-*", "names-package-source-byte-outside-utf8", "names-declared-by-surrogates-escape", "names-declared-by-surrogates-unclosed-comment"],
     the_checks_refuse_in_the_script_s_order: ["order-*"],
     spans_and_sources_are_keyed_by_the_resolved_path: ["keys-*"],
     a_document_nested_past_256_levels_is_refused: ["nesting-*", "deep-*"],
@@ -426,16 +451,12 @@ fn named(pattern: &str) -> Vec<&'static Object> {
     found
 }
 
-fn rule(name: &str) -> Vec<&'static Object> {
-    let (_, patterns) = RULES
-        .iter()
-        .find(|(rule, _)| *rule == name)
-        .unwrap_or_else(|| panic!("the rule map names {name}"));
+fn rule(patterns: &[&str]) -> Vec<&'static Object> {
     patterns.iter().flat_map(|pattern| named(pattern)).collect()
 }
 
-fn holds(name: &str) {
-    let failed: Vec<String> = rule(name).into_iter().filter_map(mismatch).collect();
+fn holds(patterns: &[&str]) {
+    let failed: Vec<String> = rule(patterns).into_iter().filter_map(mismatch).collect();
     assert!(failed.is_empty(), "{} rows fail: {failed:#?}", failed.len());
 }
 
@@ -449,7 +470,7 @@ fn every_row_stands_in_a_rule_and_every_rule_has_a_case() {
     );
     let ruled: BTreeSet<&str> = RULES
         .iter()
-        .flat_map(|(name, _)| rule(name))
+        .flat_map(|(_, patterns)| rule(patterns))
         .map(|row| utf8(at(row, "name")))
         .collect();
     assert_eq!(ruled, names);
@@ -524,6 +545,30 @@ fn a_row_altered_beyond_its_letter_fails() {
             )],
         ),
         altered(
+            "deep-declaration-repeated-995-levels",
+            &[(
+                "stderr",
+                replaced(
+                    "deep-declaration-repeated-995-levels",
+                    "stderr",
+                    "RecursionError: ",
+                    "ValueError: ",
+                ),
+            )],
+        ),
+        altered(
+            "deep-inventory-unclosed-995-levels",
+            &[(
+                "stderr",
+                replaced(
+                    "deep-inventory-unclosed-995-levels",
+                    "stderr",
+                    "RecursionError: ",
+                    "ValueError: ",
+                ),
+            )],
+        ),
+        altered(
             "nesting-declaration-256-levels",
             &[
                 ("differs", text("v")),
@@ -555,7 +600,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
         .iter()
         .map(|(letter, _)| letter.to_str().expect("UTF-8"))
         .collect();
-    assert_eq!(letters, ["o", "w", "t", "r", "v"]);
+    assert_eq!(letters, ["o", "w", "t", "r", "n", "v"]);
     let mut counts = BTreeMap::new();
     for row in rows() {
         let letter = row.get("differs").map_or("", utf8);
@@ -565,12 +610,13 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     assert_eq!(
         counts.into_iter().collect::<Vec<_>>(),
         [
-            ("", 298),
-            ("o", 7),
+            ("", 307),
+            ("n", 2),
+            ("o", 8),
             ("r", 2),
-            ("t", 24),
-            ("v", 20),
-            ("w", 9)
+            ("t", 22),
+            ("v", 22),
+            ("w", 11)
         ]
     );
 }
@@ -680,8 +726,111 @@ fn a_document_gives_its_bytes_only_from_a_regular_file() {
             "inventory source {DECLARATION} changed since its digest was reviewed"
         ))
     );
+    place(
+        &top,
+        &Text::from(DECLARATION),
+        &text(&declaration.text),
+        &top,
+        &placed.scratch.0,
+    );
+    assert_eq!(checked(&declaration), Ok(()));
 }
 
+/// `read_document` parses a pipe's text and sets `Document::regular` to false; a regular file with the
+/// same text gives the same value with `regular` true.
+#[test]
+fn read_document_marks_a_document_read_from_a_pipe() {
+    let (reader, mut writer) = std::io::pipe().expect("the pipe is made");
+    writer
+        .write_all(b"{\"rows\": []}\n")
+        .expect("the pipe takes the text");
+    drop(writer);
+    let path = PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
+    let piped = read_document(&path).expect("the pipe reads");
+    assert!(!piped.regular);
+    drop(reader);
+    let scratch = Scratch::new("verus-inventory");
+    place(
+        &scratch.0,
+        &Text::from("inventory.json"),
+        &text("{\"rows\": []}\n"),
+        &scratch.0,
+        &scratch.0,
+    );
+    let file = read_document(&scratch.0.join("inventory.json")).expect("the file reads");
+    assert!(file.regular);
+    assert_eq!(piped.value(), file.value());
+}
+
+#[test]
+fn checked_takes_the_declaration_s_digest_from_its_one_read() {
+    let placed = placed(row("inventory-base-tree-passes"));
+    let top = placed.scratch.0.join("top");
+    let declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
+    let inventory = read_document(&top.join(INVENTORY)).expect("the inventory reads");
+    let replacement = declaration
+        .text
+        .replace("\"verified\": 1", "\"verified\": 2");
+    fs::remove_file(top.join(DECLARATION)).expect("the file is removed");
+    place(
+        &top,
+        &Text::from(DECLARATION),
+        &text(&replacement),
+        &top,
+        &placed.scratch.0,
+    );
+    assert_eq!(
+        checked(&top, &declaration, &inventory).map_err(|error| error.to_string()),
+        Ok(())
+    );
+    assert_eq!(
+        check_inventory(&top).map_err(|error| error.to_string()),
+        Err("inventory source verification/verus/expected.json changed since its digest was reviewed".to_owned())
+    );
+}
+
+#[test]
+fn digested_keeps_the_bytes_of_the_listed_sources_alone() {
+    let placed = placed(row("inventory-base-tree-passes"));
+    let top = placed.scratch.0.join("top");
+    let hidden = placed.scratch.0.join("hidden");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&hidden)
+        .expect("the directory is made");
+    place(
+        &hidden,
+        &Text::from("x.rs"),
+        &text("fn x() {}\n"),
+        &top,
+        &placed.scratch.0,
+    );
+    symlink(&hidden, top.join("verification/verus/src/linked")).expect("the link is made");
+    let declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
+    let inventory = read_document(&top.join(INVENTORY)).expect("the inventory reads");
+    let (_, rows) = shape(inventory.value()).expect("the inventory has its shape");
+    let names = source_names(declaration.value()).expect("the declaration names its sources");
+    let listed = sources(&top, declaration.value()).expect("the sources list");
+    let kept = read_later(&top, &names, &rows, &listed);
+    let behind = top.join("verification/verus/src/linked/x.rs");
+    let proof = top.join("verification/verus/src/proof.rs");
+    assert!(!kept.contains(behind.as_os_str()));
+    assert!(kept.contains(proof.as_os_str()));
+    let digests = json::parse(&format!(
+        r#"{{"verification/verus/src/linked/x.rs": "{}", "verification/verus/src/proof.rs": "{}"}}"#,
+        crate::python::hexdigest(b"fn x() {}\n"),
+        crate::python::hexdigest(
+            &fs::read(&proof).expect("the source reads")
+        )
+    ))
+    .expect("JSON");
+    let texts = digested(&top, members(&digests), &[], |path| {
+        kept.contains(path.as_os_str())
+    })
+    .expect("the digests match");
+    assert!(!texts.contains_key(behind.as_os_str()));
+    assert!(texts.contains_key(proof.as_os_str()));
+}
 /// A byte outside UTF-8 in a document's path reads as its surrogate escape in `unreadable <path>: `.
 #[test]
 fn an_unreadable_document_names_its_path_as_python_decodes_it() {
