@@ -8,6 +8,7 @@ mod models;
 mod readers;
 mod registry;
 mod result;
+mod roster;
 mod run;
 mod shards;
 mod view;
@@ -29,6 +30,8 @@ mod registry_tests;
 #[cfg(test)]
 mod result_tests;
 #[cfg(test)]
+mod roster_tests;
+#[cfg(test)]
 mod run_tests;
 #[cfg(test)]
 mod shards_tests;
@@ -49,6 +52,7 @@ pub use registry::{
     mark_blocked, outcome, runner_cases, shard_cases,
 };
 pub use result::{Checked, Credited, RunnerView, check_result, common_checks};
+pub use roster::roster;
 pub use run::{
     CI_RUN, HOST_CLOCK_SLACK_MINUTES, HOST_RUN, HostRun, Run, RunKind, SHARD_DEADLINE_MINUTES,
     SHARD_INPUTS, SHARDS, check_start, host_run_name, minted, named_run, producer_path, run_record,
