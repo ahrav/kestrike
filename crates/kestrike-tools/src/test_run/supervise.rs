@@ -1,7 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -189,7 +188,7 @@ pub(crate) fn start_leader(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    session(&mut command);
+    process::session(&mut command);
     if let Err(error) = process::exec_last(&mut command, Environment::Cleared) {
         return Ok(Err(error));
     }
@@ -208,25 +207,6 @@ fn truncated(path: &Path) -> Result<File, Stop> {
             ),
         )
     })
-}
-
-/// `session` makes the child lead its own session, sets each of SIGINT, SIGTERM and SIGHUP that has a
-/// handler to its default action, keeps an ignored one ignored, unblocks the three, and sets SIGXFSZ to
-/// its default action.
-fn session(command: &mut Command) {
-    let handled = process::handled_set();
-    // SAFETY: the hook runs in the forked child before `exec` and calls `setsid`, `child_defaults` and
-    // `file_size_signal_default`, which their contracts state are async-signal-safe; the error path
-    // reads `errno` alone. The closure owns its initialized `handled` set.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            process::child_defaults(&handled)?;
-            process::file_size_signal_default()
-        });
-    }
 }
 
 #[cfg(test)]
