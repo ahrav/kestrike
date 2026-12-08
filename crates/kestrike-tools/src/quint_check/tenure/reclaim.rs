@@ -11,6 +11,7 @@ pub const TAKEOVER_IGNORES_E: Replacement = (
 );
 pub const HOSTS_LINE: &str = "pure val HOSTS = Set(\"h1\", \"h2\", \"h3\")";
 
+/// `hosts(3)` gives the model's own host set, so its edit leaves the text unchanged.
 pub fn hosts(n: u64) -> (String, String) {
     let names: Vec<String> = (1..=n).map(|i| format!("\"h{i}\"")).collect();
     (
@@ -42,20 +43,24 @@ pub fn r_takeover(h: &str, p: u64) -> Vec<String> {
     ]
 }
 
+/// `p` is the process number of host `h`'s takeover.
 #[rustfmt::skip]
 pub fn r_cas(h: &str, p: u64) -> Vec<String> {
     vec![format!("takeoverStart(\"{h}\")"), "decideAny".into(), format!("reply({p})")]
 }
 
+/// `i` is the number of an attach entry.
 pub fn r_end(i: u64) -> Vec<String> {
     vec![format!("endRead({i})"), format!("endWrite({i})")]
 }
 
+/// `i` is the number of an attach entry.
 #[rustfmt::skip]
 pub fn r_attach(h: &str, i: u64) -> Vec<String> {
     vec![format!("recordAttach(\"{h}\")"), format!("attachRequest({i}, true)"), format!("enroll({i})")]
 }
 
+/// `i` is the number of an attach entry.
 #[rustfmt::skip]
 pub fn r_reclaim(i: u64) -> Vec<String> {
     vec![
@@ -365,8 +370,8 @@ pub static PAUSED_ABSENT_REGISTERED: LazyLock<Vec<String>> = LazyLock::new(|| [
     RECLAIM_ROOTS_PAUSED.as_slice(), &r_end(2), &["reportPoll", "takeoverReport1(2)"].map(String::from),
 ].concat());
 
-/// The entry of `h3` stands in the model's initial state, so a hop of the loop records an attach before its
-/// designation from `h4` on; the last hop always records one.
+/// The model's initial state holds the attach entry of `h3`, so the loop's hops record an attach entry from `h4`
+/// onward. The last hop always records an attach entry before it names its host, `h3` at depth 2 included.
 pub fn chain(depth: u32) -> Vec<String> {
     let mut recipe = [r_cas("h2", 2), vec!["takeoverCrash(2)".into()], r_end(1)].concat();
     for k in 3..=depth {
@@ -387,6 +392,8 @@ pub fn chain(depth: u32) -> Vec<String> {
     recipe
 }
 
+/// Each hop of `chain(depth)` needs a host beyond `h1`, an attempt beyond the fresh attempt and a request beyond the
+/// fresh request. An edit whose new text equals its old text stays in the list.
 pub fn chain_settings(depth: u32) -> Vec<(String, String)> {
     let depth = u64::from(depth);
     vec![
@@ -451,6 +458,7 @@ pub static REFUSES_ENDED_HOLDER: LazyLock<Replacement> = LazyLock::new(|| {
     let refuses = format!("{TAKEOVER_HOLDER} and not(endedKey(holder))");
     (TAKEOVER_HOLDER, refuses.leak())
 });
+/// Each root is its name, its prefix of actions from `reclaimInit`, and the turns allowed past the prefix.
 #[rustfmt::skip]
 pub static RECLAIM_ROOTS: LazyLock<[(&str, Vec<String>, usize); 4]> = LazyLock::new(|| [
     ("serving", Vec::new(), 10),
