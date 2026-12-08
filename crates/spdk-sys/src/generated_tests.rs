@@ -392,15 +392,26 @@ const CLOSURE_FIXTURE: &str = "# 1 \"<built-in>\" 1\n#define __FIXTURE_PREDEFINE
 const CC: &[&str] = &["cc", "-E", "-P", "-w", "-x", "c", "-"];
 
 fn closure(header: &Path, output: &Path, allowlist: &str, cpp: &[&str]) -> std::process::Output {
+    use std::os::unix::process::ExitStatusExt;
+
     let _ = fs::remove_file(output);
-    Command::new("python3")
-        .arg(crate_dir().join("native/macro_closure.py"))
-        .arg(header)
-        .arg(output)
-        .arg(allowlist)
-        .args(cpp)
-        .output()
-        .unwrap()
+    let args: Vec<std::ffi::OsString> = [header.as_os_str(), output.as_os_str()]
+        .into_iter()
+        .map(Into::into)
+        .chain(
+            [allowlist]
+                .into_iter()
+                .chain(cpp.iter().copied())
+                .map(Into::into),
+        )
+        .collect();
+    let mut stderr = Vec::new();
+    let code = crate::macro_closure::run(&args, &mut stderr);
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(i32::from(code) << 8),
+        stdout: Vec::new(),
+        stderr,
+    }
 }
 
 fn closure_dir(name: &str) -> (PathBuf, PathBuf) {

@@ -9,7 +9,7 @@ mod item_tests;
 mod items;
 mod reader;
 #[cfg(test)]
-mod recorded_tests;
+pub(crate) mod recorded_tests;
 mod roots;
 #[cfg(test)]
 mod roots_tests;

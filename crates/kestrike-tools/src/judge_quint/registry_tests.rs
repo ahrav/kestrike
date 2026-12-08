@@ -1,0 +1,710 @@
+//! The cases hold the registry rules to `registry_recorded.json`, whose member `recorded` names the
+//! commit, the interpreter's release, the recorder's command and the blob of each file the recorder
+//! loaded. Each row names its function, its input's source, its edits of the recorded registry or
+//! case list, and what the function returned or raised.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use sha1::Sha1;
+
+use super::{
+    Pinned, blocked_cases, check_entries, counted, declared_cases, entry, mark_blocked, outcome,
+    runner_cases, shard_cases,
+};
+use crate::genmc::refusal::{Code, Error};
+use crate::json::{self, Object, Value};
+use crate::python;
+use crate::quint_check::{Case, CaseFields, Command, Expected};
+use crate::red_green::tree::blob_id;
+use crate::text::Text;
+
+static RECORDED: LazyLock<Value> =
+    LazyLock::new(|| recorded_document(include_str!("registry_recorded.json")));
+
+/// A recorded document names each member once at every level.
+fn recorded_document(content: &str) -> Value {
+    json::parse_unique(content).unwrap_or_else(|error| panic!("a recorded document: {error}"))
+}
+
+macro_rules! replayed {
+    (@source $test:ident) => { stringify!($test) };
+    (@source $test:ident $source:literal) => { $source };
+    ($($(#[$meta:meta])* $test:ident $(= $source:literal)?,)*) => {
+        /// `SOURCES` lists the `from` values that select rows for each replay test.
+        const SOURCES: &[&str] = &[$(replayed!(@source $test $($source)?)),*];
+        $(
+            $(#[$meta])*
+            #[test]
+            fn $test() {
+                replay(replayed!(@source $test $($source)?));
+            }
+        )*
+    };
+}
+
+replayed! {
+    the_registry_restates_every_runner_case_with_its_outcome_and_count,
+    the_declaration_lists_every_runner_case,
+    a_name_the_declaration_repeats_is_drift,
+    a_name_the_runner_declares_twice_is_drift,
+    a_declaration_other_than_the_runners_cases_is_a_tool_failure,
+    a_registry_without_an_entry_or_with_a_stray_entry_is_drift,
+    the_judge_applies_the_registry_checks_to_a_run,
+    an_outcome_other_than_the_runners_is_drift,
+    a_missing_count_or_a_count_beside_another_outcome_is_drift,
+    a_fixture_without_a_usable_registry_count_reaches_the_named_drift,
+    a_count_other_than_a_positive_integer_or_another_field_is_drift,
+    a_blocked_name_absent_from_declared_cases_is_refused,
+    a_passing_blocked_case_reports_its_gate_and_receives_no_credit,
+    unblocked_cases_keep_their_outcomes_and_credit,
+    an_empty_gate_is_refused = "pins_refuses_what_the_judge_refuses_apart_from_the_cases_map",
+    the_shards_of_the_recorded_cases_are_the_scripts =
+        "the_partition_covers_the_committed_declaration_including_blocked_cases",
+    /// The composed rows include `tests` objects, whose keys [`declared_cases`] and [`blocked_cases`]
+    /// read as the declared names and whose counts above 1 [`declared_cases`] refuses as repeats.
+    each_composed_row_holds = "composed",
+}
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn get<'v>(value: &'v Value, key: &str) -> &'v Value {
+    match value {
+        Value::Object(object) => object.get(key).unwrap_or_else(|| panic!("a member {key}")),
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+fn text(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text.to_str().expect("a UTF-8 text"),
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+fn array(value: &Value) -> &[Value] {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("an array, not {other:?}"),
+    }
+}
+
+fn object(value: &Value) -> &Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+fn optional(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        other => Some(text(other).to_owned()),
+    }
+}
+
+fn expected(value: &Value) -> Expected {
+    match text(value) {
+        "ok" => Expected::Ok,
+        "violation" => Expected::Violation,
+        other => panic!("an outcome, not {other}"),
+    }
+}
+
+fn case(fields: &Value) -> Case {
+    let mut built = CaseFields::new(text(get(fields, "name")));
+    built.command = match text(get(fields, "command")) {
+        "tlc" => Command::Tlc,
+        "typecheck" => Command::Typecheck,
+        "replay" => Command::Replay,
+        "simulate" => Command::Simulate,
+        other => panic!("a command, not {other}"),
+    };
+    built.expected = expected(get(fields, "expected"));
+    built.invariant = optional(get(fields, "invariant"));
+    built.temporal = optional(get(fields, "temporal"));
+    text(get(fields, "family")).clone_into(&mut built.family);
+    Case::try_from(built).expect("a recorded case validates")
+}
+
+fn recorded_case(name: &str) -> Case {
+    let fields = array(get(&RECORDED, "cases"))
+        .iter()
+        .find(|fields| text(get(fields, "name")) == name)
+        .unwrap_or_else(|| panic!("a recorded case {name}"));
+    case(fields)
+}
+
+/// Where `row` has no member `cases`, `cases` returns the recorded cases. Otherwise each text of the
+/// member names a recorded case, and each object names one, `like`, under the name `name` and with
+/// the members `expected` and `invariant` the object gives in place of the recorded ones; an object
+/// accepts only `like`, `name`, `expected` and `invariant`.
+fn cases(row: &Value) -> Vec<Case> {
+    match object(row).get("cases") {
+        None => array(get(&RECORDED, "cases"))
+            .iter()
+            .map(|fields| recorded_case(text(get(fields, "name"))))
+            .collect(),
+        Some(specs) => array(specs)
+            .iter()
+            .map(|spec| match spec {
+                Value::String(_) => recorded_case(text(spec)),
+                _ => {
+                    for (member, _) in object(spec).iter() {
+                        assert!(
+                            ["like", "name", "expected", "invariant"]
+                                .contains(&member.to_str().expect("a UTF-8 member")),
+                            "a case spec member {member:?}"
+                        );
+                    }
+                    let like = recorded_case(text(get(spec, "like")));
+                    let mut fields = like.fields().clone();
+                    text(get(spec, "name")).clone_into(&mut fields.name);
+                    if let Some(value) = object(spec).get("expected") {
+                        fields.expected = expected(value);
+                    }
+                    if let Some(invariant) = object(spec).get("invariant") {
+                        fields.invariant = optional(invariant);
+                    }
+                    Case::try_from(fields).expect("a renamed case validates")
+                }
+            })
+            .collect(),
+    }
+}
+
+/// `registry` applies the row's edits to a copy of the recorded registry, each
+/// `["set", path, value]` or `["delete", path]`.
+fn registry(row: &Value) -> Object {
+    let mut registry = get(&RECORDED, "registry").clone();
+    let edits = object(row).get("registry").map_or(&[][..], array);
+    for edit in edits {
+        let edit = array(edit);
+        let path: Vec<&str> = array(&edit[1]).iter().map(text).collect();
+        let (last, parents) = path.split_last().expect("a path of one key or more");
+        let mut target = &mut registry;
+        for key in parents {
+            let Value::Object(members) = target else {
+                panic!("an object at {key}");
+            };
+            target = members.get_mut(key).expect("the edited member");
+        }
+        let Value::Object(members) = target else {
+            panic!("an object at {last}");
+        };
+        match text(&edit[0]) {
+            "set" => members.insert(*last, edit[2].clone()),
+            "delete" => {
+                members.remove(last).expect("the deleted member");
+            }
+            other => panic!("an edit, not {other}"),
+        }
+    }
+    match registry {
+        Value::Object(registry) => registry,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+fn names<'c>(cases: impl IntoIterator<Item = &'c Case>) -> Value {
+    Value::Array(
+        cases
+            .into_iter()
+            .map(|case| Value::String(Text::from(case.fields().name.as_str())))
+            .collect(),
+    )
+}
+
+fn index(row: &Value) -> u64 {
+    match get(row, "index") {
+        Value::Integer(index) => index.to_string().parse().expect("an index of u64"),
+        other => panic!("an index, not {other:?}"),
+    }
+}
+
+/// `call` runs the row's function on the row's inputs and gives a list of cases as their names and
+/// the success of `check_entries` as `null`. A function of one case reads the last case of its name,
+/// the one a mapping keyed by name holds.
+fn call(row: &Value) -> Result<Value, Error> {
+    let registry = registry(row);
+    let cases = cases(row);
+    let named = |key| {
+        let wanted = text(get(row, key));
+        cases
+            .iter()
+            .rev()
+            .find(|case| case.fields().name == wanted)
+            .unwrap_or_else(|| panic!("a case {wanted}"))
+    };
+    Ok(match text(get(row, "function")) {
+        "outcome" => Value::String(Text::from(outcome(named("case")))),
+        "counted" => Value::Bool(counted(named("case"))),
+        "entry" => Value::Object(entry(named("case"), object(row).get("distinct"))),
+        "runner_cases" => names(runner_cases(&cases)?.as_slice()),
+        "declared_cases" => {
+            let pinned = match get(row, "pinned") {
+                Value::Bool(true) => Pinned::Checked,
+                Value::Bool(false) => Pinned::Unchecked,
+                other => panic!("a flag, not {other:?}"),
+            };
+            names(declared_cases(&registry, &cases, pinned)?.as_slice())
+        }
+        "check_entries" => {
+            check_entries(registry.get("cases"), &runner_cases(&cases)?)?;
+            Value::Null
+        }
+        "blocked_cases" => Value::Object(blocked_cases(&registry)?),
+        "shard_cases" => names(shard_cases(&runner_cases(&cases)?, index(row))?),
+        "mark_blocked" => {
+            let outcomes = object(get(row, "outcomes")).clone();
+            Value::Object(mark_blocked(outcomes, &registry)?)
+        }
+        other => panic!("a function, not {other}"),
+    })
+}
+
+/// `held` asserts that `found` is the row's `returned` value in its member order, or the row's
+/// `raised` class with its `reason`; a refusal also carries `Code::ToolFailure`, whose exit is the
+/// row's `code`. The class `AttributeError` matches `Error::Type`.
+fn held(row: &Value, found: &Result<Value, Error>) {
+    let shown = json::line(row);
+    if let Some(returned) = object(row).get("returned") {
+        match found {
+            Ok(value) => assert_eq!(json::line(value), json::line(returned), "{shown}"),
+            Err(error) => panic!("{shown}: {error:?}"),
+        }
+        return;
+    }
+    let reason = text(get(row, "reason"));
+    match (text(get(row, "raised")), found) {
+        ("Refusal", Err(Error::Refusal(refusal))) => {
+            assert_eq!(refusal.code(), Code::ToolFailure, "{shown}");
+            let exit = Value::Integer(u64::from(refusal.code().exit()).into());
+            assert_eq!(&exit, get(row, "code"), "{shown}");
+            assert_eq!(refusal.reason(), reason, "{shown}");
+        }
+        ("KeyError", Err(Error::Key(found))) => assert_eq!(found, reason, "{shown}"),
+        ("TypeError" | "AttributeError", Err(Error::Type(found))) => {
+            assert_eq!(found, reason, "{shown}");
+        }
+        (raised, found) => panic!("{shown}: the script raised {raised}, the library {found:?}"),
+    }
+}
+
+fn rows() -> &'static [Value] {
+    array(get(&RECORDED, "rows"))
+}
+
+/// `replay` holds every row from `source` that names no `difference` to its recorded result.
+fn replay(source: &str) {
+    let chosen: Vec<&Value> = rows()
+        .iter()
+        .filter(|row| text(get(row, "from")) == source)
+        .filter(|row| object(row).get("difference").is_none())
+        .collect();
+    assert!(!chosen.is_empty(), "{source} has rows");
+    for row in chosen {
+        held(row, &call(row));
+    }
+}
+
+#[test]
+fn every_row_names_a_replayed_source() {
+    let unique: BTreeSet<&str> = SOURCES.iter().copied().collect();
+    assert_eq!(unique.len(), SOURCES.len(), "{SOURCES:?}");
+    for row in rows() {
+        let source = text(get(row, "from"));
+        assert!(SOURCES.contains(&source), "{}", json::line(row));
+        if let Some(difference) = object(row).get("difference") {
+            assert!(
+                ["tests-type", "words"].contains(&text(difference)),
+                "{}",
+                json::line(row)
+            );
+        }
+    }
+}
+
+/// Each tuple holds the function name, the `difference` kind, the edited registry's `tests` value
+/// and the expected reason of `Error::Type` (`tests-type`) or of the refusal (`words`).
+fn differences() -> Vec<(&'static str, &'static str, Value, String)> {
+    let declared = array(get(get(&RECORDED, "registry"), "tests"));
+    let with = |extra: Vec<Value>| Value::Array(declared.iter().cloned().chain(extra).collect());
+    let string = |value: &str| Value::String(Text::from(value));
+    let int = |value: u64| Value::Integer(value.into());
+    let of_type =
+        |name: &str| format!("the declaration's tests are of type {name}, not a list of names");
+    let holding = |shown: &str| format!("the declaration's tests hold {shown}, which is no name");
+    let mut rows = vec![
+        (
+            "declared_cases",
+            "tests-type",
+            string("safety"),
+            of_type("str"),
+        ),
+        (
+            "declared_cases",
+            "tests-type",
+            string("aab"),
+            of_type("str"),
+        ),
+        ("declared_cases", "tests-type", int(7), of_type("int")),
+        (
+            "declared_cases",
+            "tests-type",
+            Value::Float(7.5),
+            of_type("float"),
+        ),
+        (
+            "declared_cases",
+            "tests-type",
+            Value::Bool(true),
+            of_type("bool"),
+        ),
+        (
+            "declared_cases",
+            "tests-type",
+            Value::Null,
+            of_type("NoneType"),
+        ),
+        (
+            "declared_cases",
+            "tests-type",
+            with(vec![int(1)]),
+            holding("1"),
+        ),
+        (
+            "declared_cases",
+            "tests-type",
+            with(vec![Value::Null]),
+            holding("None"),
+        ),
+        (
+            "declared_cases",
+            "tests-type",
+            with(vec![Value::Object(Object::new())]),
+            holding("{}"),
+        ),
+        (
+            "declared_cases",
+            "tests-type",
+            with(vec![Value::Array(vec![string("safety")])]),
+            holding("['safety']"),
+        ),
+        (
+            "declared_cases",
+            "tests-type",
+            with(vec![int(1), Value::Null]),
+            holding("1"),
+        ),
+        ("declared_cases", "tests-type", string("ab"), of_type("str")),
+        (
+            "declared_cases",
+            "words",
+            with(vec![string("\u{378}")]),
+            "the declaration names ['\u{378}'] the runner lacks and omits []".to_owned(),
+        ),
+    ];
+    for (tests, reason) in [
+        (string("detect-progress"), of_type("str")),
+        (string("xdetect-progressx"), of_type("str")),
+        (string("detect"), of_type("str")),
+        (int(7), of_type("int")),
+        (Value::Null, of_type("NoneType")),
+        (with(vec![int(1)]), holding("1")),
+        (with(vec![int(1), Value::Null]), holding("1")),
+    ] {
+        rows.push(("blocked_cases", "tests-type", tests, reason));
+    }
+    rows
+}
+
+/// Each row that names a `difference` matches one tuple of [`differences`] by its function and its
+/// edited `tests`, each tuple matches one row, and the library returns the tuple's reason on the
+/// row's inputs. The `words` row's recorded reason holds the escape `\u0378` in the code point's place.
+#[test]
+fn each_stated_difference_is_its_listed_error() {
+    let listed = differences();
+    let mut matched = vec![0usize; listed.len()];
+    for row in rows()
+        .iter()
+        .filter(|row| object(row).get("difference").is_some())
+    {
+        let shown = json::line(row);
+        let tests = registry(row)
+            .get("tests")
+            .cloned()
+            .expect("the row sets tests");
+        let function = text(get(row, "function"));
+        let at = listed
+            .iter()
+            .position(|(listed, _, value, _)| *listed == function && *value == tests)
+            .unwrap_or_else(|| panic!("a listed difference for {shown}"));
+        matched[at] += 1;
+        let (_, kind, _, reason) = &listed[at];
+        assert_eq!(text(get(row, "difference")), *kind, "{shown}");
+        match (call(row), *kind) {
+            (Err(Error::Type(found)), "tests-type") => assert_eq!(&found, reason, "{shown}"),
+            (Err(Error::Refusal(refusal)), "words") => {
+                assert_eq!(refusal.code(), Code::ToolFailure, "{shown}");
+                assert_eq!(refusal.reason(), reason, "{shown}");
+                let script = text(get(row, "reason"));
+                assert_ne!(script, reason.as_str(), "{shown}");
+                assert_eq!(script.replace("\\u0378", "\u{378}"), *reason, "{shown}");
+            }
+            (found, _) => panic!("{shown}: {found:?}"),
+        }
+    }
+    assert!(matched.iter().all(|count| *count == 1), "{matched:?}");
+}
+
+#[test]
+fn every_recorded_document_names_the_blob_of_the_script() {
+    let script = match fs::read(top().join("scripts/judge-quint.py")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("scripts/judge-quint.py: {error}"),
+    };
+    let blob = blob_id::<Sha1>(&script);
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/judge_quint");
+    let mut documents: Vec<OsString> = fs::read_dir(&directory)
+        .expect("the module's directory lists")
+        .map(|entry| entry.expect("the module's directory lists").file_name())
+        .filter(|name| name.as_bytes().ends_with(b"_recorded.json"))
+        .collect();
+    documents.sort();
+    assert!(
+        documents.contains(&OsString::from("registry_recorded.json")),
+        "{documents:?}"
+    );
+    for name in documents {
+        let content = fs::read_to_string(directory.join(&name)).expect("a recorded document reads");
+        let document = recorded_document(&content);
+        let (first, head) = object(&document)
+            .iter()
+            .next()
+            .expect("a document has members");
+        assert_eq!(*first, "recorded", "{name:?}");
+        let recorded = text(get(get(head, "blobs"), "scripts/judge-quint.py"));
+        assert_eq!(recorded, blob, "{name:?}");
+    }
+}
+
+/// `statements` returns each top-level statement of `source` that starts with `name` as a whole word,
+/// `del name`, `def name(` or `class name`, with the decorator lines above it, `\r\n` and `\r` read as
+/// `\n`.
+fn statements(source: &str, name: &str) -> Vec<String> {
+    let source = crate::text::newlines(source.to_owned());
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let word = |line: &str| {
+        line.strip_prefix(name)
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    };
+    let heads = [
+        format!("del {name}"),
+        format!("def {name}("),
+        format!("class {name}"),
+    ];
+    let blank = |line: &str| line.trim().is_empty();
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        if !word(line) && !heads.iter().any(|head| line.starts_with(head.as_str())) {
+            continue;
+        }
+        let mut start = at;
+        while start > 0 && lines[start - 1].starts_with('@') {
+            start -= 1;
+        }
+        let mut end = at + 1;
+        while end < lines.len()
+            && (blank(lines[end]) || lines[end].starts_with([' ', '\t', ')', ']', '}']))
+        {
+            end += 1;
+        }
+        while end > at + 1 && blank(lines[end - 1]) {
+            end -= 1;
+        }
+        found.push(lines[start..end].concat());
+    }
+    found
+}
+
+#[test]
+fn the_receipt_verifiers_statements_the_control_rows_run_through_are_the_recorded_text() {
+    let source = fs::read_to_string(top().join("scripts/verify-receipts.py"))
+        .expect("scripts/verify-receipts.py reads");
+    let pinned = object(get(
+        get(get(&RECORDED, "recorded"), "functions"),
+        "scripts/verify-receipts.py",
+    ));
+    let names: BTreeSet<&str> = pinned
+        .iter()
+        .map(|(name, _)| name.to_str().expect("a UTF-8 name"))
+        .collect();
+    let wanted: BTreeSet<&str> = [
+        "ROOT",
+        "TAG_COMPARE",
+        "CHECKER_JOBS",
+        "CHECKER_JUDGES",
+        "load_script",
+        "judge_call",
+        "PASS_CASES",
+        "runner_cases",
+        "control_text",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(names, wanted);
+    for (name, digest) in pinned.iter() {
+        let name = name.to_str().expect("a UTF-8 name");
+        let found = statements(&source, name);
+        assert!(!found.is_empty(), "{name}");
+        let found = python::hexdigest(found.concat().as_bytes());
+        assert_eq!(found, text(digest), "{name}");
+    }
+}
+
+fn tree_json(path: &str) -> Value {
+    let content =
+        fs::read_to_string(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+    json::parse_unique(&content).unwrap_or_else(|error| panic!("{path}: {error:?}"))
+}
+
+/// `statements` normalizes `\r\n` and `\r` to `\n`, so all three line endings yield the same digest.
+/// A later top-level write to the pinned name changes the digest.
+#[test]
+fn the_statements_of_a_name_read_every_line_ending_and_each_top_level_write() {
+    let source = "CHECKER_JUDGES = {\n    \"quint\": 1,\n}\nOTHER = 2\n";
+    let digest =
+        |source: &str| python::hexdigest(statements(source, "CHECKER_JUDGES").concat().as_bytes());
+    assert_eq!(
+        statements(source, "CHECKER_JUDGES"),
+        ["CHECKER_JUDGES = {\n    \"quint\": 1,\n}\n"]
+    );
+    for ending in ["\r\n", "\r"] {
+        assert_eq!(
+            digest(&source.replace('\n', ending)),
+            digest(source),
+            "{ending:?}"
+        );
+    }
+    for write in [
+        "CHECKER_JUDGES[\"quint\"] = 3\n",
+        "CHECKER_JUDGES |= {}\n",
+        "CHECKER_JUDGES: dict = {}\n",
+        "del CHECKER_JUDGES\n",
+    ] {
+        let written = format!("{source}{write}");
+        assert_eq!(statements(&written, "CHECKER_JUDGES").len(), 2, "{write}");
+        assert_ne!(digest(&written), digest(source), "{write}");
+    }
+    assert_eq!(
+        statements("CHECKER_JUDGES_ALL = 1\n", "CHECKER_JUDGES").len(),
+        0
+    );
+}
+
+fn unequal<'c>(entries: &Value, controls: &'c [Value]) -> Vec<&'c str> {
+    controls
+        .iter()
+        .filter(|control| {
+            get(get(entries, text(get(control, "test"))), "outcome") != get(control, "control_text")
+        })
+        .map(|control| text(get(control, "test")))
+        .collect()
+}
+
+/// Each control that an obligation record of the Quint job cites has one recorded row. The tree's
+/// registry states for that control the text the row recorded from the receipt verifier's
+/// `control_text`, which equals [`outcome`] for the case built from the row's `case` field.
+#[test]
+fn each_cited_control_entry_is_its_control_text() {
+    let obligations = tree_json("verification/obligations.json");
+    let cited: BTreeSet<&str> = array(get(&obligations, "records"))
+        .iter()
+        .filter(|record| text(get(record, "job")) == "quint")
+        .flat_map(|record| array(get(record, "controls")))
+        .map(|control| text(get(control, "test")))
+        .collect();
+    assert!(!cited.is_empty());
+    let controls = array(get(&RECORDED, "controls"));
+    let recorded: BTreeSet<&str> = controls
+        .iter()
+        .map(|control| text(get(control, "test")))
+        .collect();
+    assert_eq!(cited, recorded);
+    assert_eq!(controls.len(), recorded.len());
+    let registry = tree_json("verification/quint/expected.json");
+    let entries = get(&registry, "cases");
+    assert_eq!(unequal(entries, controls), Vec::<&str>::new());
+    let first = text(get(&controls[0], "test"));
+    let mut planted = entries.clone();
+    let Value::Object(pins) = &mut planted else {
+        panic!("a cases map");
+    };
+    let Some(Value::Object(pin)) = pins.get_mut(first) else {
+        panic!("an entry for {first}");
+    };
+    let spaced = format!("{} ", text(pin.get("outcome").expect("an outcome")));
+    pin.insert("outcome", Value::String(Text::from(spaced)));
+    assert_eq!(unequal(&planted, controls), [first]);
+    for control in controls {
+        let name = text(get(control, "test"));
+        let stated = get(control, "control_text");
+        let built = [case(get(control, "case"))];
+        let built = runner_cases(&built).expect("one case has a unique name");
+        let built_case = &built.as_slice()[0];
+        assert_eq!(built_case.fields().name, name);
+        assert_eq!(outcome(built_case), text(get(control, "outcome")), "{name}");
+        assert_eq!(outcome(built_case), text(stated), "{name}");
+        let shard = match get(control, "shard") {
+            Value::Integer(shard) => shard.to_string().parse().expect("a shard of u64"),
+            other => panic!("a shard, not {other:?}"),
+        };
+        let selected = shard_cases(&built, shard).expect("the recorded shard selects the case");
+        assert_eq!(selected.len(), 1, "{name}");
+        assert!(shard_cases(&built, 1 - shard).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn the_partition_covers_the_committed_declaration_including_blocked_cases() {
+    let registry = tree_json("verification/quint/expected.json");
+    let declared: Vec<&str> = array(get(&registry, "tests")).iter().map(text).collect();
+    let built: Vec<Case> = declared
+        .iter()
+        .map(|name| {
+            let mut fields = CaseFields::new(*name);
+            fields.command = Command::Typecheck;
+            Case::try_from(fields).expect("a typecheck case validates")
+        })
+        .collect();
+    let all = runner_cases(&built).expect("the declaration's names are unique");
+    let shard = |index| -> BTreeSet<&str> {
+        let selected = shard_cases(&all, index).expect("each shard selects cases");
+        let names: BTreeSet<&str> = selected
+            .iter()
+            .map(|case| case.fields().name.as_str())
+            .collect();
+        assert_eq!(names.len(), selected.len(), "shard {index} repeats a case");
+        names
+    };
+    let (left, right) = (shard(0), shard(1));
+    assert_eq!(left.len() + right.len(), declared.len());
+    assert!(!left.is_empty() && !right.is_empty());
+    assert!(left.is_disjoint(&right));
+    let both: BTreeSet<&str> = left.union(&right).copied().collect();
+    assert_eq!(both, declared.iter().copied().collect::<BTreeSet<_>>());
+    for (name, _) in object(get(&registry, "blocked")).iter() {
+        assert!(
+            both.contains(name.to_str().expect("a UTF-8 name")),
+            "{name:?}"
+        );
+    }
+}
