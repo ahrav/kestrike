@@ -29,6 +29,7 @@ use crate::text::{Text, newlines, text};
 const TOOL: &str = "scan-barriers";
 const STREAM_FAILED: u8 = 120;
 const DECLARATION: &str = "verification/barriers/expected.json";
+const JUDGED_DEPTH: usize = 900;
 
 const HELP: &str = concat!(
     "usage: scan-barriers [-h] {limits,select,identity,scan,judge} ...\n\n",
@@ -409,9 +410,16 @@ fn judged(top: &Path, file: &OsStr) -> Result<Done, End> {
         Err(fault) => return Err(fault),
     };
     let shown = Text::from_os(OsStr::from_bytes(&pure_bytes(file.as_bytes())));
-    let extents = match read_text(file, Decode::Strict)
-        .and_then(|text| json::parse(&text).map_err(|error| Text::from(error.to_string())))
-    {
+    let extents = match read_text(file, Decode::Strict).and_then(|text| {
+        if nesting(&text) > JUDGED_DEPTH {
+            return Err(text!(
+                "the record nests deeper than ",
+                JUDGED_DEPTH,
+                " levels"
+            ));
+        }
+        json::parse(&text).map_err(|error| Text::from(error.to_string()))
+    }) {
         Ok(extents) => extents,
         Err(statement) => {
             let unread = text!("unreadable ", shown, ": ", statement);
@@ -446,6 +454,24 @@ fn judged(top: &Path, file: &OsStr) -> Result<Done, End> {
     judged.insert("sites", Value::Array(judgment.entries().to_vec()));
     judged.insert("machine", member("machine"));
     Ok(Done::out(json::dump(&Value::Object(judged)), CREDITED))
+}
+
+fn nesting(text: &str) -> usize {
+    let (mut depth, mut deepest, mut quoted, mut escaped) = (0usize, 0usize, false, false);
+    for byte in text.bytes() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            b'[' | b'{' if !quoted => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b']' | b'}' if !quoted => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
 }
 
 fn written(stream: &mut dyn Write, text: &[u8]) -> io::Result<()> {

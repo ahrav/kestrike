@@ -275,7 +275,7 @@ fn the_version_query_and_the_demangler_get_exactly_the_given_environment() {
     let absent = std::env::vars_os()
         .filter_map(|(name, _)| name.into_string().ok())
         .find(|name| name != "PATH" && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
-        .expect("the test process holds a variable beside PATH");
+        .unwrap_or_else(|| "SCAN_CASE_UNSET".to_owned());
     let case = Case::new("barrier-environment");
     let record = format!("printf '%s|%s' \"$SCAN_CASE\" \"${{{absent}-unset}}\" > \"$0.");
     let text = format!(
@@ -310,7 +310,7 @@ fn an_executable_refused_before_its_extents_exits_2_with_a_report_and_no_extents
         (
             "absent demangler",
             Some(&image),
-            "absent",
+            "absent-stand-in",
             "",
             "[Errno 2] No such file or directory: ",
         ),
@@ -364,7 +364,7 @@ fn an_executable_refused_before_its_extents_exits_2_with_a_report_and_no_extents
         assert!(string(get(&report, "reason")).contains(reason), "{label}");
         assert_eq!(get(&report, "credited"), &Value::Bool(false), "{label}");
         let version = get(get(&report, "demangler"), "version");
-        if demangler != "absent" {
+        if demangler != "absent-stand-in" {
             assert_eq!(version, &json::parse(r#"["stand-in 1.0"]"#).unwrap());
         }
         assert!(!case.path("e.json").exists(), "{label}");
@@ -613,6 +613,26 @@ fn judge_prints_one_document_for_each_outcome() {
     assert_eq!(string(get(&document, "sha256")), digest);
     assert_eq!(string(get(&document, "machine")), "aarch64");
     assert_eq!(verdicts(&document), ["refused", "refused"]);
+    for (levels, exit) in [(897, 0), (898, 1)] {
+        let nested = format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        let name = format!("deep-{levels}.json");
+        case.plant(
+            &name,
+            record(&format!(
+                r#"{{"refused": "zero size", "unused \"[": {nested}}}"#
+            ))
+            .as_bytes(),
+        );
+        let (ended, document) = judged(&case, &name);
+        assert_eq!(ended, exit, "{levels}");
+        if exit == 1 {
+            assert!(
+                string(get(&document, "unread"))
+                    .ends_with(": the record nests deeper than 900 levels"),
+                "{document:?}"
+            );
+        }
+    }
     let (exit, out, err) = case.run(&["judge", "--extents=-run/extents.json"]);
     let document = json::parse(&out).expect("judge prints one JSON document");
     assert_eq!((exit, err.as_str()), (1, ""));

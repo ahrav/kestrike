@@ -78,7 +78,13 @@ fn ran(
         .arg("scan-barriers")
         .args(args)
         .env_clear()
-        .envs(std::env::vars_os().filter(|(name, _)| !name.as_bytes().starts_with(b"GIT_")))
+        .envs(
+            std::env::vars_os().filter(|(name, _)| {
+                !name.as_bytes().starts_with(b"GIT_") && name != "XDG_CONFIG_HOME"
+            }),
+        )
+        .env("HOME", &scratch.0)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("RECORD", scratch.0.join("record"))
         .env("SCAN_BARRIERS_CASE", "handed on")
         .envs(env.iter().copied())
