@@ -7531,11 +7531,25 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         places.windows(2).all(|pair| pair[0] < pair[1]),
         "{places:?}"
     );
-    let launched = body("\npub(crate) fn launched(");
+    let from = "\npub(crate) fn launched(";
+    let launched = &source[source.find(from).unwrap()..];
+    let launched = &launched[..launched.find("\n}\n").unwrap()];
+    let words = crate::oracle::guard_tests::tokens(launched);
+    let uses = words.iter().filter(|&&word| word == "cycle").count();
+    assert_eq!(uses, 9, "lifecycle lock uses: {launched}");
+    let launched = words.concat();
     let at = |text: &str| {
         assert_eq!(launched.matches(text).count(), 1, "{text}");
         launched.find(text).unwrap()
     };
+    let submit = "letunopened=submit_bound(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,);";
+    let report = "exit_told(unopened)";
+    let release = launched.rfind("drop(cycle);").unwrap();
+    assert!(
+        at(submit) + submit.len() <= release && release < at(report),
+        "the lifecycle lock spans submission and drops before the report: {launched}"
+    );
+    assert!(launched.ends_with(report), "{launched}");
     let order = [
         "letSome(executable)=spelled(std::env::current_exe())else{",
         "letheld=matchstate_held(dir,owner){",
@@ -7543,9 +7557,8 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
         "letadmitted=matchprelaunch(bound,custody,release){Ok(admitted)=>admitted,Err(reason)=>{drop(cycle);returnfailed(&reason);}};",
-        "letunopened=submit_bound(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,);drop(cycle);exit_told(unopened)",
+        submit,
     ];
-    assert!(launched.ends_with(order[6]), "{launched}");
     let places: Vec<usize> = order.iter().map(|text| at(text)).collect();
     assert!(
         places.windows(2).all(|pair| pair[0] < pair[1]),
