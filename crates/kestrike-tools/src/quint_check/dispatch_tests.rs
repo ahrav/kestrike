@@ -533,7 +533,11 @@ fn simulation_arguments_use_the_witnesses_of_their_listing() {
                         command: Command::Simulate,
                         ..fields("session")
                     })?];
-                    for name in model.unwrap().split('\n') {
+                    for name in model
+                        .unwrap()
+                        .split('\n')
+                        .filter(|line| line.starts_with("witness"))
+                    {
                         cases.push(forms::reach("session", name)?);
                     }
                     Ok(cases)
@@ -541,7 +545,12 @@ fn simulation_arguments_use_the_witnesses_of_their_listing() {
             },
             argv: |_, _, _, _, model| {
                 Ok(std::iter::once("--witnesses")
-                    .chain(model.unwrap_or_default().split('\n'))
+                    .chain(
+                        model
+                            .unwrap_or_default()
+                            .split('\n')
+                            .filter(|line| line.starts_with("witness")),
+                    )
                     .map(Into::into)
                     .collect())
             },
@@ -550,9 +559,9 @@ fn simulation_arguments_use_the_witnesses_of_their_listing() {
     )]);
     let root = Scratch::new("witness-listings");
     let path = root.0.join("model.qnt");
-    std::fs::write(&path, "witnessZ\r\nwitnessA").unwrap();
+    std::fs::write(&path, "witnessZ\r\nwitnessA\n  action step = any {\n  }").unwrap();
     let first = TABLE.load_cases(&root.0).unwrap();
-    std::fs::write(&path, "witnessB\rwitnessX").unwrap();
+    std::fs::write(&path, "witnessB\rwitnessX\n  action step = any {\n  }").unwrap();
     let second = TABLE.load_cases(&root.0).unwrap();
     std::fs::remove_file(path).unwrap();
     assert_eq!(first.cases()[0], second.cases()[0]);

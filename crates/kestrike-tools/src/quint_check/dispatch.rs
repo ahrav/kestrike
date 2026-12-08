@@ -269,6 +269,10 @@ impl Dispatch {
                 loaded.push((group, name, family, model));
             }
         }
+        let session = loaded.iter().find(|(_, name, _, _)| *name == "session");
+        if let Some((_, _, _, Some(text))) = session {
+            super::model_actions(text)?;
+        }
         let mut cases = Vec::new();
         let mut models = Vec::new();
         for (group, name, family, model) in loaded {
