@@ -486,9 +486,13 @@ fn committed_lists_a_declared_name_that_encodes_to_no_bytes() {
 const DOT_TOP: &str = "KESTRIKE_VERUS_DOT_CASE_TOP";
 
 #[cfg(target_os = "linux")]
+const DOT_STARTED: &str = "KESTRIKE_VERUS_DOT_CASE_STARTED";
+
+#[cfg(target_os = "linux")]
 #[test]
 fn an_evidence_directory_spelled_as_a_dot_names_its_files_bare() {
-    if let Some(top) = std::env::var_os(DOT_TOP) {
+    if crate::restart::started_again(DOT_STARTED).is_some() {
+        let top = std::env::var_os(DOT_TOP).expect("the role is given a top");
         let args = ["judge", "--evidence", ".", "--revision", "r"].map(OsString::from);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         command(Path::new(&top), &args, &Environ::new(), &mut out, &mut err);
@@ -504,7 +508,8 @@ fn an_evidence_directory_spelled_as_a_dot_names_its_files_bare() {
         assert_eq!(path, Path::new(joined), "{evidence}");
     }
     let placed = placed(row("pins-outside-utf8"));
-    let status = Command::new(std::env::current_exe().expect("the test executable"))
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
         .args([
             "--exact",
             "verus::receipt::tests::an_evidence_directory_spelled_as_a_dot_names_its_files_bare",
@@ -513,10 +518,11 @@ fn an_evidence_directory_spelled_as_a_dot_names_its_files_bare() {
         .current_dir(placed.evidence())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("the test executable starts");
+        .stderr(Stdio::null());
+    let start = crate::restart::Start::of(&mut command, DOT_STARTED);
+    let status = command.status().expect("the test executable starts");
     assert!(status.success());
+    start.expect_taken();
     let report = parsed(&document(&placed, "report.json").expect("the report is written"));
     let reason = utf8(at(&report, "reason"));
     assert!(reason.starts_with("pins.txt is not UTF-8: "), "{reason}");
@@ -1056,12 +1062,17 @@ fn only_a_document_s_nesting_refusal_reads_as_malformed_evidence() {
 #[cfg(target_os = "linux")]
 const MASKED_TOP: &str = "KESTRIKE_VERUS_MASKED_CASE_TOP";
 
-/// With `MASKED_TOP` set, the test process runs `judge` under the file creation mask 0o777 (0o077
-/// for the control) and exits with `command`'s return value plus 40.
+#[cfg(target_os = "linux")]
+const MASKED_STARTED: &str = "KESTRIKE_VERUS_MASKED_CASE_STARTED";
+
+/// A child that claims the start `MASKED_STARTED` names runs `judge` over the top `MASKED_TOP` names
+/// under the file creation mask 0o777 (0o077 for the control) and exits with `command`'s return value
+/// plus 40.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_written_report_that_does_not_open_ends_judge_with_exit_2_and_no_receipt() {
-    if let Some(top) = std::env::var_os(MASKED_TOP) {
+    if crate::restart::started_again(MASKED_STARTED).is_some() {
+        let top = std::env::var_os(MASKED_TOP).expect("the role is given a top");
         let mask = if std::env::var_os("KESTRIKE_VERUS_MASKED_CASE_CONTROL").is_some() {
             0o077
         } else {
@@ -1092,7 +1103,10 @@ fn a_written_report_that_does_not_open_ends_judge_with_exit_2_and_no_receipt() {
         if control {
             command.env("KESTRIKE_VERUS_MASKED_CASE_CONTROL", "1");
         }
-        command.status().expect("the role starts").code()
+        let start = crate::restart::Start::of(&mut command, MASKED_STARTED);
+        let code = command.status().expect("the role starts").code();
+        start.expect_taken();
+        code
     };
     let control = placed(row("credit-complete-run"));
     assert_eq!(role(&control, true), Some(40));
