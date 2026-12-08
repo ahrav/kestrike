@@ -326,7 +326,7 @@ pub fn check_inventory(top: &Path, declaration: &Document) -> Result<(), Error> 
                 Text::from_os(path.as_os_str())
             )));
         }
-        scanned.insert(resolved, code);
+        scanned.insert(Text::from_os(&resolved), code);
     }
     check_items(top, tests, &scanned)
 }
