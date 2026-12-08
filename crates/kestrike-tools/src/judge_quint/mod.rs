@@ -1,6 +1,7 @@
 //! The judge evaluates a Quint evidence directory.
 
 mod cases;
+mod command;
 mod derive;
 mod identity;
 mod installation;
@@ -39,6 +40,7 @@ mod shards_tests;
 mod view_tests;
 
 pub use cases::{Outcomes, Reads, RunPaths, judge_cases, run_checks};
+pub use command::run;
 pub use derive::{Runner, derive, pins};
 pub use identity::{Paths, Shard, identity};
 pub use installation::{check_identity, trees};
