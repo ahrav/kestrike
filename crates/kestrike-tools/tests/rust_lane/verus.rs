@@ -79,7 +79,7 @@ impl Verus {
                 "    printf '%s' \"$STUB_DECL_OUTPUT\"; printf '%s' \"$STUB_DECL_ERROR\" >&2\n",
                 "    exit \"$STUB_DECL_EXIT\"; }} ;;\n",
                 "  \"judge-verus identity\") [ -z \"${{STUB_IDENTITY_EXIT:-}}\" ] || {{\n",
-                "    echo identity >> \"$STUB_IDENTITIES\"; exit \"$STUB_IDENTITY_EXIT\"; }} ;;\n",
+                "    echo \"identity ${{PATH%%:*}}\" >> \"$STUB_IDENTITIES\"; exit \"$STUB_IDENTITY_EXIT\"; }} ;;\n",
                 "esac\nexec '{}' '{}' \"$@\"\n",
             ),
             BINARY,
@@ -230,6 +230,12 @@ fn the_verus_lane_stops_before_running_a_refused_or_empty_command() {
     assert_ne!(step.code, Some(0));
     let identities = verus.lane.read("identities");
     assert_eq!(identities.lines().count(), 2, "{}", verus.failure());
+    assert!(
+        identities
+            .lines()
+            .all(|line| !line.contains("verus-x86-linux")),
+        "{identities}"
+    );
     assert_eq!(verus.fetches(), ["fetch"]);
 }
 
