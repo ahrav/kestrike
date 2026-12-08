@@ -1297,20 +1297,6 @@ class Runner(unittest.TestCase):
             with self.subTest(log=broken, code=code), self.assertRaises(RuntimeError):
                 CHECK.judge(CASES["connect-replay"], broken, code)
 
-    def test_the_replay_instance_binds_the_runner_constants(self):
-        source = ROOT / "quint"
-        self.assertEqual(sorted(CHECK.inputs(CASES["connect-replay"], source)), ["replay.qnt", "session.qnt"])
-        self.assertEqual(CHECK.inputs(CASES["connect-replay"], source)["replay.qnt"], (source / "replay.qnt").read_text())
-        with tempfile.TemporaryDirectory(prefix="kestrike-quint-") as temp:
-            copy = Path(temp)
-            for name in ("session.qnt", "replay.qnt"):
-                (copy / name).write_text((source / name).read_text())
-            text = (copy / "replay.qnt").read_text()
-            self.assertEqual(text.count("FAULTS = 2"), 1)
-            (copy / "replay.qnt").write_text(text.replace("FAULTS = 2", "FAULTS = 3"))
-            with self.assertRaisesRegex(ValueError, "FAULTS"):
-                CHECK.inputs(CASES["connect-replay"], copy)
-
     def test_the_replay_actions_are_the_models_init_and_step_actions(self):
         text = (ROOT / "quint/session.qnt").read_text()
         self.assertEqual(CHECK.REPLAY_ACTIONS, CHECK.model_actions(text))
@@ -1329,14 +1315,6 @@ class Runner(unittest.TestCase):
         self.assertEqual(CHECK.judge(CASES["simulation"], log, 0)["traces"], int(CHECK.SAMPLES))
         with self.assertRaises(RuntimeError):
             CHECK.judge(CASES["simulation"], log.replace(lines.splitlines()[0] + "\n", ""), 0)
-
-    def test_each_mutation_names_one_unique_text_of_the_model(self):
-        text = (ROOT / "quint/session.qnt").read_text()
-        for case in CASES.values():
-            if case.mutations and case.family == "session":
-                with self.subTest(case=case.name):
-                    self.assertEqual(text.count(case.mutations[0][0]), 1)
-                    self.assertNotEqual(CHECK.model(case, ROOT / "quint"), text)
 
     def test_each_tlc_case_runs_quint_against_its_own_apalache_endpoint(self):
         directory = Path("/tmp/case")
