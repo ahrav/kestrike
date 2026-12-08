@@ -798,6 +798,64 @@ fn made_configurations_check_selectors_and_pruning() {
     );
 }
 
+#[test]
+fn made_configurations_hold_the_setting_symmetry_and_search_rules() {
+    let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
+    let derive = |case: &Case, base: &str| {
+        super::from_text(case, base.to_owned()).map_err(|e| e.to_string())
+    };
+    let base = "SPECIFICATION Spec\nINVARIANT Safe\n";
+    let symmetric = format!("{base}SYMMETRY Permute\n");
+    assert_eq!(derive(&case, &symmetric), Ok(base.to_owned()));
+    case.symmetry = true;
+    assert_eq!(derive(&case, &symmetric), Ok(symmetric));
+    case.symmetry = false;
+    case.extra = "SYMMETRY Permute\n".into();
+    assert_eq!(
+        derive(&case, base).unwrap_err(),
+        "made: the configuration holds a SYMMETRY statement the case does not declare"
+    );
+    for extra in ["INIT Init", "SPECIFICATION Other"] {
+        case.extra = format!("{extra}\n");
+        assert_eq!(
+            derive(&case, base).unwrap_err(),
+            format!(
+                "made: the configuration selects ['SPECIFICATION Spec', '{extra}'], not SPECIFICATION Spec alone"
+            )
+        );
+    }
+    for keyword in [
+        "ACTION_CONSTRAINT",
+        "ACTION_CONSTRAINTS",
+        "CHECK_DEADLOCK",
+        "CONSTRAINTS",
+        "VIEW",
+    ] {
+        case.extra = format!("{keyword} TRUE\n");
+        assert_eq!(
+            derive(&case, base).unwrap_err(),
+            format!(
+                "made: search pruning, a view or a deadlock override is not allowed: ['{keyword}']"
+            )
+        );
+    }
+    case.extra.clear();
+    case.settings = vec![("Bound".into(), "3".into())];
+    let once = format!("{base}CONSTANTS\nBound = 1\n");
+    assert_eq!(
+        derive(&case, &once),
+        Ok(format!("{base}CONSTANTS\nBound = 3\n"))
+    );
+    assert_eq!(
+        derive(&case, base).unwrap_err(),
+        "made: expected one setting for Bound, got 0"
+    );
+    assert_eq!(
+        derive(&case, &format!("{once}Bound = 2\n")).unwrap_err(),
+        "made: expected one setting for Bound, got 2"
+    );
+}
+
 /// The test treats a missing registry `properties` field as an empty list.
 #[test]
 fn each_generated_configuration_checks_the_registry_s_lists() {

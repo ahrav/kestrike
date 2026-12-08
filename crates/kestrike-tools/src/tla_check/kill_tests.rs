@@ -68,6 +68,31 @@ fn a_made_mutation_needs_a_unique_anchor_outside_init_and_an_unambiguous_graph()
             "INSTANCE Small",
             "made: Small.tla instantiates a module, whose substitutions the kill rules do not follow",
         ),
+        (
+            "x' = 1\nNext ==",
+            "x' = 2\nNext ==",
+            "made: the mutation anchor spans the definitions ['Act', 'Next'] of Small.tla",
+        ),
+        (
+            "MODULE Small",
+            "MODULE Small",
+            "made: the mutation anchor spans the definitions [] of Small.tla",
+        ),
+        (
+            "x <= 1\n====",
+            "x <= 2\n====",
+            "made: the mutation anchor reaches module text of Small.tla outside Safe",
+        ),
+        (
+            "x' = 1",
+            "x' = 2\nExtra == TRUE",
+            "made: the mutation changes definitions of Small.tla other than Act",
+        ),
+        (
+            "x' = 1",
+            "x' = 2\nASSUME TRUE",
+            "made: the mutation changes module text of Small.tla outside its definitions",
+        ),
     ] {
         let mut changed = case.clone();
         changed.mutation = Some((anchor.into(), replacement.into()));
@@ -83,10 +108,27 @@ fn a_made_mutation_needs_a_unique_anchor_outside_init_and_an_unambiguous_graph()
         "made: the configuration overrides ['Act'], which Small.tla defines"
     );
     changed.extra.clear();
+    changed.spec = "Other".into();
+    assert_eq!(
+        kill_basis(&changed, &scratch.0).unwrap_err().to_string(),
+        r"made: the specification Other is not Init /\ [][Next]_vars of Small.tla"
+    );
+    changed.spec = "Spec".into();
     changed.expected = violation("Missing");
     assert_eq!(
         kill_basis(&changed, &scratch.0).unwrap_err().to_string(),
         "made: Small.tla does not define Missing"
+    );
+    let path = scratch.0.join("Small.tla");
+    let source = fs::read_to_string(&path).expect("the made model reads");
+    fs::write(
+        &path,
+        source.replace(r"Spec == Init /\ [][Next]_vars", "Spec == Init"),
+    )
+    .expect("the alternate specification is written");
+    assert_eq!(
+        kill_basis(&case, &scratch.0).unwrap_err().to_string(),
+        r"made: the specification Spec is not Init /\ [][Next]_vars of Small.tla"
     );
 }
 

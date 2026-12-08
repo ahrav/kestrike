@@ -146,9 +146,10 @@ fn each_recorded_run_matches_its_result_progress_and_retained_files() {
 
 #[test]
 fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
-    for (actions, status, trailer, bad_byte, refusal) in [
-        (&["Act"][..], 12, "", false, None),
+    for (mode, actions, status, trailer, bad_byte, refusal) in [
+        ("both", &["Act"][..], 12_u64, "", false, None),
         (
+            "both",
             &["Other"],
             12,
             "",
@@ -156,6 +157,7 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             Some("the counterexample takes no step of ['Act']"),
         ),
         (
+            "both",
             &["Act", "Other"],
             12,
             "",
@@ -163,6 +165,7 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             Some("the counterexample does not end with a step of ['Act']"),
         ),
         (
+            "both",
             &["Act"],
             1,
             "",
@@ -170,13 +173,32 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             Some("unexpected TLC outcome or exit 1"),
         ),
         (
+            "both",
             &["Act"],
             12,
             "Error: a second outcome\n",
             false,
             Some("unexpected TLC outcome or exit 12"),
         ),
-        (&["Act"], 12, "", true, Some("tlc.log is not UTF-8")),
+        ("both", &["Act"], 12, "", true, Some("tlc.log is not UTF-8")),
+        ("mutation", &["Later"], 12, "", false, None),
+        (
+            "mutation",
+            &["Other"],
+            12,
+            "",
+            false,
+            Some("the counterexample takes no step of ['Act', 'Later']"),
+        ),
+        ("ends", &["Other", "Act"], 13, "", false, None),
+        (
+            "ends",
+            &["Act", "Other"],
+            13,
+            "",
+            false,
+            Some("the counterexample does not end with a step of ['Act']"),
+        ),
     ] {
         let scratch = Scratch::new("tlc-run-trace");
         let source = scratch.0.join("source");
@@ -188,11 +210,25 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             b"SPECIFICATION Spec\nINVARIANT Safe\n",
         )
         .unwrap();
-        new_file(&source.join("Small.tla"), b"---- MODULE Small ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\nAct == x' = 1\nNext == Act\nSpec == Init /\\ [][Next]_vars\nSafe == x <= 1\n====\n").unwrap();
+        let model = "---- MODULE Small ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\nAct == x' = 1\nNext == Act\nSpec == Init /\\ [][Next]_vars\nSafe == x <= 1\n====\n";
+        let model = if mode == "mutation" {
+            model.replace("Next == Act", "Later == Act\nNext == Act \\/ Later")
+        } else {
+            model.to_owned()
+        };
+        new_file(&source.join("Small.tla"), model.as_bytes()).unwrap();
         let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
-        case.expected = super::super::violation("Safe");
-        case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
-        case.ends = vec!["Act".into()];
+        case.expected = if mode == "ends" {
+            "Error: Action property Safe is violated.".into()
+        } else {
+            super::super::violation("Safe")
+        };
+        if mode != "ends" {
+            case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
+        }
+        if mode != "mutation" {
+            case.ends = vec!["Act".into()];
+        }
         let mut log = format!(
             "{}\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n",
             case.expected
@@ -240,9 +276,14 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             );
             assert_eq!(progress, b"RUN  made\n");
         } else {
+            let record = result.unwrap();
             assert_eq!(
-                result.unwrap().get("returncode"),
-                Some(&Value::Integer(Integer::from(12_u64)))
+                record.get("returncode"),
+                Some(&Value::Integer(Integer::from(status)))
+            );
+            assert_eq!(
+                record.get("expected"),
+                Some(&string(case.expected.as_str()))
             );
             assert!(
                 std::str::from_utf8(&progress)
