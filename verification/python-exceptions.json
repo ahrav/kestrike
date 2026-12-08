@@ -7,6 +7,20 @@
     "leaves": "2026-12-12"
   },
   {
+    "path": "scripts/judge-verus.py",
+    "reason": "The file is cut to the functions that its Python loaders still call, by the change that makes the tool `judge-verus` the one Verus judge, and each loader's deletion removes what it alone called, until the last of them deletes the file; these are removals from a Python file that stays, which no Rust change makes in its place; the file leaves `main` by 2026-12-09.",
+    "decision": "2026-12-08. A commit needs an entry of `verification/python-exceptions.json` in the tree of its range's base to change a `.py` file in any way other than deleting it",
+    "issue": "#356",
+    "leaves": "2026-12-09"
+  },
+  {
+    "path": "scripts/select-tests.py",
+    "reason": "The file is cut to the functions that its Python loaders still load, by the change that makes the tool `select-tests` the one test selector, and each loader's deletion removes what it alone loaded, until the last of them deletes the file; these are removals from a Python file that stays, which no Rust change makes in its place; the file leaves `main` by 2026-12-09.",
+    "decision": "2026-12-08. A commit needs an entry of `verification/python-exceptions.json` in the tree of its range's base to change a `.py` file in any way other than deleting it",
+    "issue": "#356",
+    "leaves": "2026-12-09"
+  },
+  {
     "path": "scripts/test-rust-lane.py",
     "reason": "Its cases are the only cases of the rules of `scripts/rust-lane.sh` that no Rust case holds yet, and each ticket that switches a lane's command from a script to its Rust tool changes the lines by which those cases start that tool or stand in for it, which are lines of this file's own fixture; the file leaves `main` by 2026-12-12.",
     "decision": "2026-12-07. A commit needs an entry of `verification/python-exceptions.json` in the tree of its range's base to add a `.py` file, to add more lines to one than it removes, to add a row file under `crates/kestrike-tools/tests/python_lines/rows/` or raise its count, to add a shell file, or to raise a file's count of lines that start a Python interpreter",
