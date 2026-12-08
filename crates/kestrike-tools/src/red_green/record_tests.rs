@@ -58,10 +58,6 @@ const PROVEN: &str = r#"{
   "package": "p",
   "release": true,
   "result": "proven",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -105,10 +101,6 @@ const WITHOUT_THE_TEXT: &str = r#"{
   "package": "p",
   "release": true,
   "result": "refused: the test failed on the base without the expected text",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -149,10 +141,6 @@ const REFUSED_AT_THE_BASE: &str = r#"{
   "package": "p",
   "release": false,
   "result": "refused: the base leg failed but x",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -192,10 +180,6 @@ const SIGNAL_DEATH: &str = r#"{
   "package": "p",
   "release": false,
   "result": "refused: exit -9",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -225,10 +209,6 @@ const NO_LEG: &str = r#"{
   "package": "p",
   "release": false,
   "result": "refused: the base leg's tree differs",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -270,10 +250,6 @@ const PARTIAL: &str = r#"{
   "package": "p",
   "release": false,
   "result": "refused: the base leg failed but left no readable artifact.json or attempt output of its own in the receipt: reproduced: on attempt 1",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -325,10 +301,6 @@ fn record_writes_each_state_of_the_receipt() {
     let carried = [
         (Text::from("t.rs"), Text::from("a".repeat(40))),
         (Text::from("caf\u{e9}.rs"), Text::from("b".repeat(40))),
-    ];
-    let scripts = [
-        ("reproduce-test.py", "1".repeat(64)),
-        ("select-tests.py", "2".repeat(64)),
     ];
     let executable = "3".repeat(64);
     let read = Evidence::Read(Readings {
@@ -439,7 +411,6 @@ fn record_writes_each_state_of_the_receipt() {
             head: &head,
             carried: &carried,
             cargo_target_dir: Path::new("/t/red-green/build"),
-            scripts: &scripts,
             executable: (name != "refused without the expected text")
                 .then_some(executable.as_str()),
             legs: &legs,
@@ -524,7 +495,6 @@ fn a_non_finite_seconds_is_refused() {
         head: &empty,
         carried: &[],
         cargo_target_dir: Path::new("/t"),
-        scripts: &[],
         executable: None,
         legs: &legs,
         reason: None,

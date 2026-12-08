@@ -11,7 +11,7 @@ use regex::Regex;
 
 use super::dispatch::{Family, InputTexts, Module};
 use super::mint::{argv_of, model_inputs};
-use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, forms};
+use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
 use crate::json::{Integer, Value};
 use crate::text::Text;
 use crate::{classes, python};
@@ -31,7 +31,7 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs,
     argv: |case, quint, directory, port, _| argv_of(case, quint, directory, port, "overlap", None),
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 
 /// Model validation and case construction share these declarations.

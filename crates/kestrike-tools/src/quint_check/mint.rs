@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use super::dispatch::{DISPATCH, Family, InputTexts, Module};
-use super::{Case, CaseFields, Command, Depth, Expected, Refusal, Settings, forms};
+use super::{Case, CaseFields, Command, Depth, Expected, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::{module, turned};
 use crate::json::Integer;
 use crate::text::newlines;
@@ -29,7 +29,7 @@ pub(super) const FAMILY: Family = Family {
     argv: |case, quint, directory, port, _| {
         argv_of(case, quint, directory, port, "mint", step(case))
     },
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 
 /// `outcome` must hold after the last action in `recipe` when the run begins from `starts`.
