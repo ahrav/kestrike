@@ -1,12 +1,5 @@
 [
   {
-    "path": "scripts/judge-quint.py",
-    "reason": "This script is the one implementation of the Quint judge on `main` until its port's switch lands, and the decision of 2026-12-01 forbids a second; the lines added to it list the compiled sources with `git ls-files` inside its `model_files`, in the place of that function's load of the Kani judge, and they cannot start a Rust tool because `model_files` runs in the workflow's job `quint`, which installs no Rust toolchain; the file leaves `main` by 2026-12-12.",
-    "decision": "2026-12-07. A commit needs an entry of `verification/python-exceptions.json` in the tree of its range's base to add a `.py` file, to add more lines to one than it removes, to add a row file under `crates/kestrike-tools/tests/python_lines/rows/` or raise its count, to add a shell file, or to raise a file's count of lines that start a Python interpreter",
-    "issue": "#356",
-    "leaves": "2026-12-12"
-  },
-  {
     "path": "scripts/test-rust-lane.py",
     "reason": "Its cases are the only cases of the rules of `scripts/rust-lane.sh` that no Rust case holds yet, and each ticket that switches a lane's command from a script to its Rust tool changes the lines by which those cases start that tool or stand in for it, which are lines of this file's own fixture; the file leaves `main` by 2026-12-12.",
     "decision": "2026-12-07. A commit needs an entry of `verification/python-exceptions.json` in the tree of its range's base to add a `.py` file, to add more lines to one than it removes, to add a row file under `crates/kestrike-tools/tests/python_lines/rows/` or raise its count, to add a shell file, or to raise a file's count of lines that start a Python interpreter",

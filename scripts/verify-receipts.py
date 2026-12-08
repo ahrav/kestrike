@@ -167,7 +167,7 @@ drift`, a kernel that no longer transcribes production, refuses credit as
 `correspondence-drift`. The RC11, GenMC, Verus, Kani, TLC and Quint
 lanes are checker lanes: `scripts/judge-rc11.py`, `scripts/judge-genmc.py`,
 `scripts/judge-verus.py`, `scripts/judge-kani.py`, `scripts/judge-tlc.py` and
-`scripts/judge-quint.py` write their receipts, and their tests are the litmus
+the tool `judge-quint` write their receipts, and their tests are the litmus
 names, case names, verified items or harness names each declaration lists. A GenMC, Kani or TLC
 record and receipt name a profile as their module, as a Loom one names its module, and a record cites only its
 profile's tests. `credit` writes that receipt, or reads

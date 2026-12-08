@@ -835,7 +835,7 @@ when the step's test selection or the nightly pin changes.
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins; `quint/check.py` and
-  `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
+  the tool `judge-quint` state the cases and the credit rule. The lane starts
   the runner as `bash scripts/tool.sh quint-check`, which replaces its own
   process with `quint/check.py` and the same operands, so the lane's
   deadline signals the script as before, and the judge credits a run
@@ -853,7 +853,7 @@ when the step's test selection or the nightly pin changes.
   socket of the same number, and a runner that finds the number claimed
   draws another port.
   Outside GitHub the two shards and their join run under a host run, whose
-  name `python3 scripts/judge-quint.py host-run` mints and `QUINT_HOST_RUN`
+  name `bash scripts/tool.sh judge-quint host-run` mints and `QUINT_HOST_RUN`
   holds in the place of GitHub's run and attempt:
   `bash scripts/rust-lane.sh quint 0`, `bash scripts/rust-lane.sh quint 1`
   and `bash scripts/rust-lane.sh quint join`, as
@@ -4295,7 +4295,7 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. A sharded Quint lane,
   `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with
-  the directory's physical path before its judge, `scripts/judge-quint.py`,
+  the directory's physical path before its judge, the tool `judge-quint`,
   writes, so there a `..` step and a link at the directory are followed.
   `rust-lane.sh quint` without a shard and `rust-lane.sh quint join` keep
   the value the fold left.
