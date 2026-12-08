@@ -2809,13 +2809,12 @@ own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
-A tip whose checks include, on Linux, the game-day judge's cases, the host
-stop controller's cases, the suite tool's cases, the links check's cases or
-the cases of the TLC runner's and the TLC judge's library modules gets
-its worktree under `target/pre-push.d` of the checkout in place of the scratch
-directory, and every check of that tip runs there; the bullet on those cases
-below states that directory's rules. On another host those rows are skipped,
-and the tip keeps its worktree under the scratch directory. CI
+A tip gets its worktree under `target/pre-push.d` when its admission requests a Cargo target,
+or on Linux when its checks include the game-day judge, host stop controller, suite tool,
+links, or TLC runner and judge cases. Every check of that tip runs there. Admission reads the
+request from the tip's verifier script and builds the tip's TLC document tool in the guarded Cargo
+directory while the hook holds its build lock. The Linux-only rows are skipped on another host.
+A tip without a remaining Cargo row keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 runs in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
@@ -2841,8 +2840,8 @@ require:
   or registry, the selection and receipt scripts, the TLC runner library and the judges
   (`scripts/judge-*.py`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
-  `verification/intake/`, the atomic census and its classifier, the TLC and
-  Quint runners, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  `verification/intake/`, the atomic census and its classifier, the Quint
+  runner, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks;
 - `python3 scripts/judge-verus.py reconcile` for a change under
@@ -3450,13 +3449,15 @@ which no row names. The row of the TLC runner's and the TLC judge's library modu
 `--lib` and names both modules' directories and the files their cases read
 from the tree. The runner command's signal cases start the library test
 executable again and use `crates/kestrike-tools/tests/process_support/`.
-The workspace test job covers changes to that helper. A case of
-`crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the
-runner's script and the inputs each recorded document of the runner's module
-names, adds the registry and the base of each declared
-case, and fails where one of them does not select the row; it holds the
-files as a list of its own too, so a new file is added to that list and to
-the row's. A library
+The workspace test job covers changes to that helper. TLC recordings that remain in the tree
+are historical inputs. To regenerate a historical recording, find the runner blob and command in
+its `recorded` header and run that command from the revision that holds the named inputs. At the
+current revision, the Rust tests replay the retained rows and use made inputs for the live runner.
+A case of
+`crates/kestrike-tools/tests/pre_push_checks/functions.rs` checks that
+changes to the runner and judge inputs, their registry, and each declared
+case's base select the row. Add a new input to the row and its selection case.
+A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
 case of the crate on a change to it once its workflow is enabled, and no CI

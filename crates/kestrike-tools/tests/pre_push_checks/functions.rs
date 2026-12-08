@@ -409,6 +409,8 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         );
     }
     for path in [
+        "crates/kestrike-tools/src/tools/tla_check.rs",
+        "crates/kestrike-tools/tests/tla_check.rs",
         "crates/kestrike-tools/src/tools/judge_tlc.rs",
         "crates/kestrike-tools/tests/judge_tlc",
         "crates/kestrike-tools/tests/judge_tlc/mod.rs",
@@ -423,6 +425,7 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "tla/Lifecycle.tla.orig",
         "tla/OtherMC.tla",
         "tla/README.md",
+        "tla/check.py",
         "tla/check.py.orig",
         "tla/Lifecycle.cfg.orig",
         "quint/check.py",

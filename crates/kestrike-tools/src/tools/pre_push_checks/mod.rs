@@ -341,6 +341,7 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
             tip,
             &checks,
             plan.admission_base(tip),
+            plan.admission_builds(tip),
         )?);
     }
     for failure in &failures {
