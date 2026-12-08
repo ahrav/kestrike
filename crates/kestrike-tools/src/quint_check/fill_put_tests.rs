@@ -1,5 +1,6 @@
 //! The runner produced the reference rows for the fill and put tests.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,16 +22,19 @@ fn rows(member: &str) -> Vec<Value> {
     recorded_tests::rows(DOCUMENT, member).unwrap()
 }
 
-/// The head's `blob` is the family module `quint/fill_check.py`. The head's blob of `quint/check.py` is the
-/// recording's own.
 #[test]
-fn the_recorded_family_files_hold_the_trees_blobs() {
+fn the_recording_names_its_family_sources_and_binds_the_models() {
     let document = json::parse_unique(DOCUMENT).unwrap();
     let head = object(object(&document).get("recorded").unwrap());
     assert_eq!(
+        text(head.get("commit").unwrap()),
+        "464c2b09b4d1a08c309a6caaca27a1132e5fa599"
+    );
+    assert_eq!(text(head.get("python").unwrap()), "3.9.25");
+    assert_eq!(
         text(head.get("blob").unwrap()),
-        blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/fill_check.py")),
-        "quint/fill_check.py"
+        "e705e6baaf41f2e6004aa75fce3b9218d76b4e93",
+        "the recorded fill family source"
     );
     let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
     assert_eq!(
@@ -45,12 +49,17 @@ fn the_recorded_family_files_hold_the_trees_blobs() {
             "quint/put.qnt"
         ]
     );
-    for (path, blob) in blobs
-        .into_iter()
-        .filter(|(path, _)| path != "quint/check.py")
-    {
-        let bytes = fs::read(top().join(&path)).unwrap();
-        assert_eq!(blob_id::<sha1::Sha1>(&bytes), blob, "{path}");
+    let [(_, runner_blob), (_, put_blob), models @ ..] = blobs.as_slice() else {
+        unreachable!("the four recording sources are asserted above")
+    };
+    assert_eq!(runner_blob, "8747df080ea10438b2836b802fe1524cc37038d0");
+    assert_eq!(
+        put_blob, "264aa4b9bf274499f13fa032c37e3c29c5600710",
+        "the recorded put family source"
+    );
+    for (path, blob) in models {
+        let bytes = fs::read(top().join(path)).unwrap();
+        assert_eq!(&blob_id::<sha1::Sha1>(&bytes), blob, "{path}");
     }
 }
 
@@ -147,13 +156,52 @@ fn model_bytes(model: &str) -> Vec<u8> {
 
 #[test]
 fn made_inputs_and_commands_give_the_recorded_texts_and_refusals() {
-    let rows = rows("refusals");
+    verify_refusals(&rows("refusals"));
+}
+
+#[test]
+fn a_changed_or_missing_refusal_fails_the_replay() {
+    let cases = rows("refusals");
+    verify_refusals(&cases);
+    for family in ["fill", "put"] {
+        let mut changed = cases.clone();
+        let at = changed
+            .iter()
+            .position(|row| {
+                let row = object(row);
+                text(row.get("family").unwrap()) == family
+                    && text(row.get("label").unwrap()) == "mutation target absent"
+            })
+            .unwrap();
+        let Value::Object(row) = &mut changed[at] else {
+            unreachable!()
+        };
+        assert_eq!(
+            text(row.get("result").unwrap()),
+            "stray: mutation target is not unique"
+        );
+        row.insert("result", Value::String("stray: another refusal".into()));
+        assert!(
+            std::panic::catch_unwind(|| verify_refusals(&changed)).is_err(),
+            "{family}"
+        );
+        changed.remove(at);
+        assert!(
+            std::panic::catch_unwind(|| verify_refusals(&changed)).is_err(),
+            "{family}"
+        );
+    }
+}
+
+fn verify_refusals(rows: &[Value]) {
     assert_eq!(rows.len(), 40);
-    for row in &rows {
+    let mut seen = BTreeSet::new();
+    for row in rows {
         let r = object(row);
         let get = |key| r.get(key).unwrap();
         let label = text(get("label"));
         let family = text(get("family"));
+        assert!(seen.insert((family, label)), "{family}: duplicate {label}");
         let mut fields = recorded_fields(get("fields"));
         fields.family = family.into();
         let case = Case::try_from(fields).unwrap();
