@@ -66,7 +66,7 @@ def recorded_tool(tool, words, accepted=(0,)):
     return 0, {**SCAN_TOOL["derive"][evidence.name], "receipt": {**SCAN_TOOL["derive"][evidence.name]["receipt"], "inputs": inputs}}
 
 
-scan_tool_binary = verify.scan_tool_binary
+scan_tool_document, scan_tool_binary = verify.scan_tool_document, verify.scan_tool_binary
 verify.scan_tool_document, verify.scan_tool_binary = recorded_tool, lambda: None
 # A fuzz lane record with the frame run, the campaign run and both parser runs finished.
 COMPLETED_FUZZ = {
@@ -4755,6 +4755,15 @@ class Aggregate(unittest.TestCase):
         with mock.patch.object(verify, "scan_tool_binary", lambda: calls.append(None)):
             complete, lanes, _ = self.verdict("schedule")
         self.assertEqual((len(calls), lanes["tag-compare-x86-64"]["reason"]), (1, None))
+
+    def test_the_scan_tool_s_two_pipes_are_read_together_where_standard_error_fills_first(self):
+        stand_in = Path(self.tmp.name) / "stand-in"
+        stand_in.write_text("#!/bin/sh\nexec /usr/bin/timeout 30 /bin/sh -c 'head -c 200000 /dev/zero >&2; echo {}'\n")
+        stand_in.chmod(0o700)
+        started = time.monotonic()
+        with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), self.assertRaises(verify.Crash) as raised:
+            scan_tool_document("scan-tag-compare", ["limits"])
+        self.assertEqual((str(raised.exception).startswith("scan-tag-compare exited 0: "), time.monotonic() - started < 30), (True, True))
 
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
