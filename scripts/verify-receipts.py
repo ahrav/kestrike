@@ -4224,9 +4224,13 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
-    if any(job in ("tlc",) for job, _ in domains) and lanes.is_dir() and any(path.is_dir() and not path.is_symlink() for path in lanes.iterdir()):
+    tools = ("tlc",)
+
+    def built(ends):
+        """Build the tools binary once in this process, cached, within the seconds left before `ends`, ahead of the
+        fork that judges a lane of `tools` again; return True."""
         scan_tool_binary.seconds = min(900, ends - time.monotonic())
-        scan_tool_binary()
+        return scan_tool_binary() is not None
     for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
         left = ends - time.monotonic()
         if left <= 0:
@@ -4255,7 +4259,7 @@ def aggregate(lanes, event, expected, inventory):
         key = (receipt.get("job"), receipt.get("module"))
         found.setdefault(key, []).append((evidence, receipt, refusals))
     lanes_out, complete = [], True
-    for key in sorted(set(domains) | set(found), key=lambda key: (key[0] or "", key[1] or "")):
+    for key in sorted(set(domains) | set(found), key=lambda key: (key[0] in tools, key[0] or "", key[1] or "")):
         job, module = key
         name = f"{job} {module}" if module else job
         entries = found.get(key, [])
@@ -4280,7 +4284,7 @@ def aggregate(lanes, event, expected, inventory):
             elif receipt.get("completion") != COMPLETED:
                 reason = f"completion {receipt.get('completion')}"
             elif (refusals := rejudged(select, catalog, inventory, receipt, evidence, expected, ends - time.monotonic())
-                  if refusals is None else refusals):
+                  if refusals is None and (job not in tools or built(ends)) else refusals):
                 reason = f"credit refused: {sorted({refusal['code'] for refusal in refusals})}"
             elif not receipt.get("executions"):
                 reason = "zero executions"
@@ -4299,7 +4303,8 @@ def aggregate(lanes, event, expected, inventory):
         if advisory:
             entry["advisory"] = True
         complete &= reason is None or advisory
-        lanes_out.append(entry)
+        lanes_out.append((key, entry))
+    lanes_out = [entry for key, entry in sorted(lanes_out, key=lambda pair: (pair[0][0] or "", pair[0][1] or ""))]
     for job, reason in PENDING_JOBS.items():
         if not any(key[0] == job for key in found):
             lanes_out.append({"lane": job, "complete": False, "pending": True, "reason": reason})

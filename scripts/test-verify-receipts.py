@@ -4692,6 +4692,7 @@ class Aggregate(unittest.TestCase):
 
     def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
         self.fast()
+        self.heavy("scheduled")
         verify.scan_tool_binary.cache_clear()
         self.addCleanup(verify.scan_tool_binary.cache_clear)
         with mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), mock.patch.object(verify.atexit, "register") as register:
@@ -4699,16 +4700,16 @@ class Aggregate(unittest.TestCase):
         self.assertIn("workspace", lanes)
         self.assertEqual((str(verify.scan_tool_binary()), register.called), ("the tools binary is not built: no room", False))
 
-    def test_the_parent_builds_the_tool_for_a_selected_tlc_lane_alone_and_counts_no_link(self):
-        def built():
-            calls.append(lanes)
-        for event, name, link, count in (("schedule", "evidence-tlc-7-1", False, 1), ("schedule", "evidence-tlc-7-1", True, 0),
-                                         ("pull_request", "evidence-tlc-7-1", False, 0), ("schedule", "other", False, 1)):
-            calls, lanes = [], Path(tempfile.mkdtemp(dir=self.tmp.name))
-            (lanes / name).symlink_to(self.lanes, target_is_directory=True) if link else (lanes / name).mkdir()
-            with mock.patch.object(verify, "scan_tool_binary", built):
-                verify.aggregate(lanes, event, expected("1"), self.INVENTORY)
-            self.assertEqual(len(calls), count, (event, name, link))
+    def test_the_parent_builds_the_tool_for_a_selected_tlc_receipt_alone_and_for_no_linked_artifact(self):
+        self.heavy("scheduled")
+        for event, link, built in (("schedule", False, True), ("pull_request", False, False), ("schedule", True, False)):
+            calls = []
+            if link:
+                for path in self.lanes.glob("evidence-tlc-*"):
+                    path.rename(moved := Path(self.tmp.name + "-" + path.name)) or path.symlink_to(moved, target_is_directory=True)
+            with mock.patch.object(verify, "scan_tool_binary", lambda: calls.append(1)):
+                self.verdict(event)
+            self.assertEqual(bool(calls), built, (event, link))
 
     def test_the_scan_tool_s_two_pipes_are_read_together_where_standard_error_fills_first(self):
         stand_in = Path(self.tmp.name) / "stand-in"
@@ -4718,6 +4719,12 @@ class Aggregate(unittest.TestCase):
         with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), self.assertRaises(verify.Crash) as raised:
             verify.scan_tool_document("scan-tag-compare", ["limits"])
         self.assertEqual((str(raised.exception).startswith("scan-tag-compare exited 0: "), time.monotonic() - started < 30), (True, True))
+
+    def test_a_lane_that_needs_no_tool_is_judged_without_a_build_where_no_tlc_receipt_is_eligible(self):
+        self.lane("evidence-workspace-7-1", "workspace")
+        with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertTrue(lanes["workspace"]["complete"], lanes["workspace"])
 
     def test_a_failed_lookup_of_the_built_tool_is_the_kept_crash_and_the_other_lanes_are_credited(self):
         self.fast()
