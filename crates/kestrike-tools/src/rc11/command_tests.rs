@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
 use super::command;
 use crate::environ::Environ;
@@ -408,4 +408,64 @@ fn identity_without_a_declared_model_exits_1() {
     ];
     let (code, _, err) = ran(&top.path, &args, &Environ::new());
     assert_eq!((code, err.as_str()), (1, "judge-rc11: 'model'\n"));
+}
+
+#[test]
+fn identity_on_a_litmus_directory_it_cannot_look_up_exits_2_and_writes_nothing() {
+    // SAFETY: `geteuid` takes no argument, reads no memory of the caller and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("a directory of mode 0 is searchable to root; the case is left out");
+        return;
+    }
+    let top = Top::new("rc11-identity-lookup");
+    let libdir = top.evidence.join("lib");
+    fs::create_dir(&libdir).expect("makes");
+    for name in ["rc11.cat", "stdlib.cat"] {
+        fs::write(libdir.join(name), "let x = 0\n").expect("writes");
+    }
+    let herd = top.evidence.join("herd7");
+    crate::fixtures::tests::script(&herd, "#!/bin/sh\necho '7.58, Rev: exported'\n");
+    let litmus = top.path.join(crate::rc11::LITMUS);
+    let locked = top.path.join("locked");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&locked)
+        .expect("makes");
+    let moved = locked.join("litmus");
+    fs::rename(&litmus, &moved).expect("moves");
+    std::os::unix::fs::symlink(&moved, &litmus).expect("links");
+    let written = top.evidence.join("identity");
+    let (herd_text, lib_text) = (herd.display().to_string(), libdir.display().to_string());
+    let out_text = written.display().to_string();
+    let args = [
+        "identity",
+        "--herd7",
+        &herd_text,
+        "--libdir",
+        &lib_text,
+        "--evidence",
+        &out_text,
+    ];
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).expect("sets");
+    let looked_up = ran(&top.path, &args, &Environ::new());
+    let held = written.exists();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("sets");
+    assert_eq!(
+        looked_up,
+        (
+            2,
+            String::new(),
+            format!(
+                "judge-rc11: [Errno 13] Permission denied: '{}'\n",
+                litmus.display()
+            )
+        )
+    );
+    assert!(!held);
+    fs::set_permissions(&moved, fs::Permissions::from_mode(0o0)).expect("sets");
+    let scanned = ran(&top.path, &args, &Environ::new());
+    fs::set_permissions(&moved, fs::Permissions::from_mode(0o700)).expect("sets");
+    assert_eq!((scanned.0, scanned.2.as_str()), (0, ""));
+    let identity = fs::read_to_string(written.join("identity.json")).expect("reads");
+    assert!(identity.contains("\"tests\": {}"), "{identity}");
 }

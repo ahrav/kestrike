@@ -497,7 +497,7 @@ pub(super) fn member_path_os(directory: &Path, name: &std::ffi::OsStr) -> std::p
     std::path::PathBuf::from(std::ffi::OsString::from_vec(joined))
 }
 
-fn linked(path: &Path) -> Failure {
+pub(super) fn linked(path: &Path) -> Failure {
     tool_failure(format!(
         "{} is a symbolic link",
         Text::from_os(path.as_os_str())

@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use super::{Derived, derive};
 use crate::environ::Environ;
@@ -367,4 +368,96 @@ fn a_link_at_an_evidence_name_is_refused_with_the_file_s_name() {
     fs::remove_file(&run).expect("removes");
     fs::rename(&outside, &run).expect("moves");
     assert_eq!(derived(&top, &Environ::new()).code, 0);
+}
+
+#[test]
+fn a_link_at_pins_txt_is_refused_and_binds_no_target_s_lines_or_digest() {
+    let top = Top::new("rc11-pins-link");
+    top.evidence_for(&|_, text| text);
+    let pins = top.evidence.join("pins.txt");
+    let target = top.path.join("pins-elsewhere.txt");
+    fs::write(&target, "- target\n").expect("writes");
+    fs::remove_file(&pins).expect("removes");
+    std::os::unix::fs::symlink(&target, &pins).expect("links");
+    let Derived {
+        code,
+        reason,
+        receipt,
+        ..
+    } = derived(&top, &Environ::new());
+    assert_eq!(
+        (code, reason),
+        (2, Some(format!("{} is a symbolic link", pins.display())))
+    );
+    assert_eq!(
+        member(&receipt, &["tool", "provenance"]),
+        &Value::Array(Vec::new())
+    );
+    let Value::Object(inputs) = member(&receipt, &["inputs"]) else {
+        panic!("the inputs are an object");
+    };
+    assert_eq!(inputs.get("pins.txt"), None);
+    fs::remove_file(&pins).expect("removes");
+    fs::copy(&target, &pins).expect("copies");
+    let Derived { code, receipt, .. } = derived(&top, &Environ::new());
+    assert_eq!(code, 0);
+    assert_eq!(
+        member(&receipt, &["tool", "provenance"]),
+        &Value::Array(vec![string("- target")])
+    );
+    assert_eq!(
+        member(&receipt, &["inputs", "pins.txt"]),
+        &string(&hexdigest(b"- target\n"))
+    );
+}
+
+#[test]
+fn a_refused_evidence_name_gets_no_digest_in_the_receipt() {
+    let top = Top::new("rc11-refused-digest");
+    top.evidence_for(&|_, text| text);
+    let identity = top.evidence.join("identity.json");
+    let inside = top.evidence.join("identity-target.json");
+    fs::rename(&identity, &inside).expect("moves");
+    std::os::unix::fs::symlink(&inside, &identity).expect("links");
+    let Derived { code, receipt, .. } = derived(&top, &Environ::new());
+    assert_eq!(code, 2);
+    let Value::Object(inputs) = member(&receipt, &["inputs"]) else {
+        panic!("the inputs are an object");
+    };
+    assert_eq!(inputs.get("identity.json"), None);
+    assert!(inputs.get("identity-target.json").is_none());
+    fs::remove_file(&identity).expect("removes");
+    fs::rename(&inside, &identity).expect("moves");
+    let run = top.evidence.join("herd-L1-both-fences.exit");
+    let outside = top.path.join("exit-elsewhere");
+    fs::rename(&run, &outside).expect("moves");
+    std::os::unix::fs::symlink(&outside, &run).expect("links");
+    let Derived { code, receipt, .. } = derived(&top, &Environ::new());
+    assert_eq!(code, 2);
+    let Value::Object(inputs) = member(&receipt, &["inputs"]) else {
+        panic!("the inputs are an object");
+    };
+    assert_eq!(inputs.get("herd-L1-both-fences.exit"), None);
+    assert!(inputs.get("herd-L1-both-fences.txt").is_some());
+    fs::remove_file(&run).expect("removes");
+    fs::rename(&outside, &run).expect("moves");
+    let Derived { code, receipt, .. } = derived(&top, &Environ::new());
+    assert_eq!(code, 0);
+    let bytes = fs::read(&run).expect("reads");
+    assert_eq!(
+        member(&receipt, &["inputs", "herd-L1-both-fences.exit"]),
+        &string(&hexdigest(&bytes))
+    );
+    // SAFETY: `geteuid` takes no argument, reads no memory of the caller and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o0)).expect("sets");
+        let refused = derive(&top.path, &top.evidence, None, true, &Environ::new());
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o644)).expect("sets");
+        let Derived { code, receipt, .. } = refused.unwrap_or_else(|failure| panic!("{failure}"));
+        assert_eq!(code, 2);
+        let Value::Object(inputs) = member(&receipt, &["inputs"]) else {
+            panic!("the inputs are an object");
+        };
+        assert_eq!(inputs.get("identity.json"), None);
+    }
 }

@@ -241,13 +241,13 @@ pub fn litmus_digests(top: &Path, reads: &mut Reads) -> Result<Object, Error> {
     Ok(digests)
 }
 
-/// `litmus_names` gives the names of the `*.litmus` entries of `directory` in byte order. A failed
-/// `read_dir` of kind `NotFound`, `NotADirectory` or `PermissionDenied` yields an empty list, as
-/// Python's `Path.glob` yields no path there.
+/// `litmus_names` gives the names of the `*.litmus` entries of `directory` in byte order, through
+/// [`listing`].
 ///
 /// # Errors
 ///
-/// `litmus_names` returns [`Error::Os`] for any other failed listing.
+/// `litmus_names` returns [`Error::Os`] for an error of [`listing`], a failed lookup of `directory`
+/// included.
 pub fn litmus_names(directory: &Path) -> Result<Vec<OsString>, Error> {
     let mut names = listing(directory).map_err(Error::Os)?;
     names.retain(|name| name.as_bytes().ends_with(b".litmus"));

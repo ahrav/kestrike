@@ -8,8 +8,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::identity::litmus_names;
-use super::judgment::{Failure, Judged, judge, member_path, member_path_os, read_json};
-use super::reads::{Reads, exists, listing};
+use super::judgment::{Failure, Judged, judge, linked, member_path, member_path_os, read_json};
+use super::reads::{Reads, exists, is_linked, listing};
 use super::{EXPECTED, LITMUS};
 use crate::environ::Environ;
 use crate::genmc::refusal::Code;
@@ -63,7 +63,8 @@ fn string(text: &str) -> Value {
 /// `derive` returns [`Failure::Os`] for a file the judgment or the receipt cannot read, and
 /// [`Failure::Crash`] for a recorded path whose resolution meets a link loop. A
 /// [`Failure::Refused`] sets the report's reason to the refusal's reason, and a
-/// [`Failure::Malformed`] to `malformed evidence: <fault>`.
+/// [`Failure::Malformed`] to `malformed evidence: <fault>`. Where [`judge`] credits and `pins.txt` is a
+/// symbolic link, `derive` gives the tool failure `<path> is a symbolic link`.
 pub fn derive(
     top: &Path,
     evidence: &Path,
@@ -88,6 +89,13 @@ fn derive_reading(
         .and_then(|declared| {
             let declared = expected.insert(declared);
             judge(top, evidence, declared, host, reads)
+        })
+        .and_then(|results| {
+            let pins = member_path(evidence, "pins.txt");
+            match reads.unlinked(&pins) {
+                Err(error) if is_linked(&error) => Err(linked(&pins)),
+                _ => Ok(results),
+            }
         });
     let (code, reason, completion, results) = match judged {
         Ok(results) => (0, None, "completed", results),
@@ -151,9 +159,10 @@ struct Record<'r> {
 }
 
 /// `inputs` gives the digests a receipt binds: `identity.json`, `pins.txt`, `report.json` and each
-/// `herd-*` entry of `evidence` in name order, each where it is a regular file with links followed,
-/// under its name; then the committed files, the declaration and each litmus file under their
-/// repository paths.
+/// `herd-*` entry of `evidence` in name order, under its name, from the bytes `reads` holds for it or
+/// else where it is a regular file with links followed. A name whose [`Reads::unlinked`] call failed,
+/// and a `pins.txt` for which [`pinned`] gives `None`, get no digest. The committed files, the
+/// declaration and each litmus file follow under their repository paths.
 fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Failure> {
     let mut names: Vec<Vec<u8>> = ["identity.json", "pins.txt", "report.json"]
         .into_iter()
@@ -180,7 +189,13 @@ fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Fail
     let mut digests = Object::new();
     for name in names {
         let path = member_path_os(evidence, OsStr::from_bytes(&name));
-        if reads.holds(&path) || crate::genmc::is_file(&path).map_err(Failure::Os)? {
+        let held = if name == b"pins.txt" {
+            pinned(reads, &path)?.is_some()
+        } else {
+            reads.holds(&path)
+                || (!reads.refused(&path) && crate::genmc::is_file(&path).map_err(Failure::Os)?)
+        };
+        if held {
             let digest = digest(reads, &path)?;
             digests.insert(Text::from_os(OsStr::from_bytes(&name)), string(&digest));
         }
@@ -221,9 +236,22 @@ fn digest(reads: &mut Reads, path: &Path) -> Result<String, Failure> {
     reads.digest(path).map_err(Failure::Os)
 }
 
+/// `pinned` reads `pins.txt` at `path` through [`Reads::unlinked`], and gives `None` where the entry is
+/// a symbolic link or is absent.
+///
+/// # Errors
+///
+/// `pinned` returns [`Failure::Os`] for any other failed open or read.
+fn pinned<'r>(reads: &'r mut Reads, path: &Path) -> Result<Option<&'r [u8]>, Failure> {
+    match reads.unlinked(path) {
+        Err(error) if is_linked(&error) || !exists(path).map_err(Failure::Os)? => Ok(None),
+        read => read.map(Some).map_err(Failure::Os),
+    }
+}
+
 /// `receipt` encodes `record` in the receipt verifier's import form. Its provenance is `pins.txt`
-/// decoded with each ill-formed sequence as U+FFFD, stripped and split into lines, and empty where no
-/// entry exists at `evidence/pins.txt`.
+/// decoded with each ill-formed sequence as U+FFFD, stripped and split into lines, and empty where
+/// [`pinned`] gives `None`.
 fn receipt(
     top: &Path,
     evidence: &Path,
@@ -231,13 +259,9 @@ fn receipt(
     record: Record<'_>,
 ) -> Result<Value, Failure> {
     let credited = record.code == 0;
-    let mut inputs = inputs(top, evidence, reads)?;
+    let inputs = inputs(top, evidence, reads)?;
     let pins = member_path(evidence, "pins.txt");
-    let provenance: Vec<Value> = if reads.holds(&pins) || exists(&pins).map_err(Failure::Os)? {
-        let bytes = reads.bytes(&pins).map_err(Failure::Os)?;
-        if inputs.get("pins.txt").is_none() {
-            inputs.insert("pins.txt", string(&crate::python::hexdigest(bytes)));
-        }
+    let provenance: Vec<Value> = if let Some(bytes) = pinned(reads, &pins)? {
         Text::from(String::from_utf8_lossy(bytes).as_ref())
             .strip()
             .splitlines()

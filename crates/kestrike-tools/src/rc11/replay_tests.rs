@@ -205,19 +205,19 @@ impl Places {
     }
 }
 
-/// A path of ASCII letters, digits, `/`, `.`, `_` and `-` reads the same as bytes, inside a JSON
-/// string and inside Python's `repr`, the three places a row holds a placeholder.
+/// A path of ASCII letters, digits, spaces, `/`, `.`, `_` and `-` reads the same as bytes, inside a
+/// JSON string and inside Python's `repr`, the three places a row holds a placeholder.
 ///
 /// # Panics
 ///
 /// `plain` panics if `path` is empty or contains any other byte.
 fn plain(path: &Path) -> &str {
     let text = path.to_str().unwrap_or_default();
-    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte);
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b" /._-".contains(&byte);
     assert!(
         !text.is_empty() && text.bytes().all(plain),
         "the replay needs a temporary directory and a checkout whose paths hold ASCII letters, \
-         digits, '/', '.', '_' and '-' alone, and {} holds another byte",
+         digits, spaces, '/', '.', '_' and '-' alone, and {} holds another byte",
         path.display()
     );
     text
@@ -971,4 +971,11 @@ fn a_removed_written_file_fails_the_replay() {
         Replay::Differs(text) => assert!(text.contains("evidence/receipt.json"), "{text}"),
         other => panic!("a removed file {other:?}"),
     }
+}
+
+#[test]
+fn a_path_with_a_space_is_plain() {
+    assert_eq!(plain(Path::new("/scratch dir/top")), "/scratch dir/top");
+    let quoted = std::panic::catch_unwind(|| plain(Path::new("/scratch'dir/top")).len());
+    assert!(quoted.is_err(), "a quote is outside the alphabet");
 }
