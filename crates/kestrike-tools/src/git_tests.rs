@@ -1612,3 +1612,80 @@ mod drain {
         assert_eq!(&byte, b"x");
     }
 }
+
+#[test]
+fn collected_reads_both_streams_past_a_pipe_s_capacity_and_reaps_the_child() {
+    let child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2; exit 3",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = crate::git::collected(child).unwrap();
+    assert_eq!(
+        (
+            output.status.code(),
+            output.stdout.len(),
+            output.stderr.len()
+        ),
+        (Some(3), 200_000, 200_000)
+    );
+}
+
+#[test]
+fn collected_drops_a_piped_standard_input_so_a_reader_of_it_ends() {
+    let child = Command::new("/bin/cat")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = crate::git::collected(child).unwrap();
+    assert_eq!(
+        (
+            output.status.code(),
+            output.stdout.len(),
+            output.stderr.len()
+        ),
+        (Some(0), 0, 0)
+    );
+}
+
+#[test]
+fn collected_refuses_a_child_whose_standard_error_is_not_piped() {
+    let child = Command::new("/bin/true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let refused = crate::git::collected(child).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_failed_pipe_read_kills_the_child_and_returns_the_read_s_error() {
+    let mut child = Command::new("/bin/sleep")
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let directory = std::fs::File::open("/").unwrap();
+    let started = std::time::Instant::now();
+    let read = crate::git::drained_pipes([directory.try_clone().unwrap(), directory]);
+    assert_eq!(
+        read.unwrap_err().raw_os_error(),
+        Some(libc::EISDIR),
+        "a directory's read fails with EISDIR"
+    );
+    child.kill().unwrap();
+    assert!(std::os::unix::process::ExitStatusExt::signal(&child.wait().unwrap()).is_some());
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
