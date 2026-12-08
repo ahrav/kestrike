@@ -763,7 +763,16 @@ fn each_lane_architecture_lists_every_required_control() {
                 reason(&report)
             );
             let controls = listed_names(required, &["tests"]);
-            if let Some(control) = names.iter().find(|name| controls.contains(name)) {
+            let control = names
+                .iter()
+                .find(|name| controls.contains(name))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "a listing of {} on {arch} holds no required control",
+                        root.target
+                    )
+                });
+            {
                 let renamed: Vec<String> = names
                     .iter()
                     .map(|name| {
@@ -1048,7 +1057,11 @@ fn a_required_module_is_listed_by_a_test_its_sources_compile_on_the_architecture
             &[module],
         );
         let found = lane_listing(WITNESS_ROOT, directory, &declared, "aarch64").expect_err(module);
-        let (Fault::Value(words) | Fault::Lookup(words)) = &found;
+        let words = match (&found, module) {
+            (Fault::Lookup(words), "absent") => words,
+            (Fault::Value(words), "included" | "void") => words,
+            (other, _) => panic!("{module}: another kind of fault: {other:?}"),
+        };
         assert!(words.contains(fault), "{module}: {words}");
     }
     let ignored = ["hollow::only_x86".to_owned(), "mixed::plain".to_owned()];

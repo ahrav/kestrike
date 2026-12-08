@@ -140,3 +140,32 @@ fn samples_of_a_lane_that_is_no_test_lane_names_the_option() {
         "select-tests: --lane needs a test lane; 'nowhere' is not one\n"
     );
 }
+
+#[test]
+fn the_checkout_s_qemu_and_sweep_entries_hold_the_guest_case_and_the_weak_memory_kernels() {
+    let inventory = declared();
+    let qemu = super::at(&inventory, &["qemu"]).expect("the qemu entry");
+    assert_eq!(
+        (
+            super::at(qemu, &["crate"]).and_then(super::string),
+            super::at(qemu, &["target"]).and_then(super::string),
+        ),
+        (Some("kestrike".to_owned()), Some("kestrike".to_owned()))
+    );
+    assert_eq!(super::names(qemu, &["tests"]), [crate::guest_binder::TEST]);
+    let ignored = super::names(&inventory, &["ordinary", "kestrike", "ignored", "kestrike"]);
+    assert!(ignored.iter().any(|name| name == crate::guest_binder::TEST));
+    let sweep = super::at(&inventory, &["miri_sweep"]).expect("the sweep entry");
+    assert_eq!(
+        super::at(sweep, &["seeds"]).map(crate::json::line),
+        Some("64".to_owned())
+    );
+    let kernels = super::names(sweep, &["tests"]);
+    assert_eq!(kernels.len(), 3, "{kernels:?}");
+    assert!(
+        kernels
+            .iter()
+            .all(|kernel| kernel.starts_with("storage::weak_memory_tests::miri_weak_memory_")),
+        "{kernels:?}"
+    );
+}
