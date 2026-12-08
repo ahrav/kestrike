@@ -101,8 +101,18 @@ pub fn identity(
     let mut text = json::indented(&record).expect("an identity record holds no float");
     text.push('\n');
     write(&written, &text)?;
-    let pinned = pins(&version, &binary, &Text::from_os(libdir), &closure)?;
-    write(&pure(evidence.as_bytes(), b"pins.txt"), &pinned)?;
+    let pinned_path = pure(evidence.as_bytes(), b"pins.txt");
+    let pinned = match pins(&version, &binary, &Text::from_os(libdir), &closure) {
+        Ok(pinned) => pinned,
+        Err(error) => {
+            let held = std::fs::symlink_metadata(&pinned_path);
+            if held.is_ok_and(|status| !status.file_type().is_file()) {
+                write(&pinned_path, "")?;
+            }
+            return Err(error);
+        }
+    };
+    write(&pinned_path, &pinned)?;
     let mut line = Object::new();
     line.insert(
         "identity",

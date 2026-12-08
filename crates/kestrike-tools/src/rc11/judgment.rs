@@ -17,7 +17,7 @@ use regex::Regex;
 
 use super::LITMUS;
 use super::identity::{check_identity, litmus_digests};
-use super::reads::{Reads, exists, listing};
+use super::reads::{Reads, exists, is_linked, listing};
 use super::relation::relation_defects;
 use crate::genmc::refusal::{
     Code, Error, INTERRUPTED, Refusal, lines, member, openable, parse_json, single, strings, texts,
@@ -406,17 +406,18 @@ pub fn judge(
         )));
     }
     let identity = member_path(evidence, "identity.json");
-    unlinked(&identity)?;
-    let record = read_json(reads, &identity)?;
+    let record = match reads.unlinked(&identity) {
+        Err(error) if is_linked(&error) => {
+            return Err(linked(&identity));
+        }
+        _ => read_json(reads, &identity)?,
+    };
     check_identity(expected, &record, &mut || litmus_digests(top, reads))?;
     let Value::Object(tests) = member(expected, "tests")? else {
         unreachable!("relation_defects refuses tests that are no object");
     };
     let mut outputs: BTreeSet<Text> = BTreeSet::new();
     for name in listing(evidence).map_err(Failure::Os)? {
-        if name.as_encoded_bytes().starts_with(b"herd-") {
-            unlinked(&member_path(evidence, &name.to_string_lossy()))?;
-        }
         let name = name.as_encoded_bytes();
         if let Some(stem) = name
             .strip_prefix(b"herd-")
@@ -473,22 +474,29 @@ pub fn judge(
 }
 
 fn read_bytes<'r>(reads: &'r mut Reads, path: &Path) -> Result<&'r [u8], Failure> {
-    reads.bytes(path).map_err(Failure::Os)
+    reads.unlinked(path).map_err(|error| {
+        if is_linked(&error) {
+            linked(path)
+        } else {
+            Failure::Os(error)
+        }
+    })
 }
 
 pub(super) fn member_path(directory: &Path, name: &str) -> std::path::PathBuf {
+    member_path_os(directory, std::ffi::OsStr::new(name))
+}
+
+pub(super) fn member_path_os(directory: &Path, name: &std::ffi::OsStr) -> std::path::PathBuf {
     let joined = pure_os(&join(directory.as_os_str().as_bytes(), name.as_bytes()));
     std::path::PathBuf::from(std::ffi::OsString::from_vec(joined))
 }
 
-fn unlinked(path: &Path) -> Result<(), Failure> {
-    match std::fs::symlink_metadata(path) {
-        Ok(status) if status.file_type().is_symlink() => Err(tool_failure(format!(
-            "{} is a symbolic link",
-            Text::from_os(path.as_os_str())
-        ))),
-        _ => Ok(()),
-    }
+fn linked(path: &Path) -> Failure {
+    tool_failure(format!(
+        "{} is a symbolic link",
+        Text::from_os(path.as_os_str())
+    ))
 }
 
 fn exit_code(bytes: &[u8]) -> Result<Integer, String> {

@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::identity::litmus_names;
-use super::judgment::{Failure, Judged, judge, member_path, read_json};
+use super::judgment::{Failure, Judged, judge, member_path, member_path_os, read_json};
 use super::reads::{Reads, exists, listing};
 use super::{EXPECTED, LITMUS};
 use crate::environ::Environ;
@@ -179,16 +179,27 @@ fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Fail
     names.extend(runs);
     let mut digests = Object::new();
     for name in names {
-        let path = member_path(evidence, &String::from_utf8_lossy(&name));
+        let path = member_path_os(evidence, OsStr::from_bytes(&name));
         if reads.holds(&path) || crate::genmc::is_file(&path).map_err(Failure::Os)? {
             let digest = digest(reads, &path)?;
             digests.insert(Text::from_os(OsStr::from_bytes(&name)), string(&digest));
         }
     }
-    let litmus: Vec<Vec<u8>> = litmus_names(&top.join(LITMUS))?
+    let directory = top.join(LITMUS);
+    let mut litmus: Vec<Vec<u8>> = litmus_names(&directory)?
         .into_iter()
         .map(|name| name.as_bytes().to_vec())
         .collect();
+    litmus.extend(
+        reads
+            .held()
+            .filter(|path| path.parent() == Some(directory.as_path()))
+            .filter_map(|path| path.file_name())
+            .map(|name| name.as_bytes().to_vec())
+            .filter(|name| name.ends_with(b".litmus")),
+    );
+    litmus.sort();
+    litmus.dedup();
     let mut committed: Vec<Vec<u8>> = COMMITTED
         .into_iter()
         .chain([EXPECTED])
@@ -220,10 +231,13 @@ fn receipt(
     record: Record<'_>,
 ) -> Result<Value, Failure> {
     let credited = record.code == 0;
-    let inputs = inputs(top, evidence, reads)?;
+    let mut inputs = inputs(top, evidence, reads)?;
     let pins = member_path(evidence, "pins.txt");
     let provenance: Vec<Value> = if reads.holds(&pins) || exists(&pins).map_err(Failure::Os)? {
         let bytes = reads.bytes(&pins).map_err(Failure::Os)?;
+        if inputs.get("pins.txt").is_none() {
+            inputs.insert("pins.txt", string(&crate::python::hexdigest(bytes)));
+        }
         Text::from(String::from_utf8_lossy(bytes).as_ref())
             .strip()
             .splitlines()

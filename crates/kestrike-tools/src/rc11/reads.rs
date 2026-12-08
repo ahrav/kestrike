@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::plants::files::strerror;
@@ -52,6 +53,33 @@ impl Reads {
 
     pub fn held(&self) -> impl Iterator<Item = &Path> {
         self.files.keys().map(PathBuf::as_path)
+    }
+
+    /// `unlinked` returns cached bytes for `path`. On a cache miss it opens `path` with `O_NOFOLLOW`
+    /// and caches the bytes after a successful read; `O_NOFOLLOW` applies to the final component.
+    ///
+    /// # Errors
+    ///
+    /// On a cache miss `unlinked` formats open and read errors with [`os_words`]. Where the final
+    /// component is a symbolic link, the open fails with `ELOOP`.
+    pub fn unlinked(&mut self, path: &Path) -> io::Result<&[u8]> {
+        if !self.files.contains_key(path) {
+            let mut bytes = Vec::new();
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)
+                .and_then(|mut file| file.read_to_end(&mut bytes))
+                .map_err(|error| {
+                    if error.raw_os_error() == Some(libc::ELOOP) {
+                        io::Error::other(Linked)
+                    } else {
+                        os_words(&error, path)
+                    }
+                })?;
+            self.files.insert(path.to_path_buf(), bytes);
+        }
+        Ok(&self.files[path])
     }
 }
 
@@ -107,7 +135,7 @@ pub fn listing(directory: &Path) -> io::Result<Vec<OsString>> {
                 io::ErrorKind::NotFound
                     | io::ErrorKind::NotADirectory
                     | io::ErrorKind::PermissionDenied
-            ) =>
+            ) || error.raw_os_error() == Some(libc::ELOOP) =>
         {
             return Ok(Vec::new());
         }
@@ -123,4 +151,19 @@ pub fn listing(directory: &Path) -> io::Result<Vec<OsString>> {
     }
     names.sort();
     Ok(names)
+}
+
+#[derive(Debug)]
+pub struct Linked;
+
+impl std::fmt::Display for Linked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a symbolic link")
+    }
+}
+
+impl std::error::Error for Linked {}
+
+pub fn is_linked(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Linked>())
 }

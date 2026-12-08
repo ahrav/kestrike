@@ -1,5 +1,6 @@
-//! One library entry serves the rc11 judge's commands `options`, `identity` and `judge`. [`command`]
-//! parses its arguments before any file read. A help request writes its help text and returns 0.
+//! One library entry serves the rc11 judge's commands `options`, `identity`, `judge` and `derive`.
+//! [`command`] parses its arguments before any file read. A help request writes its help text and
+//! returns 0.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};

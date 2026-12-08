@@ -1,5 +1,5 @@
-//! On Linux, [`run`] serves the rc11 judge's commands `options`, `identity` and `judge`; on another
-//! host it refuses the run with exit 2.
+//! On Linux, [`run`] catches SIGXFSZ and then serves the rc11 judge's commands through
+//! [`crate::rc11::command::run`]; on other hosts [`run`] returns 2.
 
 pub const NAME: &str = "judge-rc11";
 
