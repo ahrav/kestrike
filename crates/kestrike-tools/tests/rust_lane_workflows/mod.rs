@@ -609,7 +609,10 @@ fn controller_process_cases(controller: &str) {
     let (ahead, tail) = controller
         .split_once("\n      - name: FIS controller process cases\n")
         .expect("the FIS controller job has a process-cases step");
-    assert_in("bash scripts/rust-lane.sh toolchains", ahead);
+    let (before_toolchains, _) = ahead
+        .split_once("bash scripts/rust-lane.sh toolchains")
+        .expect("the toolchains step precedes the FIS process cases");
+    assert_not_in(FIS_PROCESS_COMMAND, before_toolchains);
     let step = before(tail, "\n      - ");
     let block = step
         .strip_prefix("        run: |\n")
@@ -620,7 +623,7 @@ fn controller_process_cases(controller: &str) {
         .expect("the process-cases step has a literal run block");
     let first = block
         .lines()
-        .find(|line| !line.trim().is_empty())
+        .find(|line| !line.trim_matches(' ').is_empty())
         .expect("the literal block has commands");
     let indentation = first.len() - first.trim_start_matches(' ').len();
     assert!(
@@ -628,34 +631,24 @@ fn controller_process_cases(controller: &str) {
         "run block contents indent deeper than the run key"
     );
     let prefix = &first[..indentation];
-    let block_len: usize = block
-        .split_inclusive('\n')
-        .take_while(|line| line.trim().is_empty() || line.starts_with(prefix))
-        .map(str::len)
-        .sum();
-    let block = &block[..block_len];
-    assert_in(FIS_PROCESS_COMMAND, block);
-    #[cfg(target_os = "linux")]
-    run_controller_cases(block, prefix);
-}
-
-#[cfg(target_os = "linux")]
-fn run_controller_cases(block: &str, prefix: &str) {
-    use crate::restart::executable;
-    use crate::rust_lane::{Lane, led_by};
-    use std::{fs, os::unix::fs::DirBuilderExt, time::Duration};
     let script = block
         .lines()
-        .map(|line| {
-            if line.trim().is_empty() {
-                ""
-            } else {
-                line.strip_prefix(prefix)
-                    .expect("the literal block keeps its indentation")
-            }
+        .map_while(|line| {
+            line.strip_prefix(prefix)
+                .or_else(|| line.trim_matches(' ').is_empty().then_some(""))
         })
         .collect::<Vec<_>>()
         .join("\n");
+    assert_in(FIS_PROCESS_COMMAND, &script);
+    #[cfg(target_os = "linux")]
+    run_controller_cases(&script);
+}
+
+#[cfg(target_os = "linux")]
+fn run_controller_cases(script: &str) {
+    use crate::restart::executable;
+    use crate::rust_lane::{Lane, led_by};
+    use std::{fs, os::unix::fs::DirBuilderExt, time::Duration};
     for (passed, status, want, keep_log) in [
         (0, 0, 1, false),
         (48, 0, 0, false),
@@ -680,7 +673,7 @@ fn run_controller_cases(block: &str, prefix: &str) {
             assert_ne!(kept, script, "the step installs its log removal trap");
             kept.as_str()
         } else {
-            &script
+            script
         };
         let mut shell = lane.command("bash");
         shell

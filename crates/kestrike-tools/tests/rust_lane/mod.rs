@@ -31,7 +31,6 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -273,7 +272,17 @@ impl Lane {
         );
     }
 
-    pub(crate) fn remaining_processes(&self, limit: Duration) -> Vec<libc::pid_t> {
+    #[track_caller]
+    pub(crate) fn assert_no_remaining_processes(&self, limit: Duration, step: &str) {
+        let found = self.remaining_processes(limit);
+        assert!(
+            found.is_empty(),
+            "{step} left processes: {}",
+            described(&found)
+        );
+    }
+
+    fn remaining_processes(&self, limit: Duration) -> Vec<libc::pid_t> {
         let scan = || scanned(self.marker()).expect("/proc lists the step's processes");
         let begun = Instant::now();
         while !scan().is_empty() && begun.elapsed() < limit {
@@ -388,9 +397,7 @@ pub(crate) fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
     )
 }
 
-/// The first PID in `pids` marks the start of a long command and triggers SIGINT to the workflow step.
-pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
-    const HANG: Duration = Duration::from_secs(120);
+pub(crate) fn workflow_step(lane: &Lane, job: &str) -> Command {
     let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)));
     let script = lane.path("step.sh");
     File::create_new(&script)
@@ -401,17 +408,21 @@ pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
         .args(["--noprofile", "--norc", "-eo", "pipefail"])
         .arg(&script)
         .current_dir(top())
-        .env("MODULE", "credit_model")
         .env("RUNNER_TEMP", lane.path("tmp"));
-    // SAFETY: `signal` is async-signal-safe and changes only the calling child's disposition.
-    unsafe {
-        shell.pre_exec(|| {
-            if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    shell
+}
+
+/// The first PID in `pids` marks the start of a long command and triggers SIGINT to the workflow step.
+pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
+    const HANG: Duration = Duration::from_secs(120);
+    let mut shell = workflow_step(lane, job);
+    shell
+        .env("MODULE", "credit_model")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    // Bash preserves inherited SIG_IGN dispositions.
+    crate::chaos_receipt_replay::defaulted(&mut shell, &[libc::SIGINT, libc::SIGTERM]);
     let step = lane.start(shell);
     let begun = Instant::now();
     while pid_record(lane, "pids").as_ref().is_none_or(Vec::is_empty) {
@@ -442,7 +453,7 @@ pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
         missing.is_empty(),
         "{job} sent no TERM to its long commands {missing:?}"
     );
-    assert_eq!(lane.remaining_processes(HANG), [], "{job} left processes");
+    lane.assert_no_remaining_processes(HANG, job);
     let (status, stdout, stderr) = step.wait(HANG);
     assert_eq!(status.code(), Some(143), "{job}: {stdout}\n{stderr}");
     assert_eq!(lane.read("evidence/exit.txt"), "143\n", "{job}");

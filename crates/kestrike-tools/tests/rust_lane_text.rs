@@ -1060,6 +1060,11 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     );
     assert!(lane.contains("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n"));
     assert!(bounded(&compiled(r"deadline \d+s "), lane).is_empty());
+    assert_eq!(
+        bounded(&compiled(r"deadline \d+m "), lane).len(),
+        named.len() + 1,
+        "workspace minute deadlines belong to a named step or the listing template"
+    );
     let mut seconds = Vec::new();
     for name in ["unheld_case", "suite_hold"] {
         let helper = function(&script, name);

@@ -22,15 +22,15 @@
 
 mod trace;
 
-use std::fs::File;
-use std::io::{self, Write};
+use std::io;
+
+use crate::chaos_receipt_replay::defaulted;
 use std::path::Path;
 
 use crate::pre_push_checks::push::{signal, top};
 use crate::process_support::Pinned;
 use crate::restart::executable;
-use crate::rust_lane::{Lane, pid_record};
-use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
+use crate::rust_lane::{Lane, pid_record, workflow_step};
 
 use trace::{HANG, Step, Stop, positive, stop_as_the_shell_s_wait_takes_the_timer_s_exit, tracer};
 
@@ -97,6 +97,7 @@ fn a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lan
     let script = Path::new("scripts/rust-lane.sh");
     let mut command = lane.lane(top(), script, &["miri"]);
     command.env("RUNNER_TEMP", lane.path("tmp"));
+    defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM]);
     let mut step = Step::started(command);
     let to_the_timer = |timer: &Pinned| match timer.signal(libc::SIGTERM) {
         Ok(true) => Ok(()),
@@ -114,11 +115,7 @@ fn a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lan
             .contains(&command),
         "the stop handler sent the command no TERM"
     );
-    assert_eq!(
-        lane.remaining_processes(HANG),
-        [],
-        "a process of the stopped lane remains"
-    );
+    lane.assert_no_remaining_processes(HANG, "stopped lane");
     assert!(sysroot_inside(&lane), "the lane made its sysroot elsewhere");
 }
 
@@ -135,17 +132,8 @@ fn a_stop_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_ends_the_lan
 fn a_step_s_limit_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_leaves_no_command_behind_the_step()
  {
     let lane = Lane::new();
-    let script = lane.path("step.sh");
-    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)));
-    File::create_new(&script)
-        .and_then(|mut file| writeln!(file, "{}", commands.get("miri")))
-        .unwrap_or_else(|error| panic!("{}: {error}", script.display()));
-    let mut shell = lane.command("bash");
-    shell
-        .args(["--noprofile", "--norc", "-eo", "pipefail"])
-        .arg(&script)
-        .current_dir(top())
-        .env("RUNNER_TEMP", lane.path("tmp"));
+    let mut shell = workflow_step(&lane, "miri");
+    defaulted(&mut shell, &[libc::SIGINT, libc::SIGTERM]);
     let mut step = Step::started(shell);
     let limited = positive(step.id());
     let at_the_limit = |_: &Pinned| {
@@ -156,11 +144,7 @@ fn a_step_s_limit_that_reaches_the_shell_as_its_wait_takes_the_timer_s_exit_leav
         return;
     };
     let status = step.ended_within(HANG).expect("the step did not end");
-    assert_eq!(
-        lane.remaining_processes(HANG),
-        [],
-        "a process of the step outlived it"
-    );
+    lane.assert_no_remaining_processes(HANG, "timed-out step");
     assert!(
         pid_record(&lane, "pids.stopped")
             .unwrap_or_default()
