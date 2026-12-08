@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::unix::fs::symlink;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::super::evidence_support::{Run, object, told, value};
@@ -10,6 +10,7 @@ use super::super::{INCOMPLETE, INVALID};
 use super::Evidence;
 use crate::json::{Text, Value};
 use crate::paths::pure_os;
+use crate::paths::tests::in_directory;
 use crate::python::hexdigest;
 
 const NO_RECORD: &str = "the run wrote no run.json, so it stopped before campaign started";
@@ -51,10 +52,35 @@ fn the_run_s_name_is_the_last_name_of_the_normalized_path() {
     assert_eq!(*evidence.run(), object(r#"{"k": 1}"#));
     assert!(Rc::ptr_eq(&evidence.run, &evidence.objects["run.json"]));
     assert!(evidence.problem().is_none());
-    fs::create_dir(run.directory().join("sub")).expect("a directory");
-    let folded = Evidence::open(&run.directory().join("sub").join("..")).expect("it opens");
-    assert_eq!(*folded.name(), "r-one");
-    assert!(folded.problem().is_some());
+    let far = run.beside("far");
+    fs::create_dir_all(far.join("deep")).expect("two directories");
+    fs::write(far.join("run.json"), br#"{"from": "far"}"#).expect("a record");
+    symlink(far.join("deep"), run.directory().join("hop")).expect("a link");
+    let through = Evidence::open(&run.directory().join("hop").join("..")).expect("it opens");
+    assert_eq!(*through.name(), "r-one");
+    assert_eq!(*through.run(), object(r#"{"from": "far"}"#));
+}
+
+#[test]
+fn an_absolute_path_opens_under_a_working_directory_that_left() {
+    let run = Run::new("r-one");
+    run.write("run.json", br#"{"k": 1}"#);
+    let inside = in_directory(&run.directory(), || {
+        Evidence::open(Path::new(".")).map(|evidence| evidence.name().to_string())
+    });
+    assert_eq!(inside, Ok("r-one".to_owned()));
+    let gone = run.beside("gone");
+    fs::create_dir(&gone).expect("a directory");
+    let (absolute, relative) = in_directory(&gone, || {
+        fs::remove_dir(&gone).expect("the working directory leaves");
+        let absolute = Evidence::open(&run.directory()).map(|evidence| evidence.run().clone());
+        (absolute, Evidence::open(Path::new("r-one")).map(drop))
+    });
+    assert_eq!(absolute, Ok(object(r#"{"k": 1}"#)));
+    let (code, detail) = told(&relative.expect_err("no working directory"));
+    assert_eq!(code, INVALID);
+    let head = "judge fault: the working directory does not resolve: ";
+    assert!(detail.starts_with(head), "{detail}");
 }
 
 #[test]
@@ -424,8 +450,10 @@ fn judged_as_restores_the_view_of_its_caller_behind_a_nested_call_and_an_unwind(
     let seen = evidence.judged_as(control.clone(), Some(outer.clone()), |held| {
         let kept = held.judged_as(record.clone(), None, |held| (held.live(), held.status()));
         let between = (held.live(), held.status());
-        let given = held.judged_as(record.clone(), Some(inner.clone()), |held| held.status());
-        [kept, between, (true, given), (held.live(), held.status())]
+        let given = held.judged_as(record.clone(), Some(inner.clone()), |held| {
+            (held.live(), held.status())
+        });
+        [kept, between, given, (held.live(), held.status())]
     });
     let (outer, inner) = (Ok(outer), Ok(inner));
     let expected = [
