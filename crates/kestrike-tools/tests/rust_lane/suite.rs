@@ -94,8 +94,8 @@ pub(crate) fn first<'t>(pattern: &str, text: &'t str) -> regex::Captures<'t> {
         .unwrap_or_else(|| panic!("{pattern:?} matched nothing"))
 }
 
-/// One act of the later test binary, which [`later`] reports by the attempt's name. Each act that
-/// writes a file writes [`PLANTED_ROW`].
+/// One act of the later test binary, which [`later`] reports by the attempt's name.
+/// `WriteUnder` and `CreateUnder` write [`PLANTED_ROW`].
 #[derive(Clone, Debug)]
 pub(crate) enum Act {
     Pass,
@@ -259,7 +259,7 @@ fn done(act: &Act) -> Result<(), Failed> {
             File::create(mark)?;
             let begun = Instant::now();
             while !go.exists() {
-                if begun.elapsed() > Duration::from_secs(10) {
+                if begun.elapsed() > Duration::from_secs(60) {
                     return Err(io::Error::from_raw_os_error(libc::ENOENT).into());
                 }
                 std::thread::sleep(LOOK);
@@ -277,7 +277,7 @@ fn done(act: &Act) -> Result<(), Failed> {
         }
         Act::MakeDirs(name, below, mode) => {
             let path = PathBuf::from(variable(name)?).join(below);
-            made_as_python_does(path.to_str().expect("the path is UTF-8"), *mode)?;
+            made_with_parents(path.to_str().expect("the path is UTF-8"), *mode)?;
         }
     }
     Ok(())
@@ -346,16 +346,16 @@ fn split(path: &str) -> (&str, &str) {
     (head, tail)
 }
 
-/// `made_as_python_does` makes each missing directory above `path` at 0o777 and then `path` at
+/// `made_with_parents` makes each missing directory above `path` at 0o777 and then `path` at
 /// `mode`. A head whose `stat` fails is made first, `EEXIST` there passes, and a tail of `.` ends
 /// the call; the make of `path` itself fails on every error, `EEXIST` among them.
-fn made_as_python_does(path: &str, mode: u32) -> io::Result<()> {
+fn made_with_parents(path: &str, mode: u32) -> io::Result<()> {
     let (mut head, mut tail) = split(path);
     if tail.is_empty() {
         (head, tail) = split(head);
     }
     if !head.is_empty() && !tail.is_empty() && fs::metadata(head).is_err() {
-        match made_as_python_does(head, 0o777) {
+        match made_with_parents(head, 0o777) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             _ => {}
         }
@@ -568,8 +568,6 @@ impl Arranged {
         self
     }
 
-    /// `filled` starts the lines in sixteen Landlock domains, the most the kernel stacks, so the
-    /// kernel refuses the domain of the peak runner's hold.
     pub(crate) fn filled(mut self) -> Self {
         self.filled = true;
         self
@@ -583,7 +581,7 @@ pub(crate) struct Ended {
     pub(crate) stderr: String,
 }
 
-const RUSTC: &str =
+pub(crate) const RUSTC: &str =
     "#!/usr/bin/env bash\necho \"rustc 1.99.0\"\necho \"host: aarch64-unknown-linux-gnu\"\n";
 
 /// The Cargo stand-in runs binaries from `$DEPS` with `$MEMBER` as their working directory. With
@@ -603,7 +601,8 @@ start() {
 }
 for word; do
   [ "$word" = --lib ] || continue
-  while [ "$1" != -- ]; do shift; done
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+  [ "$#" -gt 0 ] || exit 97
   shift
   start kestrike-0123abcd "$@"
   exit
@@ -620,6 +619,7 @@ fn wrapper(place: &Path, role: &str) -> String {
     format!(
         "#!/bin/sh\n{PLACE}={}\nexport {PLACE}\n{}: > \"${{{PLACE}}}/words.$$\" || exit 125\n\
          for word do printf '%s\\0' \"$word\" >> \"${{{PLACE}}}/words.$$\" || exit 125; done\n\
+         {{ true >&3; }} 2>/dev/null && exit 125\n\
          exec {} --exact {case} --nocapture 3>&1 >/dev/null\n",
         shell_word(place),
         shell_token(PLACE),
@@ -646,8 +646,8 @@ pub(crate) fn landlock_refusal() -> Option<String> {
     (abi < 3).then(|| format!("Landlock ABI {abi} handles no truncation"))
 }
 
-/// Before `exec`, `command`'s child enters sixteen Landlock domains, each of which forbids only
-/// block device creation.
+/// Before `exec`, `command`'s child adds Landlock domains, each of which forbids only block device
+/// creation, and stops after sixteen or where `landlock_restrict_self` returns `E2BIG`.
 fn filling(command: &mut Command) {
     // SAFETY: between fork and exec the closure makes `prctl`, `syscall` and `close` calls, each
     // async-signal-safe, on integers and on `handled`, a value the closure owns for each call.
@@ -668,22 +668,23 @@ fn filling(command: &mut Command) {
                     return Err(io::Error::last_os_error());
                 }
                 let ruleset = ruleset as libc::c_int;
-                if libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
+                let restricted = libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32);
+                let refused = io::Error::last_os_error();
                 libc::close(ruleset);
+                if restricted != 0 {
+                    return match refused.raw_os_error() {
+                        Some(libc::E2BIG) => Ok(()),
+                        _ => Err(refused),
+                    };
+                }
             }
             Ok(())
         });
     }
 }
 
-fn made(path: &Path) {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+pub(crate) fn made(path: &Path) {
+    crate::pre_push_checks::push::directory(path, 0o700);
 }
 
 fn written(path: &Path, text: &str) {
@@ -776,10 +777,9 @@ impl Suite {
             ],
         );
         let case = first(r"(?m)^MOUNT_CASE=\S+$", &script)[0].to_owned();
-        let pid = shell_word(&self.base.join("lane.pid"));
         let read = shell_word(&self.base.join("read.txt"));
         format!(
-            "set -Eeuo pipefail\necho \"$$\" > {pid}\nmkdir -p \"$EVIDENCE\"\n\
+            "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n\
              STABLE_CARGO=(cargo \"+$STABLE\")\nLIBRARY_PEAK_MIB={bound}\n\
              UNIT_TEST_PROCESSES=({LIBRARY_PROCESS})\n{case}\n\
              CHILD= TIMER= STARTING= record=/deps/kestrike-0123abcd.d\n{cut}trap on_signal TERM INT\n\
@@ -993,10 +993,7 @@ pub(crate) fn assert_the_lane_judged_the_runner_s_rows(
     attempts: &[(&str, Act)],
     accounts: &str,
 ) -> bool {
-    if let Some(refusal) = landlock_refusal() {
-        println!(
-            "skipped: this host's kernel offers no Landlock domain that holds a directory: {refusal}"
-        );
+    if !held_domain() {
         return false;
     }
     let ended = suite.run(&Arranged::new(attempts));
@@ -1011,9 +1008,8 @@ pub(crate) fn assert_the_lane_judged_the_runner_s_rows(
         behind_the_unheld_step(&ended),
     );
     let rows = rows(suite);
-    let ends: Vec<_> = rows.iter().map(|row| row[..2].to_vec()).collect();
     assert_eq!(
-        ends,
+        suite.ends(),
         [
             ["kestrike-0123abcd", "exit 0"],
             ["sim_worker-4567", "exit 0"]
@@ -1051,5 +1047,44 @@ pub(crate) fn await_untracked(lane: &Lane, left: usize) {
         && begun.elapsed() < LINES
     {
         std::thread::sleep(LOOK);
+    }
+}
+
+pub(crate) fn held_domain() -> bool {
+    let Some(refusal) = landlock_refusal() else {
+        return true;
+    };
+    println!(
+        "skipped: this host's kernel offers no Landlock domain that holds a directory: {refusal}"
+    );
+    false
+}
+
+pub(crate) fn absent(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    match fs::symlink_metadata(path) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
+pub(crate) fn text_of(path: impl AsRef<Path>) -> Option<String> {
+    let path = path.as_ref();
+    match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
+impl Suite {
+    pub(crate) fn evidence_text(&self, name: &str) -> String {
+        self.read(&format!("checkout/evidence/{name}"))
+    }
+
+    /// `ends` gives each row of the peak record as the binary's name and its exit or signal.
+    pub(crate) fn ends(&self) -> Vec<Vec<String>> {
+        rows(self).iter().map(|row| row[..2].to_vec()).collect()
     }
 }

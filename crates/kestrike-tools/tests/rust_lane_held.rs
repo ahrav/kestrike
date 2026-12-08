@@ -4,9 +4,10 @@ use std::fs;
 
 use crate::pre_push_checks::push::top;
 use crate::rust_lane::suite::{
-    Act, Arranged, EARLIER, LISTINGS, PLANTED_ROW, Suite,
+    Act, Arranged, EARLIER, LISTINGS, PLANTED_ROW, Suite, absent,
     assert_the_case_that_mounts_ran_ahead_of_the_suite, assert_the_lane_judged_the_runner_s_rows,
-    behind_the_unheld_step, body, first, held_line, landlock_refusal, mount_case, rows, script,
+    behind_the_unheld_step, body, first, held_domain, held_line, landlock_refusal, mount_case,
+    rows, script, text_of,
 };
 
 /// The hold forbids a mount, so the lane runs the case that mounts outside the hold, ahead of the
@@ -70,11 +71,11 @@ fn the_workspace_suite_runs_unheld_where_the_kernel_refuses_a_landlock_domain() 
         "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of 32 MiB\n",
     );
     assert!(
-        fs::symlink_metadata(suite.base().join(".tmp")).is_err(),
+        absent(suite.base().join(".tmp")),
         "an unheld lane makes no .tmp in the home directory"
     );
     assert!(
-        fs::symlink_metadata(suite.checkout().join("target")).is_err(),
+        absent(suite.checkout().join("target")),
         "an unheld lane makes no target in the checkout"
     );
 }
@@ -84,10 +85,7 @@ fn the_workspace_suite_runs_unheld_where_the_kernel_refuses_a_landlock_domain() 
 /// inside a bound of 128, and the record the runner's two rows.
 #[test]
 fn a_held_lane_whose_library_stays_inside_its_bound_ends_green_on_the_runner_s_figure() {
-    if let Some(refusal) = landlock_refusal() {
-        println!(
-            "skipped: this host's kernel offers no Landlock domain that holds a directory: {refusal}"
-        );
+    if !held_domain() {
         return;
     }
     let suite = Suite::new();
@@ -101,9 +99,8 @@ fn a_held_lane_whose_library_stays_inside_its_bound_ends_green_on_the_runner_s_f
         (Some(0), "", "")
     );
     let rows = rows(&suite);
-    let ends: Vec<_> = rows.iter().map(|row| row[..2].to_vec()).collect();
     assert_eq!(
-        ends,
+        suite.ends(),
         [
             ["kestrike-0123abcd", "exit 0"],
             ["sim_worker-4567", "exit 0"]
@@ -142,7 +139,7 @@ fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood
         ("LINKS", "pins.txt", Some("pins.txt as its step left it\n")),
     ];
     let evidence = suite.evidence();
-    let text = |name: &str| fs::read_to_string(evidence.join(name)).ok();
+    let text = |name: &str| text_of(evidence.join(name));
     for (act, names, left) in rows {
         suite.clear();
         let mut named: Vec<&str> = names
@@ -226,14 +223,11 @@ fn the_lane_fails_where_a_listing_does_not_stand_ahead_of_the_run_outside_the_ho
             (Some(1), format!("::error::{reason}\n").as_str(), ""),
             "{listing}"
         );
-        assert_eq!(
-            suite.read("checkout/evidence/failure.txt"),
-            format!("{reason}\n")
-        );
+        assert_eq!(suite.evidence_text("failure.txt"), format!("{reason}\n"));
         assert_eq!(suite.read("summary.md"), format!("- red: {reason}\n"));
         let unheld = suite.evidence().join("unheld.txt");
         assert!(
-            fs::symlink_metadata(&unheld).is_err(),
+            absent(&unheld),
             "the run outside the hold started: {listing}"
         );
     }
@@ -256,8 +250,8 @@ fn the_lane_takes_no_digest_of_the_unheld_run_s_own_output() {
         ended.stderr
     );
     let ran = format!("ran its body\ntest {} ... ok\n", mount_case());
-    assert_eq!(suite.read("checkout/evidence/unheld.txt"), ran);
-    assert_eq!(suite.read("checkout/evidence/exit.txt"), "0\n");
+    assert_eq!(suite.evidence_text("unheld.txt"), ran);
+    assert_eq!(suite.evidence_text("exit.txt"), "0\n");
 }
 
 /// A run of the library tests that selects no case exits 0, so the lane requires the passing line
@@ -288,14 +282,11 @@ fn the_lane_fails_where_the_case_that_mounts_does_not_run_and_pass_outside_the_h
         shown,
         (Some(1), format!("::error::{reason}\n").as_str(), "")
     );
-    assert_eq!(suite.read("checkout/evidence/unheld.txt"), "ran its body\n");
-    assert_eq!(
-        suite.read("checkout/evidence/failure.txt"),
-        format!("{reason}\n")
-    );
+    assert_eq!(suite.evidence_text("unheld.txt"), "ran its body\n");
+    assert_eq!(suite.evidence_text("failure.txt"), format!("{reason}\n"));
     assert_eq!(suite.read("summary.md"), format!("- red: {reason}\n"));
     assert_eq!(
-        suite.read("checkout/evidence/run.txt"),
+        suite.evidence_text("run.txt"),
         "planted\n",
         "the suite did not start"
     );

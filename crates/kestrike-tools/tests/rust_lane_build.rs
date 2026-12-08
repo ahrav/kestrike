@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 
-use std::fs::{self, DirBuilder, File, FileTimes};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
+use std::fs::{self, File, FileTimes};
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
@@ -9,7 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::Lane;
-use crate::rust_lane::suite::{await_untracked, body, first, functions, script};
+use crate::rust_lane::suite::{
+    RUSTC, absent, await_untracked, body, first, functions, made, script,
+};
 use crate::rust_lane_deadline::tracked;
 use crate::rust_lane_workflows::workflow::workflow_jobs;
 
@@ -26,14 +28,6 @@ const BUILDS: [&str; 5] = [
      --exclude spdk-sys --exclude unit-test-attribute",
     "test --locked --workspace --no-run --message-format=json-render-diagnostics",
 ];
-
-fn directory(path: &Path) {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-}
 
 fn bash(lane: &Lane, program: &str) -> Command {
     let mut command = lane.command("bash");
@@ -102,7 +96,7 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
         for (name, records, lines) in &cases {
             count += 1;
             let evidence = lane.path(&format!("evidence-{count}"));
-            directory(&evidence);
+            made(&evidence);
             for (step, record) in records {
                 fs::write(evidence.join(format!("{step}-peak.txt")), record)
                     .expect("the record is written");
@@ -265,9 +259,9 @@ fn listing_lane(compile: u64, hang: bool) -> Listed {
     );
     let lane = Lane::new();
     let state = lane.path("stand-in");
-    directory(&state);
+    made(&state);
     let record = record(&lane);
-    directory(&lane.path("deps"));
+    made(&lane.path("deps"));
     fs::write(&record, "the library's dependency file\n").expect("the record is written");
     let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     File::options()
@@ -393,7 +387,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         format!("{finished}\n0 tests, 0 benchmarks\n")
     );
     assert!(
-        fs::symlink_metadata(lane.path("evidence/exit.txt")).is_err(),
+        absent(lane.path("evidence/exit.txt")),
         "a step reached its deadline"
     );
 }
@@ -641,10 +635,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     assert!(bound.contains("|| fail \"$verdict\""), "{bound}");
     let program = body(&script, "runner_variable");
     let lane = Lane::new();
-    executable(
-        &lane.bin().join("rustc"),
-        "#!/usr/bin/env bash\necho \"rustc 1.99.0\"\necho \"host: aarch64-unknown-linux-gnu\"\n",
-    );
+    executable(&lane.bin().join("rustc"), RUSTC);
     let named = format!(
         "fail() {{ echo \"$1\" >&2; exit 1; }}\nSTABLE=1.99.0\n{{{program}\n}}\necho \"$RUNNER\""
     );
@@ -671,7 +662,7 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
     pieces.push("echo \"reached $RUNNER\"".to_owned());
     let program = pieces.join("\n");
     let lane = Lane::new();
-    directory(&lane.path("evidence"));
+    made(&lane.path("evidence"));
     let no_host = regex::escape("rustc +1.99.0 -vV names no host target\n");
     let command = r#"rust-lane\.sh failed at line \d+: host=\$\(rustc "\+\$STABLE" -vV \| sed -n 's/\^host: //p'\)\n"#;
     for (case, stand_in, reason, once) in [
@@ -709,8 +700,11 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
 #[test]
 fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace() {
     let runner = top().join("scripts/peak-rss.py");
-    let mode = fs::metadata(&runner).expect("the runner stands").mode();
-    assert_ne!(mode & 0o111, 0, "Cargo starts the file as the program");
+    let named = std::ffi::CString::new(runner.as_os_str().as_encoded_bytes())
+        .expect("the path holds no NUL");
+    // SAFETY: `named` is a NUL-terminated path that outlives the call, which only reads it.
+    let runnable = unsafe { libc::access(named.as_ptr(), libc::X_OK) } == 0;
+    assert!(runnable, "Cargo starts the file as the program");
     let cases = [
         ("a space", "check out"),
         ("a no-break space", "check\u{a0}out"),
@@ -720,7 +714,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
     for (case, name) in cases {
         let _ = fs::remove_dir_all(&evidence);
         let checkout = lane.path(name);
-        directory(&checkout);
+        made(&checkout);
         let mut command = lane.command("bash");
         command
             .arg(top().join("scripts/rust-lane.sh"))
@@ -791,7 +785,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
     for (case, name) in cases {
         let checkout = lane.path(name);
         let package = checkout.join("crates/spaced");
-        directory(&package.join("src"));
+        made(&package.join("src"));
         symlink(top().join("scripts"), checkout.join("scripts")).expect("scripts is linked");
         let manifest = "[workspace]\nmembers = [\"crates/spaced\"]\nresolver = \"2\"\n";
         fs::write(checkout.join("Cargo.toml"), manifest).expect("the workspace is written");

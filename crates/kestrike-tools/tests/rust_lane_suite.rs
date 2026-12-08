@@ -1,8 +1,8 @@
 #![cfg(target_os = "linux")]
 
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -11,22 +11,14 @@ use crate::process_support::Pinned;
 use crate::restart::{executable, shell_word};
 use crate::rust_lane::led_by;
 use crate::rust_lane::suite::{
-    Act, Arranged, PLANTED_ROW, Suite, assert_the_lane_judged_the_runner_s_rows, await_untracked,
-    behind_the_unheld_step, first, held_line, landlock_refusal, rows,
+    Act, Arranged, PLANTED_ROW, Suite, absent, assert_the_lane_judged_the_runner_s_rows,
+    await_untracked, behind_the_unheld_step, first, held_domain, held_line, made, text_of,
 };
 use crate::rust_lane_deadline::tracked;
 
 /// The bound of a case's wait for a file a process of its lane writes, on the monotonic clock
 /// from the wait's first look.
 const ARRIVAL: Duration = Duration::from_secs(60);
-
-fn directory(path: &Path) {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-}
 
 fn ahead(suite: &Suite, directory: &Path) -> OsString {
     let mut path = OsString::from(directory);
@@ -47,8 +39,29 @@ fn arrived(path: &Path) {
     }
 }
 
-fn evidence_text(suite: &Suite, name: &str) -> String {
-    suite.read(&format!("checkout/evidence/{name}"))
+fn recorded(path: &Path) -> String {
+    let begun = Instant::now();
+    loop {
+        let text = text_of(path).unwrap_or_default();
+        if text.ends_with('\n') {
+            return text;
+        }
+        assert!(
+            begun.elapsed() < ARRIVAL,
+            "{} held a line within {ARRIVAL:?}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn only_the_sleeper_remains(suite: &Suite) {
+    await_untracked(suite.lane(), 1);
+    let commands: Vec<String> = tracked(suite.lane())
+        .into_iter()
+        .map(|(_, command)| command)
+        .collect();
+    assert_eq!(commands, ["sleep 600"]);
 }
 
 fn made_below(below: &str) -> Act {
@@ -106,7 +119,7 @@ fn a_test_process_changes_no_line_of_the_suite_s_output_through_the_streams_it_i
         .collect();
     let ended = suite.run(&Arranged::new(&acts).bound(128));
     assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
-    let printed = evidence_text(&suite, "run.txt");
+    let printed = suite.evidence_text("run.txt");
     let mut lines: Vec<String> = attempts
         .iter()
         .map(|(name, _, end)| format!("{name}: {end}"))
@@ -127,14 +140,14 @@ fn a_test_process_changes_no_line_of_the_suite_s_output_through_the_streams_it_i
     );
     let whole: String = lines.iter().map(|line| format!("{line}\n")).collect();
     assert_eq!(printed, whole);
-    assert_eq!(evidence_text(&suite, "exit.txt"), "0\n");
+    assert_eq!(suite.evidence_text("exit.txt"), "0\n");
 }
 
 #[test]
 fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_judge_reads_it() {
     let suite = Suite::new();
     let ordered = suite.base().join("ordered");
-    directory(&ordered);
+    made(&ordered);
     let printed_mark = suite.base().join("tmp/printed");
     let (sleep, cat) = (shell_word(&which("sleep")), shell_word(&which("cat")));
     let mark = shell_word(&printed_mark);
@@ -171,11 +184,10 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
     );
     let printed = "a line printed ahead of the stop: wrote\n";
     assert_eq!(suite.read("read.txt"), printed);
-    assert_eq!(evidence_text(&suite, "run.txt"), printed);
-    assert_eq!(evidence_text(&suite, "exit.txt"), "124\n");
-    let ends: Vec<_> = rows(&suite).iter().map(|row| row[..2].to_vec()).collect();
+    assert_eq!(suite.evidence_text("run.txt"), printed);
+    assert_eq!(suite.evidence_text("exit.txt"), "124\n");
     assert_eq!(
-        ends,
+        suite.ends(),
         [
             ["kestrike-0123abcd", "exit 0"],
             ["sim_worker-4567", "signal 15"]
@@ -221,14 +233,9 @@ fn a_process_that_outlives_the_suite_with_its_output_open_holds_the_lane_thirty_
     );
     let printed = format!("{name}: wrote\n");
     assert_eq!(suite.read("read.txt"), printed);
-    assert_eq!(evidence_text(&suite, "run.txt"), printed);
-    assert_eq!(evidence_text(&suite, "exit.txt"), "0\n");
-    await_untracked(suite.lane(), 1);
-    let commands: Vec<String> = tracked(suite.lane())
-        .into_iter()
-        .map(|(_, command)| command)
-        .collect();
-    assert_eq!(commands, ["sleep 600"]);
+    assert_eq!(suite.evidence_text("run.txt"), printed);
+    assert_eq!(suite.evidence_text("exit.txt"), "0\n");
+    only_the_sleeper_remains(&suite);
 }
 
 /// The case kills the copier, a stand-in `cat` that records its id, through a pidfd that pins it
@@ -237,7 +244,7 @@ fn a_process_that_outlives_the_suite_with_its_output_open_holds_the_lane_thirty_
 fn a_copier_that_ended_ahead_of_the_suite_s_output_fails_the_lane() {
     let suite = Suite::new();
     let named = suite.base().join("named");
-    directory(&named);
+    made(&named);
     let copier = suite.base().join("copier.pid");
     executable(
         &named.join("cat"),
@@ -260,7 +267,7 @@ fn a_copier_that_ended_ahead_of_the_suite_s_output_fails_the_lane() {
         .env("PATH", ahead(&suite, &named));
     let started = suite.start(&arranged);
     arrived(&killing);
-    let id = suite.read("copier.pid");
+    let id = recorded(&suite.base().join("copier.pid"));
     let id: libc::pid_t = id.trim_end().parse().expect("the copier recorded its id");
     let marker = std::ffi::OsStr::new(suite.lane().marker());
     let pinned = Pinned::carrying(id, "RUNNER_TRACKING_ID", marker).expect("the copier is pinned");
@@ -287,14 +294,14 @@ fn a_copier_that_ended_ahead_of_the_suite_s_output_fails_the_lane() {
         "{}",
         ended.stderr
     );
-    assert_eq!(evidence_text(&suite, "failure.txt"), format!("{reason}\n"));
+    assert_eq!(suite.evidence_text("failure.txt"), format!("{reason}\n"));
     let summary = suite.read("summary.md");
     assert_eq!(
         summary.lines().last(),
         Some(format!("- red: {reason}").as_str())
     );
-    assert_eq!(evidence_text(&suite, "run.txt"), "");
-    assert_eq!(evidence_text(&suite, "exit.txt"), "101\n");
+    assert_eq!(suite.evidence_text("run.txt"), "");
+    assert_eq!(suite.evidence_text("exit.txt"), "101\n");
 }
 
 /// The case sends `SIGTERM` to the lane's shell, its own child, once the second attempt's mark
@@ -318,13 +325,8 @@ fn a_stop_of_the_lane_leaves_no_copier_of_its_suite_s_output() {
     started.signal(libc::SIGTERM);
     let ended = started.ended();
     assert_eq!(ended.code, Some(143), "{}{}", ended.stdout, ended.stderr);
-    assert_eq!(evidence_text(&suite, "exit.txt"), "143\n");
-    await_untracked(suite.lane(), 1);
-    let commands: Vec<String> = tracked(suite.lane())
-        .into_iter()
-        .map(|(_, command)| command)
-        .collect();
-    assert_eq!(commands, ["sleep 600"]);
+    assert_eq!(suite.evidence_text("exit.txt"), "143\n");
+    only_the_sleeper_remains(&suite);
 }
 
 #[test]
@@ -337,7 +339,7 @@ fn the_suite_alone_starts_with_the_build_record_the_lane_took_from_its_build() {
     let ended = suite.run(&Arranged::new(&attempts).bound(128));
     assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
     let printed = "/deps/kestrike-0123abcd.d\nthe build record: wrote\n";
-    assert_eq!(evidence_text(&suite, "run.txt"), printed);
+    assert_eq!(suite.evidence_text("run.txt"), printed);
 }
 
 #[test]
@@ -366,7 +368,7 @@ fn a_held_test_process_builds_below_the_target_directory_the_lane_made_at_the_ch
 fn a_held_lane_leaves_the_target_directory_a_checkout_holds_as_it_stands() {
     let suite = Suite::new();
     let kept = suite.checkout().join("target/tools/kept");
-    directory(kept.parent().expect("kept has a directory"));
+    made(kept.parent().expect("kept has a directory"));
     fs::write(&kept, "kept\n").expect("kept is written");
     let made = Act::CreateUnder(
         "CARGO_MANIFEST_DIR".into(),
@@ -379,10 +381,7 @@ fn a_held_lane_leaves_the_target_directory_a_checkout_holds_as_it_stands() {
         &format!("{name}: wrote\n"),
     ) {
         let made = kept.with_file_name("made");
-        let texts = (
-            fs::read_to_string(&kept).ok(),
-            fs::read_to_string(made).ok(),
-        );
+        let texts = (text_of(&kept), text_of(made));
         assert_eq!(
             texts,
             (Some("kept\n".to_owned()), Some(PLANTED_ROW.to_owned()))
@@ -422,10 +421,7 @@ fn a_held_lane_goes_on_where_target_was_made_behind_its_tests_of_the_name() {
 }
 
 fn stops_at_a_failed_mkdir_of_target(suite: &Suite, makes: &str) -> Option<PathBuf> {
-    if let Some(refusal) = landlock_refusal() {
-        println!(
-            "skipped: this host's kernel offers no Landlock domain that holds a directory: {refusal}"
-        );
+    if !held_domain() {
         return None;
     }
     mkdir_that_fails_on_target(suite, makes);
@@ -443,7 +439,7 @@ fn stops_at_a_failed_mkdir_of_target(suite: &Suite, makes: &str) -> Option<PathB
             .contains(&held_line(&suite.evidence()))
     );
     assert_eq!(
-        evidence_text(suite, "run.txt"),
+        suite.evidence_text("run.txt"),
         "planted\n",
         "the suite started behind a failed mkdir"
     );
@@ -454,7 +450,7 @@ fn stops_at_a_failed_mkdir_of_target(suite: &Suite, makes: &str) -> Option<PathB
 fn a_held_lane_stops_where_its_mkdir_of_target_fails_and_no_entry_stands() {
     let suite = Suite::new();
     if let Some(target) = stops_at_a_failed_mkdir_of_target(&suite, ":") {
-        assert!(fs::symlink_metadata(target).is_err());
+        assert!(absent(target));
     }
 }
 
@@ -471,14 +467,11 @@ fn with_a_target_that_is_no_directory(
     take: impl FnOnce(&Path),
     error: &str,
 ) -> Option<PathBuf> {
-    if let Some(refusal) = landlock_refusal() {
-        println!(
-            "skipped: this host's kernel offers no Landlock domain that holds a directory: {refusal}"
-        );
+    if !held_domain() {
         return None;
     }
     let taken = suite.checkout().join("target");
-    directory(&suite.checkout());
+    made(&suite.checkout());
     take(&taken);
     let name = "a build directory below the entry";
     let ended = suite.run(&Arranged::new(&[(name, made_below("target/tools"))]));
@@ -496,8 +489,8 @@ fn with_a_target_that_is_no_directory(
             .contains(&held_line(&suite.evidence()))
     );
     let texts = (
-        evidence_text(suite, "run.txt"),
-        evidence_text(suite, "exit.txt"),
+        suite.evidence_text("run.txt"),
+        suite.evidence_text("exit.txt"),
     );
     assert_eq!(texts, (format!("{name}: {error}\n"), "0\n".to_owned()));
     Some(taken)
@@ -512,7 +505,7 @@ fn a_held_lane_leaves_a_target_that_is_a_regular_file_and_runs_the_suite() {
             .expect("the entry stands")
             .is_symlink();
         assert_eq!(
-            (linked, fs::read_to_string(&taken).ok()),
+            (linked, text_of(&taken)),
             (false, Some("taken\n".to_owned()))
         );
     }
@@ -528,6 +521,6 @@ fn a_held_lane_leaves_a_target_that_is_a_link_without_an_end_and_runs_the_suite(
             Some(PathBuf::from("no-such-directory"))
         );
         let end = taken.with_file_name("no-such-directory");
-        assert!(fs::symlink_metadata(end).is_err());
+        assert!(absent(end));
     }
 }
