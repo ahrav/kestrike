@@ -4097,9 +4097,6 @@ class LaneCancellation(unittest.TestCase):
         stub.mkdir()
         (stub / "python3").write_text(f'#!/usr/bin/env bash\ncase "$1 $2" in\n{python}esac\nexec {sys.executable} "$@"\n')
         (stub / "python3").chmod(0o755)
-        if herd7 is not None:
-            (stub / "herd7").write_text(f"#!/usr/bin/env bash\n{herd7}")
-            (stub / "herd7").chmod(0o755)
         root = self.dir / "root"
         root.mkdir(mode=0o700)
         for name in ("scripts", "verification", "quint"):
