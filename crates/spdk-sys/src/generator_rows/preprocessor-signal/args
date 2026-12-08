@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT_SUM)$
+sh
+-c
+cat >/dev/null; printf "ending\n" >&2; kill -TERM $$

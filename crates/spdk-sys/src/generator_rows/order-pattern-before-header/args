@@ -1,0 +1,11 @@
+macro_closure
+absent.h
+kept.h
+^(WANT
+cc
+-E
+-P
+-w
+-x
+c
+-
