@@ -259,13 +259,80 @@ fn a_library_case_lists_its_command_its_depth_and_its_step() {
 }
 
 #[test]
-fn a_library_join_case_is_refused() {
+fn a_join_case_with_an_unknown_projection_is_refused() {
     let mut fields = CaseFields::new("join-x-safety");
     fields.family = "join".into();
     fields.invariant = Some("safety".into());
     let case = Case::try_from(fields).expect("the declaration is valid");
     assert_eq!(
         case_value(&case, &Vec::new()),
-        Err("the case \"join-x-safety\" is a join case, which the library lists without its projection module".to_owned())
+        Err("join-x-safety: names no projection".into())
     );
+}
+
+#[test]
+fn native_join_rows_keep_the_frozen_projection_names_and_roster_positions() {
+    use crate::python::hexdigest;
+    use crate::quint_check::case_tests::{array, count, object, text};
+    use crate::quint_check::{names_tests, recorded_tests, sweep_tests};
+
+    const RECORD: &str = include_str!("sweep_listing_recorded.json");
+    for (path, id) in recorded_tests::blobs(RECORD).unwrap() {
+        assert_eq!(sweep_tests::frozen_blob(&path), id, "{path}");
+    }
+    let projections = recorded_tests::rows(RECORD, "joins").unwrap();
+    let digests = recorded_tests::rows(RECORD, "rows").unwrap();
+    assert_eq!(projections.len(), 23);
+    assert_eq!(digests.len(), 2607);
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let loaded = DISPATCH.load_cases(&source).unwrap();
+    let native: Vec<_> = loaded
+        .cases()
+        .iter()
+        .filter(|case| case.fields().family == "join")
+        .map(|case| {
+            let inputs = DISPATCH.inputs(case, &source).unwrap();
+            checked(case_value(case, &inputs).unwrap()).unwrap()
+        })
+        .collect();
+    assert_eq!(native.len(), 24);
+    assert_eq!(text_of(object(&native[0]), "name"), "join-typecheck");
+    assert_eq!(object(&native[0]).get("module"), Some(&Value::Null));
+
+    let roster = names_tests::rows("names")
+        .iter()
+        .map(|row| {
+            let [family, name] = array(row) else {
+                panic!("a roster row has a family and name");
+            };
+            listed(text(name), text(family))
+        })
+        .collect();
+    let merged = merged(roster, native, &["join"]).unwrap();
+    assert_eq!(merged.len(), digests.len());
+    for row in &projections {
+        let [ordinal, name, module] = array(row) else {
+            panic!("a projection row has a position, name and module");
+        };
+        let at: usize = count(ordinal).unwrap().to_string().parse().unwrap();
+        let actual = &merged[at];
+        let [digest_name, digest] = array(&digests[at]) else {
+            panic!("a digest row has a name and digest");
+        };
+        assert_eq!(text_of(object(actual), "name"), text(name));
+        assert_eq!(
+            text_of(object(actual), "module"),
+            text(module),
+            "{}",
+            text(name)
+        );
+        assert_eq!(name, digest_name);
+        assert_eq!(
+            hexdigest(json::text(actual).as_bytes()),
+            text(digest),
+            "{}",
+            text(name)
+        );
+    }
 }
