@@ -4,6 +4,7 @@
 
 mod command;
 pub mod declaration;
+pub mod modules;
 
 pub use command::run;
 pub use declaration::{OPTIONS, PINS, check_declaration, source_names};

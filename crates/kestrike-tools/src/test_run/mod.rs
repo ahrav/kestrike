@@ -1,6 +1,8 @@
-//! Each hardware-lane run uses a directory under the caller's artifacts directory, in which the probes of
-//! the tree and the toolchain, `cargo metadata` and the build of the library's test executable run as
-//! supervised children, and `artifact.json` holds the record.
+//! Each run uses a directory under the caller's artifacts directory, in which the probes of
+//! the tree and the toolchain, `cargo metadata` and the build of the target's test executable run as
+//! supervised children, and `artifact.json` holds the record. [`Run::new`] makes a run of the library
+//! target at the dev profile, [`Run::reproducing`] a run of the caller's target and profile, and
+//! [`finish()`] ends either with its code and verdict.
 //!
 //! Each child leads its own session and writes stdout and stderr to separate files in the run directory.
 //! [`supervise()`] checks the caller's
@@ -16,19 +18,27 @@
 //! The caller trusts the artifacts directory, the Cargo program and every directory a step names; the
 //! module creates and writes entries there with the caller's authority.
 
+mod attempt;
 mod build;
+mod finish;
 mod metadata;
 mod run;
+mod select;
 mod supervise;
 
 use std::fmt;
 
+pub use self::attempt::attempt;
 pub use self::build::build;
+pub use self::finish::{STREAM_FAILED, finish};
 pub use self::metadata::{Package, metadata};
-pub use self::run::{Host, Request, Run, probe};
+pub use self::run::{Host, LIBRARY_TEST_UNITS, Reproduction, Request, Run, probe, release_units};
+pub use self::select::select;
 pub(crate) use self::supervise::start_leader;
 pub use self::supervise::{Supervised, supervise};
-pub use crate::red_green::runner::{BUILD_FAILURE, INTERRUPTED, REJECTED};
+pub use crate::red_green::runner::{
+    BUILD_FAILURE, CRASH, INTERRUPTED, REJECTED, REPRODUCED, WATCHDOG,
+};
 use crate::text::{Text, text};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -155,27 +155,31 @@ pub fn check_config(evidence: &Path) -> Result<(), Error> {
 /// the resolved path, so a NUL there counts unless a later `..` cancels its component. The walk's steps
 /// and its lookups are those of `Path.resolve()` of Python 3.9.23 and of each later release of Python
 /// 3.9, and the NUL is refused where that method's lookups raise for it.
-fn resolved(path: &Path) -> Result<PathBuf, Error> {
-    let failed = |error: io::Error| {
-        if error.kind() == io::ErrorKind::Other {
-            Error::Runtime(error.to_string())
-        } else {
-            Error::Os(error)
-        }
-    };
+pub(crate) fn resolved(path: &Path) -> Result<PathBuf, Error> {
     let raw = path.as_os_str().as_bytes();
     if let Some(nul) = raw.iter().position(|&byte| byte == 0) {
         let before = raw[..nul]
             .iter()
             .rposition(|&byte| byte == b'/')
             .map_or(0, |slash| slash + 1);
-        if walks_whole(&raw[..before]).map_err(failed)? {
+        if walks_whole(&raw[..before]).map_err(lookup_error)? {
             openable(path)?;
         }
     }
-    let resolved = resolve(path).map_err(failed)?;
+    let resolved = resolve(path).map_err(lookup_error)?;
     openable(&resolved)?;
     Ok(resolved)
+}
+
+/// `lookup_error` maps an error of kind `Other`, which the walks give for a link loop, for links nested
+/// past [`crate::paths::DEPTH`] and for directories nested past [`crate::genmc::WALK_DEPTH`], to
+/// [`Error::Runtime`], and every other error to [`Error::Os`].
+pub(super) fn lookup_error(error: io::Error) -> Error {
+    if error.kind() == io::ErrorKind::Other {
+        Error::Runtime(error.to_string())
+    } else {
+        Error::Os(error)
+    }
 }
 
 /// The roots of the command `argv` where it is the declared one, and `None` where it is another. `depth`
