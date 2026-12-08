@@ -33,6 +33,8 @@ pub const LOCK_HELD: &str =
 const DIRECTORY: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
 /// The most bytes of one `cgroup.procs` the harness counts.
 const PROCS_BYTES: u64 = 1 << 24;
+/// The deepest nesting of groups a walk enters below one of its starting groups.
+const DEPTH: usize = 256;
 
 struct Group {
     handle: Rc<File>,
@@ -56,6 +58,12 @@ pub fn on_cgroup2(directory: &File) -> bool {
         libc::major(status.dev()),
         libc::minor(status.dev())
     );
+    mounted(&mounts, &device)
+}
+
+/// `mounted` holds when a line of the mount table `mounts` names the device `device`, as
+/// `<major>:<minor>`, in its third field and `cgroup2` as the file system type behind ` - `.
+fn mounted(mounts: &[u8], device: &str) -> bool {
     let spaced = |byte: &u8| matches!(byte, b' ' | b'\t'..=b'\r');
     mounts.split(|&byte| byte == b'\n').any(|line| {
         let at = line.windows(3).position(|window| window == b" - ");
@@ -86,11 +94,13 @@ fn named(name: &Text) -> PathBuf {
 
 /// `groups_under` opens the group `name` under `parent` and every group under it, and appends them
 /// to `found`, each descendant before its ancestor. The walk skips a group if opening it or reading
-/// its metadata returns `NotFound`. It records other failures in `errors` and goes on.
+/// its metadata returns `NotFound`. It records other failures in `errors` and goes on. A group at
+/// [`DEPTH`] ends that branch: the walk records an error and appends the group.
 fn groups_under(
     parent: &Rc<File>,
     name: &Text,
     device: u64,
+    depth: usize,
     found: &mut Vec<Group>,
     errors: &mut Vec<Text>,
 ) {
@@ -109,13 +119,27 @@ fn groups_under(
         return errors.push(text!("the group ", name, rule));
     }
     let handle = Rc::new(handle);
-    let below = children(&handle).unwrap_or_else(|error| {
-        let cause = error.to_string();
-        errors.push(text!("cannot list the group ", name, ": ", cause));
-        Vec::new()
-    });
+    let below = match children(&handle) {
+        Ok(below) if depth >= DEPTH && !below.is_empty() => {
+            let bound = DEPTH.to_string();
+            errors.push(text!(
+                "the group ",
+                name,
+                " nests deeper than ",
+                bound,
+                " groups"
+            ));
+            Vec::new()
+        }
+        Ok(below) => below,
+        Err(error) => {
+            let cause = error.to_string();
+            errors.push(text!("cannot list the group ", name, ": ", cause));
+            Vec::new()
+        }
+    };
     for (child, _) in &below {
-        groups_under(&handle, child, device, found, errors);
+        groups_under(&handle, child, device, depth + 1, found, errors);
     }
     found.push(Group {
         handle,
@@ -130,8 +154,8 @@ fn groups_under(
 ///
 /// # Errors
 ///
-/// `processes_in` returns an error for a `cgroup.procs` it cannot read and for a group that stands
-/// under its parent without one.
+/// `processes_in` returns an error for a `cgroup.procs` it cannot read, for one of more than
+/// [`PROCS_BYTES`] bytes, and for a group that stands under its parent without one.
 fn processes_in(group: &Group) -> Result<u64, RunError> {
     let name = &group.name;
     let unread =
@@ -159,8 +183,12 @@ fn processes_in(group: &Group) -> Result<u64, RunError> {
         return Ok(0);
     };
     let mut listed = Vec::new();
-    let read = file.take(PROCS_BYTES).read_to_end(&mut listed);
+    let read = (file.take(PROCS_BYTES.saturating_add(1))).read_to_end(&mut listed);
     read.map_err(|error| unread(Text::from(error.to_string())))?;
+    if u64::try_from(listed.len()).map_or(true, |length| length > PROCS_BYTES) {
+        let bound = PROCS_BYTES.to_string();
+        return Err(unread(text!("it holds more than ", bound, " bytes")));
+    }
     let spaced = |byte: &u8| matches!(byte, b' ' | b'\t'..=b'\r');
     let ids = listed.split(spaced).filter(|id| !id.is_empty()).count();
     Ok(u64::try_from(ids).unwrap_or(u64::MAX))
@@ -175,6 +203,33 @@ fn kill_group(group: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// `walked` returns the groups it opened under `base` for `names`, each descendant before its
+/// ancestor, with the traversal errors. `walked` holds a duplicate of `base` through the walk and
+/// drops it at the walk's end, which leaves a descriptor for each later open of a group's file.
+///
+/// # Errors
+///
+/// `walked` returns an error, ahead of any open of a group, for a `base` whose metadata it cannot
+/// read or that it cannot duplicate.
+fn walked(base: &Rc<File>, names: &[Text]) -> Result<(Vec<Group>, Vec<Text>), RunError> {
+    let unwalked =
+        |error: io::Error| RunError::new(text!("cannot walk the groups: ", error.to_string()));
+    let device = base.metadata().map_err(unwalked)?.dev();
+    let spare = base.try_clone().map_err(unwalked)?;
+    let (mut groups, mut errors) = (Vec::new(), Vec::new());
+    for name in names {
+        groups_under(base, name, device, 0, &mut groups, &mut errors);
+    }
+    drop(spare);
+    Ok((groups, errors))
+}
+
+fn processes<'a>(groups: impl IntoIterator<Item = &'a Group>) -> Result<u64, RunError> {
+    groups.into_iter().try_fold(0_u64, |left, group| {
+        processes_in(group).map(|count| left.saturating_add(count))
+    })
+}
+
 /// `made` opens the groups `names` under `base` and every group under them, adds their inodes to
 /// `counted`, counts their processes and then calls `kill_group` on each collected group, each
 /// descendant before its ancestor. `made` ignores errors from `kill_group` and continues to the next
@@ -182,27 +237,20 @@ fn kill_group(group: &File) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// `made` returns immediately if it cannot read `base` metadata. Otherwise, the first
-/// process-count error takes precedence over the first group traversal error. `made` calls
-/// `kill_group` on every collected group before returning a count or traversal error.
+/// `made` returns immediately if `walked` fails. Otherwise, the first process-count error takes
+/// precedence over the first group traversal error. `made` calls `kill_group` on every collected
+/// group before returning a count or traversal error.
 fn made(base: &Rc<File>, names: &[Text], counted: &mut BTreeSet<u64>) -> Result<u64, RunError> {
-    let (mut groups, mut errors) = (Vec::new(), Vec::new());
-    let device = base.metadata().map_err(|error| {
-        RunError::new(text!("cannot read the group's device: ", error.to_string()))
-    })?;
-    for name in names {
-        groups_under(base, name, device.dev(), &mut groups, &mut errors);
-    }
+    let (groups, errors) = walked(base, names)?;
     counted.extend(groups.iter().map(|group| group.inode));
-    let left = groups.iter().try_fold(0_u64, |left, group| {
-        processes_in(group).map(|count| left.saturating_add(count))
-    });
+    let left = processes(&groups);
     for group in &groups {
         let _ = kill_group(&group.handle);
     }
-    match errors.into_iter().next() {
-        Some(error) => left.and(Err(RunError::new(error))),
-        None => left,
+    match (left, errors.into_iter().next()) {
+        (Ok(left), None) => Ok(left),
+        (Ok(_), Some(error)) => Err(RunError::new(error)),
+        (Err(error), _) => Err(error),
     }
 }
 
@@ -342,12 +390,14 @@ impl Root {
     }
 
     /// `restore` counts the processes in the worker groups under `sweep` whose name-inode pairs
-    /// differ from `before`, and in the groups under them, then kills them.
+    /// differ from `before`, and in their descendants, then calls `kill_group` on each opened group.
+    /// It adds the inode of each group it opened to `counted`, even if it later returns an error.
     ///
     /// # Errors
     ///
     /// `restore` returns `Ok(Some(0))` if `sweep` is missing and `Ok(None)` if the lock would block.
-    /// It propagates other open and lock errors, listing errors, and process-counting errors.
+    /// It propagates other open and lock errors, listing errors, and process-counting errors. It
+    /// calls `kill_group` on every group it opened before it returns a count or traversal error.
     pub fn restore(
         &self,
         before: &BTreeMap<Text, u64>,
@@ -373,11 +423,13 @@ impl Root {
 
     /// `attempts_left` selects every direct child of the root whose name falls outside
     /// [`RESERVED_GROUPS`], regardless of which command created the group, counts the processes in
-    /// those groups and the groups under them, then kills them.
+    /// those groups and their descendants, then calls `kill_group` on each opened group. It adds the
+    /// inode of each group it opened to `counted`.
     ///
     /// # Errors
     ///
-    /// `attempts_left` returns an error if listing the root or counting processes fails.
+    /// `attempts_left` returns an error if listing the root or counting processes fails. It calls
+    /// `kill_group` on every group it opened before it returns a count or traversal error.
     pub fn attempts_left(&self, counted: &mut BTreeSet<u64>) -> Result<u64, RunError> {
         let names: Vec<Text> = (self.listed()?.into_iter())
             .filter(|name| !reserved(name))
@@ -400,27 +452,19 @@ impl Root {
     /// `elsewhere` returns an error for a root without `cgroup.procs`, a group it cannot open or
     /// list, and a count it cannot make.
     pub fn elsewhere(&self, counted: &BTreeSet<u64>) -> Result<u64, RunError> {
-        let present = open_regular(Some(self.handle.as_fd()), Path::new("cgroup.procs"))?;
-        if present.is_none() {
+        if open_regular(Some(self.handle.as_fd()), Path::new("cgroup.procs"))?.is_none() {
             let rule = "the cgroup root holds no cgroup.procs at the run's end";
             return Err(RunError::new(rule));
         }
-        let (mut groups, mut errors) = (Vec::new(), Vec::new());
-        let device = self.handle.metadata().map_err(|error| {
-            RunError::new(text!("cannot list the cgroup root: ", error.to_string()))
-        })?;
-        for name in self.listed()? {
-            groups_under(&self.handle, &name, device.dev(), &mut groups, &mut errors);
-        }
+        let (groups, errors) = walked(&self.handle, &self.listed()?)?;
         if let Some(error) = errors.into_iter().next() {
             return Err(RunError::new(error));
         }
-        let mut others = groups
-            .iter()
-            .filter(|group| !counted.contains(&group.inode));
-        others.try_fold(0_u64, |left, group| {
-            processes_in(group).map(|count| left.saturating_add(count))
-        })
+        processes(
+            groups
+                .iter()
+                .filter(|group| !counted.contains(&group.inode)),
+        )
     }
 }
 

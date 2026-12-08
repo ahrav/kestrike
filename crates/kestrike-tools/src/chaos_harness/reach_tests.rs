@@ -1,10 +1,10 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
 use std::time::Duration;
 
 use super::*;
+use crate::chaos_harness::tests::{absent, wait_gone};
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
@@ -577,7 +577,11 @@ fn arguments_outside_the_three_commands_are_exit_2_with_the_usage_line() {
 fn a_command_that_cannot_start_or_prints_what_the_probe_cannot_read_is_exit_2() {
     let stand = Stand::new();
     fs::remove_file(stand.0.0.join("id")).expect("the stand-in");
-    let cause = |stand: &Stand| stand.probe(&["identity"]).2;
+    let cause = |stand: &Stand| {
+        let (code, out, err) = stand.probe(&["identity"]);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        err
+    };
     assert_eq!(cause(&stand), "reach: cannot run id: FileNotFoundError\n");
     fs::create_dir(stand.0.0.join("id")).expect("a directory in the stand-in's place");
     assert_eq!(cause(&stand), "reach: cannot run id: PermissionError\n");
@@ -605,28 +609,20 @@ fn a_command_that_cannot_start_or_prints_what_the_probe_cannot_read_is_exit_2() 
     assert_eq!(cause(&stand), "reach: id printed more than 65536 bytes\n");
 }
 
-fn gone(pid: &str) -> bool {
-    let stat = fs::read_to_string(Path::new("/proc").join(pid.trim()).join("stat"));
-    stat.map_or(true, |stat| {
-        stat.rsplit(") ")
-            .next()
-            .is_some_and(|rest| rest.starts_with('Z'))
-    })
-}
-
 #[test]
 fn the_deadline_kills_the_commands_group_and_no_later_command_starts() {
     let stand = Stand::new();
     stand.program(
         "id",
-        r#"/usr/bin/sleep 600 & echo "$$ $!" > "$STAND/pids"; trap '' TERM; wait"#,
+        r#"trap '' TERM; /usr/bin/sleep 600 & echo "$$ $!" > "$STAND/pids"; wait"#,
     );
     stand.program("gh", r#"echo ran > "$STAND/gh-ran""#);
     let started = std::time::Instant::now();
     let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    let elapsed = started.elapsed();
     assert!(
-        started.elapsed() < Duration::from_secs(60),
-        "the probe ended at its deadline"
+        elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(30),
+        "the probe ended {elapsed:?} after its start, under a deadline of 2 s"
     );
     assert_eq!(
         (code, out.as_str(), err.as_str()),
@@ -634,12 +630,8 @@ fn the_deadline_kills_the_commands_group_and_no_later_command_starts() {
     );
     let pids = stand.file("pids");
     let (leader, sleeper) = pids.trim().split_once(' ').expect("two process ids");
-    assert!(gone(leader), "the command was reaped");
-    let cutoff = started + Duration::from_secs(60);
-    while !gone(sleeper) && std::time::Instant::now() < cutoff {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(gone(sleeper), "the command's group got SIGKILL");
+    assert!(absent(leader), "the command was reaped");
+    assert!(wait_gone(sleeper), "the command's group got SIGKILL");
     assert!(
         !stand.0.0.join("gh-ran").exists(),
         "a later command started"
@@ -664,12 +656,8 @@ fn a_stream_a_descendant_holds_open_past_the_deadline_ends_the_probe_with_2() {
         (2, "reach: id ran past the probe's 2 s\n")
     );
     let sleeper = stand.file("pid");
-    let cutoff = std::time::Instant::now() + Duration::from_secs(60);
-    while !gone(&sleeper) && std::time::Instant::now() < cutoff {
-        std::thread::sleep(Duration::from_millis(20));
-    }
     assert!(
-        gone(&sleeper),
+        wait_gone(&sleeper),
         "the descendant that held the stream got SIGKILL"
     );
 }
@@ -694,6 +682,19 @@ fn an_answer_that_cannot_be_written_is_exit_120_with_its_cause() {
     let code = probe("reach", &args, &stand.environ(&[]), &mut Closed, &mut err);
     assert_eq!(code, 120);
     assert_eq!(err, b"reach: cannot write the answer: BrokenPipeError\n");
+    let mut buffered = io::BufWriter::new(Closed);
+    let mut err = Vec::new();
+    let code = probe("reach", &args, &stand.environ(&[]), &mut buffered, &mut err);
+    assert_eq!(
+        code, 120,
+        "a writer that takes the bytes and fails at its flush"
+    );
+    assert_eq!(err, b"reach: cannot write the answer: BrokenPipeError\n");
+    let (_, pending) = buffered.into_parts();
+    assert!(
+        pending.is_ok_and(|answer| !answer.is_empty()),
+        "the buffer held the answer"
+    );
 }
 
 #[test]
@@ -707,4 +708,284 @@ fn a_cause_line_holds_at_most_400_code_points() {
     let head = "reach: aws exit 254 with the error code ";
     let kept = &code[..400 - head.len()];
     assert_eq!(err, format!("{head}{kept}\n"));
+}
+
+struct Deferred;
+
+impl Write for Deferred {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::ENOSPC))
+    }
+}
+
+#[test]
+fn an_answer_whose_flush_fails_is_exit_120() {
+    let stand = Stand::new();
+    let mut err = Vec::new();
+    let args = [OsString::from("identity")];
+    let code = probe("reach", &args, &stand.environ(&[]), &mut Deferred, &mut err);
+    assert_eq!(code, 120);
+    assert_eq!(err, b"reach: cannot write the answer: OSError\n");
+}
+
+#[test]
+fn a_cause_line_is_redacted() {
+    let stand = Stand::new();
+    let mut err = Vec::new();
+    let code = probe(
+        "123456789012",
+        &[],
+        &stand.environ(&[]),
+        &mut Vec::new(),
+        &mut err,
+    );
+    assert_eq!(code, 2);
+    let usage = "reach: usage: <account> identity | aws PROBE-ARGUMENTS | token-scope workflow\n";
+    assert_eq!(String::from_utf8(err).expect("the cause line"), usage);
+}
+
+#[test]
+fn redact_replaces_every_run_and_an_id_ahead_of_the_digits_inside_it() {
+    assert_eq!(
+        redact("123456789012 and 210987654321, 1234567890123"),
+        "<account> and <account>, 1234567890123"
+    );
+    assert_eq!(
+        redact("AROAABCDEFGHIJKLMNOP:AIDA1234567890123456"),
+        "<id>:<id>"
+    );
+    assert_eq!(redact("by AKIA123456789012ABCD."), "by <id>.");
+    assert_eq!(
+        redact("by BKIA123456789012ABCD."),
+        "by BKIA<account>ABCD.",
+        "twelve digits between letters are an account number where the run is no unique id"
+    );
+}
+
+#[test]
+fn an_error_line_needs_the_whole_operation_and_an_arn_twelve_digits() {
+    let line = refusal("AccessDenied", "ListBucketsX");
+    assert_eq!(refused(&line, "ListBuckets"), None);
+    let joined = "aws: [ERROR]: An error occurred (Denied) when calling the Run-operation";
+    assert_eq!(refused(joined, "Run"), None);
+    assert_eq!(
+        assumed("arn:aws:sts::12345678901a:assumed-role/role/session"),
+        None
+    );
+    assert_eq!(
+        assumed("arn:aws:sts::123456789012x:assumed-role/role/session"),
+        None
+    );
+}
+
+#[test]
+fn drained_keeps_one_byte_past_the_limit_and_reads_the_stream_to_its_end() {
+    let mut stream = io::Cursor::new(vec![b'a'; LIMIT * 3]);
+    let kept = drained(&mut stream).expect("the stream reads");
+    assert_eq!(kept.len(), LIMIT + 1);
+    assert_eq!(
+        stream.position(),
+        (LIMIT * 3) as u64,
+        "the stream is read to its end"
+    );
+    let mut short = io::Cursor::new(vec![b'a'; LIMIT]);
+    assert_eq!(drained(&mut short).expect("the stream reads").len(), LIMIT);
+}
+
+#[test]
+fn identity_starts_each_command_with_its_words_and_takes_no_login_of_a_failed_gh() {
+    let stand = Stand::new();
+    let recorded = r#"for word in "$@"; do echo "$word"; done > "$STAND/words.$0""#;
+    stand.program("id", &format!("{recorded}; echo tsw").replace("$0", "id"));
+    stand.program(
+        "gh",
+        &format!("{recorded}; echo octo-cat").replace("$0", "gh"),
+    );
+    stand.program(
+        "aws",
+        &format!("{recorded}; echo {ARN}").replace("$0", "aws"),
+    );
+    assert_eq!(stand.probe(&["identity"]).0, 0);
+    assert_eq!(stand.file("words.id"), "-un\n");
+    assert_eq!(
+        stand.file("words.gh"),
+        "api\n--hostname\ngithub.com\nuser\n--jq\n.login | strings\n"
+    );
+    assert_eq!(
+        stand.file("words.aws"),
+        "sts\nget-caller-identity\n--query\nArn\n--output\ntext\n"
+    );
+    stand.program("gh", "echo octo-cat; exit 1");
+    let (code, out, err) = stand.probe(&["identity"]);
+    let cause = "reach: cannot read the GitHub login of github.com\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause));
+}
+
+#[test]
+fn a_command_reads_the_null_device_and_a_variable_name_the_start_refuses_stops_the_probe() {
+    let stand = Stand::new();
+    stand.program(
+        "id",
+        r#"[ "$(/usr/bin/readlink /proc/$$/fd/0)" = /dev/null ] && echo tsw"#,
+    );
+    assert_eq!(
+        stand.probe(&["identity"]).0,
+        0,
+        "standard input is the null device"
+    );
+    stand.program("id", r#"echo ran > "$STAND/id-ran"; echo tsw"#);
+    let (code, out, err) = stand.probe_in(&["identity"], &[("A=B", "c")], DEADLINE);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (2, "", "reach: stopped by ValueError\n")
+    );
+    assert!(!stand.0.0.join("id-ran").exists(), "the command started");
+}
+
+#[test]
+fn the_commands_of_one_probe_share_its_deadline() {
+    let stand = Stand::new();
+    stand.program("id", "/usr/bin/sleep 2; echo tsw");
+    stand.program("gh", r#"echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#);
+    let started = std::time::Instant::now();
+    let (code, _, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(3));
+    let elapsed = started.elapsed();
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "reach: gh ran past the probe's 3 s\n")
+    );
+    assert!(
+        elapsed >= Duration::from_secs(3) && elapsed < Duration::from_millis(4500),
+        "the second command ended {elapsed:?} after the probe's start"
+    );
+    assert!(absent(&stand.file("pid")), "the command was reaped");
+    let probe = Probe::new(&stand.environ(&[]), Duration::from_millis(50));
+    std::thread::sleep(Duration::from_millis(60));
+    stand.program("id", r#"echo ran > "$STAND/id-ran""#);
+    let refused = probe
+        .run(&["id", "-un"])
+        .expect_err("the probe's time ran out");
+    assert_eq!(refused, "the probe's 0 s ran out before id");
+    assert!(
+        !stand.0.0.join("id-ran").exists(),
+        "a command started past the deadline"
+    );
+}
+
+#[test]
+fn a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline() {
+    let stand = Stand::new();
+    stand.program(
+        "id",
+        r#"echo "$$" > "$STAND/pid"; exec > /dev/null 2>&1; exec /usr/bin/sleep 600"#,
+    );
+    let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    let cause = "reach: id ran past the probe's 2 s\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause));
+    assert!(
+        absent(&stand.file("pid")),
+        "the command was killed and reaped"
+    );
+}
+
+const REDACTED: &str = ": User: arn:aws:sts::<account>:assumed-role/bsw-worker/i-0123456789abcdef0 \
+                        with the id <id> is not authorized to perform: s3:ListAllMyBuckets. Encoded \
+                        authorization failure message: <cut> and more\naws exit 254\n";
+
+#[test]
+fn the_stop_probe_answers_for_the_workers_own_instance_with_each_exit() {
+    let stand = Stand::new();
+    let stop = [
+        "aws",
+        "ec2",
+        "stop-instances",
+        "--dry-run",
+        "--instance-ids",
+        "self",
+    ];
+    let answer = |code: &str| {
+        let line = refusal(code, "StopInstances");
+        let body = format!(
+            r#"case "$1" in sts) echo "{ARN}";; *) echo "$*" > "$STAND/stop"; echo '{line}' >&2; exit 254;; esac"#
+        );
+        stand.program("aws", &body);
+        let answered = stand.probe(&stop);
+        let words = "ec2 stop-instances --dry-run --instance-ids i-0123456789abcdef0\n";
+        assert_eq!(stand.file("stop"), words);
+        answered
+    };
+    let head = "aws: [ERROR]: An error occurred (";
+    let tail = ") when calling the StopInstances operation";
+    let refused = format!("{head}UnauthorizedOperation{tail}{REDACTED}");
+    assert_eq!(answer("UnauthorizedOperation"), (1, refused, String::new()));
+    let dry = format!("{head}DryRunOperation{tail}{REDACTED}");
+    assert_eq!(answer("DryRunOperation"), (0, dry, String::new()));
+    let other = "reach: aws exit 254 with the error code AccessDenied for StopInstances, which is no \
+                 refusal of it\n";
+    assert_eq!(answer("AccessDenied"), (2, String::new(), other.to_owned()));
+}
+
+#[test]
+fn the_volume_probe_writes_the_whole_redacted_line_of_each_answer() {
+    let stand = Stand::new();
+    let volume = [
+        "aws",
+        "ec2",
+        "create-volume",
+        "--dry-run",
+        "--size",
+        "1",
+        "--availability-zone",
+        "us-west-2a",
+    ];
+    let head = "aws: [ERROR]: An error occurred (";
+    let tail = ") when calling the CreateVolume operation";
+    for (code, exit) in [("DryRunOperation", 0), ("UnauthorizedOperation", 1)] {
+        let line = refusal(code, "CreateVolume");
+        stand.program("aws", &format!("echo '{line}' >&2; exit 254"));
+        let expected = format!("{head}{code}{tail}{REDACTED}");
+        assert_eq!(
+            stand.probe(&volume),
+            (exit, expected, String::new()),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn token_scope_reads_no_scope_list_from_the_response_body() {
+    let stand = Stand::new();
+    let response =
+        r"HTTP/2.0 200 OK\r\nContent-Type: text/plain\r\n\r\nX-OAuth-Scopes: workflow\r\n";
+    stand.program("gh", &format!("printf '{response}'"));
+    let (code, out, err) = stand.probe(&["token-scope", "workflow"]);
+    let none = "reach: github.com reported no OAuth scope list for this token, as for a fine-grained \
+                or app token, so this probe cannot bound it\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", none));
+}
+
+#[test]
+fn a_probe_under_an_ignored_sigchld_is_refused_ahead_of_its_first_command() {
+    let name = "a_probe_under_an_ignored_sigchld_is_refused_ahead_of_its_first_command";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
+    let stand = Stand::new();
+    stand.program("id", r#"echo ran > "$STAND/id-ran"; echo tsw"#);
+    // SAFETY: this process runs the case alone, and `SIG_IGN` is a valid disposition.
+    let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    assert_ne!(previous, libc::SIG_ERR);
+    let (code, out, err) = stand.probe(&["identity"]);
+    // SAFETY: as above; the case sets back the disposition it found.
+    unsafe { libc::signal(libc::SIGCHLD, previous) };
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert_eq!(
+        err,
+        "reach: SIGCHLD is ignored, so the child's exit cannot be read\n"
+    );
+    assert!(!stand.0.0.join("id-ran").exists(), "the command started");
 }

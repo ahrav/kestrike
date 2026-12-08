@@ -1,4 +1,11 @@
-//! The chaos harness: the credential fence's probe and the checked file opens the harness shares.
+//! The chaos harness drives `campaign` through one run of a scenario and probes the credential fences
+//! of the chaos contract.
+//!
+//! [`reach`] is the fence probe. A run reads its ledger rows and settings through [`settings`]. It
+//! accounts for processes under its delegated cgroup root through [`cgroup`] and reads the worker's
+//! listing through [`listing`]. [`stopper`] stops a campaign command at the run's deadline or at a
+//! stop signal, and [`sweep`] runs the campaign commands of one run in order and writes their
+//! evidence copies.
 
 pub mod cgroup;
 pub mod files;
