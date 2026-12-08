@@ -12,6 +12,8 @@ mod burst;
 mod capture;
 mod case;
 mod claims;
+#[cfg(target_os = "linux")]
+pub mod command;
 mod creation;
 mod custody;
 mod dispatch;
@@ -66,6 +68,8 @@ mod session_tests;
 mod sweep_tests;
 
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
+#[cfg(target_os = "linux")]
+pub use command::{End, RunCase};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
