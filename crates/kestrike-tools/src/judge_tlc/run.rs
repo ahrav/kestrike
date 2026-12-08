@@ -188,10 +188,10 @@ fn recorded(
     digests: &mut BTreeMap<&'static str, String>,
 ) -> Result<(Vec<Text>, crate::json::Integer), String> {
     let argv = strict(read(evidence, "tlc.argv", digests)?)?.splitlines();
-    let exit = strict(read(evidence, "tlc.exit", digests)?)?;
+    let exit = strict(read(evidence, "tlc.exit", digests)?)?.strip();
     let digits = Text::from(python::ascii_digits(&exit.to_string()));
-    let exit = python::int(&Value::String(digits.strip()))
-        .or_else(|_| python::int(&Value::String(exit.strip())))?;
+    let exit =
+        python::int(&Value::String(digits)).or_else(|_| python::int(&Value::String(exit)))?;
     Ok((argv, exit))
 }
 
