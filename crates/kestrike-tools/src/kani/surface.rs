@@ -257,10 +257,10 @@ fn nested<'a, 'i>(parsed: &'a DeTable<'i>, keys: &[&str]) -> Option<&'a DeValue<
     Some(value)
 }
 
-/// `members` gives the entries of `value` where it is a table, ordered by the offset of each key
-/// in the text, and an empty list for any other value.
 type Entries<'a, 'i> = Vec<(&'a str, &'a DeValue<'i>)>;
 
+/// `members` gives the entries of `value` where it is a table, ordered by the offset of each key
+/// in the text, and an empty list for any other value.
 fn members<'a, 'i>(value: Option<&'a Spanned<DeValue<'i>>>) -> Entries<'a, 'i> {
     let Some(DeValue::Table(table)) = value.map(Spanned::get_ref) else {
         return Vec::new();
