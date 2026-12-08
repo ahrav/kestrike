@@ -115,10 +115,12 @@ fn lane_document(
             ))
         })?;
     let ran: Vec<Text> = ran.iter().map(|name| Text::from_os(name)).collect();
+    let all = samples(declared)?;
     let sample = lane_run(
         top,
         declared,
         lane,
+        &all,
         (!ran.is_empty()).then_some(ran.as_slice()),
     )?;
     let names = |names: Vec<Text>| Value::Array(names.into_iter().map(Value::String).collect());
@@ -378,21 +380,38 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
     Ok(lines)
 }
 
-/// `samples` returns each test lane row's id with its sample lines, in the inventory's order.
-pub(super) fn samples(declared: &Value) -> Result<Vec<(Text, Vec<Text>)>, Error> {
+/// A test lane row's id with its sample lines; `None` marks a row that `samples.json` holds no lines for.
+type RowLines = (Text, Option<Vec<Text>>);
+
+/// `row_lines` returns each test lane row's id, in the inventory's order, with its sample lines.
+fn row_lines(declared: &Value) -> Result<Vec<RowLines>, Error> {
     let mut rows = Vec::new();
     for (_, lane) in test_lanes(declared) {
         for row in lane_rows(lane) {
             let id = row_id(row);
             let lines = match id.as_str() {
-                "history-cohorts" => cohort_lines(row),
-                "fleet-scenarios" => scenario_lines(row)?,
-                other => stored(other).ok_or_else(|| {
-                    refused(text!("the qualified row ", other, " has no sample lines"))
-                })?,
+                "history-cohorts" => Some(cohort_lines(row)),
+                "fleet-scenarios" => Some(scenario_lines(row)?),
+                other => stored(other),
             };
             rows.push((Text::from(id), lines));
         }
+    }
+    Ok(rows)
+}
+
+/// `samples` returns each test lane row's id with its sample lines, in the inventory's order.
+pub(super) fn samples(declared: &Value) -> Result<Vec<(Text, Vec<Text>)>, Error> {
+    let mut rows = Vec::new();
+    for (id, lines) in row_lines(declared)? {
+        let Some(lines) = lines else {
+            return Err(refused(text!(
+                "the qualified row ",
+                id,
+                " has no sample lines"
+            )));
+        };
+        rows.push((id, lines));
     }
     if let Some(Value::Object(stored_rows)) = at(&SAMPLES, &["rows"]) {
         for (id, _) in stored_rows.iter() {
@@ -465,11 +484,15 @@ fn owner<'a>(rows: &'a [(Value, Vec<Text>)], line: &Text) -> Result<Option<&'a V
     };
     for (row, _) in rows {
         for pattern in patterns(row) {
-            let Some(pattern) = pattern
-                .to_str()
-                .and_then(|text| Pattern::compile(text).ok())
-            else {
-                continue;
+            let compiled = pattern.to_str().map(Pattern::compile);
+            let Some(Ok(pattern)) = compiled else {
+                return Err(Error::Fault(text!(
+                    "the pattern ",
+                    pattern.repr(),
+                    " of the row ",
+                    row_id(row).as_str(),
+                    " does not compile"
+                )));
             };
             let found = pattern
                 .search(line)
@@ -536,15 +559,15 @@ pub(super) struct LaneRun {
 }
 
 /// `lane_run` builds `lane`'s sample run of the tests `ran`, or of its whole selection where `ran` is
-/// `None`: the listing holds the selection, unless the lane runs among its target's ignores, beside the
-/// target's declared ignores.
+/// `None`, with each row's lines taken from `all`: the listing holds the selection, unless the lane runs
+/// among its target's ignores, beside the target's declared ignores.
 pub(super) fn lane_run(
     top: &Path,
     declared: &Value,
     lane: &Value,
+    all: &[(Text, Vec<Text>)],
     ran: Option<&[Text]>,
 ) -> Result<LaneRun, Error> {
-    let all = samples(declared)?;
     let krate = at(lane, &["crate"]).and_then(string).unwrap_or_default();
     let target = at(lane, &["target"]).and_then(string).unwrap_or_default();
     let header = if target == krate.replace('-', "_") {
@@ -590,11 +613,15 @@ pub(super) fn lane_run(
 /// as `run --cfg qualified --module <lane>` with exit 0 judges it, and names each lane and row the judge
 /// leaves uncredited.
 pub(super) fn sampled_runs(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let all: Vec<(Text, Vec<Text>)> = row_lines(&loaded.declared)?
+        .into_iter()
+        .map(|(id, lines)| (id, lines.unwrap_or_default()))
+        .collect();
     let mut problems = Vec::new();
     for (lane_name, lane) in test_lanes(&loaded.declared) {
-        let sample = lane_run(loaded.top, &loaded.declared, lane, None)?;
+        let sample = lane_run(loaded.top, &loaded.declared, lane, &all, None)?;
         let selected = selection_of(lane)?.len();
-        let filtered = sample.listed.len() - selected;
+        let filtered = sample.listed.len().saturating_sub(selected);
         let header = &sample.header;
         let run = format!(
             "{header}\n\nrunning {selected} tests\n{}\ntest result: ok. {selected} passed; 0 failed; 0 ignored; 0 measured; {filtered} filtered out; finished in 0.79s\n",

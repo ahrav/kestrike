@@ -2419,7 +2419,7 @@ class LaneCancellation(unittest.TestCase):
             ("unmeasured third build", dict(third_minutes=None), "the sanitized build of failover_unit has no measured deadline",
              {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("missing control", dict(controls=["shim_tests::the_golden_header_checksums_to_its_published_value"]),
-             "select-tests.py listing", {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
+             "select-tests listing", {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("cut run", dict(exit_code=143), "run", {"timeout"}),
             ("failed control", dict(exit_code=101, failed=["shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame"]),
              "run", {"selection-refused", "raw-failed", "unqualified", "missing-result"}),
@@ -3335,7 +3335,7 @@ class LaneCancellation(unittest.TestCase):
         to the file `seconds` beside the evidence directory."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lines, _ = self.listing_limits()
-        listed = matched(r"(?s)\nlistings\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py listing ", script).group(1)
+        listed = matched(r"(?s)\nlistings\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests listing ", script).group(1)
         functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
                             for name in ("stop_group", "on_signal", "deadline", "fail", "summary", "step", "compiler_bound"))
         cut = "".join(line for line in (lines + listed).splitlines(keepends=True) if not line.lstrip().startswith("#"))
@@ -3596,7 +3596,7 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         suite = matched(r'(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)', lane).group(1)
-        judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py run ", script).group(1)
+        judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests run ", script).group(1)
         functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
                             for name in ("stop_group", "on_signal", "deadline", "fail", "summary", "step",
                                          "runner_variable", "suite_hold", "standing", "unheld_case", "peak_bound"))

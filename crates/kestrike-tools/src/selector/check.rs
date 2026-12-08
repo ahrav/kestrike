@@ -11,7 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -800,7 +802,7 @@ const WARM: &str = "crates/kestrike/src/storage/volume/warm.rs";
 /// `tracked` lists Git-tracked paths under `top`. Git inherits the caller's environment except for
 /// `GIT_` variables and reads global and system configuration from `/dev/null`, so only the checkout's
 /// own configuration reaches the listing.
-fn tracked(top: &Path) -> Result<Vec<String>, Error> {
+fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
     let mut environ: crate::environ::Environ = std::env::vars_os()
         .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_"))
         .collect();
@@ -821,28 +823,66 @@ fn tracked(top: &Path) -> Result<Vec<String>, Error> {
         .stdout
         .split(|&byte| byte == 0)
         .filter(|path| !path.is_empty())
-        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .map(|path| OsString::from_vec(path.to_vec()))
         .collect())
+}
+
+/// `regular_bytes` opens `path` once with `O_NOFOLLOW` and reads it whole where the opened entry is a
+/// regular file. It returns `Ok(None)` for `NotFound`, `ELOOP` or an opened entry that is no regular
+/// file, and `Err` for other I/O failures.
+fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    let unread = |error: std::io::Error| fault(format!("{}: {error}", path.display()));
+    let opened = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path);
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ELOOP) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(unread(error)),
+    };
+    if !file.metadata().map_err(unread)?.is_file() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(unread)?;
+    Ok(Some(bytes))
 }
 
 fn measure_tick(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
     let mut found = BTreeSet::new();
     for path in tracked(loaded.top)? {
-        let file = loaded.top.join(&path);
-        let regular = fs::symlink_metadata(&file).is_ok_and(|status| status.is_file());
-        if regular {
-            let bytes = fs::read(&file).map_err(|error| fault(format!("{path}: {error}")))?;
-            if bytes
-                .windows(name.len())
-                .any(|window| window == name.as_bytes())
-            {
-                found.insert(path);
-            }
+        let Some(bytes) = regular_bytes(&loaded.top.join(&path))? else {
+            continue;
+        };
+        if bytes
+            .windows(name.len())
+            .any(|window| window == name.as_bytes())
+        {
+            found.insert(path.to_string_lossy().into_owned());
         }
     }
+    let holding: Vec<String> = loaded
+        .registry
+        .rows()
+        .iter()
+        .filter(|row| json::line(&Value::Object(row.object().clone())).contains(&name))
+        .map(|row| row.key().id.to_str().unwrap_or_default().to_owned())
+        .collect();
+    Ok(measure_problems(&found, &holding))
+}
+
+/// `measure_problems` judges the tracked paths `found` that name the measure tick's variable and the ids
+/// of the registry rows `holding` it.
+fn measure_problems(found: &BTreeSet<String>, holding: &[String]) -> Vec<Text> {
     let mut problems = Vec::new();
-    for path in &found {
+    for path in found {
         if path != WARM && path != "scripts/test-registry.json" && !path.starts_with(CELL_DIRECTORY)
         {
             problems.push(text!(
@@ -863,21 +903,14 @@ fn measure_tick(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         }
     }
     let probe = format!("{CELL}measure::built_at_the_shipped_tick");
-    let holding: Vec<String> = loaded
-        .registry
-        .rows()
-        .iter()
-        .filter(|row| json::line(&Value::Object(row.object().clone())).contains(&name))
-        .map(|row| row.key().id.to_str().unwrap_or_default().to_owned())
-        .collect();
     if holding != [probe.clone(), probe.clone()] {
         problems.push(text!(
             "the registry rows that name the measure tick's variable are ",
-            list_repr(&holding),
+            list_repr(holding),
             ", not the probe's two"
         ));
     }
-    Ok(problems)
+    problems
 }
 
 fn worker_witnesses(loaded: &Loaded) -> Result<Vec<Text>, Error> {
