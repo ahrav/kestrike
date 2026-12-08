@@ -4,11 +4,11 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::fixtures::close;
+use crate::fixtures::{close, drained};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::python::{self, isdigit};
@@ -263,14 +263,7 @@ pub(super) fn pure(path: &Path) -> PathBuf {
 /// The whole file at `path`, read through one descriptor that is closed once before its bytes are
 /// given; a failed close fails the read.
 fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
-    read_through(File::open(path)?)
-}
-
-pub(super) fn read_through(mut file: File) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
-    let closed = close(file);
-    read.and(closed).map(|()| bytes)
+    drained(File::open(path)?, close)
 }
 
 pub(super) fn listed(directory: &Path) -> io::Result<Vec<OsString>> {

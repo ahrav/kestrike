@@ -25,7 +25,7 @@ use super::refusal::{Refusal, WriterFault};
 
 /// The members an artifact reference holds, in the order of the `lacks` sentence and of the reference
 /// [`artifact_reference`] returns.
-const ARTIFACT_FIELDS: [&str; 8] = [
+pub(super) const ARTIFACT_FIELDS: [&str; 8] = [
     "target",
     "rustflags",
     "generated",

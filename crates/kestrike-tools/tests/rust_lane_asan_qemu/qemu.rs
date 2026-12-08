@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 
-use kestrike_tools::guest_binder::TEST;
+use kestrike_tools::guest_binder::{BOUNDS, TEST};
 use kestrike_tools::json::Object;
 use kestrike_tools::python::{hexdigest, repr_3_9};
 
@@ -9,6 +9,7 @@ use super::fixture::{Fixture, made, refusal_codes, success};
 use super::*;
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
+use crate::rust_lane::led_by;
 
 const MEASUREMENT: &str = "verification/qemu/measurement.json";
 const TCG_MEASUREMENT: &str = concat!(
@@ -156,7 +157,10 @@ fn guest_inputs(fx: &Fixture, case: Case, accel: &str) -> Vec<(&'static str, OsS
             let (comment, qemu) = if case == Case::Rejected {
                 ("", Path::new("/etc/hostname"))
             } else {
-                ("# the platform owner's guest inputs\n", qemu.as_path())
+                (
+                    "# the platform owner's guest inputs\n",
+                    Path::new(qemu.file_name().unwrap()),
+                )
             };
             format!(
                 "{comment}KESTRIKE_GUEST_QEMU={}\nKESTRIKE_GUEST_KERNEL={}\nKESTRIKE_GUEST_INITRD={}\nKESTRIKE_GUEST_ARTIFACT={}\n",
@@ -179,7 +183,11 @@ fn guest_inputs(fx: &Fixture, case: Case, accel: &str) -> Vec<(&'static str, OsS
         Case::Crash => "crash",
         _ => "pass",
     };
+    let mut search = fx.lane.dir().as_os_str().to_owned();
+    search.push(":");
+    search.push(led_by(&fx.lane.bin()));
     vec![
+        ("PATH", search),
         ("KESTRIKE_GUEST_INPUTS", path.into()),
         ("FAKE_STATE", state.into()),
         ("FAKE_GUEST", mode.into()),
@@ -390,6 +398,13 @@ fn the_qemu_lane_credits_the_guest_domain_from_the_harness_record_and_the_envelo
     contains(
         &replay,
         &format!(
+            "--qemu {} --kernel ",
+            fx.lane.path("qemu-system-x86_64").display()
+        ),
+    );
+    contains(
+        &replay,
+        &format!(
             "--accel {accel} --memory-mib 2048 --cpus 2 --backing-mib 64 --handshake-seconds {} --deadline-seconds {}",
             seconds(handshake),
             seconds(run)
@@ -538,24 +553,12 @@ fn cancelled_qemu_step_leaves_no_process() {
 
 #[test]
 fn the_guest_lanes_deadlines_lie_within_the_harness_bounds() {
-    let harness = file(top().join("scripts/guest-binder.py"));
-    let bounds = harness
-        .split_once("\nBOUNDS = {\n")
-        .unwrap()
-        .1
-        .split_once("\n}\n")
-        .unwrap()
-        .0;
     let [handshake, run] = lane_minutes();
     for (key, minutes) in [("handshake_seconds", handshake), ("deadline_seconds", run)] {
-        let pattern = format!("(?m)^    \"{key}\": \\(([0-9]+), ([0-9]+)\\),$");
-        let regex = Regex::new(&pattern).unwrap();
-        let records: Vec<_> = regex.captures_iter(bounds).collect();
-        assert_eq!(records.len(), 1, "the harness declares {key} once");
-        let [low, high] = records[0]
-            .extract::<2>()
-            .1
-            .map(|number| number.parse::<u64>().unwrap());
+        let mut matches = BOUNDS.into_iter().filter(|(name, _, _)| *name == key);
+        let (_, low, high) = matches.next().expect("the harness declares the deadline");
+        assert!(matches.next().is_none(), "the harness declares {key} once");
+        let [low, high] = [u64::from(low), u64::from(high)];
         assert!(
             (low..=high).contains(&seconds(minutes)),
             "{key}: {minutes} minutes lies outside {low}..{high} seconds"

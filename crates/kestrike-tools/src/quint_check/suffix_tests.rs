@@ -20,8 +20,7 @@ use crate::red_green::tree::blob_id;
 const RECORDED: &str = include_str!("suffix_recorded.json");
 
 fn rows(member: &str) -> Vec<Value> {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/suffix_check.py"));
-    recorded_tests::rows(RECORDED, &blob, member).unwrap()
+    recorded_tests::rows(RECORDED, member).unwrap()
 }
 
 static CASES: LazyLock<Vec<Value>> = LazyLock::new(|| rows("cases"));
@@ -318,7 +317,7 @@ fn a_directed_run_twin_declares_no_trace_length_and_a_mutant_its_recipe_length_p
 }
 
 #[test]
-fn the_tree_s_runner_family_module_and_model_have_the_recorded_blobs() {
+fn the_tree_s_family_module_and_model_have_the_recorded_blobs() {
     let Ok(Value::Object(document)) = json::parse_unique(RECORDED) else {
         panic!("the recording is an object")
     };
@@ -327,11 +326,7 @@ fn the_tree_s_runner_family_module_and_model_have_the_recorded_blobs() {
             .get("blobs")
             .unwrap(),
     );
-    let tree: [(&str, &[u8]); 3] = [
-        (
-            "quint/check.py",
-            include_bytes!("../../../../quint/check.py"),
-        ),
+    let tree: [(&str, &[u8]); 2] = [
         (
             "quint/suffix_check.py",
             include_bytes!("../../../../quint/suffix_check.py"),

@@ -1,0 +1,280 @@
+//! Each preserve run check requires a turn from 1 through the recipe's length.
+
+use std::sync::LazyLock;
+
+use super::super::case_tests::{array, fields, object, text};
+use super::super::coverage::tests::{
+    Recorded, command_failure, command_row, holds_recording, probes, recorded,
+    recorded_commands_give_the_scripts_argv_or_refuse, source, with_result,
+};
+use super::super::{CaseFields, DISPATCH};
+use super::*;
+use crate::json::Value;
+use crate::python::hexdigest as hex;
+use crate::text::Text;
+
+static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
+    recorded(
+        include_str!("preserve_recorded.json"),
+        include_bytes!("../../../../quint/preserve_check.py"),
+        &["preserve.qnt"],
+    )
+});
+
+fn refusals(op: &str) -> Vec<&crate::json::Object> {
+    RECORDED
+        .refusals
+        .iter()
+        .map(object)
+        .filter(|row| text(row.get("op").unwrap()) == op)
+        .collect()
+}
+
+#[test]
+fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_while_the_model_is_recorded()
+ {
+    let cases = (FAMILY.module.cases)(None).unwrap();
+    assert_eq!(cases.len(), 82);
+    holds_recording(&FAMILY, &cases, &RECORDED, |name| {
+        name == "case.qnt" || RECORDED.held.contains(name)
+    });
+}
+
+#[test]
+fn a_command_without_its_invariant_refuses_where_the_script_leaves_a_hole() {
+    recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED, "preserve", &probes("preserve"));
+}
+
+#[test]
+fn a_recorded_refusal_of_the_step_the_preserve_argv_keeps_fails_the_command_comparison() {
+    let sentence = "stray: the preserve command drops the case's step next";
+    let probes = probes("preserve");
+    let row = with_result(
+        command_row(&RECORDED, &probes[8]),
+        Value::String(Text::from(sentence)),
+    );
+    let message = command_failure(vec![row], "preserve", &probes[8..]);
+    assert!(
+        message.contains("a refusal row declares a tlc case"),
+        "{message}"
+    );
+}
+
+fn stray(at: i64) -> Vec<Run> {
+    let mut runs = runs();
+    runs.push(row(
+        "stray",
+        steps(&["fill(0)", "capture"]),
+        "true",
+        [(at, "true")],
+    ));
+    runs
+}
+
+#[test]
+fn a_run_check_outside_its_recipe_refuses() {
+    let rows = refusals("runs");
+    assert_eq!(rows.len(), 6);
+    for (row, turn) in rows[..5].iter().zip([1i64, 2, 0, -1, 3]) {
+        let Value::Object(given) = row.get("fields").unwrap() else {
+            panic!("a run row names its turn")
+        };
+        let Value::Integer(at) = given.get("at").unwrap() else {
+            panic!("the turn is an integer")
+        };
+        let at: i64 = at.to_string().parse().unwrap();
+        assert_eq!(at, turn);
+        let result = cases_with(&stray(at));
+        match row.get("result").unwrap() {
+            Value::Array(want) => {
+                assert!((1..=2).contains(&at));
+                let made: Vec<_> = result
+                    .unwrap()
+                    .into_iter()
+                    .filter(|c| c.fields().name.starts_with("preserve-run-stray"))
+                    .collect();
+                assert_eq!(made.len(), want.len());
+                for (case, want) in made.iter().zip(want) {
+                    assert_eq!(case.fields(), &fields(want));
+                }
+            }
+            sentence => {
+                assert!(!(1..=2).contains(&at));
+                assert!(text(sentence).contains("outside its recipe"));
+                assert_eq!(result.unwrap_err().to_string(), text(sentence));
+            }
+        }
+    }
+    let absent = rows[5];
+    assert_eq!(text(absent.get("result").unwrap()), "KeyError: 'chainABC'");
+    let mut runs = runs();
+    runs.retain(|run| run.name != "chainABC");
+    assert_eq!(
+        cases_with(&runs).unwrap_err().to_string(),
+        "preserve-run-chainABC-no-end: no run is named chainABC"
+    );
+}
+
+fn stray_case(mutations: &[(&str, &str)]) -> Case {
+    Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        mutations: mutations
+            .iter()
+            .map(|&(old, new)| (old.into(), new.into()))
+            .collect(),
+        ..declared("preserve", "stray".into())
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_preserve_mutation_target_absent_repeated_or_removed_refuses() {
+    let first = ("pure val END = true", "pure val END = false");
+    let texts = DISPATCH.inputs(&stray_case(&[first]), &source()).unwrap();
+    assert_eq!(texts[0].0, "preserve.qnt");
+    assert!(texts[0].1.contains("pure val END = false"));
+    let refused = [
+        &[("no such text", "x")][..],
+        &[("st.srv", "x")],
+        &[first, first],
+    ];
+    for mutations in refused {
+        assert_eq!(
+            DISPATCH
+                .inputs(&stray_case(mutations), &source())
+                .unwrap_err()
+                .to_string(),
+            "stray: mutation target is not unique"
+        );
+    }
+    let rows = refusals("inputs");
+    let declared: Vec<_> = rows
+        .iter()
+        .map(|row| fields(row.get("fields").unwrap()))
+        .collect();
+    let probes: Vec<_> = std::iter::once(&[first][..])
+        .chain(refused)
+        .map(|mutations| stray_case(mutations).fields().clone())
+        .collect();
+    assert_eq!(declared, probes);
+    for row in rows {
+        let case = Case::try_from(fields(row.get("fields").unwrap())).unwrap();
+        let result = DISPATCH.inputs(&case, &source());
+        match row.get("result").unwrap() {
+            Value::Array(want) => {
+                let texts = result.unwrap();
+                assert_eq!(texts.len(), want.len());
+                for ((name, body), want) in texts.iter().zip(want) {
+                    let [file, digest] = array(want) else {
+                        panic!("a text row is a name and a digest")
+                    };
+                    assert_eq!(name, text(file));
+                    let digest = text(digest);
+                    assert!(
+                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "{name}: its digest is no SHA-256"
+                    );
+                    if name == "case.qnt" || RECORDED.held.contains(name) {
+                        assert_eq!(hex(body.as_bytes()), digest, "{name}");
+                    } else {
+                        println!(
+                            "{name}: its model's digest differs from the recording; its digest is passed over"
+                        );
+                    }
+                }
+            }
+            sentence => assert_eq!(result.unwrap_err().to_string(), text(sentence)),
+        }
+    }
+}
+
+#[test]
+fn a_case_with_a_step_and_no_recipe_steps_under_it_and_one_without_a_step_names_none() {
+    let plain = forms::safety("preserve").unwrap();
+    let stepped = Case::try_from(CaseFields {
+        step: Some("damageStep".into()),
+        ..plain.fields().clone()
+    })
+    .unwrap();
+    let argv = |case| {
+        DISPATCH
+            .command(case, OsStr::new("q"), Path::new("/e"), None, None)
+            .unwrap()
+    };
+    let stepped = argv(&stepped);
+    assert_eq!(stepped[stepped.len() - 2..], ["--step", "damageStep"]);
+    assert!(!argv(&plain).iter().any(|a| a == "--step"));
+}
+
+fn with_stray<const N: usize>(checks: [(i64, &'static str); N]) -> Result<Vec<Case>, Refusal> {
+    let mut runs = runs();
+    runs.push(row("stray", steps(&["fill(0)", "capture"]), "true", checks));
+    cases_with(&runs)
+}
+
+#[test]
+fn a_runs_checks_stand_in_ascending_turn_order_and_one_check_outside_the_recipe_refuses_the_run() {
+    let cases = with_stray([(2, "b"), (1, "a")]).unwrap();
+    let stray = cases
+        .iter()
+        .find(|c| c.fields().name == "preserve-run-stray")
+        .unwrap();
+    assert_eq!(
+        stray.fields().extra,
+        "  val runSafety = safety and (turn == 2 implies (true)) and (turn == 1 implies (a)) and (turn == 2 implies (b))\n"
+    );
+    for checks in [[(1, "true"), (3, "false")], [(0, "false"), (2, "true")]] {
+        assert_eq!(
+            with_stray(checks).unwrap_err().to_string(),
+            "preserve-run-stray: a check names a turn outside its recipe"
+        );
+    }
+    let mut repeated = runs();
+    repeated.push(row("warmTakeover", steps(&["fill(0)"]), "true", []));
+    assert_eq!(
+        cases_with(&repeated).unwrap_err().to_string(),
+        "preserve-run-warmTakeover: two runs share its name"
+    );
+}
+
+#[test]
+fn the_registered_preserve_line_refuses_settings_as_the_dispatch_orders_and_an_empty_step_names_none()
+ {
+    let stray = |f: CaseFields| Case::try_from(f).unwrap();
+    let mut unknown = declared("preserve", "stray".into());
+    unknown.invariant = Some("safety".into());
+    unknown.settings.insert("BOUNDS".into(), "9".into());
+    assert_eq!(
+        DISPATCH
+            .inputs(&stray(unknown), &source())
+            .unwrap_err()
+            .to_string(),
+        "stray: settings ['BOUNDS'] name no preserve constant"
+    );
+    let mut typecheck = declared("preserve", "stray".into());
+    typecheck.command = super::super::Command::Typecheck;
+    typecheck.settings.insert("BOUND".into(), "9".into());
+    assert_eq!(
+        DISPATCH
+            .inputs(&stray(typecheck), &source())
+            .unwrap_err()
+            .to_string(),
+        "stray: a typecheck applies no settings"
+    );
+    let mut replay = declared("preserve", "stray".into());
+    replay.command = super::super::Command::Replay;
+    let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
+    let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["preserve.qnt", "case.qnt"]);
+    let constants = DISPATCH
+        .constants(&forms::safety("preserve").unwrap())
+        .unwrap();
+    assert_eq!(constants.entries(), &[("BOUND".into(), "9".into())]);
+    let mut empty = declared("preserve", "stray".into());
+    empty.invariant = Some("safety".into());
+    empty.step = Some(String::new());
+    let argv = DISPATCH
+        .command(&stray(empty), OsStr::new("q"), Path::new("/e"), None, None)
+        .unwrap();
+    assert!(!argv.iter().any(|a| a == "--step"));
+}

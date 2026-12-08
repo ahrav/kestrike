@@ -5,9 +5,9 @@ use kestrike_tools::{python::hexdigest, qualified_envelope};
 
 use super::fixture::{Fixture, refusal_codes, success};
 use super::*;
-use crate::pre_push_checks::push::{Run, which};
-use crate::restart::{executable, shell_word};
-use crate::rust_lane::{led_by, suite::body};
+use crate::pre_push_checks::push::Run;
+use crate::restart::executable;
+use crate::rust_lane::suite::body;
 
 const SPDK: &str = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)";
 const CACHE: &str = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)";
@@ -137,35 +137,24 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
     }
     suite(fx, case);
     symbolizer(fx, case != Case::UnusableSymbolizer);
-    let scope = fx.lane.path("answering-python");
-    super::fixture::made(&scope);
     let third = if case == Case::UnmeasuredThirdBuild {
-        "echo 'qualified-envelope: the measurement lacks build_failover_seconds: the build-failover step is unmeasured and has no deadline' >&2; exit 1"
+        "unmeasured"
     } else {
-        "echo 17; exit 0"
+        "17"
     };
-    let refusal = if case == Case::RefusedEnvelope {
-        "  *qualified-envelope.py\\ asan) echo 'qualified-envelope: a stub refusal' >&2; exit 1 ;;\n"
+    let envelope = if case == Case::RefusedEnvelope {
+        "refused"
     } else {
         ""
     };
-    executable(
-        &scope.join("python3"),
-        &format!(
-            "#!/usr/bin/env bash\ncase \"$1 $2\" in\n  *qualified-envelope.py\\ minutes) {third} ;;\n{refusal}esac\nexec {} \"$@\"\n",
-            shell_word(&which("python3")),
-        ),
-    );
     let code = match case {
         Case::CutRun => "143",
         Case::FailedControl => "101",
         _ => "0",
     };
-    let mut path = scope.into_os_string();
-    path.push(":");
-    path.push(led_by(&fx.lane.bin()));
-    let env: [(&str, OsString); 10] = [
-        ("PATH", path),
+    let env: [(&str, OsString); 11] = [
+        ("STUB_ASAN_MINUTES", third.into()),
+        ("STUB_ASAN_ENVELOPE", envelope.into()),
         ("STUB_LIST", fx.lane.path("stub-list.txt").into()),
         ("STUB_IGNORED", fx.lane.path("stub-ignored.txt").into()),
         ("STUB_RUN", fx.lane.path("stub-run.txt").into()),
@@ -496,7 +485,7 @@ fn the_asan_step_budget_holds_the_three_builds_the_listings_and_the_run() {
             ["build-failover", "failover"],
         ]
     );
-    let measured = "\n  failover=$(python3 scripts/qualified-envelope.py minutes asan build-failover) \\\n    || fail \"";
+    let measured = "\n  failover=$(bash scripts/tool.sh qualified-envelope minutes asan build-failover) \\\n    || fail \"";
     assert_eq!(
         lane.matches(measured).count(),
         1,
@@ -505,7 +494,7 @@ fn the_asan_step_budget_holds_the_three_builds_the_listings_and_the_run() {
     assert!(
         lane.find(measured).unwrap()
             < lane
-                .find("\n  envelope=$(python3 scripts/qualified-envelope.py asan ")
+                .find("\n  envelope=$(bash scripts/tool.sh qualified-envelope asan ")
                 .unwrap(),
         "a lane without the figure stops ahead of its envelope"
     );

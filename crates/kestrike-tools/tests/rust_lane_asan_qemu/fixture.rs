@@ -20,8 +20,6 @@ const COPIED: &[&str] = &[
     INVENTORY,
     "scripts/test-registry.json",
     "scripts/select-tests.py",
-    "scripts/qualified-envelope.py",
-    "scripts/guest-binder.py",
     "verification/obligations.json",
     "verification/asan/measurement.json",
     "crates/spdk-sys/native/install.sh",
@@ -57,6 +55,23 @@ impl Fixture {
             fs::copy(top().join(path), &to)
                 .unwrap_or_else(|error| panic!("{}: {error}", to.display()));
         }
+        let launcher = format!(
+            concat!(
+                "#!/usr/bin/env bash\nset -eu\n",
+                "case \"${{1:-}} ${{2:-}}\" in\n",
+                "  'qualified-envelope minutes')\n",
+                "    case ${{STUB_ASAN_MINUTES:-}} in\n",
+                "      unmeasured) echo 'qualified-envelope: the measurement lacks build_failover_seconds: the build-failover step is unmeasured and has no deadline' >&2; exit 1 ;;\n",
+                "      17) echo 17; exit 0 ;;\n",
+                "    esac ;;\n",
+                "  'qualified-envelope asan')\n",
+                "    if [ \"${{STUB_ASAN_ENVELOPE:-}}\" = refused ]; then echo 'qualified-envelope: a stub refusal' >&2; exit 1; fi ;;\n",
+                "esac\n",
+                "exec {} \"$(pwd -P)\" \"$@\"\n",
+            ),
+            shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
+        );
+        new_file(&root.join("scripts/tool.sh"), launcher.as_bytes());
         uname(&lane.bin(), "x86_64");
         made(&lane.path("home"));
         Self { lane, root }

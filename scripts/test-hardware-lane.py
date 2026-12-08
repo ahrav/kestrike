@@ -3922,13 +3922,13 @@ HARDWARE_PATHS = {
     ".github/workflows/agent-checks.yml", ".github/workflows/hardware.yml",
     "scripts/hardware-lane.py", "scripts/hardware-profiles.json", "scripts/test-hardware-lane.py",
     "scripts/tool.sh", "scripts/recovery-package-lines.json", "scripts/hit-gate.py",
-    "scripts/reproduce-test.py", "scripts/select-tests.py", "scripts/qualified-envelope.py",
+    "scripts/reproduce-test.py", "scripts/select-tests.py", "crates/kestrike-tools/src/tools/qualified_envelope.rs",
     "scripts/verify-receipts.py", "scripts/rust-lane.sh", "scripts/test-inventory.json",
     "scripts/test-registry.json", "verification/obligations.json",
     "crates/kestrike-tools/src/tools/recovery_packages.rs",
 }
 HARDWARE_TREES = ("crates/kestrike/", "crates/spdk-sys/", "crates/kestrike-tools/src/recovery_packages/",
-                  "crates/kestrike-tools/src/hardware_lane/", "crates/kestrike-tools/src/hit_gate/")
+                  "crates/kestrike-tools/src/qualified_envelope/", "crates/kestrike-tools/src/hardware_lane/", "crates/kestrike-tools/src/hit_gate/")
 
 
 def ci_selection(environ=None, root=ROOT):
@@ -3999,7 +3999,7 @@ class CISelection(unittest.TestCase):
         self.assertEqual(SMOKE_TESTS, ("MappingsFormat", "HostFacts", "ReadinessWait", "StopProof", "ProcessFiles", "CISelection"))
 
     def test_each_hardware_dependency_selects_the_full_suite(self):
-        for path in sorted(HARDWARE_PATHS) + [tree + "src/lib.rs" for tree in HARDWARE_TREES]:
+        for path in sorted(HARDWARE_PATHS | {tree + "src/lib.rs" for tree in HARDWARE_TREES} | {"crates/kestrike-tools/src/tools/qualified_envelope.rs", "crates/kestrike-tools/src/qualified_envelope/writer.rs"}):
             with self.subTest(path=path):
                 head = self.commit(path)
                 self.assertIsNone(self.selection("pull_request", self.base, head))

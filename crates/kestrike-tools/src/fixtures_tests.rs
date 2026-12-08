@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::fixtures::quint::{Failure, run};
-use crate::fixtures::{Model, Style, Trace, case, generate, keep, replace};
+use crate::fixtures::{
+    Model, Style, Trace, arguments, case, generate, generate_closing, keep, read_trace, replace,
+};
 use crate::json::{Value, parse};
 use crate::paths::tests::Scratch;
 use crate::tools;
@@ -101,6 +103,9 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::burst_fixtures::MODEL, Style::Record, 60),
         (tools::settle_fixtures::MODEL, Style::FormatRecord, 120),
         (tools::watchdog_fixtures::MODEL, Style::Record, 60),
+        (tools::fill_fixtures::MODEL, Style::Record, 60),
+        (tools::put_fixtures::MODEL, Style::Record, 60),
+        (tools::read_fixtures::MODEL, Style::Record, 60),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);
@@ -487,6 +492,24 @@ fn a_trace_name_that_is_not_one_plain_component_is_refused() {
     }
 }
 
+/// `declared` accepts bounds at or above the trace's step count and panics on smaller bounds; a directed
+/// trace's count is its recipe's length whatever `steps` it was given.
+#[test]
+fn a_declared_bound_below_the_traces_steps_is_refused() {
+    let directed = || Trace::new("d".into(), 1, Some(&["a", "b"]), 0, case::gate, Vec::new());
+    for (made, bound, refused) in [
+        (seeded("s", 5), 4, true),
+        (seeded("s", 5), 5, false),
+        (seeded("s", 5), 10, false),
+        (seeded("s", 0), 0, false),
+        (directed(), 1, true),
+        (directed(), 2, false),
+    ] {
+        let result = std::panic::catch_unwind(|| made.declared(bound));
+        assert_eq!(result.is_err(), refused, "a bound of {bound}");
+    }
+}
+
 /// A model file that the first trace's Quint run replaces leaves both traces with a copy of the bytes read
 /// before the first trace, `\r\n` and a lone `\r` included, and those bytes' digest in `model_sha256`.
 #[test]
@@ -529,6 +552,102 @@ fn the_model_digest_and_every_copy_come_from_one_read() {
             );
         }
     }
+}
+
+/// `generate_closing` passes files to the close callback in order: the source model, the trace's model copy,
+/// `case.qnt`, then Quint's raw trace. A failed close ends the run at that file's path: the model's before the
+/// first trace directory and an input's before Quint starts. A raw-trace close failure stops
+/// `generate_closing` before it stages the rewrite, preserving Quint's bytes. When all closes succeed,
+/// `generate_closing` replaces the raw trace with the writer's record.
+#[test]
+fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
+    const OLD: &str = r##"{"#meta":{"format":"ITF"},"states":[{"earlier":true}]}"##;
+    let model = tools::put_fixtures::MODEL;
+    for failing in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let scratch = Scratch::new("close");
+        let quint = scratch.0.join("quint");
+        script(&quint, &writer("touch ../../started", ""));
+        let output = scratch.0.join("out");
+        fs::create_dir_all(&output).expect("the output directory is made");
+        fs::write(output.join("first.itf.json"), OLD).expect("the earlier trace is written");
+        let mut closed = 0;
+        let outcome = generate_closing(
+            &model,
+            &checkout(),
+            quint.as_os_str(),
+            &output,
+            &[seeded("first", 0)],
+            keep,
+            |file| {
+                crate::fixtures::close(file)?;
+                closed += 1;
+                if failing == Some(closed - 1) {
+                    Err(std::io::Error::other("close failed"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        let paths = [
+            checkout().join("quint/put.qnt"),
+            output.join("first/put.qnt"),
+            output.join("first/case.qnt"),
+            output.join("first.itf.json"),
+        ];
+        let started = scratch.0.join("started").exists();
+        let trace = fs::read_to_string(output.join("first.itf.json")).ok();
+        let Some(at) = failing else {
+            assert_eq!(outcome, Ok(()));
+            assert_eq!(closed, 4);
+            assert!(started);
+            record(&paths[3], model.name);
+            continue;
+        };
+        assert_eq!(
+            outcome,
+            Err(format!("{}: close failed", paths[at].display())),
+            "close {at}"
+        );
+        assert_eq!(closed, at + 1, "close {at}");
+        assert_eq!(started, at == 3, "close {at}: Quint started");
+        assert_eq!(output.join("first").exists(), at > 0, "close {at}");
+        assert_eq!(
+            trace.as_deref(),
+            Some(if at == 3 { ONE_STATE } else { OLD }),
+            "close {at}"
+        );
+        assert!(
+            !output.join("first/first.itf.json.new").exists(),
+            "close {at}"
+        );
+    }
+    let scratch = Scratch::new("close-order");
+    let top = scratch.0.join("top");
+    fs::create_dir_all(top.join("quint/put.qnt")).expect("a directory stands at the model's path");
+    let mut closed = 0;
+    let outcome = generate_closing(
+        &model,
+        &top,
+        OsStr::new("quint"),
+        &scratch.0.join("out"),
+        &[seeded("first", 0)],
+        keep,
+        |file| {
+            crate::fixtures::close(file)?;
+            closed += 1;
+            Err(std::io::Error::other("close failed"))
+        },
+    );
+    assert_eq!(closed, 1, "the model's close runs behind its failed read");
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "{}: {}",
+            top.join("quint/put.qnt").display(),
+            std::io::Error::from_raw_os_error(libc::EISDIR)
+        )),
+        "the read's error comes ahead of the close's"
+    );
 }
 
 /// A model that is not UTF-8 fails at the first trace with one line naming the model: the first trace
@@ -811,4 +930,142 @@ fn a_failed_rename_removes_the_new_file_and_names_the_trace() {
         fs::read_to_string(file.join("kept")).expect("the file stays"),
         "kept"
     );
+}
+
+#[test]
+fn a_record_key_a_meta_key_and_a_repeated_key_are_refused_as_closing_fields() {
+    let one = || Value::Integer(1u64.into());
+    let own = |meta: &'static str| {
+        let meta = vec![(meta, one())];
+        Trace::new("t".to_owned(), 1, None, 0, case::gate, meta)
+    };
+    for key in ["model_sha256", "seed", "steps", "recipe"] {
+        assert!(
+            std::panic::catch_unwind(|| own(key)).is_err(),
+            "{key} as meta"
+        );
+        let closed = std::panic::catch_unwind(|| seeded("t", 0).closing(vec![(key, one())]));
+        assert!(closed.is_err(), "{key} as a closing field");
+    }
+    let twice = || seeded("t", 0).closing(vec![("commands", one()), ("commands", one())]);
+    assert!(std::panic::catch_unwind(twice).is_err());
+    let held = || own("volume").closing(vec![("volume", one())]);
+    assert!(std::panic::catch_unwind(held).is_err());
+    let again = || {
+        let first = seeded("t", 0).closing(vec![("commands", one())]);
+        first.closing(vec![("commands", one())])
+    };
+    assert!(
+        std::panic::catch_unwind(again).is_err(),
+        "a key of an earlier call"
+    );
+    own("volume").closing(vec![("commands", one()), ("ahead", one())]);
+}
+
+#[test]
+fn the_record_closes_with_the_fields_of_every_closing_call_in_call_order() {
+    let model = tools::grace_fixtures::MODEL;
+    let scratch = Scratch::new("closing-calls");
+    let quint = scratch.0.join("quint");
+    script(&quint, &writer("", ""));
+    let output = scratch.0.join("out");
+    let trace = seeded("first", 0)
+        .closing(vec![("commands", Value::Integer(3u64.into()))])
+        .closing(vec![("ahead", Value::Integer(1u64.into()))]);
+    let outcome = generate(
+        &model,
+        &checkout(),
+        quint.as_os_str(),
+        &output,
+        &[trace],
+        keep,
+    );
+    assert_eq!(outcome, Ok(()));
+    let record = record(&output.join("first.itf.json"), model.name);
+    let keys: Vec<&str> = record
+        .iter()
+        .map(|(key, _)| key.to_str().expect("a key holds no surrogate"))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "recipe",
+            "seed",
+            "steps",
+            "model_sha256",
+            "commands",
+            "ahead"
+        ]
+    );
+    assert_eq!(record.get("commands"), Some(&Value::Integer(3u64.into())));
+    assert_eq!(record.get("ahead"), Some(&Value::Integer(1u64.into())));
+}
+
+#[test]
+fn a_named_step_follows_step_for_a_seeded_trace_of_every_style() {
+    for model in models() {
+        let step = |trace: &Trace| {
+            let args = arguments(&model, trace, Path::new("../t.itf.json"));
+            let at = args.iter().position(|arg| arg == "--step");
+            at.map(|at| args[at + 1].clone())
+        };
+        let default = match model.style {
+            Style::Record => Some(OsString::from("step")),
+            Style::Format | Style::FormatRecord => None,
+        };
+        assert_eq!(step(&seeded("t", 3)), default, "{}", model.tool);
+        let walk = Some(OsString::from("walk"));
+        assert_eq!(
+            step(&seeded("t", 3).stepping("walk")),
+            walk,
+            "{}",
+            model.tool
+        );
+        let recipe: &'static [&'static str] = &["a"];
+        let directed = Trace::new("t".to_owned(), 1, Some(recipe), 3, case::gate, Vec::new());
+        let recipe = Some(OsString::from("recipe"));
+        assert_eq!(step(&directed.stepping("walk")), recipe, "{}", model.tool);
+    }
+}
+
+#[test]
+fn a_failed_close_of_the_raw_trace_is_reported_unless_its_read_fails() {
+    let scratch = Scratch::new("trace-close");
+    let file = scratch.0.join("t.itf.json");
+    fs::write(&file, "{}").expect("the trace is written");
+    let mut failing = |opened: fs::File| {
+        drop(opened);
+        Err(std::io::Error::other("close failed"))
+    };
+    let mut close = crate::fixtures::close;
+    assert_eq!(
+        read_trace(&file, &seeded("t", 0), &mut failing).unwrap_err(),
+        format!("{}: close failed", file.display())
+    );
+    assert_eq!(
+        read_trace(&file, &seeded("t", 0).unreadable(), &mut failing).unwrap_err(),
+        "t: the trace is unreadable: close failed"
+    );
+    fs::write(&file, [0xff]).expect("the trace is written");
+    assert_eq!(
+        read_trace(&file, &seeded("t", 0).unreadable(), &mut failing).unwrap_err(),
+        "t: the trace is unreadable: close failed"
+    );
+    let directory = scratch.0.join("d.itf.json");
+    fs::create_dir(&directory).expect("the directory is made");
+    let read = read_trace(&directory, &seeded("t", 0).unreadable(), &mut close);
+    assert!(
+        read.as_ref().is_err_and(|error| {
+            error.starts_with("t: the trace is unreadable: ") && !error.ends_with("close failed")
+        }),
+        "a directory opens and fails its read: {read:?}"
+    );
+    assert_eq!(
+        read_trace(&directory, &seeded("t", 0).unreadable(), &mut failing),
+        read
+    );
+    fs::write(&file, "{}").expect("the trace is written");
+    let (data, _) =
+        read_trace(&file, &seeded("t", 0), &mut close).unwrap_or_else(|error| panic!("{error}"));
+    assert!(data.iter().next().is_none());
 }
