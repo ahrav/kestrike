@@ -1,0 +1,731 @@
+//! [`credit`] judges the records the obligation catalog holds for one lane against the lane's
+//! receipt and its evidence directory, and returns the records judged with every refusal in the
+//! order of its rules. `credit` credits the lane when every rule passes: the receipt is of the
+//! expected revision and lane, binds each committed and declared input by the digest of the
+//! bytes that stand in the checkout and the evidence, completed with a credited selection, names
+//! its tool provenance, counts executions, and holds an `ok` outcome for each test and control
+//! of each record.
+
+use std::ffi::OsStr;
+use std::path::Path;
+
+use super::admit::quint_blocks;
+use super::checker::PROFILED;
+use super::completion::Completion;
+use super::controls::control_gaps;
+use super::envelope::{
+    Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
+    qualification_gaps, shown,
+};
+use super::evidence::read_once;
+use super::fault::Fault;
+use super::shared::{READ_LIMIT, spelled};
+use super::values::{items, key, member, members, said};
+use super::workspace::{bound_bytes, contract_passed, raw_gaps};
+use crate::json::{Integer, Object, Text, Value};
+use crate::peak_rss::verdict;
+use crate::qualified_envelope::Domain;
+use crate::text::text;
+use crate::{python, tla_check};
+
+/// The evidence a Quint receipt binds where it binds the shard record of a join.
+const QUINT_JOIN: [&str; 3] = ["report.json", "pins.txt", "quint-shards.json"];
+
+/// The workspace lane's record of each test process's peak resident memory.
+const PEAK_RECORD: &str = "peak-rss.txt";
+
+/// `CheckerAnswers` supplies a checker judge's answers to [`credit`]. Each method returns a
+/// [`Fault`] where the judge refuses or a source it needs cannot be read, and `credit` returns
+/// that fault.
+pub trait CheckerAnswers {
+    /// `declaration` returns the committed declaration of the checker `job`, and for Kani that
+    /// declaration with its band families expanded into harnesses.
+    fn declaration(&mut self, job: &str) -> Result<Value, Fault>;
+    /// `profile_cases` returns the names of the cases that a run of `job` under the profile
+    /// `module` judges, by the declaration `expected`.
+    fn profile_cases(
+        &mut self,
+        job: &str,
+        expected: &Value,
+        module: &Text,
+    ) -> Result<Vec<Value>, Fault>;
+}
+
+/// `UnheldGap` returns why the bytes of the workspace lane's `unheld.txt` that the receipt's
+/// `inputs` bind in the evidence directory do not show the mounting case's one passing run
+/// outside the hold, or `None` where they do.
+pub type UnheldGap<'a> = &'a dyn Fn(&Path, &Value) -> Result<Option<Text>, Fault>;
+
+/// The workspace lane's bounds, as the lane script declares them.
+#[derive(Clone, Copy)]
+pub struct Workspace<'a> {
+    /// The protocol contract case whose passing line `contract.txt` must hold.
+    pub contract_case: &'a str,
+    /// The patterns of the library's test processes, in the lane's order.
+    pub processes: &'a [&'a OsStr],
+    /// The most MiB a library test process may peak at.
+    pub peak_mib: &'a Integer,
+    pub unheld_gap: UnheldGap<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Lane<'a> {
+    pub job: &'a Text,
+    /// Loom lanes use the Loom module, checker lanes use the checker profile, and other lanes
+    /// use `None`.
+    pub module: Option<&'a Text>,
+    pub revision: &'a Text,
+    pub evidence: &'a Path,
+    /// The top level of the checkout, which holds each name of `committed`.
+    pub top: &'a Path,
+    /// The committed files the judgment reads, by their names below `top`: the inventory, the
+    /// registry and the catalog, and for a checker job each input of its declaration.
+    pub committed: &'a [Text],
+    /// The evidence files a completed receipt of the lane binds.
+    pub evidence_files: &'a [Text],
+    /// When a selection judge writes the lane's report, it evaluates the selection under `cfg`.
+    pub cfg: Option<&'a str>,
+    /// The inventory's qualified lanes that name a test target.
+    pub qualified: &'a [Text],
+    /// The inventory's qualified fuzz lanes.
+    pub fuzz: &'a [Text],
+    pub workspace: Workspace<'a>,
+}
+
+/// One refusal of [`credit`]: its code, the record it names or null, and its reason, a text or
+/// the value a receipt holds in the reason's place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    pub code: &'static str,
+    pub record: Value,
+    pub reason: Value,
+}
+
+impl Refused {
+    /// `row` is the refusal as the object a credit report lists: `code`, `record` and `reason`.
+    pub fn row(&self) -> Value {
+        let mut row = Object::new();
+        row.insert("code", Value::String(Text::from(self.code)));
+        row.insert("record", self.record.clone());
+        row.insert("reason", self.reason.clone());
+        Value::Object(row)
+    }
+}
+
+#[derive(Default)]
+struct Refusals(Vec<Refused>);
+
+impl Refusals {
+    fn refuse(&mut self, code: &'static str, reason: impl Into<Text>) {
+        self.refuse_value(code, Value::String(reason.into()));
+    }
+
+    fn refuse_value(&mut self, code: &'static str, reason: Value) {
+        self.0.push(Refused {
+            code,
+            record: Value::Null,
+            reason,
+        });
+    }
+
+    fn refuse_record(&mut self, code: &'static str, record: &Value, reason: Text) {
+        self.0.push(Refused {
+            code,
+            record: record.clone(),
+            reason: Value::String(reason),
+        });
+    }
+}
+
+fn is_text(value: &Value, text: &str) -> bool {
+    matches!(value, Value::String(held) if *held == text)
+}
+
+/// `credited_modules` returns the modules whose records a receipt of `job` for `module`
+/// credits. A Loom receipt credits its own module. A run of a GenMC, Kani or TLC profile judges
+/// every case [`CheckerAnswers::profile_cases`] names, so its receipt credits each declared profile
+/// whose cases that run judges: a `scheduled` receipt credits the `pr` records as well. A
+/// module that the declaration's `profiles` omit credits itself alone, except a TLC profile the
+/// runner defines, which credits the declared profiles whose cases its run judges.
+///
+/// # Errors
+///
+/// `credited_modules` returns the faults of `answers`, a fault for a declaration that is no
+/// object or whose `profiles` is absent or no object, and a `TypeError` fault for a profile's
+/// cases that Python cannot iterate and for a case that is an array or an object.
+pub fn credited_modules(
+    job: &str,
+    module: &Text,
+    answers: &mut dyn CheckerAnswers,
+) -> Result<Vec<Text>, Fault> {
+    if !PROFILED.contains(&job) {
+        return Ok(vec![module.clone()]);
+    }
+    let expected = answers.declaration(job)?;
+    let profiles = members(member(&expected, "profiles")?)?;
+    let runner = job == "tlc" && tla_check::PROFILES.iter().any(|(name, _)| *module == *name);
+    if profiles.get_text(module).is_none() && !runner {
+        return Ok(vec![module.clone()]);
+    }
+    let judged = answers.profile_cases(job, &expected, module)?;
+    let mut credited = Vec::new();
+    for (name, cases) in profiles.iter() {
+        let mut within = true;
+        for case in iterated(cases)?.iter() {
+            let case = key(case)?;
+            within &= judged.iter().any(|judged| python::same(judged, case));
+        }
+        if within {
+            credited.push(name.clone());
+        }
+    }
+    Ok(credited)
+}
+
+fn sorted(members: &Object) -> Vec<&(Text, Value)> {
+    let mut members: Vec<&(Text, Value)> = members.iter().collect();
+    members.sort_by(|(left, _), (right, _)| left.cmp(right));
+    members
+}
+
+/// `blocked_lines` returns one line for each case that `withheld`, the object of
+/// [`quint_blocks`], holds, in the order of the records' ids and then of the cases' names:
+/// `- <record>: <case> withheld at <gate>; no credit`.
+///
+/// # Errors
+///
+/// `blocked_lines` returns an `AttributeError` fault for a record whose cases are no object.
+pub fn blocked_lines(withheld: &Object) -> Result<Vec<Text>, Fault> {
+    let mut lines = Vec::new();
+    for (record, cases) in sorted(withheld) {
+        for (case, gate) in sorted(members(cases)?) {
+            lines.push(text!(
+                "- ",
+                record,
+                ": ",
+                case,
+                " withheld at ",
+                said(gate),
+                "; no credit"
+            ));
+        }
+    }
+    Ok(lines)
+}
+
+/// `peak_gap` returns `None` where the bytes of `peak-rss.txt` that `inputs` bind hold, for each
+/// pattern of `processes`, a process at or below `bound` MiB by [`verdict`], the check the
+/// lane's own step runs on the record. It returns the sentence `the library's test process has
+/// no peak within its bound of <bound> MiB in the peak-rss.txt the receipt binds` where
+/// [`bound_bytes`] yields no bytes, and that sentence with `: ` and the verdict's line for the
+/// first pattern, in the order of `processes`, whose verdict code is nonzero.
+///
+/// # Errors
+///
+/// `peak_gap` returns the fault of [`bound_bytes`].
+pub fn peak_gap(
+    evidence: &Path,
+    inputs: &Value,
+    processes: &[&OsStr],
+    bound: &Integer,
+) -> Result<Option<Text>, Fault> {
+    let gap = text!(
+        "the library's test process has no peak within its bound of ",
+        *bound,
+        " MiB in the peak-rss.txt the receipt binds"
+    );
+    let Some(record) = bound_bytes(evidence, inputs, PEAK_RECORD)? else {
+        return Ok(Some(gap));
+    };
+    let refused = processes.iter().find_map(|process| {
+        let (code, line) = verdict(&record, OsStr::new(PEAK_RECORD), process, bound, None);
+        (code != 0).then_some(line)
+    });
+    Ok(refused.map(|line| text!(gap, ": ", line)))
+}
+
+/// `bound` holds where `path` names a regular file, with no link at its last name, whose bytes
+/// `read_once` reads within [`READ_LIMIT`] and whose SHA-256 is the text `digest`.
+fn bound(path: &Path, digest: &Value) -> bool {
+    read_once(&spelled(path), READ_LIMIT)
+        .is_ok_and(|bytes| is_text(digest, &python::hexdigest(&bytes)))
+}
+
+/// `input_refusals` refuses, as `unbound-input`, each name of `required` that `inputs` lacks,
+/// then each name of `inputs` that is no input of the lane or whose file differs from its
+/// digest. A name is no input of the lane where it is absolute, holds a `..` component, or
+/// holds a `/` and is neither a committed name nor a required one. A committed name and a name
+/// with a `/` stand below the lane's `top`, and every other name in its evidence directory.
+fn input_refusals(lane: &Lane<'_>, inputs: &Object, required: &[&Text], refusals: &mut Refusals) {
+    for name in required {
+        if inputs.get_text(name).is_none() {
+            refusals.refuse(
+                "unbound-input",
+                text!("the receipt binds no digest for ", name),
+            );
+        }
+    }
+    for (name, digest) in inputs.iter() {
+        let bytes = name.as_bytes();
+        let nested = bytes.contains(&b'/');
+        let committed = lane.committed.contains(name);
+        if bytes.starts_with(b"/")
+            || bytes.split(|byte| *byte == b'/').any(|part| part == b"..")
+            || (nested && !committed && !required.contains(&name))
+        {
+            refusals.refuse(
+                "unbound-input",
+                text!(
+                    "the receipt binds ",
+                    name.repr(),
+                    ", no committed or declared input of the lane"
+                ),
+            );
+            continue;
+        }
+        let holder = if nested || committed {
+            lane.top
+        } else {
+            lane.evidence
+        };
+        let held = name
+            .to_os()
+            .is_some_and(|name| bound(&holder.join(name), digest));
+        if !held {
+            refusals.refuse(
+                "unbound-input",
+                text!(name, " changed since the receipt or is missing"),
+            );
+        }
+    }
+}
+
+const COMPLETIONS: [Completion; 8] = [
+    Completion::Completed,
+    Completion::Violation,
+    Completion::Timeout,
+    Completion::Exhausted,
+    Completion::Unsupported,
+    Completion::Skipped,
+    Completion::ToolFailure,
+    Completion::Drift,
+];
+
+fn completion_of(recorded: &Value) -> Option<Completion> {
+    COMPLETIONS
+        .into_iter()
+        .find(|completion| is_text(recorded, completion.word()))
+}
+
+/// `incomplete_code` maps the completion of a receipt that ended short of a judgment to its
+/// refusal code: the completion's word with a hyphen for its space, and `tool-failure` for a
+/// value that is no completion.
+fn incomplete_code(completion: Option<Completion>) -> &'static str {
+    match completion {
+        Some(Completion::Timeout) => "timeout",
+        Some(Completion::Exhausted) => "exhausted",
+        Some(Completion::Unsupported) => "unsupported",
+        Some(Completion::Skipped) => "skipped",
+        Some(Completion::Drift) => "correspondence-drift",
+        _ => "tool-failure",
+    }
+}
+
+/// `selection_refusals` records every refusal from the first matching rule, for a receipt that
+/// completed or met a violation. For a completed lane with a selection cfg, the first rule
+/// matches only when [`raw_gaps`] returns at least one gap. The second gives
+/// `selection-refused` for a lane outside `fuzz` whose `selection.credited` is Python-falsy,
+/// with the selection's own reason when Python-truthy. The third gives `unbound-lane` for a
+/// completed lane whose selection was judged under another cfg than `lane.cfg`. The
+/// fourth gives `unbound-lane` for a completed qualified lane whose selection names another
+/// module than the lane.
+///
+/// # Errors
+///
+/// `selection_refusals` returns the fault of [`raw_gaps`], a `KeyError` fault for a receipt
+/// with no `selection` where a rule reads it, and an `AttributeError` fault for a non-object
+/// `selection`.
+fn selection_refusals(
+    lane: &Lane<'_>,
+    receipt: &Value,
+    completed: bool,
+    refusals: &mut Refusals,
+) -> Result<(), Fault> {
+    let cfg = lane.cfg;
+    if completed && cfg.is_some() {
+        let gaps = raw_gaps(receipt)?;
+        if !gaps.is_empty() {
+            for (code, reason) in gaps {
+                refusals.refuse_value(code, reason);
+            }
+            return Ok(());
+        }
+    }
+    let selection = || members(member(receipt, "selection")?);
+    if !lane.fuzz.contains(lane.job) {
+        let credited = match members(receipt)?.get("selection") {
+            Some(selection) => filled(members(selection)?, "credited"),
+            None => false,
+        };
+        if !credited {
+            let reason = selection()?
+                .get("reason")
+                .filter(|reason| python::truthy(reason))
+                .cloned()
+                .unwrap_or_else(|| Value::String("the selection report is not credited".into()));
+            refusals.refuse_value("selection-refused", reason);
+            return Ok(());
+        }
+    }
+    if !completed {
+        return Ok(());
+    }
+    if let Some(cfg) = cfg {
+        let judged = get(selection()?, "cfg");
+        if !is_text(judged, cfg) {
+            refusals.refuse(
+                "unbound-lane",
+                text!(
+                    "the selection was judged under cfg ",
+                    shown(judged),
+                    ", expected ",
+                    Text::from(cfg).repr()
+                ),
+            );
+            return Ok(());
+        }
+    }
+    if lane.qualified.contains(lane.job) {
+        let judged = get(selection()?, "module");
+        if !matches!(judged, Value::String(judged) if judged == lane.job) {
+            refusals.refuse(
+                "unbound-lane",
+                text!(
+                    "the selection was judged for lane ",
+                    shown(judged),
+                    ", expected ",
+                    shown(&Value::String(lane.job.clone()))
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `provenance_gap` returns a gap reason under either condition: `tool.provenance` is missing
+/// or Python-falsy, or it differs from the lines obtained by stripping `evidence/pins.txt`
+/// before splitting it into lines. If that file is missing, Python-truthy provenance yields
+/// `Ok(None)`.
+///
+/// # Errors
+///
+/// `provenance_gap` returns an `AttributeError` fault for a Python-truthy non-object `tool` and
+/// propagates faults from [`evidence_text`] for `pins.txt`.
+fn provenance_gap(receipt: &Object, evidence: &Path) -> Result<Option<&'static str>, Fault> {
+    let tool = match receipt.get("tool") {
+        Some(tool) if python::truthy(tool) => Some(members(tool)?),
+        _ => None,
+    };
+    let provenance = tool
+        .and_then(|tool| tool.get("provenance"))
+        .filter(|provenance| python::truthy(provenance));
+    let Some(provenance) = provenance else {
+        return Ok(Some(
+            "the receipt names no tool provenance; the lane wrote no pins",
+        ));
+    };
+    let Some(pins) = evidence_text(evidence, "pins.txt")? else {
+        return Ok(None);
+    };
+    let lines = Text::from(pins).strip().splitlines();
+    let lines = Value::Array(lines.into_iter().map(Value::String).collect());
+    Ok((!python::equal(provenance, &lines))
+        .then_some("the receipt's tool provenance differs from the lane's pins.txt"))
+}
+
+/// `record_refusals` records, under the record's id, `missing-result` for each test of
+/// `record` that `executed` lacks. For a receipt that met a violation, each control whose
+/// declared `violation` differs from the receipt's gives `wrong-violation`, and so does a
+/// record with tests or with zero controls. For any other receipt, each control whose `test`
+/// `executed` lacks gives `missing-result`.
+///
+/// # Errors
+///
+/// `record_refusals` returns a fault for a record that lacks `id`, `tests` or `controls`, a
+/// control that lacks the member its rule reads, and a test that is an array or an object.
+fn record_refusals(
+    record: &Value,
+    receipt: &Object,
+    executed: &Executed,
+    violation: bool,
+    refusals: &mut Refusals,
+) -> Result<(), Fault> {
+    let id = member(record, "id")?;
+    let tests = member(record, "tests")?;
+    for test in iterated(tests)?.iter() {
+        if executed.lacks(test)? {
+            refusals.refuse_record(
+                "missing-result",
+                id,
+                text!(said(test), " has no ok outcome"),
+            );
+        }
+    }
+    let controls = member(record, "controls")?;
+    let met = shown(get(receipt, "violation"));
+    for control in items(controls, "the record's controls")? {
+        if violation {
+            let declared = member(control, "violation")?;
+            if !python::equal(get(receipt, "violation"), declared) {
+                let reason = text!("receipt violation ", met, ", record ", shown(declared));
+                refusals.refuse_record("wrong-violation", id, reason);
+            }
+        } else {
+            let test = member(control, "test")?;
+            if executed.lacks(test)? {
+                let reason = text!("control ", said(test), " has no ok outcome");
+                refusals.refuse_record("missing-result", id, reason);
+            }
+        }
+    }
+    if violation && (python::truthy(tests) || !python::truthy(controls)) {
+        let reason = text!("a positive obligation met the violation ", met);
+        refusals.refuse_record("wrong-violation", id, reason);
+    }
+    Ok(())
+}
+
+/// `lane_records` returns the records of `catalog` whose `job` is the lane's and whose id
+/// `blocks` leaves out. When `modules` is `Some`, a record also needs a `module` in `modules`
+/// if `lane.module` is `Some`, or a null or absent `module` if it is `None`.
+///
+/// # Errors
+///
+/// `lane_records` returns a fault for a catalog with no `records` or records that are no list
+/// of objects, or a matching-job record with a missing `id` or an array or object `id`. For an
+/// unblocked matching-job record, `modules: Some` also makes an array or object `module` a
+/// fault.
+fn lane_records<'a>(
+    catalog: &'a Value,
+    lane: &Lane<'_>,
+    blocks: &Object,
+    modules: Option<&[Text]>,
+) -> Result<Vec<&'a Value>, Fault> {
+    let mut records = Vec::new();
+    for record in items(member(catalog, "records")?, "the catalog's records")? {
+        if !matches!(member(record, "job")?, Value::String(job) if job == lane.job) {
+            continue;
+        }
+        if matches!(key(member(record, "id")?)?, Value::String(id) if blocks.get_text(id).is_some())
+        {
+            continue;
+        }
+        let credited = match modules {
+            None => true,
+            Some(modules) => match (key(get(members(record)?, "module"))?, lane.module) {
+                (Value::String(module), Some(_)) => modules.contains(module),
+                (Value::Null, None) => true,
+                _ => false,
+            },
+        };
+        if credited {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
+/// `bound_inputs` returns the receipt's `inputs` object, or an empty object for `inputs` that
+/// is absent or Python-falsy.
+///
+/// # Errors
+///
+/// `bound_inputs` returns an `AttributeError` fault for a Python-truthy array or text and a
+/// `TypeError` fault for a nonzero number or `true`.
+fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
+    match receipt.get("inputs") {
+        Some(inputs @ Value::Object(_)) => Ok(inputs.clone()),
+        Some(inputs) if python::truthy(inputs) => {
+            let kind = python::type_name(inputs);
+            Err(match inputs {
+                Value::Array(_) | Value::String(_) => Fault::new(
+                    "AttributeError",
+                    format!("'{kind}' object has no attribute 'items'"),
+                ),
+                _ => Fault::new(
+                    "TypeError",
+                    format!("argument of type '{kind}' is not iterable"),
+                ),
+            })
+        }
+        _ => Ok(Value::Object(Object::new())),
+    }
+}
+
+/// `credit` returns the `catalog` records it uses to judge the lane's receipt and the refusals
+/// of the rules below, in their order. A keyed lane, Loom or a profiled checker, takes a module
+/// filter: the records whose module [`credited_modules`] names when `lane.module` is `Some`,
+/// and the records with a null or absent module when it is `None`. A Quint lane excludes
+/// records that [`quint_blocks`] names.
+///
+/// 1. `uncovered-lane`, under the lane's name, for a lane outside the enveloped domains with
+///    zero records.
+/// 2. `unbound-revision` for a revision mismatch; `unbound-lane` for a mismatched job or, for a
+///    keyed lane, module.
+/// 3. `unbound-input` by `input_refusals`, over the lane's committed names and, for a completed
+///    receipt, its evidence files. A Quint receipt that binds `quint-shards.json` binds
+///    [`QUINT_JOIN`] in their place.
+/// 4. For a receipt that neither completed nor met a violation, its completion's code with the
+///    receipt's `detail`; else the refusals of `selection_refusals`.
+/// 5. `raw-failed` for a Python-truthy `failed`, `missing-provenance` by `provenance_gap`, and
+///    `zero-executions` for a Python-falsy `executions`.
+/// 6. For a completed workspace receipt, `missing-result` for a contract case with no passing
+///    line and for the gap of [`peak_gap`].
+/// 7. For the guest lane, `unqualified` for each gap of [`console_gaps`]; for an enveloped
+///    domain, the refusals of [`qualification_gaps`]; for the Miri lane, `missing-result` for
+///    each gap of [`control_gaps`] against the inventory's `miri.controls`.
+/// 8. For a completed workspace receipt, `missing-result` for the gap of
+///    `lane.workspace.unheld_gap`.
+/// 9. The refusals of `record_refusals` for each record.
+///
+/// `credit` refuses an input as changed if `read_once` cannot read its file within
+/// [`READ_LIMIT`].
+///
+/// # Errors
+///
+/// `credit` returns the faults of `answers` and of each rule it calls, and a fault for a
+/// `receipt` that is no object or holds a member of a kind its rule cannot read.
+pub fn credit<'a>(
+    catalog: &'a Value,
+    receipt: &Value,
+    lane: &Lane<'_>,
+    inventory: &Value,
+    answers: &mut dyn CheckerAnswers,
+) -> Result<(Vec<&'a Value>, Vec<Refused>), Fault> {
+    let held = members(receipt)?;
+    let job = lane.job.to_str().unwrap_or_default();
+    let mut refusals = Refusals::default();
+    let keyed = job == "loom" || PROFILED.contains(&job);
+    let modules = match lane.module {
+        Some(module) if keyed => credited_modules(job, module, answers)?,
+        _ => Vec::new(),
+    };
+    let blocks = if job == "quint" {
+        quint_blocks(lane.top, catalog)?
+    } else {
+        Object::new()
+    };
+    let records = lane_records(catalog, lane, &blocks, keyed.then_some(&modules))?;
+    let enveloped = Domain::from_name(job);
+    if records.is_empty() && enveloped.is_none() {
+        let name = match lane.module {
+            Some(module) if !module.is_empty() => text!(lane.job, " ", module),
+            _ => lane.job.clone(),
+        };
+        let reason = text!("no record names the lane ", name, "; nothing to credit");
+        refusals.refuse_record("uncovered-lane", &Value::String(name), reason);
+    }
+    let revision = get(held, "revision");
+    if !matches!(revision, Value::String(revision) if revision == lane.revision) {
+        let reason = text!(
+            "receipt revision ",
+            shown(revision),
+            ", expected ",
+            lane.revision
+        );
+        refusals.refuse("unbound-revision", reason);
+    }
+    let module = lane.module.cloned().map_or(Value::Null, Value::String);
+    let (named_job, named_module) = (get(held, "job"), get(held, "module"));
+    if !matches!(named_job, Value::String(named) if named == lane.job)
+        || (keyed && !python::equal(named_module, &module))
+    {
+        let reason = text!(
+            "receipt lane ",
+            shown(named_job),
+            " module ",
+            shown(named_module),
+            ", expected ",
+            shown(&Value::String(lane.job.clone())),
+            " module ",
+            shown(&module)
+        );
+        refusals.refuse("unbound-lane", reason);
+    }
+    let recorded = get(held, "completion");
+    let completion = completion_of(recorded);
+    let completed = completion == Some(Completion::Completed);
+    let violation = completion == Some(Completion::Violation);
+    let inputs = bound_inputs(held)?;
+    let bound = members(&inputs)?;
+    let join: Vec<Text> = QUINT_JOIN.into_iter().map(Text::from).collect();
+    let files = match job == "quint" && bound.get(QUINT_JOIN[2]).is_some() {
+        true => join.as_slice(),
+        false => lane.evidence_files,
+    };
+    let files = if completed { files } else { &[] };
+    let required: Vec<&Text> = lane.committed.iter().chain(files).collect();
+    input_refusals(lane, bound, &required, &mut refusals);
+    if completed || violation {
+        selection_refusals(lane, receipt, completed, &mut refusals)?;
+    } else {
+        let detail = held.get("detail").filter(|detail| python::truthy(detail));
+        let reason = detail
+            .cloned()
+            .unwrap_or_else(|| Value::String(text!("completion ", shown(recorded))));
+        refusals.refuse_value(incomplete_code(completion), reason);
+    }
+    if filled(held, "failed") {
+        let reason = text!("FAILED outcomes ", said(get(held, "failed")));
+        refusals.refuse("raw-failed", reason);
+    }
+    if let Some(reason) = provenance_gap(held, lane.evidence)? {
+        refusals.refuse("missing-provenance", reason);
+    }
+    if !filled(held, "executions") {
+        refusals.refuse("zero-executions", "the receipt counts no executions");
+    }
+    let executed = Executed::of(held)?;
+    let workspace = job == "workspace" && completed;
+    let Workspace {
+        contract_case,
+        processes,
+        peak_mib,
+        unheld_gap,
+    } = lane.workspace;
+    if workspace && !contract_passed(lane.evidence, &inputs, contract_case)? {
+        let reason = text!(
+            "the protocol contract case ",
+            *contract_case,
+            " has no passing line in the contract.txt the receipt binds"
+        );
+        refusals.refuse("missing-result", reason);
+    }
+    if workspace && let Some(reason) = peak_gap(lane.evidence, &inputs, processes, peak_mib)? {
+        refusals.refuse("missing-result", reason);
+    }
+    if job == "qemu" {
+        let ids = namespace_ids(inventory)?;
+        for reason in console_gaps(receipt, lane.evidence, &ids)? {
+            refusals.refuse("unqualified", text!("guest console: ", reason));
+        }
+    }
+    if let Some(domain) = enveloped {
+        for (code, reason) in qualification_gaps(domain, receipt, inventory, lane.top)? {
+            refusals.refuse(code, reason);
+        }
+    }
+    if job == "miri" {
+        let controls = member(member(inventory, "miri")?, "controls")?;
+        for reason in control_gaps(receipt, controls)? {
+            refusals.refuse("missing-result", reason);
+        }
+    }
+    if workspace && let Some(reason) = unheld_gap(lane.evidence, &inputs)? {
+        refusals.refuse("missing-result", reason);
+    }
+    for record in &records {
+        record_refusals(record, held, &executed, violation, &mut refusals)?;
+    }
+    Ok((records, refusals.0))
+}

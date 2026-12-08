@@ -15,7 +15,11 @@ mod checker;
 mod completion;
 mod contract;
 mod controls;
+#[cfg(target_os = "linux")]
+mod credit;
 mod entry;
+#[cfg(target_os = "linux")]
+mod envelope;
 mod evidence;
 mod fault;
 mod fuzz;
@@ -27,6 +31,8 @@ mod lane;
 mod lane_listings;
 mod models;
 mod module_walk;
+#[cfg(target_os = "linux")]
+mod peak;
 mod policy;
 mod ratchet;
 mod records;
@@ -57,7 +63,16 @@ pub use contract::{
     names_record,
 };
 pub use controls::{control_gaps, control_runs};
+#[cfg(target_os = "linux")]
+pub use credit::{
+    CheckerAnswers, Lane, Refused, UnheldGap, Workspace, blocked_lines, credit, credited_modules,
+};
 pub use entry::{run, serve};
+#[cfg(target_os = "linux")]
+pub use envelope::{
+    basis_gaps, console_gaps, envelope_gaps, guest_gaps, lineage_gaps, namespace_ids,
+    qualification_gaps, required_controls,
+};
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
 pub use histories::history_names;
@@ -69,6 +84,8 @@ pub use lane::{
 pub use lane_listings::{LaneJudge, libtest_roots};
 pub use models::{Models, model_gap};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
+#[cfg(target_os = "linux")]
+pub use peak::peak_gap;
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub use regression::Regressions;
@@ -122,6 +139,8 @@ mod lane_tests;
 mod models_tests;
 #[cfg(test)]
 mod module_walk_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod peak_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
