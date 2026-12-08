@@ -619,6 +619,42 @@ fn callback_refusals_reach_the_caller_including_join_generation() {
     );
 }
 
+#[test]
+fn a_load_gives_each_member_of_a_group_the_witness_text_it_read() {
+    static SHARED: Module = Module {
+        witness_model: Some("model.qnt"),
+        cases: |_| Ok(Vec::new()),
+    };
+    const TABLE: Dispatch = Dispatch(&[
+        ("allowance", &MADE),
+        (
+            "detect",
+            &Family {
+                module: &SHARED,
+                ..MADE
+            },
+        ),
+        (
+            "route",
+            &Family {
+                module: &SHARED,
+                ..MADE
+            },
+        ),
+    ]);
+    let root = Scratch::new("witness-texts");
+    let path = root.0.join("model.qnt");
+    std::fs::write(&path, "first\r\nsecond\r").unwrap();
+    let loaded = TABLE.load_cases(&root.0).unwrap();
+    std::fs::write(&path, "changed").unwrap();
+    for family in ["detect", "route"] {
+        assert_eq!(loaded.model(family), Some("first\nsecond\n"), "{family}");
+    }
+    for family in ["allowance", "session", "nope"] {
+        assert_eq!(loaded.model(family), None, "{family}");
+    }
+}
+
 fn shared_modules_agree(table: &Dispatch) -> bool {
     ORDER.iter().all(|group| {
         let mut modules = group

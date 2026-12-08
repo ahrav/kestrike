@@ -1,0 +1,478 @@
+//! The judgment of a Quint case's log and exit status: the facts of a run that reached the case's declared
+//! outcome, or the class and sentence of its refusal. The judgment is a function of its arguments; the
+//! caller supplies the log, the status and the dispatch's values of one case.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::case::property_repr;
+use super::session_argv::{SAMPLES, STEPS};
+use super::{Case, Command, Dispatch, Expected, Refusal, forms};
+use crate::json::{Integer, Object, Value};
+use crate::tla_check::outcomes;
+use crate::{classes, python};
+
+#[cfg(test)]
+#[path = "judge_tests.rs"]
+mod tests;
+
+/// The traces the Connect replay runs: 50 of the replay model's `step` and 10 of its reopen recipe.
+pub const REPLAY_TRACES: u64 = 60;
+
+/// The Quint judge reads `Mismatch` and `Incomplete` as an outcome mismatch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Refused {
+    /// The log or the status differs from the case's declared outcome.
+    Mismatch(String),
+    /// The command stopped before its declared outcome completed.
+    Incomplete(String),
+    /// A dispatch refusal, or a number or a pair of the log that the judgment cannot read.
+    Value(String),
+    /// A loop or a prefix of the trace names a state that holds no block.
+    Key(String),
+}
+
+/// The session model's values a judgment reads, taken from the text of one load.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionModel {
+    actions: Vec<String>,
+    witnesses: Vec<String>,
+}
+
+impl SessionModel {
+    pub fn new(text: &str) -> Result<Self, Refusal> {
+        let witnesses = forms::witnesses(text).map(str::to_owned).collect();
+        let actions = model_actions(text)?;
+        Ok(Self { actions, witnesses })
+    }
+}
+
+/// `pattern` with `\w`, `\d` and `\s` read as the classes of a `str` pattern of Python 3.9.
+fn python_pattern(pattern: &str) -> Regex {
+    let pattern = pattern.replace(r"\w", &python::WORD);
+    let pattern = pattern.replace(r"\d", &python::DIGIT);
+    classes::compiled(&pattern.replace(r"\s", classes::SPACE))
+}
+
+macro_rules! patterns {
+    ($($name:ident = $text:expr;)*) => {
+        $(static $name: LazyLock<Regex> = LazyLock::new(|| python_pattern($text));)*
+    };
+}
+
+patterns! {
+    STEP = r"(?ms)^  action step = any \{\n(.*?)^  \}$";
+    NONDET = r"(?m)^\s*nondet .*$";
+    CALL = r"\([^()]*\)";
+    NAME = r"\w+";
+    HEADER = r"(?m)^State (\d+): ";
+    LAST = r"(?s)session_last = (.*?)(?:\n/\\ |\n\n|\z)";
+    BACK = r"Back to state (\d+)";
+    PEER = r#"peer \|-> "(\w+)""#;
+    ERROR = "(?i)error";
+    CORE = r"(?m)^core replay: traces=(\d+) actions=(\d+) agreement=all$";
+    CONNECT = r"(?m)^q1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all$";
+    LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
+    WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
+    STATES = r"(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue";
+    DEPTH = r"The depth of the complete state graph search is (\d+)";
+    LABEL = r"(?m)^State ([^\s:]+): ";
+}
+
+macro_rules! refuse {
+    ($class:ident, $name:expr, $($reason:tt)+) => {
+        return Err(Refused::$class(format!("{}: {}", $name, format_args!($($reason)+))))
+    };
+}
+
+/// `model_actions` returns `init` followed by the words of the `step` block in order, duplicates
+/// included. It removes the block's `nondet` lines, then each innermost parenthesized group in one pass,
+/// and skips the word `any`.
+///
+/// # Errors
+///
+/// `model_actions` returns a `Refusal` when no block runs from a line `  action step = any {` to a line
+/// `  }`.
+pub fn model_actions(text: &str) -> Result<Vec<String>, Refusal> {
+    let refusal = || Refusal("the model has no `step` action".into());
+    let block = STEP.captures(text).ok_or_else(refusal)?;
+    let lines = NONDET.replace_all(&block[1], "");
+    let choices = CALL.replace_all(&lines, "");
+    let words = NAME.find_iter(&choices).map(|m| m.as_str());
+    let words = words.filter(|&name| name != "any").map(str::to_owned);
+    Ok(std::iter::once("init".to_owned()).chain(words).collect())
+}
+
+fn number(digits: &str) -> Result<Integer, Refused> {
+    python::decimal(digits).map_err(Refused::Value)
+}
+
+fn int(text: &str) -> Result<Integer, Refused> {
+    python::int(&Value::String(python::ascii_digits(text).into())).map_err(Refused::Value)
+}
+
+fn members<const N: usize>(members: [(&str, Value); N]) -> Object {
+    let mut object = Object::new();
+    for (key, value) in members {
+        object.insert(key, value);
+    }
+    object
+}
+
+fn first<'h>(found: regex::Captures<'h>) -> &'h str {
+    found.get(1).map_or("", |group| group.as_str())
+}
+
+/// `blocks` maps each `State <digits>: ` header's number to the text that follows the header, up to the
+/// next header or the end of the log; a repeated number maps to its last text.
+fn blocks(log: &str) -> Result<BTreeMap<Integer, &str>, Refused> {
+    let headers: Vec<_> = HEADER.captures_iter(log).collect();
+    let mut states = BTreeMap::new();
+    for (at, header) in headers.iter().enumerate() {
+        let next = headers.get(at + 1).map(|next| next.get_match().start());
+        let end = next.unwrap_or(log.len());
+        states.insert(number(&header[1])?, &log[header.get_match().end()..end]);
+    }
+    Ok(states)
+}
+
+/// `events` collects the event of each consecutive state number from `from` while `within` holds. The
+/// walk ends where the next number passes the integer limit, since no block's number exceeds it.
+fn events<'l>(
+    states: &BTreeMap<Integer, &'l str>,
+    from: Integer,
+    within: impl Fn(&Integer) -> bool,
+) -> Result<Vec<&'l str>, Refused> {
+    let (mut found, mut number) = (Vec::new(), Some(from));
+    while let Some(at) = number.filter(&within) {
+        let block = states.get(&at);
+        let block = block.ok_or_else(|| Refused::Key(format!("the trace holds no state {at}")))?;
+        found.push(LAST.captures(block).map_or("", first));
+        number = Integer::sum([&at, &Integer::from(1u64)]);
+    }
+    Ok(found)
+}
+
+const MISMATCH: [&str; 4] = [
+    r#"act |-> "deliverToOwner""#,
+    r#"kind |-> "confirm""#,
+    r#"verdict |-> "mismatch""#,
+    "pendingForeign |-> TRUE",
+];
+
+fn peers<'e>(events: &[&'e str], marks: &[&str]) -> BTreeSet<&'e str> {
+    let marked = |event: &&&str| marks.iter().all(|mark| event.contains(mark));
+    let peer = |event: &&'e str| PEER.captures(event).map(first);
+    events.iter().filter(marked).filter_map(peer).collect()
+}
+
+fn listed(names: &BTreeSet<&str>) -> String {
+    let names = names.iter().map(|&name| Value::String(name.into()));
+    python::repr(&Value::Array(names.collect()))
+}
+
+/// `lasso` returns the loop's first state, the one `Back to state` number, and its last, the largest
+/// block number. It requires one peer whose events show the displaced pending handshake in the prefix or
+/// the loop, and a repeated CONFIRM and its mismatch under the foreign pending handshake in the loop.
+fn lasso(log: &str) -> Result<Value, Refused> {
+    let back: Vec<_> = BACK.captures_iter(log).map(first).collect();
+    let states = blocks(log)?;
+    let (&[back], Some(end)) = (back.as_slice(), states.keys().next_back()) else {
+        let refused = "the counterexample is not one lasso";
+        return Err(Refused::Mismatch(refused.into()));
+    };
+    let start = number(back)?;
+    let cycle = events(&states, start.clone(), |at| at <= end)?;
+    let mut reached = events(&states, Integer::from(1u64), |at| at < &start)?;
+    let mismatch = peers(&cycle, &MISMATCH);
+    let repeat = peers(&cycle, &[r#"act |-> "retry""#, r#"verdict |-> "confirm""#]);
+    reached.extend(&cycle);
+    let displaced = peers(&reached, &["pendingDisplaced |-> TRUE"]);
+    let shown = |peer: &&str| repeat.contains(peer) && displaced.contains(peer);
+    if !mismatch.iter().any(shown) {
+        let [displaced, repeat, mismatch] = [displaced, repeat, mismatch].map(|set| listed(&set));
+        return Err(Refused::Mismatch(format!(
+            "no peer's lasso shows the displaced pending handshake ({displaced}), a repeated CONFIRM ({repeat}) and its mismatch under the foreign pending handshake ({mismatch})"
+        )));
+    }
+    Ok(Value::Array(
+        [start, end.clone()].map(Value::Integer).into(),
+    ))
+}
+
+/// `judge` returns the facts of `case`'s run, which `log` and `status` record, as [`Value`] members in
+/// their order: the counts of a replay, the traces, lengths and witnesses of a simulation, and for a TLC
+/// case its state counts, its depth (null where the log names none), a violation's trace length and the
+/// broken variant's loop. A passing typecheck returns an empty object.
+///
+/// # Errors
+///
+/// `judge` first returns [`Refused::Mismatch`] for a status that is no integer, then
+/// [`Refused::Incomplete`] for an integer outside `0..=255` or equal to 124, 130, 137 or 143.
+pub fn judge(
+    dispatch: &Dispatch,
+    case: &Case,
+    log: &str,
+    status: &Value,
+    session: &SessionModel,
+) -> Result<Object, Refused> {
+    let constants = dispatch.constants(case).unwrap_or_default();
+    let bound = constants.entries().iter().find(|(name, _)| name == "BOUND");
+    let family = dispatch.family_checks(case);
+    let family = family.map(|_| case.fields().family == "session");
+    let (steps, bound) = (
+        dispatch.replay_steps(case),
+        bound.map(|(_, text)| text.as_str()),
+    );
+    verdict(case, log, status, family, steps, bound, session)
+}
+
+fn verdict(
+    case: &Case,
+    log: &str,
+    status: &Value,
+    family: Result<bool, Refusal>,
+    steps: Result<Option<Vec<Integer>>, Refusal>,
+    bound: Option<&str>,
+    session: &SessionModel,
+) -> Facts {
+    let f = case.fields();
+    let Value::Integer(code) = status else {
+        refuse! { Mismatch, f.name, "exit status {} is not an integer", python::repr(status) }
+    };
+    let small = |n: u64| Integer::from(n);
+    if *code < small(0) || *code > small(255) || [124, 130, 137, 143].map(small).contains(code) {
+        refuse! { Incomplete, f.name, "interrupted exit {code}" }
+    }
+    let passed = *code == small(0);
+    let value = |refusal: Refusal| Refused::Value(refusal.0);
+    let session_family = family.map_err(value)?;
+    if f.command == Command::Typecheck {
+        if !passed || error_word(log) {
+            refuse! { Mismatch, f.name, "the model does not typecheck" }
+        }
+        return Ok(Object::new());
+    }
+    if let Some(steps) = steps.map_err(value)? {
+        let Some(facts) = replayed(log, passed, &steps)? else {
+            refuse! { Mismatch, f.name, "core replay failed or reported no agreement" }
+        };
+        return Ok(facts);
+    }
+    match f.command {
+        Command::Tlc | Command::Typecheck => checked(case, log, code, bound),
+        Command::Replay if session_family => connected(&f.name, log, passed, session),
+        Command::Simulate if session_family => simulated(&f.name, log, passed, session),
+        Command::Replay => refuse! { Value, f.name, "family {} has no replay verdict", f.family },
+        Command::Simulate => {
+            refuse! { Value, f.name, "family {} has no simulate verdict", f.family }
+        }
+    }
+}
+
+/// `error_word` tests `log` for `\berror\b` under the word boundaries of Python 3.9.
+fn error_word(log: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(python::is_word);
+    let edges = |at: regex::Match| {
+        let (before, after) = (&log[..at.start()], &log[at.end()..]);
+        !word(before.chars().next_back()) && !word(after.chars().next())
+    };
+    ERROR.find_iter(log).any(edges)
+}
+
+type Facts = Result<Object, Refused>;
+
+fn reported<'l>(pattern: &Regex, log: &'l str, passed: bool) -> Option<regex::Captures<'l>> {
+    let report = pattern.captures(log);
+    report.filter(|_| passed && log.contains("test result: ok. 1 passed;"))
+}
+
+fn replayed(log: &str, passed: bool, steps: &[Integer]) -> Result<Option<Object>, Refused> {
+    let Some(report) = reported(&CORE, log, passed) else {
+        return Ok(None);
+    };
+    let traces = number(&report[1])?;
+    if traces != Integer::from(steps.len()) {
+        return Ok(None);
+    }
+    let actions = number(&report[2])?;
+    if Integer::sum(steps).as_ref() != Some(&actions) {
+        return Ok(None);
+    }
+    let [traces, actions] = [traces, actions].map(Value::Integer);
+    Ok(Some(members([("traces", traces), ("actions", actions)])))
+}
+
+fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Facts {
+    let Some(report) = reported(&CONNECT, log, passed) else {
+        refuse! { Mismatch, name, "the Connect replay diverged, failed or reported no agreement" }
+    };
+    let read = |at| number(&report[at]);
+    let (traces, actions, longest) = (read(1)?, read(2)?, read(3)?);
+    let mut per_action = Object::new();
+    for pair in report[4].split(',') {
+        let [action, count] = pair.split(':').collect::<Vec<_>>()[..] else {
+            let pair = python::repr(&Value::String(pair.into()));
+            refuse! { Value, name, "per_action holds {pair} in place of an action and its count" }
+        };
+        per_action.insert(action, Value::Integer(int(count)?));
+    }
+    let zero = Value::Integer(Integer::from(0u64));
+    let reached = |action: &String| per_action.get(action).is_some_and(|count| *count != zero);
+    let reached = session.actions.iter().all(reached);
+    if traces != Integer::from(REPLAY_TRACES) || actions <= traces || !reached {
+        let reaching = python::repr(&Value::Object(per_action));
+        refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions reaching {reaching}" }
+    }
+    let [traces, actions, longest] = [traces, actions, longest].map(Value::Integer);
+    let mut facts = members([
+        ("traces", traces),
+        ("actions", actions),
+        ("longest", longest),
+    ]);
+    facts.insert("per_action", Value::Object(per_action));
+    Ok(facts)
+}
+
+fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Facts {
+    if !passed || !log.contains("[ok] No violation found") {
+        refuse! { Mismatch, name, "the simulation found a violation or failed" }
+    }
+    let lengths = LENGTHS.captures(log);
+    let mut counts = BTreeMap::new();
+    for found in WITNESSED.captures_iter(log) {
+        let (_, [witness, hit, total]) = found.extract();
+        counts.insert(witness, (number(hit)?, number(total)?));
+    }
+    let mut witnesses: Vec<_> = session.witnesses.iter().map(String::as_str).collect();
+    witnesses.sort_unstable();
+    let Some(lengths) = lengths.filter(|_| counts.keys().copied().eq(witnesses)) else {
+        refuse! { Mismatch, name, "the simulation reported no trace lengths or other witnesses" }
+    };
+    let totals: BTreeSet<_> = counts.values().map(|(_, total)| total).collect();
+    let [explored] = totals.into_iter().collect::<Vec<_>>()[..] else {
+        refuse! { Mismatch, name, "the witnesses count different trace sets" }
+    };
+    let shortest = number(&lengths[2])?;
+    if *explored != number(SAMPLES)? {
+        refuse! { Mismatch, name, "the simulation explored {explored} traces of {SAMPLES}" }
+    }
+    let states = Integer::sum([&number(STEPS)?, &Integer::from(1u64)]);
+    if states.is_some_and(|states| shortest < states) {
+        refuse! { Mismatch, name, "the shortest trace holds {shortest} states, short of {STEPS} steps" }
+    }
+    let longest = number(&lengths[1])?;
+    let Ok(average) = python::ascii_digits(&lengths[3]).parse() else {
+        let average = python::repr(&Value::String(lengths[3].into()));
+        refuse! { Value, name, "the average {average} is no float" }
+    };
+    let [max, min] = [longest, shortest].map(Value::Integer);
+    let average = ("average", Value::Float(average));
+    let lengths = Value::Object(members([("max", max), ("min", min), average]));
+    let mut seen = Object::new();
+    for (witness, (hit, _)) in &counts {
+        seen.insert(*witness, Value::Integer(hit.clone()));
+    }
+    let mut facts = members([("traces", Value::Integer(explored.clone()))]);
+    facts.insert("lengths", lengths);
+    facts.insert("witnessed", Value::Object(seen));
+    Ok(facts)
+}
+
+const INVARIANT: &str = "Error: Invariant q_inv is violated.";
+const TEMPORAL: &str = "Error: Temporal property q_temporalProps was violated.";
+const RECIPE_END: &str = ", which end at its recipe's last action";
+
+fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts {
+    let f = case.fields();
+    let name = &f.name;
+    let passed = *code == Integer::from(0u64);
+    let invariant = f.invariant.as_deref().is_some_and(|text| !text.is_empty());
+    let ok = f.expected == Expected::Ok;
+    if ok {
+        let terminal = ["Model checking completed. No error has been found."];
+        if !passed || !log.contains("[ok] No violation found") || outcomes(log) != terminal {
+            refuse! { Mismatch, name, "expected a completed check without violation (exit {code})" }
+        }
+    } else {
+        let want = if invariant { INVARIANT } else { TEMPORAL };
+        if passed || !log.contains("[violation] Found an issue") || outcomes(log) != [want] {
+            refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
+        }
+    }
+    let depth = DEPTH.captures_iter(log).last();
+    let Some(states) = STATES.captures_iter(log).last() else {
+        refuse! { Mismatch, name, "TLC reports no explored state" }
+    };
+    if number(&states[2])? == Integer::from(0u64) {
+        refuse! { Mismatch, name, "TLC reports no explored state" }
+    }
+    let read = |at| number(&states[at]);
+    let counts = [read(1)?, read(2)?, read(3)?];
+    let depth = depth.map(|found| number(&found[1])).transpose()?;
+    let shown = depth.as_ref().map(Integer::to_string);
+    let shown = shown.unwrap_or_else(|| "None".into());
+    if ok && counts[2] != Integer::from(0u64) {
+        refuse! { Mismatch, name, "the search stopped with {} states left on its queue", counts[2] }
+    }
+    if ok && !f.recipe.is_empty() && depth != Some(Integer::from(f.recipe.len() + 1)) {
+        refuse! { Mismatch, name, "recipe stopped before its final action" }
+    }
+    if let Some(want) = f.depth.as_ref().filter(|want| ok && shown != want.as_str()) {
+        refuse! { Mismatch, name, "the search reached depth {shown}, not {}", want.as_str() }
+    }
+    let counts = Value::Array(counts.into_iter().map(Value::Integer).collect());
+    let depth = depth.map_or(Value::Null, Value::Integer);
+    let mut facts = members([("states", counts), ("depth", depth)]);
+    if !ok {
+        let trace = blocks(log)?.len();
+        facts.insert("trace", Value::Integer(Integer::from(trace)));
+        violated(case, log, trace, bound)?;
+    }
+    if f.lasso {
+        facts.insert("lasso", lasso(log)?);
+    }
+    Ok(facts)
+}
+
+fn violated(case: &Case, log: &str, trace: usize, bound: Option<&str>) -> Result<(), Refused> {
+    let f = case.fields();
+    let name = &f.name;
+    if trace < 2 {
+        refuse! { Mismatch, name, "the violation holds in the initial state" }
+    }
+    let labels: Vec<_> = LABEL.captures_iter(log).map(first).collect();
+    let numbered = |(label, at): (&&str, usize)| *label == at.to_string();
+    let ordered = labels.len() == trace && labels.iter().zip(1..).all(numbered);
+    let shown: Vec<_> = labels.iter().map(|label| property_repr(label)).collect();
+    let labelled = format!(
+        "the violation's trace holds {trace} states labelled [{}], not states 1 to N in order",
+        shown.join(", ")
+    );
+    if f.invariant.as_deref().is_some_and(|text| !text.is_empty()) && !ordered {
+        refuse! { Mismatch, name, "{labelled}" }
+    }
+    let states = Integer::from(trace);
+    if let Some(after) = &f.after {
+        let limit = match bound {
+            Some(text) => Integer::sum([&int(text)?, &Integer::from(1u64)]),
+            None => Some(states.clone()),
+        };
+        if !ordered || after >= &states || limit.as_ref().is_some_and(|limit| &states > limit) {
+            let Some(limit) = limit else {
+                refuse! { Value, name, "BOUND + 1 passes the integer limit" }
+            };
+            refuse! { Mismatch, name, "{labelled} with {after} < N <= {limit}" }
+        }
+    }
+    let at_recipe_end = f.trace.is_none() && !f.mutations.is_empty() && !f.recipe.is_empty();
+    let last = Integer::from(f.recipe.len() + 1);
+    let required = at_recipe_end.then_some(last).or(f.trace.clone());
+    if let Some(required) = required.filter(|required| &states != required || !ordered) {
+        let end = if at_recipe_end { RECIPE_END } else { "" };
+        refuse! { Mismatch, name, "the violation's trace holds {trace} states, not states 1 to {required} in order{end}" }
+    }
+    Ok(())
+}

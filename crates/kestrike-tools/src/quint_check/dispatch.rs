@@ -103,6 +103,15 @@ impl LoadedCases<'_> {
         &self.cases
     }
 
+    /// `model` returns the normalized witness text this load read for the group that holds `family`, or
+    /// `None` where no registered group holds `family` or its group names no witness model.
+    pub fn model(&self, family: &str) -> Option<&str> {
+        self.models
+            .iter()
+            .find(|(group, _)| group.contains(&family))
+            .map(|(_, text)| text.as_str())
+    }
+
     /// Uses the case owner's witness text from this load, even if the source has since changed.
     pub fn command(
         &self,
@@ -111,16 +120,12 @@ impl LoadedCases<'_> {
         directory: &Path,
         port: Option<u16>,
     ) -> Result<Vec<OsString>, Refusal> {
-        let model = self
-            .models
-            .iter()
-            .find(|(group, _)| group.contains(&case.fields().family.as_str()));
         self.dispatch.command(
             case,
             quint,
             directory,
             port,
-            model.map(|(_, text)| text.as_str()),
+            self.model(&case.fields().family),
         )
     }
 }
