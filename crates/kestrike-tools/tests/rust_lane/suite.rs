@@ -769,11 +769,15 @@ pub(crate) struct Suite {
 impl Suite {
     /// `new` is `None` where [`tool::host`] skips for a missing toolchain.
     pub(crate) fn new() -> Option<Self> {
-        let host = tool::host()?;
+        tool::host().map(Self::of)
+    }
+
+    /// `of` is a suite whose stand-in `rustc` names `host` as the host target.
+    fn of(host: String) -> Self {
         let lane = Lane::new();
         let base = fs::canonicalize(lane.dir())
             .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()));
-        Some(Self { lane, base, host })
+        Self { lane, base, host }
     }
 
     pub(crate) fn lane(&self) -> &Lane {
@@ -1171,12 +1175,12 @@ fn the_lines_take_the_library_s_controls_from_the_case_alone() {
     );
 }
 
+/// `Suite::start` checks `RUNNER_TRACKING_ID` before it starts the lines, so the case supplies a
+/// host target of its own.
 #[test]
 #[should_panic(expected = "the command carries the marker")]
 fn a_case_s_own_marker_is_refused_before_the_lines_start() {
-    let Some(suite) = Suite::new() else {
-        return;
-    };
+    let suite = Suite::of("aarch64-unknown-linux-gnu".to_owned());
     drop(suite.start(&Arranged::new(&[]).env("RUNNER_TRACKING_ID", "another")));
 }
 

@@ -3471,9 +3471,9 @@ def contract_passed(evidence, inputs):
 
 def verdict(data, record, name, bound_mib, what="the library's test process"):
     """Returns the exit status and the one line of `check` for `data`, the bytes of the record whose file name is
-    `record`, with the process named as `what`. The lane's `check` and the credit of a workspace receipt, `peak_gap`
-    of scripts/verify-receipts.py, both
-    judge a record's bytes here, so one record has one verdict. A row ends at a newline and nowhere else: a carriage
+    `record`, with the process named as `what`. The credit of a workspace receipt, `peak_gap` below, judges a
+    record's bytes here, and the lane starts `peak-rss check`, which holds the same rules,
+    so one record has one verdict. A row ends at a newline and nowhere else: a carriage
     return is a character of the field it stands in, and one at a row's end leaves the last field no peak."""
     pattern = re.compile(name)
     try:

@@ -1,15 +1,17 @@
-//! With `PEAK_RSS_REPLAY_BASE` naming a commit, each case writes its document beside the replay from
-//! that commit's blob of `scripts/peak-rss.py`, which it reads through `git --no-replace-objects` and
-//! checks against the blob id Git names for it. The script runs under `python3 -B` with
+//! With `PEAK_RSS_REPLAY_BASE` naming the commit the replay pins as its base, each case writes its
+//! document beside the replay from that commit's blob of `scripts/peak-rss.py`, which it reads
+//! through `git --no-replace-objects` and checks against the blob id Git names for it; the commit
+//! is an ancestor of `HEAD`. The script runs under `python3 -B` with
 //! `PYTHONDONTWRITEBYTECODE=1`. The recorder trusts the `python3` that `PATH` names, whose release the
 //! document records; the host's `/bin/sh`, `/bin/cat`, `true` and `bash`; the kernel's Landlock
 //! domain; the recording process's `PATH`, `RUSTUP_HOME` and `CARGO_HOME`; and each document's path
 //! in the tree, which it replaces. Without the variable each case checks the committed document
-//! against the corpus.
+//! in process against the corpus and the replay's pinned script, blob and base.
 
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -21,12 +23,39 @@ use super::Scratch;
 use super::corpus;
 use super::hold::landlock_refusal;
 use super::replay::{
-    Arm, BLOB, DOCUMENTS, SCRIPT, STREAMS, case_inputs, differences, git, loaded, outcomes,
+    Arm, BASE, BLOB, DOCUMENTS, SCRIPT, STREAMS, case_inputs, differences, loaded, outcomes,
     path_of, rows, text, verdict_inputs,
 };
 use crate::weaken_orderings::top;
 
-const BASE: &str = "PEAK_RSS_REPLAY_BASE";
+const VARIABLE: &str = "PEAK_RSS_REPLAY_BASE";
+
+fn git(args: &[&str]) -> Result<String, String> {
+    let mut command = Command::new("git");
+    command
+        .arg("--no-replace-objects")
+        .arg("-C")
+        .arg(top())
+        .args(args)
+        .stdin(Stdio::null());
+    for (name, _) in std::env::vars_os() {
+        if name.as_bytes().starts_with(b"GIT_") {
+            command.env_remove(name);
+        }
+    }
+    let ran = command
+        .output()
+        .map_err(|error| format!("git {args:?}: {error}"))?;
+    if !ran.status.success() {
+        return Err(format!(
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&ran.stderr).trim_end()
+        ));
+    }
+    String::from_utf8(ran.stdout)
+        .map(|out| out.trim_end().to_owned())
+        .map_err(|error| format!("git {args:?}: {error}"))
+}
 
 struct Script {
     _scratch: Scratch,
@@ -43,6 +72,9 @@ fn script(base: &str) -> Script {
         &format!("{base}^{{commit}}"),
     ])
     .unwrap_or_else(|reason| panic!("{reason}"));
+    assert_eq!(commit, BASE, "the recording is made from the pinned base");
+    git(&["merge-base", "--is-ancestor", &commit, "HEAD"])
+        .unwrap_or_else(|reason| panic!("the base {commit} is no ancestor of HEAD: {reason}"));
     let named = format!("{commit}:{SCRIPT}");
     let blob = git(&["rev-parse", "--verify", "--end-of-options", &named])
         .unwrap_or_else(|reason| panic!("{reason}"));
@@ -160,7 +192,7 @@ fn command_document(index: usize, cases: &[corpus::Case]) {
     let file = DOCUMENTS[index].1;
     let mut outputs = STREAMS.to_vec();
     outputs.push("files");
-    if let Ok(base) = env::var(BASE) {
+    if let Ok(base) = env::var(VARIABLE) {
         let (script, got) = started(&base, cases);
         let seam = format!("bash scripts/tool.sh peak-rss {} ...", DOCUMENTS[index].0);
         let rows = cases
@@ -177,7 +209,7 @@ fn command_document(index: usize, cases: &[corpus::Case]) {
 fn the_library_document_holds_the_script_s_check_of_each_record() {
     let file = DOCUMENTS[0].1;
     let corpus = corpus::library();
-    if let Ok(base) = env::var(BASE) {
+    if let Ok(base) = env::var(VARIABLE) {
         let cases: Vec<corpus::Case> = corpus.iter().map(corpus::Verdict::case).collect();
         let (script, got) = started(&base, &cases);
         let rows = corpus

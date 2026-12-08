@@ -29,6 +29,8 @@ use crate::weaken_orderings::top;
 
 pub(super) const SCRIPT: &str = "scripts/peak-rss.py";
 pub(super) const BLOB: &str = "2996a86f52d5a633f18d922d0fe9296f51184f4c";
+/// The commit from whose blob of [`SCRIPT`] the recorder wrote the four documents.
+pub(super) const BASE: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
 const LIMIT: Duration = Duration::from_secs(60);
 const WORKERS: usize = 8;
 
@@ -396,35 +398,7 @@ pub(super) fn loaded(file: &str) -> Value {
     json::parse(&read).unwrap_or_else(|error| panic!("{file}: {error:?}"))
 }
 
-pub(super) fn git(args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("git");
-    command
-        .arg("--no-replace-objects")
-        .arg("-C")
-        .arg(top())
-        .args(args)
-        .stdin(Stdio::null());
-    for (name, _) in std::env::vars_os() {
-        if name.as_bytes().starts_with(b"GIT_") {
-            command.env_remove(name);
-        }
-    }
-    let ran = command
-        .output()
-        .map_err(|error| format!("git {args:?}: {error}"))?;
-    if !ran.status.success() {
-        return Err(format!(
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&ran.stderr).trim_end()
-        ));
-    }
-    String::from_utf8(ran.stdout)
-        .map(|out| out.trim_end().to_owned())
-        .map_err(|error| format!("git {args:?}: {error}"))
-}
-
-/// `provenance` requires `script == SCRIPT`, `blob == BLOB`, `base:SCRIPT` to resolve to `BLOB`,
-/// and `base` to be an ancestor of `HEAD`.
+/// `provenance` requires `script == SCRIPT`, `blob == BLOB` and `base == BASE`.
 pub(super) fn provenance(recorded: &Object) -> Result<(), String> {
     let script = spelled(recorded.get("script"))?;
     let blob = spelled(recorded.get("blob"))?;
@@ -434,19 +408,9 @@ pub(super) fn provenance(recorded: &Object) -> Result<(), String> {
             "the document names {script} at {blob}, not {SCRIPT} at {BLOB}"
         ));
     }
-    let held = git(&[
-        "rev-parse",
-        "--verify",
-        "--end-of-options",
-        &format!("{base}:{SCRIPT}"),
-    ])?;
-    if held != blob {
-        return Err(format!(
-            "the base {base} holds {SCRIPT} at {held}, not {blob}"
-        ));
+    if base != BASE {
+        return Err(format!("the document names the base {base}, not {BASE}"));
     }
-    git(&["merge-base", "--is-ancestor", &base, "HEAD"])
-        .map_err(|error| format!("the base {base} is no ancestor of HEAD: {error}"))?;
     Ok(())
 }
 
@@ -758,8 +722,12 @@ fn the_replay_refuses_a_missing_row_a_missing_output_another_provenance_and_no_c
         blob.starts_with(&format!("the document names {SCRIPT} at 0000")),
         "{blob}"
     );
-    let base = refused(&|held| recorded_of(held).insert("base", text(&"1".repeat(40))));
-    assert!(base.contains("git "), "{base}");
+    let other = "1".repeat(40);
+    let base = refused(&|held| recorded_of(held).insert("base", text(&other)));
+    assert_eq!(
+        base,
+        format!("the document names the base {other}, not {BASE}")
+    );
     let empty = refused(&|held| cases_of(held).clear());
     assert_eq!(empty, "the document holds no case");
 }

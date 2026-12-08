@@ -38,8 +38,10 @@ fn the_verifier_holds_the_verdict_of_the_recorded_blob() {
     assert_eq!(text.matches("\ndef verdict(").count(), 1);
 }
 
-/// The SHA-256 of lines 194 to 227 of the blob that the recorded document's `blob` names.
-const VERDICT_SHA256: &str = "bda4c4d14c453a5b7bc7521cab1bd4b4aadcd5b6b15b0ad2a3bfb6602e2b9f74";
+/// The SHA-256 of the verifier's 34 lines of `verdict`: lines 194 to 227 of the blob that the
+/// recorded document's `blob` names, with three lines of the docstring naming the credit as this
+/// function's caller and `peak-rss check` as the lane's check.
+const VERDICT_SHA256: &str = "09139a0b281abc8d918ee423c3b6d783c82bee4b0339c6c4667cb72418728a0f";
 
 #[test]
 fn a_recording_identifies_its_source_interpreter_and_recorder() {
