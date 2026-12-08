@@ -1,0 +1,584 @@
+//! The ordering figure: how reliably one sweep catches each planted ordering control of the scenario.
+//!
+//! The first of these decides the run: invalid records; a control with a missed run, broken; a control
+//! with zero caught in at least the row's floor of eligible runs, with a replay and a delivered link
+//! fault, broken; a control under the floor, incomplete; held. A control's eligible runs ended caught,
+//! missed or with no effect. A miss stands on a sweep exit 1 with the alarm alone, which names the
+//! status's missed runs, and every other figure on exit 0 with no totals flag and no suspect.
+//!
+//! A control run names in its label the control its build leaves uncaught: the label begins with that
+//! control's name and `-`, and zero caught is broken for that control alone.
+//!
+//! A receipt of a measured run holds the scope, each control's line and the rounding of its proportions.
+
+use crate::json::{Object, Text, Value};
+use crate::python::{format_general, repr_float};
+use crate::text::text;
+
+use super::super::core::values::{
+    count, counted, cut, fault, held, member, named, object, shown, string, total,
+};
+use super::super::core::{
+    BROKEN, Code, Evidence, Family, HELD, INCOMPLETE, INVALID, Section, Verdict, minimum, recorded,
+    recorded_exit,
+};
+use super::bound::{ceiling, floored, lower_bound, percent, written};
+use super::records::{self, NO_EFFECT, listed};
+
+const WITNESSED: &str = "each planted ordering control caught";
+/// The most runs of one control for which the lower bound's arithmetic is checked.
+pub const MOST_RUNS: u64 = 10_000_000;
+/// The greatest confidence: near 1 the binary error of `1 - confidence` passes [`SLACK`].
+pub const MOST_CONFIDENCE: f64 = 0.999_999_9;
+const SLACK: f64 = 1e-7;
+/// The greatest planted depth the figure covers.
+pub const DEEPEST: u64 = 3;
+const ROUNDING: &str = "rate, lower_bound, confidence and yardstick are written to nine fraction digits when at \
+     least 0.0001 and to nine significant digits below it; lower_bound and confidence are cut \
+     down and the others rounded to nearest";
+const SCOPE: &str = "Per-run rate at which `campaign sweep` of archive build {build}, campaign {campaign}, \
+     counts {counts}, catches each planted ordering control of depth 1 to 3 beside \
+     `cluster-broad`, over {runs} runs each, with a {percent} lower bound: one thread, turn \
+     granularity, this profile, these counts and this build, and orders the turn controller \
+     can select. Each rate counts every run the sweep finished, those that ended at a limit \
+     among them, the row's floor of runs counts those that ended caught, missed or with no \
+     effect, and each bound holds for its own control and takes its run count as fixed, while \
+     --for sets that count by the wall clock. A caught run is a run that ended in the row's \
+     rule, which the sweep does not tie to the read the plant changed. Each control measures \
+     how often a drawn run reaches a rare interleaving of link deliveries with the upload: \
+     the chooser picks each GET's issue and orders the events ready at one instant, and link \
+     draws and the turn controller's clock rule decide when the others become ready. A read \
+     of version 0 that completes before the upload's session reports it published is an order \
+     of the real code that no run of this controller reaches: in the probes of blotter pull \
+     request 2117 the order formed in 0 of 300 `cluster-broad` roots and in 0 of 60,000 \
+     control runs, and the reason offered is that the turn controller holds the clock still \
+     while an event is runnable.";
+const YARDSTICK: &str = "not applicable: the bound 1/(n*k^(d-1)) holds for a scheduler that draws priorities and \
+     d-1 change points, so that it picks the d orders; this chooser draws uniformly at each \
+     turn, and link draws and the clock rule decide when the events of each premise become \
+     ready, so it picks no d orders; n, k and d are given for information";
+
+fn invalid(detail: Text) -> Verdict {
+    Verdict::new(INVALID, detail)
+}
+
+/// `filled` writes `template` with each `{name}` of `values` replaced by its text, in one pass.
+fn filled(template: &str, values: &[(&str, &Text)]) -> Text {
+    let mut out = Text::new();
+    let mut rest = template;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        let end = rest[at..].find('}').map_or(rest.len(), |end| at + end);
+        let name = &rest[at + 1..end];
+        match values.iter().find(|(key, _)| *key == name) {
+            Some((_, value)) => out.push_text(value),
+            None => out.push_str(&rest[at..=end.min(rest.len() - 1)]),
+        }
+        rest = &rest[(end + 1).min(rest.len())..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// # Errors
+///
+/// `confidence_of` returns `INVALID` unless `threshold.confidence` is a float from 0.5, where the bound
+/// lies at or below the rate, to [`MOST_CONFIDENCE`].
+fn confidence_of(row: &Object) -> Result<f64, Verdict> {
+    let value = member(held(row, "threshold"), "confidence");
+    match value {
+        Value::Float(share) if (0.5..=MOST_CONFIDENCE).contains(share) => Ok(*share),
+        _ => {
+            let most = repr_float(MOST_CONFIDENCE);
+            let head = text!(
+                named(held(row, "id")),
+                ": threshold.confidence is ",
+                shown(value)
+            );
+            Err(invalid(text!(
+                head,
+                ", which is no share from 0.5 to ",
+                most
+            )))
+        }
+    }
+}
+
+/// One control's line of the figure.
+struct Line {
+    control: String,
+    depth: u64,
+    n: u64,
+    k: u64,
+    runs: u64,
+    caught: u64,
+    no_effect: u64,
+    missed: u64,
+    other: u128,
+    endings: Object,
+    suspects: u64,
+    unaccounted: u64,
+    eligible: u128,
+    /// The rate and the lower bound, for a control with runs that each have an ending.
+    sampled: Option<(f64, f64)>,
+    confidence: f64,
+    yardstick: f64,
+    not_found: Option<String>,
+}
+
+impl Line {
+    fn value(&self) -> Value {
+        let number = |count: u64| Value::Integer(count.into());
+        let wide = |count: u128| {
+            let digits = crate::json::Integer::from_digits(false, &count.to_string());
+            Value::Integer(digits.expect("a sum of counts has few digits"))
+        };
+        let share = |share: Option<f64>| share.map_or(Value::Null, Value::Float);
+        let text_of = |text: &str| Value::String(Text::from(text));
+        let mut line = Object::new();
+        line.insert("control", text_of(&self.control));
+        for (key, count) in [
+            ("depth", self.depth),
+            ("n", self.n),
+            ("k", self.k),
+            ("runs", self.runs),
+        ] {
+            line.insert(key, number(count));
+        }
+        line.insert("caught", number(self.caught));
+        line.insert("no_effect", number(self.no_effect));
+        line.insert("missed", number(self.missed));
+        line.insert("other", wide(self.other));
+        line.insert("other_endings", Value::Object(self.endings.clone()));
+        line.insert("suspects", number(self.suspects));
+        line.insert("unaccounted", number(self.unaccounted));
+        line.insert("eligible", wide(self.eligible));
+        line.insert("rate", share(self.sampled.map(|(rate, _)| rate)));
+        line.insert("lower_bound", share(self.sampled.map(|(_, bound)| bound)));
+        line.insert("confidence", Value::Float(self.confidence));
+        line.insert("yardstick", Value::Float(self.yardstick));
+        line.insert("yardstick_comparison", text_of(YARDSTICK));
+        line.insert(
+            "not_found",
+            self.not_found.as_deref().map_or(Value::Null, text_of),
+        );
+        Value::Object(line)
+    }
+
+    /// The line as a clause of the detail.
+    fn shown(&self, confidence: f64) -> String {
+        let head = format!(
+            "{} (depth {}, n {}, k {})",
+            self.control, self.depth, self.n, self.k
+        );
+        let mut counts = format!(
+            "runs {}, caught {}, no effect {}, missed {}, other {}",
+            self.runs, self.caught, self.no_effect, self.missed, self.other
+        );
+        if self.unaccounted > 0 {
+            counts.push_str(&format!(", suspects under no ending {}", self.unaccounted));
+        }
+        let four = std::num::NonZeroUsize::new(4).expect("4 is above 0");
+        match (self.sampled, &self.not_found) {
+            (None, _) => {
+                let none = self.unaccounted;
+                format!("{head}: {counts}; no rate, since {none} of its runs have no ending")
+            }
+            (_, Some(not_found)) => format!("{head}: {not_found}; {counts}"),
+            (Some((rate, bound)), None) => format!(
+                "{head}: {counts}; rate {}, {} lower bound {}; yardstick {}, a comparison not applicable",
+                format_general(rate, four),
+                percent(confidence),
+                floored(bound),
+                format_general(self.yardstick, four)
+            ),
+        }
+    }
+}
+
+/// `measured` reads one control's line from its status entry and the row's numbers. The entry's caught
+/// runs count under the row's rule alone, and its caught, missed, no-effect and other-ending runs with
+/// its suspects other than misses account for its runs.
+fn measured(
+    row: &Object,
+    control: &str,
+    entry: &Value,
+    rule: &Text,
+    confidence: f64,
+) -> Result<Line, Verdict> {
+    let what = text!("control ", control);
+    let runs = count(entry, "runs", &what)?;
+    let caught = count(entry, "caught", &what)?;
+    let missed = count(entry, "missed", &what)?;
+    if runs > MOST_RUNS {
+        let detail = format!(
+            "{control} has {runs} runs, and the lower bound's arithmetic is checked up to {MOST_RUNS}"
+        );
+        return Err(Verdict::new(INVALID, detail));
+    }
+    let Some(uncredited) = object(member(entry, "uncredited")) else {
+        return Err(invalid(text!(control, " records no uncredited map")));
+    };
+    let mut sorted: Vec<&(Text, Value)> = uncredited.iter().collect();
+    sorted.sort_by(|left, right| left.0.cmp(&right.0));
+    let (mut endings, mut no_effect, mut others) = (Object::new(), 0, Vec::new());
+    for (key, value) in sorted {
+        let ended = counted(value, key, &what)?;
+        if *key == NO_EFFECT {
+            no_effect = ended;
+        } else {
+            endings.insert(key.clone(), value.clone());
+            others.push(ended);
+        }
+    }
+    let Some(rules) = object(member(entry, "caught_rules")) else {
+        return Err(invalid(text!(control, " records no caught_rules")));
+    };
+    let mut counted_rules = Vec::new();
+    for (key, value) in rules.iter() {
+        let under = counted(value, key, &what)?;
+        if under > 0 {
+            counted_rules.push((key, under));
+        }
+    }
+    let expected = if caught > 0 {
+        vec![(rule, caught)]
+    } else {
+        Vec::new()
+    };
+    if counted_rules != expected {
+        let rules = shown(member(entry, "caught_rules"));
+        let head = format!("{control} counts {caught} caught runs and caught_rules {rules}");
+        let tail = "; every caught run of the figure counts under the row's rule \"";
+        return Err(invalid(cut(&text!(head, tail, rule, "\""), 600)));
+    }
+    let other = total(others);
+    let suspects = count(entry, "suspects", &what)?;
+    let ended = u128::from(caught) + u128::from(missed) + u128::from(no_effect) + other;
+    let unaccounted = u128::from(runs).checked_sub(ended);
+    let unaccounted = unaccounted.filter(|&left| left + u128::from(missed) <= u128::from(suspects));
+    let Some(unaccounted) = unaccounted.and_then(|left| u64::try_from(left).ok()) else {
+        let detail = format!(
+            "{control} counts {caught} caught, {missed} missed, {no_effect} with no effect, {other} under \
+             other endings and {suspects} suspects, which do not account for its {runs} runs"
+        );
+        return Err(Verdict::new(INVALID, detail));
+    };
+    let depth = minimum(row, "threshold", &format!("{control}.depth"))?;
+    let n = minimum(row, "threshold", &format!("{control}.n"))?;
+    let k = minimum(row, "threshold", &format!("{control}.k"))?;
+    if depth > DEEPEST {
+        let id = named(held(row, "id"));
+        let tail = format!(
+            ": threshold.{control}.depth is {depth}, and the figure covers depth 1 to {DEEPEST}"
+        );
+        return Err(invalid(text!(id, tail)));
+    }
+    let orders = (1..depth).try_fold(n, |orders, _| orders.checked_mul(k));
+    let Some(orders) = orders.filter(|&orders| orders < 1 << 53) else {
+        let id = named(held(row, "id"));
+        let tail = format!(
+            ": threshold.{control}.n and k give more than 2^53 orders, past the yardstick's arithmetic"
+        );
+        return Err(invalid(text!(id, tail)));
+    };
+    let sampled = runs > 0 && unaccounted == 0;
+    let not_found = (sampled && caught == 0).then(|| {
+        let (ceiling, percent) = (ceiling(confidence), percent(confidence));
+        format!("not found in {runs} runs; rate below {ceiling}/{runs} at {percent}")
+    });
+    let sampled = sampled.then(|| {
+        let bound = lower_bound(caught, runs, confidence) * (1.0 - SLACK);
+        (
+            written(caught as f64 / runs as f64, false),
+            written(bound, true),
+        )
+    });
+    Ok(Line {
+        control: control.to_owned(),
+        depth,
+        n,
+        k,
+        runs,
+        caught,
+        no_effect,
+        missed,
+        other,
+        endings,
+        suspects,
+        unaccounted,
+        eligible: u128::from(caught) + u128::from(missed) + u128::from(no_effect),
+        sampled,
+        confidence: written(confidence, true),
+        yardstick: written(1.0 / orders as f64, false),
+        not_found,
+    })
+}
+
+/// `scope` gives the scope the status and the history show, each field held to the run record.
+fn scope(
+    evidence: &mut Evidence,
+    status: &Object,
+    controls: &[String],
+    confidence: f64,
+) -> Result<Object, Verdict> {
+    records::ranges(evidence, status)?;
+    let run = evidence.run();
+    let entries = held(status, "profiles");
+    let mut runs = Object::new();
+    let mut each = Vec::new();
+    for control in controls {
+        let counted = count(
+            member(entries, control),
+            "runs",
+            &text!("control ", control),
+        )?;
+        runs.insert(control.as_str(), Value::Integer(counted.into()));
+        each.push(counted.to_string());
+    }
+    let mut counts: Vec<&(Text, Value)> =
+        object(held(run, "counts")).map_or_else(Vec::new, |set| set.iter().collect());
+    counts.sort_by(|left, right| left.0.cmp(&right.0));
+    let pairs: Vec<Text> = counts
+        .iter()
+        .map(|(key, value)| text!(key, "=", named(value)))
+        .collect();
+    let counts = match pairs.is_empty() {
+        true => Text::from("default"),
+        false => Text::join(", ", &pairs),
+    };
+    let last = each
+        .pop()
+        .ok_or_else(|| fault("the scenario names no control"))?;
+    let each = match each.is_empty() {
+        true => last,
+        false => format!("{} and {last}", each.join(", ")),
+    };
+    let (build, campaign) = (
+        named(held(run, "system_build")),
+        named(held(run, "campaign")),
+    );
+    let (each, percent) = (Text::from(each), Text::from(percent(confidence)));
+    let values = [
+        ("build", &build),
+        ("campaign", &campaign),
+        ("counts", &counts),
+        ("runs", &each),
+        ("percent", &percent),
+    ];
+    let mut scope = Object::new();
+    scope.insert("build", held(run, "system_build").clone());
+    scope.insert("campaign", held(run, "campaign").clone());
+    scope.insert("counts", held(run, "counts").clone());
+    scope.insert("profiles", held(run, "profiles").clone());
+    scope.insert("runs", Value::Object(runs));
+    scope.insert("sentence", Value::String(filled(SCOPE, &values)));
+    Ok(scope)
+}
+
+/// The judge of the ordering figure, which keeps the scope and the lines of a measured run for the
+/// receipt.
+#[derive(Default)]
+pub struct Figure {
+    measured: Object,
+}
+
+impl Family for Figure {
+    fn section(&self) -> Section {
+        Section::Invariants
+    }
+
+    fn key(&self) -> Object {
+        self.measured.clone()
+    }
+
+    fn decide(
+        &mut self,
+        row: &Object,
+        scenario: &Object,
+        evidence: &mut Evidence,
+    ) -> Result<(Code, Text), Verdict> {
+        let id = named(held(row, "id"));
+        let rule = string(member(held(row, "control"), "expect")).filter(|rule| !rule.is_empty());
+        let Some(rule) = rule else {
+            let tail = ": the row needs the rule text a caught run counts under as control.expect";
+            return Err(invalid(text!(id, tail)));
+        };
+        let need = minimum(row, "threshold", "min_runs_per_control")?;
+        let confidence = confidence_of(row)?;
+        let code = recorded_exit(evidence)?;
+        let status = evidence.status()?;
+        let controls = records::controls(scenario, evidence, &status)?;
+        let found = scope(evidence, &status, &controls, confidence)?;
+        recorded(scenario, evidence)?;
+        let entries = held(&status, "profiles");
+        let mut lines = Vec::new();
+        for name in &controls {
+            lines.push(measured(
+                row,
+                name,
+                member(entries, name),
+                rule,
+                confidence,
+            )?);
+        }
+        records::totals(&status)?;
+        let flags = records::flags(&status);
+        let flagged = listed(
+            &flags
+                .iter()
+                .map(|flag| Text::from(*flag))
+                .collect::<Vec<_>>(),
+        );
+        let missed: Vec<&Line> = lines.iter().filter(|line| line.missed > 0).collect();
+        if let Some(first) = missed.first() {
+            let carried = held(&status, "alarm");
+            let stands = match code == 1 && flags == ["alarm"] {
+                true => {
+                    let alarm = records::alarm(&status)?.map_or(Value::Null, Value::String);
+                    crate::python::equal(carried, &alarm)
+                }
+                false => false,
+            };
+            if !stands {
+                let head = format!(
+                    "{} missed {} runs, and campaign sweep exited {code} with the totals flags {flagged} and \
+                     the alarm {}",
+                    first.control,
+                    first.missed,
+                    shown(carried)
+                );
+                let tail = "; a miss stands on exit 1 with the alarm alone, which names the status's missed runs";
+                return Err(invalid(cut(&text!(head, tail), 600)));
+            }
+        } else if code != 0 || !flags.is_empty() {
+            let detail = format!(
+                "campaign sweep exited {code} with the totals flags {flagged}, and no control of the scenario \
+                 missed a run; a figure without a miss stands on exit 0 with no flag"
+            );
+            return Err(Verdict::new(INVALID, detail));
+        }
+        records::alarmed(&status)?;
+        for line in &missed {
+            records::missed_shown(&status, &line.control)?;
+        }
+        if let Some(suspect) = lines
+            .iter()
+            .find(|line| line.suspects > 0)
+            .filter(|_| missed.is_empty())
+        {
+            let detail = format!(
+                "{} lists {} suspects and no control of the scenario missed a run; a figure without a miss \
+                 stands on runs that each ended",
+                suspect.control, suspect.suspects
+            );
+            return Err(Verdict::new(INVALID, detail));
+        }
+        let uncaught = |line: &&Line| line.caught == 0 && line.eligible >= u128::from(need);
+        let mut unfound: Vec<&Line> = lines.iter().filter(uncaught).collect();
+        if !evidence.live() {
+            let label = evidence.defect();
+            let names = |line: &&Line| label.starts_with(&text!(line.control, "-"));
+            let named: Vec<&Line> = lines.iter().filter(names).collect();
+            let [named] = named.as_slice() else {
+                let tail = " begins with the name of no one control of the scenario, so it names no control \
+                            its build leaves uncaught";
+                return Err(invalid(cut(
+                    &text!("the control run's label ", label.repr(), tail),
+                    300,
+                )));
+            };
+            if named.caught > 0 {
+                let head = format!(
+                    "{} was caught in {} of its {} runs, and the control run ",
+                    named.control, named.caught, named.runs
+                );
+                let tail = " names it as the control its build leaves uncaught";
+                return Err(invalid(cut(&text!(head, label.repr(), tail), 400)));
+            }
+            unfound.retain(|line| std::ptr::eq(*line, *named));
+        }
+        if missed.is_empty() {
+            for line in &unfound {
+                let (entry, what) = (
+                    member(entries, &line.control),
+                    Text::from(line.control.as_str()),
+                );
+                if count(entry, "replays", &what)? == 0
+                    || count(entry, "faults_delivered", &what)? == 0
+                {
+                    let tail = " was caught in none of its runs, and it has no replay or delivered no link \
+                                fault, so its runs show no working control";
+                    return Err(invalid(text!(line.control, tail)));
+                }
+            }
+        }
+        let sentence = held(&found, "sentence").clone();
+        self.measured.insert("scope", Value::Object(found));
+        self.measured.insert(
+            "figure",
+            Value::Array(lines.iter().map(Line::value).collect()),
+        );
+        self.measured
+            .insert("figure_rounding", Value::String(Text::from(ROUNDING)));
+        let quoted = text!("the row's rule \"", rule, "\"");
+        let clauses = |clauses: Vec<Text>| Text::join("; ", &clauses);
+        if !missed.is_empty() {
+            let clause = |line: &&Line| {
+                let head = format!(
+                    "{} missed {} runs whose plant took effect and met no check under ",
+                    line.control, line.missed
+                );
+                text!(head, quoted, ": ", line.shown(confidence))
+            };
+            return Ok((BROKEN, clauses(missed.iter().map(clause).collect())));
+        }
+        if !unfound.is_empty() {
+            let tail = format!(
+                ", and the row requires a catch in {need} runs that ended caught, missed or with no effect"
+            );
+            let clause = |line: &&Line| {
+                text!(
+                    line.shown(confidence),
+                    "; no run was caught under ",
+                    quoted,
+                    tail
+                )
+            };
+            return Ok((BROKEN, clauses(unfound.iter().map(clause).collect())));
+        }
+        let short: Vec<Text> = lines
+            .iter()
+            .filter(|line| line.eligible < u128::from(need))
+            .map(|line| {
+                Text::from(format!(
+                    "{} has {} runs that ended caught, missed or with no effect, of its {} runs, and the row \
+                     requires {need}",
+                    line.control, line.eligible, line.runs
+                ))
+            })
+            .collect();
+        if !short.is_empty() {
+            return Err(Verdict::new(INCOMPLETE, clauses(short)));
+        }
+        let shown: Vec<Text> = lines
+            .iter()
+            .map(|line| Text::from(line.shown(confidence)))
+            .collect();
+        let sentence = string(&sentence).cloned().unwrap_or_default();
+        let detail = text!(
+            WITNESSED,
+            " under ",
+            quoted,
+            ": ",
+            clauses(shown),
+            ". ",
+            sentence
+        );
+        Ok((HELD, detail))
+    }
+}
+
+#[cfg(test)]
+#[path = "figure_tests.rs"]
+mod tests;

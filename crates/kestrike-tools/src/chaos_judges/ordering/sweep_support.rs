@@ -2,12 +2,24 @@ use super::super::core::evidence_support::{Run, merged, object};
 use super::super::core::{Evidence, row_digest};
 use crate::json::{Object, Text, Value};
 
+pub(crate) const RULE: &str = "the rule";
+
 /// A scenario row that sweeps the two planted ordering controls `order-1` and `order-2`.
 pub(crate) fn scenario() -> Object {
     object(
         r#"{"id": "s-ord", "load": {"reference": "order-1,order-2; the controls", "workers": 2, "batch_s": 5,
             "for_s": 10, "count_restarts": 3}, "deadline_s": 900, "invariants": ["i-ord"],
             "load_delivery": {"min_runs_per_profile": 2}}"#,
+    )
+}
+
+/// The figure's row: a floor of 4 eligible runs, a confidence of 95% and each control's depth, n and k.
+pub(crate) fn row() -> Object {
+    object(
+        r#"{"id": "i-ord", "control": {"expect": "the rule"},
+            "threshold": {"min_runs_per_control": 4, "confidence": 0.95,
+                "order-1.depth": 1, "order-1.n": 20, "order-1.k": 12,
+                "order-2.depth": 2, "order-2.n": 20, "order-2.k": 12}}"#,
     )
 }
 
