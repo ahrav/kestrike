@@ -375,7 +375,7 @@ struct Started {
 /// its three standard streams. Once `spawned` returns, `started` closes the child's ends of
 /// the two output pipes, which frees two descriptor numbers, and then attempts to open a
 /// descriptor of the new process with `pidfd_open`. It closes the child's end of the input
-/// pipe after that call, so the three pipes of the exchange reach their ends. `ESRCH` from
+/// pipe when it returns, so the three pipes of the exchange reach their ends. `ESRCH` from
 /// `pidfd_open` means the kernel has reaped the child, and `started` records it as `ECHILD`,
 /// the error of a wait for such a child.
 fn started(program: &OsStr, arguments: &[OsString]) -> io::Result<Started> {
@@ -394,9 +394,8 @@ fn started(program: &OsStr, arguments: &[OsString]) -> io::Result<Started> {
     let flags: c_long = 0;
     // SAFETY: `pidfd_open` reads its two arguments by value and returns a new descriptor or -1.
     let fd = unsafe { syscall(SYS_PIDFD_OPEN, c_long::from(pid), flags) };
-    // `input` holds the lowest descriptor number `started` opened across the call, so a new
-    // descriptor's number is above 0.
-    drop(input);
+    // `input` stays open until `started` returns. It holds the lowest descriptor number
+    // `started` opened, so a new descriptor's number is above 0.
     let process = match c_int::try_from(fd) {
         // SAFETY: a positive `fd` is taken as the new open descriptor `pidfd_open` reports,
         // which this `OwnedFd` alone owns and closes.
