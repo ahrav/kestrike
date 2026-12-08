@@ -81,3 +81,53 @@ def command(case, quint, directory, port):
     return [quint, "verify", "case.qnt", "--main", "poolCase", "--server-endpoint", f"127.0.0.1:{port}",
             "--backend", "tlc", "--tlc-config", str(directory / "tlc.json"), "--invariant", case.invariant] + (
                 ["--step", "recipe"] if case.recipe else [])
+
+
+FIXTURES = "crates/kestrike/src/storage/device/pool_replay_fixtures"
+FIXTURE_RECIPES = {
+    **{name.removeprefix("pool-run-"): recipe for name, (recipe, _) in RUNS.items()},
+    "exhausted": ["acquire", "post", "acquire", "post", "handoff(0)", "ret(2, 0)", "ret(0, 1)", "ret(0, 0)", "ret(0, 0)",
+                  "complete(1)", "store(1)", "restore(1)", "view(1)", "drop(1)"],
+}
+# Seeds of the committed traces of the model's own `step`, sixteen steps each.
+FIXTURE_SEEDS = {"step_a": "0x9b01", "step_b": "0x9b02", "step_c": "0x9b03", "step_d": "0x9b04", "step_e": "0x9b05",
+                 "step_f": "0x9b06"}
+STEPS = 16
+
+
+def generate(quint, output):
+    """Write the committed traces: one per directed recipe and one per seed of `step`, each naming the model's digest."""
+    import hashlib
+    import json
+    import subprocess
+    from types import SimpleNamespace
+    source = Path(__file__).resolve().parent
+    digest = hashlib.sha256((source / "pool.qnt").read_bytes()).hexdigest()
+    plans = [(name, recipe, "0x9b00") for name, recipe in FIXTURE_RECIPES.items()] + [
+        (name, [], seed) for name, seed in FIXTURE_SEEDS.items()]
+    for name, recipe, seed in plans:
+        steps = len(recipe) or STEPS
+        case = SimpleNamespace(name=name, mutations=[], extra="", recipe=recipe, settings={"BOUND": str(steps)})
+        directory = output / name
+        directory.mkdir(parents=True)
+        for filename, text in inputs(case, source).items():
+            (directory / filename).write_text(text)
+        trace = output / (name + ".itf.json")
+        subprocess.run([quint, "run", "case.qnt", "--main", "poolCase", "--step", "recipe" if recipe else "step",
+                        "--backend", "typescript", "--mbt", "--invariant", "safety", "--seed", seed, "--max-samples", "1",
+                        "--max-steps", str(steps), "--n-traces", "1", "--out-itf", str(trace)],
+                       cwd=directory, check=True, timeout=60)
+        data = json.loads(trace.read_text())
+        if len(data["states"]) != steps + 1:
+            raise ValueError(f"{name}: the trace stopped before its final action")
+        data["#meta"] = {"pool": {"recipe": recipe, "seed": seed, "steps": steps, "model_sha256": digest}}
+        trace.write_text(json.dumps(data, separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=generate.__doc__)
+    parser.add_argument("--quint", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    generate(args.quint, args.output.resolve())

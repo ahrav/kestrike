@@ -32,7 +32,7 @@ pub(super) fn text(v: &Value) -> &str {
 pub(super) fn texts(v: &Value) -> Vec<String> {
     array(v).iter().map(|v| text(v).into()).collect()
 }
-fn pairs(v: &Value) -> Vec<(String, String)> {
+pub(super) fn pairs(v: &Value) -> Vec<(String, String)> {
     array(v)
         .iter()
         .map(|v| {
@@ -43,7 +43,7 @@ fn pairs(v: &Value) -> Vec<(String, String)> {
         })
         .collect()
 }
-fn settings(v: &Value) -> Settings {
+pub(super) fn settings(v: &Value) -> Settings {
     let mut result = Settings::default();
     for (key, v) in object(v).iter() {
         result.insert(key.to_str().unwrap().into(), text(v).into());
@@ -53,7 +53,7 @@ fn settings(v: &Value) -> Settings {
 fn maybe_text(v: &Value) -> Option<String> {
     (v != &Value::Null).then(|| text(v).into())
 }
-fn count(v: &Value) -> Option<Integer> {
+pub(super) fn count(v: &Value) -> Option<Integer> {
     match v {
         Value::Null => None,
         Value::Integer(n) => Some(n.clone()),
@@ -104,7 +104,7 @@ pub(super) fn fields(v: &Value) -> CaseFields {
     }
     f
 }
-fn projection(v: &Value) -> Projection {
+pub(super) fn projection(v: &Value) -> Projection {
     let obj = object(v);
     let get = |k| obj.get(k).unwrap();
     let constants = get("settings");

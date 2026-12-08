@@ -4,14 +4,41 @@
 //! The recorded names identify the runner by its blob. A change confined to a family module can leave
 //! its recording stale until registration brings that family's generated names into the comparison.
 
+mod allowance;
+mod board;
+mod burst;
+mod capture;
 mod case;
+mod claims;
+mod custody;
 mod dispatch;
+pub mod endbind;
+mod escrow;
 pub(crate) mod extent;
 pub mod forms;
+mod gate;
+mod grace;
+mod judge;
+mod lookup;
+mod loss;
+mod marklog;
+mod mempool;
 pub(crate) mod pool;
 mod projection;
+mod reclaim;
+mod register;
+mod session;
+mod session_argv;
+mod session_cases;
 mod settings;
+mod settle;
+pub mod standbys;
+#[cfg_attr(not(test), expect(dead_code))]
+mod suffix;
+pub mod tenure;
+mod traces;
 pub(crate) mod visit;
+mod watchdog;
 
 #[cfg(test)]
 mod case_tests;
@@ -21,8 +48,12 @@ mod forms_tests;
 mod names_tests;
 #[cfg(test)]
 mod recorded_tests;
+#[cfg(test)]
+mod session_tests;
 
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
+pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use settings::{ProjectionSettings, Settings};
+pub use traces::{Declaration, Trace, Traces, verify_fixtures};

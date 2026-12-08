@@ -1,0 +1,450 @@
+//! Committed replay traces bind to the declaration their family gives a replay case. Binding reads each
+//! distinct declared model once and digests those bytes, then reads each declared trace once and parses
+//! those bytes. Each read opens its file once, refuses a symbolic link at the final path component and
+//! returns at most `LIMIT` bytes. The caller supplies trace and source directories it trusts as part of
+//! the checkout.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::{Case, Command, Dispatch, Refusal};
+use crate::fixtures::close;
+use crate::json::{self, Integer, Object, Value};
+use crate::ownership;
+use crate::paths;
+use crate::python;
+use crate::text::Text;
+
+#[cfg(test)]
+#[path = "traces_tests.rs"]
+mod tests;
+
+const ENDING: &str = ".itf.json";
+
+/// The largest trace or model [`read`] takes, in bytes.
+const LIMIT: u64 = 64 << 20;
+
+/// `metadata` holds `steps`, `recipe` or both, so [`Trace::steps`] always has a count.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trace {
+    name: String,
+    model: String,
+    metadata: Object,
+    steps: Integer,
+}
+
+impl Trace {
+    /// The count of steps is the integer `steps` where `metadata` holds it, else the length of `recipe`.
+    ///
+    /// # Errors
+    ///
+    /// `Trace::new` returns a `Refusal` if `steps` is present but not an integer (a float or a boolean
+    /// included), or if `steps` is absent and `recipe` is missing or has no length.
+    pub fn new(
+        name: impl Into<String>,
+        model: impl Into<String>,
+        metadata: Object,
+    ) -> Result<Self, Refusal> {
+        let name = name.into();
+        let steps = match (metadata.get("steps"), metadata.get("recipe")) {
+            (Some(Value::Integer(steps)), _) => steps.clone(),
+            (Some(_), _) => {
+                return Err(Refusal(format!(
+                    "{name}: declared steps must be an integer"
+                )));
+            }
+            (None, Some(recipe)) => match python::len(recipe) {
+                Some(len) => Integer::from(len),
+                None => return Err(Refusal(format!("{name}: a declared recipe needs a length"))),
+            },
+            (None, None) => {
+                return Err(Refusal(format!(
+                    "{name}: a declaration gives steps or a recipe"
+                )));
+            }
+        };
+        Ok(Self {
+            name,
+            model: model.into(),
+            metadata,
+            steps,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn metadata(&self) -> &Object {
+        &self.metadata
+    }
+
+    pub fn steps(&self) -> &Integer {
+        &self.steps
+    }
+}
+
+/// The traces of a replay: their directory under the repository's top, their `#meta` key and each trace
+/// once by name, in declaration order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declaration {
+    directory: String,
+    key: String,
+    traces: Vec<Trace>,
+}
+
+impl Declaration {
+    /// # Errors
+    ///
+    /// A `Refusal` names the first trace name that `traces` repeats.
+    pub fn new(
+        directory: impl Into<String>,
+        key: impl Into<String>,
+        traces: Vec<Trace>,
+    ) -> Result<Self, Refusal> {
+        unique(&traces)?;
+        Ok(Self {
+            directory: directory.into(),
+            key: key.into(),
+            traces,
+        })
+    }
+
+    pub fn directory(&self) -> &str {
+        &self.directory
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn traces(&self) -> &[Trace] {
+        &self.traces
+    }
+}
+
+/// The `Bound` function takes the case because one family's replays can name distinct directories.
+#[derive(Clone, Copy, Debug)]
+pub enum Traces {
+    /// [`Dispatch::replay_traces`] and [`Dispatch::replay_steps`] return `Ok(None)` for its replays. A
+    /// replay named [`DETECT_WITNESS_REPLAY`] is refused as a `Pending` family's replay is.
+    None,
+    /// [`Dispatch::replay_traces`], [`Dispatch::replay_steps`] and [`Dispatch::inputs`] refuse its
+    /// replays.
+    Pending,
+    /// The function gives a replay case its declaration, which [`Dispatch::inputs`] verifies before the
+    /// family reads its input texts.
+    Bound(fn(&Case) -> Result<Declaration, Refusal>),
+}
+
+impl Dispatch {
+    /// For non-replay cases, `replay_traces` returns `Ok(None)` before family lookup.
+    ///
+    /// # Errors
+    ///
+    /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function, and refuses a
+    /// `Traces::Pending` family and a `Traces::None` family's replay named [`DETECT_WITNESS_REPLAY`].
+    pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
+        let f = case.fields();
+        if f.command != Command::Replay {
+            return Ok(None);
+        }
+        match self.family_checks(case)?.binds_traces {
+            Traces::Bound(declare) => declare(case).map(Some),
+            Traces::None if f.name != DETECT_WITNESS_REPLAY => Ok(None),
+            Traces::None | Traces::Pending => Err(Refusal(format!(
+                "{}: the {} replay requires committed traces",
+                f.name, f.family
+            ))),
+        }
+    }
+
+    /// `replay_steps` returns step counts for traces matching `<family>.qnt`, in declaration order, and
+    /// `Ok(None)` wherever [`Dispatch::replay_traces`] returns `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// `replay_steps` propagates refusals from [`Dispatch::replay_traces`].
+    pub fn replay_steps(&self, case: &Case) -> Result<Option<Vec<Integer>>, Refusal> {
+        let model = format!("{}.qnt", case.fields().family);
+        Ok(self.replay_traces(case)?.map(|declared| {
+            declared
+                .traces
+                .iter()
+                .filter(|t| t.model == model)
+                .map(|t| t.steps.clone())
+                .collect()
+        }))
+    }
+}
+
+/// `verify_fixtures` binds the traces in `directory` to `declared`, reading each model under `source` and
+/// each trace's `#meta[key]` object. An empty `directory` lists the current directory. A trace binds when
+/// each declared member other than `model_sha256` equals, by Python's `==`, the recorded member of that
+/// name, an absent recorded member reading as null; when the recorded `model_sha256` equals the SHA-256
+/// of its model's bytes, whatever the declaration holds under that name; and when the length of
+/// `states` is the declared steps plus one. `verify_fixtures` accepts additional recorded members.
+///
+/// # Errors
+///
+/// `verify_fixtures` returns the first refusal. A repeated name in `declared` gives `<name>: declared
+/// twice`. When the directory's `.itf.json` names, with that suffix stripped, differ byte for byte from
+/// the declared name set, it gives `<the directory's last component>: fixture names differ from the
+/// declaration`; a path that holds a NUL byte, a missing path, a non-directory, a status error `ENOTDIR`,
+/// `EBADF` or `ELOOP` and a denied scan give an empty listing. For every other status or scan error,
+/// `verify_fixtures` reports the directory path and the system's error text. After the names match,
+/// `verify_fixtures` reads each distinct model in first-declaration order. If a model read fails,
+/// `verify_fixtures` reports the model's path under `source` before it reads any trace. It then checks
+/// each trace in declaration order: a failed read, nesting past `json::MAX_DEPTH` and a reservation the
+/// JSON reader cannot make name the trace's path; a trace that is no UTF-8 or JSON, or lacks the object,
+/// `#meta` object, key object or `states` length the binding reads, gives `<name>: fixture is
+/// malformed: <reason>`; a differing member or digest gives `<name>: fixture model, recipe or bounds
+/// drifted`; and a wrong length of `states` gives `<name>: fixture stopped before its final action`.
+pub fn verify_fixtures(
+    directory: &Path,
+    source: &Path,
+    key: &str,
+    declared: &[Trace],
+) -> Result<(), Refusal> {
+    let names = unique(declared)?;
+    let found = listed(directory)?;
+    let same = found.len() == names.len()
+        && found
+            .iter()
+            .all(|stem| stem.to_str().is_some_and(|stem| names.contains(stem)));
+    if !same {
+        return Err(Refusal(format!(
+            "{}: fixture names differ from the declaration",
+            paths::name(&directory.to_string_lossy())
+        )));
+    }
+    let mut digests = BTreeMap::new();
+    for trace in declared {
+        if !digests.contains_key(trace.model.as_str()) {
+            let bytes = read(&source.join(&trace.model))?;
+            digests.insert(trace.model.as_str(), python::hexdigest(&bytes));
+        }
+    }
+    for trace in declared {
+        check(directory, key, trace, &digests[trace.model.as_str()])?;
+    }
+    Ok(())
+}
+
+fn unique(traces: &[Trace]) -> Result<BTreeSet<&str>, Refusal> {
+    let mut seen = BTreeSet::new();
+    if let Some(trace) = traces.iter().find(|t| !seen.insert(t.name.as_str())) {
+        return Err(Refusal(format!("{}: declared twice", trace.name)));
+    }
+    Ok(seen)
+}
+
+fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(), Refusal> {
+    let name = &trace.name;
+    let path = directory.join(format!("{name}{ENDING}"));
+    let bytes = read(&path)?;
+    let malformed = |reason: &str| Refusal(format!("{name}: fixture is malformed: {reason}"));
+    let text = std::str::from_utf8(&bytes).map_err(|e| malformed(&e.to_string()))?;
+    let data = match json::try_parse(text) {
+        Ok(Ok(data)) => data,
+        Ok(Err(e)) if e.reason() == json::DEPTH_REASON => {
+            return Err(Refusal(format!("{}: {e}", path.display())));
+        }
+        Ok(Err(e)) => return Err(malformed(&e.to_string())),
+        Err(unfit) => return Err(Refusal(format!("{}: {unfit}", path.display()))),
+    };
+    let (recorded, states) = parts(&data, key).map_err(malformed)?;
+    let digest = Value::String(Text::from(digest));
+    let member = |field: &str| recorded.get(field).unwrap_or(&Value::Null);
+    let drifted = !python::equal(member("model_sha256"), &digest)
+        || trace.metadata.iter().any(|(field, value)| {
+            *field != "model_sha256"
+                && !python::equal(recorded.get_text(field).unwrap_or(&Value::Null), value)
+        });
+    if drifted {
+        return Err(Refusal(format!(
+            "{name}: fixture model, recipe or bounds drifted"
+        )));
+    }
+    if Integer::from(states).minus_one().as_ref() != Some(&trace.steps) {
+        return Err(Refusal(format!(
+            "{name}: fixture stopped before its final action"
+        )));
+    }
+    Ok(())
+}
+
+fn parts<'d>(data: &'d Value, key: &str) -> Result<(&'d Object, usize), &'static str> {
+    let Value::Object(data) = data else {
+        return Err("the trace is no object");
+    };
+    let Some(Value::Object(meta)) = data.get("#meta") else {
+        return Err("the trace holds no #meta object");
+    };
+    let Some(Value::Object(recorded)) = meta.get(key) else {
+        return Err("#meta holds no object under the key");
+    };
+    let states = data.get("states").ok_or("the trace holds no states")?;
+    let states = python::len(states).ok_or("the states have no length")?;
+    Ok((recorded, states))
+}
+
+/// `listed` lists `.` for an empty `directory`.
+fn listed(directory: &Path) -> Result<Vec<OsString>, Refusal> {
+    let directory = spelled(directory);
+    let status = ownership::status(directory)
+        .map(|found| found.map(|info| info.is_dir()))
+        .map_err(ownership::PathError::into_error);
+    classified(directory, status, || scanned(directory))
+}
+
+fn spelled(directory: &Path) -> &Path {
+    if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    }
+}
+
+/// `status` is `Ok(Some(is_dir))` for an entry and `Ok(None)` for an entry `ownership::status` reads as
+/// absent; `classified` calls `scan` only when `status` is `Ok(Some(true))`.
+fn classified(
+    directory: &Path,
+    status: io::Result<Option<bool>>,
+    scan: impl FnOnce() -> io::Result<Vec<OsString>>,
+) -> Result<Vec<OsString>, Refusal> {
+    let failed = |e: io::Error| Refusal(format!("{}: {}", directory.display(), reason(&e)));
+    match status {
+        Ok(Some(true)) => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(e) => return Err(failed(e)),
+    }
+    match scan() {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
+        scan => scan.map_err(failed),
+    }
+}
+
+fn scanned(directory: &Path) -> io::Result<Vec<OsString>> {
+    let mut stems = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let name = entry?.file_name();
+        if let Some(stem) = name.as_bytes().strip_suffix(ENDING.as_bytes()) {
+            stems.push(OsStr::from_bytes(stem).to_owned());
+        }
+    }
+    Ok(stems)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// While `OPENED` holds `Some`, `read` appends the path before each open attempt, including attempts
+    /// that fail.
+    static OPENED: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `read` returns the bytes of the regular file at `path`, with the sentences of `gameday::read_file`
+/// for an unsynced read, `<path>: the path holds a NUL byte` when `path` contains a NUL byte, and
+/// `<path>: <reason>` for a failed close. The one open uses `O_NOFOLLOW | O_NONBLOCK`,
+/// so a link at the last component fails the open and a named pipe opens at once and is refused as no
+/// regular file. The type and the size come from the opened file, and the read asks for one byte past
+/// the size to tell a file that grew. A failed close replaces every other outcome.
+fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err(Refusal(format!(
+            "{}: the path holds a NUL byte",
+            path.display()
+        )));
+    }
+    #[cfg(test)]
+    OPENED.with_borrow_mut(|opened| {
+        if let Some(opened) = opened {
+            opened.push(path.to_path_buf());
+        }
+    });
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| unread(path, &e))?;
+    let outcome = whole(&file, path);
+    closed(outcome, close(file), path)
+}
+
+fn closed(
+    outcome: Result<Vec<u8>, Refusal>,
+    close: io::Result<()>,
+    path: &Path,
+) -> Result<Vec<u8>, Refusal> {
+    match close {
+        Ok(()) => outcome,
+        Err(e) => Err(Refusal(format!("{}: {}", path.display(), reason(&e)))),
+    }
+}
+
+fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+    let info = file.metadata().map_err(|e| unread(path, &e))?;
+    if !info.is_file() {
+        return Err(Refusal(format!("{} is no regular file", path.display())));
+    }
+    let size = info.len();
+    if size > LIMIT {
+        return Err(Refusal(format!(
+            "{} holds more than {LIMIT} bytes",
+            path.display()
+        )));
+    }
+    sized(file, size, path)
+}
+
+/// `sized` attempts to reserve `size.saturating_add(1)` bytes and reads at most that many from `reader`;
+/// a read past `size` gives the refusal of a file that grew.
+fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Refusal> {
+    let wanted = size.saturating_add(1);
+    let mut bytes = Vec::new();
+    usize::try_from(wanted)
+        .ok()
+        .and_then(|wanted| bytes.try_reserve_exact(wanted).ok())
+        .ok_or_else(|| {
+            Refusal(format!(
+                "{}: {wanted} more bytes do not fit in memory",
+                path.display()
+            ))
+        })?;
+    reader
+        .take(wanted)
+        .read_to_end(&mut bytes)
+        .map_err(|e| unread(path, &e))?;
+    if u64::try_from(bytes.len()).is_ok_and(|read| read > size) {
+        return Err(Refusal(format!(
+            "{} grew while it was read",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+fn unread(path: &Path, e: &io::Error) -> Refusal {
+    Refusal(format!("{} cannot be read: {}", path.display(), reason(e)))
+}
+
+fn reason(e: &io::Error) -> String {
+    let shown = e.to_string();
+    match e.raw_os_error() {
+        Some(code) => shown
+            .strip_suffix(&format!(" (os error {code})"))
+            .map_or_else(|| shown.clone(), str::to_owned),
+        None => shown,
+    }
+}

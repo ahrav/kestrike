@@ -1,6 +1,6 @@
 use super::dispatch::{Family, Module};
 use super::extent::{MutantRow, Run, argv, bounded, groups, mutant, witnesses};
-use super::{Case, Refusal};
+use super::{Case, Refusal, Traces};
 
 #[cfg(test)]
 #[path = "pool_tests.rs"]
@@ -16,7 +16,7 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs: |case, source| bounded("pool", BOUND, case, source),
     argv: |case, quint, directory, port, _| argv("pool", case, quint, directory, port),
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 
 #[rustfmt::skip]

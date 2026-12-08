@@ -27,8 +27,12 @@ fn the_visit_cases_list_with_no_model_text_and_from_a_source_without_the_model()
     let any = forms::safety("visit").unwrap();
     assert_eq!(DISPATCH.family_cases(&any, None).unwrap().len(), 25);
     let scratch = Scratch::new("visit-no-model");
-    for model in ["extent.qnt", "pool.qnt"] {
-        std::fs::copy(source().join(model), scratch.0.join(model)).unwrap();
+    for (_, family) in DISPATCH.0 {
+        if let Some(model) = family.module.witness_model
+            && model != "visit.qnt"
+        {
+            std::fs::copy(source().join(model), scratch.0.join(model)).unwrap();
+        }
     }
     let listed = DISPATCH.cases(&scratch.0).unwrap();
     let visits = listed.iter().filter(|case| case.fields().family == "visit");

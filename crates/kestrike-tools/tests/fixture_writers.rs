@@ -672,6 +672,33 @@ fn each_committed_trace_is_written_byte_for_byte() {
         let scratch = Scratch::new();
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, reply);
+        #[cfg(target_os = "linux")]
+        let result = {
+            let name = "quint-on-path";
+            write_script(
+                &quint.with_file_name(name),
+                r#"#!/bin/sh
+[ "$KESTRIKE_WRITER_PROBE" = 'trace replay' ] || exit 4
+exec "${0%/*}/quint" "$@"
+"#,
+            );
+            let inherited = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+            let path = std::env::join_paths(
+                [scratch.0.join("missing"), scratch.0.clone()]
+                    .into_iter()
+                    .chain(std::env::split_paths(&inherited)),
+            )
+            .expect("the search entries join as PATH");
+            Command::new(BINARY)
+                .arg(top())
+                .args([writer.tool, "--quint", name, "--output"])
+                .arg(&output)
+                .env("PATH", path)
+                .env("KESTRIKE_WRITER_PROBE", "trace replay")
+                .output()
+                .expect("the writer starts")
+        };
+        #[cfg(not(target_os = "linux"))]
         let result = write_traces(writer, &quint, &output);
         assert_eq!(
             result.status.code(),

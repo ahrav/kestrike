@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::dispatch::{Family, Module, model_text};
-use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, forms};
+use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Traces, forms};
 use crate::fixtures::case;
 use crate::{classes, python};
 
@@ -37,7 +37,7 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs: |case, source| bounded("extent", BOUND, case, source),
     argv: |case, quint, directory, port, _| argv("extent", case, quint, directory, port),
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 
 #[rustfmt::skip]

@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT.*)$
+sh
+-c
+if grep -q DROP; then printf '"WANT" tab\tquote\047s and "both"\n"WANT_B" back\\\\slash\n'; else printf '"WANT" it\047s\001\177\n"WANT_B" same\n'; fi

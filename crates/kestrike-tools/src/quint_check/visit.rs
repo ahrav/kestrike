@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::dispatch::{Family, Module};
 use super::extent::{Run, argv, groups, mutant, texts};
-use super::{Case, InputTexts, Refusal, Settings};
+use super::{Case, InputTexts, Refusal, Settings, Traces};
 
 #[cfg(test)]
 #[path = "visit_tests.rs"]
@@ -18,7 +18,7 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs,
     argv: |case, quint, directory, port, _| argv("visit", case, quint, directory, port),
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 
 #[rustfmt::skip]
