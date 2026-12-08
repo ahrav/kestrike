@@ -1081,8 +1081,6 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>, Error> {
     fs::read(path).map_err(|error| os(path, error))
 }
 
-/// `file_bytes` returns `ENOENT` for an absent evidence file and the tool failure
-/// `<name> is no regular file` for `Entry::Irregular`.
 fn file_bytes(evidence: &Evidence, name: &str) -> Result<Vec<u8>, Error> {
     match &*evidence.entry(OsStr::new(name))? {
         Entry::File { bytes, .. } => Ok(bytes.clone()),
