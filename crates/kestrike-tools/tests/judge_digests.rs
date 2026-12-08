@@ -2063,3 +2063,203 @@ fn a_module_inside_a_gated_function_fails_the_case_by_its_name() {
         ]
     );
 }
+
+fn top() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+fn the_tree_digest_of_this_checkout_is_the_builds_digest() {
+    for judge in NAMES {
+        let digest = judges::tree_digest(judge, &top()).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(Some(digest.as_str()), judges::digest(judge), "{judge}");
+    }
+    for other in ["", "gameday", "tools", "selector/", "../selector"] {
+        assert!(
+            matches!(
+                judges::tree_digest(other, &top()),
+                Err(judges::TreeError::Name)
+            ),
+            "{other:?}"
+        );
+    }
+}
+
+/// `Scratch` owns a directory of mode 0700 made under a fresh name and removes its tree on drop.
+#[cfg(target_os = "linux")]
+struct Scratch(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Scratch {
+    fn new() -> Self {
+        let parent = std::env::temp_dir()
+            .canonicalize()
+            .expect("the scratch root resolves");
+        Self(
+            kestrike_tools::temp_dir::make_temp_dir("judge-digests-", &parent)
+                .expect("the scratch directory is made"),
+        )
+    }
+
+    /// `put` writes `bytes` to a new file at `path` under the scratch package, making its directories.
+    fn put(&self, path: &str, bytes: &[u8]) {
+        use std::io::Write;
+        let at = self.0.join(judges::PACKAGE).join(path);
+        fs::create_dir_all(at.parent().expect("a file has a directory")).expect("directories");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&at)
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        file.write_all(bytes)
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+
+    fn digest(&self, judge: &str) -> Result<String, judges::TreeError> {
+        judges::tree_digest(judge, &self.0)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `planted` writes into a new scratch tree each path of `files(judge)` with its own path as its bytes.
+#[cfg(target_os = "linux")]
+fn planted(judge: &str) -> (Scratch, Vec<(&'static str, Vec<u8>)>) {
+    let scratch = Scratch::new();
+    let files: Vec<(&str, Vec<u8>)> = judges::files(judge)
+        .expect("a judge has files")
+        .iter()
+        .map(|path| (*path, path.as_bytes().to_vec()))
+        .collect();
+    for (path, bytes) in &files {
+        scratch.put(path, bytes);
+    }
+    (scratch, files)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tree_digest_changes_with_each_hashed_file_and_with_no_other() {
+    for judge in NAMES {
+        let (scratch, mut files) = planted(judge);
+        let home = format!("src/{judge}");
+        assert_eq!(
+            scratch.digest(judge).expect("the planted tree"),
+            digest_of(&files),
+            "{judge}"
+        );
+        for left_out in [
+            "extra_tests.rs",
+            "extra_support.rs",
+            "rows_recorded.json",
+            "recorded_rows.json",
+            "notes.md",
+            ".hidden.rs",
+            ".gen/table.rs",
+        ] {
+            scratch.put(&format!("{home}/{left_out}"), b"left out");
+        }
+        scratch.put("src/beside.rs", b"beside");
+        assert_eq!(
+            scratch.digest(judge).expect("left-out files"),
+            digest_of(&files),
+            "{judge}"
+        );
+        let mut seen = BTreeSet::from([digest_of(&files)]);
+        for at in 0..files.len() {
+            let path = files[at].0;
+            let file = scratch.0.join(judges::PACKAGE).join(path);
+            files[at].1.push(b'\n');
+            fs::write(&file, &files[at].1).expect("the file is rewritten");
+            let changed = scratch.digest(judge).expect("a changed file");
+            assert_eq!(changed, digest_of(&files), "{path}");
+            assert!(seen.insert(changed), "{path}: the digest stayed");
+        }
+        let added = format!("{home}/deeper/added.rs");
+        scratch.put(&added, b"added");
+        files.push((added.as_str(), b"added".to_vec()));
+        files.sort_unstable_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
+        assert_eq!(
+            scratch.digest(judge).expect("an added file"),
+            digest_of(&files),
+            "{judge}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tree_digest_stops_where_the_build_script_stops() {
+    use judges::TreeError;
+    use std::os::unix::fs::symlink;
+    let judge = "chaos_judges";
+    let entry_at = |result: Result<String, TreeError>, scratch: &Scratch, below: &str| match result
+    {
+        Err(TreeError::Entry { path, .. }) => assert_eq!(path, scratch.0.join(below)),
+        other => panic!("{below}: {other:?}"),
+    };
+    let io_at =
+        |result: Result<String, TreeError>, scratch: &Scratch, below: &str, code: i32| match result
+        {
+            Err(TreeError::Io { path, error }) => {
+                assert_eq!(path, scratch.0.join(below));
+                assert_eq!(error.raw_os_error(), Some(code), "{below}");
+            }
+            other => panic!("{below}: {other:?}"),
+        };
+    let package = judges::PACKAGE;
+    let home = format!("{package}/src/{judge}");
+
+    let empty = Scratch::new();
+    io_at(empty.digest(judge), &empty, "crates", libc::ENOENT);
+    fs::create_dir_all(empty.0.join(&home)).expect("directories");
+    entry_at(empty.digest(judge), &empty, &home);
+    empty.put(&format!("src/{judge}/only_tests.rs"), b"");
+    entry_at(empty.digest(judge), &empty, &home);
+
+    let (linked, _) = planted(judge);
+    symlink("mod.rs", linked.0.join(&home).join("link.rs")).expect("a link");
+    entry_at(linked.digest(judge), &linked, &format!("{home}/link.rs"));
+
+    let (hidden, files) = planted(judge);
+    symlink("mod.rs", hidden.0.join(&home).join(".link.rs")).expect("a link");
+    assert_eq!(
+        hidden.digest(judge).expect("a hidden link"),
+        digest_of(&files)
+    );
+
+    let (spelled, _) = planted(judge);
+    spelled.put(&format!("src/{judge}/a\\b.rs"), b"");
+    entry_at(spelled.digest(judge), &spelled, &format!("{home}/a\\b.rs"));
+
+    for above in ["crates", package, &format!("{package}/src"), home.as_str()] {
+        let (moved, _) = planted(judge);
+        let real = moved.0.join("real");
+        fs::rename(moved.0.join(above), &real).expect("the directory moves");
+        symlink(&real, moved.0.join(above)).expect("a link");
+        entry_at(moved.digest(judge), &moved, above);
+    }
+
+    let outside: Vec<&str> = judges::files(judge)
+        .expect("a judge has files")
+        .iter()
+        .copied()
+        .filter(|path| !path.starts_with(&format!("src/{judge}/")))
+        .collect();
+    for path in outside {
+        let below = format!("{package}/{path}");
+        let (absent, _) = planted(judge);
+        fs::remove_file(absent.0.join(&below)).expect("the file is removed");
+        io_at(absent.digest(judge), &absent, &below, libc::ENOENT);
+        symlink("/dev/null", absent.0.join(&below)).expect("a link");
+        io_at(absent.digest(judge), &absent, &below, libc::ELOOP);
+        fs::remove_file(absent.0.join(&below)).expect("the link is removed");
+        fs::create_dir(absent.0.join(&below)).expect("a directory");
+        entry_at(absent.digest(judge), &absent, &below);
+    }
+}
