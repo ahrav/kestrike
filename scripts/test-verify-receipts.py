@@ -66,7 +66,7 @@ def recorded_tool(tool, words, accepted=(0,)):
     return 0, {**SCAN_TOOL["derive"][evidence.name], "receipt": {**SCAN_TOOL["derive"][evidence.name]["receipt"], "inputs": inputs}}
 
 
-verify.scan_tool_document = recorded_tool
+verify.scan_tool_document, verify.scan_tool_binary = recorded_tool, lambda: None
 # A fuzz lane record with the frame run, the campaign run and both parser runs finished.
 COMPLETED_FUZZ = {
     "seeds": 22, "runs": 184733, "seconds": 61,
