@@ -402,7 +402,7 @@ committed `quint/check.py` side by side under `sh` stand-ins for Quint and Java,
 `crates/kestrike-tools/tests/quint_cases.rs` hold the listing of `quint-check cases` equal to the script's
 `cases()`; both fail on a host without the interpreter, and the change that deletes `quint/check.py` deletes
 those runs.
-The tool `judge-quint` is the Quint judge's one implementation: `scripts/judge-quint.py` left with the
+The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses
 to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serves twelve words. `trees`,
 `identity`, `shard`, `artifact` and `host-run` are the lane's: `trees --node DIR --modules DIR` and
