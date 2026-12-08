@@ -1,0 +1,160 @@
+//! Coverage requires a successful run of the cases as well as a trace that names the recorded rows.
+
+use std::collections::BTreeSet;
+use std::process::Command;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use crate::hit_gate::run_support::as_object;
+use crate::json::{self, Object, Value};
+use crate::python::hexdigest;
+use crate::text::Text;
+
+const TRACE: &str = "KESTRIKE_HIT_GATE_REPLAY_TRACE";
+const PREFIX: &str = "hit-gate replay row: ";
+static TRACING: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os(TRACE).is_some_and(|v| v == "1"));
+
+pub(crate) fn used(file: &str, name: &str) {
+    if *TRACING {
+        eprintln!("{PREFIX}{}", row_id(file, name));
+    }
+}
+
+type Rows = BTreeSet<String>;
+
+fn row_id(file: &str, name: &str) -> String {
+    json::text(&Value::Array(vec![
+        Value::String(Text::from(file)),
+        Value::String(Text::from(name)),
+    ]))
+}
+
+fn expected(file: &str, fixture: &str, header: &str) -> Rows {
+    let fixture = json::parse_unique(fixture).expect("a recording has unique keys");
+    let doc = as_object(&fixture);
+    let actual = doc.get("recorded").expect("a recording has provenance");
+    assert_eq!(
+        hexdigest(json::text(actual).as_bytes()),
+        header,
+        "{file}: recorded provenance"
+    );
+    let rows: &Object = as_object(doc.get("rows").expect("the case table is present"));
+    assert!(!rows.is_empty(), "{file}: the recording has no rows");
+    rows.iter()
+        .map(|(key, _)| row_id(file, key.to_str().expect("a row name is UTF-8")))
+        .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Coverage {
+    Empty,
+    Different { unreplayed: Rows, unrecorded: Rows },
+}
+
+fn coverage(expected: &Rows, executed: &Rows) -> Result<(), Coverage> {
+    if executed.is_empty() {
+        return Err(Coverage::Empty);
+    }
+    if expected != executed {
+        return Err(Coverage::Different {
+            unreplayed: expected.difference(executed).cloned().collect(),
+            unrecorded: executed.difference(expected).cloned().collect(),
+        });
+    }
+    Ok(())
+}
+
+#[test]
+fn every_recorded_seam_row_is_used() {
+    let expected: Rows = [
+        expected(
+            "command",
+            include_str!("command_recorded.json"),
+            "60b4422f9847a6eae950fd10f3e936985fb45018e7feb95ab81ffe5a1f7f95d1",
+        ),
+        expected(
+            "credit through command",
+            include_str!("command_credit_recorded.json"),
+            "75f3a420f89b961f9870c5b80cc6e85885be496dd8201d57931b20ed505b55a5",
+        ),
+        expected(
+            "safety through command",
+            include_str!("command_safety_recorded.json"),
+            "417e0e7d22f3b44c61822a16213a261fdff2f68e63f19476d8213dc0a82afb4d",
+        ),
+        expected(
+            "qualification through command",
+            include_str!("command_qualification_recorded.json"),
+            "879078d14966bad1646a3c5c03ae97e6d47281b95898cf3919aa2c611d150865",
+        ),
+        expected(
+            "read",
+            include_str!("read_guard_recorded.json"),
+            "3efdfbf29219a81533b1f1f2ae390f851845817d014d716cc7020ab464c7faa9",
+        ),
+        expected(
+            "tree",
+            include_str!("tree_recorded.json"),
+            "7e4cb1f6a121a3cd7ffd1cd99f3e1f4203f318f7934beea40598afab236b6b62",
+        ),
+        expected(
+            "write",
+            include_str!("write_recorded.json"),
+            "7e31fe067d5a45315844188b856d925c4b4286da0513bbbfe488827b15320793",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let exe = std::env::current_exe().expect("the test executable has a path");
+    let mut child = Command::new(exe);
+    child
+        .args([
+            "hit_gate::command::tests::",
+            "hit_gate::read::tests::the_read_guards_return_the_recorded_bytes_or_named_refusal",
+            "hit_gate::tree::tests::",
+            "hit_gate::write::tests::",
+            "--nocapture",
+        ])
+        .env(TRACE, "1");
+    let output = crate::restart::bounded(child, Duration::from_secs(60));
+    let err = String::from_utf8(output.stderr).expect("the replay trace is UTF-8");
+    assert!(
+        output.status.success(),
+        "{}\n{err}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let executed = err
+        .lines()
+        .filter_map(|line| line.strip_prefix(PREFIX))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(coverage(&expected, &executed), Ok(()));
+    for refusal in [
+        row_id("command", "equal revisions"),
+        row_id("read", "fifo"),
+        row_id("tree", "linked"),
+        row_id("write", "parent_link"),
+    ] {
+        let mut missing_record = expected.clone();
+        assert!(missing_record.remove(&refusal));
+        assert_eq!(
+            coverage(&missing_record, &executed),
+            Err(Coverage::Different {
+                unreplayed: Rows::new(),
+                unrecorded: Rows::from([refusal.clone()]),
+            })
+        );
+        let mut missing_execution = executed.clone();
+        assert!(missing_execution.remove(&refusal));
+        assert_eq!(
+            coverage(&expected, &missing_execution),
+            Err(Coverage::Different {
+                unreplayed: Rows::from([refusal]),
+                unrecorded: Rows::new(),
+            })
+        );
+    }
+    assert_eq!(coverage(&expected, &Rows::new()), Err(Coverage::Empty));
+}

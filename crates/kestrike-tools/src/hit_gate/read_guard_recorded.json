@@ -1,0 +1,38 @@
+{
+  "recorded": {
+    "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+    "release": "3.9.25",
+    "script_blob": "073e238128145665bdb8525794311a68aa962d65",
+    "command": "#!/usr/bin/env bash\nset -euo pipefail\ncommit=7592e8ab22ec6810fe3fce64e2ad1d23224842c1\nscratch=$(mktemp -d)\nmkdir -m 700 \"$scratch/scripts\" \"$scratch/inputs\"\nfor path in scripts/hit-gate.py scripts/test-hit-gate.py; do\n    git show \"$commit:$path\" > \"$scratch/$path\"\ndone\ntrap 'rm -r \"$scratch\"' EXIT\nmkfifo -m 600 \"$scratch/inputs/fifo\"\ntruncate -s 1073741825 \"$scratch/inputs/sparse\"\nrelease=$(python3 --version | cut -d' ' -f2)\nblob=$(git rev-parse \"$commit:scripts/hit-gate.py\")\nLC_ALL=C.UTF-8 TMPDIR=\"$scratch/inputs\" timeout 10s python3 -I -B -m pdb \\\n    -c \"b $scratch/scripts/test-hit-gate.py:27\" -c c \\\n    -c 'p gate.read_file(path, \"file\", 64)' \\\n    -c 'p gate.read_file(path, \"file\", 63)' \\\n    -c 'p gate.read_open(os.open(path, os.O_RDONLY), path, \"file\", 64)' \\\n    -c 'p gate.read_open(os.open(path, os.O_RDONLY), path, \"file\", 63)' \\\n    -c 'p gate.read_file(str(Path(temp) / \"absent\"), \"file\")' \\\n    -c 'p gate.read_file(str(Path(os.environ[\"TMPDIR\"]) / \"fifo\"), \"file\")' \\\n    -c 'p gate.read_file(str(Path(os.environ[\"TMPDIR\"]) / \"sparse\"), \"file\")' \\\n    -c 'p gate.read_file(Path(temp), \"file\", 0)' \\\n    -c 'p gate.read_file(\"/proc/self/status\", \"file\")' -c c \\\n    \"$scratch/scripts/test-hit-gate.py\" Files.test_a_read_closes_its_descriptor_once_whatever_ends_it \\\n    </dev/null > \"$scratch/transcript\" 2> \"$scratch/result\"\ngrep -qx 'OK' \"$scratch/result\"\ntest \"$(grep -c '^\\*\\*\\* ' \"$scratch/transcript\")\" = 7\nsed -n -e '/^b.x/p' -e '/^\\*\\*\\* hit_gate\\.Refusal: /p' \"$scratch/transcript\" |\n    sed -E \"s|$scratch/inputs/hit-gate-[a-z0-9_]+|{dir}|g;s|$scratch/inputs|{dir}|g\" |\n    jq -Rn --arg commit \"$commit\" --arg release \"$release\" --arg blob \"$blob\" --rawfile command \"$0\" '\n    [inputs] as $out | [\"at limit\", \"over limit\", \"open at limit\", \"open over limit\", \"absent\", \"fifo\", \"default limit\", \"directory\", \"growth\"] as $names |\n    if ($out|length) != ($names|length) then error(\"missing library result\") else\n      {recorded:{commit:$commit,release:$release,script_blob:$blob,command:$command,normalization:\"Keep the represented bytes or named refusal; replace each temporary directory with {dir}.\"},\n       rows: ($names|to_entries|map(.value as $name | $out[.key] as $result | {key:$name,value:\n         (if $result|startswith(\"*** hit_gate.Refusal: \") then {refused:($result|ltrimstr(\"*** hit_gate.Refusal: \"))}\n          elif $result|test(\"^b\\u0027x+\\u0027$\") then {bytes:$result[2:-1]}\n          else error(\"unexpected library result\") end)}) | from_entries)} end'\n",
+    "normalization": "Keep the represented bytes or named refusal; replace each temporary directory with {dir}."
+  },
+  "rows": {
+    "at limit": {
+      "bytes": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "over limit": {
+      "refused": "file PosixPath('{dir}/f') exceeds 63 bytes"
+    },
+    "open at limit": {
+      "bytes": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "open over limit": {
+      "refused": "file PosixPath('{dir}/f') exceeds 63 bytes"
+    },
+    "absent": {
+      "refused": "file '{dir}/absent' is unreadable: [Errno 2] No such file or directory: '{dir}/absent'"
+    },
+    "fifo": {
+      "refused": "file '{dir}/fifo' is not a regular file"
+    },
+    "default limit": {
+      "refused": "file '{dir}/sparse' exceeds 1073741824 bytes"
+    },
+    "directory": {
+      "refused": "file PosixPath('{dir}') is not a regular file"
+    },
+    "growth": {
+      "refused": "file '/proc/self/status' grew while it was read"
+    }
+  }
+}

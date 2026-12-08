@@ -1,0 +1,150 @@
+{
+  "recorded": {
+    "commit": "03158855b88a152aed10f333d5d8ad9be557997f",
+    "release": "3.9.25",
+    "judge_sha256": "58fdfedb675a041821215aba622dae290e9619c6eb485271778ff1dc82f79974",
+    "manifest_sha256": "59c6fa29977e65a781ee3f9190e77f544563dc5175c35a59d716cd226e2c4f12",
+    "command": "#!/usr/bin/env bash\nset -euo pipefail\numask 022\ncommit=03158855b88a152aed10f333d5d8ad9be557997f\nscratch=$(mktemp -d)\nmkdir -m 700 \"$scratch/scripts\" \"$scratch/verification\"\nfor path in scripts/hit-gate.py scripts/hardware-lane.py scripts/reproduce-test.py scripts/select-tests.py scripts/hardware-profiles.json verification/obligations.json; do\n    git show \"$commit:$path\" > \"$scratch/$path\"\ndone\nmkdir -m 700 \"$scratch/input\"\nfixture=crates/kestrike-tools/src/hit_gate/command_recorded.json\njq -j .inputs.manifest \"$fixture\" > \"$scratch/input/manifest.json\"\njq -j .inputs.catalog \"$fixture\" > \"$scratch/input/catalog.json\"\nmanifest=$(sha256sum \"$scratch/input/manifest.json\" | cut -d' ' -f1)\njudge=$(sha256sum \"$scratch/scripts/hit-gate.py\" | cut -d' ' -f1)\nmain=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ncandidate=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nid=\"hit-gate-$(printf '%s/%s/%s' \"$manifest\" \"$main\" \"$candidate\" | sha256sum | cut -c1-16)\"\nclean=$(jq -nc --arg id \"$id\" --arg main \"$main\" --arg candidate \"$candidate\" '{campaign:$id, main:$main, candidate:$candidate, runs:[], safety:{tag:{key:\"gate\",value:$id},owner:\"qa\",budget_usd:1,deadline:\"2031-01-01T00:00:00Z\",teardown_on_failure:true,resources:[{id:\"vol-new\",tags:{gate:$id,owner:\"qa\"}}],teardown:[\"vol-new\"],preexisting:[\"vol-other\"],standing:[\"vol-standing\"],residue:[]}}')\nwhile IFS='|' read -r name filter; do\n    printf '%s' \"$clean\" | jq -cj \"$filter\" > \"$scratch/input/campaign.json\"\n    before=$(sha256sum \"$scratch/input/\"*)\n    status=0\n    LC_ALL=C.UTF-8 python3 -I -B \"$scratch/scripts/hit-gate.py\" judge --manifest \"$scratch/input/manifest.json\" --obligations \"$scratch/input/catalog.json\" --campaign \"$scratch/input/campaign.json\" > \"$scratch/stdout\" 2> \"$scratch/stderr\" || status=$?\n    test \"$status\" = 1\n    test ! -s \"$scratch/stderr\"\n    test \"$before\" = \"$(sha256sum \"$scratch/input/\"*)\"\n    test \"$(grep -c \"\\\"judge_sha256\\\": \\\"$judge\\\"\" \"$scratch/stdout\")\" = 1\n    digest=$(sed \"s/\\\"judge_sha256\\\": \\\"$judge\\\"/\\\"judge_sha256\\\": \\\"{judge_sha256}\\\"/\" \"$scratch/stdout\" | sha256sum | cut -d' ' -f1)\n    jq -nc --arg name \"$name\" --rawfile input \"$scratch/input/campaign.json\" --rawfile stderr \"$scratch/stderr\" --slurpfile out \"$scratch/stdout\" --arg sha256 \"$digest\" --argjson exit \"$status\" '{key:$name,value:{campaign:$input,stdout_sha256:$sha256,stderr:$stderr,exit:$exit,reasons:$out[0].reasons}}'\ndone <<'EOF' | jq -s --arg commit \"$commit\" --arg release \"$(python3 --version | cut -d' ' -f2)\" --arg judge \"$judge\" --arg manifest \"$manifest\" --rawfile command \"$0\" '{recorded:{commit:$commit,release:$release,judge_sha256:$judge,manifest_sha256:$manifest,command:$command,normalization:\"Replace the script judge digest with {judge_sha256}; hash every byte of stdout.\"},rows:from_entries}'\nclean|.\nno resources|.safety.resources=[] | .safety.teardown=[]\nmanifest|.safety=null\ntag|.safety.tag.value=\"wrong\" | .safety.resources=[] | .safety.teardown=[]\nowner|.safety.owner=\"\" | .safety.resources=[] | .safety.teardown=[]\nbudget|.safety.budget_usd=0\ndeadline|.safety.deadline=\"2031-02-30T00:00:00Z\"\nteardown on failure|.safety.teardown_on_failure=false\nid record|.safety.standing=[\"\"]\nresource tags|.safety.resources[0].tags.owner=\"wrong\"\npreexisting|.safety.preexisting=[\"vol-new\"]\nstanding|.safety.standing=[\"vol-new\"]\nteardown set|.safety.teardown=[]\nresidue|.safety.residue=[\"vol-other\"]\nEOF\n",
+    "normalization": "Replace the script judge digest with {judge_sha256}; hash every byte of stdout."
+  },
+  "rows": {
+    "clean": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[{\"id\":\"vol-new\",\"tags\":{\"gate\":\"hit-gate-36219432c8f0b714\",\"owner\":\"qa\"}}],\"teardown\":[\"vol-new\"],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-standing\"],\"residue\":[]}}",
+      "stdout_sha256": "eb36e1bff60202a89d87796be25cebbc57551751713173c31258193c622b3220",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol"
+      ]
+    },
+    "no resources": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[],\"teardown\":[],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-standing\"],\"residue\":[]}}",
+      "stdout_sha256": "6300a6490864296868377e06b61ae2f067600cd3f1d1fdbaaf8e81db2df7f79a",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol"
+      ]
+    },
+    "manifest": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":null}",
+      "stdout_sha256": "ffac6d570c813c08df18aac0d30e2eee7fc548a3fbc8020cf6ed9c7c58b78afa",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "the campaign records no safety manifest"
+      ]
+    },
+    "tag": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"wrong\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[],\"teardown\":[],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-standing\"],\"residue\":[]}}",
+      "stdout_sha256": "50b2e488e532b8829c1f150a249b0cd314b91da4e04bdc01738a13215d4bfec3",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "the campaign's dedicated tag must carry the campaign id"
+      ]
+    },
+    "owner": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[],\"teardown\":[],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-standing\"],\"residue\":[]}}",
+      "stdout_sha256": "9445667c4178aeed168d6e8d1b5af9cbf2e9dfb8591921d5b066471ab560fc24",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "no ownership guard"
+      ]
+    },
+    "budget": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":0,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[{\"id\":\"vol-new\",\"tags\":{\"gate\":\"hit-gate-36219432c8f0b714\",\"owner\":\"qa\"}}],\"teardown\":[\"vol-new\"],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-standing\"],\"residue\":[]}}",
+      "stdout_sha256": "17a67e709ca41e803ebe460e9465732937d49b2c0bf928e77d97a2beb4378c9e",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "no budget or UTC deadline"
+      ]
+    },
+    "deadline": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-02-30T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[{\"id\":\"vol-new\",\"tags\":{\"gate\":\"hit-gate-36219432c8f0b714\",\"owner\":\"qa\"}}],\"teardown\":[\"vol-new\"],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-standing\"],\"residue\":[]}}",
+      "stdout_sha256": "909eff09fdf6b60d25edee606e5857944069af03b11fc6b6cb55187154f5224a",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "no budget or UTC deadline"
+      ]
+    },
+    "teardown on failure": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":false,\"resources\":[{\"id\":\"vol-new\",\"tags\":{\"gate\":\"hit-gate-36219432c8f0b714\",\"owner\":\"qa\"}}],\"teardown\":[\"vol-new\"],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-standing\"],\"residue\":[]}}",
+      "stdout_sha256": "524bcb107c35405981cfd3f12eedde650ea38204d1d84c27583c46d48073fd42",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "no teardown on failure"
+      ]
+    },
+    "id record": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[{\"id\":\"vol-new\",\"tags\":{\"gate\":\"hit-gate-36219432c8f0b714\",\"owner\":\"qa\"}}],\"teardown\":[\"vol-new\"],\"preexisting\":[\"vol-other\"],\"standing\":[\"\"],\"residue\":[]}}",
+      "stdout_sha256": "0cdd21c72404f565e8aa1df968c0249ba031211720e7baf74ec44ba50cdfc55b",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "no create, teardown, standing or preexisting-resource record of non-empty string ids"
+      ]
+    },
+    "resource tags": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[{\"id\":\"vol-new\",\"tags\":{\"gate\":\"hit-gate-36219432c8f0b714\",\"owner\":\"wrong\"}}],\"teardown\":[\"vol-new\"],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-standing\"],\"residue\":[]}}",
+      "stdout_sha256": "c88208c8c61a402699e39281f1b076391a9b6eb2615bcf4148a6a1f13dbdc948",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "vol-new lacks the campaign tag or the ownership guard"
+      ]
+    },
+    "preexisting": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[{\"id\":\"vol-new\",\"tags\":{\"gate\":\"hit-gate-36219432c8f0b714\",\"owner\":\"qa\"}}],\"teardown\":[\"vol-new\"],\"preexisting\":[\"vol-new\"],\"standing\":[\"vol-standing\"],\"residue\":[]}}",
+      "stdout_sha256": "af31f4634a9f2810058d824afd6cc2cd4fcd6f9e47ed3867a604fc2904e3be13",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "the campaign touched preexisting resources ['vol-new']"
+      ]
+    },
+    "standing": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[{\"id\":\"vol-new\",\"tags\":{\"gate\":\"hit-gate-36219432c8f0b714\",\"owner\":\"qa\"}}],\"teardown\":[\"vol-new\"],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-new\"],\"residue\":[]}}",
+      "stdout_sha256": "cba34b745d8b514f45cc28cfed4891ef75d103ffefdf0749da2f679992005cd3",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "standing resources ['vol-new'] are also creates or torn down"
+      ]
+    },
+    "teardown set": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[{\"id\":\"vol-new\",\"tags\":{\"gate\":\"hit-gate-36219432c8f0b714\",\"owner\":\"qa\"}}],\"teardown\":[],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-standing\"],\"residue\":[]}}",
+      "stdout_sha256": "215486e9a1803dea9b7b3ae02b72cb63db418ea216335b621108872043a789e7",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "teardown [] is not every create ['vol-new']"
+      ]
+    },
+    "residue": {
+      "campaign": "{\"campaign\":\"hit-gate-36219432c8f0b714\",\"main\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"runs\":[],\"safety\":{\"tag\":{\"key\":\"gate\",\"value\":\"hit-gate-36219432c8f0b714\"},\"owner\":\"qa\",\"budget_usd\":1,\"deadline\":\"2031-01-01T00:00:00Z\",\"teardown_on_failure\":true,\"resources\":[{\"id\":\"vol-new\",\"tags\":{\"gate\":\"hit-gate-36219432c8f0b714\",\"owner\":\"qa\"}}],\"teardown\":[\"vol-new\"],\"preexisting\":[\"vol-other\"],\"standing\":[\"vol-standing\"],\"residue\":[\"vol-other\"]}}",
+      "stdout_sha256": "72a0dddcc8d47cba7dc690960778f7f05a75c91f7853b03325ee587326e75d2f",
+      "stderr": "",
+      "exit": 1,
+      "reasons": [
+        "no predeclared protocol",
+        "residue verification found ['vol-other']"
+      ]
+    }
+  }
+}

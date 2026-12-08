@@ -29,6 +29,7 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
 });
 
 fn row(name: &str) -> &'static Object {
+    crate::hit_gate::test_support::replay_support::used("write", name);
     let rows = object(&RECORDED).get("rows").expect("the file holds rows");
     object(
         object(rows)

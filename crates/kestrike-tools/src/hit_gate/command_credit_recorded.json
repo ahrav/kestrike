@@ -1,0 +1,266 @@
+{
+  "recorded": {
+    "commit": "03158855b88a152aed10f333d5d8ad9be557997f",
+    "release": "3.9.25",
+    "judge_sha256": "58fdfedb675a041821215aba622dae290e9619c6eb485271778ff1dc82f79974",
+    "manifest_sha256": "dda1120f5d0e134a7e3a8a25aec53dcb3a56ca9e642e56b9f2c42dcf98744eaa",
+    "command": "#!/usr/bin/env bash\nset -euo pipefail\numask 022\ncommit=03158855b88a152aed10f333d5d8ad9be557997f\nscratch=$(mktemp -d)\ntrap 'rm -r \"$scratch\"' EXIT\nmkdir -m 700 \"$scratch/scripts\" \"$scratch/verification\" \"$scratch/input\"\nfor path in scripts/hit-gate.py scripts/hardware-lane.py scripts/reproduce-test.py scripts/select-tests.py scripts/hardware-profiles.json verification/obligations.json; do\n    git show \"$commit:$path\" > \"$scratch/$path\"\ndone\nfixture=crates/kestrike-tools/src/hit_gate/command_recorded.json\njq -cj '.documents.supported.steps as $steps | .inputs.manifest | fromjson | reduce $steps[] as [$op,$key,$val] (.; if $op==\"set\" then setpath($key;$val) else delpaths([$key]) end) | .qualification.workloads[\"request-weighted\"].weights=[1,0,0,0] | .qualification.protocol.requests=25200' \"$fixture\" > \"$scratch/input/manifest.json\"\njq -j .inputs.catalog \"$fixture\" > \"$scratch/input/catalog.json\"\nfor role in owner client; do\n    jq -j --arg filename \"$role.json\" '.rows[\"a scheduled campaign whose first run\\u0027s receipts name main\"].steps[] | select(.[1]==$filename) | .[2]' \"$fixture\" > \"$scratch/$role.json\"\ndone\nmain=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ncandidate=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nmanifest=$(sha256sum \"$scratch/input/manifest.json\" | cut -d' ' -f1)\njudge=$(sha256sum \"$scratch/scripts/hit-gate.py\" | cut -d' ' -f1)\nrequests=25200\nrecords=$(jq -cj '.qualification.workloads[\"request-weighted\"].records' \"$scratch/input/manifest.json\")\nLC_ALL=C.UTF-8 python3 -I -B \"$scratch/scripts/hit-gate.py\" schedule --manifest \"$scratch/input/manifest.json\" --obligations \"$scratch/input/catalog.json\" --main \"$main\" --candidate \"$candidate\" --workload request-weighted --phase idle > \"$scratch/schedule\"\nid=$(head -1 \"$scratch/schedule\" | jq -r .campaign)\nseed=$(head -1 \"$scratch/schedule\" | sed -E 's/.*\"seed\": ([0-9]+).*/\\1/')\nfor variant in clean digest predecessor contrast lag interval draw rate band non-hits ceiling main-non-hits position-hits min-hits standing reused-body plan; do\n    previous=none\n    index=0\n    while IFS=' ' read -r block slot repeat arm null; do\n        episode=\"$id-request-weighted-idle-x0-b$block-s$slot-r$repeat\"\n        revision=$main\n        latency=200\n        lag=0\n        if test \"$null\" = false && test \"$arm\" = B; then\n            revision=$candidate\n            if test \"$variant\" = contrast; then latency=300; fi\n        fi\n        rate=2000 slots=2 offset=$index misses=0 residual=0\n        if test \"$variant\" = lag && test \"$index\" = 0; then lag=1001; fi\n        if test \"$variant\" = rate && test \"$index\" = 0; then rate=2001; fi\n        if test \"$variant\" = plan && test \"$index\" = 0; then slots=3; fi\n        if test \"$variant\" = reused-body && test \"$index\" = 1; then offset=0; fi\n        if test \"$variant\" = band && test \"$null/$arm\" = true/B; then latency=300; fi\n        if test \"$variant\" = ceiling && test \"$null\" = false; then latency=1000; fi\n        if test \"$variant\" = non-hits && test \"$null/$arm\" = false/B; then misses=101; fi\n        if test \"$variant\" = main-non-hits && test \"$null/$arm\" = false/A; then misses=101; fi\n        if test \"$variant\" = position-hits && test \"$index\" = 0; then misses=$((requests-999)); fi\n        if test \"$variant\" = min-hits && test \"$null/$arm\" = false/B; then residual=300; fi\n        if test \"$variant\" = predecessor && test \"$index\" = 0; then\n            previous=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n        fi\n        printf '{\"workload\":\"request-weighted\",\"records\":%s,\"weights\":[1,0,0,0],\"rate\":%s,\"requests\":%s,\"seed\":%s,\"previous\":\"%s\",\"slots\":%s,\"source\":0,\"started_unix_ms\":0}\\n' \"$records\" \"$rate\" \"$requests\" \"$seed\" \"$previous\" \"$slots\" > \"$scratch/input/$index.samples\"\n        LC_ALL=C awk -v index0=\"$index\" -v offset=\"$offset\" -v count=\"$requests\" -v lag=\"$lag\" -v latency=\"$latency\" -v misses=\"$misses\" -v residual=\"$residual\" -v variant=\"$variant\" 'BEGIN {for(i=0;i<count;i++) {t = offset + i*500 + (variant==\"interval\" && index0==0 && i==1); a = t + (i==0 ? lag : 0); record = (variant==\"draw\" && index0==0 && i==1); printf \"[%d,%d,%d,%d,%d,\\\"%s\\\",%d]\\n\",t,a,a,a+latency,record,(i<misses ? \"miss\" : \"hit\"),(i<residual)}}' >> \"$scratch/input/$index.samples\"\n        previous=$(sha256sum \"$scratch/input/$index.samples\" | cut -d' ' -f1)\n        for role in owner client; do\n            jq -cj --arg id \"$episode\" --arg rev \"$revision\" --arg manifest \"$manifest\" --arg role \"$role\" --arg detail \"samples $requests hits $((requests-misses)) sha256 $previous\" '(.hardware | .. | objects | select(has(\"episode\")) | .episode)=$id | .hardware.revision=$rev | .hardware.manifest_sha256=$manifest | if $role==\"client\" then .hardware.cases[0] as $case | .hardware.cases[0].observed=[{kind:\"observed\",profile:\"hit-gate\",role:\"client\",episode:$id,ordinal:5,name:\"hit-gate\",detail:$detail,case:$case.id,after:{owner:2}}] else . end' \"$scratch/$role.json\" > \"$scratch/input/$index.$role.json\"\n        done\n        jq -nc --arg n \"$index\" --argjson b \"$block\" --argjson s \"$slot\" --argjson r \"$repeat\" '{workload:\"request-weighted\",phase:\"idle\",permille:0,block:$b,slot:$s,repeat:$r,receipts:[($n+\".owner.json\"),($n+\".client.json\")],samples:($n+\".samples\")}'\n        index=$((index+1))\n    done < <(tail -n +2 \"$scratch/schedule\" | jq -r '[.block,.slot,.repeat,.arm,.null]|join(\" \")') | jq -scj --arg id \"$id\" --arg main \"$main\" --arg candidate \"$candidate\" '{campaign:$id,main:$main,candidate:$candidate,runs:.,safety:{tag:{key:\"gate\",value:$id},owner:\"qa\",budget_usd:1,deadline:\"2031-01-01T00:00:00Z\",teardown_on_failure:true,resources:[],teardown:[],preexisting:[],standing:[\"i-owner\",\"i-client\",\"vol-1\"],residue:[]}}' > \"$scratch/input/campaign.json\"\n    if test \"$variant\" = digest; then printf '\\n' >> \"$scratch/input/0.samples\"; fi\n    if test \"$variant\" = standing; then\n        jq -cj '.safety.standing |= map(select(. != \"vol-1\"))' \"$scratch/input/campaign.json\" > \"$scratch/campaign\"\n        mv \"$scratch/campaign\" \"$scratch/input/campaign.json\"\n    fi\n    before=$(sha256sum \"$scratch/input/\"*)\n    status=0\n    (cd \"$scratch/input\" && LC_ALL=C.UTF-8 python3 -I -B ../scripts/hit-gate.py judge --manifest manifest.json --obligations catalog.json --campaign campaign.json) > \"$scratch/stdout\" 2> \"$scratch/stderr\" || status=$?\n    test \"$status\" = 1\n    test ! -s \"$scratch/stderr\"\n    test \"$before\" = \"$(sha256sum \"$scratch/input/\"*)\"\n    test \"$(grep -c \"\\\"judge_sha256\\\": \\\"$judge\\\"\" \"$scratch/stdout\")\" = 1\n    digest=$(sed \"s/\\\"judge_sha256\\\": \\\"$judge\\\"/\\\"judge_sha256\\\": \\\"{judge_sha256}\\\"/\" \"$scratch/stdout\" | sha256sum | cut -d' ' -f1)\n    jq -nc --arg name \"$variant\" --rawfile stderr \"$scratch/stderr\" --slurpfile out \"$scratch/stdout\" --arg sha256 \"$digest\" --argjson exit \"$status\" '{key:$name,value:{stdout_sha256:$sha256,stderr:$stderr,exit:$exit,cell:($out[0].cells[\"request-weighted/idle/0\"]|{verdict,reasons,bound})}}'\ndone | jq -s --arg commit \"$commit\" --arg release \"$(python3 --version | cut -d' ' -f2)\" --arg judge \"$judge\" --arg manifest \"$manifest\" --rawfile command \"$0\" --rawfile schedule \"$scratch/schedule\" '{recorded:{commit:$commit,release:$release,judge_sha256:$judge,manifest_sha256:$manifest,command:$command,normalization:\"Replace the script judge digest with {judge_sha256}. Capture every byte of stdout by SHA-256.\"},schedule:$schedule,rows:from_entries}'\n",
+    "normalization": "Replace the script judge digest with {judge_sha256}. Capture every byte of stdout by SHA-256."
+  },
+  "schedule": "{\"campaign\": \"hit-gate-c4428618b49ebb6c\", \"seed\": 14142013220564417388}\n{\"block\": 0, \"slot\": 0, \"repeat\": 0, \"arm\": \"A\", \"null\": true}\n{\"block\": 0, \"slot\": 1, \"repeat\": 0, \"arm\": \"B\", \"null\": true}\n{\"block\": 0, \"slot\": 2, \"repeat\": 0, \"arm\": \"B\", \"null\": true}\n{\"block\": 0, \"slot\": 3, \"repeat\": 0, \"arm\": \"A\", \"null\": true}\n{\"block\": 1, \"slot\": 0, \"repeat\": 0, \"arm\": \"B\", \"null\": true}\n{\"block\": 1, \"slot\": 1, \"repeat\": 0, \"arm\": \"A\", \"null\": true}\n{\"block\": 1, \"slot\": 2, \"repeat\": 0, \"arm\": \"A\", \"null\": true}\n{\"block\": 1, \"slot\": 3, \"repeat\": 0, \"arm\": \"B\", \"null\": true}\n{\"block\": 2, \"slot\": 0, \"repeat\": 0, \"arm\": \"A\", \"null\": false}\n{\"block\": 2, \"slot\": 1, \"repeat\": 0, \"arm\": \"B\", \"null\": false}\n{\"block\": 2, \"slot\": 2, \"repeat\": 0, \"arm\": \"B\", \"null\": false}\n{\"block\": 2, \"slot\": 3, \"repeat\": 0, \"arm\": \"A\", \"null\": false}\n{\"block\": 3, \"slot\": 0, \"repeat\": 0, \"arm\": \"B\", \"null\": false}\n{\"block\": 3, \"slot\": 1, \"repeat\": 0, \"arm\": \"A\", \"null\": false}\n{\"block\": 3, \"slot\": 2, \"repeat\": 0, \"arm\": \"A\", \"null\": false}\n{\"block\": 3, \"slot\": 3, \"repeat\": 0, \"arm\": \"B\", \"null\": false}\n",
+  "rows": {
+    "clean": {
+      "stdout_sha256": "509a41fbadd14eea18fcc64018648793e28b16a60317556f9d25f09d43e03023",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "pass",
+        "reasons": [],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "digest": {
+      "stdout_sha256": "1295c6ca80768df32827fc533a3e9ee6143e8cf7773814560a090180d231d83e",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "Refusal: samples file '0.samples' is not the one the cell printed"
+        ],
+        "bound": []
+      }
+    },
+    "predecessor": {
+      "stdout_sha256": "d94112b6484e0c0ee1ad3c045f56b7e680d65f5064edb189c90dc6ef3f966065",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "Refusal: run hit-gate-c4428618b49ebb6c-request-weighted-idle-x0-b0-s0-r0 names aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa as its predecessor, not none: the runs did not run in schedule order, A/A null first"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "contrast": {
+      "stdout_sha256": "5c386031ee002c47591e632d1016441a7234a940ad061d61faa65b42618a350f",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "fail",
+        "reasons": [
+          "p90 regresses past 0.05 ms in every block: [0.1, 0.1]"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "lag": {
+      "stdout_sha256": "d914781ddd6fefde563a3e1bcf760576252a239f010718394b17859e96672a7c",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "generator-limited: a request's first attempt lags its intended send by more than 1000 us in ['hit-gate-c4428618b49ebb6c-request-weighted-idle-x0-b0-s0-r0']"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "interval": {
+      "stdout_sha256": "46db352638ccf159f12a47c73bb5bf3c42f87ec319c1ae68752896fb570a1c8c",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "Refusal: sample 1's intended send is off the fixed-interval schedule"
+        ],
+        "bound": []
+      }
+    },
+    "draw": {
+      "stdout_sha256": "9ece8212b492262dcd9c41fa20fe237fd55f66ed5e49bf1b2b85b08bb73c0284",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "Refusal: sample 1's record is not the seeded draw"
+        ],
+        "bound": []
+      }
+    },
+    "rate": {
+      "stdout_sha256": "b2b8120db778f4a3b0150be0c2c731975a0bacbe7da846092b548e03fa831476",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "Refusal: the samples ran another rate, request count or seed than the protocol declares"
+        ],
+        "bound": []
+      }
+    },
+    "band": {
+      "stdout_sha256": "4c72e99e1d3df6957fc6eef93827619c22628114151507af195df93a318f2b67",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "p90 comparison is inconclusive: band 0.1, blocks [0.0, 0.0], missing blocks []"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "non-hits": {
+      "stdout_sha256": "23692439b2f058cad08b6648e9cfb960c44dddfe59000e5f217a61b803c39629",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "fail",
+        "reasons": [
+          "arm B pooled 404 routed non-hit samples, over 100"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "ceiling": {
+      "stdout_sha256": "bcf200b362ca48982826c5cfce379d537c44026f571df49e5b303ddfb06008a1",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "fail",
+        "reasons": [
+          "candidate p90 1.0 ms is not below the absolute 1.0 ms"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "main-non-hits": {
+      "stdout_sha256": "5403e6e3461fad720a3fae126d262e295280cdcbf550101262a21997ac0ef957",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "arm A pooled 404 routed non-hit samples, over 100"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "position-hits": {
+      "stdout_sha256": "ea9a535f3db0945f83cb9d16069787749451ad9516d74ea635c74d5b4ea5b139",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "p90 comparison is inconclusive: band 0.0, blocks [0.0, 0.0], missing blocks [0]",
+          "p99 comparison is inconclusive: band 0.0, blocks [0.0, 0.0], missing blocks [0]"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "min-hits": {
+      "stdout_sha256": "74f9cfb33a60ecc13a13debd777ffefae9c59598f9f86e6237de98251372f83f",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "arm B pooled 99600 hits, under 100000"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "standing": {
+      "stdout_sha256": "f3cd742e0ce4fe588f03a9f5d937713c0096f6e4b640230544ea7c1dc5975aea",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "pass",
+        "reasons": [],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "reused-body": {
+      "stdout_sha256": "6fe32cfa092bbd343232e39a7277fdc001c54e90e532969b59a7bdb62085ce9f",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "Refusal: two runs hold the same sample lines"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    },
+    "plan": {
+      "stdout_sha256": "83e791fd8a46363d5d596a2137768feee3fbc26442fe264fa2e3af8f6dc74c56",
+      "stderr": "",
+      "exit": 1,
+      "cell": {
+        "verdict": "inconclusive",
+        "reasons": [
+          "Refusal: the runs differ in client slots or source"
+        ],
+        "bound": [
+          "i-client",
+          "i-owner",
+          "vol-1"
+        ]
+      }
+    }
+  }
+}
