@@ -36,9 +36,7 @@ pub fn yaml_list(source: &Text, key: &str, mut wrapped: Option<&mut Vec<Text>>) 
     let mut items = Vec::new();
     let mut active = false;
     let opener: Vec<u32> = key.chars().map(u32::from).chain([u32::from(':')]).collect();
-    for range in source.line_ranges() {
-        let mut line = Text::new();
-        line.push_range(source, range);
+    for line in source.splitlines() {
         let all: Vec<u32> = line.code_points().collect();
         let opens =
             all.starts_with(&opener) && all[opener.len()..].iter().all(|&code| is_space(code));
