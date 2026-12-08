@@ -469,10 +469,10 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     let every = [
         "test-select-tests.py",
         "verify-receipts.py admit",
-        "judge-verus.py reconcile",
         "test_judges.py",
     ];
     assert_eq!(fx.ran(), every);
+    assert!(run.reconciled(&head), "{}", run.stderr);
     let [tree, away] = gone("verification");
     let refused = sentence(fx.command("git"), &listing(&head, REGISTRY));
     fx.clear();

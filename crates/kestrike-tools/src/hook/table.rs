@@ -83,10 +83,10 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Reconcile,
-        argv: &["python3", "scripts/judge-verus.py", "reconcile"],
+        argv: &["bash", "scripts/tool.sh", "judge-verus", "reconcile"],
         held: None,
         tools_target: false,
-        image: false,
+        image: true,
     },
     Row {
         check: Check::Links,
