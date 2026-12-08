@@ -439,6 +439,19 @@ fn a_replay_s_inputs_bind_its_traces_first() {
     assert_eq!(READS.get(), before + 1);
     assert_eq!(NONE_ROWS.replay_traces(&case).unwrap(), None);
     assert_eq!(NONE_ROWS.replay_steps(&case).unwrap(), None);
+    let mut f = case.fields().clone();
+    f.name = DETECT_WITNESS_REPLAY.into();
+    let reserved = Case::try_from(f).unwrap();
+    let pending = "detect-witness-replay: the loss replay requires committed traces";
+    for rows in [&NONE_ROWS, &PENDING_ROWS] {
+        let refused = rows.inputs(&reserved, &source()).unwrap_err();
+        assert_eq!(refused.to_string(), pending);
+        let refused = rows.replay_traces(&reserved).unwrap_err();
+        assert_eq!(refused.to_string(), pending);
+        let refused = rows.replay_steps(&reserved).unwrap_err();
+        assert_eq!(refused.to_string(), pending);
+    }
+    assert_eq!(READS.get(), before + 1);
 }
 
 #[test]
