@@ -4,6 +4,7 @@ mod head;
 mod reclaim;
 mod reclaim_cases;
 mod reclaim_tables;
+pub(crate) mod replay;
 mod runs;
 
 #[cfg(test)]
@@ -21,4 +22,5 @@ pub use head::*;
 pub use reclaim::*;
 pub use reclaim_cases::*;
 pub use reclaim_tables::*;
+pub use replay::replay_declaration;
 pub use runs::*;
