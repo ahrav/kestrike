@@ -1172,9 +1172,9 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
         .captures_iter(body)
         .map(|pair| (pair.get(1).unwrap().as_str(), pair.get(2).unwrap().as_str()))
         .collect();
-    assert_eq!(limits, [("30", "5"), ("60", "25"), ("60", "15")]);
+    assert_eq!(limits, [("60", "25"), ("60", "15")]);
     for mark in [
-        "timeout-minutes: 55",
+        "timeout-minutes: 50",
         "if: >-\n      github.event_name != 'pull_request' ||\n      github.event.pull_request.head.repo.full_name == github.repository",
         "- name: Summary\n        if: always()\n        run: bash scripts/rust-lane.sh summary rc11",
         "- name: Obligation receipt and credit\n        if: always()\n        run: >-\n          bash scripts/tool.sh verify-receipts credit --job rc11\n          --receipt evidence/receipt.json --evidence evidence",
