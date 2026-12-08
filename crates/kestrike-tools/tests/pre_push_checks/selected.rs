@@ -8,6 +8,7 @@ use super::push::STUB;
 use super::push::{Fixture, ZERO};
 #[cfg(target_os = "linux")]
 use super::push::{LINKS_ANSWERS, LINKS_REGISTRY};
+use super::sent::tracks_an_unrelated_root;
 
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
 const RECONCILE: &str = "judge-verus.py reconcile";
@@ -118,28 +119,24 @@ fn a_tip_without_a_base_asks_git_once_whether_it_holds_the_registry() {
     let base = links(&fx);
     let head = fx.commit(&[("crates/cited.rs", "fn a() { 3; }\n")]);
     fx.wrap_git_around("printf '%s\\n' \"$*\" >> \"$STUB_LOG.git\"");
-    let asked = |verb: &str| {
-        fx.lines(".git")
-            .iter()
-            .filter(|line| line.starts_with(verb) && line.ends_with(&format!(":{REGISTRY}")))
-            .count()
+    let asked = || -> Vec<String> {
+        let mut named = fx.lines(".git");
+        named.retain(|line| line.contains(REGISTRY));
+        named
     };
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        (asked("show "), asked("cat-file -e ")),
-        (1, 0),
-        "with a base"
-    );
+    let printed = format!("-c core.precomposeUnicode=false cat-file blob {head}:{REGISTRY}");
+    assert_eq!(asked(), [printed], "with a base");
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        (asked("show "), asked("cat-file -e ")),
-        (0, 1),
-        "without a base"
+    let listed = format!(
+        "-c core.precomposeUnicode=false ls-tree -z --full-tree {head} -- :(literal){REGISTRY}"
     );
+    assert_eq!(asked(), [listed], "without a base");
 }
 
 /// A changed test inventory runs the selection and the admission, and the selection's failure fails the
@@ -220,6 +217,7 @@ fn a_new_branch_compares_against_origin_main() {
 fn a_new_branch_without_origin_main_runs_every_check() {
     let fx = Fixture::new();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
     assert_eq!(fx.ran(), strings(&EVERY));
@@ -453,6 +451,7 @@ fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_kee
 fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_with_a_registry() {
     let fx = Fixture::new();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     links(&fx);
     let head = fx.commit(&[(LINKS_CASES, "")]);
     let run = fx.push(&[(&head, ZERO)]);
@@ -472,6 +471,7 @@ fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_with_a_regist
 fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_that_keeps_only_the_check() {
     let fx = Fixture::new();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     links(&fx);
     fx.commit(&[
         ("crates/kestrike-tools/src/tools/model_links/mod.rs", ""),

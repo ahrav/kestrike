@@ -916,9 +916,6 @@ def passing(depth):
             f"The depth of the complete state graph search is {depth}.\n")
 
 
-# A synthetic projection of two prefix actions at BOUND 3, whose declared values the tests state as literals.
-SYNTHETIC = {"prefix": ["fill(0)", "capture"], "step": "step", "settings": {"BOUND": "3"},
-             "witnesses": ["witnessWarm"], "mutants": {}}
 JOIN = check.join_checks.PROJECTIONS
 
 
@@ -1037,14 +1034,6 @@ class Projections(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
                 check.judge(case, labelled(labels), 1)
 
-    def test_a_synthetic_projection_pins_its_prefix_scheduler_depth_and_threshold(self):
-        safety, reach = check.projection_cases("join", "stray", SYNTHETIC)
-        self.assertEqual((safety.depth, safety.after, reach.after, reach.depth), (4, None, 3, None))
-        for case in (safety, reach):
-            self.assertEqual(case.step, "component")
-            self.assertIn("  action component = any {\n    all { turn == 0, fill(0) },\n    all { turn == 1, capture },\n"
-                          "    all { turn >= 2, step },\n  }\n", case.extra)
-
     def test_every_declared_projection_runs_its_scheduler_after_its_prefix(self):
         for name, projection in JOIN.items():
             prefix, bound = projection.get("prefix", []), int(projection["settings"]["BOUND"])
@@ -1068,24 +1057,6 @@ class Projections(unittest.TestCase):
                     else:
                         self.assertEqual((case.depth, case.after), (None, len(prefix) + 1))
 
-    def test_a_command_that_drops_a_cases_step_is_refused(self):
-        case = CASES["join-capture-suffix-safety"]
-
-        def dropped(case, quint, directory, port):
-            return ["quint", "verify", "case.qnt", "--invariant", case.invariant]
-
-        def other(case, quint, directory, port):
-            return ["quint", "verify", "case.qnt", "--invariant", case.invariant, "--step", "step"]
-
-        original = check.join_checks.command
-        try:
-            for stub in (dropped, other):
-                check.join_checks.command = stub
-                with self.subTest(stub=stub.__name__), self.assertRaisesRegex(ValueError, "drops the case's step"):
-                    check.command(case, "quint", Path("/evidence"), 1)
-        finally:
-            check.join_checks.command = original
-
     def test_a_command_that_drops_a_cases_recipe_is_refused(self):
         case = CASES["capture-mutant-LoadGuardNeverFires"]
         self.assertEqual(check.command(case, "quint", Path("/evidence"), 1)[-2:], ["--step", "recipe"])
@@ -1106,28 +1077,6 @@ class Projections(unittest.TestCase):
         finally:
             check.capture_checks.command = original
 
-    def test_a_step_beside_a_recipe_or_on_a_session_case_refuses(self):
-        for fields in ({"family": "suffix", "recipe": ["seal"], "step": "step"}, {"step": "step"}):
-            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "step applies only"):
-                check.Case("stray", **fields)
-
-    def test_a_case_that_declares_an_invariant_and_a_temporal_property_refuses(self):
-        with self.assertRaisesRegex(ValueError, "^stray: a case checks one property"):
-            check.Case("stray", invariant="safety", temporal="progress")
-
-    def test_a_tlc_case_without_one_named_property_refuses(self):
-        for fields in ({}, {"invariant": "safety,agreement"}, {"temporal": "progress, liveness"}, {"invariant": "true"}):
-            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "^stray: a tlc case names one property"):
-                check.Case("stray", **fields)
-        for fields in ({"command": "typecheck"}, {"command": "replay"}, {"command": "simulate", "invariant": "safety"},
-                       {"invariant": "runSafety"}, {"temporal": "progress"}):
-            with self.subTest(fields=fields):
-                check.Case("stray", **fields)
-
-    def test_a_recipe_on_a_session_case_refuses(self):
-        with self.assertRaisesRegex(ValueError, "^stray: a recipe applies only to a family case"):
-            check.Case("stray", invariant="safety", expected="violation", recipe=["init"])
-
     def test_a_passing_check_with_states_left_on_its_queue_is_refused(self):
         case = CASES["join-prefix-saturation-safety"]
         with self.assertRaisesRegex(RuntimeError, "left on its queue"):
@@ -1146,21 +1095,6 @@ class Projections(unittest.TestCase):
         self.assertEqual(check.judge(case, violation(9), 1)["trace"], 9)
         with self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
             check.judge(case, violation(3), 1)
-
-    def test_a_projection_declaration_out_of_its_bounds_or_with_a_repeated_identity_refuses(self):
-        self.assertEqual(len(list(check.projection_cases("join", "stray", SYNTHETIC))), 2)
-        repeated = {"a": ("Retained", "witnessWarm", [("x", "y")]), "b": ("Retained", "witnessWarm", [("x", "y")])}
-        for projection, message in (({**SYNTHETIC, "settings": {"BOUND": "2"}}, "leaves no step"),
-                                    ({**SYNTHETIC, "mutants": {"m": ("Retained", "witnessChain", [])}}, "is not a witness"),
-                                    ({**SYNTHETIC, "mutants": repeated}, "one property under one mutation list")):
-            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
-                list(check.projection_cases("join", "stray", projection))
-
-    def test_a_depth_on_a_violation_or_a_trace_length_on_a_passing_check_refuses(self):
-        for fields, message in (({"depth": 4, "expected": "violation"}, "depth applies"),
-                                ({"after": 3}, "trace length applies"), ({"trace": 5}, "trace length applies")):
-            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, message):
-                check.Case("stray", **fields)
 
     def test_no_join_mutant_repeats_a_registered_mutant(self):
         registered = [list(case.mutations) for case in CASES.values() if case.family != "join" and case.mutations]

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::classes::{is_digit, is_word};
-use crate::install_digest::tests::{Recorded, rows};
+use crate::install_digest::tests::{Recorded, refused_a_read, rows};
 use crate::rust_text::{
     FUNCTION, IGNORE, Lexeme, UnclosedComment, Unreadable, blank, code, code_text, lexemes,
     masked_literals, source_decoded, source_text, utf8_decoded, utf8_text,
@@ -279,8 +279,9 @@ fn masked_literals_blanks_each_lexeme_behind_its_first_character_as_the_script_d
     }
 }
 
-/// `reads_as_the_script_reads` passes over the rows `needs_permissions` names where the real user is
-/// root. It checks `read` on each other row of `function` against the script's result, and `decode` on
+/// `reads_as_the_script_reads` passes over the rows `needs_permissions` names where `refused_a_read`
+/// finds a file of mode 0 open. On each remaining row of `function` it checks `read` against
+/// `row.expected()`, and `decode` on
 /// the bytes of each row that reads as a text or is refused as outside UTF-8. A refusal names the
 /// caller's spelling of the path, where the script names the path `Path` gives; a refusal of bytes
 /// outside UTF-8 agrees through `is not UTF-8: ` and the position, and an error of the operating
@@ -291,7 +292,11 @@ fn reads_as_the_script_reads(
     decode: fn(&Path, Vec<u8>) -> Result<std::string::String, crate::rust_text::NotUtf8>,
 ) {
     let rows = rows(function);
-    for row in rows.iter().filter(|row| !row.skipped_as_root()) {
+    let refused = refused_a_read();
+    for row in rows
+        .iter()
+        .filter(|row| refused || !row.needs_permissions())
+    {
         let tree = row.build();
         let spelled = row.path("path");
         let path = if spelled.as_os_str().is_empty() {
@@ -458,6 +463,7 @@ fn a_failed_close_behind_a_full_read_ends_the_text_with_the_close_s_error() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_packet_of_a_pipe_in_packet_mode_reads_whole() {
     use std::io::Write;
