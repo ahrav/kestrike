@@ -10,51 +10,28 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::checkers;
+use super::checker::{Checker, PROFILED, TAG_COMPARE};
 use super::fault::Fault;
 use super::records::records_of;
 use super::report::Refusal;
 use super::shapes::check_shape;
 use super::shared::{nonblank, read_json, spelled};
+use super::starts::{REJUDGE, Starts};
 use super::values::{member, members};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::{control_text, declares_test};
-use crate::json::{Integer, Object, Text, Value};
+use crate::json::{self, Integer, Object, Text, Value};
 use crate::quint_check::{DISPATCH, Expected};
 use crate::selector::selection_of;
 use crate::text::text;
 use crate::{python, tla_check};
-
-/// The jobs whose records and receipts name a profile of the job's declaration as their module.
-pub(super) const PROFILED: [&str; 3] = ["genmc", "kani", "tlc"];
 
 /// The enveloped domains, each credited from its own receipt and judged by its job's structure.
 pub(super) const ENVELOPED: [&str; 2] = ["asan", "qemu"];
 
 /// `MIRI_SELECTIONS` pairs each lane with its scoped Miri inventory selection.
 const MIRI_SELECTIONS: [(&str, &str); 2] = [("miri", "miri"), ("sweep", "miri_sweep")];
-
-/// The two tag comparison inspection lanes, which share one declaration.
-pub(super) const TAG_COMPARE: [&str; 2] = ["tag-compare-x86-64", "tag-compare-aarch64"];
-
-/// The checker jobs with the declaration each judges its lane against.
-pub(super) const CHECKER_JOBS: [(&str, &str); 8] = [
-    ("rc11", "verification/rc11/expected.json"),
-    ("genmc", "verification/genmc/expected.json"),
-    ("verus", "verification/verus/expected.json"),
-    ("kani", "verification/kani/expected.json"),
-    ("tlc", "verification/tlc/expected.json"),
-    ("quint", "verification/quint/expected.json"),
-    (
-        "tag-compare-x86-64",
-        "verification/tag-compare/expected.json",
-    ),
-    (
-        "tag-compare-aarch64",
-        "verification/tag-compare/expected.json",
-    ),
-];
 
 /// The text a workflow line holds where its step credits the lane through this tool.
 const CREDIT_STEP: &str = "verify-receipts credit";
@@ -63,15 +40,6 @@ static JOB_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A  (?:{
 static NEEDS: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A    needs: \[?([^\]]+)\]?\z"));
 static TIMEOUT: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A    timeout-minutes: (\d+)\z"));
 static BUDGET: LazyLock<Regex> = LazyLock::new(|| compiled(r"timeout --kill-after=\d+s (\d+)m"));
-
-/// `declaration` is the checkout's path of the declaration `job`'s judge reads, or `None` for a job
-/// with none.
-pub(super) fn declaration(job: &str) -> Option<&'static str> {
-    CHECKER_JOBS
-        .iter()
-        .find(|(name, _)| *name == job)
-        .map(|&(_, path)| path)
-}
 
 #[derive(Debug)]
 pub(super) struct WorkflowJob {
@@ -221,6 +189,21 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
     }
 }
 
+/// # Errors
+///
+/// `kani_declaration` propagates `Starts::output` failures and returns `JSONDecodeError` for
+/// output that is no UTF-8 JSON.
+fn kani_declaration(top: &Path, checker: &Checker) -> Result<Value, Fault> {
+    let printed = Starts::own(top).output(checker.tool(), &["profiles".into()], REJUDGE, &[])?;
+    let profiles = std::str::from_utf8(&printed)
+        .map_err(|error| error.to_string())
+        .and_then(|text| json::parse(text).map_err(|error| error.to_string()))
+        .map_err(|reason| Fault::new("JSONDecodeError", reason))?;
+    let mut declared = Object::new();
+    declared.insert("profiles", profiles);
+    Ok(Value::Object(declared))
+}
+
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
 /// cases and each control's text once, since the checkout's sources stay unchanged for the call.
 pub(super) struct Catalog<'a> {
@@ -265,18 +248,16 @@ impl<'a> Catalog<'a> {
     /// # Errors
     ///
     /// `checker_declaration` propagates declaration read faults and Kani startup faults, and
-    /// returns a `KeyError` fault for a `job` absent from `CHECKER_JOBS`.
+    /// returns a `KeyError` fault for a `job` absent from `CHECKERS`.
     pub(super) fn checker_declaration(&mut self, job: &str) -> Result<&Value, Fault> {
-        let (&name, path) = CHECKER_JOBS
-            .iter()
-            .find(|(name, _)| *name == job)
-            .map(|(name, path)| (name, *path))
-            .ok_or_else(|| Fault::new("KeyError", Text::from(job).repr()))?;
+        let checker =
+            Checker::of(job).ok_or_else(|| Fault::new("KeyError", Text::from(job).repr()))?;
+        let name = checker.job();
         if !self.declarations.contains_key(name) {
             let declared = if name == "kani" {
-                checkers::kani_declaration(self.top)?
+                kani_declaration(self.top, checker)?
             } else {
-                read_json(&self.path(path))?
+                read_json(&self.path(checker.declaration()))?
             };
             self.declarations.insert(name, declared);
         }
@@ -351,7 +332,7 @@ impl<'a> Catalog<'a> {
             let tests = module.and_then(|module| profiles.get_text(module));
             return Ok((tests.map(names).transpose()?.unwrap_or_default(), none()));
         }
-        if declaration(word).is_some() {
+        if Checker::of(word).is_some() {
             let declared = self.checker_declaration(word)?;
             return Ok((names(member(declared, "tests")?)?, none()));
         }

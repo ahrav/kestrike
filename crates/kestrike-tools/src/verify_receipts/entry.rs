@@ -5,7 +5,9 @@ use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
-use super::{admit, arguments, gate, report::Output};
+#[cfg(target_os = "linux")]
+use super::admit;
+use super::{arguments, gate, report::Output};
 use crate::args::{Parsed, Values};
 use crate::environ::{self, Environ};
 
@@ -22,6 +24,7 @@ fn deliver(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
 fn judged(top: &Path, values: &Values, environ: &Environ) -> Output {
     let results = environ::get(environ, "RESULTS").map(|value| value.as_bytes());
     match values.get("command").and_then(OsStr::to_str) {
+        #[cfg(target_os = "linux")]
         Some("admit") => admit::admit(top, values.get("--base"), environ),
         Some("gate") => gate::judge(values.get("--event"), values.get("--action"), results),
         Some(command) => Output::crashed(
