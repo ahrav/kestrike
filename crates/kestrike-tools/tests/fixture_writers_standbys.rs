@@ -1,0 +1,511 @@
+//! Replays the standbys writer's recorded calls and checks its artifacts and refusals.
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::python::hexdigest;
+use kestrike_tools::quint_check::{standbys, verify_fixtures};
+
+use crate::fixture_writers::{Scratch, run, top, write_script};
+
+const TOOL: &str = "standbys_fixtures";
+static RECORD: LazyLock<Value> = LazyLock::new(|| {
+    json::parse_unique(include_str!(
+        "../src/quint_check/standbys/writer_recorded.json"
+    ))
+    .unwrap()
+});
+
+fn object(value: &Value) -> &Object {
+    let Value::Object(object) = value else {
+        panic!("expected an object: {value:?}")
+    };
+    object
+}
+
+fn list(value: &Value) -> &[Value] {
+    let Value::Array(list) = value else {
+        panic!("expected a list: {value:?}")
+    };
+    list
+}
+
+fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
+    object(value).get(name).unwrap()
+}
+
+fn text(value: &Value) -> &str {
+    let Value::String(text) = value else {
+        panic!("expected text: {value:?}")
+    };
+    text.to_str().unwrap()
+}
+
+fn write(quint: &OsStr, output: &Path, jobs: &str) -> std::process::Output {
+    run(
+        TOOL,
+        &[
+            "--quint".as_ref(),
+            quint,
+            "--output".as_ref(),
+            output.as_os_str(),
+            "--jobs".as_ref(),
+            jobs.as_ref(),
+            "--timeout".as_ref(),
+            "0".as_ref(),
+        ],
+    )
+}
+
+const STAND_IN: &str = r#"#!/bin/sh
+set -eu
+root=$(dirname "$0")
+name=${PWD##*/}
+printf '%s\0' "$@" | cmp -s - "$root/$name.argv"
+printf '%s\n' "$name" >> "$root/calls"
+printf '%s\n' discarded
+cat "$root/$name.reply" > quint.itf.json
+"#;
+
+#[test]
+fn every_recorded_standbys_call_places_the_exact_trace_and_binds_it() {
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let stub = scratch.0.join("stub");
+    let traces = list(field(&RECORD, "traces"));
+    let declaration = standbys::declaration().unwrap();
+    assert_eq!(traces.len(), 97);
+    assert_eq!(declaration.traces().len(), 97);
+    verify_fixtures(
+        &top().join(declaration.directory()),
+        &top().join("quint"),
+        declaration.key(),
+        declaration.traces(),
+    )
+    .unwrap();
+    let mut names = String::new();
+    for (row, trace) in traces.iter().zip(declaration.traces()) {
+        let [name, model, metadata, sha, _, argv] = list(row) else {
+            panic!("bad trace row")
+        };
+        let name = text(name);
+        assert_eq!(trace.name(), name);
+        assert_eq!(trace.model(), text(model));
+        assert_eq!(trace.metadata(), object(metadata), "{name}");
+        names.push_str(name);
+        names.push('\n');
+        let path = top()
+            .join(declaration.directory())
+            .join(format!("{name}.itf.json"));
+        let bytes = fs::read_to_string(&path).unwrap();
+        assert_eq!(hexdigest(bytes.as_bytes()), text(sha), "{name}");
+        let mut raw = object(&json::parse_unique(&bytes).unwrap()).clone();
+        let mut meta = object(raw.get("#meta").unwrap()).clone();
+        meta.remove("standbys");
+        meta.insert("ignored", Value::Bool(true));
+        raw.insert("#meta", Value::Object(meta));
+        fs::write(
+            scratch.0.join(format!("{name}.reply")),
+            json::dump(&Value::Object(raw)),
+        )
+        .unwrap();
+        let argv: String = list(argv)
+            .iter()
+            .map(|word| format!("{}\0", text(word)))
+            .collect();
+        fs::write(scratch.0.join(format!("{name}.argv")), argv).unwrap();
+    }
+    fs::create_dir(&output).unwrap();
+    fs::write(
+        output.join("run_capRefusesSecond.itf.json"),
+        b"earlier bytes",
+    )
+    .unwrap();
+    write_script(&stub, STAND_IN);
+    let done = write(stub.as_os_str(), &output, "1");
+    assert_eq!(
+        done.status.code(),
+        Some(0),
+        "{}",
+        done.stderr.escape_ascii()
+    );
+    assert!(done.stdout.is_empty());
+    assert!(done.stderr.is_empty());
+    assert_eq!(fs::read_to_string(scratch.0.join("calls")).unwrap(), names);
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 194);
+    let model = fs::read(top().join("quint/standbys.qnt")).unwrap();
+    for row in traces {
+        let [name, _, _, sha, case_sha, _] = list(row) else {
+            panic!("bad trace row")
+        };
+        let name = text(name);
+        assert_eq!(
+            hexdigest(&fs::read(output.join(format!("{name}.itf.json"))).unwrap()),
+            text(sha),
+            "{name}"
+        );
+        assert_eq!(
+            hexdigest(&fs::read(output.join(name).join("case.qnt")).unwrap()),
+            text(case_sha),
+            "{name}"
+        );
+        assert_eq!(
+            fs::read(output.join(name).join("standbys.qnt")).unwrap(),
+            model,
+            "{name}"
+        );
+    }
+}
+#[test]
+fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() {
+    let rows = list(field(&RECORD, "refusals"));
+    let names = [
+        "missing-options",
+        "bad-jobs",
+        "bad-limit",
+        "zero-jobs",
+        "negative-limit",
+        "missing-name",
+        "missing-path",
+        "bad-format",
+        "bad-states",
+        "short",
+        "syntax",
+        "missing-itf",
+        "nonzero",
+        "timeout",
+        "taken-directory",
+        "equal",
+    ];
+    assert_eq!(
+        rows.iter()
+            .map(|row| text(field(row, "name")))
+            .collect::<Vec<_>>(),
+        names
+    );
+    for row in rows {
+        let name = text(field(row, "name"));
+        if name == "equal" {
+            continue;
+        }
+        let scratch = Scratch::new();
+        let stub = scratch.0.join("stub");
+        let output = scratch.0.join("out");
+        fs::create_dir(&output).unwrap();
+        let old = output.join("run_capRefusesSecond.itf.json");
+        fs::write(&old, b"earlier trace").unwrap();
+        if name == "taken-directory" {
+            fs::create_dir(output.join("run_capRefusesSecond")).unwrap();
+        }
+        let body = match (name, field(row, "raw")) {
+            (_, Value::String(raw)) => {
+                fs::write(scratch.0.join("raw"), raw.to_str().unwrap().as_bytes()).unwrap();
+                "cat \"${0%/*}/raw\" > quint.itf.json"
+            }
+            ("nonzero", _) => "exit 4",
+            ("timeout", _) => "exec sleep 3",
+            _ => "exit 0",
+        };
+        write_script(&stub, &format!("#!/bin/sh\n{body}\n"));
+        let source = match name {
+            "missing-name" => "missing-standbys-quint",
+            "missing-path" => "{missing}",
+            _ => "{stand-in}",
+        };
+        let mut template = vec![
+            "--quint",
+            source,
+            "--output",
+            "{out}",
+            "--jobs",
+            "1",
+            "--timeout",
+            "1",
+        ];
+        match name {
+            "missing-options" => template.clear(),
+            "bad-jobs" => template.extend(["--jobs", "a"]),
+            "bad-limit" => template.extend(["--timeout", "1x"]),
+            "zero-jobs" => template.extend(["--jobs", "0"]),
+            "negative-limit" => template.extend(["--timeout", "-1"]),
+            _ => {}
+        }
+        assert_eq!(
+            list(field(row, "args"))
+                .iter()
+                .map(text)
+                .collect::<Vec<_>>(),
+            template,
+            "{name}"
+        );
+        let args: Vec<OsString> = list(field(row, "args"))
+            .iter()
+            .map(|arg| match text(arg) {
+                "{stand-in}" => stub.clone().into_os_string(),
+                "{out}" => output.clone().into_os_string(),
+                "{missing}" => scratch.0.join("absent").into_os_string(),
+                word => word.into(),
+            })
+            .collect();
+        let done = run(
+            TOOL,
+            &args.iter().map(OsString::as_os_str).collect::<Vec<_>>(),
+        );
+        let exit: i32 = json::text(field(row, "exit")).parse().unwrap();
+        let matches_exit = |expected| done.status.code() == Some(expected);
+        assert!(matches_exit(exit), "{name}: {}", done.status);
+        assert!(
+            !matches_exit(0),
+            "a recorded refusal cannot pass as a success"
+        );
+        assert!(done.stdout.is_empty(), "{name}");
+        if let Value::String(raw) = field(row, "raw") {
+            assert_eq!(
+                fs::read(output.join("run_capRefusesSecond/quint.itf.json")).unwrap(),
+                raw.to_str().unwrap().as_bytes()
+            );
+        }
+        let message = std::str::from_utf8(&done.stderr)
+            .unwrap()
+            .replace(output.to_str().unwrap(), "{out}");
+        let recorded = text(field(row, "stderr"));
+        let expected = match name {
+            "missing-path" => {
+                "standbys_fixtures: run_capRefusesSecond: Quint did not start: No such file or directory"
+            }
+            "taken-directory" => "standbys_fixtures: {out}/run_capRefusesSecond: File exists",
+            "syntax" => "standbys_fixtures: run_capRefusesSecond: Quint wrote no readable trace:",
+            "missing-itf" => {
+                "standbys_fixtures: run_capRefusesSecond: Quint wrote no readable trace: No such file or directory"
+            }
+            "nonzero" => "standbys_fixtures: run_capRefusesSecond: Quint ended with exit status: 4",
+            "timeout" => {
+                "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds and was sent SIGKILL"
+            }
+            _ => {
+                let line = recorded.replace("standbys_fixtures.py:", "standbys_fixtures:");
+                let line = line
+                    .strip_prefix("ValueError: ")
+                    .map_or(line.clone(), |s| format!("{TOOL}: {s}"));
+                assert_eq!(message.lines().last(), Some(line.as_str()), "{name}");
+                ""
+            }
+        };
+        if !expected.is_empty() {
+            assert!(message.starts_with(expected), "{name}: {message}");
+        }
+        assert_eq!(
+            message.lines().count(),
+            if exit == 2 { 2 } else { 1 },
+            "{name}: {message}"
+        );
+        assert_eq!(fs::read(&old).unwrap(), b"earlier trace", "{name}");
+        assert!(list(field(row, "published")).is_empty(), "{name}");
+        let outputs = fs::read_dir(&output)
+            .unwrap()
+            .filter_map(|item| {
+                let path = item.unwrap().path();
+                path.is_file().then_some(path)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(outputs, [old], "{name}");
+        assert!(
+            !output.join("run_racingReservations").exists(),
+            "{name}: later job launched"
+        );
+    }
+}
+
+#[test]
+fn equal_state_sequences_with_reordered_keys_refuse_the_batch() {
+    let scratch = Scratch::new();
+    let stub = scratch.0.join("stub");
+    let output = scratch.0.join("out");
+    fs::create_dir(&output).unwrap();
+    let earlier = output.join("step_5b00.itf.json");
+    fs::write(&earlier, b"earlier trace").unwrap();
+    write_script(
+        &stub,
+        r##"#!/bin/sh
+set -eu
+name=${PWD##*/}
+steps=
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --max-steps ]; then shift; steps=$1; fi
+  shift
+done
+case "$name" in
+  step_5b00) row='{"x":1,"y":2}';;
+  step_5b01) row='{"y":2,"x":1}';;
+  *) row="{\"name\":\"$name\"}";;
+esac
+{ printf '{"#meta":{"format":"ITF"},"states":[%s' "$row"
+  for i in $(seq "$steps"); do printf ',%s' "$row"; done
+  printf ']}\n'; } > quint.itf.json
+"##,
+    );
+    let done = write(stub.as_os_str(), &output, "4");
+    let row = list(field(&RECORD, "refusals"))
+        .iter()
+        .find(|row| text(field(row, "name")) == "equal")
+        .unwrap();
+    assert_eq!(
+        done.status.code(),
+        Some(json::text(field(row, "exit")).parse().unwrap())
+    );
+    let recorded = text(field(row, "stderr"))
+        .strip_prefix("ValueError: ")
+        .unwrap();
+    assert_eq!(done.stderr, format!("{TOOL}: {recorded}\n").as_bytes());
+    assert!(done.stdout.is_empty());
+    assert_eq!(
+        list(field(row, "published"))
+            .iter()
+            .map(text)
+            .collect::<Vec<_>>(),
+        ["step_5b00.itf.json", "step_5b01.itf.json"]
+    );
+    assert_eq!(fs::read(earlier).unwrap(), b"earlier trace");
+    let names: Vec<_> = fs::read_dir(&output)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.as_encoded_bytes().ends_with(b".itf.json"))
+        .collect();
+    assert_eq!(names, ["step_5b00.itf.json"]);
+}
+#[test]
+fn the_standbys_fixture_declaration_refuses_the_recorded_binding_defects() {
+    let declaration = standbys::declaration().unwrap();
+    let rows = list(field(&RECORD, "binding_refusals"));
+    let names = [
+        "missing",
+        "extra",
+        "model-drift",
+        "settings",
+        "limits",
+        "seed",
+        "steps",
+        "recipe",
+        "short",
+        "malformed",
+    ];
+    assert_eq!(
+        rows.iter()
+            .map(|row| text(&list(row)[0]))
+            .collect::<Vec<_>>(),
+        names
+    );
+    for row in rows {
+        let [name, recorded] = list(row) else {
+            panic!("bad binding row")
+        };
+        let name = text(name);
+        let scratch = Scratch::new();
+        let directory = scratch.0.join(declaration.directory());
+        fs::create_dir_all(&directory).unwrap();
+        let source = scratch.0.join("quint");
+        fs::create_dir(&source).unwrap();
+        let mut model = fs::read(top().join("quint/standbys.qnt")).unwrap();
+        if name == "model-drift" {
+            model.push(b'\n');
+        }
+        fs::write(source.join("standbys.qnt"), model).unwrap();
+        let original = top().join(declaration.directory());
+        for (i, trace) in declaration.traces().iter().enumerate() {
+            let leaf = format!("{}.itf.json", trace.name());
+            let (from, to) = (original.join(&leaf), directory.join(&leaf));
+            if i != 0 || matches!(name, "extra" | "model-drift") {
+                fs::copy(from, to).unwrap();
+            } else if name != "missing" {
+                let value = json::parse_unique(&fs::read_to_string(from).unwrap()).unwrap();
+                let mut trace = object(&value).clone();
+                if name == "malformed" {
+                    trace.remove("#meta");
+                } else if name == "short" {
+                    let mut states = list(trace.get("states").unwrap()).to_vec();
+                    states.pop().unwrap();
+                    trace.insert("states", Value::Array(states));
+                } else {
+                    let mut meta = object(trace.get("#meta").unwrap()).clone();
+                    let mut binding = object(meta.get("standbys").unwrap()).clone();
+                    binding.insert(name, Value::Null);
+                    meta.insert("standbys", Value::Object(binding));
+                    trace.insert("#meta", Value::Object(meta));
+                }
+                fs::write(to, json::dump(&Value::Object(trace))).unwrap();
+            }
+        }
+        if name == "extra" {
+            fs::write(directory.join("unexpected.itf.json"), "{}\n").unwrap();
+        }
+        let got = verify_fixtures(&directory, &source, declaration.key(), declaration.traces())
+            .unwrap_err()
+            .to_string();
+        let matches = |expected: &str| {
+            if name == "malformed" {
+                expected
+                    .split_once(": '#meta'")
+                    .is_some_and(|(prefix, _)| got.starts_with(prefix))
+            } else {
+                got == expected
+            }
+        };
+        assert!(matches(text(recorded)), "{name}: {got}");
+        assert!(
+            !matches(&format!("wrong {recorded:?}")),
+            "a wrong refusal cannot match"
+        );
+    }
+}
+#[test]
+fn a_later_failed_job_leaves_the_successful_jobs_unpublished() {
+    let scratch = Scratch::new();
+    let stub = scratch.0.join("stub");
+    let output = scratch.0.join("out");
+    fs::create_dir(&output).unwrap();
+    let old = output.join("run_capRefusesSecond.itf.json");
+    fs::write(&old, b"earlier trace").unwrap();
+    write_script(
+        &stub,
+        r##"#!/bin/sh
+set -eu
+name=${PWD##*/}
+case "$name" in
+  run_capRefusesSecond|run_racingReservations) ;;
+  *) exit 7 ;;
+esac
+while [ "$1" != --max-steps ]; do shift; done
+row="{\"name\":\"$name\"}"
+{ printf '{"#meta":{"format":"ITF"},"states":[%s' "$row"
+  for i in $(seq "$2"); do printf ',%s' "$row"; done
+  printf ']}\n'; } > quint.itf.json
+"##,
+    );
+    let done = write(stub.as_os_str(), &output, "1");
+    let row = &list(field(&RECORD, "traces"))[2];
+    let third = text(&list(row)[0]);
+    assert_eq!(done.status.code(), Some(1));
+    assert!(done.stdout.is_empty());
+    assert_eq!(
+        done.stderr,
+        format!("{TOOL}: {third}: Quint ended with exit status: 7\n").as_bytes()
+    );
+    let listed: Vec<_> = fs::read_dir(&output)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.as_encoded_bytes().ends_with(b".itf.json"))
+        .collect();
+    assert_eq!(listed, [old.file_name().unwrap()]);
+    assert_eq!(fs::read(old).unwrap(), b"earlier trace");
+    for trace in ["run_capRefusesSecond", "run_racingReservations"] {
+        assert!(
+            output
+                .join(trace)
+                .join(format!("{trace}.itf.json.new"))
+                .is_file()
+        );
+    }
+}

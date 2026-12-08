@@ -97,7 +97,7 @@ fn the_recording_names_the_tree_s_blobs() {
         ),
         (
             "quint/standbys_check.py".to_owned(),
-            blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py")),
+            crate::quint_check::standbys::recorded_family_blob(),
         ),
     ];
     for (file, document) in [

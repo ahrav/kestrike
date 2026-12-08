@@ -3,18 +3,17 @@ use crate::json::{Integer, Object, Value};
 use crate::quint_check::Settings;
 use crate::quint_check::case_tests::{array, text};
 use crate::quint_check::recorded_tests::{blobs, rows};
-use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("tables_recorded.json");
 
-fn family_blob() -> String {
-    blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"))
-}
-
 fn member(name: &str) -> Vec<Value> {
-    let family = [("quint/standbys_check.py".to_owned(), family_blob())];
+    let blob = super::fixtures_tests::recorded_runner_blob();
+    let family = [(
+        "quint/standbys_check.py".to_owned(),
+        super::recorded_family_blob(),
+    )];
     assert_eq!(blobs(RECORDED).unwrap(), family);
-    rows(RECORDED, name).unwrap()
+    rows(RECORDED, &blob, name).unwrap()
 }
 
 fn texts_value<T: AsRef<str>>(items: &[T]) -> Value {
@@ -74,10 +73,13 @@ fn hold(table: &str, rust: Vec<(&str, Vec<Value>)>) {
 }
 
 #[test]
-fn the_recording_names_the_trees_family_module_by_its_blob() {
+fn the_tables_recording_names_the_writers_family_blob() {
     assert_eq!(
         blobs(RECORDED).unwrap(),
-        [("quint/standbys_check.py".to_owned(), family_blob())]
+        [(
+            "quint/standbys_check.py".to_owned(),
+            super::recorded_family_blob()
+        )]
     );
 }
 
@@ -147,4 +149,12 @@ fn the_tables_hold_25_runs_47_mutants_and_23_recipes_with_each_row_state() {
 
     let instances = RECIPES.iter().filter(|r| r.3.is_some()).count();
     assert_eq!([RECIPES.len(), instances], [23, 2]);
+}
+#[test]
+fn checks_value_keeps_a_negative_turn() {
+    let value = checks_value(&[(-1, "safety")]);
+    assert_eq!(
+        value,
+        crate::json::parse_unique(r#"[[-1,"safety"]]"#).unwrap()
+    );
 }

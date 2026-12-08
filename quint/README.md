@@ -7711,7 +7711,9 @@ operation runs on its own thread over a proxy store that parks every request
 until the trace's step answers it. The evidence is sampled: it covers the
 schedules of the committed traces alone.
 
-[standbys_fixtures.py](standbys_fixtures.py) declares the 97 traces
+The Rust standbys writer, `bash scripts/tool.sh standbys_fixtures --quint QUINT --output DIR`,
+uses the [Rust declaration](../crates/kestrike-tools/src/quint_check/standbys/fixtures.rs).
+[standbys_fixtures.py](standbys_fixtures.py) declares the same 97 traces for the bridge. They are
 committed under `crates/kestrike/src/failover/standbys_replay_fixtures`:
 the recipe of every run and recipe case of [standbys_check.py](standbys_check.py)
 in that case's instance but `renewedEntryKeptWhileRecording` (47), eighteen
@@ -7739,9 +7741,9 @@ trace's. Three seeds are passed over for that reason: `5b03`, `5b33` and
 `5b34` draw the traces of `5b00`, `5b30` and `5b31`, so S2 and S3 take the
 next seeds past their ranges. A model change moves every seeded run; a
 regenerated seeded trace that fails the replay at one of the differences
-listed below is left out with that difference named beside its seed in
-[standbys_fixtures.py](standbys_fixtures.py), as `LEFT_OUT` names a run, and
-the next seed takes its place. The `standbys-replay` case regenerates every trace with Quint,
+listed below is left out with that difference named beside its seed. A seed
+change updates both declarations while the bridge stands, the committed
+fixtures, the replay’s embedded fixture list and the writer recording. The `standbys-replay` case regenerates every trace with Quint,
 up to eight runs at a time, requires it equal to the committed fixture, states and
 metadata, and replays it. `renewedEntryKeptWhileRecording` is left out: its
 release keeps an entry under the loop's stuck bound, which

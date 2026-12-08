@@ -380,7 +380,7 @@ const WRITERS: [Writer; 12] = [
 
 const SEEDED_BOUNDS: [(&str, &str); 1] = [("put_fixtures", "10")];
 
-fn top() -> PathBuf {
+pub(super) fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -390,10 +390,10 @@ fn top() -> PathBuf {
 /// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
 /// that already exists is left as it is and the next name is tried. The path is the resolved temporary
 /// directory and the new name, as the writers resolve `--output`.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -583,7 +583,7 @@ cat "$replies/$name.reply" > "$out"
 /// for writing. `execve` refuses a file that any process holds open for writing with `ETXTBSY`, and a child
 /// that another test thread forks inherits every descriptor of this process until its own `execve`. No
 /// descriptor of the script is open here, so the script starts whatever the other threads fork.
-fn write_script(path: &Path, text: &str) {
+pub(super) fn write_script(path: &Path, text: &str) {
     let mut writer = Command::new("sh")
         .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
         .arg(path)
@@ -627,7 +627,7 @@ fn stand_in(
     script
 }
 
-fn run(tool: &str, args: &[&OsStr]) -> Output {
+pub(super) fn run(tool: &str, args: &[&OsStr]) -> Output {
     Command::new(BINARY)
         .arg(top())
         .arg(tool)

@@ -274,6 +274,10 @@ pub(super) fn bindings(constants: &[(&str, &str)], case: &Case) -> String {
     for (name, value) in case.fields().settings.entries() {
         merged.insert(name.clone(), value.clone());
     }
+    binding_text(&merged)
+}
+
+pub(super) fn binding_text(merged: &Settings) -> String {
     let pairs: Vec<String> = merged
         .entries()
         .iter()
