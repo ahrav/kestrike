@@ -290,6 +290,20 @@ fn the_gate_is_armed_at_the_ledger_row_s_floor_and_reads_an_absent_counter_as_un
 }
 
 #[test]
+fn the_count_relations_a_sound_sweep_s_entries_keep_are_the_supervisor_s() {
+    let seeds = supervisor(SEEDS);
+    let head = "fn counts_agree(&self) -> bool {";
+    let body = between(&seeds, head, "\n    }").expect("the relations");
+    let relations: Vec<&str> = body.split_whitespace().collect();
+    assert_eq!(
+        relations.join(" "),
+        "self.covered <= self.pass && self.pass <= self.runs && self.reached.values().all(|event| { \
+         event.runs <= self.covered && event.runs <= event.total && event.total <= \
+         event.runs.saturating_mul(u64::from(u32::MAX)) })"
+    );
+}
+
+#[test]
 fn the_scope_sentence_is_the_project_file_s_line_and_the_readiness_claim_s() {
     let line = format!("  - {SCOPE}");
     assert!(
