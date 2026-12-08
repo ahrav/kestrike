@@ -10,7 +10,6 @@ pub fn load_inventory(inventory: &Path, registry: &Path, catalog: &Path) -> Resu
 pub fn cited_tests(record: &Value) -> Vec<Text> {
     todo!()
 }
-pub fn judge_loom(
     inventory: &Value,
     module: &Text,
     listing: &Listing,
@@ -18,7 +17,6 @@ pub fn judge_loom(
 ) -> Result<(Object, Identities), Reported> {
     todo!()
 }
-pub fn judge_ordinary(
     inventory: &Value,
     crates: &[Text],
     targets: &[Text],
@@ -29,14 +27,12 @@ pub fn judge_ordinary(
 ) -> Result<(Object, Identities), Reported> {
     todo!()
 }
-pub fn judge_asan(
     inventory: &Value,
     listing: &Listing,
     ignored: &Listing,
 ) -> Result<(Object, Identities), Reported> {
     todo!()
 }
-pub fn judge_miri(
     inventory: &Value,
     listing: &Listing,
     ignored: &Listing,
@@ -44,7 +40,6 @@ pub fn judge_miri(
 ) -> Result<(Object, Identities), Reported> {
     todo!()
 }
-pub fn judge_scoped(
     inventory: &Value,
     cfg: &str,
     listing: &Listing,
@@ -52,7 +47,6 @@ pub fn judge_scoped(
 ) -> Result<(Object, Identities), Reported> {
     todo!()
 }
-pub fn judge_qualified(
     inventory: &Value,
     lane: &Text,
     listing: &Listing,
@@ -60,7 +54,6 @@ pub fn judge_qualified(
 ) -> Result<(Object, Identities), Reported> {
     todo!()
 }
-pub fn judge_run(
     report: Object,
     identities: &Identities,
     summaries: &[(String, Summary)],
@@ -69,17 +62,14 @@ pub fn judge_run(
 ) -> Result<Object, Reported> {
     todo!()
 }
-pub fn check_scoped_filter(report: &Object) -> Result<(), Reported> {
     todo!()
 }
-pub fn loom_summaries(
     summaries: &[(String, Summary)],
     module: &Text,
     report: &Object,
 ) -> Result<Vec<(String, Summary)>, Reported> {
     todo!()
 }
-pub fn judge_sweep(
     text: &Text,
     seeds: &Integer,
     report: Object,
