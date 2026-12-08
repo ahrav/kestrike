@@ -40,6 +40,36 @@
       "stdout": "",
       "stderr": "hit-gate: refused: campaign [] is unreadable: open: path should be string, bytes or os.PathLike, not list\n",
       "after": [["--","file","{\"campaign\":\"example\",\"runs\":[]}",384],["catalog.json","file",null],["manifest.json","file",null]]
+    },
+    "an attached end marker as workload": {
+      "args": ["schedule","--manifest","manifest.json","--obligations","catalog.json","--main","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","--candidate","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","--workload","request-weighted","--phase","idle","--workload=--"],
+      "steps": [["document","manifest.json","filled",[["set",["qualification","workloads","--"],{"records":[[8192,48],[15743,48],[241011,48],[8076,0]],"weights":[1,1,1,1],"p90_ms":1,"p99_ms":3}]]],["catalog","catalog.json"]],
+      "mask": 18,
+      "cwd": true,
+      "exit": 2,
+      "stdout": "",
+      "stderr": "hit-gate: refused: the qualification declares no cell ([], 'idle', 0)\n",
+      "after": [["catalog.json","file",null],["manifest.json","file",null]]
+    },
+    "an attached end marker as phase": {
+      "args": ["schedule","--manifest","manifest.json","--obligations","catalog.json","--main","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","--candidate","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","--workload","request-weighted","--phase","idle","--phase=--"],
+      "steps": [["document","manifest.json","filled"],["catalog","catalog.json"]],
+      "mask": 18,
+      "cwd": true,
+      "exit": 2,
+      "stdout": "",
+      "stderr": "hit-gate: refused: the qualification declares no cell ('request-weighted', [], 0)\n",
+      "after": [["catalog.json","file",null],["manifest.json","file",null]]
+    },
+    "an attached end marker as permille": {
+      "args": ["schedule","--manifest","manifest.json","--obligations","catalog.json","--main","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","--candidate","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","--workload","request-weighted","--phase","idle","--permille=--"],
+      "steps": [["document","manifest.json","filled"],["catalog","catalog.json"]],
+      "mask": 18,
+      "cwd": true,
+      "exit": 2,
+      "stdout": "",
+      "stderr": "hit-gate: refused: the qualification declares no cell ('request-weighted', 'idle', [])\n",
+      "after": [["catalog.json","file",null],["manifest.json","file",null]]
     }
   }
 }

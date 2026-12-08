@@ -1808,6 +1808,15 @@ fn an_attached_end_marker_is_refused_as_candidate() {
 }
 
 #[test]
+fn an_attached_end_marker_cannot_name_a_schedule_cell() {
+    replay_argument_rows(&[
+        "an attached end marker as workload",
+        "an attached end marker as phase",
+        "an attached end marker as permille",
+    ]);
+}
+
+#[test]
 fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
     for (name, help, tool) in [
         ("an empty attachment to -h", HELP, "hit-gate"),
