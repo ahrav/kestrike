@@ -23,7 +23,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled, is_digit, is_word};
 use crate::fixtures::close;
 use crate::ownership::PathError;
-use crate::text::Text;
+use crate::text::{Text, text};
 
 pub static IGNORE: LazyLock<Regex> = LazyLock::new(|| {
     // `edge` matches a Python `\W` separator beside `ignore` within the attribute, a character outside
@@ -157,18 +157,22 @@ impl UnclosedComment {
     pub fn line(&self) -> usize {
         self.line
     }
+
+    pub(crate) fn at_name(&self, name: &Text) -> Text {
+        text!(
+            name,
+            ":",
+            self.line,
+            " opens a block comment that never closes"
+        )
+    }
 }
 
 /// `Display` keeps the caller's spelling of the path and writes each byte outside UTF-8 as Python's
 /// `backslashreplace` writes it.
 impl fmt::Display for UnclosedComment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}:{} opens a block comment that never closes",
-            Text::from_os(self.path.as_os_str()),
-            self.line
-        )
+        self.at_name(&Text::from_os(self.path.as_os_str())).fmt(f)
     }
 }
 

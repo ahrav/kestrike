@@ -975,6 +975,25 @@ fn a_cited_name_that_is_no_utf8_names_the_file_of_its_bytes() {
 }
 
 #[test]
+fn an_unclosed_comment_names_the_citation_as_written() {
+    let mut tree = Tree::new("unclosed-spelling");
+    tree.models("runner", &ALL);
+    fs::write(tree.path("docs/é.rs"), "fn x() {}\n/* open\n").expect("the source is written");
+    let mut points: Vec<u32> = "docs/".chars().map(u32::from).collect();
+    points.extend([0xdcc3, 0xdca9]);
+    points.extend(".rs".chars().map(u32::from));
+    let path = Text::from_code_points(points).expect("the registry path is a text");
+    let label = append(&tree, "CAbandon", anchor_at(Value::String(path), "fn x(", None));
+    let Outcome::Ended(line) = tree.check() else {
+        panic!("the block comment ends the check");
+    };
+    assert_eq!(
+        line.to_string(),
+        format!("{label}: docs/\\udcc3\\udca9.rs cannot be read: docs/\\udcc3\\udca9.rs:2 opens a block comment that never closes")
+    );
+}
+
+#[test]
 fn a_quote_of_characters_of_several_bytes_counts_once_and_keeps_its_digest() {
     let digest = "5b53c5f77388cbb52865f1e96551060cb333002a8596429ee9def4b666561ae8";
     let (tree, _) = planted("wide", "file-wide-quote", "\u{e9}t\u{e9}", None);

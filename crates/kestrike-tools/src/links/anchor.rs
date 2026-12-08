@@ -207,9 +207,8 @@ fn judged<'a>(
         let Some(source) = source.text(label, cited)? else {
             return Ok(None);
         };
-        let name = cited.to_os().expect("a resolved citation has a file name");
-        let code = code_text(&source, Path::new(&name))
-            .map_err(|error| unreadable(label, cited, error.to_string()))?;
+        let code = code_text(&source, resolved)
+            .map_err(|error| unreadable(label, cited, &error.at_name(cited)))?;
         let points = Points {
             masked: masked_literals(&code).chars().map(u32::from).collect(),
             code: code.chars().map(u32::from).collect(),
@@ -219,7 +218,7 @@ fn judged<'a>(
     Ok(Some(&across.sources[cited]))
 }
 
-fn unreadable(label: &Text, cited: &Text, reason: String) -> End {
+fn unreadable(label: &Text, cited: &Text, reason: &Text) -> End {
     End::Line(text!(label, ": ", cited, " cannot be read: ", reason))
 }
 
@@ -236,7 +235,7 @@ impl Opened {
         match self {
             Self::NoFile => Ok(None),
             Self::Stopped => Err(End::Stopped),
-            Self::Failed(reason) => Err(unreadable(label, cited, reason)),
+            Self::Failed(reason) => Err(unreadable(label, cited, &Text::from(reason))),
             Self::Text(text) => Ok(Some(text)),
         }
     }
