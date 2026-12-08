@@ -434,6 +434,10 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         gate,
     );
     assert_in("--run-attempt \"$GITHUB_RUN_ATTEMPT\"", gate);
+    assert_in(
+        "exec timeout --kill-after=30s 5m\n          rustup toolchain install \"$STABLE\" --profile minimal",
+        steps[5],
+    );
 }
 
 fn after<'a>(text: &'a str, separator: &str) -> &'a str {
