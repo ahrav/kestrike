@@ -60,6 +60,9 @@ fn stalled(queued: Option<usize>) {
         .write(true)
         .open(place.join(HOLDERS))
         .expect(NO_FIFO);
+    // SAFETY: `signal` takes the signal and the default action by value.
+    let reset = unsafe { libc::signal(libc::SIGALRM, libc::SIG_DFL) };
+    assert_ne!(reset, libc::SIG_ERR, "{}", io::Error::last_os_error());
     // SAFETY: `alarm` takes its seconds by value.
     unsafe { libc::alarm(ALARM) };
     let Some(queued) = queued else {

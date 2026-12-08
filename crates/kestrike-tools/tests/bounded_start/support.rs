@@ -157,7 +157,7 @@ pub(super) fn bounds(seconds: u64, bytes: u64) -> Bounds {
 /// The variable that names the directory of a started role, which holds its request and its end.
 const PLACE: &str = "BOUNDED_START_PLACE";
 
-const PLANTED: &str = "exec 9</dev/null; exec \"$0\" \"$@\"";
+const PLANTED: &str = "trap '' ALRM; exec 9</dev/null; exec \"$0\" \"$@\"";
 
 pub(super) const SCRATCH: &str = "BOUNDED_START_SCRATCH";
 
@@ -179,12 +179,16 @@ pub(super) const WAITPID_REFUSED: &str = "waitpid-refused";
 
 pub(super) const THREADS_REFUSED: &str = "threads-refused";
 
+pub(super) const WAIT_BY_ID_REFUSED: &str = "wait-by-id-refused";
+
 /// `Some((mask, value))` matches a call when the low 32 bits of its first argument, ANDed with
 /// `mask`, equal `value`.
 type First = Option<(u32, u32)>;
 
 /// `waitid` on a process descriptor.
 const PIDFD: First = Some((u32::MAX, libc::P_PIDFD));
+
+const BY_ID: First = Some((u32::MAX, libc::P_PID));
 
 /// `clone` of a thread.
 const THREAD: First = Some((
@@ -196,7 +200,7 @@ const THREAD: First = Some((
 /// `errno`. `None` matches every invocation of the specified system call. An `errno` of 0 returns
 /// success and skips the call. `waitpid` is the call `wait4`, and the C library starts a thread
 /// through `clone3` or `clone`.
-const FILTERS: [(&str, libc::c_long, First, libc::c_int); 8] = [
+const FILTERS: [(&str, libc::c_long, First, libc::c_int); 9] = [
     (PIDFD_REFUSED, libc::SYS_pidfd_open, None, libc::EPERM),
     (WAIT_REFUSED, libc::SYS_waitid, PIDFD, libc::EPERM),
     (WAIT_CHILDLESS, libc::SYS_waitid, PIDFD, libc::ECHILD),
@@ -205,6 +209,7 @@ const FILTERS: [(&str, libc::c_long, First, libc::c_int); 8] = [
     (WAITPID_REFUSED, libc::SYS_wait4, None, libc::EPERM),
     (THREADS_REFUSED, libc::SYS_clone3, None, libc::EAGAIN),
     (THREADS_REFUSED, libc::SYS_clone, THREAD, libc::EAGAIN),
+    (WAIT_BY_ID_REFUSED, libc::SYS_waitid, BY_ID, libc::EPERM),
 ];
 
 pub(super) const DESCRIPTORS_SPENT: &str = "descriptors-spent";

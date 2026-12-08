@@ -34,7 +34,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -261,7 +261,11 @@ pub fn start(
             .recorded()
             .map_or(Ok(()), |signal| Err(taken(signal)))
     };
-    let refused = match spawned(program, args, piped, looked) {
+    let (command, spawned) = spawned(program, args, piped, looked);
+    if let Some(spent) = capture.spent.take() {
+        let _ = spent.send(command);
+    }
+    let refused = match spawned {
         Ok(mut child) => return supervised(&mut child, capture, bounds, cutoff, interrupt),
         Err(Unspawned::Looked(reason)) => reason,
         Err(Unspawned::Failed(error)) => {
@@ -339,6 +343,10 @@ fn probed(child: libc::pid_t, patience: Duration) -> Result<(), String> {
     let descriptor = process::pidfd(id).map_err(|error| {
         format!("a process descriptor cannot be opened, {UNSTOPPABLE}: {error}")
     })?;
+    let killed = || match process::killed_through(&descriptor) {
+        Ok(()) => String::new(),
+        Err(error) => format!("; SIGKILL to it failed: {error}"),
+    };
     let begun = Instant::now();
     let mut pause = Duration::from_micros(50);
     loop {
@@ -347,16 +355,17 @@ fn probed(child: libc::pid_t, patience: Duration) -> Result<(), String> {
             Ok(Held::Gone) => return Err("another waiter reaped the probe's child".to_owned()),
             Ok(Held::Running) if begun.elapsed() < patience => {}
             Ok(Held::Running) => {
-                let killed = match process::killed_through(&descriptor) {
-                    Ok(()) => String::new(),
-                    Err(error) => format!("; SIGKILL to it failed: {error}"),
-                };
-                let seconds = patience.as_secs();
+                let (seconds, killed) = (patience.as_secs(), killed());
                 return Err(format!(
                     "the probe's child did not end within {seconds} seconds{killed}"
                 ));
             }
-            Err(error) => return Err(format!("the wait for the probe's child failed: {error}")),
+            Err(error) => {
+                let killed = killed();
+                return Err(format!(
+                    "the wait for the probe's child failed: {error}{killed}"
+                ));
+            }
         }
         thread::sleep(pause);
         pause = (pause * 2).min(SLEEP);
@@ -382,45 +391,51 @@ fn probed(child: libc::pid_t, patience: Duration) -> Result<(), String> {
 ///
 /// `reaped` returns `Err` when `patience` expires with `child` unreaped or `waitpid` fails with an
 /// error other than `EINTR`. The stop reaps its leader through `waitpid`, so the refusal stands
-/// where the fallback reaps the child: behind an error other than `ECHILD`, `reaped` makes one
-/// consuming `waitid` with `WEXITED | WNOHANG` on the child's id and adds its failure to the
-/// refusal.
+/// where the fallback reaps the child. A `waitpid` failure other than `ECHILD` or `EINTR` selects
+/// the fallback, and so does the last of [`TRIES`] failures with `EINTR`: `reaped` then polls a
+/// consuming `waitid` with `WEXITED | WNOHANG` on the child's id. `reaped` returns the saved
+/// `waitpid` error as soon as `waitid` reaps `child`; if the timeout check fires first, `reaped`
+/// appends the timeout message.
 fn reaped(child: libc::pid_t, patience: Duration) -> Result<(), String> {
     let begun = Instant::now();
     let mut pause = Duration::from_micros(50);
+    let (mut failed, mut interrupted) = (None::<String>, 1);
     loop {
-        // SAFETY: a null status pointer makes `waitpid` store nothing, and `child` is the id of a
-        // child that this process forked.
-        let waited = unsafe { libc::waitpid(child, std::ptr::null_mut(), libc::WNOHANG) };
-        if waited == child {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if waited < 0 && error.kind() != io::ErrorKind::Interrupted {
-            let failed = format!("the probe's child cannot be reaped by waitpid: {error}");
-            if error.raw_os_error() == Some(libc::ECHILD) {
-                return Err(failed);
-            }
+        if let Some(failed) = &failed {
             // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a
             // pointer to a local that outlives the call; `si_pid` reads the id `waitid` set for a
-            // reaped child, or the zero it left.
+            // reaped child, or the zero it left for a child with no end to collect yet.
             let (found, reaped) = unsafe {
                 let mut info: libc::siginfo_t = std::mem::zeroed();
                 let options = libc::WEXITED | libc::WNOHANG;
                 let found = libc::waitid(libc::P_PID, child.unsigned_abs(), &mut info, options);
                 (found, info.si_pid())
             };
-            return Err(match (found, reaped == child) {
-                (0, true) => failed,
-                (0, false) => format!("{failed}; waitid found no end of it to collect"),
-                _ => format!("{failed}; waitid: {}", io::Error::last_os_error()),
-            });
+            if found == 0 && reaped == child {
+                return Err(failed.clone());
+            }
+        } else {
+            // SAFETY: a null status pointer makes `waitpid` store nothing, and `child` is the id
+            // of a child that this process forked.
+            let waited = unsafe { libc::waitpid(child, std::ptr::null_mut(), libc::WNOHANG) };
+            if waited == child {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if waited < 0 && error.kind() == io::ErrorKind::Interrupted && interrupted < TRIES {
+                interrupted += 1;
+            } else if waited < 0 {
+                let refusal = format!("the probe's child cannot be reaped by waitpid: {error}");
+                if error.raw_os_error() == Some(libc::ECHILD) {
+                    return Err(refusal);
+                }
+                failed = Some(refusal);
+            }
         }
         if begun.elapsed() >= patience {
             let seconds = patience.as_secs();
-            return Err(format!(
-                "the probe's child stayed unreaped for {seconds} seconds"
-            ));
+            let stayed = format!("the probe's child stayed unreaped for {seconds} seconds");
+            return Err(failed.map_or(stayed.clone(), |failed| format!("{failed}; {stayed}")));
         }
         thread::sleep(pause);
         pause = (pause * 2).min(SLEEP);
@@ -440,13 +455,14 @@ enum Unspawned {
 /// `looked` returns `Ok(())`.
 ///
 /// The command owns `streams`, the write ends of the pipes of standard output and standard error.
-/// `spawned` drops the command when it returns, which closes this process's copies of both.
+/// The caller sends the returned `Command` to the capture's closer thread, whose drop of it
+/// closes this process's copies of both.
 fn spawned(
     program: &Path,
     args: &[OsString],
     streams: [OwnedFd; 2],
     looked: impl FnOnce() -> Result<(), String>,
-) -> Result<Child, Unspawned> {
+) -> (Command, Result<Child, Unspawned>) {
     let [stdout, stderr] = streams;
     let mut command = Command::new(program);
     command
@@ -456,9 +472,11 @@ fn spawned(
         .stderr(Stdio::from(stderr));
     process::session(&mut command);
     closed_above_2(&mut command);
-    process::exec_last(&mut command, Environment::Inherited).map_err(Unspawned::Failed)?;
-    looked().map_err(Unspawned::Looked)?;
-    command.spawn().map_err(Unspawned::Failed)
+    let prepared = process::exec_last(&mut command, Environment::Inherited);
+    let looked = |()| looked().map_err(Unspawned::Looked);
+    let spawned = prepared.map_err(Unspawned::Failed).and_then(looked);
+    let spawned = spawned.and_then(|()| command.spawn().map_err(Unspawned::Failed));
+    (command, spawned)
 }
 
 /// `closed_above_2` marks every descriptor above 2 of the child close-on-exec, so the program
@@ -708,6 +726,15 @@ fn writerless(pipe: BorrowedFd<'_>, name: &str) -> Result<(), String> {
     }
 }
 
+/// `silent` is [`writerless`] for a stream whose reader reported its end: a byte that the pipe
+/// holds after that end is a writer's as well.
+fn silent(pipe: BorrowedFd<'_>, name: &str) -> Result<(), String> {
+    match polled(pipe) {
+        Ok(events) if events & libc::POLLIN != 0 => Err(held(name)),
+        _ => writerless(pipe, name),
+    }
+}
+
 /// `queued` asks `FIONREAD` for the count of bytes that `pipe` holds. The call waits for the
 /// pipe's lock, so a reader's thread makes it.
 fn queued(pipe: BorrowedFd<'_>) -> io::Result<usize> {
@@ -931,6 +958,9 @@ struct Capture<'a> {
     woken: Option<UnixStream>,
     spare: [Option<(Vec<u8>, Vec<u8>)>; 2],
     open: [Option<Arc<File>>; 2],
+    ended: [Option<Arc<File>>; 2],
+    closer: Option<thread::JoinHandle<()>>,
+    spent: Option<mpsc::Sender<Command>>,
     readers: [Option<thread::JoinHandle<()>>; 2],
     read: [Vec<u8>; 2],
     bytes: u64,
@@ -970,6 +1000,9 @@ impl<'a> Capture<'a> {
             woken: Some(woken),
             spare,
             open: [None, None],
+            ended: [None, None],
+            closer: None,
+            spent: None,
             readers: [None, None],
             read: [Vec::new(), Vec::new()],
             bytes,
@@ -985,7 +1018,8 @@ impl<'a> Capture<'a> {
 
     /// `piped` makes the tool's two pipes ahead of the spawn, starts a reader on each read end
     /// through [`Capture::reading`], and returns the write ends of standard output and standard
-    /// error for the command.
+    /// error for the command. It also starts the thread that drops the command, and with it this
+    /// process's copies of the write ends, once `start` sends it behind the spawn.
     ///
     /// # Errors
     ///
@@ -999,7 +1033,18 @@ impl<'a> Capture<'a> {
             self.reading(at, OwnedFd::from(reader))?;
             Ok::<_, String>(OwnedFd::from(writer))
         };
-        Ok([piped(0)?, piped(1)?])
+        let piped = [piped(0)?, piped(1)?];
+        let (spent, taken) = mpsc::channel::<Command>();
+        let closes = move || drop(taken.recv());
+        match process::blocked(|| thread::Builder::new().spawn(closes)) {
+            Ok(Ok(closer)) => (self.closer, self.spent) = (Some(closer), Some(spent)),
+            Ok(Err(error)) | Err(error) => {
+                return Err(format!(
+                    "the closer of the tool's write ends cannot start: {error}"
+                ));
+            }
+        }
+        Ok(piped)
     }
 
     /// `reading` sets `stream`, the read end of the pipe of stream `at`, nonblocking and starts
@@ -1076,8 +1121,8 @@ impl<'a> Capture<'a> {
     /// `taken` returns immediately when `woken` is `None`. Otherwise it attempts one read for the
     /// wake bytes that the readers write (two at most, into an eight-byte buffer). After a
     /// successful read, `WouldBlock`, or `Interrupted`, `taken` takes each finding from
-    /// [`Shared::found`]: an end moves its bytes to `read` and drops the calling thread's handle
-    /// of the pipe in `open`, and `cut` and `held` each keep their first value, standard output's
+    /// [`Shared::found`]: an end moves its bytes to `read` and its pipe's handle from `open` to
+    /// `ended`, and `cut` and `held` each keep their first value, standard output's
     /// ahead of standard error's. Any other error of the read is [`Cut::Wake`].
     fn taken(&mut self) {
         let Some(mut woken) = self.woken.as_ref() else {
@@ -1101,7 +1146,7 @@ impl<'a> Capture<'a> {
                 None => {}
                 Some(Found::End(bytes)) => {
                     self.read[at] = bytes;
-                    self.open[at] = None;
+                    self.ended[at] = self.open[at].take();
                 }
                 Some(Found::Cut(cut)) => {
                     self.cut.get_or_insert(cut);
@@ -1150,24 +1195,35 @@ impl<'a> Capture<'a> {
         ready([Some((self.requester, libc::POLLIN)), woken], Some(timeout))
     }
 
-    /// `drained` runs after the leader's exit, which it publishes to the readers in
-    /// [`Shared::exited`]. Each of its turns runs [`Capture::watch`] and returns `Ok(())` at a cut
-    /// or at a signal that `interrupt` records. Otherwise, if `held` contains a reader's
-    /// [`Found::Held`] reason, `drained` returns `Err(reason)`. If `held` is empty, `drained`
-    /// checks [`writerless`] for each open pipe and returns `Ok(())` if neither pipe is open.
+    /// After the leader exits, `drained` waits in `SLEEP` intervals until it observes that `drain`
+    /// has elapsed or the closer has dropped the command, and then publishes the exit to the
+    /// readers in [`Shared::exited`]. Each of its turns runs [`Capture::watch`] and returns
+    /// `Ok(())` at a cut or at a signal that `interrupt` records. Otherwise, if `held` contains a
+    /// reader's [`Found::Held`] reason, `drained` returns `Err(reason)`. If `held` is empty,
+    /// `drained` checks [`silent`] for each ended stream and [`writerless`] for each open pipe,
+    /// and returns `Ok(())` if neither pipe is open and every [`silent`] check succeeds.
     /// A turn then waits in [`Capture::awaited`] with a timeout of `window` or less. The turns end
     /// with a reason that names an open stream once `drain` has passed since the call. A turn
     /// takes the readers' findings ahead of its look at the clock, so an end that both readers
     /// have reported by a turn is clean whatever the clock reads.
     fn drained(&mut self, interrupt: &Interrupt) -> Result<(), String> {
-        self.shared.exited.store(true, Ordering::SeqCst);
         let begun = Instant::now();
+        let closing = |closer: &thread::JoinHandle<()>| !closer.is_finished();
+        while self.closer.as_ref().is_some_and(closing) && begun.elapsed() < self.drain {
+            thread::sleep(SLEEP);
+        }
+        self.shared.exited.store(true, Ordering::SeqCst);
         loop {
             if self.watch() || interrupt.recorded().is_some() {
                 return Ok(());
             }
             if let Some(reason) = self.held.take() {
                 return Err(reason);
+            }
+            for (pipe, name) in self.ended.iter().zip(NAMES) {
+                if let Some(pipe) = pipe {
+                    silent(pipe.as_fd(), name)?;
+                }
             }
             let mut unread = None;
             for (pipe, name) in self.open.iter().zip(NAMES) {
@@ -1198,16 +1254,18 @@ impl<'a> Capture<'a> {
         (stdout, stderr)
     }
 
-    /// `cancelled` drops the calling thread's handles of the pipes, sets [`Shared::stopped`] and
+    /// `cancelled` drops the calling thread's handles of the pipes and its sender to the closer,
+    /// sets [`Shared::stopped`] and
     /// closes `woken`, in that order. Each reader still holds its own handle when the calling
     /// thread drops its one, so the close that releases a pipe runs on a reader's thread.
     fn cancelled(&mut self) {
-        self.open = [None, None];
+        (self.open, self.ended, self.spent) = ([None, None], [None, None], None);
         self.shared.stopped.store(true, Ordering::SeqCst);
         self.woken = None;
     }
 
-    /// `joined` calls [`Capture::cancelled`] and uses one `join` deadline for both readers. It
+    /// `joined` calls [`Capture::cancelled`] and uses one `join` deadline for both readers and the
+    /// closer. It
     /// polls at pauses of [`SLEEP`] for each reader's thread to finish and joins each finished
     /// thread. It returns the reasons, joined by `; `, of each reader that is unfinished at the
     /// check after its wait loop or that panicked. `joined` detaches readers still unfinished at
@@ -1216,7 +1274,12 @@ impl<'a> Capture<'a> {
         self.cancelled();
         let begun = Instant::now();
         let mut left = Vec::new();
-        for (reader, name) in self.readers.into_iter().zip(NAMES) {
+        let readers = NAMES.map(|name| format!("reader of the tool's {name}"));
+        let closer = (
+            self.closer.take(),
+            "closer of the tool's write ends".to_owned(),
+        );
+        for (reader, name) in self.readers.into_iter().zip(readers).chain([closer]) {
             let Some(reader) = reader else {
                 continue;
             };
@@ -1225,11 +1288,11 @@ impl<'a> Capture<'a> {
             }
             if !reader.is_finished() {
                 left.push(format!(
-                    "the reader of the tool's {name} did not end within {} seconds",
+                    "the {name} did not end within {} seconds",
                     self.join.as_secs()
                 ));
             } else if reader.join().is_err() {
-                left.push(format!("the reader of the tool's {name} panicked"));
+                left.push(format!("the {name} panicked"));
             }
         }
         (!left.is_empty()).then(|| left.join("; "))

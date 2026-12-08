@@ -687,7 +687,8 @@ The ends:
   not above zero, or that the monotonic clock cannot add to its reading; a `--bytes` below zero, or of
   `isize::MAX` or more, which no capture holds; a tool
   named `bounded-start`; a capture whose buffers or wake socket cannot be made; a pipe for the
-  tool's output that cannot be made, or a reader thread that cannot start, both ahead of the
+  tool's output that cannot be made, or a reader thread or the thread that closes the write
+  ends that cannot start, all ahead of the
   spawn; a signal the supervisor took
   ahead of the start (`took signal <n>`); a probe of the group stop that does not show the host's
   support. For the probe the supervisor forks a child whose only call is `_exit`, asks by the
@@ -698,10 +699,13 @@ The ends:
   failed wait; the answer `ECHILD`, which the group stop would read as a
   reap by another waiter and behind which it signals nothing, refuses, and so do the answer of a
   running child and a child that another waiter reaped. A child that has not ended within 10
-  seconds is sent SIGKILL and refuses the start. The supervisor then reaps the child by `waitpid`
-  on every path, for at most 10 seconds; a `waitpid` that fails refuses the start, since the stop
-  reaps its leader the same way, behind one consuming `waitid` on the child's id, whose failure
-  the line names too. Further refusals: a start that failed, as for a
+  seconds is sent SIGKILL and refuses the start, and so is a child whose wait by its id fails. The
+  supervisor then reaps the child on every path under one bound of 10 seconds: by `waitpid`, and
+  behind a `waitpid` error other than `ECHILD`, or behind 32 calls that return `EINTR`, by a
+  consuming `waitid` on the child's id, which it asks again until that bound while the child has
+  no end to collect. A `waitpid` that fails refuses the start with its own words, since the stop
+  reaps its leader the same way; a child still unreaped at the bound is named behind them.
+  Further refusals: a start that failed, as for a
   program path that names no file; a standard input that polls readable ahead of the start, as the
   null device, a
   pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
@@ -722,7 +726,8 @@ The supervisor's own thread reads neither pipe: a read, a count and the last clo
 wait for the pipe's lock, which
 a writer holds while the kernel copies into the pipe, and a poll does not. Behind the leader's
 exit, a pipe whose read end does not report `POLLHUP` still has a writer, which ends the start as
-a held stream; the supervisor's thread and the pipe's reader each make that poll, the reader
+a held stream, and so does a stream that reached its end earlier and whose pipe then holds a byte
+or a writer again; the supervisor's thread and the pipe's reader each make that poll, the reader
 ahead of every batch of reads. A pipe that reports `POLLHUP` is read to its end: the reader takes
 the count of bytes the pipe holds directly ahead of its first such poll and keeps at most that
 many bytes, and a read that returns a byte past
@@ -755,7 +760,10 @@ inside a read, a count or the last close of its pipe that the kernel holds retur
 when the writer that holds the pipe's lock ends, as it does with the group; where a writer
 outside the stop holds the lock, the supervisor waits 10 seconds for both readers, leaves each
 unfinished thread and names it in the reason: a start that leaves a reader thread behind exits
-125, also where the tool exited by itself with both streams whole. The line is written inside the
+125, also where the tool exited by itself with both streams whole. The supervisor's own copies of
+the pipes' write ends are closed by a thread of their own, started ahead of the spawn; the wait
+for both streams' end waits for it first, and the join names it like a reader where it has not
+ended. The line is written inside the
 bounds. The kernel completes the supervisor's exit, and with it the end of its standard output
 and standard error, only once that reader's call has returned, which is when the writer outside
 the stop lets the pipe go: no process that holds a descriptor of such a pipe can finish its last

@@ -12,7 +12,8 @@ use kestrike_tools::bounded_start::{Ended, JOIN, REAP, REFUSED, report};
 use super::stalled;
 use super::support::{
     DESCRIPTORS_SPENT, Holders, Isolated, PIDFD_REFUSED, SIGNALLED, Scratch, THREADS_REFUSED,
-    WAIT_CHILDLESS, WAIT_INTERRUPTED, WAIT_REFUSED, WAIT_RUNNING, WAITPID_REFUSED, started,
+    WAIT_BY_ID_REFUSED, WAIT_CHILDLESS, WAIT_INTERRUPTED, WAIT_REFUSED, WAIT_RUNNING,
+    WAITPID_REFUSED, started,
 };
 
 /// The opening of a stand-in whose first argument names the holders' FIFO and whose second names a
@@ -425,6 +426,41 @@ fn a_stream_at_its_bound_is_whole_and_one_byte_past_it_ends_the_start() {
     }
 }
 
+/// The stand-in writes a line, closes its standard output, waits a second and finds the
+/// supervisor's read end of that pipe among the supervisor's descriptors. In the `writes` row it
+/// opens a write end via the descriptor path, writes a second line, and closes the write end. In
+/// the `holds` row a descendant keeps an inherited write end open across the leader's exit. The
+/// control exits after the lookup. A clean end holds every line the stand-in wrote: the `writes`
+/// row ends as a held stream, or clean with both lines where the reader had not yet read the
+/// pipe's end at the second write.
+#[test]
+fn a_line_or_a_writer_behind_a_stream_s_end_is_never_lost_in_a_clean_end() {
+    let found = "pipe=$(/usr/bin/readlink /proc/$$/fd/1)\nprintf 'one\\n'\nexec 1>&-\n\
+                 /bin/sleep 1\nfor end in /proc/$PPID/fd/*; do\n\
+                 [ \"$(/usr/bin/readlink \"$end\")\" = \"$pipe\" ] && target=$end\ndone\n";
+    let held = stopped("the tool exited and a process it started holds its standard output open");
+    let clean = |stdout: &[u8]| Ended::Clean {
+        code: 0,
+        stdout: stdout.to_vec(),
+        stderr: Vec::new(),
+    };
+    let rows = [
+        ("writes", "printf 'two\\n' > \"$target\"\n"),
+        ("holds", "exec 3> \"$target\"\n/bin/sleep 300 &\n"),
+        ("control", "exit 0\n"),
+    ];
+    for (row, then) in rows {
+        let scratch = Scratch::new();
+        let tool = scratch.stand_in("tool", &format!("{found}{then}"));
+        let ended = started(&tool, &[], 30, 4096);
+        match row {
+            "writes" => assert!(ended == held || ended == clean(b"one\ntwo\n"), "{ended:?}"),
+            "holds" => assert_eq!(ended, held),
+            _ => assert_eq!(ended, clean(b"one\n")),
+        }
+    }
+}
+
 #[test]
 fn a_tool_that_ends_by_itself_passes_its_exit_its_output_and_its_line_on() {
     for code in [0, 1, 2, 3, 120, 125] {
@@ -599,6 +635,7 @@ fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
     let running = "waitid on a process descriptor reported a running child for an ended one, so \
                    no stop could signal the tool";
     let unreaped = format!("the probe's child cannot be reaped by waitpid: {refused}");
+    let unasked = format!("the wait for the probe's child failed: {refused}");
     let unread = format!(
         "a reader of the tool's output cannot start: {}",
         io::Error::from_raw_os_error(libc::EAGAIN)
@@ -606,7 +643,7 @@ fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
     let full = io::Error::from_raw_os_error(libc::EMFILE);
     let full =
         format!("a process descriptor cannot be opened, so no stop could signal the tool: {full}");
-    let rows: [(&str, &[&str], Option<String>); 11] = [
+    let rows: [(&str, &[&str], Option<String>); 12] = [
         ("control", &[], None),
         ("signalled", &[SIGNALLED], Some("took signal 15".to_owned())),
         ("refused", &[PIDFD_REFUSED], Some(descriptor.clone())),
@@ -620,6 +657,7 @@ fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
         ("wait-running", &[WAIT_RUNNING], Some(running.to_owned())),
         ("waitpid-refused", &[WAITPID_REFUSED], Some(unreaped)),
         ("threads-refused", &[THREADS_REFUSED], Some(unread)),
+        ("wait-by-id-refused", &[WAIT_BY_ID_REFUSED], Some(unasked)),
         ("spent", &[DESCRIPTORS_SPENT], Some(full)),
         (
             "signalled-and-refused",

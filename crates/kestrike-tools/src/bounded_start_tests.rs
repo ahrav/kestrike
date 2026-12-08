@@ -751,6 +751,11 @@ fn the_join_names_each_reader_it_leaves_or_finds_panicked_and_joins_the_rest() {
         capture.readers = readers;
         assert_eq!(capture.joined(), left);
     }
+    let mut capture = Capture::reserved(16, requester.as_fd()).expect("the capture reserves");
+    capture.join = Duration::from_millis(50);
+    capture.closer = Some(waits());
+    let left = "the closer of the tool's write ends did not end within 0 seconds";
+    assert_eq!(capture.joined().as_deref(), Some(left));
     drop(release);
 }
 
