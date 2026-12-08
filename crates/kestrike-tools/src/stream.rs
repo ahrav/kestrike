@@ -4,7 +4,7 @@
 //! [`writable`] waits until a stream can take a write while its caller's signal record is read.
 //! [`catch_file_size_signal`] lets a writer receive `EFBIG` when the soft file size limit keeps a write
 //! from transferring any byte. [`block_file_size_signal`] blocks the signal for the diagnostic of the
-//! two tools that call it where that handler could not be installed.
+//! three tools that call it where that handler could not be installed.
 
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -48,8 +48,8 @@ pub fn catch_file_size_signal() -> io::Result<()> {
 /// with `EFBIG`. On Linux the kernel sends the signal to the writing thread, where it stays pending
 /// under its default action. The block protects the write in a process whose calling thread is its
 /// one thread that leaves SIGXFSZ unblocked: a kernel that sends the signal to the process can
-/// deliver it to another thread. `pre-push-checks` and `scan-weakened-tests` call it where
-/// [`catch_file_size_signal`] failed, ahead of their first thread or child, then write one
+/// deliver it to another thread. `bounded-start`, `pre-push-checks` and `scan-weakened-tests` call
+/// it where [`catch_file_size_signal`] failed, ahead of their first thread or child, then write one
 /// diagnostic and exit.
 ///
 /// # Errors

@@ -1,0 +1,386 @@
+//! Shared declarations bind the selected property, action count and scheduler to the same case.
+
+use super::{Case, CaseFields, Command, Expected, forms::*, recorded_tests};
+use crate::fixtures::case::{grouped, module, turned};
+use crate::json::Integer;
+use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+#[test]
+fn family_templates_declare_the_exact_cases_in_recipe_order() {
+    let f = |name: &str| CaseFields {
+        family: "f".into(),
+        ..CaseFields::new(name)
+    };
+    assert_eq!(
+        typecheck("f").unwrap().fields(),
+        &CaseFields {
+            command: Command::Typecheck,
+            ..f("f-typecheck")
+        }
+    );
+    assert_eq!(
+        safety("f").unwrap().fields(),
+        &CaseFields {
+            invariant: Some("safety".into()),
+            ..f("f-safety")
+        }
+    );
+    assert_eq!(
+        reach("f", "seen").unwrap().fields(),
+        &CaseFields {
+            invariant: Some("unreached".into()),
+            expected: Expected::Violation,
+            extra: "  val unreached = not(seen)\n".into(),
+            ..f("f-reach-seen")
+        }
+    );
+    let recipe = ["seal", "drop", "check"];
+    let cases = directed("f", "path", &recipe, "done").unwrap();
+    let mut base = f("path");
+    base.settings.insert("BOUND".into(), "3".into());
+    base.recipe = recipe.map(String::from).to_vec();
+    assert_eq!(
+        cases[0].fields(),
+        &CaseFields {
+            invariant: Some("runSafety".into()),
+            extra: "  val runSafety = safety and (turn == 3 implies (done))\n".into(),
+            ..base.clone()
+        }
+    );
+    assert_eq!(
+        cases[1].fields(),
+        &CaseFields {
+            name: "path-reached".into(),
+            invariant: Some("runWitness".into()),
+            expected: Expected::Violation,
+            extra: "  val runWitness = not(turn == 3 and (done))\n".into(),
+            ..base
+        }
+    );
+}
+
+#[test]
+fn an_instance_takes_its_main_name_bindings_and_scheduler_separately() {
+    assert_eq!(grouped(Some(&[])), "");
+    assert_eq!(turned(Some(&[])), "");
+    let recipe = Some(["a", "b", "a"].as_slice());
+    assert_eq!(
+        grouped(recipe),
+        "  action recipe = any {\n    all { Set(0, 2).contains(turn), a },\n    all { Set(1).contains(turn), b },\n  }\n"
+    );
+    assert_eq!(
+        turned(recipe),
+        "  action recipe = any {\n    all { turn == 0, a },\n    all { turn == 1, b },\n    all { turn == 2, a },\n  }\n"
+    );
+    assert_eq!(
+        module("chosen", "model", "X = 7, Y = 8", "  val p = true\n"),
+        "module chosen {\n  import model(X = 7, Y = 8).* from \"./model\"\n  val p = true\n}\n"
+    );
+}
+
+#[test]
+fn later_mutations_require_one_target_in_the_edited_model() {
+    for (model, first, target, expected) in [
+        ("a", "b", "b", Some("done")),
+        ("ab", "b", "b", None),
+        ("a", "b", "a", None),
+    ] {
+        let mut f = safety("board").unwrap().fields().clone();
+        f.mutations = vec![("a".into(), first.into()), (target.into(), "done".into())];
+        let result = mutate(&Case::try_from(f).unwrap(), model.into());
+        match expected {
+            Some(text) => assert_eq!(result.unwrap(), text),
+            None => assert_eq!(
+                result.unwrap_err().to_string(),
+                "board-safety: mutation target is not unique"
+            ),
+        }
+    }
+}
+
+#[test]
+fn config_arguments_use_lexical_path_bytes() {
+    for (dir, expected) in [
+        (b".".as_slice(), b"tlc.json".as_slice()),
+        (b"./out", b"out/tlc.json"),
+        (b"a//b", b"a/b/tlc.json"),
+        (b"a/./b", b"a/b/tlc.json"),
+        (b"//a/../\xff", b"//a/../\xff/tlc.json"),
+        (b"///a", b"/a/tlc.json"),
+    ] {
+        let argv = verify_argv(
+            OsStr::new("q"),
+            Path::new(OsStr::from_bytes(dir)),
+            None,
+            "m",
+            "safe",
+            None,
+        );
+        assert_eq!(argv[9], "--tlc-config");
+        assert_eq!(argv[10].as_bytes(), expected);
+    }
+}
+
+#[test]
+fn family_argv_preserve_each_argument_and_its_order() {
+    let q = OsStr::new("some quint");
+    assert_eq!(
+        typecheck_argv(q, "demo.qnt"),
+        ["some quint", "typecheck", "demo.qnt"]
+    );
+    assert_eq!(
+        replay_argv("suite::replay"),
+        [
+            "cargo",
+            "test",
+            "-p",
+            "kestrike",
+            "--lib",
+            "--",
+            "--ignored",
+            "--exact",
+            "suite::replay",
+            "--nocapture"
+        ]
+    );
+    let dir = Path::new("a b");
+    let base = [
+        "some quint",
+        "verify",
+        "case.qnt",
+        "--main",
+        "chosen",
+        "--server-endpoint",
+        "127.0.0.1:17",
+        "--backend",
+        "tlc",
+        "--tlc-config",
+        "a b/tlc.json",
+        "--invariant",
+        "safe",
+    ];
+    assert_eq!(verify_argv(q, dir, Some(17), "chosen", "safe", None), base);
+    let mut directed = base.map(OsString::from).to_vec();
+    directed[6] = "127.0.0.1:None".into();
+    directed.extend(["--step".into(), "recipe".into()]);
+    assert_eq!(
+        verify_argv(q, dir, None, "chosen", "safe", Some("recipe")),
+        directed
+    );
+}
+
+fn declared(name: &str) -> CaseFields {
+    CaseFields {
+        family: "f".into(),
+        invariant: Some("safety".into()),
+        ..CaseFields::new(name)
+    }
+}
+
+#[test]
+fn checked_lists_typecheck_safety_each_witness_then_each_run_pair() {
+    let runs: [Run; 1] = [(("two_steps", &["a", "b"]), "done")];
+    let mut expected = vec![
+        typecheck("f").unwrap(),
+        safety("f").unwrap(),
+        reach("f", "w1").unwrap(),
+        reach("f", "w0").unwrap(),
+        reach("f", "w1").unwrap(),
+    ];
+    expected.extend(directed("f", "f-run-two-steps", &["a", "b"], "done").unwrap());
+    assert_eq!(checked("f", ["w1", "w0", "w1"], &runs).unwrap(), expected);
+}
+
+#[test]
+fn a_mutant_joins_its_recipe_parts_and_bounds_at_their_length() {
+    let parts: [&[&str]; 3] = [&["a"], &[], &["b", "a"]];
+    let trace = Some(Integer::from(2usize));
+    let case = mutant(
+        "f",
+        "f-mutant-x".into(),
+        "Inv",
+        &parts,
+        ("old", "new"),
+        trace.clone(),
+    );
+    let mut f = declared("f-mutant-x");
+    f.invariant = Some("Inv".into());
+    f.expected = Expected::Violation;
+    f.recipe = vec!["a".into(), "b".into(), "a".into()];
+    f.settings.insert("BOUND".into(), "3".into());
+    f.mutations = vec![("old".into(), "new".into())];
+    f.trace = trace;
+    assert_eq!(case.unwrap().fields(), &f);
+}
+
+#[test]
+fn an_instance_frames_the_mutated_model_at_the_cases_bound_or_the_default() {
+    let dir = Scratch::new("forms-instance");
+    fs::write(dir.0.join("f.qnt"), "val a = 1\r\nval b = 2\r").unwrap();
+    let mut f = declared("f-run");
+    f.extra = "  val x = 1\n".into();
+    f.recipe = vec!["a".into(), "b".into(), "a".into()];
+    f.mutations = vec![("1\nval b = 2".into(), "1\nval b = 3".into())];
+    let recipe = ["a", "b", "a"];
+    let texts = |f: &CaseFields, frame: fn(Option<&[&str]>) -> String| {
+        instance(&Case::try_from(f.clone()).unwrap(), &dir.0, "f", "9", frame)
+    };
+    let model = ("f.qnt".to_string(), "val a = 1\nval b = 3\n".to_string());
+    type Frame = fn(Option<&[&str]>) -> String;
+    let frames: [(Frame, &str); 2] = [(grouped, "9"), (turned, "007")];
+    for (frame, bound) in frames {
+        if bound != "9" {
+            f.settings.insert("BOUND".into(), bound.into());
+        }
+        let extra = format!("  val x = 1\n{}", frame(Some(&recipe)));
+        let case = module("fCase", "f", &format!("BOUND = {bound}"), &extra);
+        let import = format!("  import f(BOUND = {bound}).* from \"./f\"\n");
+        assert_eq!(case.lines().nth(1), Some(import.trim_end()));
+        if bound == "007" {
+            assert!(case.contains("  import f(BOUND = 007).* from \"./f\"\n"));
+        }
+        assert_eq!(
+            texts(&f, frame).unwrap(),
+            [model.clone(), ("case.qnt".into(), case)]
+        );
+    }
+    f.mutations[0].0 = "val".into();
+    assert_eq!(
+        texts(&f, grouped).unwrap_err().to_string(),
+        "f-run: mutation target is not unique"
+    );
+    let absent = dir.0.join("absent");
+    let error = instance(&safety("f").unwrap(), &absent, "f", "9", grouped).unwrap_err();
+    let path = absent.join("f.qnt");
+    assert!(
+        error
+            .to_string()
+            .starts_with(&format!("{}: ", path.display()))
+    );
+}
+
+#[test]
+fn an_instance_reads_the_model_as_the_recorded_rows_give_it() {
+    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
+    let document = include_str!("burst_recorded.json");
+    let rows = recorded_tests::rows(document, &blob, "reads").unwrap();
+    assert_eq!(rows.len(), 2);
+    let case = safety("burst").unwrap();
+    let probes: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let field =
+                |key| super::case_tests::text(super::case_tests::object(row).get(key).unwrap());
+            let (label, hex, result) = (field("label"), field("model"), field("result"));
+            assert!(
+                matches!(result, "ok" | "UnicodeDecodeError"),
+                "{label}: result {result}"
+            );
+            assert!(
+                hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{label}: model {hex}"
+            );
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                .collect();
+            (result, bytes, row)
+        })
+        .collect();
+    let mut results: Vec<_> = probes.iter().map(|(result, ..)| *result).collect();
+    results.sort_unstable();
+    assert_eq!(results, ["UnicodeDecodeError", "ok"]);
+    for (result, bytes, row) in probes {
+        let dir = Scratch::new("forms-reads");
+        let path = dir.0.join("burst.qnt");
+        fs::write(&path, bytes).unwrap();
+        let got = instance(&case, &dir.0, "burst", "6", grouped);
+        if result == "ok" {
+            let text = super::case_tests::object(row).get("text").unwrap();
+            assert_eq!(got.unwrap()[0].1, super::case_tests::text(text));
+        } else {
+            let error = got.unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("{}: ", path.display())),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_instance_argv_typechecks_the_model_or_verifies_the_invariant_of_the_case() {
+    let q = OsStr::new("quint");
+    let dir = Path::new("/evidence");
+    let argv = |f: CaseFields| instance_argv(&Case::try_from(f).unwrap(), q, dir, Some(1), "f");
+    assert_eq!(
+        argv(typecheck("f").unwrap().fields().clone()).unwrap(),
+        typecheck_argv(q, "f.qnt")
+    );
+    let plain = verify_argv(q, dir, Some(1), "fCase", "safety", None);
+    assert_eq!(argv(declared("f-safety")).unwrap(), plain);
+    let mut f = declared("f-run");
+    f.recipe = vec!["a".into()];
+    let stepped = verify_argv(q, dir, Some(1), "fCase", "safety", Some("recipe"));
+    assert_eq!(argv(f).unwrap(), stepped);
+    for command in [Command::Simulate, Command::Replay] {
+        let mut f = declared("f-other");
+        f.command = command;
+        assert_eq!(argv(f.clone()).unwrap(), plain);
+        f.invariant = None;
+        assert_eq!(
+            argv(f.clone()).unwrap_err().to_string(),
+            "f-other: the f command needs an invariant"
+        );
+        f.step = Some("next".into());
+        assert_eq!(
+            argv(f).unwrap_err().to_string(),
+            "f-other: the f command needs an invariant"
+        );
+    }
+    let mut f = declared("f-live");
+    f.invariant = None;
+    f.temporal = Some("live".into());
+    assert_eq!(
+        argv(f.clone()).unwrap_err().to_string(),
+        "f-live: the f command needs an invariant"
+    );
+    f.step = Some(String::new());
+    assert_eq!(
+        argv(f.clone()).unwrap_err().to_string(),
+        "f-live: the f command needs an invariant"
+    );
+    f.step = Some("next".into());
+    assert_eq!(
+        argv(f.clone()).unwrap_err().to_string(),
+        "f-live: the f command drops the case's step next"
+    );
+    f.family = "burst".into();
+    assert_eq!(
+        super::DISPATCH
+            .command(&Case::try_from(f).unwrap(), q, dir, Some(1), None)
+            .unwrap_err()
+            .to_string(),
+        "f-live: the burst command drops the case's step next"
+    );
+}
+
+#[test]
+fn model_witnesses_lists_the_text_s_witnesses_and_refuses_no_text() {
+    assert_eq!(
+        model_witnesses("f", Some("  val witnessB = 1\n  val witnessA = 2\n"))
+            .unwrap()
+            .collect::<Vec<_>>(),
+        ["witnessB", "witnessA"]
+    );
+    assert_eq!(model_witnesses("f", Some("")).unwrap().count(), 0);
+    assert_eq!(
+        model_witnesses("f", None).err().unwrap().to_string(),
+        "f: the cases need the model's text"
+    );
+}
