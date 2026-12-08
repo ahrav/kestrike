@@ -1,0 +1,1 @@
+macro_closure.py: cannot read absent.h: [Errno 2] No such file or directory: 'absent.h'
