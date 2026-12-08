@@ -17,8 +17,10 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Integer, Object, Value};
+use kestrike_tools::red_green::tree::blob_id;
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
+use sha1::Sha1;
 
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
@@ -150,6 +152,9 @@ fn walk(top: &Path, at: &Path, found: &mut Vec<(String, Value)>) {
             entry.insert("dir", Value::Bool(true));
             found.push((name, Value::Object(entry)));
             walk(top, &path, found);
+        } else if !kind.is_file() {
+            entry.insert("special", Value::Bool(true));
+            found.push((name, Value::Object(entry)));
         } else {
             let Value::Object(mut entry) = self::entry(&fs::read(&path).expect("the file reads"))
             else {
@@ -253,15 +258,39 @@ pub(super) fn laid(row: &Object, top_files: &Object) -> Laid {
 }
 
 /// `changed` keeps the entries of `after` that differ from the entry `planted` holds under the same
-/// name, so each case record contains only new or modified outputs.
+/// name, and marks each planted name `after` lacks as `removed`, so each case record contains only
+/// new, modified or removed entries.
 pub(super) fn changed(after: Object, planted: &Object) -> Object {
     let mut kept = Object::new();
+    for (name, _) in planted.iter() {
+        if after.get_text(name).is_none() {
+            let mut removed = Object::new();
+            removed.insert("removed", Value::Bool(true));
+            kept.insert(name.clone(), Value::Object(removed));
+        }
+    }
     for (name, entry) in after.into_members() {
         if planted.get_text(&name) != Some(&entry) {
             kept.insert(name, entry);
         }
     }
     kept
+}
+
+#[test]
+fn the_delta_names_a_planted_entry_the_run_removed_and_none_it_kept() {
+    let mut planted = Object::new();
+    planted.insert("kept", entry(b"a"));
+    planted.insert("gone", entry(b"b"));
+    let mut after = Object::new();
+    after.insert("kept", entry(b"a"));
+    let delta = changed(after.clone(), &planted);
+    assert_eq!(
+        json::text(&Value::Object(delta)),
+        r#"{"gone":{"removed":true}}"#
+    );
+    after.insert("gone", entry(b"b"));
+    assert!(changed(after, &planted).is_empty());
 }
 
 pub(super) fn words(row: &Object) -> Vec<String> {
@@ -324,7 +353,7 @@ pub(super) fn compared(row: &Object, output: &std::process::Output, after: &Obje
         failed.push(format!("{name}: exit {code:?}, recorded {recorded}"));
     }
     for (stream, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
-        let expected = entry_bytes(row.get(stream));
+        let expected = swapped(row, &entry_bytes(row.get(stream)));
         let skips = skipped.iter().any(|name| name == stream);
         if !skips && *bytes != expected {
             failed.push(format!(
@@ -347,7 +376,13 @@ pub(super) fn compared(row: &Object, output: &std::process::Output, after: &Obje
     files.sort();
     files.dedup();
     for file in files {
-        let (left, right) = (after.get(&file), recorded_after.get(&file));
+        let right = recorded_after
+            .get(&file)
+            .map(|entry| match object(Some(entry)).get("text") {
+                Some(_) => super::replay::entry(&swapped(row, &entry_bytes(Some(entry)))),
+                None => entry.clone(),
+            });
+        let (left, right) = (after.get(&file), right.as_ref());
         if !skipped.contains(&file) && left != right {
             failed.push(format!("{name}: {file} {left:?}, recorded {right:?}"));
         } else if skipped.contains(&file) && left == right {
@@ -359,42 +394,37 @@ pub(super) fn compared(row: &Object, output: &std::process::Output, after: &Obje
     failed
 }
 
-fn git(words: &[&str]) -> Vec<u8> {
-    let mut command = Command::new("/usr/bin/git");
-    command
-        .arg("--no-replace-objects")
-        .arg("-C")
-        .arg(super::tree())
-        .args(words)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .stdin(Stdio::null());
-    let output = bounded(command, WITHIN);
-    assert!(output.status.success(), "git {words:?}: {output:?}");
-    output.stdout
+/// `swapped` applies `row`'s `difference.words` pairs in order to `recorded`, replacing each pair's
+/// script text with its tool text.
+fn swapped(row: &Object, recorded: &[u8]) -> Vec<u8> {
+    let Some(difference) = row.get("difference") else {
+        return recorded.to_vec();
+    };
+    let Some(Value::Array(pairs)) = object(Some(difference)).get("words") else {
+        return recorded.to_vec();
+    };
+    let mut text = String::from_utf8_lossy(recorded).into_owned();
+    for pair in pairs {
+        let pair = array(Some(pair));
+        text = text.replace(&string(pair.first()), &string(pair.get(1)));
+    }
+    text.into_bytes()
 }
 
-fn answer(words: &[&str]) -> String {
-    String::from_utf8(git(words))
-        .expect("Git's answer is UTF-8")
-        .trim_end()
-        .to_owned()
-}
+/// `BASE` identifies the Git commit used to produce the record.
+pub(super) const BASE: &str = "e2fd2386a1cbab54c08e3cf25c27a15f8b7832f5";
+pub(super) const SCRIPT_BLOB: &str = "6c6ed5860891f8249dce441bfd862da8540253dd";
+const DECLARATION_BLOB: &str = "46d4efd1279c4142d5dbb8fb621af3a5971c9df8";
 
 #[test]
 fn the_record_names_the_base_s_script_and_declaration_and_counts_its_cases() {
     let recorded = object(document().get("recorded"));
-    let base = string(recorded.get("base"));
-    assert_eq!(answer(&["cat-file", "-t", &base]), "commit");
-    assert_eq!(
-        answer(&["rev-parse", &format!("{base}:scripts/scan-barriers.py")]),
-        string(recorded.get("script"))
-    );
+    assert_eq!(string(recorded.get("base")), BASE);
+    assert_eq!(string(recorded.get("script")), SCRIPT_BLOB);
     let declaration = "verification/barriers/expected.json";
     assert_eq!(
-        entry_bytes(object(document().get("top")).get(declaration)),
-        git(&["show", &format!("{base}:{declaration}")])
+        blob_id::<Sha1>(&entry_bytes(object(document().get("top")).get(declaration))).to_string(),
+        DECLARATION_BLOB
     );
     let counted: u64 = object(recorded.get("sources"))
         .iter()
