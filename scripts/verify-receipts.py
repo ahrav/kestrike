@@ -582,23 +582,27 @@ def load_script(name, path):
 @cache
 def scan_tool_binary():
     """Build the tools binary once, into a fresh directory of this process's own under the checkout's `target/` that
-    `atexit` removes, and return its path, or the failed build's `Crash` with the last line of the launcher's last 64 KiB
-    of output. The launcher runs in a session of its own, whose group this process kills past 900 seconds. In a fork of
-    `contained` the call returns the parent's cached result, a failure included, and a `Crash` where the parent built none."""
+    `atexit` removes, and return its path, or the `Crash` of a failed setup or build, with the last line of the
+    launcher's last 64 KiB of output for a build. The launcher runs in a session of its own, whose group this process
+    kills past 900 seconds. In a fork of `contained` the call returns the parent's cached result, a failure included,
+    and a `Crash` where the parent built none."""
     if getattr(contained, "forked", False):
         return Crash("the tools binary is built by the aggregate's parent, which built none")
-    built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-", dir=(ROOT / "target").mkdir(exist_ok=True) or ROOT / "target"))
-    atexit.register(shutil.rmtree, built, ignore_errors=True)
-    with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
-                                                            "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
-        group = done.pid
-        try:
-            done.wait(timeout=getattr(scan_tool_binary, "seconds", 900))
-        except subprocess.TimeoutExpired:
-            os.killpg(group, signal.SIGKILL)
-            done.wait()
-        log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
-        tail = log.read()
+    try:
+        built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-", dir=(ROOT / "target").mkdir(exist_ok=True) or ROOT / "target"))
+        atexit.register(shutil.rmtree, built, ignore_errors=True)
+        with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
+                                                                "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
+            group = done.pid
+            try:
+                done.wait(timeout=getattr(scan_tool_binary, "seconds", 900))
+            except subprocess.TimeoutExpired:
+                os.killpg(group, signal.SIGKILL)
+                done.wait()
+            log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
+            tail = log.read()
+    except OSError as error:
+        return Crash(f"the tools binary is not built: {error}")
     binary = next(built.glob("*/debug/kestrike-tools"), None)
     if done.returncode or binary is None:
         return Crash(f"the tools binary is not built: {(tail.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
@@ -4062,7 +4066,7 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
-    if lanes.is_dir() and any(path.is_dir() and path.name.startswith(("evidence-barriers-", "evidence-tag-compare-")) for path in lanes.iterdir()):
+    if any(job in ("barriers", *TAG_COMPARE) for job, _ in domains) and lanes.is_dir() and any(path.is_dir() and not path.is_symlink() for path in lanes.iterdir()):
         scan_tool_binary.seconds = min(900, ends - time.monotonic())
         scan_tool_binary()
     for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
