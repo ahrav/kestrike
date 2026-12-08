@@ -46,7 +46,7 @@ fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_re
 #[test]
 fn a_command_without_its_invariant_or_step_refuses_where_the_script_leaves_a_hole() {
     assert_eq!(
-        recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED),
+        recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED, "join"),
         10
     );
 }
