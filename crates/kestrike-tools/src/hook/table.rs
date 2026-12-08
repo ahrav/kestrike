@@ -50,7 +50,7 @@ pub const TOOLS_TARGET: &str = "target/tools";
 pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
 
 const CONTRACT: &str = "chaos/ledger.json";
-const JUDGES: &str = "chaos/tests/test_judges.py";
+const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
@@ -117,9 +117,9 @@ pub const ORDER: [Row; 12] = [
     Row {
         check: Check::Contract,
         argv: &[
-            "python3",
-            "-I",
-            "chaos/tools/validate_contract.py",
+            "bash",
+            "scripts/tool.sh",
+            "chaos-validate-contract",
             CONTRACT,
             "--root",
             ".",
@@ -132,7 +132,7 @@ pub const ORDER: [Row; 12] = [
         ],
         held: Some(CONTRACT),
         tools_target: false,
-        image: false,
+        image: true,
     },
     Row {
         check: Check::Replay,
@@ -143,9 +143,18 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Judges,
-        argv: &["python3", "-I", JUDGES],
+        argv: &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--",
+            "chaos_judges::",
+        ],
         held: Some(JUDGES),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -318,15 +327,9 @@ const RESTART: [&str; 2] = ["crates/kestrike-tools/src/restart/", RESTART_CASES]
 const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
 /// The directories whose change, at or under them, selects the judges' test.
-const JUDGES_DIRS: [&str; 5] = [
-    "chaos/harness/",
-    "chaos/judges/",
-    "chaos/tests/",
-    "chaos/tools/",
-    "chaos/receipts/",
-];
+const JUDGES_DIRS: [&str; 1] = ["crates/kestrike-tools/src/chaos_judges/"];
 
-const JUDGES_FILES: [&str; 3] = [CONTRACT, "chaos/project.yaml", "chaos/approval-policy.md"];
+const JUDGES_FILES: [&str; 3] = [CONTRACT, "chaos/project.yaml", "chaos/READINESS.md"];
 
 /// The Rust sources that the judges' test reads, which select it only at a tip that holds it.
 pub(super) const JUDGES_SOURCES: [&str; 4] = [

@@ -3028,7 +3028,7 @@ require:
   with every case of the crate once its workflow is enabled, and no CI job
   runs them until then;
 - for `chaos` itself or a path under `chaos/`, the contract check
-  `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
+  `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
   then, at a tip that holds `chaos/ledger.json`, the receipt replay
   `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence and fails a receipt
@@ -3101,18 +3101,18 @@ require:
   lacks. On a host that is not Linux the row prints that this host does not
   run the replay and starts nothing, and the tool run by hand exits 1; neither
   is a replay that passed, so the replay of a tree pushed from such a host
-  runs on a Linux host. A change at or under `chaos/harness`,
-  `chaos/judges`, `chaos/tests`, `chaos/tools` or `chaos/receipts`, or to
-  `chaos/ledger.json`, `chaos/project.yaml` or `chaos/approval-policy.md`,
-  also runs the judges' test, `python3 -I chaos/tests/test_judges.py`, which
-  reads each of them;
-- the judges' test, at a tip that holds it, for a change to
+  runs on a Linux host. A change at or under
+  `crates/kestrike-tools/src/chaos_judges/`, or to `chaos/ledger.json`,
+  `chaos/project.yaml` or `chaos/READINESS.md`, also runs the judges' cases,
+  `cargo test --locked --package kestrike-tools --lib -- chaos_judges::`,
+  built into `target/tools`, which read the three files;
+- the judges' cases, at a tip that holds
+  `crates/kestrike-tools/src/chaos_judges/mod.rs`, for a change to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
   `crates/campaign-supervisor/src/campaign/seeds.rs` or
-  `crates/campaign-supervisor/src/protocol/summary.rs`. That run checks each
-  of those files only where a test under `chaos/tests/` reads it; where none
-  does, a pass says nothing about it;
+  `crates/campaign-supervisor/src/protocol/summary.rs`, whose tables the
+  cases hold the judges' copies to;
 - the game-day judge's Rust cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
   built into `target/tools` as the host stop controller's row below is, at a
@@ -3655,13 +3655,12 @@ module outside those lists that the cases compile against (`text`, `json`,
 case of the crate on a change to it once its workflow is enabled, and no CI
 job runs them until then.
 
-The two checks above that start as `python3 -I` take their imports from the
-interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. The receipt replay and the
-links check start as the hook's own image,
+The contract check, the receipt replay and the links check start as the
+hook's own image, `/proc/self/exe <worktree> chaos-validate-contract ...`,
 `/proc/self/exe <worktree> chaos-receipt-replay` and
-`/proc/self/exe <worktree> model-links check`; the replay's judges and the
-check's child start as `python3 -I -B`. Each check starts with the
+`/proc/self/exe <worktree> model-links check`; the replay's judges start as
+that image with `.` and the ledger row's judge words, and the links check's
+child starts as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 

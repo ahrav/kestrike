@@ -814,10 +814,12 @@ its reason names the workload step, the fault or the setting the counter
 requires, which the profile's shape turns off. A required counter becomes
 excused only with the repository owner's approval; the table's unit test
 pins the excused pairs, so such a change also changes that test. The
-chaos reach judges hold Python copies of the table's rows and excused pairs
-and of the coverage counters in `chaos/judges/reach/shared.py`, and
-`chaos/tests/test_reach.py` compares them with this table and with
-`src/protocol/summary.rs`; run it after a change to either file.
+chaos reach judges hold copies of the table's rows and excused pairs and of
+the coverage counters in
+`crates/kestrike-tools/src/chaos_judges/reach/shared.rs`, whose unit cases
+compare them with this table and with `src/protocol/summary.rs`; run
+`cargo test -p kestrike-tools --lib -- chaos_judges::` after a change to
+either file.
 The gate also applies with count overrides; the measurement describes the
 default counts. A pass with `coverage: unavailable` increments `covered`
 and leaves the event counters unchanged. If `covered` is positive and the entire

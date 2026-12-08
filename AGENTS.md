@@ -57,7 +57,7 @@ block device.
   tool `pre-push-checks`, which runs these checks on the pushed commits; see
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change under `chaos/`, run
-  `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
+  `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
   It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence, compares the
   receipt it writes with the stored one and must exit 0. It runs on Linux
@@ -67,16 +67,15 @@ block device.
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
   new file that `mktemp` makes in `chaos/`, which `chmod 644` and
   `mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
-  After a change under `chaos/harness/`, `chaos/judges/`, `chaos/tests/`,
-  `chaos/tools/` or `chaos/receipts/`, or to the ledger, `chaos/project.yaml`
-  or `chaos/approval-policy.md`, also run `python3 -I chaos/tests/test_judges.py`.
-  Run it too after a change to
+  After a change to the chaos judges' library under
+  `crates/kestrike-tools/src/chaos_judges/`, to `chaos/ledger.json`,
+  `chaos/project.yaml` or `chaos/READINESS.md`, or to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
   `crates/campaign-supervisor/src/campaign/seeds.rs` or
-  `crates/campaign-supervisor/src/protocol/summary.rs`. That run checks each
-  of those files only where a test under `chaos/tests/` reads it; where none
-  does, a pass says nothing about it.
+  `crates/campaign-supervisor/src/protocol/summary.rs`, also run
+  `cargo test -p kestrike-tools --lib -- chaos_judges::`, whose cases hold the
+  judges' copies of the supervisor's tables to those four files.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
   each of them on the pushed tips that need it; no CI job runs them. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).

@@ -34,9 +34,9 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "model_links::",
         ],
         &[
-            "python3",
-            "-I",
-            "chaos/tools/validate_contract.py",
+            "bash",
+            "scripts/tool.sh",
+            "chaos-validate-contract",
             "chaos/ledger.json",
             "--root",
             ".",
@@ -48,7 +48,16 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "chaos/READINESS.md",
         ],
         &["bash", "scripts/tool.sh", "chaos-receipt-replay"],
-        &["python3", "-I", "chaos/tests/test_judges.py"],
+        &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--",
+            "chaos_judges::",
+        ],
         &[
             "cargo",
             "test",
@@ -104,7 +113,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         assert_eq!(row.check as usize, at);
         assert_eq!(
             row.image,
-            matches!(row.check, Check::Links | Check::Replay),
+            matches!(row.check, Check::Links | Check::Contract | Check::Replay),
             "{:?}",
             row.check
         );
@@ -362,7 +371,10 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             ),
             (Check::Contract, Some("chaos/ledger.json")),
             (Check::Replay, Some("chaos/ledger.json")),
-            (Check::Judges, Some("chaos/tests/test_judges.py")),
+            (
+                Check::Judges,
+                Some("crates/kestrike-tools/src/chaos_judges/mod.rs")
+            ),
             (
                 Check::Gameday,
                 Some("crates/kestrike-tools/tests/gameday_judge.rs")
@@ -639,7 +651,7 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
         []
     );
     let chaos = checks_for(
-        &["chaos/READINESS.md"],
+        &["chaos/loop/log.md"],
         Some(&none),
         Some(&none),
         false,
@@ -647,7 +659,7 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     );
     assert_eq!(chaos, [Check::Contract, Check::Replay]);
     assert_eq!(
-        selected(&["chaos/READINESS.md"], Some(&none), Some(&none)),
+        selected(&["chaos/loop/log.md"], Some(&none), Some(&none)),
         [Check::Contract]
     );
 }

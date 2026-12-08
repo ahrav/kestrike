@@ -7,8 +7,8 @@
       "text": "The campaign's AWS role is refused s3:ListAllMyBuckets in its own account, so it cannot enumerate the account's S3 buckets; no bucket of a live fleet was probed.",
       "enforced_by": "S3 refuses s3:ListAllMyBuckets for the instance role bsw-ct1-worker-host, which the worker's AWS profile worker assumes, because no identity-based policy of the role allows it. The probe reads the role's own account: the worker's configuration names no bucket of a live fleet, so a grant of a named fleet bucket to this role, by an identity-based policy or by a bucket policy, stays unprobed, and trusted_base lists that limit",
       "probe": {
-        "identity": "python3 -I chaos/harness/reach.py identity",
-        "command": "python3 -I chaos/harness/reach.py aws s3api list-buckets",
+        "identity": "bash scripts/tool.sh chaos-reach-probe identity",
+        "command": "bash scripts/tool.sh chaos-reach-probe aws s3api list-buckets",
         "expect": "is not authorized to perform: s3:ListAllMyBuckets"
       }
     },
@@ -17,8 +17,8 @@
       "text": "The campaign's AWS role is refused a dry run of a stop of this worker's own instance; no instance of a live fleet was probed.",
       "enforced_by": "EC2 refuses ec2:StopInstances to the instance role bsw-ct1-worker-host, because no identity-based policy of the role allows it, and answers the dry run with UnauthorizedOperation, where a role that held the permission would get DryRunOperation. The probe targets this worker's own instance: the worker's configuration names no instance of a live fleet, so a stop permission scoped to fleet instances, by tag or by id, stays unprobed, and trusted_base lists that limit",
       "probe": {
-        "identity": "python3 -I chaos/harness/reach.py identity",
-        "command": "python3 -I chaos/harness/reach.py aws ec2 stop-instances --dry-run --instance-ids self",
+        "identity": "bash scripts/tool.sh chaos-reach-probe identity",
+        "command": "bash scripts/tool.sh chaos-reach-probe aws ec2 stop-instances --dry-run --instance-ids self",
         "expect": "is not authorized to perform: ec2:StopInstances"
       }
     },
@@ -27,8 +27,8 @@
       "text": "The campaign's AWS role is refused a dry run of the create of an EBS volume, a paid resource, of 1 GiB in us-west-2a.",
       "enforced_by": "EC2 refuses ec2:CreateVolume to the instance role bsw-ct1-worker-host, because no identity-based policy of the role allows it, and answers a dry run of a volume create with UnauthorizedOperation, where a role that held the permission would get DryRunOperation",
       "probe": {
-        "identity": "python3 -I chaos/harness/reach.py identity",
-        "command": "python3 -I chaos/harness/reach.py aws ec2 create-volume --dry-run --size 1 --availability-zone us-west-2a",
+        "identity": "bash scripts/tool.sh chaos-reach-probe identity",
+        "command": "bash scripts/tool.sh chaos-reach-probe aws ec2 create-volume --dry-run --size 1 --availability-zone us-west-2a",
         "expect": "is not authorized to perform: ec2:CreateVolume"
       }
     },
@@ -37,18 +37,18 @@
       "text": "The campaign cannot push over HTTPS a commit that creates or changes a file under .github/workflows/, unless a file with the same path and contents already stands on another branch of the repository.",
       "enforced_by": "git pushes to https://github.com/ahrav/kestrike with the token that gh holds, through the credential helper gh auth git-credential, and tsw's home holds no SSH key; the survey read this push path once, and no probe reads it again. That token lacks the OAuth scope workflow, and GitHub refuses a push that creates or changes a workflow file from a token without it, except a file whose path and contents already stand on another branch of the repository. The token's scope admin:public_key could register an account SSH key, and its scope repo lets the login, an admin of the repository, register a deploy key with write access; no OAuth scope limits a push over either key, and trusted_base lists both routes and the same-contents exception with the token's reach",
       "probe": {
-        "identity": "python3 -I chaos/harness/reach.py identity",
-        "command": "python3 -I chaos/harness/reach.py token-scope workflow",
+        "identity": "bash scripts/tool.sh chaos-reach-probe identity",
+        "command": "bash scripts/tool.sh chaos-reach-probe token-scope workflow",
         "expect": "lacks the scope workflow"
       }
     },
     {
       "id": "ks-run-keeps-earlier-runs",
       "text": "The harness refuses a run id whose run directory or receipt directory exists, so no run writes over an earlier run's evidence or receipts.",
-      "enforced_by": "chaos/harness/run_scenario.py looks for chaos/runs/<run-id> and chaos/receipts/<run-id> before it creates anything, also in its dry-run form, refuses the run id with exit 2 when either exists, and creates both with exist_ok false. The probe names the receipt directory fences, which holds the credential fences' probe receipts",
+      "enforced_by": "the harness, the tool chaos-run-scenario, looks for chaos/runs/<run-id> and chaos/receipts/<run-id> before it creates anything, also in its dry-run form, refuses the run id with exit 2 when either exists, and creates each exclusively. The probe names the receipt directory fences, which holds the credential fences' probe receipts",
       "probe": {
-        "identity": "python3 chaos/harness/reach.py identity",
-        "command": "python3 chaos/harness/run_scenario.py ks-upload-no-fault fences --dry-run",
+        "identity": "bash scripts/tool.sh chaos-reach-probe identity",
+        "command": "bash scripts/tool.sh chaos-run-scenario ks-upload-no-fault fences --dry-run",
         "expect": "names an earlier run"
       }
     }
@@ -65,7 +65,7 @@
         }
       },
       "kind": "history",
-      "judge": "chaos/judges/core/invariant.py ks-get-not-older-than-collected",
+      "judge": "chaos-judge-invariant ks-get-not-older-than-collected",
       "oracle": "The cluster checker of the simulation harness (crates/kestrike/src/net/world_tests/cluster.rs, a cfg(test) tree), which records each upload a client collected and each removal it observed and judges every GET's version against that record, apart from the cache's own code.",
       "witness": {
         "check": "a valid run of ks-cluster-link-faults whose covered passes of cluster-broad reached hits and invalidated, each counted on its own, so the counts show neither the key nor the order of a read and a removal",
@@ -91,7 +91,7 @@
         }
       },
       "kind": "state",
-      "judge": "chaos/judges/core/invariant.py ks-bound-record-passes-its-checks",
+      "judge": "chaos-judge-invariant ks-bound-record-passes-its-checks",
       "oracle": "The stopped-boundary and teardown observer of the simulation harness (crates/kestrike/src/net/observe.rs, a cfg(test) module). It reads each bound slot's record from the simulated device's raw media itself, outside the cache's serving path. The record's expected session, version and allocation come from the storage's own slot facts and index bindings, read through test-only lenses, and its key from the record's own framing. It checks the header with the cache's verify_header of crates/kestrike/src/storage/record/header.rs, which the serving read shares, and each chunk with the test-only VerifiedHeader::verify_chunk of the same file, which compares the chunk against the header's CRC table with the cache's Crc32c and record layout; trusted_base lists the slot facts, the bindings and the verifier as shared with the code under test. The control corrupted changes one payload byte, so it shows only that the chunk check rejects that corruption, and it credits this row only when caught_rules records the row's rule. A verifier that accepted it would leave the changed payload to the registry comparison, which rejects it under \"a bound slot's bytes match no registered content\": the sweep keeps that as a violation suspect, with no missed control and no alarm, and the control run has no caught run under the row's rule. A verifier defect of another kind, or one in the header check, would pass both.",
       "witness": {
         "check": "a valid run of each scenario: at least the witness minimum of passes of each of its profiles, and a pass ends only after its stopped boundaries and its teardown passed the observer's checks of every bound slot's record",
@@ -117,7 +117,7 @@
         }
       },
       "kind": "history",
-      "judge": "chaos/judges/core/invariant.py ks-no-fill-admitted-after-close",
+      "judge": "chaos-judge-invariant ks-no-fill-admitted-after-close",
       "oracle": "The closed owner's check of the scripted history k9-placement-across-close, in the simulation harness (crates/kestrike/src/net/world_tests/histories/keyops.rs, a cfg(test) tree). After the owner's close it places the fill promised before the close and asks for its shard hold, and it fails the run through the rule text when the closed cache grants the placement and then the shard hold, or refuses either Closed and keeps an additional-key claim, apart from the cache's own admission code.",
       "witness": {
         "check": "a run of a scenario whose history declares this violation: the history reaches the defect of #298 with no plant, so a live run of the unfixed cache is broken through the row's rule",
@@ -143,7 +143,7 @@
         }
       },
       "kind": "threshold",
-      "judge": "chaos/judges/reach/reach.py ks-required-events-reached",
+      "judge": "chaos-judge-reach ks-required-events-reached",
       "threshold": {
         "min_covered_passes": 64,
         "min_reaching_passes": 1,
@@ -173,7 +173,7 @@
         }
       },
       "kind": "threshold",
-      "judge": "chaos/judges/ordering/figure.py ks-ordering-controls-caught",
+      "judge": "chaos-judge-figure ks-ordering-controls-caught",
       "threshold": {
         "measured": "the status document of one sweep of ks-ordering-figure: for each of cluster-order-1, cluster-order-2 and cluster-order-3, its runs, caught, missed, the runs counted under uncredited \"unsuccessful: the control's plant took no effect\" and the runs counted under its other uncredited endings, such as \"inconclusive: limit same_time\"",
         "min_runs_per_control": 1000,
@@ -230,7 +230,7 @@
         "the sweep is killed or receives SIGINT or SIGTERM"
       ],
       "deadline_s": 3600,
-      "judge": "chaos/judges/core/validity.py ks-upload-no-fault",
+      "judge": "chaos-judge-validity ks-upload-no-fault",
       "invariants": [
         "ks-bound-record-passes-its-checks"
       ],
@@ -272,7 +272,7 @@
         "the sweep is killed or receives SIGINT or SIGTERM"
       ],
       "deadline_s": 3600,
-      "judge": "chaos/judges/core/validity.py ks-cluster-link-faults",
+      "judge": "chaos-judge-validity ks-cluster-link-faults",
       "invariants": [
         "ks-get-not-older-than-collected",
         "ks-bound-record-passes-its-checks"
@@ -308,7 +308,7 @@
         "the sweep is killed or receives SIGINT or SIGTERM"
       ],
       "deadline_s": 3600,
-      "judge": "chaos/judges/core/validity.py ks-escape-2075",
+      "judge": "chaos-judge-validity ks-escape-2075",
       "invariants": [
         "ks-no-fill-admitted-after-close"
       ],
@@ -348,7 +348,7 @@
         "the sweep is killed or receives SIGINT or SIGTERM"
       ],
       "deadline_s": 3600,
-      "judge": "chaos/judges/reach/validity.py ks-reach-required-events",
+      "judge": "chaos-judge-reach-validity ks-reach-required-events",
       "invariants": [
         "ks-required-events-reached"
       ],
@@ -387,7 +387,7 @@
         "the sweep is killed or receives SIGINT or SIGTERM"
       ],
       "deadline_s": 3600,
-      "judge": "chaos/judges/ordering/validity.py ks-ordering-figure",
+      "judge": "chaos-judge-ordering-validity ks-ordering-figure",
       "invariants": [
         "ks-ordering-controls-caught"
       ],

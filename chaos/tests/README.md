@@ -1,32 +1,14 @@
-# Judge tests and recorded runs
+# Recorded runs of the judges' fixtures
 
-`test_judges.py` judges the recorded runs under `runs/`, apart from `fixture-reach-live`, and the
-cases it builds from them, and checks the harness against a fake `campaign` binary and the
-interface of `chaos/judges/core/common.py`:
+This directory holds recorded runs under `runs/`, their receipts under `receipts/` and the
+fixtures' own ledger, `ledger.json`. The runs were made with the Python harness and judged
+with the Python judges that stood under `chaos/harness/` and `chaos/judges/` until the chaos
+tools moved to `crates/kestrike-tools`; each `run.json` and each receipt names those files and
+their digests, and stays as the record of those runs. The Python self-tests that judged these
+runs left with those judges, and the unit cases under `crates/kestrike-tools/src/chaos_judges/`
+hold their rules.
 
-```sh
-python3 chaos/tests/test_judges.py
-```
-
-It starts no sweep, needs only `python3`, and runs in no CI suite. A case it builds is a copy of
-a recorded run in a temporary directory, with one record edited the way one falsifier of the
-verdict mapping describes: an absent or incomplete run record, a recorded sweep exit 1, 2, 3 or 4
-beside a clean status document, an empty or unreadable status document, a profile with no
-replay, a `panic` suspect key, a declared-failure history with no caught run, a minimum unmet, a
-violation suspect under the row's rule with and without the finding of `campaign confirm`, a
-violation under another rule, a finding of another run, a break on a run with a totals flag or
-another build, a control whose defect is only its label, has no replay or has a run a kill
-ended, control totals that disagree with the control entries, a control marker that is no
-boolean, counts no sweep writes, a missed run beside totals that carry no flag, a suspect total
-unlike the sum of its keys, a run counted as a pass and as caught, a listed suspect the status
-does not count, under `other` too, a sweep command line without its archive or its root, and a
-receipt path outside `chaos/receipts/`. No real sweep has produced a `violation` suspect, so
-that case is built from the supervisor's record format.
-
-`test_ordering.py` does the same for the ordering family, `chaos/judges/ordering/`, with the
-runs named `fixture-ordering-*`, and `test_judges.py` runs its tests with its own.
-
-`ledger.json` here is the test's own ledger. It holds the scenario `ks-h1-get-stale-declared`,
+`ledger.json` here is the fixtures' own ledger. It holds the scenario `ks-h1-get-stale-declared`,
 one sweep of the scripted history `h1-get-stale`, and the history invariant
 `ks-qualified-get-reads-visible-bytes` of the rule that history declares,
 `a qualified GET missed the visible version's exact bytes`, obligation 2. The judges read it in
@@ -53,13 +35,11 @@ which a group other than an earlier sweep's worker group lists a process, and it
 process under the root at the run's end, so the harness and its caller run outside the root and
 no other command uses the root during the run.
 
-Two limits of the harness that no case covers:
+Two limits of the harness that recorded these runs:
 
 - After a stop (the deadline, SIGTERM, SIGINT or SIGHUP) the harness sends SIGTERM to the
   `campaign` command alone, and SIGKILL to its process group only when the command is still
-  running `STOP_WAIT_S` later, which
-  `test_a_command_that_outlives_a_signal_is_killed_with_its_process_group_stop_wait_later`
-  covers. A process of the command's group that outlives a command that exited on SIGTERM gets no
+  running `STOP_WAIT_S` later. A process of the command's group that outlives a command that exited on SIGTERM gets no
   signal from the harness. A worker or an attempt is killed through its cgroup, a process left in
   another group under the root is counted in `left_a_process` and refuses the next start on that
   root, and the run is incomplete either way.
@@ -97,52 +77,16 @@ receipt names the digests of the two ledger rows it judged, of every file of
 `chaos/judges/core/`, of the harness files and of each evidence file.
 
 The runs were recorded on 2026-11-24 from 09:21 to 09:34 UTC with the harness whose digests
-each `run.json` names. Whoever changes a ledger row a run was judged
-against, a judge file or the harness records the affected runs again in the same change.
-`test_each_recorded_run_keeps_receipts_that_name_the_rows_judges_and_harness_of_the_tree`
-fails until then: it compares each `run.json` and each kept receipt with the rows of the
-ledger the run used, the files of `chaos/judges/core/` and `chaos/harness/`, and the run's
-evidence files.
+each `run.json` names.
 
 ## The reach run
 
-`test_reach.py` judges the recorded run `runs/fixture-reach-live` with the two judges of
-`chaos/judges/reach/` and builds its other cases from it in a temporary directory:
-
-```sh
-python3 chaos/tests/test_reach.py
-```
-
-It holds the seven verdict cases of the reach judge (held; broken by `unreached` and by
-`no_pass`; incomplete under the 64-pass floor and on a recorded exit 4 of a changed archive;
-invalid on `alarm`; the control, whose table requires `invalidated` of `cluster-pressure`), the
-falsifiers of the judges' other branches, and checks against the files the judges stand for. Each
-falsifier's edit keeps the per-profile counts the judges read (runs, pass, caught, covered,
-reached) and the profile's member of the status's derived `reach` map as a sweep could print
-them, apart from the one the case is about; the root totals and the histories aggregates keep
-their recorded values. For each receipt a judge writes on a run that has a run record, the test
-calls `receipt_accepted` of `chaos/harness/run_scenario.py` with the binding the harness builds
-for that judgement, and fails when the harness would drop the receipt. The harness keeps a broken
-receipt only when its detail holds the row's `control.expect`, so that field of
-`ks-required-events-reached` is the row's property text. The checks: the scope sentence is the
-line of `chaos/project.yaml`, `chaos/READINESS.md` prints it, every
-committed reach receipt ends with it, a second load of `shared.py` keeps one scope sentence, the
-required-event table's rows, excused pairs and `REQUIRED_PASSES` and the coverage counters with
-their declared length are those of `crates/campaign-supervisor/src/campaign/seeds/required.rs`
-and `crates/campaign-supervisor/src/protocol/summary.rs`, and the count relations of
-`counts_agree`, their 32-bit and 64-bit widths and the missed suspect classes are those of
-`crates/campaign-supervisor/src/campaign/seeds.rs`, the gate of `required.rs` is armed at
-`REQUIRED_PASSES` covered passes and reads a counter absent from `reached` as unreached, as the
-judge does, the `no_pass` floor that `chaos/project.yaml` prints and the judges hold is
-`NO_PASS_RUNS` of `seeds.rs`, and the receipts of the committed witness `reach-live-1125b` and control
-`reach-control-1125b`, read by run id, are held and broken on the planted pair. It starts no sweep and runs
-in no CI suite.
-`test_judges.py` runs it in a process of its own, started as `python3 -I`. The pre-push hook runs `test_judges.py` on a
-push that changes a path at or under `chaos/harness/`, `chaos/judges/`, `chaos/tests/`,
-`chaos/tools/` or `chaos/receipts/`, or `chaos/ledger.json`, `chaos/project.yaml` or
-`chaos/approval-policy.md`, and on a push that changes `controls.rs`, `required.rs`, `seeds.rs` or
-`summary.rs` under `crates/campaign-supervisor/src/`. In a clone without the hook, run
-`test_judges.py` by hand after such a change, as `AGENTS.md` says.
+`runs/fixture-reach-live` is the reach family's recorded run. The Python self-test that
+judged it with the two reach judges and held their copies of the supervisor's tables left with
+those judges; the cases of `crates/kestrike-tools/src/chaos_judges/reach/shared_tests.rs` hold
+the copies to `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
+`crates/campaign-supervisor/src/protocol/summary.rs` and
+`crates/campaign-supervisor/src/campaign/seeds.rs`.
 
 `runs/fixture-reach-live` is one harness invocation on the worker of the session of 25 November
 2026 (an r8gb.8xlarge share of a Graviton4, 32 vCPUs, another instance than the worker of the
@@ -170,8 +114,8 @@ at commit `5755aacea`.
 
 ## The ordering family's recorded runs
 
-`ledger.json` also holds a copy of the contract's row `ks-ordering-controls-caught`, which
-`test_ordering.py` holds equal to it, and two scenarios that differ from the contract's
+`ledger.json` also holds a copy of the contract's row `ks-ordering-controls-caught` and two
+scenarios that differ from the contract's
 `ks-ordering-figure` in their id, judge command, text, load settings and `restoration` text:
 `ks-ordering-figure-short`, `--for 120`, and `ks-ordering-figure-few`, one worker in batches of
 1 s for 2 s. Both keep the `restoration` sentence their fixtures were recorded against, which the
@@ -236,8 +180,7 @@ its runs. Each sweep took 601 s.
 The first two fixtures took about 125 s of wall clock each and the third 5 s. The control `U` is
 a change to the worker's build, which the worker lists under no profile name, so
 `cluster-order-1-premise-unmet` is the run's label alone. A run whose status names another
-campaign than its `run.json` cannot come from the harness, so `test_ordering.py` builds that
-case from `fixture-ordering-live`.
+campaign than its `run.json` cannot come from the harness, so no recorded run holds that case.
 
 ## The recorded miss
 

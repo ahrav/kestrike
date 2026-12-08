@@ -622,6 +622,7 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
                     | Check::Suite
                     | Check::TlaCheck
                     | Check::Replay
+                    | Check::Judges
                     | Check::Links
                     | Check::LinksSelfTest
             ),
@@ -629,6 +630,11 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
             row.check
         );
     }
+    let line = unrunnable(Check::Judges, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the chaos judges' cases run on Linux alone, so this host runs none of them"
+    );
     let line = unrunnable(Check::HostStop, false).expect("the row is skipped off Linux");
     assert!(line.contains("run on Linux alone"), "{line}");
     assert!(line.contains("the workspace job runs them"), "{line}");
@@ -3294,6 +3300,7 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 | Check::Suite
                 | Check::LinksSelfTest
                 | Check::TlaCheck
+                | Check::Judges
         );
         assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
         assert!(!placed(row.check, false), "{:?}", row.check);

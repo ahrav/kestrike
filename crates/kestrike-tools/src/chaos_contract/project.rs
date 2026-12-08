@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
 use crate::chaos_contract::reads::{Refusal, read_text, resolved};
+use crate::chaos_contract::tools::{directory, library};
 use crate::chaos_contract::values::{
     Rows, as_dict, as_list, get, inside, is_string, number, one_of, text, under,
 };
@@ -126,7 +127,15 @@ impl Checker {
                 continue;
             }
             let script = str_3_9(judge).split().swap_remove(0);
-            if inside(&Value::String(script.clone())) && !under(&script, &frozen) {
+            if let Some(library) = library(&script) {
+                if !under(&directory(library), &frozen) {
+                    let detail = text!(
+                        script,
+                        " is outside frozen_paths, so a campaign could edit its own judge"
+                    );
+                    self.add(Some(ident), "judge-not-frozen", detail);
+                }
+            } else if inside(&Value::String(script.clone())) && !under(&script, &frozen) {
                 let detail = text!(
                     script,
                     " is outside frozen_paths, so a campaign could edit its own judge"

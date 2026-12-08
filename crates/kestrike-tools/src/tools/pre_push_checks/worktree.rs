@@ -705,6 +705,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::Replay => {
             Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
         }
+        Check::Judges => {
+            Some("the chaos judges' cases run on Linux alone, so this host runs none of them")
+        }
         Check::Links => Some("the links check runs on Linux alone, so this host does not run it"),
         Check::LinksSelfTest => Some(
             "the links check's cases run on Linux alone, so this host runs none of them; the workspace job runs them with every case of the crate once its workflow is enabled, and no CI job runs them until then",
