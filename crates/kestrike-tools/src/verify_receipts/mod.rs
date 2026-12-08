@@ -4,23 +4,42 @@
 //! before submitting those inputs.
 
 mod arguments;
+mod completion;
+mod contract;
+mod controls;
 mod entry;
 mod evidence;
 mod fault;
 mod gate;
 mod items;
 mod policy;
+mod ratchet;
+mod records;
+mod register;
 mod report;
 mod results;
+mod rows;
 mod shapes;
 mod shared;
 mod values;
 mod views;
 mod workspace;
 
+pub use contract::{
+    Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
+    names_record,
+};
+pub use controls::{control_gaps, control_runs};
 pub use entry::run;
 pub use fault::Fault;
 pub use items::{Item, Items, Kind};
+pub use ratchet::ratchet_judgment;
+pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
+pub use report::Refusal;
+pub use rows::{
+    Target, cause_gaps, cited_sources, covered_ids, disagreement_gaps, exclusion_gaps,
+    regression_target, repeats, repo_file, repo_relative, site_gaps, tally_gaps,
+};
 pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
 pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
@@ -29,6 +48,11 @@ pub use shared::{
 pub use views::{Views, rust_views};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 
+#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
+mod controls_tests;
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
@@ -40,7 +64,13 @@ mod items_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
+mod ratchet_tests;
+#[cfg(test)]
 mod recorded_tests;
+#[cfg(test)]
+mod register_tests;
+#[cfg(test)]
+mod rows_tests;
 #[cfg(test)]
 mod shapes_tests;
 #[cfg(test)]
