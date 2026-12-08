@@ -297,7 +297,9 @@ const EIGHT: [&str; 8] = [
     "burst", "gate", "grace", "lookup", "reclaim", "register", "settle", "watchdog",
 ];
 
-const MODEL_WITNESSES: [&str; 5] = ["grace", "lookup", "reclaim", "register", "report"];
+const MODEL_WITNESSES: [&str; 7] = [
+    "extent", "grace", "lookup", "pool", "reclaim", "register", "report",
+];
 
 const SEVEN: [&str; 7] = [
     "episode",
