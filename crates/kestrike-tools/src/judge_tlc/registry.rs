@@ -175,9 +175,7 @@ fn retried(open: impl Fn() -> io::Result<OwnedFd>) -> io::Result<OwnedFd> {
 fn bounded(file: &File, bound: u64, expected: u64) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     let room = usize::try_from(expected.min(bound).saturating_add(1)).unwrap_or(usize::MAX);
-    bytes
-        .try_reserve_exact(room)
-        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    let _ = bytes.try_reserve_exact(room);
     file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= bound).then_some(bytes))
 }
@@ -396,9 +394,9 @@ fn listed(folder: &Path) -> io::Result<Vec<OsString>> {
 /// `model_digests` reads each file [`model_files`] lists, in that order, once, and returns a [`Model`]
 /// for each file with its name, SHA-256 digest and bytes. When `tla` opens as a directory,
 /// `model_digests` keeps its descriptor for the listing and the file reads, so the names and the bytes
-/// come from one folder. The listing reads `/proc/self/fd/<fd>`, where `<fd>` is that descriptor; on a
-/// host without `/proc` the status of that path fails, and `model_digests` reports `a committed model is
-/// unreadable: [Errno 2] No such file or directory: '/proc/self/fd/<fd>'`.
+/// come from one folder. The listing reads `/proc/thread-self/fd/<fd>`, where `<fd>` is that descriptor;
+/// on a host without `/proc` the status of that path fails, and `model_digests` reports `a committed
+/// model is unreadable: [Errno 2] No such file or directory: '/proc/thread-self/fd/<fd>'`.
 ///
 /// # Errors
 ///
@@ -408,6 +406,9 @@ fn listed(folder: &Path) -> io::Result<Vec<OsString>> {
 /// `ENOTDIR`, `EBADF` or `ELOOP`, or finds no directory, the words are that error, or `ENOTDIR`,
 /// written for `<top>/tla/check.py`, the one file the listing then holds. A listing its permissions deny
 /// leaves `tla/check.py` alone to read; another error of the lookup or the listing names `<top>/tla`.
+/// Each file opens on the descriptor of `tla`, so where `<top>` is within the system's limit of 4,095
+/// bytes and `<top>/tla/<name>` passes it, `model_digests` reads the file, or reports `[Errno 2]` for a
+/// missing `tla`.
 pub fn model_digests(top: &Path) -> Result<Vec<Model>, Error> {
     digests(top, READ_BOUND)
 }
@@ -454,12 +455,12 @@ fn runner_alone(top: &Path, errno: Option<i32>) -> Error {
 }
 
 /// `held_models` lists the folder `models` holds and reads each model through that descriptor. The
-/// listing opens `/proc/self/fd/<fd>`. If the metadata lookup of that path fails, `held_models` returns
-/// an error that names it; a listing its permissions deny gives `tla/check.py` alone.
+/// listing opens `/proc/thread-self/fd/<fd>`. If the metadata lookup of that path fails, `held_models`
+/// returns an error that names it; a listing its permissions deny gives `tla/check.py` alone.
 fn held_models(top: &Path, models: &File, bound: u64) -> Result<Vec<Model>, Error> {
     let unreadable =
         |words: String| tool_failure(format!("a committed model is unreadable: {words}"));
-    let listing = PathBuf::from(format!("/proc/self/fd/{}", models.as_raw_fd()));
+    let listing = PathBuf::from(format!("/proc/thread-self/fd/{}", models.as_raw_fd()));
     fs::metadata(&listing)
         .map_err(|error| unreadable(SystemError::of(&error, &[&listing]).to_string()))?;
     let names = listed(&listing).map_err(|error| {
@@ -516,8 +517,8 @@ pub fn section<'r>(registry: &'r Object, name: &str, kind: Kind) -> Result<&'r V
 ///
 /// `entry` returns the runner's errors in these classes: a refusal as [`Error::Value`], a failed open or
 /// read of the base as [`Error::Os`] with the text `[Errno N] <text>: '<path>'`, a case of another shape
-/// as [`Error::Type`], and an outcome with no exit status or a setting's name or a nonempty invariant
-/// outside `[A-Za-z_][A-Za-z0-9_]*` as [`Error::Runtime`]. It reads the base by its path, once: `source`
+/// as [`Error::Type`], and a setting's name or a nonempty invariant outside `[A-Za-z_][A-Za-z0-9_]*` as
+/// [`Error::Runtime`]. It reads the base by its path, once: `source`
 /// starts a relative base and an absolute base replaces it, and the read follows a link, takes the
 /// whole file and waits at the open of a FIFO.
 pub fn entry(case: &Case, source: &Path, distinct: Option<Integer>) -> Result<Object, Error> {

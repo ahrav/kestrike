@@ -22,7 +22,6 @@ use super::{
     Kind, NESTING_BOUND, READ_BOUND, REGISTRY, bounded, check_entries, digests, entry, held_models,
     model_digests, model_files, opened_top, read_bounded, read_json, registry, runner, section,
 };
-use crate::genmc::case::tests::in_time;
 use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
@@ -321,16 +320,20 @@ fn case_list(changes: &[Value]) -> Vec<Case> {
         }
     }
     let cases: Vec<Case> = cases.iter().map(case_of).collect();
-    for case in &cases {
-        assert_eq!(
-            Path::new(&case.base).components().count(),
-            1,
-            "{:?}",
-            case.base
-        );
-        below(Path::new(""), &case.base);
-    }
+    cases.iter().for_each(plain_base);
     cases
+}
+
+/// `plain_base` requires `case.base` to name a single path component relative to the row's source
+/// folder.
+fn plain_base(case: &Case) {
+    assert_eq!(
+        Path::new(&case.base).components().count(),
+        1,
+        "{:?}",
+        case.base
+    );
+    below(Path::new(""), &case.base);
 }
 
 /// `source` writes the head's four `.cfg` texts into `folder` with each change applied: a file's text
@@ -501,6 +504,7 @@ fn call(row: &Object, scratch: &Path, top: &Path) -> Result<Value, Error> {
                 case_list(edits).into_iter().find(|case| case.name == name)
             }
             .expect("the row's case stands");
+            plain_base(&case);
             let distinct = arguments.get("distinct").map(|count| match count {
                 Value::Integer(count) => count.clone(),
                 other => panic!("{} is no count", json::line(other)),
@@ -916,6 +920,23 @@ fn a_read_stops_one_byte_past_its_bound() {
     );
 }
 
+/// A status of `u64::MAX - 1` bytes asks a reservation of `usize::MAX` bytes, which fails, and `bounded`
+/// returns the file's ten bytes.
+#[test]
+fn a_read_goes_on_where_the_reservation_fails() {
+    let scratch = Scratch::new("judge-tlc");
+    let mut item = Object::new();
+    item.insert("path", text("long"));
+    item.insert("text", text("0123456789"));
+    build(&scratch.0, &[Value::Object(item)]);
+    let long = File::open(scratch.0.join("long")).expect("the file opens");
+    assert!(Vec::<u8>::new().try_reserve_exact(usize::MAX).is_err());
+    assert_eq!(
+        bounded(&long, u64::MAX - 1, u64::MAX - 1).expect("the file reads"),
+        Some(b"0123456789".to_vec())
+    );
+}
+
 /// The script reads 256 and 257 levels of nested arrays and refuses 994; `read_json` reads 256 levels
 /// and refuses 257 and 994. `read_json` accepts objects nested 256 levels deep and refuses those nested
 /// 257 levels deep.
@@ -963,6 +984,25 @@ fn a_read_refuses_json_nested_past_the_module_s_bound() {
     }
 }
 
+/// `timed` returns the result of `read`, run on its own thread, where the call took under ten seconds.
+/// The wait for the thread ends at sixty seconds, so a read that never returns fails the case.
+fn timed<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let found = read();
+        sender.send((found, start.elapsed()))
+    });
+    let (found, took) = receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the read returns within sixty seconds");
+    assert!(
+        took < std::time::Duration::from_secs(10),
+        "the read took {took:?}"
+    );
+    found
+}
+
 fn fifo(path: &Path) {
     let made = std::process::Command::new("/usr/bin/mkfifo")
         .args(["-m", "600"])
@@ -975,8 +1015,6 @@ fn fifo(path: &Path) {
     assert!(made.success(), "{}", path.display());
 }
 
-/// `read_json` and `model_digests` each reject a writerless FIFO at the path they read as `no regular
-/// file`, within the ten seconds `in_time` allows, a bound that an open waiting for a writer passes.
 #[test]
 fn a_fifo_with_no_writer_is_refused_as_no_regular_file() {
     let scratch = Scratch::new("judge-tlc");
@@ -990,12 +1028,10 @@ fn a_fifo_with_no_writer_is_refused_as_no_regular_file() {
     fifo(&scratch.0.join(REGISTRY));
     fifo(&scratch.0.join("tla/A.tla"));
     let top = scratch.0.clone();
-    let (registry_read, models_read) = in_time(move || {
-        (
-            outcome(read_json(&top, Path::new(REGISTRY)).map(|_| Value::Null)),
-            outcome(model_digests(&top).map(|_| Value::Null)),
-        )
-    });
+    let registry_read =
+        timed(move || outcome(read_json(&top, Path::new(REGISTRY)).map(|_| Value::Null)));
+    let top = scratch.0.clone();
+    let models_read = timed(move || outcome(model_digests(&top).map(|_| Value::Null)));
     assert_eq!(
         (registry_read, models_read),
         (
@@ -1033,8 +1069,13 @@ fn a_link_at_tla_is_refused_before_its_target_is_read() {
             Value::Object(link),
         ],
     );
-    let followed = fs::metadata(scratch.0.join("top/tla")).expect_err("the target is too long");
-    assert_eq!(followed.raw_os_error(), Some(libc::ENAMETOOLONG));
+    let followed = fs::metadata(scratch.0.join("top/tla"))
+        .expect_err("the case needs a scratch file system whose name limit is under 300 bytes");
+    assert_eq!(
+        followed.raw_os_error(),
+        Some(libc::ENAMETOOLONG),
+        "the case needs a scratch file system whose name limit is under 300 bytes"
+    );
     assert_eq!(
         outcome(model_digests(&scratch.0.join("top")).map(|_| Value::Null)),
         refusal("a committed model is unreadable: tla is a symbolic link".to_owned())
@@ -1111,9 +1152,11 @@ fn the_runner_s_errors_keep_their_classes() {
 
 #[test]
 fn a_failed_read_names_no_path_and_an_empty_top_is_the_working_directory() {
+    // The case holds on a host where address 0 lies in no mapping of the process.
     assert_eq!(
         outcome(read_json(Path::new("/proc/self"), Path::new("mem")).map(|(value, _)| value)),
-        refusal("unreadable /proc/self/mem: [Errno 5] Input/output error".to_owned())
+        refusal("unreadable /proc/self/mem: [Errno 5] Input/output error".to_owned()),
+        "the case needs a host whose read of /proc/self/mem at offset 0 fails with EIO"
     );
     let here = opened_top(Path::new("")).expect("the working directory opens");
     let dot = opened_top(Path::new(".")).expect("the working directory opens");
