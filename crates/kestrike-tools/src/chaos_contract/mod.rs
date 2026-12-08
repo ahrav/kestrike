@@ -2,6 +2,8 @@
 //! check with no verdict.
 
 pub mod checker;
+pub mod entry;
+pub mod freeze;
 pub mod ledger;
 pub mod project;
 pub mod reads;
@@ -13,6 +15,7 @@ pub mod status;
 pub mod values;
 
 pub use checker::{Arguments, Checker};
+pub use entry::{run, validate};
 pub use project::{PROJECT_LISTS, cell, claim, yaml_list};
 pub use reads::{EVIDENCE_BOUND, Files, LEDGER_BOUND, Refusal, git, load, read_text};
 pub use run::{Clock, Run, system_clock};
