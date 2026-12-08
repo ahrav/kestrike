@@ -11,6 +11,7 @@ pub mod forms;
 mod gate;
 mod grace;
 mod lookup;
+mod loss;
 mod projection;
 mod reclaim;
 mod register;
@@ -21,6 +22,7 @@ mod settings;
 mod settle;
 #[cfg_attr(not(test), expect(dead_code))]
 mod suffix;
+pub mod tenure;
 mod watchdog;
 
 #[cfg(test)]
