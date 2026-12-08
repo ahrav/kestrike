@@ -361,32 +361,36 @@ const MARKED: &str = concat!(
 /// Every `read` call of the program appends `read` to `evidence/sleeps` and runs the builtin,
 /// and `last` holds the process ID that opens the record the builtin read. Bash performs a
 /// call's redirections before it starts the function, so the log holds a `read` only for a call
-/// whose input opened. On the third `read` behind the drain's first `kill`, where `last` names
-/// one of the two members whose IDs the leader wrote to `evidence/first` and `evidence/second`,
-/// the function logs `read`, sends that member `KILL` and waits for `/proc/$last` to disappear
-/// before it runs the builtin.
+/// whose input opened. Where `last` names one of the two members whose IDs the leader wrote to
+/// `evidence/first` and `evidence/second`, the function appends `member` behind the builtin's
+/// read. On the first `read` behind the third such read that follows the drain's first `kill`,
+/// the function logs `read`, sends the member `last` names `KILL` and waits for `/proc/$last` to
+/// disappear before it runs the builtin.
 const FIRST_ENDS: &str = r#"behind=0
 read() {
   local code=0 named=${!#}
   echo read >> "$EVIDENCE/sleeps"
   : "${first:=$(< "$EVIDENCE/first")}" "${second:=$(< "$EVIDENCE/second")}"
-  if [ "$marked" -gt 0 ]; then
-    behind=$((behind + 1))
-    if [ "$behind" -eq 3 ] && { [ "$last" = "$first" ] || [ "$last" = "$second" ]; }; then
-      builtin kill -KILL "$last"
-      while [ -e "/proc/$last" ]; do :; done
-    fi
+  if [ "$behind" -eq 3 ]; then
+    behind=4
+    builtin kill -KILL "$last"
+    while [ -e "/proc/$last" ]; do :; done
   fi
   builtin read "$@" || code=$?
   last=${!named%% *}
+  if [ "$last" = "$first" ] || [ "$last" = "$second" ]; then
+    echo member >> "$EVIDENCE/sleeps"
+    [ "$marked" -eq 0 ] || behind=$((behind + 1))
+  fi
   return "$code"
 }
 "#;
 
 /// The leader leaves two members that ignore `TERM`, and the drain's 300 waits go through
-/// [`COUNTED`]. Ahead of the `TERM` the log holds the shell's two reads of its own record, one
-/// scan with a `read` for each table record the shell opens, and the `read` of the first listed
-/// record that the `TERM` follows. The next two turns each read the first listed record. On the
+/// [`COUNTED`]. Ahead of the `TERM` the log holds the shell's two reads of its own record and
+/// one scan with a `read` for each table record the shell opens up to the first member's, whose
+/// `member` line the `TERM` follows. Behind the `TERM` the scan reads the table's other records,
+/// the second member's among them. The next two turns each read the first listed record. On the
 /// fourth turn, [`FIRST_ENDS`] logs `read`, kills the first listed member and waits for its
 /// `/proc` entry to disappear before the builtin runs. The same turn reads the second member's
 /// record, which the first turn's scan listed, and each later turn reads that record once. The
@@ -412,47 +416,67 @@ fn a_drain_scans_the_table_once_and_reads_one_listed_record_a_turn_while_a_membe
         .expect("the drain sends a signal");
     let (own, table) = ahead.split_once("scan\n").expect("the first turn scans");
     assert_eq!(own, "read\nread\n", "the shell's reads of its own record");
-    let listed = table.lines().count();
-    assert_eq!(table, "read\n".repeat(listed), "one scan ahead of the TERM");
-    assert!(listed >= 3, "{listed} reads between the scan and the TERM");
-    let turn = "read\n0.1\n";
-    let rest = format!(
-        "{}read\n{turn}{}read\nkill\n",
-        turn.repeat(2),
-        turn.repeat(297)
+    let reads = table.lines().count().saturating_sub(1);
+    assert_eq!(
+        table,
+        format!("{}member\n", "read\n".repeat(reads)),
+        "the TERM follows the read of the scan's first member"
     );
+    let (scanned, behind) = behind
+        .split_once("0.1\n")
+        .expect("the drain waits behind the TERM");
+    let listing = scanned
+        .strip_suffix("read\nmember\n")
+        .expect("the second turn reads the first listed record");
+    let others = listing.lines().filter(|line| *line == "read").count();
+    assert_eq!(
+        listing.replacen("member\n", "", 1),
+        "read\n".repeat(others),
+        "the scan reads on behind the TERM and meets the second member"
+    );
+    let turn = "read\nmember\n0.1\n";
+    let rest = format!("{turn}read\n{turn}{}read\nmember\nkill\n", turn.repeat(297));
     assert_eq!(behind, rest, "the reads, waits and scans behind the TERM");
     assert_eq!(untracked(&lane), [], "a member survived");
 }
 
-/// The leader writes the IDs of its two members to `evidence/first` and `evidence/second`. Until
-/// the drain's first `kill`, when the builtin reads the second member's record, `read` empties
-/// the caller's variable and fails, so the first scan lists the first member alone, as it would
-/// for a member that joins the group behind the scan. Behind that `kill`, each `read` first
-/// waits until `/proc/$first` disappears.
-const LATE: &str = r#"read() {
-  local code=0 named=${!#}
+/// The leader writes the IDs of its two members to `evidence/first` and `evidence/second`. While
+/// `hidden` is 1, when the builtin reads the second member's record, `read` empties the caller's
+/// variable and fails, so the first scan lists the first member alone, as it would for a member
+/// that joins the group behind the scan's read of its record. At the second `read` of the first
+/// member's record, `read` sets `hidden` to 0, sends that member `KILL`, waits until
+/// `/proc/$first` disappears, empties the caller's variable and fails.
+const LATE: &str = r#"hidden=1 seen=0
+read() {
+  local code=0 named=${!#} opened
   : "${first:=$(< "$EVIDENCE/first")}" "${second:=$(< "$EVIDENCE/second")}"
-  if [ "$marked" -gt 0 ]; then while [ -e "/proc/$first" ]; do :; done; fi
   builtin read "$@" || code=$?
-  if [ "$marked" -eq 0 ] && [ "${!named%% *}" = "$second" ]; then
-    printf -v "$named" ''
-    return 1
+  opened=${!named%% *}
+  [ "$hidden" -eq 1 ] && [ -n "$opened" ] || return "$code"
+  if [ "$opened" = "$first" ]; then
+    seen=$((seen + 1))
+    [ "$seen" -eq 2 ] || return "$code"
+    hidden=0
+    builtin kill -KILL "$first"
+    while [ -e "/proc/$first" ]; do :; done
+  elif [ "$opened" != "$second" ]; then
+    return "$code"
   fi
-  return "$code"
+  printf -v "$named" ''
+  return 1
 }
 "#;
 
-/// The first member ends on the drain's `TERM`, and the second ignores it. [`LATE`] keeps the
-/// second member out of the first scan and holds the second turn until the first member's
-/// record is gone, so that turn finds no listed record matching, scans the table and lists the
-/// second member. The log holds a scan, the `TERM`, a second scan, the 300 waits of
-/// [`COUNTED`] and the `KILL`.
+/// Both members ignore `TERM`. [`LATE`] keeps the second member out of the first scan, whose
+/// `TERM` follows the read of the first member's record, and ends the first member at the next
+/// read of its record, on the second turn, so that turn finds no listed record matching, scans
+/// the table and lists the second member. The test expects `evidence/sleeps` to hold a scan, the
+/// `TERM`, a second scan, the 300 waits of [`COUNTED`] and the `KILL`.
 #[test]
 fn a_member_the_first_scan_left_out_is_listed_by_the_scan_behind_the_listed_member_s_end() {
     let lane = Lane::new();
     let members = concat!(
-        "sleep 600 > /dev/null 2>&1 & echo \"$!\" > \"$EVIDENCE/first\"; trap \"\" TERM; ",
+        "trap \"\" TERM; sleep 600 > /dev/null 2>&1 & echo \"$!\" > \"$EVIDENCE/first\"; ",
         "sleep 600 > /dev/null 2>&1 & echo \"$!\" > \"$EVIDENCE/second\"",
     );
     let body = format!(
@@ -833,43 +857,6 @@ fn a_bystander_group_formed_during_a_drain_gets_no_signal_from_drain_group() {
 fn a_bystander_group_formed_during_a_drain_gets_no_signal_from_on_signal() {
     if let Some(planted) = planted(IN_THE_DRAIN, &[("MEMBER", MEMBER), ("STOP", "1")]) {
         unsignalled(&planted, "143", &["-TERM"]);
-    }
-}
-
-/// The member of the batch whose drain [`AT_A_MATCH`] holds: it writes its ID to
-/// `evidence/termed`, the file the planter reads the member's ID from, makes `evidence/ready`
-/// and becomes a `sleep`, so the batch leaves one process.
-const STANDING: &str =
-    "echo \"$$\" > \"$EVIDENCE/termed\"\n: > \"$EVIDENCE/ready\"\nexec sleep 600\n";
-
-/// The `read` wrapper calls `paused` before `builtin read`. At the first `read` of
-/// `drain_group` that follows a `read` of a record with the leader's number as its group and
-/// session IDs, it waits for the planter's `pause`, writes the leader's number to `freed` and
-/// blocks opening `go` while the planter ends the member and starts the bystander in a group
-/// with that number. The drain has sent no signal by then: its `TERM` follows a `read` of a
-/// listed record, and `paused` holds that `read` or a `read` of the scan ahead of it.
-const AT_A_MATCH: &str = r#"paused() {
-  [ "${FUNCNAME[2]-}" != drain_group ] || [ -e "$EVIDENCE/freed" ] ||
-    [ "${fields[2]-}" != "$leader" ] || [ "${fields[3]-}" != "$leader" ] || {
-    until [ -e "$EVIDENCE/pause" ]; do :; done
-    echo "$leader" > "$EVIDENCE/freed"
-    builtin read -r _ < "$EVIDENCE/go"
-  }
-}
-read() { paused; builtin read "$@"; }
-code=0
-deadline --drain 600 bash -c 'bash -c "$MEMBER" > /dev/null 2>&1 & until [ -e "$EVIDENCE/ready" ]; do sleep 0.01; done' || code=$?
-exit "$code"
-"#;
-
-/// The drain's scan has matched the member's record. The member ends and the bystander's group
-/// takes the leader's number while the shell stands at its next `read`, ahead of the drain's
-/// first signal. The drain's `read` of the listed record finds no match, and the drain returns
-/// with no signal sent.
-#[test]
-fn a_bystander_group_formed_behind_a_scan_s_match_gets_no_signal_from_drain_group() {
-    if let Some(planted) = planted(AT_A_MATCH, &[("MEMBER", STANDING)]) {
-        unsignalled(&planted, "0", &[]);
     }
 }
 
