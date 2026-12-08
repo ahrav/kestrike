@@ -584,3 +584,57 @@ fn the_judgment_digests_the_declaration_from_the_bytes_its_caller_read() {
         ))
     );
 }
+
+/// `judge` credits a `verus.exit` that is a regular file holding `0` and refuses a FIFO that a writer
+/// fills with `0` with the tool failure `the run records no exit code: verus.exit is not a regular
+/// file`, exit 2.
+#[test]
+fn a_recorded_exit_that_is_no_regular_file_earns_no_credit() {
+    let row = rows()
+        .find(|row| name_of(row) == "credit-complete-run")
+        .expect("the document records the complete run");
+    let placed = placed(row);
+    let (top, evidence) = (placed.top(), placed.evidence());
+    let declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
+    let record = at(head(), "record");
+    let exit = evidence.join("verus.exit");
+    let outcome = || {
+        judge(&top, &evidence, declaration.value(), record)
+            .map(drop)
+            .map_err(|error| match error {
+                Error::Refusal(refusal) => (refusal.reason().to_owned(), refusal.code().exit()),
+                other => (other.to_string(), 0),
+            })
+    };
+    assert_eq!(fs::read(&exit).expect("the exit reads"), b"0\n");
+    assert_eq!(outcome(), Ok(()));
+    fs::remove_file(&exit).expect("the exit is removed");
+    let fifo = std::ffi::CString::new(exit.clone().into_os_string().into_encoded_bytes())
+        .expect("a path without NUL");
+    // SAFETY: `fifo` is a NUL-terminated path that outlives the call, which reads it alone.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let refused = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut pipe = OpenOptions::new()
+                .write(true)
+                .open(&exit)
+                .expect("the pipe opens");
+            let _ = pipe.write_all(b"0\n");
+        });
+        let refused = outcome();
+        let _reader = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&exit)
+            .expect("the pipe opens");
+        writer.join().expect("the writer returns");
+        refused
+    });
+    assert_eq!(
+        refused,
+        Err((
+            "the run records no exit code: verus.exit is not a regular file".to_owned(),
+            2
+        ))
+    );
+}

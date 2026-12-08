@@ -270,16 +270,28 @@ fn check_results(printed: &str, exit: &Integer, verified: &Integer) -> Result<()
 }
 
 /// `exit_code` reads `path` as UTF-8 with `\r\n` and `\r` as `\n`, strips it and reads the text as
-/// Python's `int` does through [`ascii_digits`].
+/// Python's `int` does through [`ascii_digits`]. It opens `path` once and reads it through that
+/// descriptor only where the descriptor names a regular file.
 ///
 /// # Errors
 ///
-/// `exit_code` returns the tool failure `the run records no exit code: <words>` for a failed read,
-/// invalid UTF-8 or an integer parse error. Where the parser's message starts with `invalid literal`,
-/// the words quote the stripped text; otherwise they are the parser's message.
+/// `exit_code` returns the tool failure `the run records no exit code: <words>` for a failed open or
+/// read, an entry that is no regular file, invalid UTF-8 or an integer parse error. Where the parser's
+/// message starts with `invalid literal`, the words quote the stripped text; otherwise they are the
+/// parser's message.
 fn exit_code(path: &Path) -> Result<Integer, Error> {
     let none = |words: String| tool_failure(format!("the run records no exit code: {words}"));
-    let bytes = std::fs::read(path).map_err(|error| none(error.to_string()))?;
+    let mut file = File::open(path).map_err(|error| none(error.to_string()))?;
+    if !file
+        .metadata()
+        .map_err(|error| none(error.to_string()))?
+        .is_file()
+    {
+        return Err(none("verus.exit is not a regular file".to_owned()));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| none(error.to_string()))?;
     let text = String::from_utf8(bytes).map_err(|error| none(error.utf8_error().to_string()))?;
     let text = newlines(text);
     let stripped = strip_str(&text);
