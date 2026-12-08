@@ -343,8 +343,13 @@ fn corpus(rules: &Object, identity: &Object) -> Vec<Case> {
     for row in array(rules.get("declarations")) {
         let row = object(Some(row));
         let name = string(row.get("name"));
+        let label = if row.get("suffix").is_some() {
+            format!("declaration {name}, read as decl.json")
+        } else {
+            format!("declaration {name}")
+        };
         let mut case = scan(
-            &format!("declaration {name}"),
+            &label,
             source(&name),
             Some(&good),
             &sites,
@@ -380,7 +385,11 @@ fn corpus(rules: &Object, identity: &Object) -> Vec<Case> {
         else {
             continue;
         };
-        let name = format!("{} {}", string(row.get("op")), string(row.get("name")));
+        let name = format!(
+            "{} lines of {}",
+            string(row.get("op")),
+            string(row.get("name"))
+        );
         if string(row.get("op")) != "identity" {
             cases.push(plain(
                 &name,
@@ -481,16 +490,16 @@ fn stated(name: &str) -> Option<(&'static str, &'static [&'static str])> {
         "a repeated site name ahead of an order of an object",
     ];
     const FAULTED: [&str; 10] = [
-        "artifact fault after two matches",
-        "select fault after two matches",
-        "artifact message",
-        "artifact profile",
-        "artifact target",
-        "artifact executable",
-        "artifact depth",
-        "artifact non-container 2",
-        "artifact non-container False",
-        "artifact non-container None",
+        "artifact lines of fault after two matches",
+        "select lines of fault after two matches",
+        "artifact lines of message",
+        "artifact lines of profile",
+        "artifact lines of target",
+        "artifact lines of executable",
+        "artifact lines of depth",
+        "artifact lines of non-container 2",
+        "artifact lines of non-container False",
+        "artifact lines of non-container None",
     ];
     let declared = name.strip_prefix("declaration ");
     if declared.is_some_and(|rest| WORDED.contains(&rest)) {
@@ -537,7 +546,7 @@ fn refusals(good: &str, sites: &Value) -> Vec<Case> {
         &[],
         Some((
             "a death by signal reads `died with signal N.` (stated difference 3)",
-            &["stderr", "r.json"],
+            &[],
         )),
     ));
     cases.push(scan(
@@ -548,7 +557,7 @@ fn refusals(good: &str, sites: &Value) -> Vec<Case> {
         "badutf8",
         &[],
         &[],
-        Some((WORDING, &["stderr", "r.json"])),
+        Some((WORDING, &["stderr"])),
     ));
     let mut empty = scan(
         "demangler empty",
@@ -871,6 +880,15 @@ fn recorded_case(case: &Case, top_files: &Object) -> Value {
     if let Some((stated, outputs)) = case.difference {
         let mut difference = Object::new();
         difference.insert("stated", Value::String(Text::from(stated)));
+        if case.name == "demangler killed" {
+            let pair = ["died with <Signals.SIGKILL: 9>.", "died with signal 9."];
+            let pair = Value::Array(
+                pair.iter()
+                    .map(|word| Value::String(Text::from(*word)))
+                    .collect(),
+            );
+            difference.insert("words", Value::Array(vec![pair]));
+        }
         difference.insert(
             "outputs",
             Value::Array(
