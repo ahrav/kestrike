@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::{committed, derive, judge, judge_sources};
@@ -49,13 +49,10 @@ impl Fixture {
             .expect("the driver is written");
         symlink(&toolchain, bundle.join("toolchain")).expect("the link is made");
         let cargo_kani = base.join("cargo-kani");
-        fs::write(
+        crate::fixtures::tests::script(
             &cargo_kani,
             "#!/bin/sh\necho 'Kani Rust Verifier 0.68.0 (cargo plugin)'\necho 'CBMC 6.11.0'\n",
-        )
-        .expect("the stand-in is written");
-        fs::set_permissions(&cargo_kani, fs::Permissions::from_mode(0o755))
-            .expect("the mode is set");
+        );
         let evidence = base.join("evidence");
         Self {
             scratch,

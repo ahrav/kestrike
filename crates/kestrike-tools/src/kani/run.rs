@@ -28,7 +28,7 @@ use crate::json::{Integer, Object, Value, indented};
 use crate::ownership::PathError;
 use crate::process::{INTERRUPT, Interrupted, captured_within, refuse_ignored_sigchld};
 use crate::python::{
-    ascii_digits, equal, hexdigest, int, int_space, less, repr, repr_float, round, str_of,
+    ascii_digits, equal, hexdigest, int_space, int_text, less, repr, repr_float, round, str_of,
 };
 use crate::text::{Text, strip_str};
 
@@ -46,7 +46,11 @@ pub fn expected_command(
         ));
     };
     let mut head: Vec<Text> = ["cargo", "kani", "-p"].map(Text::from).into();
-    head.push(package.clone());
+    let word = match package {
+        Value::String(text) => Some(text.clone()),
+        _ => None,
+    };
+    head.push(word.clone().unwrap_or_default());
     head.push(Text::from("--exact"));
     for name in names {
         head.push(Text::from("--harness"));
@@ -73,9 +77,10 @@ pub fn expected_command(
     };
     let digits = (1..=6).contains(&jobs.len()) && jobs.bytes().all(|byte| byte.is_ascii_digit());
     let workers = digits.then(|| jobs.parse::<u64>().ok()).flatten();
-    if argv
-        .get(..shape.len())
-        .is_some_and(|given| alike(given, &shape))
+    if word.is_some()
+        && argv
+            .get(..shape.len())
+            .is_some_and(|given| alike(given, &shape))
         && argv
             .get(shape.len() + 1..)
             .is_some_and(|rest| alike(rest, &tail))
@@ -93,7 +98,7 @@ pub fn expected_command(
                     .take(8)
                     .map(|argument| Text::from(argument.as_str()))
             ),
-            package,
+            str_of(package),
             names.len(),
             expected.cbmc.join(" ")
         ),
@@ -480,10 +485,10 @@ pub fn read_batch(
 ) -> Result<(u64, String), Error> {
     let mut read = Vec::with_capacity(KINDS.len());
     for name in files.names() {
-        read.push(file_bytes(evidence, name)?);
+        read.push(taken(evidence, name)?);
     }
-    for (kind, data) in KINDS.iter().zip(&read) {
-        let digest = Value::String(Text::from(hexdigest(data)));
+    for (kind, (_, sha256)) in KINDS.iter().zip(&read) {
+        let digest = Value::String(Text::from(sha256.as_str()));
         if lookup(member(entry, "digests")?, kind)? != Some(&digest) {
             return Err(failure(format!(
                 "the files of {} differ from the digests {RUN_RECORD} records for its batch",
@@ -491,7 +496,7 @@ pub fn read_batch(
             )));
         }
     }
-    let [argv, txt, exit] = <[Vec<u8>; 3]>::try_from(read)
+    let [(argv, _), (txt, _), (exit, _)] = <[(Vec<u8>, String); 3]>::try_from(read)
         .map_err(|_| Error::Index("a batch holds three files".to_owned()))?;
     let argv = String::from_utf8(argv).map_err(|error| {
         failure(format!(
@@ -1046,7 +1051,7 @@ fn whole(
 ) -> Result<Integer, Error> {
     let shown = option_repr(value);
     let converted = value
-        .and_then(|value| int(&Value::String(Text::from(value))).ok())
+        .and_then(|value| int_text(value).ok())
         .ok_or_else(|| failure(format!("record needs {name} as a number: {shown}")))?;
     if converted < *least || most.is_some_and(|most| converted > Integer::from(most)) {
         let bound = most.map_or_else(
@@ -1168,21 +1173,28 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>, Error> {
     fs::read(path).map_err(|error| os(path, error))
 }
 
-fn file_bytes(evidence: &Evidence, name: &str) -> Result<Vec<u8>, Error> {
-    match &*evidence.entry(OsStr::new(name))? {
-        Entry::File { bytes, .. } => Ok(bytes.clone()),
-        Entry::Absent => Err(os(
+fn taken(evidence: &Evidence, name: &str) -> Result<(Vec<u8>, String), Error> {
+    match evidence.take(OsStr::new(name))? {
+        Entry::File { bytes, sha256 } => Ok((bytes, sha256)),
+        entry => Err(unread(evidence, name, &entry)),
+    }
+}
+
+fn unread(evidence: &Evidence, name: &str, entry: &Entry) -> Error {
+    match entry {
+        Entry::Absent => os(
             &evidence.path().join(name),
             io::Error::from_raw_os_error(libc::ENOENT),
-        )),
-        Entry::Irregular => Err(failure(format!("{name} is no regular file"))),
+        ),
+        Entry::Digest { .. } => Error::Runtime(format!("the bytes of {name} were taken")),
+        Entry::File { .. } | Entry::Irregular => failure(format!("{name} is no regular file")),
     }
 }
 
 fn file_digest(evidence: &Evidence, name: &str) -> Result<String, Error> {
     match &*evidence.entry(OsStr::new(name))? {
-        Entry::File { sha256, .. } => Ok(sha256.clone()),
-        _ => file_bytes(evidence, name).map(|bytes| hexdigest(&bytes)),
+        Entry::File { sha256, .. } | Entry::Digest { sha256 } => Ok(sha256.clone()),
+        entry => Err(unread(evidence, name, entry)),
     }
 }
 

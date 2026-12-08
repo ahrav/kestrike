@@ -1,6 +1,6 @@
-//! The Kani and `kani-compare` lane cases use a stand-in Kani install under the `Lane`'s home, a
+//! The Kani and `kani-compare` lane cases run with a stand-in Kani install under the `Lane`'s home, a
 //! stand-in `cargo` and a tree whose `scripts/tool.sh` starts this package's built binary on that
-//! tree, so the lane's starts of the tool `judge-kani` run the case's own build.
+//! tree, so the lane runs the case's own build whenever it invokes `judge-kani`.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -31,11 +31,12 @@ const KANI: &str = "0.68.0";
 
 const BANNER: &str = "#!/usr/bin/env bash\necho 'Kani Rust Verifier 0.68.0 (cargo plugin)'\n";
 
-/// The package's binary, which `scripts/tool.sh` of the checkout builds and starts.
+/// The package's binary, which Cargo builds for this test executable and the stand-in
+/// `scripts/tool.sh` of [`tools_in`] starts.
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
-/// `tools_in` writes `scripts/tool.sh` under `top` as a stand-in that starts [`BINARY`] with `top`
-/// as its checkout, and returns `top`.
+/// `tools_in` writes `scripts/tool.sh` under `top`, a stand-in that starts [`BINARY`] with `top` as
+/// its checkout, and returns `top`.
 fn tools_in(top: PathBuf) -> PathBuf {
     made(&top.join("scripts"));
     executable(
@@ -265,7 +266,7 @@ fn declared_cbmc() -> Vec<String> {
     .collect()
 }
 
-/// The case's fixture tree holds a copy of the lane script and the stand-in `scripts/tool.sh`, with a
+/// The case's fixture tree holds a copy of the lane script, the stand-in `scripts/tool.sh` and a
 /// declaration of one harness of each profile, so the tool `judge-kani` runs one batch per profile
 /// under each worker bound.
 #[test]

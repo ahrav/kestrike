@@ -542,6 +542,53 @@ fn an_export_the_comparison_cannot_read_is_a_tool_failure() {
 }
 
 #[test]
+fn results_and_checks_held_in_an_object_or_a_string_iterate_as_python_iterates_them() {
+    let comparison = Comparison::new();
+    let path = comparison.export_path("with");
+    let lead = format!("{path} is no `cargo kani --export-json` file: ");
+    let exported = |results: &str| {
+        format!(
+            r#"{{"metadata": {{"kani_version": "0.68.0"}}, "tools": {{"cbmc": "{CBMC}"}},
+            "verification_results": {{"results": {results}}}}}"#
+        )
+    };
+    let harness = |checks: &str| {
+        exported(&format!(
+            r#"[{{"harness_id": "m::a", "status": "Success", "checks": {checks}}}]"#
+        ))
+    };
+    let all = base();
+    for checks in ["[]", "{}", r#""""#] {
+        comparison.record(&[("m::a", "Success", &all)], &[("m::a", "Success", &all)]);
+        for arm in ["without", "with"] {
+            fs::write(comparison.export_path(arm), harness(checks)).expect("the export is written");
+        }
+        assert_eq!(
+            comparison.compared().map(|(_, code)| code).ok(),
+            Some(0),
+            "{checks}"
+        );
+    }
+    let unread = format!("{lead}AttributeError(\"'str' object has no attribute 'get'\")");
+    for (text, reason) in [
+        (harness(r#"{"k": 1}"#), unread.clone()),
+        (harness(r#""k""#), unread),
+        (
+            exported("{}"),
+            format!("{path} holds no harness, where a comparison holds declared harnesses"),
+        ),
+        (
+            exported("5"),
+            format!("{lead}TypeError(\"'int' object is not iterable\")"),
+        ),
+    ] {
+        comparison.record(&[("m::a", "Success", &all)], &[("m::a", "Success", &all)]);
+        fs::write(&path, &text).expect("the export is written");
+        assert_eq!(refused(comparison.compared()), reason, "{text}");
+    }
+}
+
+#[test]
 fn an_array_member_in_both_exports_is_refused_at_the_first() {
     let comparison = Comparison::new();
     let listed = vec![check("f", "assertion", "d", "Success", "[7]")];
@@ -691,6 +738,18 @@ fn a_run_that_records_no_exit_or_exits_otherwise_than_0_is_a_tool_failure() {
         ),
         (
             "with",
+            "\u{ff11}",
+            format!("the run with the cbmc arguments exited 1{failed}"),
+        ),
+        (
+            "with",
+            "\u{ff11}x",
+            "the run with the cbmc arguments records no exit code: invalid literal for int() with \
+             base 10: '\u{ff11}x'"
+                .to_owned(),
+        ),
+        (
+            "with",
             "",
             "the run with the cbmc arguments records no exit code: invalid literal for int() with \
              base 10: ''"
@@ -701,6 +760,14 @@ fn a_run_that_records_no_exit_or_exits_otherwise_than_0_is_a_tool_failure() {
         comparison.arm(arm, &comparison.argv(&["m::a"], arm), code, &exported);
         assert_eq!(refused(comparison.compared()), reason);
     }
+    comparison.record(runs, runs);
+    comparison.arm(
+        "with",
+        &comparison.argv(&["m::a"], "with"),
+        "\u{0660}",
+        &exported,
+    );
+    assert_eq!(comparison.compared().map(|(_, code)| code).ok(), Some(0));
     comparison.record(runs, runs);
     let argv = comparison.evidence.join("compare-with.argv");
     fs::remove_file(&argv).expect("the argv is removed");
@@ -791,4 +858,41 @@ fn a_declared_harness_the_comparison_list_leaves_out_is_compared() {
         matches!(member(&report_value, "equal"), Value::Integer(equal) if *equal == 1u64.into()),
         "{report}"
     );
+}
+
+#[test]
+fn a_package_that_is_no_string_matches_no_recorded_word() {
+    let comparison = Comparison::new();
+    let all = base();
+    let runs: &[Harness] = &[("m::a", "Success", &all)];
+    let exported = export("0.68.0", CBMC, runs);
+    let mut expected = declaration_with_unlisted(&comparison.top).expect("the declaration loads");
+    for (package, word) in [
+        ("\"kestrike\"", "kestrike"),
+        ("5", "5"),
+        ("[\"kestrike\"]", "['kestrike']"),
+        ("null", "None"),
+    ] {
+        expected.package = Some(parse(package).expect("the package parses"));
+        for arm in ["without", "with"] {
+            let argv = comparison.argv(&["m::a"], arm);
+            let argv = argv
+                .iter()
+                .map(|given| if given == "kestrike" { word } else { given })
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            comparison.arm(arm, &argv, "0", &exported);
+        }
+        let found = compared_runs(&comparison.evidence, &expected);
+        if word == "kestrike" {
+            assert!(found.is_ok(), "{found:?}");
+            continue;
+        }
+        let found = refused(found);
+        let shown = crate::python::repr(&Value::String(crate::text::Text::from(word)));
+        let head = format!("compare-without.argv is ['cargo', 'kani', '-p', {shown}, '--exact', ");
+        assert!(found.starts_with(&head), "{found}");
+        let named = format!("not cargo kani -p {word} --exact with its harnesses");
+        assert!(found.contains(&named), "{found}");
+    }
 }

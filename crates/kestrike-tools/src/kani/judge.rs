@@ -214,14 +214,15 @@ pub fn judge_sources() -> Vec<String> {
 }
 
 /// `inputs` gives the digests a receipt binds, keyed by evidence name or checkout path. With
-/// `credited` true, `inputs` hashes every committed input. With `credited` false, it skips a
-/// checkout file it cannot hash, and where [`committed`] refuses it hashes the catalogs, the
-/// declarations, the inventory and the manifests.
+/// `credited` true, `inputs` hashes every committed input. With `credited` false, it skips an
+/// evidence name [`Evidence::entry`] refuses and a checkout file it cannot hash, and where
+/// [`committed`] refuses it hashes the catalogs, the declarations, the inventory and the manifests.
 ///
 /// # Errors
 ///
-/// `inputs` returns the error of a failed evidence read and an error of [`committed`] other than a
-/// refusal; with `credited` true, also the refusal of [`committed`] and a failed checkout read.
+/// `inputs` returns an error of an evidence read other than a refusal and an error of
+/// [`committed`] other than a refusal; with `credited` true, also those refusals and a failed
+/// checkout read.
 pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object, Error> {
     let mut names: Vec<OsString> = BOUND.iter().map(OsString::from).collect();
     let mut present: Vec<OsString> = evidence
@@ -235,12 +236,12 @@ pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object,
     for name in names {
         match evidence.entry(&name) {
             Ok(entry) => {
-                if let Entry::File { sha256, .. } = &*entry {
+                if let Entry::File { sha256, .. } | Entry::Digest { sha256 } = &*entry {
                     digests.insert(Text::from_os(&name), string(sha256.clone()));
                 }
             }
-            Err(error) if credited => return Err(error),
-            Err(_) => {}
+            Err(Error::Refusal(_)) if !credited => {}
+            Err(error) => return Err(error),
         }
     }
     let files = match committed(top) {
@@ -395,11 +396,9 @@ pub fn receipt(
     outcome: &Outcome,
 ) -> Result<Value, Error> {
     let credited = outcome.code == 0;
-    let pins = evidence.file("pins.txt");
-    let pins = if credited {
-        pins?
-    } else {
-        pins.unwrap_or(None)
+    let pins = match evidence.file("pins.txt") {
+        Err(Error::Refusal(_)) if !credited => None,
+        pins => pins?,
     };
     let provenance: Vec<Value> = if let Some(Entry::File { bytes, .. }) = pins.as_deref() {
         let text = Text::from(String::from_utf8_lossy(bytes).into_owned());

@@ -2,12 +2,11 @@
 //! manifests of the two local packages and every file Git tracks under those packages.
 //!
 //! The Kani judge checks the manifests and Rust sources used to build `kestrike` for syntax that
-//! configures Kani or references its crate. The checks also cover the harness listing and the
-//! cargo configuration the lane records.
+//! configures Kani or references its crate, and checks the harness listing and the cargo
+//! configuration the lane records.
 //!
 //! Each check returns its first refusal as a tool failure that names the manifest or the source
-//! and its 1-based line. Each check counts source lines in the comment-blanked view, which keeps
-//! every newline of the source.
+//! and its 1-based line in the comment-blanked view, which keeps every newline of the source.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -39,7 +38,7 @@ pub const MANIFESTS: [&str; 3] = [
     "crates/kestrike/Cargo.toml",
     "crates/spdk-sys/Cargo.toml",
 ];
-/// The local packages a build of `kestrike` compiles: the package and its path dependency.
+/// The two local packages a build of `kestrike` compiles: the package and its path dependency.
 pub const COMPILED: [&str; 2] = ["crates/kestrike", "crates/spdk-sys"];
 /// The bound on the run of `git ls-files`, counted on the monotonic clock from the capture's start.
 pub const GIT_SECONDS: u64 = 60;

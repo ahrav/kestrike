@@ -580,6 +580,42 @@ fn derive_prints_the_pair_and_writes_no_file() {
     );
 }
 
+#[test]
+fn a_refused_judgment_whose_pins_cannot_be_read_exits_2_with_no_document() {
+    let scratch = Scratch::new("kani-command-pins");
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    let pins = evidence.join("pins.txt");
+    fs::write(&pins, "kani 0.68.0\n").expect("the pins are written");
+    let mut args = words(&[
+        "derive",
+        "--revision",
+        REVISION,
+        "--profile",
+        "pr",
+        "--evidence",
+    ]);
+    args.push(evidence.clone().into_os_string());
+    for mode in [0o644, 0o000] {
+        fs::set_permissions(&pins, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        if mode == 0o000 && fs::read(&pins).is_ok() {
+            return;
+        }
+        let (code, out, err) = ran(&checkout(), &args);
+        let err = String::from_utf8_lossy(&err).into_owned();
+        if mode == 0o644 {
+            assert_eq!((code, err.as_str()), (0, ""));
+            assert!(!out.is_empty());
+            continue;
+        }
+        assert_eq!((code, out.is_empty()), (2, true), "{err}");
+        assert!(
+            err.starts_with("judge-kani: ") && err.contains("Permission denied"),
+            "{err}"
+        );
+    }
+}
+
 /// `judge` writes `receipt.json` and `report.json` under the `--evidence` path that ends in the
 /// byte 0xff, and the sibling spelled with U+FFFD in that place keeps its one file.
 #[test]

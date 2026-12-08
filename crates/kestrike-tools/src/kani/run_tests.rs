@@ -518,6 +518,20 @@ fn the_command_is_the_batchs_one_terse_parallel_run() {
             "the lane ran ['cargo', 'kani', '-p', 'kestrike', '--exact', '--harness', 'm::a', '-j']"
         )
     );
+    let mut unnamed = expected.clone();
+    unnamed.package = Some(json("5"));
+    let numbered: Vec<String> = valid
+        .iter()
+        .map(|word| if word == "kestrike" { "5" } else { word })
+        .map(str::to_owned)
+        .collect();
+    let found = expected_command(&unnamed, &harnesses, &numbered).expect_err("5 is no string");
+    assert!(
+        found
+            .reason()
+            .contains("..., not cargo kani -p 5 --exact with the batch's 2 harnesses"),
+        "{found:?}"
+    );
 }
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -720,6 +734,26 @@ fn a_batch_whose_files_match_their_digests_gives_its_exit_code_and_text() {
             .expect("the batch reads"),
         (124, "out \u{fffd}\n".to_owned())
     );
+    let evidence = Evidence::new(&batch.scratch.0);
+    let entry = batch.entry(HARNESSES);
+    read_batch(
+        &evidence,
+        &batch.expected,
+        &names(&["m::a", "m::b"]),
+        &batch.files,
+        &entry,
+        &json("4"),
+    )
+    .expect("the batch reads");
+    for (kind, name) in KINDS.iter().zip(batch.files.names()) {
+        let Entry::Digest { sha256 } = &*evidence.entry(OsStr::new(name)).expect("reads") else {
+            panic!("the evidence keeps the digest of {name} alone");
+        };
+        assert_eq!(
+            Some(&Value::String(Text::from(sha256.as_str()))),
+            lookup(member(&entry, "digests").expect("digests"), kind).expect("a digest")
+        );
+    }
 }
 
 #[test]
@@ -1280,6 +1314,10 @@ fn a_malformed_option_is_refused_and_writes_no_record() {
             "record needs --workers of 2 to 999999: '1'",
         ),
         (
+            &[("workers", "\u{ff11}"), ("total", "1800")],
+            "record needs --workers of 2 to 999999: '\u{ff11}'",
+        ),
+        (
             &[("workers", "2"), ("total", "1e400")],
             "record needs --total as a number: '1e400'",
         ),
@@ -1310,6 +1348,10 @@ fn a_malformed_option_is_refused_and_writes_no_record() {
         (
             &[("index", "0"), ("start", "0")],
             "record needs --index of at least 1: '0'",
+        ),
+        (
+            &[("index", "\u{0660}"), ("start", "0")],
+            "record needs --index of at least 1: '\u{0660}'",
         ),
         (
             &[("index", "1"), ("start", "nan")],
@@ -1374,7 +1416,7 @@ fn stand_in(scratch: &Scratch, text: &str) -> (PathBuf, Environ) {
     (bin, environ)
 }
 
-/// When the stand-in's `sleep 30` exceeds the 500 ms limit, the refusal names the Git command and its
+/// When the stand-in's `sleep 30` exceeds the 3 s limit, the refusal names the Git command and its
 /// arguments, and the call returns within 20 seconds with the child already reaped. The capture stops
 /// the child. When the stand-in runs `sleep 0`, `refresh_in` returns `()`, `tree_state_in` returns
 /// `(None, false)` and `git_revision_in` returns `None`, all inside `Ok`.
@@ -1388,7 +1430,7 @@ fn a_git_child_past_its_limit_is_refused_and_reaped() {
     );
     let git = Git {
         environ: &environ,
-        limit: Duration::from_millis(500),
+        limit: Duration::from_secs(3),
     };
     let top = scratch.0.as_path();
     let words = [
@@ -1407,7 +1449,7 @@ fn a_git_child_past_its_limit_is_refused_and_reaped() {
         };
         assert_eq!(
             refused(result),
-            failed(&format!("git {words} did not end within 0.5 seconds"))
+            failed(&format!("git {words} did not end within 3 seconds"))
         );
         assert!(began.elapsed() < Duration::from_secs(20), "{words}");
         let pid = fs::read_to_string(bin.join("pid"))
@@ -1420,6 +1462,10 @@ fn a_git_child_past_its_limit_is_refused_and_reaped() {
         );
     }
     fs::write(bin.join("length"), "0").expect("the length is written");
+    let git = Git {
+        environ: &environ,
+        limit: GIT_SECONDS,
+    };
     refresh_in(top, &git).expect("a prompt refresh passes");
     assert_eq!(
         tree_state_in(top, &git).expect("a prompt sample passes"),

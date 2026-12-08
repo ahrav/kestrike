@@ -245,7 +245,7 @@ impl Check {
 pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
-/// [`SELECTION_PATTERN`] and [`INTAKE_PREFIX`].
+/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`] and [`QUINT_CHECK_PREFIX`].
 const SELECTION_INPUTS: [&str; 16] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
@@ -266,6 +266,8 @@ const SELECTION_INPUTS: [&str; 16] = [
 ];
 
 const INTAKE_PREFIX: &str = "verification/intake/";
+
+const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
 /// the match may end before one final line feed.
@@ -544,6 +546,7 @@ pub fn checks_for<S: AsRef<str>>(
                 || SELECTION_PATTERN.is_match(path)
                 || path.starts_with("crates/kestrike-tools/src/kani/")
                 || path.starts_with(INTAKE_PREFIX)
+                || at_or_under(&[QUINT_CHECK_PREFIX], path)
         })
     {
         checks.extend([Check::SelectTests, Check::Admit]);
