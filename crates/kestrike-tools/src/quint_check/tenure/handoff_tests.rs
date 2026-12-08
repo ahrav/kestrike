@@ -12,8 +12,16 @@ use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("handoff_recorded.json");
 
-static SCRIPT_BLOB: LazyLock<String> =
-    LazyLock::new(|| blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py")));
+static SCRIPT_BLOB: LazyLock<String> = LazyLock::new(|| {
+    let tenure = include_bytes!("../../../../../quint/tenure_check.py");
+    let standbys = include_bytes!("../../../../../quint/standbys_check.py");
+    let families: [(&str, &[u8]); 2] = [
+        ("quint/tenure_check.py", tenure),
+        ("quint/standbys_check.py", standbys),
+    ];
+    recorded_tests::script_blobs_hold(DOCUMENT, &families).unwrap();
+    blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"))
+});
 
 fn member(name: &str) -> Vec<Value> {
     recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, name).unwrap()

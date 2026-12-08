@@ -14,7 +14,9 @@ use crate::json::{self, Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, settings, text, texts};
-use crate::quint_check::recorded_tests::{blobs, other_blob, rows, texts_hold, unmutated};
+use crate::quint_check::recorded_tests::{
+    blobs, other_blob, rows, script_blobs_hold, texts_hold, unmutated,
+};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
 use crate::text::newlines;
@@ -22,7 +24,16 @@ use crate::text::newlines;
 const RECORDED: &str = include_str!("standbys_recorded.json");
 const MODEL: &str = "quint/standbys.qnt";
 
+static FAMILY_BLOB: LazyLock<()> = LazyLock::new(|| {
+    let recorded = blobs(RECORDED).unwrap();
+    let paths: Vec<&str> = recorded.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["quint/standbys_check.py", MODEL]);
+    let family = include_bytes!("../../../../../quint/standbys_check.py");
+    script_blobs_hold(RECORDED, &[("quint/standbys_check.py", family)]).unwrap();
+});
+
 fn member(name: &str) -> Vec<Value> {
+    LazyLock::force(&FAMILY_BLOB);
     let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
     rows(RECORDED, &blob, name).unwrap()
 }
@@ -191,11 +202,7 @@ fn made<T>(row: &Value, key: &str, build: fn(&Value) -> Vec<T>) -> Vec<T> {
 
 #[test]
 fn the_recording_names_the_trees_family_module_and_model_by_their_blobs() {
-    let family = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"));
-    let recorded = blobs(RECORDED).unwrap();
-    let paths: Vec<&str> = recorded.iter().map(|(path, _)| path.as_str()).collect();
-    assert_eq!(paths, ["quint/standbys_check.py", MODEL]);
-    assert_eq!(recorded[0].1, family);
+    LazyLock::force(&FAMILY_BLOB);
 }
 
 #[test]

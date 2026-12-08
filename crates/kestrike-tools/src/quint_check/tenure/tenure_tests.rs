@@ -15,7 +15,9 @@ use crate::json::{Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, text, texts};
-use crate::quint_check::recorded_tests::{blobs, other_blob, rows, texts_hold, unmutated};
+use crate::quint_check::recorded_tests::{
+    blobs, other_blob, rows, script_blobs_hold, texts_hold, unmutated,
+};
 use crate::quint_check::standbys::reduce::{Names, entries, prune};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
@@ -476,6 +478,8 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
 fn tenure_s_prune_refuses_what_items_cannot_split() {
     let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
     let standbys = include_str!("../standbys/standbys_recorded.json");
+    let family = include_bytes!("../../../../../quint/standbys_check.py");
+    script_blobs_hold(standbys, &[("quint/standbys_check.py", family)]).unwrap();
     let split: Vec<Value> = rows(standbys, &blob, "refusals")
         .unwrap()
         .into_iter()
