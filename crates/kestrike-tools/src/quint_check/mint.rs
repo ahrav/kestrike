@@ -1,6 +1,5 @@
 //! Each mint model line beginning with `  val witness<word> =` contributes one reach case, in file order, where a
 //! word character is one of Python 3.9's `\w` over Unicode 13.0.
-//! Families whose instances import a single model by name share the model-copy and argument-vector builders.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -283,8 +282,7 @@ fn step(case: &Case) -> Option<&'static str> {
 /// # Errors
 ///
 /// Open, read, and close errors include the model path. If both reading and closing fail, the close error
-/// takes precedence. Each mutation requires exactly one match of its target in the text produced by the
-/// earlier mutations; its refusal names the case.
+/// takes precedence.
 pub(super) fn model_inputs(
     case: &Case,
     source: &Path,
