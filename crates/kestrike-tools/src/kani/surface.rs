@@ -35,6 +35,10 @@ pub const GIT_SECONDS: u64 = 60;
 /// recorded by the crate's signal handlers for the rest of the process. A recorded signal ends the
 /// listing.
 ///
+/// The capture polls and kills Git by its process id, which names that child while this process is
+/// its one waiter and SIGCHLD stays waitable until the call returns; the check ahead of the start
+/// reads the disposition once.
+///
 /// # Errors
 ///
 /// `compiled_sources` returns the tool failure `git ls-files cannot list the compiled packages:
@@ -101,9 +105,7 @@ pub(super) fn listed(
         }
         Ok(Err(error)) if lost(&error) => return Err(format!("its capture failed: {error}")),
         Ok(Err(error)) => return Err(ended(child, format!("its capture failed: {error}"))),
-        Err(Interrupted(signal)) => {
-            return Err(ended(child, format!("signal {signal} interrupted it")));
-        }
+        Err(Interrupted(signal)) => return Err(format!("signal {signal} interrupted it")),
     };
     exited(output)
 }

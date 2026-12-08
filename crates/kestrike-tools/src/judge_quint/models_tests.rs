@@ -99,6 +99,27 @@ fn plain(name: &OsStr, links: &[OsString]) {
     );
 }
 
+/// `within` holds where the relative `target` of a link at the plain path `below`, read name by name
+/// from the link's directory with each `..` taking one name off, stays at or below the directory
+/// that `below` is relative to.
+fn within(below: &Path, target: &Path) -> bool {
+    let mut depth = below
+        .parent()
+        .map_or(0, |parent| parent.components().count());
+    for part in target.components() {
+        match part {
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => match depth.checked_sub(1) {
+                Some(less) => depth = less,
+                None => return false,
+            },
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
 /// `build` makes each entry of `tree` below `top` and returns the names of the links it made.
 fn build(top: &Path, tree: &Value) -> Vec<OsString> {
     let mut links = Vec::new();
@@ -126,7 +147,12 @@ fn build(top: &Path, tree: &Value) -> Vec<OsString> {
             }
             "link" => {
                 assert!(mode == &Value::Null, "{name:?} is a link with a mode");
-                symlink(os(data), &path).expect("the link is made");
+                let target = os(data);
+                assert!(
+                    within(Path::new(&name), Path::new(&target)),
+                    "{name:?} links to {target:?} outside the top"
+                );
+                symlink(&target, &path).expect("the link is made");
                 links.push(name);
             }
             other => panic!("the kind {other}"),
@@ -212,7 +238,10 @@ fn built(row: &Object) -> Built {
         .into_iter()
         .map(|path| {
             plain(&path, &links);
-            top.join(path)
+            let path = top.join(path);
+            let kind = fs::symlink_metadata(&path).expect("the closed entry stands");
+            assert!(!kind.file_type().is_symlink(), "{path:?} is a link");
+            path
         })
         .collect();
     for path in &closed {
@@ -759,8 +788,18 @@ fn a_fixture_entry_below_a_link_is_refused_before_it_is_made() {
     let scratch = Scratch::new("models");
     build(
         &scratch.0,
-        &json::parse(r#"[["out", "link", null, "/"], ["out/x", "file", null, "x"]]"#)
+        &json::parse(r#"[["out", "link", null, "elsewhere"], ["out/x", "file", null, "x"]]"#)
             .expect("a tree"),
+    );
+}
+
+#[test]
+#[should_panic(expected = "outside the top")]
+fn a_fixture_link_out_of_the_top_is_refused_before_it_is_made() {
+    let scratch = Scratch::new("models");
+    build(
+        &scratch.0,
+        &json::parse(r#"[["a/out", "link", null, "../../x"]]"#).expect("a tree"),
     );
 }
 

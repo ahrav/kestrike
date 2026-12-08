@@ -172,11 +172,33 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// `within` holds where the relative `target` of a link at the plain path `below`, read name by name
+/// from the link's directory with each `..` taking one name off, stays at or below the directory
+/// that `below` is relative to.
+fn within(below: &Path, target: &Path) -> bool {
+    let mut depth = below
+        .parent()
+        .map_or(0, |parent| parent.components().count());
+    for part in target.components() {
+        match part {
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => match depth.checked_sub(1) {
+                Some(less) => depth = less,
+                None => return false,
+            },
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
 /// `made` makes each entry of `files` below `scratch` with its missing parents. It writes a file
 /// that carries an execute bit through [`script`], so this process holds no descriptor that is
 /// open for writing on a file a case then starts.
 fn made(scratch: &Path, files: &Value) {
     let mut links: Vec<PathBuf> = Vec::new();
+    let mut entries: Vec<PathBuf> = Vec::new();
     for entry in array(files).iter().map(object) {
         let below = os(text(get(entry, "path")));
         assert!(
@@ -192,6 +214,11 @@ fn made(scratch: &Path, files: &Value) {
                 .all(|link| !Path::new(&below).starts_with(link)),
             "{below:?} stands at or below a link"
         );
+        assert!(
+            !entries.iter().any(|made| made == Path::new(&below)),
+            "{below:?} stands twice"
+        );
+        entries.push(PathBuf::from(&below));
         let path = scratch.join(&below);
         DirBuilder::new()
             .mode(0o700)
@@ -204,7 +231,12 @@ fn made(scratch: &Path, files: &Value) {
                 .create(&path)
                 .expect("the directory is made"),
             "link" => {
-                symlink(os(text(get(entry, "target"))), &path).expect("the link is made");
+                let target = os(text(get(entry, "target")));
+                assert!(
+                    within(Path::new(&below), Path::new(&target)),
+                    "{below:?} links to {target:?} outside the scratch directory"
+                );
+                symlink(&target, &path).expect("the link is made");
                 links.push(PathBuf::from(below));
             }
             "file" => {

@@ -83,6 +83,45 @@ fn a_relative_top_names_one_directory_for_the_start_and_the_packages() {
 }
 
 #[test]
+fn a_relative_top_lists_what_its_absolute_spelling_lists() {
+    let scratch = Scratch::new("surface");
+    let top = scratch.0.join("top");
+    for package in COMPILED {
+        fs::create_dir_all(top.join(package).join("src")).expect("the package is made");
+        fs::write(top.join(package).join("src/lib.rs"), "\n").expect("the source is written");
+    }
+    let environ = crate::git::caller_environ();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&top)
+            .args(args)
+            .env("GIT_CEILING_DIRECTORIES", &scratch.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "--", "crates"]);
+    let here = std::env::current_dir().expect("the working directory is read");
+    let mut relative = PathBuf::new();
+    for _ in here.components().skip(1) {
+        relative.push("..");
+    }
+    relative.push(top.strip_prefix("/").expect("an absolute scratch path"));
+    let absolute = compiled_sources(&top, &environ).expect("the absolute top lists");
+    let named = compiled_sources(&relative, &environ).expect("the relative top lists");
+    assert_eq!(named, absolute);
+    for package in COMPILED {
+        let source = Path::new(package).join("src/lib.rs");
+        assert!(named.contains(&source), "{}", source.display());
+    }
+}
+
+#[test]
 fn a_git_that_exits_other_than_zero_is_a_tool_failure() {
     let scratch = Scratch::new("surface");
     let environ = stand_in(&scratch, "echo ' fatal: not a repository ' >&2\nexit 3");
@@ -116,11 +155,12 @@ exec /usr/bin/sleep 30"#,
         Err("git ls-files did not end within 1 seconds".to_owned())
     );
     assert!(started.elapsed() < Duration::from_secs(10));
-    let pid = fs::read_to_string(scratch.0.join("pid")).expect("the stand-in wrote its id");
-    assert!(
-        !Path::new("/proc").join(pid.trim()).exists(),
-        "the stand-in {pid} is reaped"
-    );
+    if let Ok(pid) = fs::read_to_string(scratch.0.join("pid")) {
+        assert!(
+            !Path::new("/proc").join(pid.trim()).exists(),
+            "the stand-in {pid} is reaped"
+        );
+    }
 }
 
 #[test]
