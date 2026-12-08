@@ -140,7 +140,7 @@ impl LoadedCases<'_> {
 }
 
 impl Dispatch {
-    fn registered(&self, name: &str) -> Option<&Family> {
+    pub(super) fn registered(&self, name: &str) -> Option<&Family> {
         self.0
             .binary_search_by_key(&name, |(key, _)| key)
             .ok()

@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use super::dispatch::{Family, InputTexts, Module};
+use super::dispatch::{DETECT_WITNESS_REPLAY as WITNESS_REPLAY, Family, InputTexts, Module};
 use super::traces::{Declaration, Trace, Traces};
 use super::{Case, CaseFields, Command, Expected, Refusal, forms};
 use crate::fixtures;
@@ -27,7 +27,6 @@ pub const BOUND: &str = "7";
 /// `WITNESS_REPLAY` binds the witness traces of `WITNESS_FIXTURES`. `detect-replay` and
 /// `route-replay` both bind the whole declaration of `FIXTURES`, the traces of both models; each
 /// counts the steps of its own model's traces and runs its own family's replay test.
-const WITNESS_REPLAY: &str = "detect-witness-replay";
 const WITNESS_REPLAY_TEST: &str =
     "failover::detect_route_replay_tests::witness::generated_detect_witness_traces_replay";
 const WITNESS_FIXTURES: &str = "crates/kestrike/src/failover/detect_witness_fixtures";

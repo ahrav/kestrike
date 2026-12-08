@@ -192,6 +192,38 @@ fn a_drifted_committed_trace_refuses_the_replay() {
 }
 
 #[test]
+fn a_replay_named_for_the_detect_witnesses_binds_the_witness_traces_in_every_family() {
+    let witness = DISPATCH.replay_traces(&case(WITNESS_REPLAY)).unwrap();
+    assert_eq!(
+        witness.as_ref().map(Declaration::directory),
+        Some(WITNESS_FIXTURES)
+    );
+    for &(name, family) in DISPATCH.0 {
+        let replay = Case::try_from(CaseFields {
+            command: Command::Replay,
+            ..fields(name, WITNESS_REPLAY.into())
+        })
+        .unwrap();
+        assert_eq!(DISPATCH.replay_traces(&replay).unwrap(), witness, "{name}");
+        let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+        assert_eq!(steps.is_empty(), name != "detect", "{name}");
+        let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+        assert_eq!(
+            texts,
+            (family.inputs)(&replay, &source()).unwrap(),
+            "{name}"
+        );
+        let top = Scratch::new("detect-witness-family");
+        let quint = made_dirs(&top.0, "quint");
+        assert_eq!(
+            DISPATCH.inputs(&replay, &quint).unwrap_err().to_string(),
+            "detect_witness_fixtures: fixture names differ from the declaration",
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn every_case_gives_its_texts_and_argv_on_the_tree() {
     let cases = DISPATCH.cases(&source()).unwrap();
     let mut counts = [0, 0];
