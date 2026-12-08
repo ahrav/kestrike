@@ -4038,11 +4038,11 @@ def ingest(evidence, expected, selected):
     if barrier and not selected and (evidence / "report.json").is_file():
         ci = dict_of(dict_of(read_json(evidence / "report.json")).get("identity")).get("ci")
         receipt = {"job": "barriers", "module": None, "ci": {} if ci is None else ci}
-        return {"refused": gap} if (gap := receipt_shape_gap(receipt)) is not None else {"receipt": receipt, "refusals": None}
+        return {"refused": gap, "barrier": True} if (gap := receipt_shape_gap(receipt)) is not None else {"receipt": receipt, "refusals": None}
     if saved is None:
         return {"unread": True}
     if (gap := receipt_shape_gap(saved)) is not None:
-        return {"refused": gap}
+        return {"refused": gap, "barrier": barrier}
     if barrier:
         return {"receipt": {**saved, "job": "barriers", "module": None}, "refusals": [{"code": "unbound-input", "record": None,
                                                 "reason": "the barrier lane's artifact holds no report.json to judge its scan from"}]}
@@ -4073,7 +4073,7 @@ def aggregate(lanes, event, expected, inventory):
     attempt = expected["attempt"]
     domains = lane_domains(event, inventory)
     select, catalog = load_select_tests(), read_catalog()
-    found, other, unread, refused = {}, [], [], {}
+    found, other, unread, refused, marked = {}, [], [], {}, set()
     ends = time.monotonic() + AGGREGATE_SECONDS
     lane_guards()
     if lanes.is_symlink():
@@ -4094,6 +4094,8 @@ def aggregate(lanes, event, expected, inventory):
             continue
         if "refused" in read:
             refused[evidence.name] = read["refused"]
+            if read.get("barrier"):
+                marked.add(evidence.name)
             continue
         if "unread" in read:
             unread.append(evidence.name)
@@ -4109,14 +4111,16 @@ def aggregate(lanes, event, expected, inventory):
         key = (receipt.get("job"), receipt.get("module"))
         found.setdefault(key, []).append((evidence, receipt, refusals))
     lanes_out, complete = [], True
-    for key in sorted(set(domains) | set(found), key=lambda key: (key[0] or "", key[1] or "")):
+    barred = [] if ("barriers", None) in domains else [name for name in refused if name in marked or name.startswith("evidence-barriers-")]
+    for key in sorted(set(domains) | set(found) | {("barriers", None) for _ in barred[:1]}, key=lambda key: (key[0] or "", key[1] or "")):
         job, module = key
         name = f"{job} {module}" if module else job
         entries = found.get(key, [])
         names, count = domains.get(key, (None, None))
         reason = None
         if key not in domains:
-            reason = f"a receipt for {name}, which the {event} event does not select"
+            reason = (f"a receipt for {name}, which the {event} event does not select" if entries else
+                      f"an artifact for {name}, which the {event} event does not select, is left unread: {barred[0]}: {refused[barred[0]]}")
         elif not entries:
             prefix = f"evidence-{job}-{module}-" if job == "loom" else f"evidence-{job}-"
             held = [artifact for artifact in unread if artifact.startswith(prefix)]
@@ -4155,7 +4159,7 @@ def aggregate(lanes, event, expected, inventory):
         complete &= reason is None or advisory
         lanes_out.append(entry)
     for job, reason in PENDING_JOBS.items():
-        if not any(key[0] == job for key in found):
+        if not any(key[0] == job for key in found) and not (job == "barriers" and barred):
             lanes_out.append({"lane": job, "complete": False, "pending": True, "reason": reason})
     return complete, lanes_out, other
 
