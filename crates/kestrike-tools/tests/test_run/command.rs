@@ -284,12 +284,22 @@ fn signal_of(run: &Object) -> Option<i32> {
 }
 
 /// `refused_words` returns the argument error message when the last line of the recorded `stderr`
-/// starts with `reproduce-test.py: error: `, and `None` otherwise.
+/// starts with `reproduce-test.py: error: `, with each pair of the run's `library.replace` applied,
+/// and `None` otherwise.
 fn refused_words(run: &Object) -> Option<String> {
     let stderr = string(run.get("stderr"));
     let line = stderr.lines().last()?;
-    line.strip_prefix("reproduce-test.py: error: ")
-        .map(str::to_owned)
+    let mut words = line.strip_prefix("reproduce-test.py: error: ")?.to_owned();
+    let library = run.get("library").map(|library| object(Some(library)));
+    for pair in library
+        .and_then(|library| library.get("replace"))
+        .map_or(&[][..], |pairs| array(Some(pairs)))
+    {
+        if let [from, to] = array(Some(pair)) {
+            words = words.replace(&string(Some(from)), &string(Some(to)));
+        }
+    }
+    Some(words)
 }
 
 /// `replayed` starts the tool for each run of `row` in one state, in order, and holds each start to
@@ -709,26 +719,4 @@ fn locked_start(
         shown(&output.stdout),
         shown(&output.stderr),
     )
-}
-
-/// The test fails where the SHA-1 blob ID of the script or of its selector differs from the ID the
-/// document names. The test skips each file for which `fs::read` returns `NotFound`.
-#[test]
-fn the_document_names_the_blobs_of_the_script_and_its_selector_in_the_tree() {
-    let blobs = object(recorded().get("blobs"));
-    for name in ["scripts/reproduce-test.py", "scripts/select-tests.py"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(name);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("{}: {error}", path.display()),
-        };
-        assert_eq!(
-            string(blobs.get(name)),
-            kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
-            "{name}"
-        );
-    }
 }

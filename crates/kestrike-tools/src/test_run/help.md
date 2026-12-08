@@ -3,7 +3,7 @@ Run one Rust test by exact ID, serially, until it fails or N attempts pass.
 Usage:
   bash scripts/tool.sh reproduce-test --package NAME --target lib|INTEGRATION
       --test ID --attempts N [--watchdog SECONDS] [--artifacts DIR]
-      [--run-id ID] [--lane NAME] [--cargo PATH] [--release]
+      [--run-id ID] [--lane NAME] [--cargo PATH] [--release] [--registry-key]
 
 The tree is the working directory. The command reads `--attempts` as Python's
 `int` reads a text and `--watchdog` as Python's `float` does: white space
@@ -58,3 +58,14 @@ stopped ends the run as rejected input with the stop's words. The three signals 
 the run reaches its ending. The command trusts `--artifacts`, each directory
 above it and the Cargo program: it creates and writes the run's entries
 there with the invoking user's authority.
+
+With `--registry-key` the command reads the other options as a run does and
+refuses what a run's reader refuses, with the same usage and exit 2, then
+prints one JSON object and a line feed on standard output and starts nothing:
+`target`, the package with each `-` as `_` for the target `lib` and else the
+target, as the test registry names a row; `id`, the test; and `reported`, the
+exits `"0"`, `"1"` and `"6"` beside the words a verdict of each opens with.
+It checks no bound of `--attempts` or `--watchdog` and no doc-test ID, which
+stay a run's, and writes nothing on standard error at exit 0; a write that
+fails exits 120. The quarantine lane of `scripts/rust-lane.sh` reads a
+registry row's recipe through it.

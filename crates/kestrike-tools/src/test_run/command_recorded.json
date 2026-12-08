@@ -3267,7 +3267,15 @@
      "stdout": "",
      "stderr": "usage: reproduce-test.py [-h] --package PACKAGE --target TARGET --test TEST\n                         --attempts ATTEMPTS [--watchdog WATCHDOG]\n                         [--artifacts ARTIFACTS] [--run-id RUN_ID]\n                         [--lane LANE] [--cargo CARGO] [--release]\nreproduce-test.py: error: unrecognized arguments: --registry-key x\n",
      "dir": null,
-     "files": {}
+     "files": {},
+     "library": {
+      "replace": [
+       [
+        "unrecognized arguments: --registry-key x",
+        "unrecognized arguments: x"
+       ]
+      ]
+     }
     }
    ]
   },

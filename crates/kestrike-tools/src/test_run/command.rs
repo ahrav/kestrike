@@ -17,10 +17,10 @@ use regex::Regex;
 use super::{
     Host, Reproduction, Request, Run, Stop, attempt, build, finish, release_units, select,
 };
-use super::{INTERRUPTED, REJECTED, STREAM_FAILED};
+use super::{INTERRUPTED, REJECTED, REPRODUCED, STREAM_FAILED};
 use crate::args::{self, Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::Environ;
-use crate::json::Integer;
+use crate::json::{self, Integer, Object, Value};
 use crate::process::{self, INTERRUPT, Interrupt};
 use crate::python;
 use crate::red_green::runner::{NOT_REPRODUCED, RESULTS};
@@ -32,7 +32,7 @@ const USAGE: &str =
     "usage: reproduce-test [-h] --package PACKAGE --target TARGET --test TEST --attempts ATTEMPTS
                       [--watchdog WATCHDOG] [--artifacts ARTIFACTS]
                       [--run-id RUN_ID] [--lane LANE] [--cargo CARGO]
-                      [--release]";
+                      [--release] [--registry-key]";
 
 const OPTIONS: &str = "options:
   -h, --help            show this help message and exit
@@ -47,6 +47,8 @@ const OPTIONS: &str = "options:
   --lane LANE
   --cargo CARGO
   --release             build the release profile, as the loom lane does
+  --registry-key        print the test registry's key of the test and the
+                        reported exits as one JSON object, and run nothing
 ";
 
 const WATCHDOG: f64 = 1500.0;
@@ -61,7 +63,7 @@ const fn value(names: &'static [&'static str], required: bool, check: args::Chec
     }
 }
 
-const TABLE: [Opt; 11] = [
+const TABLE: [Opt; 12] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
@@ -77,6 +79,10 @@ const TABLE: [Opt; 11] = [
     value(&["--cargo"], false, any),
     Opt {
         names: &["--release"],
+        kind: Kind::Flag,
+    },
+    Opt {
+        names: &["--registry-key"],
         kind: Kind::Flag,
     },
 ];
@@ -178,6 +184,14 @@ pub fn reproduce(
     };
     let given = |name| values.get(name).map(Text::from_os);
     let required = |name| given(name).expect("the reader holds each required option");
+    if values.flag("--registry-key") {
+        return registry_key(
+            &required("--package"),
+            required("--target"),
+            required("--test"),
+            out,
+        );
+    }
     let attempts = args::integer(&required("--attempts")).expect("the reader checked --attempts");
     let watchdog = given("--watchdog").map_or(WATCHDOG, |value| {
         float(&value).expect("the reader checked --watchdog")
@@ -313,6 +327,27 @@ fn result(code: i32) -> &'static str {
         .ok()
         .and_then(|at| RESULTS.get(at))
         .expect("a step refuses with a code of the results")
+}
+
+/// `registry_key` writes one JSON object and a line feed to `out`: `target`, the package with each
+/// `-` as `_` where `target` is `lib`, else `target`; `id`, the test; and `reported`, each exit of
+/// a reported result as a decimal text beside that result's opening words. It returns 0, or
+/// [`STREAM_FAILED`] where the write or the flush fails.
+fn registry_key(package: &Text, target: Text, test: Text, out: &mut dyn Write) -> u8 {
+    let target = if target == "lib" {
+        package.replace(&Text::from("-"), &Text::from("_"))
+    } else {
+        target
+    };
+    let mut reported = Object::new();
+    for code in [NOT_REPRODUCED, REPRODUCED, super::WATCHDOG] {
+        reported.insert(code.to_string(), Value::String(Text::from(result(code))));
+    }
+    let mut key = Object::new();
+    key.insert("target", Value::String(target));
+    key.insert("id", Value::String(test));
+    key.insert("reported", Value::Object(reported));
+    written(out, &json::dump(&Value::Object(key))).map_or(STREAM_FAILED as u8, |()| 0)
 }
 
 /// `doc_test` searches the ID with each surrogate read as U+FFFD, a non-digit that `.` matches.
