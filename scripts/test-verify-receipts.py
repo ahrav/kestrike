@@ -3101,7 +3101,7 @@ def recorded_judgment(tool, words, accepted=(0,)):
     return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
 
 
-setattr(verify, "scan_tool_document", recorded_judgment)
+verify.scan_tool_document, verify.scan_tool_binary = recorded_judgment, lambda: None
 
 
 def barrier_extents(credited=True):
