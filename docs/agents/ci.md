@@ -2644,21 +2644,43 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   repeats. Each ID is the path cargo prints: its modules follow the `mod`
   declarations from the crate root (or the integration test's root) to
   that file, and its last name is a `#[test]` fn there outside comments,
-  outside the body of a fn and outside the block that a `const` or a
-  `static` item is set to, where rustc lists no test. A brace between the
-  angle brackets of an item's header, as in `-> Wrap<{ 1 }>`, is a const
-  argument and no body. `admit` takes as local the body of a fn, which is
-  the first brace behind its parameter list outside parentheses and
-  square brackets, with a const argument passed over, and the block next
-  to the `=` of a `const` or a `static`. A test in any other block that
-  is no module is credited, also where rustc lists none, so review checks
-  a source that holds one (issue #3124). Examples are the block of
-  `const HELD: () = unsafe {`, a block in parentheses that a `const` is
-  set to, a closure's block in the call that a `static` is set to, as
-  `LazyLock::new(|| {`, the block of an enum's discriminant, of an array
-  length in a struct and of a const argument of a header, as behind
-  `fn outer() -> A<{`, and the body of a fn behind a braced type macro in
-  its return type, whose braces `admit` takes for the body. An attribute of an
+  where each group around it is the block of a `mod` item on that path
+  or stands in the input of a macro call that stands where an item
+  stands: at the opening of its scope, behind the `;` or the `}` that
+  ends the item before, or behind an attribute of its own, with the path
+  to the macro between. rustc lists a test of no other block, so `admit`
+  takes a fn inside one for local to it, whatever item or expression the
+  block belongs to. A macro call that stands anywhere else gives an
+  expression or a type, which holds an item only inside a block, so
+  `admit` takes a fn in its input for local too, whatever the macro gives
+  back: a call behind the `=` of a `const` or a `static`, behind an
+  operator there, inside parentheses or square brackets that are no
+  macro's, and a call that is a type. It takes a fn so and no `mod` item:
+  a `mod` item in the parentheses or the square brackets of such a call,
+  written as `admit` reads an item, with `mod in_round {` on a line of
+  its own behind `const SET: u8 = block!(` and `#[test]` on the line
+  above `fn t() {}` inside, and the same in `block![`, it follows still
+  as it follows one in `wrap!(` where an item stands. So it credits
+  `in_round::t` of a regression where rustc lists none, and in the
+  catalog it refuses that test, since the catalog's resolver follows no
+  such item; review checks a source that holds one. On one line the
+  same tokens hold no item that `admit` reads, and it refuses the test
+  in both places. A macro under the raw identifier
+  of a keyword, as `r#type!`, is a macro call. The input of a macro call
+  that stands where an item stands,
+  from the mark that opens its group, is read by the macro's own grammar,
+  and `admit` expands no macro. There it takes a brace for the macro's
+  grouping, as the block of `proptest!` around a test, and takes as local
+  only the body of a fn, which is the first brace behind its parameter
+  list outside parentheses and square brackets, a const argument of its
+  header, as in `-> Wrap<{ 1 }>`, and the block next to the `=` of a
+  `const` or a `static`. So inside a macro's input `admit` credits still
+  a test in any other group that is no module, also where the macro
+  passes the group through and rustc lists none, as in the input of a
+  second macro call that a `const` there is set to, and it refuses a test
+  behind the tokens of a whole fn item or behind `const HELD: u8 = {`,
+  also where the macro gives the items of those braces and rustc lists
+  the test; review checks a source that holds either. An attribute of an
   item or of an `include!` call is read by its tokens, wherever its lines
   break: with blank or a line's end behind its `#`, on the line of the
   item before, behind a form feed, and above an attribute whose brackets
@@ -2668,9 +2690,11 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   for, is what rustc's lexer reads as blank, the marks of direction U+200E
   and U+200F with it. Between the words of the header of the `#[test]` fn
   itself or of a `mod` item such a mark is no blank to `admit`, which
-  reads no item there: it refuses the test, and it reads a test inside
-  such a `mod` block as one of the scope around, so review checks a
-  source that holds one.
+  reads no item there, and it reads none at a `#[test]` fn or a `mod`
+  item behind an attribute on the item's own line, as `#[test] fn t() {}`
+  on one line, which rustfmt writes on two: it refuses the test, and a
+  test inside such a `mod` block under the module's name and under the
+  name of the scope around, since the block is no module's to it.
   Some test build meets every `cfg` on one way to the test together: the
   inner attributes that open each module from the root on, the attributes
   of each `mod` item passed, those of each `include!` call through which
