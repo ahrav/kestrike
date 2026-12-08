@@ -1,8 +1,10 @@
 pub const NAME: &str = "quint-check";
 
 /// `run` writes one line on standard error and returns 2 where SIGXFSZ cannot be caught, or 120
-/// where that write returns an error. Otherwise it calls [`crate::quint_check::bridge::run`], which
-/// returns 2 where it cannot start the Quint runner.
+/// where that write returns an error. With the one operand `cases` it calls
+/// [`crate::quint_check::listing::run`]; with `cases` and further operands it writes one line on
+/// standard error and returns 2, or 120 where that write fails. Otherwise it calls
+/// [`crate::quint_check::bridge::run`], which returns 2 where it cannot start the Quint runner.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
@@ -14,7 +16,14 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
     }
-    crate::quint_check::bridge::run(top, args)
+    match args {
+        [command] if command == "cases" => crate::quint_check::listing::run(top),
+        [command, ..] if command == "cases" => {
+            let line = format!("{NAME}: error: cases takes no operands\n");
+            emit(io::stderr().as_fd(), &line).map_or(120, |()| 2)
+        }
+        _ => crate::quint_check::bridge::run(top, args),
+    }
 }
 
 /// `run` rejects the run with exit 2 on a host other than Linux, whose process and signal controls

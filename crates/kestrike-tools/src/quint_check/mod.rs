@@ -12,6 +12,8 @@ mod dispatch;
 pub mod forms;
 mod gate;
 mod grace;
+#[cfg(target_os = "linux")]
+pub mod listing;
 mod lookup;
 mod loss;
 mod projection;
