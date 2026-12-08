@@ -1120,6 +1120,14 @@ const EMPTY: Family = Family {
 };
 const EMPTY_ROWS: Dispatch = Dispatch(&[("loss", &EMPTY)]);
 
+fn empty_directory_case() -> String {
+    module_path!()
+        .split_once("::")
+        .map_or("", |(_, rest)| rest)
+        .to_owned()
+        + "::an_empty_trace_directory_beside_a_one_component_source_lists_the_working_directory"
+}
+
 #[test]
 fn an_empty_trace_directory_beside_a_one_component_source_lists_the_working_directory() {
     if started_again(EMPTY_DIRECTORY_ROLE).is_some() {
@@ -1132,11 +1140,7 @@ fn an_empty_trace_directory_beside_a_one_component_source_lists_the_working_dire
         };
         std::process::exit(code);
     }
-    let name = module_path!()
-        .split_once("::")
-        .map_or("", |(_, rest)| rest)
-        .to_owned()
-        + "::an_empty_trace_directory_beside_a_one_component_source_lists_the_working_directory";
+    let name = empty_directory_case();
     let role = |stray: bool| {
         let scratch = Scratch::new("traces-empty-directory");
         DirBuilder::new()
@@ -1161,6 +1165,32 @@ fn an_empty_trace_directory_beside_a_one_component_source_lists_the_working_dire
     assert_eq!(code, Some(0), "{stderr}");
     let (code, stderr) = role(false);
     assert_eq!(code, Some(4), "{stderr}");
+}
+
+/// With the starter's PID in `EMPTY_DIRECTORY_ROLE`, the child runs the case's own rows, and each
+/// of the two children it starts claims its token.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_given_its_starter_s_process_id_as_the_role_runs_the_empty_directory_case_s_own_rows() {
+    let working = Scratch::new("traces-empty-directory-starter");
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            empty_directory_case().as_str(),
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(EMPTY_DIRECTORY_ROLE, std::process::id().to_string())
+        .current_dir(&working.0)
+        .stdin(std::process::Stdio::null());
+    let output = crate::restart::bounded(command, Duration::from_secs(120));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let shown = format!("{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{shown}");
+    assert!(stdout.contains("test result: ok. 1 passed"), "{shown}");
+    let claimed = format!("the child claimed the start that {EMPTY_DIRECTORY_ROLE} names");
+    assert_eq!(stdout.matches(&claimed).count(), 2, "{shown}");
 }
 
 #[test]
