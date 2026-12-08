@@ -20,6 +20,7 @@ mod listing;
 mod pattern;
 mod registry;
 mod report;
+mod rows;
 mod samples;
 mod stubs;
 mod summaries;
@@ -44,6 +45,11 @@ pub use registry::{
 };
 pub use report::{
     CREDITED, Identities, Identity, Listing, Reported, ZERO_SELECTION, count, identity_of,
+};
+pub use rows::{
+    FLEET_CYCLE_RECONCILERS, FLEET_CYCLE_ROUNDS, FLEET_CYCLE_ZONES, FLEET_JUDGES,
+    FLEET_LINK_ROUNDS, custom_harnesses, judge_fleet_cycle_set, judge_fleet_cycles, judge_rows,
+    libtest_lane, test_outputs,
 };
 pub use stubs::*;
 pub use summaries::{
