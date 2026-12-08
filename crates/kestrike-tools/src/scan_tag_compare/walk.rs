@@ -155,6 +155,9 @@ pub(super) fn judge_extent(
     text: &Text,
     callees: &Rc<[(Text, usize)]>,
 ) -> Result<Object, End> {
+    if text.to_str().is_none() {
+        return Err(refused("a disassembly that holds a lone surrogate"));
+    }
     let program = parse(arch, text)?;
     if program.is_empty() {
         return Err(refused("the extent holds no instruction"));

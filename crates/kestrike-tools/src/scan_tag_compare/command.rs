@@ -186,7 +186,7 @@ pub(super) fn command(
 ) -> u8 {
     let ends = args.iter().position(|arg| arg == "--");
     let (head, names) = match ends {
-        Some(at) if args[..at].iter().any(|arg| arg == "callers-gaps") => {
+        Some(at) if args.first().is_some_and(|word| word == "callers-gaps") => {
             (&args[..at], &args[at + 1..])
         }
         _ => (args, &[][..]),

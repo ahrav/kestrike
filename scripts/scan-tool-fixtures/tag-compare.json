@@ -5,7 +5,7 @@
   ],
   "a50aa7f6d2ace4469878a08ec70c31afc97213b634be71dd48b85186de47b868": [],
   "d2217f46ba0ad886d2c332d20ec97791b12da68747ec7472eab825d6aae8961f": [
-   "no recorded callers' run: [Errno 2] No such file or directory: '/home/tsw/.tmp/kestrike-barriers-g_yv4ri9/lanes/evidence-barriers-7-1/callers.txt'"
+   "no recorded callers' run: [Errno 2] No such file or directory: '/tmp/kestrike-barriers-g_yv4ri9/lanes/evidence-barriers-7-1/callers.txt'"
   ],
   "df1fae2edc4fd1f894788d1d84a4f04fdb7dc71fb75dc81123f364ff31762a36": [
    "the callers exited 101"
@@ -2132,7 +2132,7 @@
      "GITHUB_RUN_ID": null
     },
     "completion": "tool failure",
-    "detail": "no recorded callers' run: [Errno 2] No such file or directory: '/home/tsw/.tmp/kestrike-receipts-l2475i_d/unrun/exit.txt'",
+    "detail": "no recorded callers' run: [Errno 2] No such file or directory: '/tmp/kestrike-receipts-l2475i_d/unrun/exit.txt'",
     "executed": [],
     "executions": 0,
     "failed": [],
@@ -2144,7 +2144,7 @@
     "revision": "0123456789abcdef0123456789abcdef01234567",
     "selection": {
      "credited": false,
-     "reason": "no recorded callers' run: [Errno 2] No such file or directory: '/home/tsw/.tmp/kestrike-receipts-l2475i_d/unrun/exit.txt'"
+     "reason": "no recorded callers' run: [Errno 2] No such file or directory: '/tmp/kestrike-receipts-l2475i_d/unrun/exit.txt'"
     },
     "tool": {
      "judges": {
@@ -2169,7 +2169,7 @@
      "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
      "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
     ],
-    "reason": "no recorded callers' run: [Errno 2] No such file or directory: '/home/tsw/.tmp/kestrike-receipts-l2475i_d/unrun/exit.txt'"
+    "reason": "no recorded callers' run: [Errno 2] No such file or directory: '/tmp/kestrike-receipts-l2475i_d/unrun/exit.txt'"
    }
   }
  }

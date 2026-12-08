@@ -336,6 +336,21 @@ fn listed_once(callers: &Value) -> Result<Vec<Text>, Stop> {
         .collect()
 }
 
+fn has_line(output: &str, line: &str) -> bool {
+    let mut from = 0;
+    while let Some(found) = output.get(from..).and_then(|rest| rest.find(line)) {
+        let at = from + found;
+        let end = at + line.len();
+        if (at == 0 || output.as_bytes()[at - 1] == b'\n')
+            && output.as_bytes().get(end).is_none_or(|&byte| byte == b'\n')
+        {
+            return true;
+        }
+        from = at + output[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
 pub(super) fn callers_gaps(evidence: &Path, callers: &[Text]) -> Result<Vec<Text>, Stop> {
     let read = |name: &str| match read_text(&evidence.join(name)) {
         Ok(text) => Ok(Ok(text)),
@@ -356,10 +371,9 @@ pub(super) fn callers_gaps(evidence: &Path, callers: &[Text]) -> Result<Vec<Text
         gaps.push(text!("the callers exited ", code));
     }
     for name in callers {
-        let passed = name.to_str().is_some_and(|name| {
-            crate::classes::compiled(&format!(r"(?m)^test {} \.\.\. ok$", regex::escape(name)))
-                .is_match(&output)
-        });
+        let passed = name
+            .to_str()
+            .is_some_and(|name| has_line(&output, &format!("test {name} ... ok")));
         if !passed {
             gaps.push(text!("no ok line for ", name));
         }
@@ -642,13 +656,6 @@ fn judged_site(
         None => {
             entry.insert("verdict", Value::String("refused".into()));
             entry.insert("reason", Value::String("'disassembly'".into()));
-        }
-        Some(Value::String(text)) if text.to_str().is_none() => {
-            entry.insert("verdict", Value::String("refused".into()));
-            entry.insert(
-                "reason",
-                Value::String("a disassembly that holds a lone surrogate".into()),
-            );
         }
         Some(Value::String(text)) => match judge_extent(arch, text, callees) {
             Ok(judged) => {
