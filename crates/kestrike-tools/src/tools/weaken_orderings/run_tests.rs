@@ -1649,20 +1649,14 @@ fn a_catalog_and_a_declaration_with_carriage_returns_are_selected_as_with_line_f
     }
 }
 
-#[test]
-fn the_quint_identity_binds_each_file_the_launcher_builds_the_tool_from() {
-    let read = |path: &str| match fs::read_to_string(top().join(path)) {
+fn bound_by_the_quint_identity(top: &Path) -> Option<Vec<String>> {
+    let read = |path: &str| match fs::read_to_string(top.join(path)) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => panic!("{path}: {error}"),
     };
-    let scripts = (
-        read("scripts/judge-quint.py"),
-        read("scripts/judge-kani.py"),
-    );
-    let (Some(quint), Some(kani)) = scripts else {
-        return;
-    };
+    let quint = read("scripts/judge-quint.py")?;
+    let kani = read("scripts/judge-kani.py").expect("the Quint judge loads scripts/judge-kani.py");
     let listed = |text: &str, opening: &str| -> Vec<String> {
         let lines: Vec<&str> = text
             .lines()
@@ -1676,7 +1670,28 @@ fn the_quint_identity_binds_each_file_the_launcher_builds_the_tool_from() {
     assert_eq!(kani.matches("return [*MANIFESTS, *sorted(").count(), 1);
     let mut bound = listed(&quint, "WRITER = tuple(ROOT / name for name in (");
     bound.extend(listed(&kani, "MANIFESTS = ("));
+    Some(bound)
+}
+
+#[test]
+fn the_quint_identity_binds_each_file_the_launcher_builds_the_tool_from() {
+    let Some(bound) = bound_by_the_quint_identity(&top()) else {
+        return;
+    };
     for path in JUDGING {
         assert!(bound.iter().any(|name| name == path), "{path}: {bound:?}");
     }
+}
+
+#[test]
+#[should_panic(expected = "the Quint judge loads scripts/judge-kani.py")]
+fn a_quint_judge_without_the_kani_judge_it_loads_fails_the_parity_case() {
+    let scratch = Scratch::new("parity");
+    fs::create_dir(scratch.0.join("scripts")).expect("the directory is made");
+    fs::copy(
+        top().join("scripts/judge-quint.py"),
+        scratch.0.join("scripts/judge-quint.py"),
+    )
+    .expect("the Quint judge is copied");
+    bound_by_the_quint_identity(&scratch.0);
 }
