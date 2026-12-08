@@ -120,7 +120,7 @@ fn groups_under(
     }
     let handle = Rc::new(handle);
     let below = match children(&handle) {
-        Ok(_) if depth >= DEPTH => {
+        Ok(below) if depth >= DEPTH && !below.is_empty() => {
             let bound = DEPTH.to_string();
             errors.push(text!(
                 "the group ",
@@ -200,14 +200,14 @@ fn kill_group(group: &File) -> io::Result<()> {
 }
 
 /// `walked` returns the groups it opened under `base` for `names`, each descendant before its
-/// ancestor, with the traversal errors. It holds one spare descriptor through the walk and releases
-/// it at its end, so a walk that uses up the descriptor table leaves one for each later open of a
-/// group's file.
+/// ancestor, with the traversal errors. It holds one spare descriptor through the walk, where one
+/// can be opened, and releases it at its end, so a walk that uses up the descriptor table leaves
+/// one for each later open of a group's file.
 fn walked(base: &Rc<File>, names: &[Text]) -> Result<(Vec<Group>, Vec<Text>), RunError> {
     let unwalked =
         |error: io::Error| RunError::new(text!("cannot walk the groups: ", error.to_string()));
     let device = base.metadata().map_err(unwalked)?.dev();
-    let spare = File::open("/dev/null").map_err(unwalked)?;
+    let spare = File::open("/dev/null").ok();
     let (mut groups, mut errors) = (Vec::new(), Vec::new());
     for name in names {
         groups_under(base, name, device, 0, &mut groups, &mut errors);
@@ -444,8 +444,7 @@ impl Root {
     /// `elsewhere` returns an error for a root without `cgroup.procs`, a group it cannot open or
     /// list, and a count it cannot make.
     pub fn elsewhere(&self, counted: &BTreeSet<u64>) -> Result<u64, RunError> {
-        let present = open_regular(Some(self.handle.as_fd()), Path::new("cgroup.procs"))?;
-        if present.is_none() {
+        if open_regular(Some(self.handle.as_fd()), Path::new("cgroup.procs"))?.is_none() {
             let rule = "the cgroup root holds no cgroup.procs at the run's end";
             return Err(RunError::new(rule));
         }

@@ -354,6 +354,14 @@ fn a_group_the_walk_cannot_open_is_its_error_behind_the_kill_of_the_others() {
 
 #[test]
 fn a_walk_ends_a_branch_at_its_depth_bound_with_an_error_and_kills_the_group_at_the_bound() {
+    let limits = fs::read_to_string("/proc/self/limits").expect("the limits");
+    let files = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max open files"));
+    let soft = files.and_then(|rest| rest.split_whitespace().next()?.parse::<usize>().ok());
+    if soft.is_some_and(|soft| soft < 3 * DEPTH) {
+        return;
+    }
     let tree = Tree::new();
     tree.group("root/sweep", 0);
     let root = tree.root().expect("the root");
@@ -378,6 +386,13 @@ fn a_walk_ends_a_branch_at_its_depth_bound_with_an_error_and_kills_the_group_at_
     );
     let bound = below.strip_suffix("/g").expect("the group at the bound");
     assert!(tree.killed(bound) && tree.killed("root/sweep/pen-1"));
+    fs::remove_dir_all(tree.path(&below)).expect("the group below the bound");
+    let whole = root.restore(&BTreeMap::new(), &mut BTreeSet::new());
+    assert_eq!(
+        whole,
+        Ok(Some(257)),
+        "a leaf at the bound ends a whole walk"
+    );
 }
 
 #[test]
