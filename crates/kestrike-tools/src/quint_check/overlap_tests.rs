@@ -458,10 +458,7 @@ fn predicate(case: &Case) -> String {
 /// Returns, sorted, each requirement of the record that the overlap TLC cases of `cases` leave
 /// unmet. `gaps` counts the unmutated passing cases with empty definitions by invariant and
 /// rendered instance: exactly one checks each cell of `CELLS`, and those five are the only target
-/// searches; exactly one checks each check of `SUPPORTING` in each configuration. Each target
-/// search has a mutant control of the record that violates its invariant in the same instance.
-/// Each invariant an unmutated passing case holds has a violating control, except `withinBound`,
-/// which the declared depth of each bound case holds instead.
+/// searches; exactly one checks each check of `SUPPORTING` in each configuration.
 fn gaps(record: &Record, cases: &[Case]) -> Vec<String> {
     let family: BTreeMap<&str, &Case> = cases
         .iter()
@@ -641,8 +638,6 @@ fn the_obligation_record_names_every_case_of_the_family_once_as_a_test_or_a_cont
     let moved = controls[0].0.clone();
     let reach = ("overlap-D-H3", "violation noH3");
     // `never` passes under its own definition of `unreached`, so the reach cases stay tests.
-    // `stray` is a test because it violates `noH9`, an invariant outside the set held by
-    // unmutated passing cases.
     let never = edit(named("overlap-L-reach-witnessHitInWindow"), |f| {
         f.name = "overlap-L-never".into();
         f.expected = Expected::Ok;
