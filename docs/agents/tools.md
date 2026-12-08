@@ -363,7 +363,13 @@ self-test stay, cut to the items that standing scripts load, until those scripts
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
 `scripts/reproduce-test.py` stays unchanged until the change that cuts the script's
 command (issue #1869), and a new starter starts the tool `reproduce-test`. Its self-test left `main`
-ahead of it, as the entry of 2026-12-08 on that self-test in `docs/DECISIONS.md` states.
+ahead of it, as the entry of 2026-12-08 on self-tests in `docs/DECISIONS.md` states. The recorders of
+`crates/kestrike-tools/src/test_run/command_recorded.json`,
+`crates/kestrike-tools/tests/test_run/attempts_recorded.json` and
+`crates/kestrike-tools/tests/test_run/endings_recorded.json` load that self-test for its stand-ins, and
+the recorder of the second holds each file it loads to its blob at `HEAD`. A recording of one of the
+three made again therefore runs at a commit that holds the self-test beside the files it records, as
+the commit that each document's head names does.
 
 ## Rules held twice
 
