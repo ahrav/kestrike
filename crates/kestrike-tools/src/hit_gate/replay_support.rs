@@ -84,6 +84,11 @@ fn every_recorded_seam_row_is_used() {
             "75f3a420f89b961f9870c5b80cc6e85885be496dd8201d57931b20ed505b55a5",
         ),
         expected(
+            "rules through command",
+            include_str!("command_rules_recorded.json"),
+            "e194e2e3195106c99bc5d83078b4970ea3699bd2d855cdf6fdb139a9914aaefe",
+        ),
+        expected(
             "safety through command",
             include_str!("command_safety_recorded.json"),
             "417e0e7d22f3b44c61822a16213a261fdff2f68e63f19476d8213dc0a82afb4d",
@@ -139,6 +144,7 @@ fn every_recorded_seam_row_is_used() {
     assert_eq!(coverage(&expected, &executed), Ok(()));
     for refusal in [
         row_id("command", "equal revisions"),
+        row_id("rules through command", "p99-only"),
         row_id("read", "fifo"),
         row_id("tree", "linked"),
         row_id("write", "parent_link"),
