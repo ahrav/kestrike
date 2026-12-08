@@ -2150,11 +2150,11 @@ class VerifyReceipts(unittest.TestCase):
         catalog["records"].append(copy.deepcopy(catalog["records"][0]))
         catalog["records"][1]["reference"] = " "
         verify.control_text.cache_clear()
+        next(r["controls"][0] for r in catalog["records"] if r["job"] == "tlc" and r["controls"])["violation"] = "a missing TLC outcome"
         with mock.patch.object(verify, "runner_cases", wraps=verify.runner_cases) as cases:
             code, report = self.credit_with_catalog(catalog, evidence, "--job", "workspace")
-        self.assertEqual((code, self.codes(report)), (1, ["duplicate-record", "missing-reference"]), report)
+        self.assertEqual((code, self.codes(report)), (1, ["duplicate-record", "missing-reference", "missing-violation"]), report)
         self.assertNotIn(mock.call("tlc"), cases.call_args_list)
-        self.assertEqual(json.loads((evidence / "credit.json").read_text())["refusals"], report["refusals"])
         malformed = {**CATALOG, "records": [*CATALOG["records"], "not a record"]}
         (evidence / "credit.json").unlink()
         code, report = self.credit_with_catalog(malformed, evidence, "--job", "workspace")

@@ -1264,10 +1264,10 @@ def catalog_refusals(catalog, inventory, jobs, check_tlc=True):
         for control in record["controls"]:
             if not isinstance(control["violation"], str) or not control["violation"].strip():
                 refuse("missing-violation", name, f"control {control['test']} names no violation text")
-            elif (check_tlc or record["job"] != "tlc") and control["test"] in declared and (control["violation"] != control_text(control["test"], record["job"])
-                                                  if record["job"] == "quint"
-                                                  else control["violation"] not in control_text(
-                                                      control["test"], record["job"], derived.get(control["test"], "*"))):
+            elif control["test"] in declared and (control["violation"] != control_text(control["test"], "quint")
+                    if record["job"] == "quint" else control["violation"] not in (
+                        checker_declaration("tlc")["cases"].get(control["test"], {}).get("outcome", "") if not check_tlc and record["job"] == "tlc"
+                        else control_text(control["test"], record["job"], derived.get(control["test"], "*")))):
                 refuse("missing-violation", name, f"{control['violation']!r} differs from the outcome of {control['test']}"
                        if record["job"] == "quint" else
                        f"{control['violation']!r} is absent from the attributes and body of {control['test']}")
