@@ -29,6 +29,10 @@ pub(in crate::quint_check) fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
 }
 
+fn is_digest(pin: &str) -> bool {
+    pin.len() == 64 && pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub(in crate::quint_check) fn recorded(document: &str, module: &[u8], models: &[&str]) -> Recorded {
     let runner = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
     let rows = |member| recorded_tests::rows(document, &runner, member).unwrap();
@@ -54,6 +58,7 @@ pub(in crate::quint_check) fn recorded(document: &str, module: &[u8], models: &[
     let mut passed = Vec::new();
     for (name, model) in names.into_iter().zip(&pins) {
         let digest = text(&array(model)[1]);
+        assert!(is_digest(digest), "{name}: its pin is no SHA-256: {digest}");
         if hex(&std::fs::read(source().join(name)).unwrap()) == digest {
             held.insert(name.to_owned());
         } else {
@@ -109,7 +114,12 @@ pub(in crate::quint_check) fn compare(
             let [want, digest] = array(row) else {
                 panic!("a text row is a name and a digest: {row:?}")
             };
-            if file != text(want) || holds(file) && hex(body.as_bytes()) != text(digest) {
+            let digest = text(digest);
+            assert!(
+                is_digest(digest),
+                "{name}: the digest of {file} is no SHA-256"
+            );
+            if file != text(want) || holds(file) && hex(body.as_bytes()) != digest {
                 return Err(format!("{name}: text {file} differs from the row {row:?}"));
             }
         }
@@ -390,4 +400,29 @@ fn a_recording_that_pins_no_model_fails_the_family() {
         include_bytes!("../../../../quint/coverage_check.py"),
         &["coverage.qnt"],
     );
+}
+
+#[test]
+fn a_pin_is_sixty_four_lowercase_hexadecimal_digits() {
+    let pin = hex(b"model");
+    assert!(is_digest(&pin));
+    for malformed in ["", &pin[..63], &pin.to_uppercase(), &pin.replace('a', "g")] {
+        assert!(!is_digest(malformed), "{malformed}");
+    }
+    let document = include_str!("coverage_recorded.json");
+    let row = document
+        .lines()
+        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .unwrap();
+    let shortened = document.replacen(row, &row.replacen('0', "", 1), 1);
+    let refused = std::panic::catch_unwind(|| {
+        recorded(
+            &shortened,
+            include_bytes!("../../../../quint/coverage_check.py"),
+            &["coverage.qnt"],
+        );
+    })
+    .unwrap_err();
+    let message = refused.downcast_ref::<String>().unwrap();
+    assert!(message.contains("its pin is no SHA-256"), "{message}");
 }

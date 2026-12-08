@@ -5,9 +5,11 @@ use std::sync::LazyLock;
 
 use super::super::case_tests::{object, text};
 use super::super::coverage::tests::{
-    Recorded, holds_recording, recorded, recorded_commands_give_the_scripts_argv_or_refuse,
+    Recorded, holds_recording, recorded, recorded_commands_give_the_scripts_argv_or_refuse, source,
 };
+use super::super::{Command, DISPATCH};
 use super::*;
+use crate::json::Value;
 
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
@@ -48,15 +50,72 @@ fn a_reused_recipe_without_the_stale_attempt_refuses_every_case() {
         "'staleOf(1, 1)' is not in list"
     );
     let full = published_three(&[STALE, "recover"]);
-    let shrunk: Vec<String> = full.iter().filter(|a| *a != STALE).cloned().collect();
+    let Value::Array(recipe) = object(row.get("fields").unwrap()).get("recipe").unwrap() else {
+        panic!("the reused row holds its recipe")
+    };
+    let shrunk: Vec<String> = recipe
+        .iter()
+        .map(|action| text(action).to_owned())
+        .collect();
+    let expected: Vec<String> = full.iter().filter(|a| *a != STALE).cloned().collect();
+    assert_eq!(shrunk, expected);
     assert_eq!(
         cases_with(&shrunk).unwrap_err().to_string(),
         "prefix-mutant-shrink-frees-slot: its recipe holds no staleOf(1, 1)"
     );
-    let cases = cases_with(&full).unwrap();
-    let mutant = cases
-        .iter()
-        .find(|c| c.fields().name == "prefix-mutant-shrink-frees-slot")
+    let trace = |recipe: &[String]| {
+        cases_with(recipe)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.fields().name == "prefix-mutant-shrink-frees-slot")
+            .unwrap()
+            .fields()
+            .trace
+            .clone()
+    };
+    assert_eq!(trace(&full), Some(11usize.into()));
+    let early = steps(&[
+        "capture(1)",
+        STALE,
+        "recover",
+        "read",
+        STALE,
+        "recover",
+        "read",
+    ]);
+    assert_eq!(trace(&early), Some(3usize.into()));
+}
+
+#[test]
+fn the_registered_prefix_line_refuses_settings_as_the_dispatch_orders_and_binds_no_traces() {
+    let stray = |f: CaseFields| Case::try_from(f).unwrap();
+    let mut unknown = declared("prefix", "stray".into());
+    unknown.invariant = Some("safety".into());
+    unknown.settings.insert("BOUNDS".into(), "9".into());
+    assert_eq!(
+        DISPATCH
+            .inputs(&stray(unknown), &source())
+            .unwrap_err()
+            .to_string(),
+        "stray: settings ['BOUNDS'] name no prefix constant"
+    );
+    let mut typecheck = declared("prefix", "stray".into());
+    typecheck.command = Command::Typecheck;
+    typecheck.settings.insert("BOUND".into(), "9".into());
+    assert_eq!(
+        DISPATCH
+            .inputs(&stray(typecheck), &source())
+            .unwrap_err()
+            .to_string(),
+        "stray: a typecheck applies no settings"
+    );
+    let mut replay = declared("prefix", "stray".into());
+    replay.command = Command::Replay;
+    let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
+    let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["prefix.qnt", "case.qnt"]);
+    let constants = DISPATCH
+        .constants(&forms::safety("prefix").unwrap())
         .unwrap();
-    assert_eq!(mutant.fields().trace, Some(11usize.into()));
+    assert_eq!(constants.entries(), &[("BOUND".into(), "8".into())]);
 }
