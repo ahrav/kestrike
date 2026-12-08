@@ -17,16 +17,13 @@ use super::chaos_checks::contract;
 use super::file_size::{ROOM, appending, behind, started};
 use super::lines::{fixture, line, planned};
 use super::push::{
-    BINARY, Fixture, Run, STUB, ZERO, executable, finished, signal_tool, spawn_with_input, which,
+    BINARY, Fixture, Run, STUB, VERUS_PACKAGE, ZERO, executable, finished, signal_tool,
+    spawn_with_input, which,
 };
 use super::repository::{child, id};
 
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
-const EVERY: [&str; 3] = [
-    "test-select-tests.py",
-    "verify-receipts.py admit",
-    "judge-verus.py reconcile",
-];
+const EVERY: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -201,6 +198,7 @@ fn a_tip_without_a_comparison_base_is_scanned_for_research_artifacts() {
     );
     assert!(run.stderr.contains(&failed(&head)), "{}", run.stderr);
     assert_eq!(fx.ran(), EVERY);
+    assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
 #[test]
@@ -492,7 +490,7 @@ fn a_merged_side_branch_with_a_research_artifact_fails_the_push() {
     let fx = Fixture::new();
     let planted = fx.commit(&[("crates/demo/benches/hot.rs", "fn main() {}\n")]);
     fx.git(&["rm", "-q", "--", "crates/demo/benches/hot.rs"]);
-    let side = fx.commit(&[("crates/v.rs", "edited\n")]);
+    let side = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
     fx.commit(&[("crates/plain.rs", "edited\n")]);
     fx.git(&["merge", "-q", "--no-ff", "-m", "merge", &side]);
@@ -560,6 +558,7 @@ fn a_tip_with_a_parent_that_no_bound_reaches_is_refused_before_any_scan() {
         control.stderr
     );
     assert_eq!(fx.ran(), EVERY);
+    assert!(control.reconciled(&head), "{}", control.stderr);
 }
 
 /// The fork's remote-tracking ref reaches a commit that holds `perf.data` and that `origin/main` does
@@ -911,7 +910,7 @@ fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_r
 #[test]
 fn an_entry_named_for_a_bound_s_id_at_the_work_tree_s_top_ends_the_push_with_exit_2() {
     let fx = Fixture::new();
-    let main = fx.commit(&[("crates/v.rs", "edited\n")]);
+    let main = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &main]);

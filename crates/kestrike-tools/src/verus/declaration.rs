@@ -70,7 +70,7 @@ pub fn read_within(path: &Path) -> Result<Value, Error> {
 
 /// `nesting` is the deepest level of arrays and objects that `text`, a JSON document that parses,
 /// opens outside its strings.
-fn nesting(text: &str) -> usize {
+pub(super) fn nesting(text: &str) -> usize {
     let (mut level, mut deepest, mut quoted, mut escaped) = (0_usize, 0_usize, false, false);
     for byte in text.bytes() {
         match (quoted, escaped, byte) {
