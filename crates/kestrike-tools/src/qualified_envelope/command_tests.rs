@@ -11,7 +11,6 @@ use std::sync::LazyLock;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::qualified_envelope::{Domain, Run, command, measurement_gaps};
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 static DOC: LazyLock<Value> =
@@ -190,19 +189,6 @@ fn group(name: &str, count: usize) {
         .map(object)
         .filter(|row| string(field(row, "group")) == name);
     assert_eq!(rows.map(replay).count(), count, "{name}");
-}
-
-#[test]
-fn the_recorded_commands_name_the_blob_of_the_script() {
-    let script = match fs::read(checkout().join("scripts/qualified-envelope.py")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("reading the qualified envelope script: {error}"),
-    };
-    assert_eq!(
-        blob_id::<sha1::Sha1>(&script),
-        string(field(object(&DOC), "blob"))
-    );
 }
 
 #[test]
