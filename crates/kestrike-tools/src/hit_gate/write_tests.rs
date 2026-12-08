@@ -20,6 +20,7 @@ use crate::hit_gate::Refusal;
 use crate::hit_gate::run_support::as_object as object;
 use crate::hit_gate::test_support::plain;
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::{Scratch, names_in};
 use crate::plants::umask;
 use crate::text::Text;
@@ -212,6 +213,7 @@ struct Called {
     after: Vec<Entry>,
     outcome: Result<(), Refusal>,
     mode: Option<u32>,
+    opened: Vec<String>,
 }
 
 /// `printable` returns `top` as a text once each of its bytes is printable ASCII other than a quote
@@ -226,7 +228,7 @@ fn printable(top: &Path) -> &str {
     })
 }
 
-fn call(row: &Object) -> Called {
+fn call(row: &Object, watch: &[&str]) -> Called {
     let written = text(member(row, "text"))
         .expect("a text")
         .to_str()
@@ -239,6 +241,7 @@ fn call(row: &Object) -> Called {
     printable(&top);
     build(&top, member(row, "steps"));
     let before = tree(&top);
+    let mut watches: Vec<_> = watch.iter().map(|dir| Opens::of(&top.join(dir))).collect();
     let argument = placed(text(member(row, "argument")).expect("an argument"), &top)
         .to_os()
         .expect("the argument encodes");
@@ -270,6 +273,7 @@ fn call(row: &Object) -> Called {
         std::env::current_dir().expect("the caller's directory reads"),
         cwd_before
     );
+    let opened = watches.iter_mut().flat_map(Opens::opened).collect();
     let after = tree(&top);
     Called {
         scratch,
@@ -278,6 +282,7 @@ fn call(row: &Object) -> Called {
         after,
         outcome,
         mode,
+        opened,
     }
 }
 
@@ -324,6 +329,12 @@ fn system_text(raised: &[Value]) -> String {
 /// tree as it stood before the call, the sentence of a fault at `step` with the row's system text, or
 /// the recorded mode; and in each case the row's tree after the call.
 fn agrees(name: &str, step: Option<&str>) -> Called {
+    let called = call(row(name), &[]);
+    assert_recorded(name, step, &called);
+    called
+}
+
+fn assert_recorded(name: &str, step: Option<&str>, called: &Called) {
     let row = row(name);
     let sentence = text(member(row, "sentence"));
     let raised = member(row, "raised");
@@ -331,7 +342,6 @@ fn agrees(name: &str, step: Option<&str>) -> Called {
         Value::Array(raised) => Some(system_text(raised)),
         _ => None,
     };
-    let called = call(row);
     let top = &called.scratch.0;
     match (sentence, error, raised, number(member(row, "mode"))) {
         (Some(sentence), None, Value::Null, None) => {
@@ -360,7 +370,6 @@ fn agrees(name: &str, step: Option<&str>) -> Called {
         recorded_tree(row, top),
         "{name}: the tree after"
     );
-    called
 }
 
 /// `creates` asserts the row's recorded outcome and that the tree after the call differs from the tree
@@ -377,15 +386,35 @@ fn creates(name: &str) {
 /// receipt at a path without the step.
 #[test]
 fn a_receipt_whose_path_holds_a_parent_step_is_refused_before_anything_is_created() {
+    let watch = ["tree/actual/reports", "tree/reports"];
     for name in [
         "parent_step_absolute_through_link",
         "parent_step_relative_through_link",
         "parent_step_absolute",
         "parent_step_from_the_child",
     ] {
-        agrees(name, None);
+        let called = call(row(name), &watch);
+        assert_recorded(name, None, &called);
+        assert!(
+            called.opened.is_empty(),
+            "{name}: opened {:?}",
+            called.opened
+        );
     }
-    creates("parent_step_control");
+    let name = "parent_step_control";
+    let called = call(row(name), &watch);
+    assert_recorded(name, None, &called);
+    assert_ne!(
+        called.after, called.before,
+        "{name}: the call writes a file"
+    );
+    let [sibling] = called.opened.as_slice() else {
+        panic!(
+            "{name}: expected the sibling's open, got {:?}",
+            called.opened
+        );
+    };
+    drawn(sibling.as_bytes(), b".report.json.");
 }
 
 /// `drawn` asserts that `name` is `prefix` followed by eight bytes of `a` to `z`, `0` to `9` and `_`.
