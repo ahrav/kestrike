@@ -24,6 +24,23 @@ fn digest_of_over_the_checkout_s_files_is_the_build_s_digest() {
 }
 
 #[test]
+fn a_library_is_kept_where_frozen_paths_cover_each_of_its_hashed_files() {
+    use crate::chaos_contract::tools::{PACKAGE, kept};
+    for library in ["chaos_harness", "chaos_judges"] {
+        let files = crate::judges::files(library).expect("the build lists the library");
+        let every: Vec<Text> = files
+            .iter()
+            .map(|path| Text::from(format!("{PACKAGE}/{path}")))
+            .collect();
+        assert!(kept(library, &every), "{library}");
+        assert!(!kept(library, &every[1..]), "{library}");
+        assert!(!kept(library, &[]), "{library}");
+    }
+    assert!(!kept("chaos_contract", &[Text::from("crates/")]));
+    assert!(kept("chaos_judges", &[Text::from("crates/")]));
+}
+
+#[test]
 fn a_walk_ends_where_python_passes_its_recursion_limit() {
     let scratch = Scratch::new("chaos-contract-freeze");
     let top = scratch.0.join("deep");
