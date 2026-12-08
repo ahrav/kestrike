@@ -1943,10 +1943,12 @@ def marks_ahead(masked, at):
 
 def local_item(masked, scope, at):
     """Whether the offset `at` in the scope `(start, end)` of masked code stands inside a group that makes
-    an item local, so that rustc lists no `#[test]` fn there: a group of the scope that is no input of a
+    an item local, so that rustc lists no `#[test]` fn there and takes a `mod` item there for no module of
+    the scope: a group of the scope that is no input of a
     macro call which stands where an item stands, or a block of `item_bodies`. rustc lists a test only
     where each brace around it is the block of a `mod` item, and `direct_matches` asks this of a fn that
-    stands in no inline `mod` block nested in its scope, so the outermost group found here is another
+    stands in no inline `mod` block nested in its scope and of a `mod` item that stands in no brace block
+    nested there, so the outermost group found here is another
     item's: the body of a fn, a block that a `const` or a `static` is set to, alone or behind `unsafe`, in
     parentheses or in a closure, a const argument, the block of a discriminant or of an array length, the
     block of an `impl` or a `trait`, and the parentheses or the square brackets of an item's header, of its
@@ -1981,13 +1983,15 @@ def direct_matches(masked, scope, kind, name, unbuilt=False):
     code declares directly: inside the scope and outside every inline `mod` block nested in it. A `mod` item is
     direct only outside every brace block nested in the scope: a module that a fn body, a `macro_rules!` arm or
     any other block holds is one that no path from the crate's root names, and so is a `mod` item that a macro
-    call passes through a block of braces, which this reader does not expand. A `mod` item inside a group of
-    parentheses or of square brackets stays direct, and the conditions ahead of such a group are the item's, as
-    `module_steps` reads them. A fn inside the input of a macro call that stands where an item stands, and in
-    no block of `item_bodies`, stays direct, since a macro call that wraps a test, as `proptest!` does, gives
-    cargo a test of that name; the conditions ahead of such a group are the test's, as `block_conditions`
-    reads them. A fn that `local_item` holds, inside any other group that is no module, is local to that
-    group, so cargo lists no test of its name. An item under
+    call passes through a block of braces, which this reader does not expand. An item inside the input of a
+    macro call that stands where an item stands, and in no block of `item_bodies`, stays direct: a fn, since
+    a macro call that wraps a test, as `proptest!` does, gives cargo a test of that name, and a `mod` item
+    in the parentheses or the square brackets of such a call, which gives its items to the scope. The
+    conditions ahead of such a group are the item's, as `block_conditions` reads them for a test and
+    `module_steps` for a `mod` item. An item that `local_item` holds, inside any other group that is no
+    module, is local to that group, a fn and a `mod` item alike: cargo lists no test of the fn's name, and
+    no path from the crate's root names the module, as one in the parentheses or the square brackets of a
+    macro call that a `const` is set to or that is a type, which gives an expression or a type. An item under
     `#[cfg(any())]` or `#[cfg(false)]`, as `unbuilt_item` reads its attributes, is compiled by no build, so
     cargo lists no test under it and it is skipped,
     and so is every item of a scope that `unbuilt_scope` holds. With `unbuilt`, the items under such an
@@ -2000,7 +2004,7 @@ def direct_matches(masked, scope, kind, name, unbuilt=False):
         at = match.start()
         if start <= at < end and unbuilt_item(masked, match) == unbuilt \
                 and not any(start <= opened < at < closed and (opened, closed) != scope for opened, closed in blocks) \
-                and not (kind == "fn" and local_item(masked, scope, at)):
+                and not local_item(masked, scope, at):
             yield match
 
 
@@ -2152,7 +2156,8 @@ def module_steps(state, name, under):
     `include!` call through which the item's file gives its items to the scope, as the state of `included`
     holds them, then the predicates
     that `block_conditions` gives for the groups around the item in its scope, which are groups of parentheses
-    and of square brackets, as a macro call's, since an item inside a block of braces is none of the scope, and
+    and of square brackets in the input of a macro call that stands where an item stands, since an item inside
+    a block of braces is none of the scope and neither is one that `local_item` holds, and
     then the predicate of each `cfg` attribute among the item's own, as `item_conditions` gives them. A
     `path` value on an
     item outside every inline block is relative to its
@@ -2684,7 +2689,8 @@ def regression_gap(target, test):
     compiles a `#[test]` fn holds. A fn inside a group that is no block of a `mod` item and no input of a
     macro call that stands where an item stands is no test of the scope, as `direct_matches` reads it, and
     neither is one inside the body of a fn or the block that a `const` or a `static` item is set to in
-    such a call's input.
+    such a call's input. A `mod` item inside such a group is no module of the scope either, so an ID whose
+    path passes it names no test.
     The ways are those of each root of the target, since cargo
     builds each with its harness and prints the ID for the root that leads to the test. A predicate that does
     not parse on a way to a declaration of the test refuses the ID beside a declaration that a build meets,

@@ -2655,17 +2655,26 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `admit` takes a fn in its input for local too, whatever the macro gives
   back: a call behind the `=` of a `const` or a `static`, behind an
   operator there, inside parentheses or square brackets that are no
-  macro's, and a call that is a type. It takes a fn so and no `mod` item:
-  a `mod` item in the parentheses or the square brackets of such a call,
-  written as `admit` reads an item, with `mod in_round {` on a line of
-  its own behind `const SET: u8 = block!(` and `#[test]` on the line
-  above `fn t() {}` inside, and the same in `block![`, it follows still
-  as it follows one in `wrap!(` where an item stands. So it credits
-  `in_round::t` of a regression where rustc lists none, and in the
-  catalog it refuses that test, since the catalog's resolver follows no
-  such item; review checks a source that holds one. On one line the
-  same tokens hold no item that `admit` reads, and it refuses the test
-  in both places. A macro under the raw identifier
+  macro's, and a call that is a type. It takes a `mod` item so as well
+  and follows it to no module: a `mod` item in the parentheses or the
+  square brackets of such a call, as `mod in_round {` on a line of its
+  own behind `const SET: u8 = block!(` with `#[test]` on the line above
+  `fn t() {}` inside, and the same in `block![`, names a module of a
+  block of that expression, and rustc lists no `in_round::t`. `admit`
+  refuses that test of a regression and of the catalog alike, and it
+  follows the same item in `wrap!(` where an item stands, whose test
+  rustc lists. On one line the same tokens hold no item that `admit`
+  reads, and it refuses the test in both places. A mark that opens a
+  group and that none closes, as the parenthesis of `#[cfg(all(test)]`,
+  holds each item behind it in its file, so `admit` takes a `mod` item
+  there for local as it takes a fn; rustc refuses such a file. An
+  `include!` call at a line's start gives its file's items to the scope
+  wherever the call stands, so behind the `=` of a `const`, where the
+  call gives an expression, `admit` follows still a `mod` item in the
+  parentheses of a macro call that opens the included file: it credits
+  that module's test of a regression, which rustc does not list, and
+  refuses it in the catalog; review checks a source that holds one. A macro
+  under the raw identifier
   of a keyword, as `r#type!`, is a macro call. The input of a macro call
   that stands where an item stands,
   from the mark that opens its group, is read by the macro's own grammar,
@@ -2675,7 +2684,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   list outside parentheses and square brackets, a const argument of its
   header, as in `-> Wrap<{ 1 }>`, and the block next to the `=` of a
   `const` or a `static`. So inside a macro's input `admit` credits still
-  a test in any other group that is no module, also where the macro
+  a test in any other group that is no module, and follows a `mod` item
+  there, also where the macro
   passes the group through and rustc lists none, as in the input of a
   second macro call that a `const` there is set to, and it refuses a test
   behind the tokens of a whole fn item or behind `const HELD: u8 = {`,

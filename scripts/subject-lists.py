@@ -37,6 +37,10 @@ read there:
   identifier, `r#type`, is the module `type`.
 - An item inside a fn body, a `macro_rules!` arm, a block expression or the braces of a macro call declares
   no module: only an item that stands in its file's top or in the inline `mod` blocks around it does.
+  Neither does an item in the parentheses or the square brackets of a macro call that stands where no item
+  stands, as one that a `const` is set to or one that is a type: such a call gives an expression or a type,
+  and an item in its input is local to a block there. An item in the parentheses or the square brackets
+  of a call that stands where an item stands is an item of its place.
 - An item under `#[cfg(any())]` or `#[cfg(false)]`, which no build compiles, names no file, and neither
   does an item in a block under one, nor any item of a block or a file that opens with the inner form,
   `#![cfg(any())]` or `#![cfg(false)]`. A file opens with it behind a shebang line too, which rustc passes

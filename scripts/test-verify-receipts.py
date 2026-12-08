@@ -982,43 +982,76 @@ class VerifyReceipts(unittest.TestCase):
     def test_a_catalog_test_behind_a_mod_item_inside_a_block_that_is_no_module_is_refused(self):
         """The resolver follows no `mod` item inside a block that makes an item local, as the walk follows none:
         a module that the body of a fn or the block of a `const` holds is named by no path from the crate's
-        root."""
+        root, and neither is one in the input of a macro call that stands where no item stands."""
+        module = "    mod {name} {{\n        #[test]\n        fn t() {{}}\n    }}\n"
         self.made_tree({
             "src/lib.rs": "macro_rules! wrap { ($($t:tt)*) => { $($t)* }; }\n"
+                          "macro_rules! block { ($($t:tt)*) => { { $($t)* 1 } }; }\n"
+                          "macro_rules! kind { ($($t:tt)*) => { [u8; { $($t)* 1 }] }; }\n"
                           "fn holder() {\n    mod in_fn {\n        #[test]\n        fn t() {}\n    }\n}\n"
                           "const HELD: () = {\n    mod in_const {\n        #[test]\n        fn t() {}\n    }\n};\n"
                           "wrap! {\n    mod in_call {\n        #[test]\n        fn t() {}\n    }\n}\n"
                           "mod outer {\n    fn holder() {\n        mod deep {\n            #[test]\n            fn t() {}\n"
-                          "        }\n    }\n    #[test]\n    fn t() {}\n}\n#[test]\nfn control() {}\n"
-                          "macro_rules! block { ($($t:tt)*) => { { $($t)* 1 } }; }\n"
-                          "const SET: u8 = block! {\n    mod in_placed_call {\n        #[test]\n        fn t() {}\n    }\n};\n"
-                          "const ROUND: u8 = block!(\n    mod in_round {\n        #[test]\n        fn t() {}\n    }\n);\n"
-                          "const SQUARE: u8 = block![\n    mod in_square {\n        #[test]\n        fn t() {}\n    }\n];\n"
-                          "wrap!(\n    mod in_item_place {\n        #[test]\n        fn t() {}\n    }\n);\n"})
-        # rustc 1.99.0 lists `control`, `outer::t`, `in_item_place::t` and `in_call::t` of this crate, and no
-        # test of a module inside the body of a fn, at the file's top and inside a module, inside the block of
-        # a `const`, or in the input of a macro call that a `const` is set to, which stands where no item
-        # stands. A module in the parentheses of a call that stands where an item stands is one of the scope.
-        held = ["control", "outer::t", "in_item_place::t"]
-        lost = ["in_fn::t", "in_const::t", "outer::deep::t", "in_placed_call::t"]
-        self.both_readers({name: "lib.rs" for name in (*lost, *held)}, held)
-        # The fourth that it lists stands in a module that a macro call passes through its braces. The resolver
+                          "        }\n    }\n    #[test]\n    fn t() {}\n"
+                          "    const BELOW: u8 = block!(\n        mod in_round_below {\n            #[test]\n"
+                          "            fn t() {}\n        }\n    );\n"
+                          "    wrap!(\n        mod in_item_place_below {\n            #[test]\n            fn t() {}\n"
+                          "        }\n    );\n}\n#[test]\nfn control() {}\n"
+                          "const SET: u8 = block! {\n" + module.format(name="in_placed_call") + "};\n"
+                          "const ROUND: u8 = block!(\n" + module.format(name="in_round") + ");\n"
+                          "const SQUARE: u8 = block![\n" + module.format(name="in_square") + "];\n"
+                          "static TYPED: kind!(\n" + module.format(name="in_type") + ") = [0];\n"
+                          "const SUM: u8 = 1 + block!(\n" + module.format(name="behind_operator") + ");\n"
+                          "const FILE: u8 = block!(\n    #[path = \"in_file.rs\"]\n    mod in_file;\n);\n"
+                          "const DEEP: u8 = block!(\n    wrap!(\n        mod in_call_in_round {\n            #[test]\n"
+                          "            fn t() {}\n        }\n    );\n);\n"
+                          "const LINE: u8 = block!( mod on_one_line { #[test] fn t() {} } );\n"
+                          "wrap!(\n" + module.format(name="in_item_place") + ");\n"
+                          "wrap![\n" + module.format(name="in_item_square") + "];\n"
+                          "wrap!(\n    const INNER: u8 = block!(\n        mod in_round_in_call {\n"
+                          "            #[test]\n            fn t() {}\n        }\n    );\n);\n"
+                          "const INCLUDED: u8 =\n    include!(\"opened.rs\");\n",
+            "src/in_file.rs": "#[test]\nfn t() {}\n",
+            "src/opened.rs": "block!(\n" + module.format(name="in_included") + ")\n"})
+        # rustc 1.99.0 lists six tests of this crate: `control`, `outer::t`, `in_call::t`, and a test of each
+        # module in the parentheses or the square brackets of a macro call that stands where an item stands,
+        # `in_item_place::t`, `in_item_square::t` and `outer::in_item_place_below::t`. It lists no test of a
+        # module inside the body of a fn, at the file's top and inside a module, or inside the block of a
+        # `const`. And it lists none of a module in the input of a macro call that stands where no item
+        # stands, which gives an expression or a type: in the braces, the parentheses and the square brackets
+        # of a call that a `const` is set to, at the file's top and inside a module, in a call that is a type,
+        # in a call behind an operator, of a `mod` item that names its file there, and in the parentheses of a
+        # call that stands where an item stands inside the input of one that does not. Both readers follow a
+        # `mod` item where rustc lists its tests and nowhere else.
+        held = ["control", "outer::t", "in_item_place::t", "in_item_square::t", "outer::in_item_place_below::t"]
+        lost = ["in_fn::t", "in_const::t", "outer::deep::t", "in_placed_call::t", "in_round::t", "in_square::t",
+                "in_type::t", "behind_operator::t", "outer::in_round_below::t", "in_call_in_round::t", "in_file::t"]
+        # Written on one line the tokens of such a module hold no item that either reader reads, since a
+        # signature counts where it opens its line, so both refuse its test as well.
+        lined = ["on_one_line::t"]
+        self.both_readers({**{name: "lib.rs" for name in (*lost, *lined, *held)}, "in_file::t": "in_file.rs"}, held)
+        # The sixth that it lists stands in a module that a macro call passes through its braces. The resolver
         # follows that `mod` item, and the walk, which expands no macro, follows none inside a block of braces.
         self.assertTrue(verify.declares_test("in_call::t", "tree"))
         self.assertEqual(verify.regression_gap(verify.regression_target("crates/tree/src/lib.rs"), "in_call::t"),
                          "fix.regression 'crates/tree/src/lib.rs' declares no #[test] fn 'in_call::t'")
-        # It lists no `in_round::t` and no `in_square::t`, of a module in the parentheses or the square
-        # brackets of a macro call that a `const` is set to. The resolver follows no such `mod` item. The walk
-        # asks `local_item` of a fn alone and follows a `mod` item inside parentheses or square brackets, so
-        # it credits both: the guide and the entry file name the form as one that stays open.
-        placed = ["in_round::t", "in_square::t"]
-        for name in placed:
-            with self.subTest(placed=name):
-                self.assertFalse(verify.declares_test(name, "tree"))
-                self.assertIsNone(verify.regression_gap(verify.regression_target("crates/tree/src/lib.rs"), name))
-        self.assertEqual(self.derived_refusals([*lost, *placed, *held, "in_call::t"]), [
+        # Inside the input of a macro call that stands where an item stands, each reader takes a group that
+        # is no body for the macro's grouping and expands no macro. So both follow a `mod` item in the
+        # parentheses of a second call there that a `const` is set to, and hold `in_round_in_call::t`, which
+        # rustc does not list.
+        self.assertTrue(verify.declares_test("in_round_in_call::t", "tree"))
+        self.assertIsNone(verify.regression_gap(verify.regression_target("crates/tree/src/lib.rs"), "in_round_in_call::t"))
+        # An `include!` call that a `const` is set to gives an expression as well, and rustc lists no
+        # `in_included::t` of the module in the parentheses of the macro call that opens the included file.
+        # The walk takes an `include!` call at a line's start for one that gives its file's items to the
+        # scope, wherever the call stands, and in that file the macro call stands at the opening, where an
+        # item stands: it follows the `mod` item and holds the test. The resolver reads the file's text in
+        # the place of the call, behind the `=`, and refuses it.
+        self.assertFalse(verify.declares_test("in_included::t", "tree"))
+        self.assertIsNone(verify.regression_gap(verify.regression_target("crates/tree/src/opened.rs"), "in_included::t"))
+        self.assertEqual(self.derived_refusals([*lost, *lined, *held, "in_call::t", "in_round_in_call::t"]), [
             {"code": "nonexistent-test", "record": "made",
-             "reason": f"{name} is no #[test] fn under its module path in the tree sources"} for name in (*lost, *placed)])
+             "reason": f"{name} is no #[test] fn under its module path in the tree sources"} for name in (*lost, *lined)])
 
     def test_a_catalog_test_in_a_group_under_a_cfg_that_no_build_meets_is_refused(self):
         """The resolver takes no fn, no `mod` item and no `include!` call of a crate root inside a group, a macro
@@ -6932,10 +6965,11 @@ class Intake(unittest.TestCase):
                       '#[cfg(feature = "a")]\nmod opened;\n#[cfg(target_arch = "x86_64")]\nmod arch;\n'
                       '#[cfg(feature = "a")]\nmod met;\n#[cfg(all(test, not(loom)))]\nmod both;\n'
                       '#[cfg(target_has_atomic = "8")]\nmod atomic;\n#[cfg_attr(feature = "a", cfg(any()))]\nmod under;\n'
-                      '#[cfg(all(test)]\nmod torn;\n#[cfg(not(true))]\nmod never;\n'
+                      '#[cfg(not(true))]\nmod never;\n'
                       '#[cfg(target_endian = "little")]\nmod endian;\n#[cfg(target_os = "linux")]\nmod os;\n'
                       '#[cfg(target_pointer_width = "64")]\nmod width;\n'
-                      f'#[cfg(all({", ".join(f"o{at}" for at in range(17))}))]\nmod wide;\n',
+                      f'#[cfg(all({", ".join(f"o{at}" for at in range(17))}))]\nmod wide;\n'
+                      '#[cfg(all(test)]\nmod torn;\nmod behind;\n',
             "x.rs": not_a, "one.rs": not_a, "two.rs": not_a,
             "wrapped.rs": '#[cfg(all(test, not(feature = "a")))]\n' + test,
             "blocked.rs": '#[cfg(not(feature = "a"))]\nmod y {\n    #[test]\n    fn t() {}\n}\n',
@@ -6945,7 +6979,7 @@ class Intake(unittest.TestCase):
             "width.rs": '#[cfg(target_pointer_width = "32")]\n' + test,
             "met.rs": '#[cfg(feature = "b")]\n' + test, "both.rs": "#[cfg(test)]\n" + test,
             "atomic.rs": '#[cfg(target_has_atomic = "64")]\n' + test,
-            **{name: test for name in ("under.rs", "torn.rs", "never.rs", "wide.rs")}})
+            **{name: test for name in ("under.rs", "torn.rs", "never.rs", "wide.rs", "behind.rs")}})
         # A test counts where some build meets every `cfg` on one way to it. The conditions that no build meets
         # together: an item and the test negate each other, by the word, inside `all`, on a block between them
         # and as the file's inner attribute, the test stands under the condition of the other of two items of
@@ -6969,6 +7003,12 @@ class Intake(unittest.TestCase):
         with self.subTest(refused="torn::t"):
             self.assertEqual(gap("torn.rs", "torn::t") or "credited", "fix.regression test 'torn::t' stands under "
                              "conditions that cannot be weighed: cfg(all(test) does not parse")
+        # The parenthesis that the predicate of `torn` leaves open holds each item behind it in the file, and an
+        # item inside a group that is no module is none of its scope, so the walk follows no `mod` item there.
+        # rustc refuses the file for that delimiter.
+        with self.subTest(refused="behind::t"):
+            self.assertEqual(gap("behind.rs", "behind::t"),
+                             "fix.regression 'crates/demo/src/behind.rs' declares no #[test] fn 'behind::t'")
         # Seventeen options on one way are more than the walk weighs together, and the test is refused for it.
         with self.subTest(refused="wide::t"):
             self.assertEqual(gap("wide.rs", "wide::t") or "credited", "fix.regression test 'wide::t' stands under "
@@ -7299,8 +7339,9 @@ class Intake(unittest.TestCase):
                                               "included", "excluded", "nested", "chosen", "held")}})
         # rustc 1.99.0 lists `plain::t`, `after_use::t` and `held::t` of this crate, and `gated::t` and
         # `chosen::t` as well with the feature `a`: it takes a macro call under a `cfg` that is false out of the
-        # build with the `mod` item that its group holds. A `mod` item outside every block of braces stays one
-        # of its scope, so it stands under the conditions ahead of each group around it and its own.
+        # build with the `mod` item that its group holds. A `mod` item in the parentheses or the square brackets
+        # of a macro call that stands where an item stands is one of its scope, so it stands under the
+        # conditions ahead of each group around it and its own.
         for name in ("gated", "plain", "after_use", "chosen", "held"):
             with self.subTest(met=name):
                 self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
@@ -7687,21 +7728,40 @@ class Intake(unittest.TestCase):
 
     def test_a_predicate_that_does_not_parse_refuses_the_test_beside_a_declaration_that_a_build_meets(self):
         torn, kept = "#[cfg(all(test)]\n#[test]\nfn t() {}\n", "#[cfg(test)]\n#[test]\nfn t() {}\n"
-        gap, _ = self.walked({
-            "lib.rs": "mod sooner;\nmod later;\nmod wide;\nmod sound;\n"
-                      '#[cfg(all(test)]\n#[path = "two.rs"]\nmod item;\n#[cfg(test)]\n#[path = "two.rs"]\nmod item;\n',
+        ahead = "#[cfg(not(a, b))]\n#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": "mod sooner;\nmod later;\nmod wide;\nmod sound;\nmod closed;\n"
+                      '#[cfg(not(a, b))]\n#[path = "two.rs"]\nmod first;\n#[cfg(test)]\n#[path = "two.rs"]\nmod first;\n'
+                      '#[cfg(test)]\n#[path = "two.rs"]\nmod item;\n#[cfg(all(test)]\n#[path = "two.rs"]\nmod item;\n',
             "sooner.rs": torn + kept, "later.rs": kept + torn, "sound.rs": "#[cfg(not(test))]\n" + kept + kept,
+            "closed.rs": ahead + kept,
             "wide.rs": f'#[cfg(all(unix, {", ".join(f"o{at}" for at in range(16))}))]\n' + kept
                        + "#[cfg(not(unix))]\n" + kept,
             "two.rs": kept})
         # rustc refuses a file that holds a predicate it cannot parse, so no build compiles a test of that file,
         # and a second declaration of the name that a build would meet does not make one: ahead of it, behind it,
-        # and on another item of the module's name.
-        for name, predicate in (("sooner", "all(test"), ("later", "all(test"), ("item", "all(test")):
+        # and on another item of the module's name. The parenthesis that `all(test` leaves open holds every item
+        # behind it, and an item inside a group that is no module is none of its scope, so `sooner` holds one
+        # declaration of its test, and the `mod` item under that predicate is the last of its file, behind the
+        # one that a build meets. `not(a, b)` closes each mark it opens and rustc refuses it where it weighs it
+        # (E0805): under it the declaration that a build meets stands behind the refused one, a test in `closed`
+        # and a `mod` item `first`, and the walk holds both declarations of each.
+        for name, predicate in (("sooner", "all(test"), ("later", "all(test"), ("item", "all(test"),
+                                ("closed", "not(a, b)"), ("first", "not(a, b)")):
             with self.subTest(refused=name):
-                self.assertEqual(gap("two.rs" if name == "item" else f"{name}.rs", f"{name}::t") or "credited",
+                self.assertEqual(gap("two.rs" if name in ("item", "first") else f"{name}.rs", f"{name}::t") or "credited",
                                  f"fix.regression test '{name}::t' stands under conditions that cannot be weighed: "
                                  f"cfg({predicate}) does not parse")
+        # Each refusal above but that of `sooner` stands beside a declaration that a build meets: the walk holds
+        # two `mod` items of each name in the root, and two tests of the name in each file.
+        text = verify.masked(root.read_text())
+        for name in ("item", "first"):
+            with self.subTest(declared=name):
+                self.assertEqual(len(list(verify.direct_matches(text, (0, len(text)), "mod", name))), 2)
+        for name, count in (("sooner", 1), ("later", 2), ("closed", 2)):
+            with self.subTest(declared=name):
+                text = verify.masked(root.with_name(f"{name}.rs").read_text())
+                self.assertEqual(len(list(verify.direct_matches(text, (0, len(text)), "fn", "t"))), count)
         # A way that holds more names than the walk weighs is a bound of the walk and no fault of the file, so
         # the declaration that a build meets counts beside it, and so does one beside a declaration that no
         # build meets.
@@ -7728,22 +7788,29 @@ class Intake(unittest.TestCase):
     def test_a_predicate_that_does_not_parse_refuses_the_test_on_a_module_item_that_no_build_compiles(self):
         test, torn = "#[test]\nfn t() {}\n", "#[cfg(all(test)]\n"
         gap, _ = self.walked({
-            "lib.rs": "#[cfg(any())]\n" + torn + "mod x;\nmod x;\n"
+            "lib.rs": "mod outer;\n#[cfg(any())]\nmod off;\nmod off;\n"
                       "mod block {\n    #[test]\n    fn t() {}\n}\n#[cfg(false)]\n" + torn + "mod block {\n}\n"
-                      "mod outer;\n#[cfg(any())]\nmod off;\nmod off;\n",
+                      "mod behind;\n",
+            "main.rs": "mod x;\n#[cfg(any())]\n" + torn + "mod x;\n",
             "outer.rs": "mod inner;\n#[cfg(any())]\n" + torn + "mod inner;\n",
-            **{name: test for name in ("x.rs", "outer/inner.rs", "off.rs")}})
+            **{name: test for name in ("x.rs", "outer/inner.rs", "off.rs", "behind.rs")}})
         # The walk refuses an ID where a predicate on a `mod` item of a name on the way fails its own reader,
         # also where the item stands under `#[cfg(any())]` or `#[cfg(false)]` beside one that a build compiles:
         # an item that names a file, an inline block, and an item of a module below the root. rustc refuses
         # these files as well, since the delimiter of `all(test` is a fault of its lexer, which it refuses
-        # wherever it stands.
+        # wherever it stands. Each such item is the last of its file, the binary's root, the library's and a
+        # module's: the parenthesis that its predicate leaves open holds every item behind it, and an item
+        # inside a group that is no module is none of its scope.
         for path, name in (("x.rs", "x::t"), ("lib.rs", "block::t"), ("outer/inner.rs", "outer::inner::t")):
             with self.subTest(refused=name):
                 self.assertEqual(gap(path, name) or "credited", f"fix.regression test {name!r} stands under conditions "
                                  "that cannot be weighed: cfg(all(test) does not parse")
         # An item that no build compiles and whose predicates parse is none, and the one beside it counts.
         self.assertIsNone(gap("off.rs", "off::t"))
+        # An item behind the block under the predicate stands behind that parenthesis, so the walk follows it
+        # to no module.
+        self.assertEqual(gap("behind.rs", "behind::t"),
+                         "fix.regression 'crates/demo/src/behind.rs' declares no #[test] fn 'behind::t'")
 
     def test_a_predicate_that_the_walk_s_reader_refuses_behind_a_false_cfg_refuses_the_test_by_the_walk_s_own_rule(self):
         """The refusal stays though it is stricter than the compiler: it can refuse an ID that a build lists and
@@ -7766,6 +7833,21 @@ class Intake(unittest.TestCase):
         # walk refuses the ID.
         self.assertEqual(gap("ahead.rs", "ahead::t") or "credited", "fix.regression test 'ahead::t' stands under "
                          "conditions that cannot be weighed: cfg(not(a, b)) does not parse")
+        # A bound of the rule: it reads the items of the scope, and an item behind a mark that none closes is
+        # none, as one inside any group that is no module. In each crate below the parenthesis that `all(test`
+        # leaves open holds a second item `y`, so the walk takes no way through it and credits the test that the
+        # item `y` ahead of the mark leads to, where the second item refused it: by its predicate under
+        # `#[cfg(any())]`, by its predicate on an item that a build compiles, by the predicate on a test in its
+        # block, and by a file it names that cannot be read. rustc 1.99.0 refuses each crate for the mark and
+        # lists no test of it.
+        mark = "#[cfg(all(test)]\nfn other() {}\n"
+        for form, ahead, behind in (
+                ("unbuilt", "mod y;\n", "#[cfg(any())]\n" + pair + "mod y;\n"), ("built", "mod y;\n", pair + "mod y;\n"),
+                ("block", "mod y {\n" + test + "}\n", "mod y {\n" + pair + test + "}\n"),
+                ("unread", "mod y;\n", '#[path = "gone.rs"]\nmod y;\n')):
+            with self.subTest(behind=form):
+                held, _ = self.walked({"lib.rs": ahead + mark + behind, "y.rs": test})
+                self.assertIsNone(held("lib.rs" if form == "block" else "y.rs", "y::t"))
 
     def test_two_values_of_each_key_that_a_build_holds_one_value_of_are_met_by_no_build(self):
         test = "#[test]\nfn t() {}\n"
@@ -7860,6 +7942,45 @@ class Intake(unittest.TestCase):
         self.assertIsNone(gap("open/last.rs", "open::last::t"))
         crate = root.parents[1]
         self.assertEqual(verify.module_names(verify.file_scope(root, crate, True), crate), ["child", "outer", "open"])
+
+    def test_a_mod_item_in_the_input_of_a_macro_call_that_stands_where_no_item_stands_declares_no_module_there(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": "macro_rules! block { ($($t:tt)*) => { { $($t)* 1 } }; }\n"
+                      "macro_rules! wrap { ($($t:tt)*) => { $($t)* }; }\n"
+                      "const ROUND: u8 = block!(\n    mod twin {\n        #[test]\n        fn local() {}\n    }\n"
+                      "    #[path = \"named.rs\"]\n    mod named;\n);\n"
+                      "const SQUARE: u8 = block![\n    #[cfg(any())]\n    #[cfg(not(a, b))]\n    mod torn {}\n"
+                      "    mod square {\n        #[test]\n        fn t() {}\n    }\n];\n"
+                      "mod twin {\n    #[test]\n    fn t() {}\n}\nmod torn {\n    #[test]\n    fn t() {}\n}\n"
+                      "wrap!(\n    mod placed;\n);\nwrap![\n    mod bracketed;\n];\n",
+            **{f"{name}.rs": test for name in ("named", "placed", "bracketed")}})
+        # rustc 1.99.0 lists `twin::t`, `torn::t`, `placed::t` and `bracketed::t` of this crate. A macro call
+        # that a `const` is set to gives an expression, so a `mod` item in its parentheses or its square
+        # brackets is local to a block of that expression: the walk follows neither the inline module nor the
+        # item that names its file there.
+        for path, name in (("lib.rs", "twin::local"), ("lib.rs", "square::t"), ("named.rs", "named::t")):
+            with self.subTest(local=name):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+        crate = root.parents[1]
+        scope = verify.file_scope(root, crate, True)
+        with self.subTest(steps=("square", "named")):
+            self.assertEqual([list(verify.module_steps(scope, name, crate)) for name in ("square", "named")], [[], []])
+        # The scope's own inline module `twin` is the one the walk enters. The item `torn` under `cfg(any())`
+        # in the square brackets is none of the scope either, so the predicate on it that does not parse
+        # stands on no way to `torn::t` of the scope's own module.
+        with self.subTest(own="twin::t"):
+            self.assertIsNone(gap("lib.rs", "twin::t"))
+        with self.subTest(torn="torn::t"):
+            self.assertIsNone(gap("lib.rs", "torn::t"))
+            self.assertEqual(verify.unparsed_conditions(scope, "torn", crate), [])
+        # A call that stands where an item stands gives its items to the scope, in parentheses and in square
+        # brackets, so the modules of the scope are those and its own.
+        for name in ("placed", "bracketed"):
+            with self.subTest(placed=name):
+                self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
+        with self.subTest(names="lib.rs"):
+            self.assertEqual(verify.module_names(scope, crate), ["twin", "torn", "placed", "bracketed"])
 
     def test_a_scope_that_opens_with_an_inner_attribute_no_build_meets_declares_nothing(self):
         test = "#[test]\nfn t() {}\n"
