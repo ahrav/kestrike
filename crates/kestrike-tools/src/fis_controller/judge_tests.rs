@@ -42,8 +42,6 @@ fn a_signal_after_registry_admission_precedes_the_local_judgment() {
         hardware_manifest: &manifest,
         receipt: receipt.as_bytes(),
         identity: field(launch, "expected"),
-        environ: &vec![],
-        limit: Duration::ZERO,
     };
     let fault = Text::from("the launched identity: null stands where an object is read by key");
     for (armed, identity) in [
@@ -61,7 +59,7 @@ fn a_signal_after_registry_admission_precedes_the_local_judgment() {
         if armed {
             record.arm();
         }
-        let result = judge_with(&mut record, &judgment, |_, path, receipt| {
+        let result = judge_with(&mut record, &judgment, |path, receipt| {
             let judged = judge_launch(path, receipt, judgment.identity, |_| Ok(()));
             if *identity == Value::Null {
                 assert!(matches!(&judged, Err(LaunchError::Fault(why)) if *why == fault));

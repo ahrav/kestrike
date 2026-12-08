@@ -159,10 +159,7 @@ fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
     let lane: &Lane<'_> = &|platforms, name, profile, receipts, sha256, revision| {
         judge_profile(platforms, name, profile, receipts, sha256, Some(revision))
     };
-    let python = python();
-    let environ = vec![(OsString::from("PATH"), host_path())];
-    let registry: &Registry<'_> =
-        &|profiles| registry_rows(python.as_os_str(), &environ, LIMIT, &tree(), profiles);
+    let registry: &Registry<'_> = &|profiles| registry_rows(&tree(), profiles).map(drop);
     let mut hardware = Hardware::new(lane, registry);
     let mut files = Object::new();
     files.insert("episode", Value::String(Text::from_os(episode.as_os_str())));

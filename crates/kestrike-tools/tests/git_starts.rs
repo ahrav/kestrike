@@ -32,7 +32,7 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 32] = [
+const MAKERS: [(&str, &str); 31] = [
     // `started_by` is the body of `process::spawned`: it names each command by one candidate's
     // path, and by the bare program on the hook path. The second row is the command for a
     // target other than Linux.
@@ -59,7 +59,6 @@ const MAKERS: [(&str, &str); 32] = [
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
     // own, or a fixed one.
-    ("src/hardware_host/registry.rs", "registry_rows_under"),
     ("src/host_stop/launch.rs", "command"),
     (
         "src/restart/guard.rs",

@@ -17,8 +17,6 @@ pub(crate) struct Asked {
     pub(crate) hardware_manifest: PathBuf,
     pub(crate) identity: Value,
     pub(crate) receipt: Vec<u8>,
-    pub(crate) limit: Duration,
-    pub(crate) path: Option<String>,
 }
 
 pub(crate) struct Answer {
@@ -113,12 +111,6 @@ impl Judges {
             hardware_manifest: judgment.hardware_manifest.to_path_buf(),
             identity: judgment.identity.clone(),
             receipt: judgment.receipt.to_vec(),
-            limit: judgment.limit,
-            path: judgment
-                .environ
-                .iter()
-                .find(|(name, _)| name == "PATH")
-                .map(|(_, value)| value.to_string_lossy().into_owned()),
         });
         let answer = self
             .answers

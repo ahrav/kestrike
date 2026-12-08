@@ -50,6 +50,7 @@ pub use evidence::{Lock, LockError, ProbeError, lock, probe, stands};
 pub use files::{Disk, Files, Links};
 pub use forms::{instance_id, iso_time, plain, steps_tail};
 pub use inputs::{read_bytes, read_json};
+#[cfg(test)]
 pub(crate) use launch::find;
 pub use launch::{AWS, Call, CallFailed, Ended, Failure, launch, output};
 pub use mark::{Step, Unwritten, publish, sync_directory};

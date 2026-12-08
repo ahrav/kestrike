@@ -1,0 +1,632 @@
+{
+ "recorded": {
+  "commit": "76676a790f881e4c31e61fe403b9879657a3ec12",
+  "blobs": {
+   "scripts/hardware-lane.py": "1e353d5d2597a7036225570dbe0c15c9662eb969",
+   "scripts/select-tests.py": "84629a5c5fe63e1706d18a49f043febe83d628e3",
+   "scripts/reproduce-test.py": "628a70ce01803ebde8059e9edd6e02b53981e88a"
+  },
+  "interpreter": "3.9.25",
+  "command": "# The recorder runs at the repository's root on a clean tree of the commit it names, with -I and -B,\n# and prints the fixture. It lays scratch roots, loads the lane file of each root and records what\n# registry_rows gives.\nimport copy, importlib.util, json, os, shutil, subprocess, sys, tempfile\n\nTOP = os.getcwd()\nSCRIPTS = [\"scripts/hardware-lane.py\", \"scripts/select-tests.py\", \"scripts/reproduce-test.py\"]\ngit = lambda *words: subprocess.run([\"git\", *words], capture_output=True, text=True, check=True).stdout.strip()\nsmall = json.load(open(\"crates/kestrike-tools/src/selector/inventory_recorded.json\"))[\"fixtures\"]\nINVENTORY, REGISTRY, CATALOG = (small[f\"small {kind}\"] for kind in (\"inventory\", \"registry\", \"catalog\"))\nINVENTORY, REGISTRY = copy.deepcopy(INVENTORY), copy.deepcopy(REGISTRY)\nINVENTORY[\"ordinary\"][\"kestrike\"] = {\"targets\": [\"kestrike\"]}\nINVENTORY[\"loom\"][\"kestrike\"] = {\"target\": \"core\", \"tests\": [\"h::another_cfg\"]}\nREGISTRY[\"rows\"] += [\n    {\"cfg\": \"ordinary\", \"target\": \"kestrike\", \"id\": \"h::one\", \"class\": \"hardware-privileged\", \"cause\": \"needs the device\"},\n    {\"cfg\": \"ordinary\", \"target\": \"kestrike\", \"id\": \"h::two\", \"class\": \"hardware-privileged\", \"cause\": \"needs the port\"},\n    {\"cfg\": \"ordinary\", \"target\": \"core\", \"id\": \"h::another_target\", \"class\": \"hardware-privileged\", \"cause\": \"x\"},\n    {\"cfg\": \"loom\", \"target\": \"kestrike\", \"id\": \"h::another_cfg\", \"class\": \"hardware-privileged\", \"cause\": \"x\"},\n    {\"cfg\": \"ordinary\", \"target\": \"kestrike\", \"id\": \"h::another_class\", \"class\": \"brittle-bound\", \"cause\": \"x\"},\n]\nPROFILES = {\"p\": {\"roles\": {\"r\": {\"cases\": [{\"id\": \"h::one\"}]}}},\n            \"q\": {\"roles\": {\"s\": {\"cases\": [{\"id\": \"h::two\"}]}}}}\n\ndef profiles_of(edit):\n    profiles = copy.deepcopy(PROFILES)\n    cases = profiles[\"p\"][\"roles\"][\"r\"][\"cases\"]\n    if edit == \"committed\":\n        return profiles\n    if edit == \"added\":\n        cases.append({\"id\": \"b::a_case_with_no_row\"})\n    elif edit == \"dropped\":\n        del cases[0]\n    elif edit == \"both\":\n        del cases[0]\n        cases.append({\"id\": \"b::a_case_with_no_row\"})\n        cases.append({\"id\": \"A::a_case_with_no_row\"})\n    elif edit == \"twice\":\n        cases.append({\"id\": \"h::one\"})\n    elif edit == \"empty\":\n        return {}\n    elif edit == \"no-roles\":\n        return {\"p\": {}}\n    elif edit == \"no-cases\":\n        return {\"p\": {\"roles\": {\"r\": {}}}}\n    elif edit == \"no-id\":\n        return {\"p\": {\"roles\": {\"r\": {\"cases\": [{}]}}}}\n    elif edit == \"list\":\n        return []\n    else:\n        raise SystemExit(edit)\n    return profiles\n\nROWS = [\n    (\"the profiles and the registry rows agree\", \"committed\", None, None, False),\n    (\"a profile case with no row\", \"added\", None, None, False),\n    (\"a row with no profile\", \"dropped\", None, None, False),\n    (\"both at once, in the list's order\", \"both\", None, None, False),\n    (\"an id named twice is one member\", \"twice\", None, None, False),\n    (\"a registry of another baseline\", \"committed\", \"baseline\", None, False),\n    (\"an inventory that is no JSON\", \"committed\", None, \"cut\", False),\n    (\"an inventory that is absent\", \"committed\", None, \"absent\", False),\n    (\"no profile and no hardware-privileged row\", \"empty\", \"no-hardware\", None, False),\n    (\"no profile beside two rows\", \"empty\", None, None, False),\n    (\"a profile without roles\", \"no-roles\", None, None, False),\n    (\"a role without cases\", \"no-cases\", None, None, False),\n    (\"a case without an id\", \"no-id\", None, None, False),\n    (\"profiles that are a list\", \"list\", None, None, False),\n    (\"a root reached through a link\", \"added\", None, None, True),\n    (\"a refusal under a root reached through a link\", \"committed\", \"baseline\", None, True),\n    (\"an unreadable inventory under a root reached through a link\", \"committed\", None, \"cut\", True),\n]\nrows = []\nfor name, profiles, registry, inventory, link in ROWS:\n    scratch = os.path.realpath(tempfile.mkdtemp(prefix=\"registry-rows-\"))\n    root = os.path.join(scratch, \"root\")\n    os.makedirs(os.path.join(root, \"scripts\"))\n    os.makedirs(os.path.join(root, \"verification\"))\n    for path in SCRIPTS:\n        shutil.copyfile(os.path.join(TOP, path), os.path.join(root, path))\n    document = copy.deepcopy(REGISTRY)\n    if registry == \"baseline\":\n        document[\"baseline\"] = \"0\" * 40\n    elif registry == \"no-hardware\":\n        document[\"rows\"] = [row for row in document[\"rows\"] if row[\"class\"] != \"hardware-privileged\"]\n    json.dump(document, open(os.path.join(root, \"scripts/test-registry.json\"), \"w\"))\n    json.dump(CATALOG, open(os.path.join(root, \"verification/obligations.json\"), \"w\"))\n    path = os.path.join(root, \"scripts/test-inventory.json\")\n    if inventory == \"cut\":\n        open(path, \"w\").write(\"{\")\n    elif inventory is None:\n        json.dump(INVENTORY, open(path, \"w\"))\n    given = root\n    if link:\n        given = os.path.join(scratch, \"link\")\n        os.symlink(root, given)\n    spec = importlib.util.spec_from_file_location(\"lane\", os.path.join(given, \"scripts/hardware-lane.py\"))\n    lane = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(lane)\n    try:\n        found = lane.registry_rows(profiles_of(profiles))\n        result = {\"rows\": found}\n    except lane.Stop as stop:\n        result = {\"refused\": str(stop).replace(root, \"{root}\")}\n    except Exception as error:\n        result = {\"fault\": f\"{type(error).__name__}: {error}\".replace(root, \"{root}\")}\n    rows.append({\"name\": name, \"profiles\": profiles, \"registry\": registry, \"inventory\": inventory,\n                 \"link\": link, \"result\": result})\n    shutil.rmtree(scratch)\nrecorded = {\"commit\": git(\"rev-parse\", \"HEAD\"),\n            \"blobs\": {path: git(\"rev-parse\", f\"HEAD:{path}\") for path in SCRIPTS},\n            \"interpreter\": \".\".join(map(str, sys.version_info[:3])),\n            \"command\": open(__file__).read()}\nfixtures = {\"inventory\": INVENTORY, \"registry\": REGISTRY, \"catalog\": CATALOG, \"profiles\": PROFILES}\nprint(json.dumps({\"recorded\": recorded, \"fixtures\": fixtures, \"rows\": rows}, indent=1))\n"
+ },
+ "fixtures": {
+  "inventory": {
+   "baseline": "c28658297028573b1523d2a334c548bac6eeade9",
+   "loom": {
+    "model": {
+     "target": "core",
+     "tests": [
+      "m::a",
+      "m::b"
+     ]
+    },
+    "kestrike": {
+     "target": "core",
+     "tests": [
+      "h::another_cfg"
+     ]
+    }
+   },
+   "miri": {
+    "crate": "core",
+    "target": "core",
+    "tests": [
+     "k::one",
+     "k::two"
+    ]
+   },
+   "miri_sweep": {
+    "seeds": 2,
+    "tests": [
+     "k::sweep"
+    ]
+   },
+   "ordinary": {
+    "core": {
+     "targets": [
+      "core",
+      "worker",
+      "unit"
+     ],
+     "unit_tests": [
+      "core",
+      "unit"
+     ],
+     "required": {
+      "core": {
+       "modules": [
+        "k"
+       ],
+       "tests": [
+        "k::control"
+       ],
+       "catalog": "workspace"
+      },
+      "worker": {
+       "modules": [
+        "w"
+       ],
+       "tests": [
+        "w::control"
+       ]
+      }
+     }
+    },
+    "tools": {
+     "targets": [
+      "tools"
+     ]
+    },
+    "kestrike": {
+     "targets": [
+      "kestrike"
+     ]
+    }
+   },
+   "qemu": {
+    "crate": "core",
+    "target": "core",
+    "tests": [
+     "g::guest"
+    ]
+   },
+   "qualified": {
+    "campaigns": {
+     "crate": "core",
+     "target": "worker",
+     "ignored": true,
+     "tier": "pr",
+     "rows": [
+      {
+       "id": "campaign-a",
+       "kind": "campaign",
+       "tests": [
+        "w::campaign"
+       ],
+       "witnesses": [
+        "^done [0-9]+$"
+       ]
+      },
+      {
+       "id": "cohort-a",
+       "kind": "cohort",
+       "tests": [
+        "w::cohort"
+       ],
+       "member": "^member (\\S+)$",
+       "members": [
+        "x",
+        "y"
+       ],
+       "seeds": 2
+      },
+      {
+       "id": "fleet-scenarios",
+       "kind": "campaign",
+       "tests": [
+        "w::fleet"
+       ],
+       "member": "^fleet: scenario ([a-z]+ root [0-9]+)",
+       "members": [
+        "calm root 1",
+        "calm root 2",
+        "storm root 1"
+       ],
+       "judged": [
+        {
+         "verdicts": [
+          "safe",
+          "live enough"
+         ],
+         "scenarios": [
+          "calm"
+         ],
+         "situations": 1
+        }
+       ],
+       "hostile": {
+        "storm": {
+         "profile": "hostile",
+         "credit": "FAIL safe",
+         "verdicts": [
+          "safe"
+         ],
+         "situations": 0
+        }
+       }
+      }
+     ]
+    },
+    "search": {
+     "crate": "core",
+     "target": "unit",
+     "ignored": false,
+     "tier": "nightly",
+     "rows": [
+      {
+       "id": "search-a",
+       "kind": "search",
+       "tests": [
+        "u::search"
+       ],
+       "bound": "^bound [0-9]+$",
+       "witnesses": [
+        "^searched$"
+       ]
+      }
+     ]
+    },
+    "fuzz": {
+     "tier": "pr",
+     "rows": [
+      {
+       "id": "fuzz-frame",
+       "target": "frame",
+       "seconds": 1,
+       "executions": 1
+      },
+      {
+       "id": "fuzz-campaign",
+       "target": "campaign",
+       "seconds": 1,
+       "executions": 1
+      },
+      {
+       "id": "fuzz-record",
+       "target": "record",
+       "seconds": 1,
+       "executions": 1
+      },
+      {
+       "id": "fuzz-wire",
+       "target": "wire",
+       "seconds": 1,
+       "executions": 1
+      }
+     ]
+    },
+    "isa": {
+     "crate": "core",
+     "target": "core",
+     "ignored": false,
+     "tier": "pr",
+     "arch": "x86_64",
+     "features": [
+      "avx2"
+     ],
+     "rows": [
+      {
+       "id": "isa-a",
+       "kind": "isa",
+       "tests": [
+        "k::isa"
+       ],
+       "witnesses": [
+        "^isa$"
+       ]
+      }
+     ]
+    }
+   },
+   "asan": {
+    "targets": [
+     "core"
+    ],
+    "required": {
+     "core": {
+      "modules": [
+       "k"
+      ],
+      "tests": [
+       "k::sanitized"
+      ]
+     }
+    }
+   }
+  },
+  "registry": {
+   "baseline": "c28658297028573b1523d2a334c548bac6eeade9",
+   "rows": [
+    {
+     "cfg": "loom",
+     "target": "model",
+     "id": "m::a",
+     "class": "brittle-bound",
+     "cause": "x"
+    },
+    {
+     "cfg": "miri",
+     "target": "core",
+     "id": "k::interpreted",
+     "class": "brittle-bound",
+     "cause": "x"
+    },
+    {
+     "cfg": "ordinary",
+     "target": "worker",
+     "id": "w::campaign",
+     "class": "brittle-bound",
+     "cause": "x"
+    },
+    {
+     "cfg": "ordinary",
+     "target": "core",
+     "id": "g::guest",
+     "class": "brittle-bound",
+     "cause": "x"
+    },
+    {
+     "cfg": "ordinary",
+     "target": "worker",
+     "id": "w::cohort",
+     "class": "brittle-bound",
+     "cause": "x"
+    },
+    {
+     "cfg": "ordinary",
+     "target": "worker",
+     "id": "w::fleet",
+     "class": "brittle-bound",
+     "cause": "x"
+    },
+    {
+     "cfg": "ordinary",
+     "target": "core",
+     "id": "k::slow",
+     "class": "brittle-bound",
+     "cause": "x"
+    },
+    {
+     "cfg": "asan",
+     "target": "core",
+     "id": "k::sanitized_only",
+     "class": "brittle-bound",
+     "cause": "x"
+    },
+    {
+     "cfg": "ordinary",
+     "target": "tools",
+     "id": "t::slow",
+     "class": "brittle-bound",
+     "cause": "x"
+    },
+    {
+     "cfg": "ordinary",
+     "target": "kestrike",
+     "id": "h::one",
+     "class": "hardware-privileged",
+     "cause": "needs the device"
+    },
+    {
+     "cfg": "ordinary",
+     "target": "kestrike",
+     "id": "h::two",
+     "class": "hardware-privileged",
+     "cause": "needs the port"
+    },
+    {
+     "cfg": "ordinary",
+     "target": "core",
+     "id": "h::another_target",
+     "class": "hardware-privileged",
+     "cause": "x"
+    },
+    {
+     "cfg": "loom",
+     "target": "kestrike",
+     "id": "h::another_cfg",
+     "class": "hardware-privileged",
+     "cause": "x"
+    },
+    {
+     "cfg": "ordinary",
+     "target": "kestrike",
+     "id": "h::another_class",
+     "class": "brittle-bound",
+     "cause": "x"
+    }
+   ]
+  },
+  "catalog": {
+   "records": [
+    {
+     "id": "first",
+     "job": "workspace",
+     "tests": [
+      "k::cited",
+      "w::control",
+      "k::slow"
+     ],
+     "controls": [
+      {
+       "test": "k::held"
+      }
+     ]
+    },
+    {
+     "id": "second",
+     "job": "workspace",
+     "tests": [
+      "k::cited",
+      7,
+      "k::more"
+     ],
+     "controls": [
+      {
+       "test": "k::held"
+      },
+      "no control",
+      {
+       "test": 7
+      },
+      {
+       "kind": "x"
+      }
+     ]
+    },
+    {
+     "id": "another-job",
+     "job": "loom",
+     "tests": [
+      "m::x"
+     ]
+    },
+    "no record",
+    {
+     "id": 3,
+     "job": "workspace",
+     "tests": "no list",
+     "controls": {
+      "test": "k::never"
+     }
+    }
+   ]
+  },
+  "profiles": {
+   "p": {
+    "roles": {
+     "r": {
+      "cases": [
+       {
+        "id": "h::one"
+       }
+      ]
+     }
+    }
+   },
+   "q": {
+    "roles": {
+     "s": {
+      "cases": [
+       {
+        "id": "h::two"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "rows": [
+  {
+   "name": "the profiles and the registry rows agree",
+   "profiles": "committed",
+   "registry": null,
+   "inventory": null,
+   "link": false,
+   "result": {
+    "rows": {
+     "h::one": {
+      "cfg": "ordinary",
+      "target": "kestrike",
+      "id": "h::one",
+      "class": "hardware-privileged",
+      "cause": "needs the device"
+     },
+     "h::two": {
+      "cfg": "ordinary",
+      "target": "kestrike",
+      "id": "h::two",
+      "class": "hardware-privileged",
+      "cause": "needs the port"
+     }
+    }
+   }
+  },
+  {
+   "name": "a profile case with no row",
+   "profiles": "added",
+   "registry": null,
+   "inventory": null,
+   "link": false,
+   "result": {
+    "refused": "the profiles and the hardware-privileged registry rows differ: ['b::a_case_with_no_row']"
+   }
+  },
+  {
+   "name": "a row with no profile",
+   "profiles": "dropped",
+   "registry": null,
+   "inventory": null,
+   "link": false,
+   "result": {
+    "refused": "the profiles and the hardware-privileged registry rows differ: ['h::one']"
+   }
+  },
+  {
+   "name": "both at once, in the list's order",
+   "profiles": "both",
+   "registry": null,
+   "inventory": null,
+   "link": false,
+   "result": {
+    "refused": "the profiles and the hardware-privileged registry rows differ: ['A::a_case_with_no_row', 'b::a_case_with_no_row', 'h::one']"
+   }
+  },
+  {
+   "name": "an id named twice is one member",
+   "profiles": "twice",
+   "registry": null,
+   "inventory": null,
+   "link": false,
+   "result": {
+    "rows": {
+     "h::one": {
+      "cfg": "ordinary",
+      "target": "kestrike",
+      "id": "h::one",
+      "class": "hardware-privileged",
+      "cause": "needs the device"
+     },
+     "h::two": {
+      "cfg": "ordinary",
+      "target": "kestrike",
+      "id": "h::two",
+      "class": "hardware-privileged",
+      "cause": "needs the port"
+     }
+    }
+   }
+  },
+  {
+   "name": "a registry of another baseline",
+   "profiles": "committed",
+   "registry": "baseline",
+   "inventory": null,
+   "link": false,
+   "result": {
+    "refused": "the registry was refused: the registry records baseline 0000000000000000000000000000000000000000, the inventory c28658297028573b1523d2a334c548bac6eeade9"
+   }
+  },
+  {
+   "name": "an inventory that is no JSON",
+   "profiles": "committed",
+   "registry": null,
+   "inventory": "cut",
+   "link": false,
+   "result": {
+    "refused": "the registry was refused: unreadable inventory {root}/scripts/test-inventory.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   }
+  },
+  {
+   "name": "an inventory that is absent",
+   "profiles": "committed",
+   "registry": null,
+   "inventory": "absent",
+   "link": false,
+   "result": {
+    "refused": "the registry was refused: unreadable input {root}/scripts/test-inventory.json: [Errno 2] No such file or directory: '{root}/scripts/test-inventory.json'"
+   }
+  },
+  {
+   "name": "no profile and no hardware-privileged row",
+   "profiles": "empty",
+   "registry": "no-hardware",
+   "inventory": null,
+   "link": false,
+   "result": {
+    "rows": {}
+   }
+  },
+  {
+   "name": "no profile beside two rows",
+   "profiles": "empty",
+   "registry": null,
+   "inventory": null,
+   "link": false,
+   "result": {
+    "refused": "the profiles and the hardware-privileged registry rows differ: ['h::one', 'h::two']"
+   }
+  },
+  {
+   "name": "a profile without roles",
+   "profiles": "no-roles",
+   "registry": null,
+   "inventory": null,
+   "link": false,
+   "result": {
+    "fault": "KeyError: 'roles'"
+   }
+  },
+  {
+   "name": "a role without cases",
+   "profiles": "no-cases",
+   "registry": null,
+   "inventory": null,
+   "link": false,
+   "result": {
+    "fault": "KeyError: 'cases'"
+   }
+  },
+  {
+   "name": "a case without an id",
+   "profiles": "no-id",
+   "registry": null,
+   "inventory": null,
+   "link": false,
+   "result": {
+    "fault": "KeyError: 'id'"
+   }
+  },
+  {
+   "name": "profiles that are a list",
+   "profiles": "list",
+   "registry": null,
+   "inventory": null,
+   "link": false,
+   "result": {
+    "fault": "AttributeError: 'list' object has no attribute 'values'"
+   }
+  },
+  {
+   "name": "a root reached through a link",
+   "profiles": "added",
+   "registry": null,
+   "inventory": null,
+   "link": true,
+   "result": {
+    "refused": "the profiles and the hardware-privileged registry rows differ: ['b::a_case_with_no_row']"
+   }
+  },
+  {
+   "name": "a refusal under a root reached through a link",
+   "profiles": "committed",
+   "registry": "baseline",
+   "inventory": null,
+   "link": true,
+   "result": {
+    "refused": "the registry was refused: the registry records baseline 0000000000000000000000000000000000000000, the inventory c28658297028573b1523d2a334c548bac6eeade9"
+   }
+  },
+  {
+   "name": "an unreadable inventory under a root reached through a link",
+   "profiles": "committed",
+   "registry": null,
+   "inventory": "cut",
+   "link": true,
+   "result": {
+    "refused": "the registry was refused: unreadable inventory {root}/scripts/test-inventory.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   }
+  }
+ ]
+}
