@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -737,16 +737,10 @@ fn nul_records(output: &[u8]) -> Vec<&[u8]> {
 fn the_listing_child_receives_the_handed_environment_less_its_git_names() {
     let scratch = Scratch::new();
     fs::create_dir(scratch.0.join("bin")).expect("the directory is made");
-    let mut stand_in = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(scratch.0.join("bin/git"))
-        .expect("the stand-in is made");
-    stand_in
-        .write_all(b"#!/bin/sh\nexec /usr/bin/env -0\n")
-        .expect("the stand-in is written");
-    drop(stand_in);
+    crate::restart::executable(
+        &scratch.0.join("bin/git"),
+        "#!/bin/sh\nexec /usr/bin/env -0\n",
+    );
     let mut environment: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     set(
         &mut environment,
