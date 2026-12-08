@@ -593,7 +593,7 @@ fn found_in(row: &Row, mut scratch: Scratch) -> Found {
         &scratch.place(row.measurement),
     );
     match outcome {
-        Ok(written) => Found::Envelope(scratch.mark_json(&envelope_text(&written))),
+        Ok(written) => Found::Envelope(scratch.mark_json(&envelope_text(&written).unwrap())),
         Err(Refusal::Sentence(sentence)) => Found::Sentence(scratch.mark(&sentence)),
         Err(Refusal::Fault(fault)) => Found::Fault(scratch.mark_fault(fault)),
     }
