@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -14,7 +14,7 @@ use crate::restart::executable;
 use crate::rust_lane::Lane;
 use crate::rust_lane::fixture::{copy_with_cpu, git, git_env, stop_at};
 use crate::rust_lane::scan::{field, string};
-use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree};
+use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree, child_access};
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, new_file};
 
 pub(super) const SOURCE: &str = "crates/kestrike/src/a";
@@ -45,6 +45,7 @@ pub(super) struct Plants {
     pub(super) root: PathBuf,
     pub(super) head: String,
     pub(super) tree: Tree,
+    campaign: File,
     store: Store,
 }
 
@@ -60,11 +61,16 @@ impl Plants {
         copy_with_cpu(&lane, &root, AARCH64_CPUINFO, swaps);
         new_file(&root.join("scripts/tool.sh"), LAUNCHER.as_bytes());
         let tree = lane.tree().directory(Path::new("root")).unwrap();
+        let path = expected_cache().join("debug/campaign");
+        let (parent, leaf) = lane.tree().parent(&path, true).unwrap();
+        let campaign = parent.create_held(&leaf, b"").unwrap();
+        lane.tree().create(Path::new("cargo-calls"), b"").unwrap();
         let mut result = Self {
             lane,
             root,
             head: String::new(),
             tree,
+            campaign,
             store: store.clone(),
         };
         for path in [
@@ -153,6 +159,7 @@ impl Plants {
         command
             .env("STUB_FIXTURE", self.lane.dir())
             .env("STUB_TREE", self.lane.tree().for_child())
+            .env("STUB_CAMPAIGN_FD", child_access(&self.campaign))
             .env("STUB_TEST", std::env::current_exe().unwrap())
             .env("STUB_TEST_CASE", RUN);
     }

@@ -40,6 +40,11 @@ fn target(root: &Path) -> io::Result<PathBuf> {
     Ok(cache.join("debug/campaign"))
 }
 
+fn write_campaign(tree: &Tree, root: &Path, bytes: &[u8]) -> io::Result<()> {
+    let path = target(root)?;
+    tree.rewrite(&path, Path::new(&required("STUB_CAMPAIGN_FD")?), bytes)
+}
+
 fn allocate(tree: &Tree, root: &Path) -> io::Result<()> {
     let requested = required("STUB_TEMPLATE")?;
     same(&required("PLANT_OPERAND")?, Path::new(&requested))?;
@@ -93,10 +98,7 @@ fn stand_in(operation: &str) -> io::Result<()> {
     match operation {
         "build" => {
             tree.append(Path::new("cargo-calls"), text("PLANT_LOG")?.as_bytes())?;
-            let path = target(&root)?;
-            let (parent, leaf) = tree.parent(&path, true)?;
-            let identity = parent.replace_identified(&leaf, b"#!/bin/sh\n")?;
-            tree.replace(Path::new("cache-inode"), identity.as_bytes())
+            write_campaign(&tree, &root, b"#!/bin/sh\n")
         }
         "allocate" => allocate(&tree, &root),
         "copy-part" => {
@@ -107,10 +109,7 @@ fn stand_in(operation: &str) -> io::Result<()> {
         "handoff" => {
             let relative = handoff(&tree, &root)?;
             if let Some(bytes) = env::var_os("STUB_REBUILT") {
-                let expected = tree
-                    .optional(Path::new("cache-inode"), 128)?
-                    .ok_or_else(|| io::Error::other("missing cache identity"))?;
-                tree.rewrite(&target(&root)?, &expected, bytes.as_encoded_bytes())?;
+                write_campaign(&tree, &root, bytes.as_encoded_bytes())?;
             }
             let bytes = tree
                 .optional(&relative, CAMPAIGN_LIMIT)?

@@ -597,7 +597,6 @@ fn plant_writers_and_handoff_refuse_paths_outside_their_owned_entries() {
     assert!(handoff.stderr.contains("unexpected operand"), "{handoff:?}");
     assert!(!f.lane.path("campaign-ran").exists());
 
-    new_file(&f.lane.path("cache-inode"), b"unused on target refusal");
     let mut cmd = plant_role(&f, "handoff");
     cmd.env("PLANT_OPERAND", &file)
         .env("STUB_REBUILT", "replacement")
@@ -671,7 +670,7 @@ fn the_plants_allocator_refuses_a_linked_parent_and_a_different_template() {
 }
 
 #[test]
-fn rebuild_refuses_a_replacement_for_the_built_campaign() {
+fn both_build_and_rebuild_refuse_a_replacement_for_the_held_campaign() {
     let f = Plants::new(&store(), false);
     let cache = f.lane.dir().join(role::expected_cache());
     let mut build = plant_role(&f, "build");
@@ -684,6 +683,18 @@ fn rebuild_refuses_a_replacement_for_the_built_campaign() {
     let original = cache.join("debug/original");
     fs::rename(&campaign, &original).unwrap();
     new_file(&campaign, b"replacement inode");
+    let mut build = plant_role(&f, "build");
+    build
+        .env("CARGO_TARGET_DIR", &cache)
+        .env("PLANT_LOG", "another build\n");
+    let run = f.lane.run(build);
+    assert_eq!(run.code, Some(101), "{run:?}");
+    assert!(
+        run.stderr
+            .contains("entry is not the private campaign file"),
+        "{run:?}"
+    );
+    assert_eq!(f.lane.read_path(&campaign), "replacement inode");
     let copy = f.lane.path("tmp/campaign");
     new_file(&copy, b"handed copy");
     new_file(&f.lane.path("allocated"), b"tmp/campaign");

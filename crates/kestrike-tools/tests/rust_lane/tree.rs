@@ -9,6 +9,14 @@ pub(crate) const EVIDENCE_LIMIT: u64 = 1024 * 1024;
 
 pub(crate) struct Tree(File);
 
+pub(crate) fn child_access(file: &File) -> PathBuf {
+    PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        file.as_raw_fd()
+    ))
+}
+
 impl Tree {
     pub(crate) fn hold(path: &Path) -> io::Result<Self> {
         OpenOptions::new()
@@ -19,11 +27,7 @@ impl Tree {
     }
 
     pub(crate) fn for_child(&self) -> PathBuf {
-        PathBuf::from(format!(
-            "/proc/{}/fd/{}",
-            std::process::id(),
-            self.0.as_raw_fd()
-        ))
+        child_access(&self.0)
     }
 
     pub(crate) fn from_parent_fd(path: &Path) -> io::Result<Self> {
@@ -91,7 +95,7 @@ impl Tree {
         self.create_held(name, contents).map(drop)
     }
 
-    fn create_held(&self, name: &Path, contents: &[u8]) -> io::Result<File> {
+    pub(crate) fn create_held(&self, name: &Path, contents: &[u8]) -> io::Result<File> {
         single(name.as_os_str())?;
         let mut file = File::create_new(self.path().join(name))?;
         file.write_all(contents)?;
@@ -99,16 +103,6 @@ impl Tree {
     }
 
     pub(crate) fn replace(&self, name: &Path, contents: &[u8]) -> io::Result<()> {
-        self.replace_held(name, contents).map(drop)
-    }
-
-    pub(crate) fn replace_identified(&self, name: &Path, contents: &[u8]) -> io::Result<String> {
-        let file = self.replace_held(name, contents)?;
-        let info = file.metadata()?;
-        Ok(format!("{}:{}", info.dev(), info.ino()))
-    }
-
-    fn replace_held(&self, name: &Path, contents: &[u8]) -> io::Result<File> {
         single(name.as_os_str())?;
         let path = self.path().join(name);
         match fs::symlink_metadata(&path) {
@@ -117,18 +111,12 @@ impl Tree {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
         }
-        self.create_held(name, contents)
+        self.create(name, contents)
     }
 
     pub(crate) fn append(&self, name: &Path, contents: &[u8]) -> io::Result<()> {
         single(name.as_os_str())?;
-        let held = match self.open(name, libc::O_PATH as u64) {
-            Ok(held) => held,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return self.create(name, contents);
-            }
-            Err(error) => return Err(error),
-        };
+        let held = self.open(name, libc::O_PATH as u64)?;
         let info = held.metadata()?;
         if !info.is_file() || info.nlink() != 1 {
             return Err(io::Error::other("log is not a private regular file"));
@@ -139,12 +127,13 @@ impl Tree {
             .write_all(contents)
     }
 
-    pub(crate) fn rewrite(&self, name: &Path, identity: &[u8], contents: &[u8]) -> io::Result<()> {
+    pub(crate) fn rewrite(&self, name: &Path, owned: &Path, contents: &[u8]) -> io::Result<()> {
         let held = self.open(name, libc::O_PATH as u64)?;
         let info = held.metadata()?;
+        let identity = fs::metadata(owned)?;
         if !info.is_file()
             || info.nlink() != 1
-            || format!("{}:{}", info.dev(), info.ino()).as_bytes() != identity
+            || (info.dev(), info.ino()) != (identity.dev(), identity.ino())
         {
             return Err(io::Error::other("entry is not the private campaign file"));
         }
