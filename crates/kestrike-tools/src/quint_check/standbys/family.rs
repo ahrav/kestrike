@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::Path;
 
 use super::cases::family_cases;
-use super::reduce::{entries, mutated, prune};
+use super::reduce::{Names, instance};
 use super::roots::{CONSTANT_BINDINGS, CONSTANTS};
 use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
@@ -25,7 +25,7 @@ pub(in crate::quint_check) const FAMILY: Family = Family {
     binds_traces: true,
 };
 
-fn model(path: &Path) -> Result<String, Refusal> {
+pub(in crate::quint_check) fn model(path: &Path) -> Result<String, Refusal> {
     let failed = |e| Refusal(format!("{}: {e}", path.display()));
     let mut file = File::open(path).map_err(failed)?;
     let mut text = String::new();
@@ -37,28 +37,7 @@ fn model(path: &Path) -> Result<String, Refusal> {
 pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
     let original = model(&source.join("standbys.qnt"))?;
-    let mut text = mutated(&original, &f.mutations, &f.name)?;
-    if !matches!(f.command, Command::Typecheck | Command::Replay) {
-        let keep = entries(case);
-        text = prune(&text, &keep, &f.name)?;
-        for at in 0..f.mutations.len() {
-            let others = f.mutations.iter().take(at).chain(&f.mutations[at + 1..]);
-            let others = mutated(&original, others, &f.name).map_err(|_| {
-                Refusal(format!(
-                    "{}: mutation {} cannot be left out: a later mutation needs it",
-                    f.name,
-                    at + 1
-                ))
-            })?;
-            if prune(&others, &keep, &f.name)? == text {
-                return Err(Refusal(format!(
-                    "{}: mutation {} changes no item of the case's instance",
-                    f.name,
-                    at + 1
-                )));
-            }
-        }
-    }
+    let text = instance(case, &original, None, Names::Shared)?;
     let mut settings = CONSTANTS.clone();
     for (name, value) in f.settings.entries() {
         settings.insert(name.clone(), value.clone());

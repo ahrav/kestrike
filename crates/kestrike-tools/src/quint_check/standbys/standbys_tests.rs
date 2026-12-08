@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use super::cases::{cases, family_cases};
 use super::family::{argv, inputs};
-use super::reduce::{Item, Items, entries, items, mutated, prune};
+use super::reduce::{Item, Items, Names, entries, items, mutated, prune};
 use super::tables::{MutantRecipeRow, RecipeRow, RunRow};
 use crate::json::{Object, Value};
 use crate::measure::sha256::hex;
@@ -197,7 +197,8 @@ fn the_standbys_cases_equal_their_rows() {
     let recorded = case_rows(&Value::Array(member("cases")));
     assert_eq!(recorded.len(), 252);
     assert_eq!(family_cases().unwrap(), recorded);
-    let listed = DISPATCH.cases(&source()).unwrap();
+    let mut listed = DISPATCH.cases(&source()).unwrap();
+    listed.retain(|case| case.fields().family == "standbys");
     assert_eq!(listed, recorded);
     let made_rows = refusals("cases");
     assert_eq!(made_rows.len(), 6);
@@ -229,11 +230,11 @@ fn prune_row(case: &str, row: &Value) {
             text(field(row, "insert")),
             &TREE[close..]
         );
-        let found = prune(&model, &keep(row), "stray").map(|pruned| digest(&pruned));
+        let found = prune(&model, &keep(row), "stray", Names::Shared).map(|pruned| digest(&pruned));
         return expect(row, found, |v| text(v).to_owned());
     };
     let model = model.to_str().unwrap();
-    expect(row, prune(model, &keep(row), "stray"), |v| {
+    expect(row, prune(model, &keep(row), "stray", Names::Shared), |v| {
         text(v).to_owned()
     });
 }
@@ -258,7 +259,7 @@ fn prune_keeps_what_a_case_reaches() {
     let whole: Vec<&str> = head.iter().copied().chain(lines).chain(tail).collect();
     assert_eq!(whole.join("\n"), *TREE);
     let every: BTreeSet<String> = found.iter().map(|item| item.name.into()).collect();
-    assert_eq!(prune(&TREE, &every, "stray").unwrap(), *TREE);
+    assert_eq!(prune(&TREE, &every, "stray", Names::Shared).unwrap(), *TREE);
 }
 
 type Split = (Vec<String>, Vec<(String, String, Vec<String>)>, Vec<String>);
@@ -401,7 +402,7 @@ fn a_case_enters_by_its_own_names() {
     let rows = refusals("entries");
     assert_eq!(rows.len(), 8);
     for row in &rows {
-        let names: Vec<String> = entries(&subject(row)).into_iter().collect();
+        let names: Vec<String> = entries(&subject(row), None).into_iter().collect();
         expect(row, Ok(names), texts);
     }
     let rows: Vec<Value> = refusals("inputs")
