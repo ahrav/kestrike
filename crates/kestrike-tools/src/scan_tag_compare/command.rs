@@ -303,7 +303,7 @@ fn commanded(
     match word {
         "limits" => Ok(printed(LIMITS.map(|limit| format!("{limit}\n")).concat())),
         "select" => {
-            let lines = lossy_lines(Path::new(&given(values, "--cargo-json")))?;
+            let lines = lossy_lines(&pure(Path::new(&given(values, "--cargo-json"))))?;
             let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
             let chosen = select(&lines)?;
             let mut bytes = chosen
@@ -318,9 +318,9 @@ fn commanded(
             })
         }
         "identity" => {
-            let lines = lossy_lines(Path::new(&given(values, "--cargo-json")))?;
+            let lines = lossy_lines(&pure(Path::new(&given(values, "--cargo-json"))))?;
             let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-            let pins_path = PathBuf::from(given(values, "--pins"));
+            let pins_path = pure(Path::new(&given(values, "--pins")));
             let pins = read_text(&pins_path).map_err(|unread| refusal(unread.sentence()))?;
             let pins = Text::from(pins.as_str()).splitlines();
             let features = Text::from_os(&given(values, "--target-features"));

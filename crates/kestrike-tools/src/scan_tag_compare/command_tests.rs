@@ -537,6 +537,11 @@ fn select_prints_the_executable_path_as_its_bytes() {
     let code = command(&checkout(), &args, &environ(&[]), &mut out, &mut err);
     let mut expected = executable.as_os_str().as_bytes().to_vec();
     expected.push(b'\n');
+    assert_eq!((code, out, err), (0, expected.clone(), Vec::new()));
+    let spelled = scratch.0.join(".").join("build.json/");
+    let args: Vec<OsString> = vec!["select".into(), "--cargo-json".into(), spelled.into()];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = command(&checkout(), &args, &environ(&[]), &mut out, &mut err);
     assert_eq!((code, out, err), (0, expected, Vec::new()));
 }
 

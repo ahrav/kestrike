@@ -180,8 +180,8 @@ pub(super) fn record_extents(
     demangler: &[OsString],
     environ: &Environ,
 ) -> Result<Value, Stop> {
-    let image =
-        fs::read(executable).map_err(|error| refusal(os_error(&error, Path::new(executable))))?;
+    let read = super::run::pure(Path::new(executable));
+    let image = fs::read(&read).map_err(|error| refusal(os_error(&error, &read)))?;
     let headers = sections(&image, &[EM_X86_64, EM_AARCH64])?;
     let number = u16::from_le_bytes([image[18], image[19]]);
     let machine = MACHINES
