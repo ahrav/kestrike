@@ -25,8 +25,9 @@
 //! their default dispositions, set in the spawn's attributes; the preprocessor inherits the
 //! signal mask and the environment, and `macro_closure` keeps its own dispositions. It writes
 //! the preprocessor's input and reads both of its streams in one `poll` loop. After
-//! `posix_spawnp` returns, `macro_closure` closes its copies of the child's pipe ends, then
-//! calls `pidfd_open`, and passes the preprocessor's process descriptor to `waitid`.
+//! `posix_spawnp` returns, `macro_closure` closes its copies of the child's two output ends,
+//! calls `pidfd_open`, closes its copy of the child's input end, and passes the preprocessor's
+//! process descriptor to `waitid`.
 //! `pidfd_open` requires Linux 5.3 or later; `waitid` with `P_PIDFD` requires Linux 5.4 or
 //! later. `macro_closure` reports `cannot wait for the preprocessor` if `pidfd_open` or
 //! `waitid` fails and pipe I/O succeeds. Pipe errors take precedence over process errors:
@@ -76,10 +77,11 @@ const ECHILD: i32 = 10;
 
 #[cfg(not(all(
     target_os = "linux",
+    target_pointer_width = "64",
     any(target_arch = "aarch64", target_arch = "x86_64")
 )))]
 compile_error!(
-    "the constants and record layouts of macro_closure hold for aarch64 and x86_64 Linux"
+    "the constants and record layouts of macro_closure hold for 64-bit aarch64 and x86_64 Linux"
 );
 
 /// The record `poll` reads and writes for one descriptor, in the layout of `struct pollfd`.
@@ -371,8 +373,9 @@ struct Started {
 
 /// Starts `program` with `arguments` and the calling process's environment, a pipe as each of
 /// its three standard streams. Once `spawned` returns, `started` closes the child's ends of
-/// the pipes, so the exchange's pipes reach their ends and the descriptor numbers are free,
-/// and then attempts to open a descriptor of the new process with `pidfd_open`. `ESRCH` from
+/// the two output pipes, which frees two descriptor numbers, and then attempts to open a
+/// descriptor of the new process with `pidfd_open`. It closes the child's end of the input
+/// pipe after that call, so the three pipes of the exchange reach their ends. `ESRCH` from
 /// `pidfd_open` means the kernel has reaped the child, and `started` records it as `ECHILD`,
 /// the error of a wait for such a child.
 fn started(program: &OsStr, arguments: &[OsString]) -> io::Result<Started> {
@@ -387,13 +390,16 @@ fn started(program: &OsStr, arguments: &[OsString]) -> io::Result<Started> {
     let (stderr, error) = io::pipe()?;
     let stdio = [input.as_raw_fd(), output.as_raw_fd(), error.as_raw_fd()];
     let pid = spawned(&program, &arguments, stdio)?;
-    drop((input, output, error));
+    drop((output, error));
     let flags: c_long = 0;
     // SAFETY: `pidfd_open` reads its two arguments by value and returns a new descriptor or -1.
     let fd = unsafe { syscall(SYS_PIDFD_OPEN, c_long::from(pid), flags) };
+    // `input` holds the lowest descriptor number `started` opened across the call, so a new
+    // descriptor's number is above 0.
+    drop(input);
     let process = match c_int::try_from(fd) {
-        // SAFETY: a positive `fd` is the new open descriptor `pidfd_open` returned, which this
-        // `OwnedFd` alone owns and closes.
+        // SAFETY: a positive `fd` is taken as the new open descriptor `pidfd_open` reports,
+        // which this `OwnedFd` alone owns and closes.
         Ok(fd) if fd > 0 => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
         Ok(0) => Err(io::Error::other("pidfd_open returned descriptor 0")),
         _ => Err(match io::Error::last_os_error() {

@@ -1776,11 +1776,11 @@ fn main() {
 "#;
 
 /// The preprocessor and its children load the library too, so the case reads the lines of the
-/// started program's own process number. The standard library's start ignores SIGPIPE, which
-/// the case filters as either `signal 13 1` or `sigaction 13 1`; each of the two preprocessor
-/// runs accounts for one `waitid 3`. The positive control distinguishes the absence of any
-/// other line from a library that fails to log one of the control's two `signal` calls or its
-/// `waitpid` call.
+/// started program's own process number. The standard library's start ignores SIGPIPE once,
+/// which the case reads as `signal 13 1` whether `signal` or `sigaction` made the call; each
+/// of the two preprocessor runs accounts for one `waitid 3`. The positive control
+/// distinguishes the absence of any other line from a library that fails to log one of the
+/// control's two `signal` calls or its `waitpid` call.
 #[test]
 fn the_program_sets_neither_signal_of_its_own_and_waits_by_descriptor_alone() {
     let dir = scratch("own-calls");
@@ -1805,8 +1805,7 @@ fn the_program_sets_neither_signal_of_its_own_and_waits_by_descriptor_alone() {
         let calls: Vec<String> = log
             .lines()
             .filter_map(|line| line.strip_prefix(&own))
-            .filter(|call| *call != "signal 13 1" && *call != "sigaction 13 1")
-            .map(String::from)
+            .map(|call| call.replace("sigaction", "signal"))
             .collect();
         (
             ran.status.code(),
@@ -1816,10 +1815,13 @@ fn the_program_sets_neither_signal_of_its_own_and_waits_by_descriptor_alone() {
     };
     let stand_in = "cat >/dev/null; printf '\"WANT\" 1\\n'";
     let args = ["all.h", "kept.h", "^(WANT)$", "sh", "-c", stand_in];
-    let waits = vec!["waitid 3".to_string(), "waitid 3".to_string()];
-    assert_eq!(noted(&closure, &args), (Some(0), String::new(), waits));
+    let waits = ["signal 13 1", "waitid 3", "waitid 3"].map(String::from);
+    assert_eq!(
+        noted(&closure, &args),
+        (Some(0), String::new(), waits.to_vec())
+    );
     assert!(dir.join("kept.h").exists());
-    let made = ["signal 25 0", "signal 13 0", "waitpid"].map(String::from);
+    let made = ["signal 13 1", "signal 25 0", "signal 13 0", "waitpid"].map(String::from);
     assert_eq!(noted(&making, &[]), (Some(0), String::new(), made.to_vec()));
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -2034,12 +2036,13 @@ fn a_stream_of_the_bound_s_length_is_decoded_within_an_address_space_of_1000_mib
 }
 
 /// The preprocessor writes `LIMIT + 1` bytes of standard output and then `LIMIT` bytes of
-/// standard error that end in a carriage return. After the program releases the standard
-/// output buffer, 900 MiB fits the standard error text and both line-ending conversions; with
-/// that buffer kept to the exchange's end, the fourth buffer exceeds it. Both streams share
-/// the buffer-release branch. Only standard output exceeds `LIMIT` in this test.
+/// standard error that end in a carriage return. With standard output's buffer released,
+/// 900 MiB fits the standard error text and both line-ending conversions; with that buffer
+/// held while standard error is decoded, the fourth buffer exceeds it. A buffer released at
+/// the stream's end, ahead of the decoding, fits as well. Both streams share the
+/// buffer-release branch.
 #[test]
-fn a_stream_s_buffer_is_released_at_its_first_byte_past_the_bound() {
+fn a_stream_past_the_bound_holds_no_buffer_while_the_other_stream_is_decoded() {
     let dir = scratch("released");
     let closure = compiled(&dir, "macro_closure");
     fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
@@ -2060,5 +2063,34 @@ fn a_stream_s_buffer_is_released_at_its_first_byte_past_the_bound() {
     assert_eq!(launched(&dir, &limit, &closure, &args), (Some(1), past));
     assert!(dir.join("filled").exists());
     assert!(!dir.join("kept.h").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_preprocessor_that_is_a_text_file_with_no_interpreter_line_cannot_start() {
+    let dir = scratch("no-interpreter");
+    let closure = compiled(&dir, "macro_closure");
+    fs::write(dir.join("all.h"), "#define WANT 1\n").unwrap();
+    fs::write(dir.join("cpp"), "cat >/dev/null; printf '\"WANT\" 1\\n'\n").unwrap();
+    fs::set_permissions(
+        dir.join("cpp"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let args = ["all.h", "kept.h", "^(WANT)$", "./cpp"];
+    let refused =
+        "macro_closure: cannot start the preprocessor ./cpp: Exec format error (os error 8)\n";
+    assert_eq!(
+        launched(&dir, &["env"], &closure, &args),
+        (Some(1), refused.to_string())
+    );
+    assert!(!dir.join("kept.h").exists());
+    let shown = "#!/bin/sh\ncat >/dev/null; printf '\"WANT\" 1\\n'\n";
+    fs::write(dir.join("cpp"), shown).unwrap();
+    assert_eq!(
+        launched(&dir, &["env"], &closure, &args),
+        (Some(0), String::new())
+    );
+    assert!(dir.join("kept.h").exists());
     fs::remove_dir_all(&dir).unwrap();
 }
