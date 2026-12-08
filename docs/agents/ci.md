@@ -292,7 +292,7 @@ not run yet is named as one, with the commands it takes.
 | Job | Judgment | Cover |
 | --- | --- | --- |
 | `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
-| `rust-gate` | the Verus trust inventory | every landing: `python3 scripts/judge-verus.py reconcile` |
+| `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
@@ -2555,8 +2555,8 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
-commit pushed under a new name included; the receipt replay and the links check
-run the hook's own image on the tip's tree. A failed check blocks the push. The
+commit pushed under a new name included; the receipt replay, the links check and
+the Verus reconciliation run the hook's own image on the tip's tree. A failed check blocks the push. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
@@ -3005,8 +3005,12 @@ require:
   `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks;
-- `python3 scripts/judge-verus.py reconcile` for a change under
-  `verification/verus/` or to a source its inventory names;
+- the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
+  change under `verification/verus/` or to a source its inventory names. The
+  row is the pushing checkout's tool on the tip's tree: it starts the image the
+  hook runs with the tip's worktree as the checkout, so a tip cut before the
+  tool is judged by the pushing checkout's tool as well. On a host that is not
+  Linux the hook prints the row's line and runs no reconcile;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, `tla/check.py` or the Verus or RC11 judge, and for a change at or
@@ -3672,10 +3676,11 @@ job runs them until then.
 
 The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. The receipt replay and the
-links check start as the hook's own image,
-`/proc/self/exe <worktree> chaos-receipt-replay` and
-`/proc/self/exe <worktree> model-links check`; the replay's judges and the
+the `PYTHON*` variables have no effect on them. The receipt replay, the
+links check and the Verus reconciliation start as the hook's own image,
+`/proc/self/exe <worktree> chaos-receipt-replay`,
+`/proc/self/exe <worktree> model-links check` and
+`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges and the
 check's child start as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.

@@ -16,6 +16,7 @@ use crate::paths::{resolve, resolve_spelled_text};
 use crate::red_green::tree::blob_id;
 use crate::rust_text::{code_text, source_text};
 use crate::text::Text;
+use crate::verus::command::tests::{CUT, committed_blob};
 
 /// The commit whose scripts the recorder ran to write the rows.
 const RECORDED_AT: &str = "c965fe60f58bc4bae0d0ca703054987d3cf38d50";
@@ -1274,9 +1275,13 @@ fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
     let scripts = members(at(head(), "scripts"));
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(top.join("scripts").is_dir());
+    for script in SCRIPTS {
+        let committed = committed_blob(utf8(at(head(), "commit")), script);
+        assert_eq!(committed, utf8(at(scripts, script)), "{script}");
+    }
     let [verus, rc11] = SCRIPTS.map(|script| {
         let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = &blob {
+        if let Some(blob) = blob.as_ref().filter(|_| script != CUT) {
             assert_eq!(blob, utf8(at(scripts, script)), "{script}");
         }
         blob.is_some()
