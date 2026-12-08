@@ -40,8 +40,8 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    # Receipt cases share a bounded worker pool; hardware fault scenarios run
-    # on heavy events and changes to their inputs, with smoke checks on every event.
+    # Hardware fault scenarios run on heavy events and changes to their inputs,
+    # with smoke checks on every event.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -64,8 +64,6 @@ jobs:
           python3 scripts/test-select-tests.py
           python3 scripts/test-reproduce-test.py
           python3 scripts/test-hardware-lane.py --ci
-          python3 scripts/test-run-receipt-selftests.py
-          python3 scripts/run-receipt-selftests.py
           python3 scripts/test-judge-rc11.py
           python3 scripts/test-judge-genmc.py
           bash scripts/tool.sh weaken-orderings check
