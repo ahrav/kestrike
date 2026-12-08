@@ -35,9 +35,8 @@ const HELP_TEXT: &str = concat!(
     "  --output OUTPUT    A new directory for inputs, logs, and results\n",
 );
 /// Every row run uses `READING` as `now`: seconds since `UNIX_EPOCH` and subsecond nanoseconds, in
-/// that order. `READ_DATE` holds the expected `date` string.
+/// that order.
 const READING: (u64, u32) = (1_796_000_000, 120_999);
-const READ_DATE: &str = "2026-11-30T00:53:20.000120+00:00";
 
 fn reading() -> SystemTime {
     UNIX_EPOCH + Duration::new(READING.0, READING.1)
@@ -397,8 +396,9 @@ fn holds(name: &str) -> Ran {
     let results = results.map(|bytes| {
         let written = String::from_utf8(bytes).unwrap();
         let captures = DATE.captures(&written).expect("the record holds a date");
+        let read_date = isoformat(reading()).ok().unwrap();
         assert_eq!(
-            &captures[1], READ_DATE,
+            &captures[1], read_date,
             "{name}: the date is the clock's one reading"
         );
         let undated = DATE.replace(&written, r#""date": "{date}""#).into_owned();
@@ -518,6 +518,7 @@ const SELECTION: &[&str] = &[
 #[test]
 fn the_selection_keeps_the_cases_order_and_runs_a_name_once() {
     let calls: [&[&str]; 3] = [&["a", "c"], &["a", "b", "c"], &[]];
+    assert_eq!(calls.len(), SELECTION.len());
     for (name, calls) in SELECTION.iter().zip(calls) {
         assert_eq!(holds(name).calls, calls, "{name}: the cases run");
     }
@@ -646,6 +647,7 @@ const ENDS: &[&str] = &[
 #[test]
 fn each_end_of_a_case_gives_its_exit_and_its_record() {
     let calls: [&[&str]; 4] = [&["a", "b"], &["a", "b"], &["a", "b"], &["a"]];
+    assert_eq!(calls.len(), ENDS.len());
     for (name, calls) in ENDS.iter().zip(calls) {
         assert_eq!(holds(name).calls, calls, "{name}: the cases run");
     }
@@ -786,6 +788,14 @@ fn the_date_is_the_clock_s_utc_reading_with_its_microseconds_floored() {
     leap.tm_sec = 58;
     assert_eq!(stamp(&leap, 0), "2016-12-31T23:59:58+00:00");
     assert_eq!(START_BOUND, Duration::from_secs(60));
+    for beyond in [
+        UNIX_EPOCH + Duration::from_secs(253_402_300_800),
+        UNIX_EPOCH - Duration::from_secs(62_135_596_801),
+    ] {
+        assert!(isoformat(beyond).is_err(), "{beyond:?}");
+    }
+    let last = UNIX_EPOCH + Duration::from_secs(253_402_300_799);
+    assert_eq!(isoformat(last).ok().unwrap(), "9999-12-31T23:59:59+00:00");
 }
 
 fn with_standin(path: &str, standin: &str) -> Value {
@@ -1129,16 +1139,16 @@ fn sleeping() -> Child {
 #[test]
 fn a_failed_capture_ends_the_child_only_while_it_is_held() {
     let described = Text::from("/bin/sleep 30");
-    let mut lost = sleeping();
-    let reaped = io::Error::from_raw_os_error(libc::ECHILD);
-    let line = abandoned(&mut lost, &described, &reaped);
-    assert_eq!(
-        line.to_os().unwrap(),
-        "the capture of /bin/sleep 30 failed: No child processes (os error 10)"
-    );
-    assert!(matches!(process::held(lost.id()), Ok(Held::Running)));
-    lost.kill().unwrap();
-    lost.wait().unwrap();
+    for errno in [libc::ECHILD, libc::ESRCH] {
+        let mut lost = sleeping();
+        let reaped = io::Error::from_raw_os_error(errno);
+        let line = abandoned(&mut lost, &described, &reaped);
+        let expected = format!("the capture of /bin/sleep 30 failed: {reaped}");
+        assert_eq!(line.to_os().unwrap(), expected.as_str());
+        assert!(matches!(process::held(lost.id()), Ok(Held::Running)));
+        lost.kill().unwrap();
+        lost.wait().unwrap();
+    }
 
     let mut held = sleeping();
     let pid = held.id();

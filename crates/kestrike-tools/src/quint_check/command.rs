@@ -150,8 +150,10 @@ pub fn main(top: &Path, args: &[OsString], run_case: &mut RunCase<'_>) -> u8 {
 /// handler of [`crate::stream::catch_file_size_signal`], and `command` returns 1 for `results.json`
 /// and 120 for a stream; under SIGXFSZ's default action that write ends the process. The caller
 /// leaves `command` the sole waiter of each child it starts until `command` reaps it, since the kill
-/// at the bound and the kill behind a failed capture signal the child by its id; the SIGCHLD check
-/// ahead of the first start reads the disposition alone.
+/// at the bound and the kill behind a failed capture signal the child by its id, and keeps SIGCHLD
+/// at `SIG_DFL` or a handler, with `SA_NOCLDWAIT` clear, from each start to its reap; the SIGCHLD
+/// check ahead of the first start reads the disposition alone. A clock reading outside the years 1
+/// to 9999 ends with exit 1 ahead of the first case.
 pub fn command(
     setting: &Setting<'_>,
     top: &Path,
@@ -543,6 +545,9 @@ fn isoformat(now: SystemTime) -> Result<String, Stop> {
     // SAFETY: `gmtime_r` reads the local `seconds` and writes the local `civil`, both of which outlive
     // the call; glibc's `gmtime_r` also reads `TZ` from the environment under its own lock.
     if unsafe { libc::gmtime_r(&raw const seconds, &raw mut civil) }.is_null() {
+        return Err(unread());
+    }
+    if !(1..=9999).contains(&(i64::from(civil.tm_year) + 1900)) {
         return Err(unread());
     }
     Ok(stamp(&civil, micro))
