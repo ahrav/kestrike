@@ -1,11 +1,8 @@
 //! A run-local copy of `campaign` keeps the build's bytes when another run replaces the cache entry.
 #![cfg(target_os = "linux")]
 
-#[path = "rust_lane/plants_due.rs"]
 mod due;
-#[path = "rust_lane/plants_fixture.rs"]
 mod fixture;
-#[path = "rust_lane/plants_role.rs"]
 mod role;
 
 use std::fs;
