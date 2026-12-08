@@ -121,3 +121,7 @@ impl Execution<'_> {
         Ok(Some(status))
     }
 }
+
+#[cfg(test)]
+#[path = "ending_tests.rs"]
+mod tests;

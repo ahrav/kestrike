@@ -599,3 +599,7 @@ fn count(text: &Text, needle: &Text) -> usize {
     }
     seen
 }
+
+#[cfg(test)]
+#[path = "case_tests.rs"]
+pub(super) mod tests;

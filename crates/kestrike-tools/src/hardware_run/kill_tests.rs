@@ -1,7 +1,8 @@
 //! Each case starts `/bin/sh` as the case's leader through [`Lane::supervise`]. The leader prints the
-//! readiness line and reads the case's [`Cue`], a FIFO whose one writer is the test process, so the
-//! leader ends when the test gives the cue and when the test process ends. The custody directory,
-//! the boot identity and the observer directory stand in the case's scratch directory.
+//! readiness line and reads a line of the case's [`Cue`], a FIFO whose one writer is the test
+//! process, so the leader ends when the test gives the cue and when the test process ends. The
+//! custody directory, the boot identity and the observer directory stand in the case's scratch
+//! directory.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -9,7 +10,6 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -55,12 +55,13 @@ impl Drop for Group {
     }
 }
 
-/// `Cue` is a FIFO that this process holds open for reading and writing, so a leader that opens it
-/// for reading waits in its read until [`Cue::give`] or the end of this process closes the one
-/// writer.
+/// `Cue` is a FIFO that this process holds open for reading and writing. A leader's read of a line
+/// from it returns the line that [`Cue::give`] writes, whether the write precedes or follows the
+/// leader's open, or reports EOF once the drop of the `Cue` or the end of this process closes the
+/// one writer.
 pub(crate) struct Cue {
     pub(crate) path: PathBuf,
-    held: Mutex<Option<File>>,
+    held: File,
 }
 
 impl Cue {
@@ -69,13 +70,13 @@ impl Cue {
         let both = OpenOptions::new().read(true).write(true).open(&path);
         Self {
             path,
-            held: Mutex::new(Some(both.expect("the cue opens"))),
+            held: both.expect("the cue opens"),
         }
     }
 
-    /// `give` closes the writer, so the leader's read ends.
+    /// `give` writes one line, which the FIFO keeps for a reader that opens it later.
     pub(crate) fn give(&self) {
-        self.held.lock().expect("the cue's lock").take();
+        (&self.held).write_all(b"go\n").expect("the cue is given");
     }
 }
 
@@ -122,14 +123,18 @@ pub(crate) fn marker(place: &Place, name: &str) -> Object {
     parsed(&fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
 }
 
-/// `kinds` returns the `kind` of each event in the observer log `<directory>/e1.jsonl`, in the log's
-/// order, and nothing where the log does not read.
+/// `kinds` returns one text for each line of the observer log `<directory>/e1.jsonl`, in the log's
+/// order: the event's string `kind` if present, or the original line otherwise. `kinds` returns an
+/// empty vector if reading the log fails.
 pub(crate) fn kinds(directory: &Path) -> Vec<String> {
     let log = fs::read_to_string(directory.join("e1.jsonl")).unwrap_or_default();
     log.lines()
-        .map(|line| match parsed(line).get("kind") {
-            Some(Value::String(kind)) => kind.to_string(),
-            other => panic!("an event's kind is a text, not {other:?}"),
+        .map(|line| match json::parse(line) {
+            Ok(Value::Object(event)) => match event.get("kind") {
+                Some(Value::String(kind)) => kind.to_string(),
+                _ => line.to_owned(),
+            },
+            _ => line.to_owned(),
         })
         .collect()
 }
@@ -308,7 +313,7 @@ struct Marked {
 
 /// `writer` opens `fifo` for writing once a reader holds it open, polling every 2 ms within
 /// [`LIMIT`].
-fn writer(fifo: &Path) -> File {
+pub(crate) fn writer(fifo: &Path) -> File {
     let begun = Instant::now();
     loop {
         let opened = OpenOptions::new()
