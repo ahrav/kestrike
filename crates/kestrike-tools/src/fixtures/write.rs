@@ -405,9 +405,9 @@ fn clear(file: &Path) -> io::Result<()> {
 }
 
 /// `drained` calls `close` even if reading fails and returns the read error if both operations fail.
-fn drained(
+pub(crate) fn drained(
     mut opened: File,
-    close: &mut impl FnMut(File) -> io::Result<()>,
+    close: impl FnOnce(File) -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let read = opened.read_to_end(&mut bytes);
