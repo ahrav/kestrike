@@ -330,6 +330,20 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
     }
     None
 }
+
+/// `check_surface` reads every tracked `.rs` file in the compiled packages. If the raw text
+/// contains `kani`, the check rejects a first line beginning with `#!` unless it begins with `#![`
+/// (after an optional BOM), a raw string glued to the preceding token, and a Kani spelling outside
+/// the admitted names or the declared sources. The check reads the text with its comments blanked
+/// and its strings kept; a `cfg(not(kani))` or `cfg!(kani)` switch, a macro that builds a path from
+/// the crate's name, an admitted item re-exported from a declared source, a local item or import
+/// named `kani`, a local `assert` or `panic` macro and a source included under another extension
+/// or from outside the two packages pass it.
+///
+/// # Errors
+///
+/// `check_surface` returns a tool failure for the first violation. It also returns an error if
+/// listing sources or reading a `.rs` file fails.
 pub fn check_surface(top: &Path, expected: &Declaration) -> Result<(), Error> {
     check_surface_in(top, expected, &std::env::vars_os().collect())
 }
@@ -362,8 +376,12 @@ pub(crate) fn check_surface_in(
                  shebang while the comment lexer reads it as code"
             )));
         }
-        if let Some((_, begin, _)) = lexemes(&raw)
+        if let Some((_, begin, _)) = raw
+            .match_indices('r')
+            .any(|(at, _)| glued(&raw, at))
+            .then(|| lexemes(&raw))
             .into_iter()
+            .flatten()
             .find(|&(_, begin, _)| glued(&raw, begin))
         {
             return Err(tool_failure(format!(
