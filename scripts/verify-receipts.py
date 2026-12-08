@@ -593,15 +593,13 @@ def load_script(name, path):
 def scan_tool_binary():
     built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
     cleanup = atexit.register(lambda: shutil.rmtree(built, ignore_errors=True))
-    left = REJUDGE_SECONDS if TOOL_DEADLINE is None else max(0, TOOL_DEADLINE - time.monotonic())
     try:
         done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "tla-check", "profiles"],
-                              stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=left)
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=REJUDGE_SECONDS if TOOL_DEADLINE is None else max(0, TOOL_DEADLINE - time.monotonic()))
     except subprocess.TimeoutExpired as error:
         atexit.unregister(cleanup)
         raise Crash(f"the TLC verifier build exceeded the {'aggregate ' if TOOL_DEADLINE is not None else ''}deadline; the build directory is left at {built}") from error
-    binary = next(built.glob("*/debug/kestrike-tools"), None)
-    if done.returncode or binary is None:
+    if done.returncode or (binary := next(built.glob("*/debug/kestrike-tools"), None)) is None:
         raise Crash(f"the tools binary is not built: {(done.stderr.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
     return binary
 
@@ -610,11 +608,10 @@ SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(1 << 20))
 
 
 def scan_tool_document(tool, words, limits=SCAN_TOOL_LIMITS, shared=False):
-    done, last, label = None, "", f"{tool} {' '.join(words)}" if tool == "tla-check" else tool
+    done, last, label = None, "", f"{tool} {' '.join(words)}" if (document := tool == "tla-check") else tool
     try:
         target = os.environ.get("KESTRIKE_ADMIT_TOOLS_TARGET") if shared else None
         start = ["bash", str(ROOT / "scripts/tool.sh"), *(("--guarded-build", target) if target else ())] if shared else [str(scan_tool_binary()), str(ROOT)]
-        document = tool == "tla-check"
         command = [*start, *([] if document else ["bounded-start", *limits, "--"]), tool, *words]
         with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors, subprocess.Popen(
                 command, stdin=subprocess.DEVNULL if document else subprocess.PIPE, stdout=output, stderr=errors) as done:
@@ -625,8 +622,7 @@ def scan_tool_document(tool, words, limits=SCAN_TOOL_LIMITS, shared=False):
                 raise Crash(f"{label}: the start deadline elapsed, including launcher preparation") from error
             output.seek(0)
             errors.seek(max(0, errors.seek(0, os.SEEK_END) - 4096))
-            bound = int(limits[-1]) + 1
-            out, err = output.read(bound), errors.read(4096)
+            out, err = output.read(bound := int(limits[-1]) + 1), errors.read(4096)
         if len(out) == bound:
             raise Crash(f"{label} exited {done.returncode}: the document exceeded the byte limit")
         last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
@@ -639,8 +635,7 @@ def scan_tool_document(tool, words, limits=SCAN_TOOL_LIMITS, shared=False):
 
 
 def tla_document(word, *args):
-    seconds = REJUDGE_SECONDS if TOOL_DEADLINE is None else int(TOOL_DEADLINE - time.monotonic()) - 15
-    if seconds <= 0:
+    if (seconds := REJUDGE_SECONDS if TOOL_DEADLINE is None else int(TOOL_DEADLINE - time.monotonic()) - 15) <= 0:
         raise Crash(f"tla-check {word} exited 125: the remaining deadline cannot start the tool")
     _, doc = scan_tool_document("tla-check", [word, *args], limits=("--seconds", str(seconds), "--bytes", str(RESULT_BYTES)), shared=TLC_SHARED)
     texts = lambda values: isinstance(values, list) and all(isinstance(value, str) for value in values)
@@ -1182,11 +1177,16 @@ def control_text(test, job=None, crate="*"):
     one per line.
     A TLC control is a runner case, and its text is the outcome the case
     declares; a Quint control's is its declared outcome and the property
-    it checks. One process reads each control once.
+    it checks, which the control's violation text must equal. A TLC runner whose load raises an `Exception`, or a
+    Quint runner its judge refuses, is a crash. The text comes from committed sources, so one process reads
+    each control once however many records cite it.
     """
     if job in ("tlc", "quint"):
-        case = runner_cases(job).get(test)
-        return "" if case is None else case if job == "tlc" else f"{case.expected} {case.invariant or case.temporal}"
+        cases = runner_cases(job)
+        if test not in cases:
+            return ""
+        case = cases[test]
+        return case.expected if job == "tlc" else f"{case.expected} {case.invariant or case.temporal}"
     if job in TAG_COMPARE:
         return next((site.get("flags", "") for site in read_json(CHECKER_JOBS[job])["sites"] if site["site"] == test), "")
     name = test.rsplit("::", 1)[-1]
@@ -1204,7 +1204,7 @@ PASS_CASES = None
 def runner_cases(job):
     if PASS_CASES is not None and job in PASS_CASES:
         return PASS_CASES[job]
-    cases = (tla_document("cases") if job == "tlc" else
+    cases = ({name: argparse.Namespace(expected=outcome) for name, outcome in tla_document("cases").items()} if job == "tlc" else
              judge_call(job, lambda judge: {case.name: case for case in judge.runner().cases()}))
     if PASS_CASES is not None:
         PASS_CASES[job] = cases
