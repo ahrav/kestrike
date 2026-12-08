@@ -10,6 +10,7 @@ mod controls;
 mod entry;
 mod evidence;
 mod fault;
+mod fuzz;
 mod gate;
 mod items;
 mod lane;
@@ -26,6 +27,7 @@ mod values;
 mod views;
 mod workspace;
 
+pub use completion::Completion;
 pub use contract::{
     Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
     names_record,
@@ -33,6 +35,7 @@ pub use contract::{
 pub use controls::{control_gaps, control_runs};
 pub use entry::run;
 pub use fault::Fault;
+pub use fuzz::fuzz_completion;
 pub use items::{Item, Items, Kind};
 pub use lane::{
     Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
@@ -53,6 +56,7 @@ pub use views::{Views, rust_views};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 
 #[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
 mod controls_tests;
@@ -62,6 +66,8 @@ mod delivery_tests;
 mod entry_tests;
 #[cfg(test)]
 mod fault_tests;
+#[cfg(test)]
+mod fuzz_tests;
 #[cfg(test)]
 mod items_tests;
 #[cfg(test)]
