@@ -1,9 +1,8 @@
 //! A red-green run: the rejections found before any worktree or build, the creation of the build and
 //! receipt directories, the legs, the receipt and the lines that report the outcome.
 //!
-//! [`run_with`] reads `scripts/reproduce-test.py` and `scripts/select-tests.py` under the checkout's top
-//! before it reads its arguments; the receipt's `scripts` digests those bytes, and each leg runs a fresh
-//! copy of them. Every Git child starts with the environment of [`git::push_environ`] and SIGXFSZ at its
+//! Each leg starts [`Facts::program`] as the tool `reproduce-test` in the leg's worktree.
+//! Every Git child starts with the environment of [`git::push_environ`] and SIGXFSZ at its
 //! default action, in the invoking directory except the overlay's checkout, which starts in the base
 //! worktree; the run preserves its process environment. The run catches SIGXFSZ with a handler that
 //! does nothing, so a write past the soft file size limit fails with `EFBIG` and reaches the run's
@@ -13,7 +12,8 @@
 //! and no output, and a Git child that runs then is killed. Once the legs end, the three signals are
 //! ignored, and the cleanup's Git children start with them ignored. [`Facts`] holds what a caller may
 //! set in the place of the host's own: the user ID the ownership checks judge by, the run directory's
-//! name, the maker of the temporary directory, the start of a runner and the signal record.
+//! name, the maker of the temporary directory, the program each leg starts, the start of a runner and
+//! the signal record.
 //!
 //! [`run`] and [`run_with`] each serve one call per process: the handlers they register stay, the three
 //! signals stay unblocked in the calling thread and ignored after the legs, and the record is never
@@ -74,9 +74,6 @@ const OPTIONS: &str = "options:
   --release             build the release profile
 ";
 
-/// The runner and its selector under `scripts/`, the runner first.
-pub const SOURCES: [&str; 2] = ["reproduce-test.py", "select-tests.py"];
-
 /// The prefix of the run's temporary directory.
 pub const TEMP_PREFIX: &str = "kestrike-red-green-";
 
@@ -103,6 +100,8 @@ pub struct Facts<'a> {
     pub run_name: Option<OsString>,
     /// `make_temp(prefix, parent)` makes the run's temporary directory under `parent`.
     pub make_temp: &'a dyn Fn(&str, &Path) -> Result<PathBuf, TempDirError>,
+    /// The program each leg starts as `<program> <worktree> reproduce-test <options>`.
+    pub program: &'a Path,
     /// `spawn(command)` starts a leg's runner from `command`, which holds its program, arguments,
     /// directory, environment, streams and session. Under glibc, `command` arrives with a final
     /// `pre_exec` hook whose `execve` image is fixed: the hook starts the program, the arguments and the variables the
@@ -117,13 +116,14 @@ pub struct Facts<'a> {
 }
 
 impl Facts<'static> {
-    /// `host` is the real user ID, a name from the clock, [`temp_dir::make_temp_dir`],
-    /// [`Command::spawn`] and [`INTERRUPT`].
+    /// `host` is the real user ID, a name from the clock, [`temp_dir::make_temp_dir`], the image this
+    /// process runs at `/proc/self/exe`, [`Command::spawn`] and [`INTERRUPT`].
     pub fn host() -> Self {
         Self {
             uid: ownership::real_uid(),
             run_name: None,
             make_temp: &temp_dir::make_temp_dir,
+            program: Path::new("/proc/self/exe"),
             spawn: &Command::spawn,
             interrupt: &INTERRUPT,
         }
@@ -783,19 +783,6 @@ fn interrupted(signal: i32) -> u8 {
     u8::try_from(128 + signal).unwrap_or(u8::MAX)
 }
 
-/// `read_sources` reads the runner and its selector under `top/scripts/`, each once and whole.
-fn read_sources(top: &Path) -> Result<Vec<(&'static str, Vec<u8>)>, PathError> {
-    SOURCES
-        .iter()
-        .map(|name| {
-            let path = top.join("scripts").join(name);
-            fs::read(&path)
-                .map(|data| (*name, data))
-                .map_err(|error| PathError::new(&path, error))
-        })
-        .collect()
-}
-
 /// `executable` is the SHA-256 of the running image, read once and whole through `/proc/self/exe`, or
 /// `None` where that read fails. The image is the tool the starter built.
 fn executable() -> Option<String> {
@@ -822,21 +809,17 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     run_with(top, args, &Facts::host())
 }
 
-/// `run_with` runs the tool from the checkout at `top` with `args` and `facts`, prints its lines and
+/// `run_with` runs the tool in the invoking directory with `args` and `facts`, prints its lines and
 /// returns its exit code. It installs the signal handlers once the arguments read, so the caller holds
 /// no thread of its own then.
 ///
 /// `run_with` requires a SIGCHLD disposition that leaves children waitable, with `SA_NOCLDWAIT` clear.
 /// `Facts::spawn` requires the run to be the runner's only waiter. Once installed, the SIGXFSZ handler
 /// stays for the life of the process, through help and argument errors too.
-pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
+pub fn run_with(_top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
     if let Err(error) = crate::stream::catch_file_size_signal() {
         return failed(&text!("SIGXFSZ cannot be caught: ", error.to_string()));
     }
-    let sources = match read_sources(top) {
-        Ok(sources) => sources,
-        Err(error) => return failed(&text!(error.to_string())),
-    };
     let help = format!("{USAGE}\n\n{}\n{OPTIONS}", include_str!("help.md"));
     let options = match options::read(args, TOOL, USAGE, &help) {
         Parsed::Run(options) => options,
@@ -861,7 +844,7 @@ pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
         return interrupted(signal);
     }
     match checked {
-        Ok(checked) => finish(&checked, &sources, facts, &env),
+        Ok(checked) => finish(&checked, facts, &env),
         Err(Halt::Rejected(reason)) => match warn(&text!(TOOL, " rejected: ", reason)) {
             Ok(()) => 2,
             Err(_) => 1,
@@ -895,12 +878,7 @@ fn create_receipt_directory(directory: &Path) -> io::Result<()> {
 
 /// `finish` creates the build directory and the run directory, runs the legs, removes the worktrees and
 /// writes the receipt and the result line.
-fn finish(
-    checked: &Checked,
-    sources: &[(&'static str, Vec<u8>)],
-    facts: &Facts<'_>,
-    env: &Environ,
-) -> u8 {
+fn finish(checked: &Checked, facts: &Facts<'_>, env: &Environ) -> u8 {
     let name = facts.run_name.clone().unwrap_or_else(run_name);
     let mut parts = Path::new(&name).components();
     let (Some(Component::Normal(leaf)), None) = (parts.next(), parts.next()) else {
@@ -955,7 +933,7 @@ fn finish(
     if let Some(code) = stopped() {
         return code;
     }
-    let mut run = Run::new(facts, env, checked, &directory, sources);
+    let mut run = Run::new(facts, env, checked, &directory);
     let outcome = run.legs();
     let ignored = process::ignore_signals();
     let removed = run.remove_trees();
@@ -971,23 +949,13 @@ fn finish(
         Err(Halt::Interrupted(signal)) => return interrupted(signal),
         Err(Halt::Failed(message) | Halt::Rejected(message)) => return failed(&message),
     };
-    receipt(checked, sources, &run, &directory, reason)
+    receipt(checked, &run, &directory, reason)
 }
 
 /// `receipt` writes `receipt.json` exclusively in the run directory and prints its lines: a receipt
 /// that cannot be written turns the result into a refusal that names it.
-fn receipt(
-    checked: &Checked,
-    sources: &[(&'static str, Vec<u8>)],
-    run: &Run<'_>,
-    directory: &Path,
-    reason: Option<Text>,
-) -> u8 {
+fn receipt(checked: &Checked, run: &Run<'_>, directory: &Path, reason: Option<Text>) -> u8 {
     let options = &checked.options;
-    let scripts: Vec<(&str, String)> = sources
-        .iter()
-        .map(|(name, data)| (*name, python::hexdigest(data)))
-        .collect();
     let executable = executable();
     let command = options::repeat(options, &checked.base, &checked.head, directory);
     let record = Record {
@@ -996,7 +964,6 @@ fn receipt(
         head: &checked.head,
         carried: &checked.carried,
         cargo_target_dir: &checked.target_dir,
-        scripts: &scripts,
         executable: executable.as_deref(),
         legs: run.recorded(),
         reason: reason.as_ref(),

@@ -1012,28 +1012,46 @@ fn timed_in(
     )
 }
 
+/// The leader is a shell that ignores SIGTERM and writes the wait status of its child to `ended`
+/// in the scratch directory. The child is a shell that `env` starts with SIGTERM at its default;
+/// it creates `ready` and replaces itself with a `sleep`, which keeps that disposition. The hook
+/// returns once `ready` exists, so the stop's SIGTERM finds the leader's trap set and the child's
+/// SIGTERM at its default. `timed` sets the deadline before it calls the hook, so time spent
+/// waiting for `ready` counts toward the limit. A status of 128 plus SIGTERM shows that SIGTERM
+/// ended the child, and `ended` shows that the leader survived SIGTERM long enough to record the
+/// status. A child that outlives the SIGTERM holds the leader in its wait until the group's
+/// SIGKILL ends both, so the leader writes no `ended`.
 #[test]
 fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
     let scratch = Scratch::new("test-run-expiry");
+    let ready = scratch.0.join("ready");
     let mut pinned = None;
     let begun = Instant::now();
     let outcome = timed_in(
         &scratch,
         &Interrupt::new(),
         &words(&[
-            "/usr/bin/env",
-            "--default-signal=TERM",
-            "/usr/bin/sleep",
-            "60",
+            "/bin/sh",
+            "-c",
+            "trap '' TERM; /usr/bin/env --default-signal=TERM /bin/sh -c \
+             ': > ready; exec /usr/bin/sleep 60'; echo \"$?\" > ended",
         ]),
         Some(Duration::from_millis(200)),
-        &mut |child| pinned = Some(Pinned::child(child)),
+        &mut |child| {
+            pinned = Some(Pinned::child(child));
+            let waited = Instant::now();
+            while !ready.exists() {
+                assert!(waited.elapsed() < LIMIT, "the child creates `ready`");
+                thread::sleep(Duration::from_millis(10));
+            }
+        },
     );
     assert!(matches!(outcome, Ok(super::Timed::Expired)), "{outcome:?}");
     assert!(begun.elapsed() >= Duration::from_millis(200));
-    assert!(
-        begun.elapsed() < super::GRACE,
-        "SIGTERM ends the sleep at once"
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("ended")).ok(),
+        Some(format!("{}\n", 128 + libc::SIGTERM)),
+        "SIGTERM ends the sleep, and the shell exits with no SIGKILL"
     );
     assert!(
         pinned.expect("the hook ran").reaped(),

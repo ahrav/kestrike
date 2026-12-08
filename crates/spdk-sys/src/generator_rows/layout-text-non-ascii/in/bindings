@@ -1,0 +1,5 @@
+// See pub type café in the API guide.
+pub const NOTE: &str = "pub struct café";
+pub struct plain {
+    pub a: u8,
+}

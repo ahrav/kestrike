@@ -14,7 +14,9 @@ use std::{
 
 use crate::{paths, plants::files::strerror, process, text::Text};
 
-fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
+use super::hold::{self, Held};
+
+fn start(binary: &OsStr, args: &[OsString], held: Option<Held>) -> io::Result<Child> {
     let mut command = Command::new(binary);
     crate::environ::give(command.env_clear(), &env::vars_os().collect::<Vec<_>>());
     // The record destination and hold request configure only the runner.
@@ -24,8 +26,10 @@ fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
         .env_remove("PEAK_RSS_HOLD");
     // SAFETY: libc::syscall receives the number and six c_long arguments. CLOSE_RANGE_CLOEXEC
     // keeps the error pipe open until exec. signal takes constant operands and is async-signal-safe.
+    // Held::restrict calls prctl, syscall and write without allocating, and the hold that made
+    // `held` stays open in `run` until the start returns.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::syscall(
                 libc::SYS_close_range,
                 3 as libc::c_long,
@@ -41,7 +45,8 @@ fn start(binary: &OsStr, args: &[OsString]) -> io::Result<Child> {
             if libc::signal(libc::SIGPIPE, libc::SIG_DFL) == libc::SIG_ERR {
                 return Err(io::Error::last_os_error());
             }
-            process::file_size_signal_default()
+            process::file_size_signal_default()?;
+            held.map_or(Ok(()), |held| held.restrict())
         });
     }
     process::exec_last(&mut command, process::Environment::Cleared)?;
@@ -61,7 +66,7 @@ fn leave_group() -> io::Result<()> {
 }
 
 pub(super) fn terminal(status: i32, peak: libc::c_long) -> io::Result<(i32, libc::c_long)> {
-    if !(libc::WIFEXITED(status) || libc::WIFSIGNALED(status)) {
+    if !hold::ended_status(status) {
         return Err(io::Error::other(format!("nonterminal status {status}")));
     }
     if peak < 0 {
@@ -127,6 +132,29 @@ pub(super) fn append<W: Write>(
     written.and(close(file))
 }
 
+/// `recorded` appends the row of `name` to the opened record and returns the append's result. For a
+/// `name` outside UTF-8 it closes the opened record with `close` and returns the refusal where that
+/// close succeeds. `recorded` returns open and close errors as `Ok(Err(e))`; where both the write
+/// and the close fail, the write error takes precedence.
+pub(super) fn recorded<W: Write>(
+    opened: io::Result<W>,
+    close: impl FnOnce(W) -> io::Result<()>,
+    name: &[u8],
+    ended: (i32, libc::c_long),
+) -> Result<io::Result<()>, String> {
+    let file = match opened {
+        Ok(file) => file,
+        Err(e) => return Ok(Err(e)),
+    };
+    if str::from_utf8(name).is_err() {
+        return match close(file) {
+            Ok(()) => Err("binary basename is not UTF-8".into()),
+            Err(e) => Ok(Err(e)),
+        };
+    }
+    Ok(append(file, close, name, ended))
+}
+
 fn finish(end: i32) -> io::Result<u8> {
     if end >= 0 {
         return Ok(end as u8);
@@ -149,9 +177,7 @@ fn finish(end: i32) -> io::Result<u8> {
 
 pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
     let record = env::var_os("PEAK_RSS_RECORD");
-    if env::var_os("PEAK_RSS_HOLD").is_some_and(|v| !v.is_empty()) {
-        return Err("PEAK_RSS_HOLD is not supported".into());
-    }
+    let directory = env::var_os("PEAK_RSS_HOLD").filter(|directory| !directory.is_empty());
     let name = paths::parts_os(binary.as_bytes())
         .1
         .last()
@@ -164,18 +190,33 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
         ));
     }
     process::refuse_ignored_sigchld()?;
-    let child = start(binary, args)
-        .map_err(|e| format!("{}: {}", Text::from_os(binary).repr(), strerror(&e)))?;
+    let hold = match &directory {
+        Some(directory) => match hold::hold(directory.as_bytes()) {
+            Some(hold) => Some(hold),
+            None => return Ok(1),
+        },
+        None => None,
+    };
+    let started = start(binary, args, hold.as_ref().map(hold::Hold::held));
+    let refused = hold.is_some_and(hold::start_refused);
+    let child = match started {
+        Err(_) if refused => return Ok(1),
+        started => {
+            started.map_err(|e| format!("{}: {}", Text::from_os(binary).repr(), strerror(&e)))?
+        }
+    };
     // The binary inherits the original group. The runner owns its wait even if the move fails.
     let pid = libc::pid_t::try_from(child.id()).expect("a child PID fits pid_t");
     drop(child);
     let ended = collected(leave_group(), || waited(pid))?;
-    if str::from_utf8(name).is_err() {
-        return Err("binary basename is not UTF-8".into());
+    if refused {
+        return Ok(1);
     }
-    if let Err(e) = open_record(record.as_deref().unwrap_or_default())
-        .and_then(|file| append(file, crate::fixtures::close, name, ended))
-    {
+    // If opening the record fails, the runner skips the UTF-8 check of `name`, reports the
+    // recording error, and preserves the child's exit status.
+    let opened = open_record(record.as_deref().unwrap_or_default());
+    let appended = recorded(opened, crate::fixtures::close, name, ended)?;
+    if let Err(e) = appended {
         let label = record
             .as_deref()
             .map_or_else(|| "None".into(), |s| Text::from_os(s).repr());
