@@ -13,6 +13,9 @@ mod burst;
 mod capture;
 mod case;
 mod claims;
+#[cfg(target_os = "linux")]
+pub mod command;
+mod coverage;
 mod creation;
 mod custody;
 mod detect_route;
@@ -25,6 +28,7 @@ pub mod forms;
 mod gate;
 mod grace;
 mod identity;
+mod join;
 mod judge;
 #[cfg(target_os = "linux")]
 pub mod listing;
@@ -33,8 +37,11 @@ mod loss;
 mod marklog;
 mod mempool;
 mod parked;
+mod prefix;
+mod preserve;
 mod projection;
 pub mod put;
+pub(crate) mod read;
 mod reclaim;
 mod register;
 mod report;
@@ -67,6 +74,8 @@ mod session_tests;
 
 pub(crate) use binder::{fixture_recipes as binder_recipes, trace_case as binder_trace_case};
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
+#[cfg(target_os = "linux")]
+pub use command::{End, RunCase};
 pub(crate) use detect_route::{
     Recipes, fixture_recipes as detect_route_recipes, trace_case as detect_route_trace_case,
     witness_recipes as detect_witness_recipes,

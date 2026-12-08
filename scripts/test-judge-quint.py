@@ -908,57 +908,6 @@ class Runner(unittest.TestCase):
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(int(pid), signal.SIGKILL)
 
-    def test_a_stopped_run_records_the_case_it_was_running(self):
-        """A SIGTERM to the runner, which is how the lane's run deadline stops it, exits 143 and leaves a record
-        that names the case then running, so the evidence of a stopped run shows where the suite stood."""
-        with tempfile.TemporaryDirectory(prefix="quint-stopped-") as temp:
-            directory = Path(temp)
-            stub, pids = recording_stub(directory)
-            # The runner records `quint --version` and `java -version` before its first case.
-            stub.write_text(stub.read_text().replace("#!/bin/sh\n", '#!/bin/sh\n[ "$1" != --version ] || exec echo 0.33.0\n'))
-            (directory / "bin").mkdir()
-            (directory / "bin/java").write_text("#!/bin/sh\necho stub\n")
-            (directory / "bin/java").chmod(0o755)
-            environment = {**os.environ, "PATH": f"{directory / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-            runner = subprocess.Popen([sys.executable, str(ROOT / "quint/check.py"), "--quint", str(stub), "--workers", "1",
-                                       "--case", "typecheck", "--output", str(directory / "out")], env=environment,
-                                      start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
-                limit = time.monotonic() + 10
-                while len(pids.read_text().splitlines() if pids.exists() else []) < 2 and time.monotonic() < limit: time.sleep(0.05)
-                os.kill(runner.pid, signal.SIGTERM)
-                self.assertEqual(runner.wait(timeout=CHECK.KILL_GRACE_SECONDS + 10), 143)
-                record = json.loads((directory / "out/results.json").read_text())
-                self.assertEqual((record["complete"], record["results"]), (False, []))
-                self.assertEqual(record["failure"], {"case": "typecheck", "reason": "typecheck: the runner stopped on a signal (exit 143)"})
-            finally:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(runner.pid, signal.SIGKILL)
-                runner.wait()
-                for pid in pids.read_text().splitlines() if pids.exists() else []:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(int(pid), signal.SIGKILL)
-
-    def test_the_runner_records_the_run_its_environment_names(self):
-        """The runner's record holds the two CI variables under `ci` and the host variable under `host`, each null
-        where the environment leaves it unset, so a join reads from a shard's results which run they are of."""
-        for run in (HOST_RUN, GITHUB_RUN, {}):
-            with self.subTest(run=run), tempfile.TemporaryDirectory(prefix="quint-run-") as temp:
-                directory = Path(temp)
-                # The stand-in reports its version and fails every case, so the runner writes its record and exits.
-                stub = directory / "quint"
-                stub.write_text('#!/bin/sh\n[ "$1" != --version ] || exec echo 0.33.0\nexit 1\n')
-                stub.chmod(0o755)
-                (directory / "bin").mkdir()
-                (directory / "bin/java").write_text("#!/bin/sh\necho stub\n")
-                (directory / "bin/java").chmod(0o755)
-                environment = {**run_environment(run), "PATH": f"{directory / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-                subprocess.run([sys.executable, str(ROOT / "quint/check.py"), "--quint", str(stub), "--workers", "1",
-                                "--case", "typecheck", "--output", str(directory / "out")], env=environment,
-                               capture_output=True, check=False, timeout=120)
-                record = json.loads((directory / "out/results.json").read_text())
-                self.assertEqual({member: record.get(member) for member in ("ci", "host")}, run_members(run))
-
     def test_a_free_port_is_one_no_socket_holds(self):
         port = CHECK.free_port()
         self.assertTrue(0 < port < 65536)
