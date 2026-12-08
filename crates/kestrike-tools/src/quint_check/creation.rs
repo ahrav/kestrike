@@ -1,0 +1,239 @@
+//! Creation cases check safety, replay the committed traces, and check the reach cases, one directed
+//! run beside each listed witness, three directed runs and one mutant for each listed invariant.
+
+use std::iter::repeat_n;
+
+use super::dispatch::Module;
+use super::{Case, Command, Depth, Family, Refusal, forms};
+use crate::fixtures::case::grouped;
+use crate::json::Integer;
+
+#[cfg(test)]
+#[path = "creation_tests.rs"]
+mod tests;
+
+const FAMILY_NAME: &str = "creation";
+const BOUND: &str = "14";
+
+/// The ignored test that replays the committed creation traces against the reconciler.
+const REPLAY_TEST: &str =
+    "failover::reconcile_tests::creation_replay::generated_creation_traces_replay";
+
+const PROC: &str = "st.procs.get(st.ev.proc)";
+
+fn op(proc: u8, name: &str, arg: u8, requests: usize) -> Vec<String> {
+    let mut steps = vec![format!(r#"begin({proc}, "{name}", {arg})"#)];
+    steps.extend(repeat_n(format!("request({proc})"), requests));
+    steps
+}
+
+fn ends(act: &str, operation: &str, key: &str, res: &str) -> String {
+    format!(
+        r#"st.ev.act == "{act}" and st.ev.op == "{operation}" and st.ev.key == "{key}" and st.ev.res == "{res}""#
+    )
+}
+
+/// Each witness holds its name and the predicate of the state it names.
+fn witnesses() -> Vec<(&'static str, String)> {
+    let event = |act: &str| format!(r#"st.ev.act == "{act}""#);
+    let at = |predicate: String, pc: u8| format!("{predicate} and {PROC}.pc == {pc}");
+    vec![
+        (
+            "ShardCreated",
+            ends("write", "createShard", "shard", "created"),
+        ),
+        (
+            "ShardFoundAtTheFirstRead",
+            at(ends("read", "createShard", "shard", "found"), 0),
+        ),
+        (
+            "ShardConflictAtTheFirstRead",
+            at(ends("read", "createShard", "shard", "conflict"), 0),
+        ),
+        (
+            "PageCreateRefusedOnAnEmptyPage",
+            at(ends("read", "createShard", "page0", ""), 3),
+        ),
+        (
+            "RaceLostToTheSameCreation",
+            at(ends("read", "createShard", "shard", "found"), 6),
+        ),
+        (
+            "Provisioned",
+            ends("write", "provision", "volume", "provisioned"),
+        ),
+        (
+            "ProvisionFound",
+            ends("read", "provision", "volume", "found"),
+        ),
+        (
+            "ProvisionConflict",
+            ends("read", "provision", "volume", "conflict"),
+        ),
+        ("Attached", ends("write", "attach", "volume", "recorded")),
+        (
+            "AttachReplayed",
+            ends("read", "attach", "volume", "recorded"),
+        ),
+        (
+            "AttachConflict",
+            ends("read", "attach", "volume", "conflict"),
+        ),
+        ("AttachAbsent", ends("read", "attach", "volume", "absent")),
+        (
+            "AttachWriteRefused",
+            ends("write", "attach", "volume", "condition"),
+        ),
+        ("UnknownCommitted", event("commit")),
+        ("UnknownLost", event("lost")),
+        ("Held", event("hold")),
+        (
+            "ReleaseCommitted",
+            format!(r#"{} and st.ev.res == "committed""#, event("release")),
+        ),
+        (
+            "ReleaseRefused",
+            format!(r#"{} and st.ev.res == "refused""#, event("release")),
+        ),
+        ("Fenced", event("fence")),
+        (
+            "FencedPageUnderARetry",
+            at(ends("read", "createShard", "page0", ""), 6)
+                + " and st.pages.get(0).fenced and st.shard.id == st.ev.arg",
+        ),
+        (
+            "HeldCreateAfterTheWinner",
+            format!(
+                r#"{} and st.ev.key == "shard" and st.ev.res == "refused""#,
+                event("release")
+            ),
+        ),
+    ]
+}
+
+fn row<'t, T>(table: &'t [(&str, T)], name: &str) -> Result<&'t T, Refusal> {
+    let found = table.iter().find(|(row, _)| *row == name);
+    found
+        .map(|(_, value)| value)
+        .ok_or_else(|| Refusal(format!("{FAMILY_NAME}: no row is named {name}")))
+}
+
+fn steps(recipe: &[String]) -> Vec<&str> {
+    recipe.iter().map(String::as_str).collect()
+}
+
+fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let create = op(0, "createShard", 1, 4);
+    let attached = [op(0, "provision", 0, 1), op(0, "attach", 1, 2)].concat();
+    let race: Vec<String> = [0, 1, 1, 0, 1, 0, 1, 1, 1]
+        .iter()
+        .map(|proc| format!("request({proc})"))
+        .collect();
+    let witnesses = witnesses();
+    #[rustfmt::skip]
+    let runs = [
+        ("creation-run-create-then-replay",
+            [create.clone(), op(1, "createShard", 1, 1), op(1, "createShard", 2, 1)].concat(),
+            r#"st.ev.res == "conflict" and st.shard.id == 1 and st.returned == Set(1) and st.pages.get(1).exists"#),
+        ("creation-run-racing-creations",
+            [op(0, "createShard", 1, 1), op(1, "createShard", 2, 1), race.clone()].concat(),
+            r#"st.ev.res == "conflict" and st.shard.id == 1 and st.returned == Set(1)"#),
+        ("creation-run-attach-once",
+            [attached.clone(), op(1, "attach", 2, 1), op(1, "attach", 1, 1), op(1, "provision", 0, 2)].concat(),
+            r#"st.ev.res == "conflict" and st.vol.host == 1 and st.witnesses == Set(1) and st.hosts == Set(1)"#),
+    ];
+    let recipes: Vec<_> = runs
+        .iter()
+        .map(|(name, recipe, _)| (*name, recipe.clone()))
+        .collect();
+    let raced = [op(0, "createShard", 1, 1), op(1, "createShard", 1, 1), race].concat();
+    let fence = vec!["fence(0)".to_string()];
+    let met_fence = [
+        op(1, "createShard", 1, 1),
+        create.clone(),
+        fence.clone(),
+        vec!["request(1)".to_string(); 2],
+    ]
+    .concat();
+    let found = row(&witnesses, "ShardFoundAtTheFirstRead")?;
+    #[rustfmt::skip]
+    let beside = [
+        ("ShardFoundAtTheFirstRead", raced, row(&witnesses, "RaceLostToTheSameCreation")?.clone()),
+        ("ShardConflictAtTheFirstRead", row(&recipes, "creation-run-racing-creations")?.clone(),
+            format!("{} and {PROC}.pc == 6", ends("read", "createShard", "shard", "conflict"))),
+        ("PageCreateRefusedOnAnEmptyPage", met_fence, row(&witnesses, "FencedPageUnderARetry")?.clone()),
+        ("RaceLostToTheSameCreation", [create.clone(), op(1, "createShard", 1, 1)].concat(), found.clone()),
+        ("FencedPageUnderARetry", [create.clone(), fence, op(1, "createShard", 1, 1)].concat(),
+            format!("{found} and st.pages.get(0).fenced")),
+    ];
+    #[rustfmt::skip]
+    let mutants: [(&str, Vec<String>, forms::Mutation); 4] = [
+        ("WitnessMeansRecorded",
+            [op(0, "provision", 0, 1), op(0, "attach", 1, 1), vec![r#"unknown(0, "lost")"#.into()]].concat(),
+            (r#"st' = {...stored, procs: st.procs.set(p, ended(proc, "unknown")), ev:"#,
+             concat!(r#"st' = {...stored, procs: st.procs.set(p, ended(proc, "unknown")), witnesses: "#,
+                     r#"if (proc.op == "attach") st.witnesses.union(Set(proc.arg)) else st.witnesses, ev:"#))),
+        ("OneAttachForLife", [attached, op(1, "attach", 2, 2)].concat(),
+            ("    else ended(p, \"conflict\")\n  pure def event", "    else {...p, pc: 1, vver: s.vol.ver}\n  pure def event")),
+        ("CreationReturnsItsOwnRecord", [create, op(1, "createShard", 2, 1)].concat(),
+            (r#"ended(p, if (s.shard.id == p.arg) "found" else "conflict")"#, r#"ended(p, "found")"#)),
+        ("PagesBeforeTheShard", op(0, "createShard", 1, 2),
+            ("(if (s.shard.exists) replayed(s, p) else {...p, pc: 1})", "(if (s.shard.exists) replayed(s, p) else {...p, pc: 5})")),
+    ];
+    let mut replay = forms::typecheck(FAMILY_NAME)?.fields().clone();
+    replay.name = format!("{FAMILY_NAME}-replay");
+    replay.command = Command::Replay;
+    let mut cases = vec![
+        forms::typecheck(FAMILY_NAME)?,
+        forms::safety(FAMILY_NAME)?,
+        Case::try_from(replay)?,
+    ];
+    for (witness, predicate) in &witnesses {
+        let mut f = forms::reach(FAMILY_NAME, witness)?.fields().clone();
+        f.extra = format!("  val unreached = not({predicate})\n");
+        cases.push(Case::try_from(f)?);
+    }
+    for (witness, recipe, ending) in &beside {
+        let name = format!("{FAMILY_NAME}-beside-{witness}");
+        let [run, _] = forms::directed(FAMILY_NAME, &name, &steps(recipe), ending)?;
+        let mut f = run.fields().clone();
+        let len = recipe.len();
+        let unmet = row(&witnesses, witness)?;
+        f.invariant = Some("beside".into());
+        f.depth = Some(Depth::after(&Integer::from(len)));
+        f.extra = format!("  val beside = not({unmet}) and (turn == {len} implies ({ending}))\n");
+        cases.push(Case::try_from(f)?);
+    }
+    for (name, recipe, outcome) in &runs {
+        cases.extend(forms::directed(FAMILY_NAME, name, &steps(recipe), outcome)?);
+    }
+    for (invariant, recipe, mutation) in mutants {
+        let name = format!("{FAMILY_NAME}-mutant-{invariant}");
+        let recipe = steps(&recipe);
+        cases.push(forms::mutant(
+            FAMILY_NAME,
+            name,
+            invariant,
+            &[&recipe],
+            mutation,
+            None,
+        )?);
+    }
+    Ok(cases)
+}
+
+pub(super) const FAMILY: Family = Family {
+    constants: &[("BOUND", BOUND)],
+    module: &Module {
+        witness_model: None,
+        cases,
+    },
+    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),
+    argv: |case, quint, directory, port, _| {
+        if case.fields().command == Command::Replay {
+            return Ok(forms::replay_argv(REPLAY_TEST));
+        }
+        forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
+    },
+    binds_traces: true,
+};

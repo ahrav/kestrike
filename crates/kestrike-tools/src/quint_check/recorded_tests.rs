@@ -350,7 +350,19 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
             probe.mutations.clear();
         }
         let probe = Case::try_from(probe).map_err(|e| e.to_string())?;
-        let texts = array(member(input, "texts")?);
+        let texts = member(input, "texts")?;
+        if matches!(texts, Value::Null) {
+            let wanted = format!("{n}: the {name} replay requires committed traces");
+            match DISPATCH.inputs(&probe, &source) {
+                Err(refusal) if refusal.to_string() == wanted => continue,
+                _ => {
+                    return Err(format!(
+                        "{n}: the dispatch gives inputs the recording has none of"
+                    ));
+                }
+            }
+        }
+        let texts = array(texts);
         for got in [
             DISPATCH.inputs(&probe, &source),
             (entry.inputs)(&probe, &source),
@@ -430,7 +442,7 @@ fn drifted(document: &str, name: &str, tree_model: &str) -> String {
         .unwrap()
 }
 
-type Change = fn(&str, &str) -> String;
+type Change<'w> = &'w dyn Fn(&str, &str) -> String;
 
 enum Held {
     Always,
@@ -439,6 +451,16 @@ enum Held {
 }
 
 pub(super) fn control(document: &str, name: &str, count: usize) {
+    control_changing(
+        document,
+        name,
+        count,
+        (r#""--step", "recipe""#, r#""--step", "recipeX""#),
+    );
+}
+
+/// The argv change replaces the first occurrence of `argv.0` in `document` with `argv.1`.
+pub(super) fn control_changing(document: &str, name: &str, count: usize, argv: (&str, &str)) {
     let model_path = format!("quint/{name}.qnt");
     let tree_model = blob_id::<sha1::Sha1>(&fs::read(top().join(&model_path)).unwrap());
     let recorded = blobs(document).unwrap();
@@ -450,12 +472,22 @@ pub(super) fn control(document: &str, name: &str, count: usize) {
     assert_eq!(family(document, name), Ok((count, same)), "{name}");
     let drift = drifted(document, name, &tree_model);
     for (copy, same) in [(document, same), (drift.as_str(), false)] {
-        controlled(copy, name, count, same, &tree_model);
+        controlled(copy, name, count, same, &tree_model, argv);
     }
 }
 
-fn controlled(document: &str, name: &str, count: usize, same: bool, tree_model: &str) {
-    let reads = MODEL_WITNESSES.contains(&name);
+fn controlled(
+    document: &str,
+    name: &str,
+    count: usize,
+    same: bool,
+    tree_model: &str,
+    (words, changed): (&str, &str),
+) {
+    let entry = DISPATCH
+        .family_checks(&forms::safety(name).unwrap())
+        .unwrap();
+    let reads = entry.module.witness_model.is_some();
     let notice = |same: bool| {
         (!same).then(|| {
             format!(
@@ -487,37 +519,37 @@ fn controlled(document: &str, name: &str, count: usize, same: bool, tree_model: 
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
     let changes: [(Change, String, Held); 9] = [
         (
-            |d, _| d.replacen(r#""lasso": false"#, r#""lasso": true"#, 1),
+            &|d, _| d.replacen(r#""lasso": false"#, r#""lasso": true"#, 1),
             "the cases differ from the recorded rows".into(),
             Held::Always,
         ),
         (
-            |d, _| d.replacen(r#", "deadline": null"#, "", 1),
+            &|d, _| d.replacen(r#", "deadline": null"#, "", 1),
             "a case row holds other members than the sixteen fields".into(),
             Held::Always,
         ),
         (
-            |d, _| d.replacen(r#""--step", "recipe""#, r#""--step", "recipeX""#, 1),
+            &|d, _| d.replacen(words, changed, 1),
             ": the argv differs from the recorded row".into(),
             Held::Always,
         ),
         (
-            |d, _| flipped(d, r#"["case.qnt", ""#),
+            &|d, _| flipped(d, r#"["case.qnt", ""#),
             ": case.qnt differs from its recorded digest".into(),
             Held::Always,
         ),
         (
-            |d, _| d.replacen(r#"["case.qnt", ""#, r#"["casf.qnt", ""#, 1),
+            &|d, _| d.replacen(r#"["case.qnt", ""#, r#"["casf.qnt", ""#, 1),
             ": the input texts differ in name".into(),
             Held::Always,
         ),
         (
-            |d, name| flipped(d, &format!("\"quint/{name}_check.py\": \"")),
+            &|d, name| flipped(d, &format!("\"quint/{name}_check.py\": \"")),
             format!("quint/{name}_check.py is blob "),
             Held::Always,
         ),
         (
-            |d, _| {
+            &|d, _| {
                 d.replacen(
                     r#""blobs": {"#,
                     &format!(r#""blobs": {{"quint/absent.qnt": "{ID}", "#),
@@ -528,12 +560,12 @@ fn controlled(document: &str, name: &str, count: usize, same: bool, tree_model: 
             Held::Always,
         ),
         (
-            |d, name| flipped(d, &format!("[\"{name}.qnt\", \"")),
+            &|d, name| flipped(d, &format!("[\"{name}.qnt\", \"")),
             format!(": {name}.qnt differs from its recorded digest"),
             Held::WhileSame,
         ),
         (
-            |d, _| d.replacen(r#""expected": "violation""#, r#""expected": "ok""#, 1),
+            &|d, _| d.replacen(r#""expected": "violation""#, r#""expected": "ok""#, 1),
             "the cases differ from the recorded rows".into(),
             Held::WhileSameOrStatic,
         ),
@@ -700,6 +732,8 @@ fn each_recipe_mutant_that_declares_an_earlier_trace_declares_a_state_inside_its
         }
     }
     assert!(early.contains(&"watchdog-mutant-DeadlineFromOwnArm".into()));
+    assert!(early.contains(&"parked-mutant-OnlyOwedVisited".into()));
+    assert!(early.contains(&"watermark-run-restart-keeps-the-mark-from-empty-mark".into()));
 }
 
 #[test]

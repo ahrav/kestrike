@@ -6,20 +6,28 @@
 
 mod burst;
 mod case;
+mod creation;
 mod dispatch;
+mod episode;
 pub mod forms;
 mod gate;
 mod grace;
+mod identity;
 mod lookup;
+mod parked;
 mod projection;
 mod reclaim;
 mod register;
+mod report;
+mod saturation;
 mod session;
 mod session_argv;
 mod session_cases;
 mod settings;
 mod settle;
 mod watchdog;
+mod watermark;
+mod window;
 
 #[cfg(test)]
 mod case_tests;

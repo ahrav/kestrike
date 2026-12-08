@@ -92,14 +92,22 @@ pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
 pub const DISPATCH: Dispatch = Dispatch(&[
     ("burst", &super::burst::FAMILY),
+    ("creation", &super::creation::FAMILY),
+    ("episode", &super::episode::FAMILY),
     ("gate", &super::gate::FAMILY),
     ("grace", &super::grace::FAMILY),
+    ("identity", &super::identity::FAMILY),
     ("lookup", &super::lookup::FAMILY),
+    ("parked", &super::parked::FAMILY),
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
+    ("report", &super::report::FAMILY),
+    ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),
+    ("watermark", &super::watermark::FAMILY),
+    ("window", &super::window::FAMILY),
 ]);
 
 /// Ordered cases and the normalized witness texts from their load.
