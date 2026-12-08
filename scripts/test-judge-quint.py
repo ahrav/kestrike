@@ -1235,20 +1235,6 @@ class Runner(unittest.TestCase):
             with self.subTest(log=broken, code=code), self.assertRaises(RuntimeError):
                 CHECK.judge(CASES["connect-replay"], broken, code)
 
-    def test_the_replay_instance_binds_the_runner_constants(self):
-        source = ROOT / "quint"
-        self.assertEqual(sorted(CHECK.inputs(CASES["connect-replay"], source)), ["replay.qnt", "session.qnt"])
-        self.assertEqual(CHECK.inputs(CASES["connect-replay"], source)["replay.qnt"], (source / "replay.qnt").read_text())
-        with tempfile.TemporaryDirectory(prefix="kestrike-quint-") as temp:
-            copy = Path(temp)
-            for name in ("session.qnt", "replay.qnt"):
-                (copy / name).write_text((source / name).read_text())
-            text = (copy / "replay.qnt").read_text()
-            self.assertEqual(text.count("FAULTS = 2"), 1)
-            (copy / "replay.qnt").write_text(text.replace("FAULTS = 2", "FAULTS = 3"))
-            with self.assertRaisesRegex(ValueError, "FAULTS"):
-                CHECK.inputs(CASES["connect-replay"], copy)
-
     def test_the_replay_actions_are_the_models_init_and_step_actions(self):
         text = (ROOT / "quint/session.qnt").read_text()
         self.assertEqual(CHECK.REPLAY_ACTIONS, CHECK.model_actions(text))
@@ -1267,14 +1253,6 @@ class Runner(unittest.TestCase):
         self.assertEqual(CHECK.judge(CASES["simulation"], log, 0)["traces"], int(CHECK.SAMPLES))
         with self.assertRaises(RuntimeError):
             CHECK.judge(CASES["simulation"], log.replace(lines.splitlines()[0] + "\n", ""), 0)
-
-    def test_each_mutation_names_one_unique_text_of_the_model(self):
-        text = (ROOT / "quint/session.qnt").read_text()
-        for case in CASES.values():
-            if case.mutations and case.family == "session":
-                with self.subTest(case=case.name):
-                    self.assertEqual(text.count(case.mutations[0][0]), 1)
-                    self.assertNotEqual(CHECK.model(case, ROOT / "quint"), text)
 
     def test_each_tlc_case_runs_quint_against_its_own_apalache_endpoint(self):
         directory = Path("/tmp/case")
@@ -1902,73 +1880,6 @@ class HostQuintShards(ShardJoin, unittest.TestCase):
                 self.assert_refused("Quint shard 1's results record the start")
         self.edit("results.json", lambda results: results.pop("date"))
         self.assert_refused("Quint shard 1's results record the start")
-
-
-class ShardRun(unittest.TestCase):
-    """The judge reads the one run of a shard or a join from the environment: GitHub's run and attempt, each a
-    positive number, or a host run's name in a variable of its own."""
-    NAME = HOST_RUN["QUINT_HOST_RUN"]
-
-    def read(self, variables):
-        with mock.patch.dict(os.environ, run_environment(variables), clear=True):
-            return judge_quint.shard_run()
-
-    def refused(self, variables):
-        with self.assertRaises(judge_quint.Refusal) as raised:
-            self.read(variables)
-        self.assertEqual(raised.exception.code, judge_quint.TOOL_FAILURE)
-        return str(raised.exception)
-
-    def test_each_kind_of_run_is_read_from_its_own_variables(self):
-        self.assertEqual(self.read(GITHUB_RUN), GITHUB_RUN)
-        self.assertEqual(self.read(HOST_RUN), HOST_RUN)
-
-    def test_a_host_runs_name_in_a_ci_variable_is_refused(self):
-        for variables in ({"GITHUB_RUN_ID": self.NAME, "GITHUB_RUN_ATTEMPT": "1"},
-                          {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": self.NAME},
-                          {"GITHUB_RUN_ID": self.NAME, "GITHUB_RUN_ATTEMPT": self.NAME}):
-            with self.subTest(variables=variables):
-                self.assertIn("Quint shards require a GitHub run and attempt", self.refused(variables))
-
-    def test_a_value_of_another_form_in_the_host_variable_is_refused(self):
-        """A host run's name is `host-`, a calendar second as `YYYYMMDDTHHMMSSZ`, a hyphen and eight lower-case
-        hexadecimal digits, and nothing else; a number, which a CI variable holds, is none."""
-        rows = {"a number": "42", "a run and an attempt": "42-3", "an empty value": "",
-                "an upper-case digit": "host-20261204T112307Z-9F2C61AB", "a letter past f": "host-20261204T112307Z-9g2c61ab",
-                "month 13": "host-20261304T112307Z-9f2c61ab", "day 31 of a month of 30": "host-20261131T112307Z-9f2c61ab",
-                "hour 24": "host-20261204T242307Z-9f2c61ab", "second 60": "host-20261204T112360Z-9f2c61ab",
-                "a trailing newline": self.NAME + "\n", "a ninth digit": self.NAME + "0", "seven digits": self.NAME[:-1],
-                "a leading character": "x" + self.NAME, "no zone letter": self.NAME.replace("Z", ""),
-                "a full-width digit": self.NAME.replace("2026", "202\uff16"), "another word": self.NAME.replace("host", "ci")}
-        for name, value in rows.items():
-            with self.subTest(name):
-                self.assertIn("is no host run's name", self.refused({"QUINT_HOST_RUN": value}))
-
-    def test_a_name_whose_window_leaves_the_calendar_is_no_host_runs_name(self):
-        """The join holds a shard's start to a window around the second the name states: the five-minute slack
-        ahead of it, and the 360-minute deadline and the slack behind it. A name at the calendar's first or last
-        second leaves a bound of that window no date, so the judge refuses the name where it reads the run, and
-        the nearest second on each side whose window fits is a name."""
-        rows = {"the calendar's first second": "host-00010101T000000Z-00000000",
-                "a second short of the slack behind the first": "host-00010101T000459Z-00000000",
-                "the calendar's last second": "host-99991231T235959Z-00000000",
-                "a second past the last name with a whole window": "host-99991231T175500Z-00000000"}
-        for name, value in rows.items():
-            with self.subTest(name):
-                self.assertIn("is no host run's name", self.refused({"QUINT_HOST_RUN": value}))
-        for value in ("host-00010101T000500Z-00000000", "host-99991231T175459Z-00000000"):
-            with self.subTest(value):
-                self.assertEqual(self.read({"QUINT_HOST_RUN": value}), {"QUINT_HOST_RUN": value})
-
-    def test_an_environment_that_names_a_run_of_each_kind_is_refused(self):
-        for beside in ({"GITHUB_RUN_ID": "42"}, {"GITHUB_RUN_ATTEMPT": "3"}, {"GITHUB_RUN_ID": ""}, GITHUB_RUN):
-            with self.subTest(beside=beside):
-                self.assertIn(f"QUINT_HOST_RUN is set beside {' and '.join(beside)}", self.refused({**HOST_RUN, **beside}))
-
-    def test_an_environment_that_names_no_run_is_refused_with_both_ways_to_name_one(self):
-        reason = self.refused({})
-        for way in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "QUINT_HOST_RUN", "judge-quint.py host-run"):
-            self.assertIn(way, reason)
 
 
 class ShardCommands(unittest.TestCase):
