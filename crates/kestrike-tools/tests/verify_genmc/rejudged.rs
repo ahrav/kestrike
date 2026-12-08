@@ -1,8 +1,11 @@
+//! These cases check the `reason` the verifier's `aggregate` gives the `genmc pr` lane, judged again
+//! from a downloaded copy of its evidence.
+
 use std::fs;
 
 use kestrike_tools::json::{self, Value};
 
-use super::{Host, aggregated, download, made, profile, put, read_json, sha256, with};
+use super::{Host, aggregated, download, profile, put, read_json, sha256, with};
 use crate::genmc_declaration::{Scratch, member, string, text};
 
 const LANE: &str = "genmc pr";
@@ -12,6 +15,8 @@ fn unbound(reason: &Value) -> bool {
     matches!(reason, Value::String(_)) && string(reason).contains("unbound-input")
 }
 
+/// The lane's reason is null with the toolchain and the evidence directory removed, and names
+/// `unbound-input` once the first case's exit file reads `7`.
 #[test]
 fn a_genmc_lane_is_judged_again_without_its_toolchain_or_its_evidence_path() {
     let scratch = Scratch::new("verify-toolchain");
@@ -19,7 +24,6 @@ fn a_genmc_lane_is_judged_again_without_its_toolchain_or_its_evidence_path() {
         Host::new(scratch.path().join("host")),
         scratch.path().join("lanes"),
     );
-    made(&lanes);
     let path = download(&host.judged("pr", &[]), &lanes, "genmc");
     for directory in ["genmc-bin", "genmc-lib", "genmc-std", "rust", "genmc"] {
         fs::remove_dir_all(host.dir.join(directory)).expect("the fixture's directory is removed");
@@ -41,7 +45,6 @@ fn a_crediting_receipt_whose_digests_match_refusing_raw_evidence_is_refused_by_t
         Host::new(scratch.path().join("host")),
         scratch.path().join("lanes"),
     );
-    made(&lanes);
     let path = download(&host.judged("pr", &[]), &lanes, "genmc");
     assert_eq!(aggregated(&lanes, EVENT, LANE), Value::Null);
     let receipt = read_json(&path.join("receipt.json"));

@@ -3,16 +3,16 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use kestrike_tools::json::{self, Object, Value};
 
 use super::{
-    EXPECTED, Host, LIMIT, ROOT, Verdict, bounded, executable, genmc_records, positive, put,
-    read_json, sha256, shown, with,
+    EXPECTED, Host, LIMIT, ROOT, Verdict, bounded, executable, genmc_records, patch_names,
+    positive, put, read_json, sha256, shown, with,
 };
+use crate::fis_support::absent;
 use crate::genmc_declaration::{Scratch, array, member, object, string, text};
 
 fn pr_cases() -> Vec<&'static str> {
@@ -24,7 +24,8 @@ fn pr_cases() -> Vec<&'static str> {
 
 fn refuses_import(verdict: &Verdict) -> bool {
     verdict.refusals().iter().any(|refusal| {
-        string(member(refusal, "code")) == "unbound-input"
+        object(refusal).len() == 3
+            && string(member(refusal, "code")) == "unbound-input"
             && member(refusal, "record") == &Value::Null
             && string(member(refusal, "reason"))
                 == "the imported receipt differs from the receipt derived from the evidence"
@@ -61,19 +62,13 @@ fn package_files() -> Vec<String> {
     files
 }
 
-/// `declared_inputs` lists the inputs a GenMC receipt binds from the checkout: the declaration, the
-/// recipe, the patches, the package's files, the production sources the kernels read and the
-/// transcribed files, each once at its first place.
+/// `declared_inputs` lists the checkout inputs the imported case unbinds from a GenMC receipt: the
+/// declaration, the recipe, the patches, the package's files, `sequence.rs`, five storage sources
+/// and the transcribed files, each once at its first place.
 fn declared_inputs() -> Vec<String> {
-    let patches = ROOT.join("verification/genmc/patches");
-    let mut patched: Vec<String> = fs::read_dir(&patches)
-        .expect("the patches list")
-        .map(|entry| entry.expect("the patches list").file_name())
-        .map(|name| name.into_string().expect("a patch name of UTF-8"))
-        .filter(|name| name.ends_with(".patch"))
-        .map(|name| format!("verification/genmc/patches/{name}"))
-        .collect();
-    patched.sort_unstable();
+    let patched = patch_names()
+        .into_iter()
+        .map(|name| format!("verification/genmc/patches/{name}"));
     let storage = ["credit", "fill", "grace", "row", "word"]
         .map(|module| format!("crates/kestrike/src/storage/{module}.rs"));
     let transcribed = array(member(&EXPECTED, "transcribed"))
@@ -174,7 +169,6 @@ fn an_imported_genmc_receipt_credits_only_when_its_evidence_derives_it() {
     let indented = json::indented(&report).expect("the report holds finite numbers");
     put(&evidence.join("report.json"), &format!("{indented}\n"));
 
-    let receipt = read_json(&evidence.join("receipt.json"));
     let declared = declared_inputs();
     assert!(
         declared
@@ -240,6 +234,38 @@ fn an_imported_genmc_receipt_credits_only_when_its_evidence_derives_it() {
         "{}",
         verdict.text
     );
+    let mut compiler = object(member(&read_json(&host.dir.join("identity.json")), "rustc")).clone();
+    compiler
+        .remove("sha256")
+        .expect("the identity's rustc digest");
+    let identity = with(
+        &read_json(&host.dir.join("identity.json")),
+        "rustc",
+        Value::Object(compiler),
+    );
+    put(&evidence.join("identity.json"), &json::line(&identity));
+    let inputs = with(
+        member(&receipt, "inputs"),
+        "identity.json",
+        text(&sha256(&evidence.join("identity.json"))),
+    );
+    put(
+        &evidence.join("receipt.json"),
+        &json::line(&with(&receipt, "inputs", inputs)),
+    );
+    let verdict = host.credit("pr", "receipt.json");
+    assert_eq!(verdict.code, 1, "{}", verdict.text);
+    assert!(
+        verdict.codes().contains(&"unbound-input"),
+        "{}",
+        verdict.text
+    );
+    let all = verdict.reasons(None);
+    assert!(
+        !all.iter()
+            .any(|reason| reason.contains("changed since the receipt")),
+        "{all:?}"
+    );
 
     let evidence = host.judged("pr", &[("sb_relaxed", positive(3))]);
     assert_eq!(
@@ -266,20 +292,9 @@ fn an_imported_genmc_receipt_credits_only_when_its_evidence_derives_it() {
     assert!(refuses_import(&verdict), "{}", verdict.text);
 }
 
-fn absent(path: &Path) -> bool {
-    match fs::symlink_metadata(path) {
-        Ok(_) => false,
-        Err(error) if error.kind() == ErrorKind::NotFound => true,
-        Err(error) => panic!("{}: {error}", path.display()),
-    }
-}
-
 fn marking(marker: &Path) -> String {
-    assert!(
-        !shown(marker).contains('\''),
-        "a marker path holds no apostrophe"
-    );
-    format!("#!/bin/sh\n: > '{}'\n", shown(marker))
+    let quoted = shown(marker).replace('\'', "'\\''");
+    format!("#!/bin/sh\n: > '{quoted}'\n")
 }
 
 /// The control arm starts both stand-ins as the lane starts them and sees both markers, so a broken
@@ -293,7 +308,8 @@ fn an_imported_checker_receipt_runs_and_reads_no_tool_its_identity_names() {
     executable(&host.ldd(), &marking(&ldd_ran));
     let identity = read_json(&evidence.join("identity.json"));
     let toolchain = string(member(member(&identity, "rustc"), "toolchain"));
-    let rustc = PathBuf::from(toolchain).join("bin/rustc");
+    assert_eq!(toolchain, shown(&host.sysroot()));
+    let rustc = host.sysroot().join("bin/rustc");
     executable(&rustc, &marking(&rustc_ran));
     for directory in ["genmc-lib", "genmc-std"] {
         fs::remove_dir_all(host.dir.join(directory)).expect("the fixture's directory is removed");
