@@ -1,0 +1,601 @@
+{
+ "recorded": {
+  "commit": "eaddd9f2ca11a7b9bbdce557bc63578b0dec078a",
+  "release": "3.9.25",
+  "machine": "aarch64",
+  "scripts": {
+   "scripts/judge-verus.py": "d6910c58708ad5207449b7c8a6c921ebf93de044",
+   "scripts/judge-rc11.py": "760007728e15658de02779c576dee08de4b85a9a",
+   "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65"
+  },
+  "recorder": "b085b30118458564e73c5fc5ac1c414016498302de9b2e82f775f689b26417a1",
+  "invocation": "env -i /usr/bin/python3 -I -B RECORDER eaddd9f2ca11a7b9bbdce557bc63578b0dec078a SCRATCH > crates/kestrike-tools/tests/judge_verus_command_recorded.json, at the checkout's top, where RECORDER is the program whose SHA-256 `recorder` names and SCRATCH a scratch directory",
+  "start": "/usr/bin/python3 -I -B scripts/judge-verus.py ARGS, in {root}/top, with PATH=/usr/bin:/bin and the row's env alone, standard input /dev/null; a row whose git is true has a top that is a Git repository of one commit of the row's top files, made with the variables of `git`",
+  "normalized": {
+   "{root}": "the path of the row's root, a fresh directory of mode 0700 under SCRATCH, in argv, variables, both streams, written bytes and link targets"
+  },
+  "git": {
+   "PATH": "/usr/bin:/bin",
+   "GIT_CONFIG_NOSYSTEM": "1",
+   "GIT_CONFIG_GLOBAL": "/dev/null",
+   "GIT_AUTHOR_NAME": "replay",
+   "GIT_AUTHOR_EMAIL": "replay@example.invalid",
+   "GIT_AUTHOR_DATE": "1700000000 +0000",
+   "GIT_COMMITTER_NAME": "replay",
+   "GIT_COMMITTER_EMAIL": "replay@example.invalid",
+   "GIT_COMMITTER_DATE": "1700000000 +0000"
+  }
+ },
+ "rows": [
+  {
+   "name": "command-declared",
+   "args": [
+    "command"
+   ],
+   "env": {},
+   "git": false,
+   "tree": {
+    "top/verification/verus/expected.json": {
+     "text": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"--no-cheating\", \"src/lib.rs\"], \"verified\": 243, \"sources\": [\"crates/kestrike/src/failover/window.rs\", \"crates/kestrike/src/failover/route_merge.rs\"], \"tests\": {\"route_merge::merge_identity\": \"maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key\", \"arithmetic::extent_counts\": \"for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32\"}}\n"
+    }
+   },
+   "exit": 0,
+   "stdout": {
+    "text": "verus\n--crate-type=lib\n--crate-name=kestrike_verus\n--edition=2024\n--compile\n--emit=dep-info,link\n--out-dir\ntarget/verus\n--no-cheating\nsrc/lib.rs\n"
+   },
+   "stderr": {
+    "text": ""
+   },
+   "written": {}
+  },
+  {
+   "name": "command-without-no-cheating",
+   "args": [
+    "command"
+   ],
+   "env": {},
+   "git": false,
+   "tree": {
+    "top/verification/verus/expected.json": {
+     "text": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"src/lib.rs\"], \"verified\": 243, \"sources\": [\"crates/kestrike/src/failover/window.rs\", \"crates/kestrike/src/failover/route_merge.rs\"], \"tests\": {\"route_merge::merge_identity\": \"maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key\", \"arithmetic::extent_counts\": \"for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32\"}}\n"
+    }
+   },
+   "exit": 2,
+   "stdout": {
+    "text": ""
+   },
+   "stderr": {
+    "text": "judge-verus: the declared Verus command requires an argument list including --no-cheating\n"
+   },
+   "written": {}
+  },
+  {
+   "name": "reconcile-matching",
+   "args": [
+    "reconcile"
+   ],
+   "env": {},
+   "git": false,
+   "tree": {
+    "top/verification/verus/expected.json": {
+     "text": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"2a12b9b474ae50fc9b4a9dc35894599f5d489325e9e8d6ed22f8cce8dd06b553\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"--no-cheating\", \"src/lib.rs\"], \"verified\": 7, \"sources\": [\"crates/kestrike/src/window.rs\", \"crates/kestrike/src/arithmetic.rs\"], \"tests\": {\"window::open\": \"claim\", \"arithmetic::extent_counts\": \"claim\", \"proof::lemma\": \"claim\", \"owners::handoff\": \"claim\"}}\n"
+    },
+    "top/verification/verus/src/lib.rs": {
+     "text": "//! The package root of a row.\n\n#[path = \"../../../crates/kestrike/src/arithmetic.rs\"]\npub mod arithmetic;\n\n#[path = \"../../../crates/kestrike/src/window.rs\"]\npub mod window;\n\npub mod owners;\npub mod proof;\n"
+    },
+    "top/verification/verus/src/proof.rs": {
+     "text": "proof fn lemma(value: u64) {}\n"
+    },
+    "top/verification/verus/src/owners.rs": {
+     "text": "#[verifier::external]\npub fn handoff() {}\n"
+    },
+    "top/crates/kestrike/src/arithmetic.rs": {
+     "text": "pub fn extent_counts(blocks: u64) -> u64 {\n    blocks\n}\n"
+    },
+    "top/crates/kestrike/src/window.rs": {
+     "text": "pub fn open(at: u64) -> bool {\n    at > 0\n}\n"
+    },
+    "top/crates/kestrike/src/arithmetic_tests.rs": {
+     "text": "fn extent_counts_hold() {}\n"
+    },
+    "top/verification/verus/inventory.json": {
+     "text": "{\n \"sources\": {\n  \"verification/verus/expected.json\": \"fceb0def79757bc7171d554fcdfae00f533d5a3bb622efe7bcfa6079af6c4f28\",\n  \"verification/verus/src/lib.rs\": \"7713983c05001a0cd2e1cc9823398f2f8deeb830f335b5da19819f4304038b7f\",\n  \"verification/verus/src/proof.rs\": \"c1660fc8bcb68b7f20fecfd9f06237b28f5e3599b59d46144cf5e9a5204e1a58\",\n  \"verification/verus/src/owners.rs\": \"93080bdcc8355c9649e1a598fa6a898f92ef9208e985996768cc2d10cc41ba56\",\n  \"crates/kestrike/src/arithmetic.rs\": \"ad964ef457fde5d1939c2cbc6c924d54d7bfbd318c06a93e891e02b021e7b435\",\n  \"crates/kestrike/src/window.rs\": \"72e5dc2ba314a11eaf5469c9bf47d2dfb0ca0f33bcd35fa9d4edd98ca6778884\",\n  \"crates/kestrike/src/arithmetic_tests.rs\": \"1243b34c6e6320d66877cae0cb2b3d26360f85edd91bc7a4422eb5d0be0b1850\"\n },\n \"rows\": [\n  {\n   \"item\": \"the package declaration\",\n   \"class\": \"excluded\",\n   \"source\": \"verification/verus/expected.json\"\n  },\n  {\n   \"item\": \"the package root\",\n   \"class\": \"excluded\",\n   \"source\": \"verification/verus/src/lib.rs\"\n  },\n  {\n   \"item\": \"proof::lemma\",\n   \"class\": \"verified\",\n   \"source\": \"verification/verus/src/proof.rs\"\n  },\n  {\n   \"item\": \"owners::handoff\",\n   \"class\": \"trusted\",\n   \"source\": \"verification/verus/src/owners.rs\",\n   \"text\": \"#[verifier::external]\"\n  },\n  {\n   \"item\": \"arithmetic::extent_counts\",\n   \"class\": \"verified\",\n   \"source\": \"crates/kestrike/src/arithmetic.rs\"\n  },\n  {\n   \"item\": \"window::open\",\n   \"class\": \"verified\",\n   \"source\": \"crates/kestrike/src/window.rs\"\n  },\n  {\n   \"item\": \"arithmetic::extent_counts_hold\",\n   \"class\": \"tested\",\n   \"source\": \"crates/kestrike/src/arithmetic_tests.rs\"\n  }\n ]\n}\n"
+    },
+    "top/scripts/test-inventory.json": {
+     "text": "{}\n"
+    },
+    "top/scripts/test-registry.json": {
+     "text": "{}\n"
+    },
+    "top/verification/obligations.json": {
+     "text": "{}\n"
+    },
+    "evidence/verus.argv": {
+     "text": "verus\n--crate-type=lib\n--crate-name=kestrike_verus\n--edition=2024\n--compile\n--emit=dep-info,link\n--out-dir\ntarget/verus\n--no-cheating\nsrc/lib.rs\n"
+    },
+    "evidence/verus.txt": {
+     "text": "verification results:: 7 verified, 0 errors\n    Finished `dev` profile\n"
+    },
+    "evidence/verus.exit": {
+     "text": "0\n"
+    },
+    "evidence/verus.d": {
+     "text": "../../target/verus/kestrike_verus.d: src/lib.rs src/owners.rs src/proof.rs ../../crates/kestrike/src/window.rs ../../crates/kestrike/src/arithmetic.rs\n"
+    },
+    "evidence/cargo.d": {
+     "text": "target/debug/deps/kestrike.d: crates/kestrike/src/lib.rs crates/kestrike/src/window.rs crates/kestrike/src/arithmetic.rs\n"
+    },
+    "evidence/tree.txt": {
+     "text": "kestrike v0.1.0\nlibc v0.2.189\n"
+    },
+    "evidence/pins.txt": {
+     "text": "- verus\n"
+    },
+    "evidence/identity.json": {
+     "text": "{\n  \"version\": \"0.2026.10.04.426d8b0\",\n  \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\",\n  \"platform\": \"linux_x86_64\",\n  \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\",\n  \"z3\": \"Z3 version 4.16.0 - 64 bit\",\n  \"z3_path\": \"/v/z3\",\n  \"binary\": {\n    \"path\": \"/v/verus\"\n  },\n  \"install\": {\n    \"sha256\": \"2a12b9b474ae50fc9b4a9dc35894599f5d489325e9e8d6ed22f8cce8dd06b553\",\n    \"files\": 1\n  }\n}\n"
+    }
+   },
+   "exit": 0,
+   "stdout": {
+    "text": "judge-verus: the trust inventory matches its sources\n"
+   },
+   "stderr": {
+    "text": ""
+   },
+   "written": {}
+  },
+  {
+   "name": "reconcile-stale-digest",
+   "args": [
+    "reconcile"
+   ],
+   "env": {},
+   "git": false,
+   "tree": {
+    "top/verification/verus/expected.json": {
+     "text": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"2a12b9b474ae50fc9b4a9dc35894599f5d489325e9e8d6ed22f8cce8dd06b553\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"--no-cheating\", \"src/lib.rs\"], \"verified\": 7, \"sources\": [\"crates/kestrike/src/window.rs\", \"crates/kestrike/src/arithmetic.rs\"], \"tests\": {\"window::open\": \"claim\", \"arithmetic::extent_counts\": \"claim\", \"proof::lemma\": \"claim\", \"owners::handoff\": \"claim\"}}\n"
+    },
+    "top/verification/verus/src/lib.rs": {
+     "text": "//! The package root of a row.\n\n#[path = \"../../../crates/kestrike/src/arithmetic.rs\"]\npub mod arithmetic;\n\n#[path = \"../../../crates/kestrike/src/window.rs\"]\npub mod window;\n\npub mod owners;\npub mod proof;\n"
+    },
+    "top/verification/verus/src/proof.rs": {
+     "text": "proof fn lemma(value: u64) {}\n"
+    },
+    "top/verification/verus/src/owners.rs": {
+     "text": "#[verifier::external]\npub fn handoff() {}\n"
+    },
+    "top/crates/kestrike/src/arithmetic.rs": {
+     "text": "pub fn extent_counts(blocks: u64) -> u64 {\n    blocks\n}\n"
+    },
+    "top/crates/kestrike/src/window.rs": {
+     "text": "pub fn open(at: u64) -> bool {\n    at > 1\n}\n"
+    },
+    "top/crates/kestrike/src/arithmetic_tests.rs": {
+     "text": "fn extent_counts_hold() {}\n"
+    },
+    "top/verification/verus/inventory.json": {
+     "text": "{\n \"sources\": {\n  \"verification/verus/expected.json\": \"fceb0def79757bc7171d554fcdfae00f533d5a3bb622efe7bcfa6079af6c4f28\",\n  \"verification/verus/src/lib.rs\": \"7713983c05001a0cd2e1cc9823398f2f8deeb830f335b5da19819f4304038b7f\",\n  \"verification/verus/src/proof.rs\": \"c1660fc8bcb68b7f20fecfd9f06237b28f5e3599b59d46144cf5e9a5204e1a58\",\n  \"verification/verus/src/owners.rs\": \"93080bdcc8355c9649e1a598fa6a898f92ef9208e985996768cc2d10cc41ba56\",\n  \"crates/kestrike/src/arithmetic.rs\": \"ad964ef457fde5d1939c2cbc6c924d54d7bfbd318c06a93e891e02b021e7b435\",\n  \"crates/kestrike/src/window.rs\": \"72e5dc2ba314a11eaf5469c9bf47d2dfb0ca0f33bcd35fa9d4edd98ca6778884\",\n  \"crates/kestrike/src/arithmetic_tests.rs\": \"1243b34c6e6320d66877cae0cb2b3d26360f85edd91bc7a4422eb5d0be0b1850\"\n },\n \"rows\": [\n  {\n   \"item\": \"the package declaration\",\n   \"class\": \"excluded\",\n   \"source\": \"verification/verus/expected.json\"\n  },\n  {\n   \"item\": \"the package root\",\n   \"class\": \"excluded\",\n   \"source\": \"verification/verus/src/lib.rs\"\n  },\n  {\n   \"item\": \"proof::lemma\",\n   \"class\": \"verified\",\n   \"source\": \"verification/verus/src/proof.rs\"\n  },\n  {\n   \"item\": \"owners::handoff\",\n   \"class\": \"trusted\",\n   \"source\": \"verification/verus/src/owners.rs\",\n   \"text\": \"#[verifier::external]\"\n  },\n  {\n   \"item\": \"arithmetic::extent_counts\",\n   \"class\": \"verified\",\n   \"source\": \"crates/kestrike/src/arithmetic.rs\"\n  },\n  {\n   \"item\": \"window::open\",\n   \"class\": \"verified\",\n   \"source\": \"crates/kestrike/src/window.rs\"\n  },\n  {\n   \"item\": \"arithmetic::extent_counts_hold\",\n   \"class\": \"tested\",\n   \"source\": \"crates/kestrike/src/arithmetic_tests.rs\"\n  }\n ]\n}\n"
+    },
+    "top/scripts/test-inventory.json": {
+     "text": "{}\n"
+    },
+    "top/scripts/test-registry.json": {
+     "text": "{}\n"
+    },
+    "top/verification/obligations.json": {
+     "text": "{}\n"
+    },
+    "evidence/verus.argv": {
+     "text": "verus\n--crate-type=lib\n--crate-name=kestrike_verus\n--edition=2024\n--compile\n--emit=dep-info,link\n--out-dir\ntarget/verus\n--no-cheating\nsrc/lib.rs\n"
+    },
+    "evidence/verus.txt": {
+     "text": "verification results:: 7 verified, 0 errors\n    Finished `dev` profile\n"
+    },
+    "evidence/verus.exit": {
+     "text": "0\n"
+    },
+    "evidence/verus.d": {
+     "text": "../../target/verus/kestrike_verus.d: src/lib.rs src/owners.rs src/proof.rs ../../crates/kestrike/src/window.rs ../../crates/kestrike/src/arithmetic.rs\n"
+    },
+    "evidence/cargo.d": {
+     "text": "target/debug/deps/kestrike.d: crates/kestrike/src/lib.rs crates/kestrike/src/window.rs crates/kestrike/src/arithmetic.rs\n"
+    },
+    "evidence/tree.txt": {
+     "text": "kestrike v0.1.0\nlibc v0.2.189\n"
+    },
+    "evidence/pins.txt": {
+     "text": "- verus\n"
+    },
+    "evidence/identity.json": {
+     "text": "{\n  \"version\": \"0.2026.10.04.426d8b0\",\n  \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\",\n  \"platform\": \"linux_x86_64\",\n  \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\",\n  \"z3\": \"Z3 version 4.16.0 - 64 bit\",\n  \"z3_path\": \"/v/z3\",\n  \"binary\": {\n    \"path\": \"/v/verus\"\n  },\n  \"install\": {\n    \"sha256\": \"2a12b9b474ae50fc9b4a9dc35894599f5d489325e9e8d6ed22f8cce8dd06b553\",\n    \"files\": 1\n  }\n}\n"
+    }
+   },
+   "exit": 2,
+   "stdout": {
+    "text": ""
+   },
+   "stderr": {
+    "text": "judge-verus: inventory source crates/kestrike/src/window.rs changed since its digest was reviewed\n"
+   },
+   "written": {}
+  },
+  {
+   "name": "identity-declared",
+   "args": [
+    "identity",
+    "--verus",
+    "{root}/install/verus",
+    "--evidence",
+    "{root}/evidence"
+   ],
+   "env": {
+    "VERUS_Z3_PATH": "{root}/install/z3"
+   },
+   "git": false,
+   "tree": {
+    "install/verus": {
+     "text": "#!/bin/sh\necho verus >> \"${0%/*}/../started\"\nprintf 'Verus\\n  Version: %s\\n  Platform: %s\\n  Toolchain: %s\\n' 0.2026.10.04.426d8b0 linux_x86_64 '1.98.1-x86_64-unknown-linux-gnu (overridden)'\n",
+     "x": true
+    },
+    "install/z3": {
+     "text": "#!/bin/sh\necho z3 >> \"${0%/*}/../started\"\necho 'Z3 version 4.16.0 - 64 bit'\n",
+     "x": true
+    },
+    "install/rust_verify": {
+     "text": "rust_verify\n"
+    },
+    "install/libvstd.rlib": {
+     "text": "libvstd.rlib\n"
+    },
+    "install/vstd.vir": {
+     "text": "vstd.vir\n"
+    },
+    "install/libverus_builtin_macros.so": {
+     "text": "libverus_builtin_macros.so\n"
+    },
+    "install/version.json": {
+     "text": "{\"verus\": {\"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\"}}"
+    },
+    "top/verification/verus/expected.json": {
+     "text": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"--no-cheating\", \"src/lib.rs\"], \"verified\": 243, \"sources\": [\"crates/kestrike/src/failover/window.rs\", \"crates/kestrike/src/failover/route_merge.rs\"], \"tests\": {\"route_merge::merge_identity\": \"maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key\", \"arithmetic::extent_counts\": \"for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32\"}}\n"
+    },
+    "evidence": {
+     "dir": true
+    }
+   },
+   "exit": 0,
+   "stdout": {
+    "text": "{\"identity\": \"{root}/evidence/identity.json\"}\n"
+   },
+   "stderr": {
+    "text": ""
+   },
+   "written": {
+    "evidence/identity.json": {
+     "text": "{\n  \"binary\": {\n    \"path\": \"{root}/install/verus\"\n  },\n  \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\",\n  \"install\": {\n    \"files\": 7,\n    \"sha256\": \"a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64\"\n  },\n  \"platform\": \"linux_x86_64\",\n  \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\",\n  \"version\": \"0.2026.10.04.426d8b0\",\n  \"z3\": \"Z3 version 4.16.0 - 64 bit\",\n  \"z3_path\": \"{root}/install/z3\"\n}\n"
+    },
+    "evidence/pins.txt": {
+     "text": "- verus 0.2026.10.04.426d8b0 at 426d8b01e7ffb910a36c15e1f870ff985bb61eef; linux_x86_64; toolchain 1.98.1-x86_64-unknown-linux-gnu\n- Z3 version 4.16.0 - 64 bit at {root}/install/z3\n- install tree sha256 a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64 over 7 files\n"
+    },
+    "started": {
+     "text": "verus\nz3\n"
+    }
+   }
+  },
+  {
+   "name": "identity-solver-path-elsewhere",
+   "args": [
+    "identity",
+    "--verus",
+    "{root}/install/verus",
+    "--evidence",
+    "{root}/evidence"
+   ],
+   "env": {
+    "VERUS_Z3_PATH": "/elsewhere/z3"
+   },
+   "git": false,
+   "tree": {
+    "install/verus": {
+     "text": "#!/bin/sh\necho verus >> \"${0%/*}/../started\"\nprintf 'Verus\\n  Version: %s\\n  Platform: %s\\n  Toolchain: %s\\n' 0.2026.10.04.426d8b0 linux_x86_64 '1.98.1-x86_64-unknown-linux-gnu (overridden)'\n",
+     "x": true
+    },
+    "install/z3": {
+     "text": "#!/bin/sh\necho z3 >> \"${0%/*}/../started\"\necho 'Z3 version 4.16.0 - 64 bit'\n",
+     "x": true
+    },
+    "install/rust_verify": {
+     "text": "rust_verify\n"
+    },
+    "install/libvstd.rlib": {
+     "text": "libvstd.rlib\n"
+    },
+    "install/vstd.vir": {
+     "text": "vstd.vir\n"
+    },
+    "install/libverus_builtin_macros.so": {
+     "text": "libverus_builtin_macros.so\n"
+    },
+    "install/version.json": {
+     "text": "{\"verus\": {\"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\"}}"
+    },
+    "top/verification/verus/expected.json": {
+     "text": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"--no-cheating\", \"src/lib.rs\"], \"verified\": 243, \"sources\": [\"crates/kestrike/src/failover/window.rs\", \"crates/kestrike/src/failover/route_merge.rs\"], \"tests\": {\"route_merge::merge_identity\": \"maximum u64 key retained; equal-key distinct identities conflict in both arrival orders and reject until a higher key\", \"arithmetic::extent_counts\": \"for every payload below 2^33 under every positive u32 multiple of 4096, the header holds ceil(P / c) + 1 entries, the first window holds the header's last byte, the count is 0 exactly for an empty payload and otherwise reaches the window of the last payload byte, at most the entry count, and the header fits a u32\"}}\n"
+    },
+    "evidence": {
+     "dir": true
+    }
+   },
+   "exit": 2,
+   "stdout": {
+    "text": ""
+   },
+   "stderr": {
+    "text": "judge-verus: the verifier's solver path VERUS_Z3_PATH='/elsewhere/z3' is not the identified solver {root}/install/z3\n"
+   },
+   "written": {
+    "evidence/identity.json": {
+     "text": "{\n  \"binary\": {\n    \"path\": \"{root}/install/verus\"\n  },\n  \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\",\n  \"install\": {\n    \"files\": 7,\n    \"sha256\": \"a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64\"\n  },\n  \"platform\": \"linux_x86_64\",\n  \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\",\n  \"version\": \"0.2026.10.04.426d8b0\",\n  \"z3\": \"Z3 version 4.16.0 - 64 bit\",\n  \"z3_path\": \"/elsewhere/z3\"\n}\n"
+    },
+    "evidence/pins.txt": {
+     "text": "- verus 0.2026.10.04.426d8b0 at 426d8b01e7ffb910a36c15e1f870ff985bb61eef; linux_x86_64; toolchain 1.98.1-x86_64-unknown-linux-gnu\n- Z3 version 4.16.0 - 64 bit at /elsewhere/z3\n- install tree sha256 a90746e3d5f6f302f9521149dbd4dfd78217102f40a7cd306db5aa405779df64 over 7 files\n"
+    },
+    "started": {
+     "text": "verus\nz3\n"
+    }
+   }
+  },
+  {
+   "name": "judge-credited",
+   "args": [
+    "judge",
+    "--evidence",
+    "{root}/evidence"
+   ],
+   "env": {},
+   "git": true,
+   "tree": {
+    "top/verification/verus/expected.json": {
+     "text": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"2a12b9b474ae50fc9b4a9dc35894599f5d489325e9e8d6ed22f8cce8dd06b553\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"--no-cheating\", \"src/lib.rs\"], \"verified\": 7, \"sources\": [\"crates/kestrike/src/window.rs\", \"crates/kestrike/src/arithmetic.rs\"], \"tests\": {\"window::open\": \"claim\", \"arithmetic::extent_counts\": \"claim\", \"proof::lemma\": \"claim\", \"owners::handoff\": \"claim\"}}\n"
+    },
+    "top/verification/verus/src/lib.rs": {
+     "text": "//! The package root of a row.\n\n#[path = \"../../../crates/kestrike/src/arithmetic.rs\"]\npub mod arithmetic;\n\n#[path = \"../../../crates/kestrike/src/window.rs\"]\npub mod window;\n\npub mod owners;\npub mod proof;\n"
+    },
+    "top/verification/verus/src/proof.rs": {
+     "text": "proof fn lemma(value: u64) {}\n"
+    },
+    "top/verification/verus/src/owners.rs": {
+     "text": "#[verifier::external]\npub fn handoff() {}\n"
+    },
+    "top/crates/kestrike/src/arithmetic.rs": {
+     "text": "pub fn extent_counts(blocks: u64) -> u64 {\n    blocks\n}\n"
+    },
+    "top/crates/kestrike/src/window.rs": {
+     "text": "pub fn open(at: u64) -> bool {\n    at > 0\n}\n"
+    },
+    "top/crates/kestrike/src/arithmetic_tests.rs": {
+     "text": "fn extent_counts_hold() {}\n"
+    },
+    "top/verification/verus/inventory.json": {
+     "text": "{\n \"sources\": {\n  \"verification/verus/expected.json\": \"fceb0def79757bc7171d554fcdfae00f533d5a3bb622efe7bcfa6079af6c4f28\",\n  \"verification/verus/src/lib.rs\": \"7713983c05001a0cd2e1cc9823398f2f8deeb830f335b5da19819f4304038b7f\",\n  \"verification/verus/src/proof.rs\": \"c1660fc8bcb68b7f20fecfd9f06237b28f5e3599b59d46144cf5e9a5204e1a58\",\n  \"verification/verus/src/owners.rs\": \"93080bdcc8355c9649e1a598fa6a898f92ef9208e985996768cc2d10cc41ba56\",\n  \"crates/kestrike/src/arithmetic.rs\": \"ad964ef457fde5d1939c2cbc6c924d54d7bfbd318c06a93e891e02b021e7b435\",\n  \"crates/kestrike/src/window.rs\": \"72e5dc2ba314a11eaf5469c9bf47d2dfb0ca0f33bcd35fa9d4edd98ca6778884\",\n  \"crates/kestrike/src/arithmetic_tests.rs\": \"1243b34c6e6320d66877cae0cb2b3d26360f85edd91bc7a4422eb5d0be0b1850\"\n },\n \"rows\": [\n  {\n   \"item\": \"the package declaration\",\n   \"class\": \"excluded\",\n   \"source\": \"verification/verus/expected.json\"\n  },\n  {\n   \"item\": \"the package root\",\n   \"class\": \"excluded\",\n   \"source\": \"verification/verus/src/lib.rs\"\n  },\n  {\n   \"item\": \"proof::lemma\",\n   \"class\": \"verified\",\n   \"source\": \"verification/verus/src/proof.rs\"\n  },\n  {\n   \"item\": \"owners::handoff\",\n   \"class\": \"trusted\",\n   \"source\": \"verification/verus/src/owners.rs\",\n   \"text\": \"#[verifier::external]\"\n  },\n  {\n   \"item\": \"arithmetic::extent_counts\",\n   \"class\": \"verified\",\n   \"source\": \"crates/kestrike/src/arithmetic.rs\"\n  },\n  {\n   \"item\": \"window::open\",\n   \"class\": \"verified\",\n   \"source\": \"crates/kestrike/src/window.rs\"\n  },\n  {\n   \"item\": \"arithmetic::extent_counts_hold\",\n   \"class\": \"tested\",\n   \"source\": \"crates/kestrike/src/arithmetic_tests.rs\"\n  }\n ]\n}\n"
+    },
+    "top/scripts/test-inventory.json": {
+     "text": "{}\n"
+    },
+    "top/scripts/test-registry.json": {
+     "text": "{}\n"
+    },
+    "top/verification/obligations.json": {
+     "text": "{}\n"
+    },
+    "evidence/verus.argv": {
+     "text": "verus\n--crate-type=lib\n--crate-name=kestrike_verus\n--edition=2024\n--compile\n--emit=dep-info,link\n--out-dir\ntarget/verus\n--no-cheating\nsrc/lib.rs\n"
+    },
+    "evidence/verus.txt": {
+     "text": "verification results:: 7 verified, 0 errors\n    Finished `dev` profile\n"
+    },
+    "evidence/verus.exit": {
+     "text": "0\n"
+    },
+    "evidence/verus.d": {
+     "text": "../../target/verus/kestrike_verus.d: src/lib.rs src/owners.rs src/proof.rs ../../crates/kestrike/src/window.rs ../../crates/kestrike/src/arithmetic.rs\n"
+    },
+    "evidence/cargo.d": {
+     "text": "target/debug/deps/kestrike.d: crates/kestrike/src/lib.rs crates/kestrike/src/window.rs crates/kestrike/src/arithmetic.rs\n"
+    },
+    "evidence/tree.txt": {
+     "text": "kestrike v0.1.0\nlibc v0.2.189\n"
+    },
+    "evidence/pins.txt": {
+     "text": "- verus\n"
+    },
+    "evidence/identity.json": {
+     "text": "{\n  \"version\": \"0.2026.10.04.426d8b0\",\n  \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\",\n  \"platform\": \"linux_x86_64\",\n  \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\",\n  \"z3\": \"Z3 version 4.16.0 - 64 bit\",\n  \"z3_path\": \"/v/z3\",\n  \"binary\": {\n    \"path\": \"/v/verus\"\n  },\n  \"install\": {\n    \"sha256\": \"2a12b9b474ae50fc9b4a9dc35894599f5d489325e9e8d6ed22f8cce8dd06b553\",\n    \"files\": 1\n  }\n}\n"
+    }
+   },
+   "exit": 0,
+   "stdout": {
+    "text": "{\"code\": 0, \"credited\": true, \"reason\": null, \"results\": {\"items\": [\"arithmetic::extent_counts\", \"owners::handoff\", \"proof::lemma\", \"window::open\"], \"verified\": 7}, \"verdict\": \"credited\"}\n"
+   },
+   "stderr": {
+    "text": ""
+   },
+   "written": {
+    "evidence/receipt.json": {
+     "text": "{\n  \"assumptions\": [\n    \"the written contracts of the included production cores; callers outside the package are not verified\",\n    \"trusted rows of the inventory: the verifier, the solver and vstd's specifications of the standard operations\"\n  ],\n  \"bounds\": {\n    \"command\": [\n      \"verus\",\n      \"--crate-type=lib\",\n      \"--crate-name=kestrike_verus\",\n      \"--edition=2024\",\n      \"--compile\",\n      \"--emit=dep-info,link\",\n      \"--out-dir\",\n      \"target/verus\",\n      \"--no-cheating\",\n      \"src/lib.rs\"\n    ],\n    \"verified\": 7\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"completed\",\n  \"detail\": null,\n  \"executed\": [\n    \"arithmetic::extent_counts\",\n    \"owners::handoff\",\n    \"proof::lemma\",\n    \"window::open\"\n  ],\n  \"executions\": 4,\n  \"failed\": [],\n  \"inputs\": {\n    \"cargo.d\": \"bf2a2683a6f0e92308198d4838ad1521ba9a3a9a38ab519592f24e59ba0baf3d\",\n    \"crates/kestrike/src/arithmetic.rs\": \"ad964ef457fde5d1939c2cbc6c924d54d7bfbd318c06a93e891e02b021e7b435\",\n    \"crates/kestrike/src/window.rs\": \"72e5dc2ba314a11eaf5469c9bf47d2dfb0ca0f33bcd35fa9d4edd98ca6778884\",\n    \"identity.json\": \"77c2a7af889a9c04015f29cb3cd646fd75b932d6c8e873f93d6d4b6aaa1d9a34\",\n    \"pins.txt\": \"7f4bff4ff5bdf6f1a0a65d870dac56a414e10064619567cb336989171fb57f3c\",\n    \"report.json\": \"16476e02eea740ad1c9e887ea6e2d86aba772d40f17fa38b483ce72b470fdd7c\",\n    \"scripts/test-inventory.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"scripts/test-registry.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"tree.txt\": \"32348375569ec39379f56f5e6f57f4719a5742634a0bb46e21dfbd040dec2da8\",\n    \"verification/obligations.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"verification/verus/expected.json\": \"fceb0def79757bc7171d554fcdfae00f533d5a3bb622efe7bcfa6079af6c4f28\",\n    \"verification/verus/inventory.json\": \"a22771d63f3b8edeb10845532591fffaa8f55eb3dccfda76d71f8b5760917147\",\n    \"verification/verus/src/lib.rs\": \"7713983c05001a0cd2e1cc9823398f2f8deeb830f335b5da19819f4304038b7f\",\n    \"verification/verus/src/owners.rs\": \"93080bdcc8355c9649e1a598fa6a898f92ef9208e985996768cc2d10cc41ba56\",\n    \"verification/verus/src/proof.rs\": \"c1660fc8bcb68b7f20fecfd9f06237b28f5e3599b59d46144cf5e9a5204e1a58\",\n    \"verus.argv\": \"27b821151d64a128caddd5ea02d4087a4207ee872d342c480638e4a725fe1440\",\n    \"verus.d\": \"35828c9ef94e6478f1ee58a953e54e50f210450ca9b0d93b3ea8dda31cc0c59c\",\n    \"verus.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\",\n    \"verus.txt\": \"036bbc7625b5ff2160c5d0bb285ca14c9244f7285cec8374657efb276fff974e\"\n  },\n  \"job\": \"verus\",\n  \"lane\": \"verus\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh verus\",\n  \"revision\": \"cf688278e76a6c5c3b968734bd9a1223d71db088\",\n  \"selection\": {\n    \"credited\": true,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"verus\",\n    \"provenance\": [\n      \"- verus\"\n    ]\n  },\n  \"violation\": null\n}\n"
+    },
+    "evidence/report.json": {
+     "text": "{\n  \"code\": 0,\n  \"credited\": true,\n  \"reason\": null,\n  \"results\": {\n    \"items\": [\n      \"arithmetic::extent_counts\",\n      \"owners::handoff\",\n      \"proof::lemma\",\n      \"window::open\"\n    ],\n    \"verified\": 7\n  },\n  \"verdict\": \"credited\"\n}\n"
+    }
+   }
+  },
+  {
+   "name": "judge-verus-exited-1",
+   "args": [
+    "judge",
+    "--evidence",
+    "{root}/evidence"
+   ],
+   "env": {},
+   "git": true,
+   "tree": {
+    "top/verification/verus/expected.json": {
+     "text": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"2a12b9b474ae50fc9b4a9dc35894599f5d489325e9e8d6ed22f8cce8dd06b553\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"--no-cheating\", \"src/lib.rs\"], \"verified\": 7, \"sources\": [\"crates/kestrike/src/window.rs\", \"crates/kestrike/src/arithmetic.rs\"], \"tests\": {\"window::open\": \"claim\", \"arithmetic::extent_counts\": \"claim\", \"proof::lemma\": \"claim\", \"owners::handoff\": \"claim\"}}\n"
+    },
+    "top/verification/verus/src/lib.rs": {
+     "text": "//! The package root of a row.\n\n#[path = \"../../../crates/kestrike/src/arithmetic.rs\"]\npub mod arithmetic;\n\n#[path = \"../../../crates/kestrike/src/window.rs\"]\npub mod window;\n\npub mod owners;\npub mod proof;\n"
+    },
+    "top/verification/verus/src/proof.rs": {
+     "text": "proof fn lemma(value: u64) {}\n"
+    },
+    "top/verification/verus/src/owners.rs": {
+     "text": "#[verifier::external]\npub fn handoff() {}\n"
+    },
+    "top/crates/kestrike/src/arithmetic.rs": {
+     "text": "pub fn extent_counts(blocks: u64) -> u64 {\n    blocks\n}\n"
+    },
+    "top/crates/kestrike/src/window.rs": {
+     "text": "pub fn open(at: u64) -> bool {\n    at > 0\n}\n"
+    },
+    "top/crates/kestrike/src/arithmetic_tests.rs": {
+     "text": "fn extent_counts_hold() {}\n"
+    },
+    "top/verification/verus/inventory.json": {
+     "text": "{\n \"sources\": {\n  \"verification/verus/expected.json\": \"fceb0def79757bc7171d554fcdfae00f533d5a3bb622efe7bcfa6079af6c4f28\",\n  \"verification/verus/src/lib.rs\": \"7713983c05001a0cd2e1cc9823398f2f8deeb830f335b5da19819f4304038b7f\",\n  \"verification/verus/src/proof.rs\": \"c1660fc8bcb68b7f20fecfd9f06237b28f5e3599b59d46144cf5e9a5204e1a58\",\n  \"verification/verus/src/owners.rs\": \"93080bdcc8355c9649e1a598fa6a898f92ef9208e985996768cc2d10cc41ba56\",\n  \"crates/kestrike/src/arithmetic.rs\": \"ad964ef457fde5d1939c2cbc6c924d54d7bfbd318c06a93e891e02b021e7b435\",\n  \"crates/kestrike/src/window.rs\": \"72e5dc2ba314a11eaf5469c9bf47d2dfb0ca0f33bcd35fa9d4edd98ca6778884\",\n  \"crates/kestrike/src/arithmetic_tests.rs\": \"1243b34c6e6320d66877cae0cb2b3d26360f85edd91bc7a4422eb5d0be0b1850\"\n },\n \"rows\": [\n  {\n   \"item\": \"the package declaration\",\n   \"class\": \"excluded\",\n   \"source\": \"verification/verus/expected.json\"\n  },\n  {\n   \"item\": \"the package root\",\n   \"class\": \"excluded\",\n   \"source\": \"verification/verus/src/lib.rs\"\n  },\n  {\n   \"item\": \"proof::lemma\",\n   \"class\": \"verified\",\n   \"source\": \"verification/verus/src/proof.rs\"\n  },\n  {\n   \"item\": \"owners::handoff\",\n   \"class\": \"trusted\",\n   \"source\": \"verification/verus/src/owners.rs\",\n   \"text\": \"#[verifier::external]\"\n  },\n  {\n   \"item\": \"arithmetic::extent_counts\",\n   \"class\": \"verified\",\n   \"source\": \"crates/kestrike/src/arithmetic.rs\"\n  },\n  {\n   \"item\": \"window::open\",\n   \"class\": \"verified\",\n   \"source\": \"crates/kestrike/src/window.rs\"\n  },\n  {\n   \"item\": \"arithmetic::extent_counts_hold\",\n   \"class\": \"tested\",\n   \"source\": \"crates/kestrike/src/arithmetic_tests.rs\"\n  }\n ]\n}\n"
+    },
+    "top/scripts/test-inventory.json": {
+     "text": "{}\n"
+    },
+    "top/scripts/test-registry.json": {
+     "text": "{}\n"
+    },
+    "top/verification/obligations.json": {
+     "text": "{}\n"
+    },
+    "evidence/verus.argv": {
+     "text": "verus\n--crate-type=lib\n--crate-name=kestrike_verus\n--edition=2024\n--compile\n--emit=dep-info,link\n--out-dir\ntarget/verus\n--no-cheating\nsrc/lib.rs\n"
+    },
+    "evidence/verus.txt": {
+     "text": "verification results:: 7 verified, 0 errors\n    Finished `dev` profile\n"
+    },
+    "evidence/verus.exit": {
+     "text": "1\n"
+    },
+    "evidence/verus.d": {
+     "text": "../../target/verus/kestrike_verus.d: src/lib.rs src/owners.rs src/proof.rs ../../crates/kestrike/src/window.rs ../../crates/kestrike/src/arithmetic.rs\n"
+    },
+    "evidence/cargo.d": {
+     "text": "target/debug/deps/kestrike.d: crates/kestrike/src/lib.rs crates/kestrike/src/window.rs crates/kestrike/src/arithmetic.rs\n"
+    },
+    "evidence/tree.txt": {
+     "text": "kestrike v0.1.0\nlibc v0.2.189\n"
+    },
+    "evidence/pins.txt": {
+     "text": "- verus\n"
+    },
+    "evidence/identity.json": {
+     "text": "{\n  \"version\": \"0.2026.10.04.426d8b0\",\n  \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\",\n  \"platform\": \"linux_x86_64\",\n  \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\",\n  \"z3\": \"Z3 version 4.16.0 - 64 bit\",\n  \"z3_path\": \"/v/z3\",\n  \"binary\": {\n    \"path\": \"/v/verus\"\n  },\n  \"install\": {\n    \"sha256\": \"2a12b9b474ae50fc9b4a9dc35894599f5d489325e9e8d6ed22f8cce8dd06b553\",\n    \"files\": 1\n  }\n}\n"
+    }
+   },
+   "exit": 1,
+   "stdout": {
+    "text": "{\"code\": 1, \"credited\": false, \"reason\": \"the run exited 1: None\", \"results\": {}, \"verdict\": \"verification failure\"}\n"
+   },
+   "stderr": {
+    "text": "judge-verus: the run exited 1: None\n"
+   },
+   "written": {
+    "evidence/receipt.json": {
+     "text": "{\n  \"assumptions\": [\n    \"the written contracts of the included production cores; callers outside the package are not verified\",\n    \"trusted rows of the inventory: the verifier, the solver and vstd's specifications of the standard operations\"\n  ],\n  \"bounds\": {\n    \"command\": [\n      \"verus\",\n      \"--crate-type=lib\",\n      \"--crate-name=kestrike_verus\",\n      \"--edition=2024\",\n      \"--compile\",\n      \"--emit=dep-info,link\",\n      \"--out-dir\",\n      \"target/verus\",\n      \"--no-cheating\",\n      \"src/lib.rs\"\n    ],\n    \"verified\": null\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"completed\",\n  \"detail\": \"the run exited 1: None\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"cargo.d\": \"bf2a2683a6f0e92308198d4838ad1521ba9a3a9a38ab519592f24e59ba0baf3d\",\n    \"crates/kestrike/src/arithmetic.rs\": \"ad964ef457fde5d1939c2cbc6c924d54d7bfbd318c06a93e891e02b021e7b435\",\n    \"crates/kestrike/src/window.rs\": \"72e5dc2ba314a11eaf5469c9bf47d2dfb0ca0f33bcd35fa9d4edd98ca6778884\",\n    \"identity.json\": \"77c2a7af889a9c04015f29cb3cd646fd75b932d6c8e873f93d6d4b6aaa1d9a34\",\n    \"pins.txt\": \"7f4bff4ff5bdf6f1a0a65d870dac56a414e10064619567cb336989171fb57f3c\",\n    \"report.json\": \"1b0377ccd158c88fcf5f52d7e7b8ae180fd2b702212d9b7abb782c554100fcea\",\n    \"scripts/test-inventory.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"scripts/test-registry.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"tree.txt\": \"32348375569ec39379f56f5e6f57f4719a5742634a0bb46e21dfbd040dec2da8\",\n    \"verification/obligations.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"verification/verus/expected.json\": \"fceb0def79757bc7171d554fcdfae00f533d5a3bb622efe7bcfa6079af6c4f28\",\n    \"verification/verus/inventory.json\": \"a22771d63f3b8edeb10845532591fffaa8f55eb3dccfda76d71f8b5760917147\",\n    \"verification/verus/src/lib.rs\": \"7713983c05001a0cd2e1cc9823398f2f8deeb830f335b5da19819f4304038b7f\",\n    \"verification/verus/src/owners.rs\": \"93080bdcc8355c9649e1a598fa6a898f92ef9208e985996768cc2d10cc41ba56\",\n    \"verification/verus/src/proof.rs\": \"c1660fc8bcb68b7f20fecfd9f06237b28f5e3599b59d46144cf5e9a5204e1a58\",\n    \"verus.argv\": \"27b821151d64a128caddd5ea02d4087a4207ee872d342c480638e4a725fe1440\",\n    \"verus.d\": \"35828c9ef94e6478f1ee58a953e54e50f210450ca9b0d93b3ea8dda31cc0c59c\",\n    \"verus.exit\": \"4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865\",\n    \"verus.txt\": \"036bbc7625b5ff2160c5d0bb285ca14c9244f7285cec8374657efb276fff974e\"\n  },\n  \"job\": \"verus\",\n  \"lane\": \"verus\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh verus\",\n  \"revision\": \"cf688278e76a6c5c3b968734bd9a1223d71db088\",\n  \"selection\": {\n    \"credited\": false,\n    \"reason\": \"the run exited 1: None\"\n  },\n  \"tool\": {\n    \"name\": \"verus\",\n    \"provenance\": [\n      \"- verus\"\n    ]\n  },\n  \"violation\": null\n}\n"
+    },
+    "evidence/report.json": {
+     "text": "{\n  \"code\": 1,\n  \"credited\": false,\n  \"reason\": \"the run exited 1: None\",\n  \"results\": {},\n  \"verdict\": \"verification failure\"\n}\n"
+    }
+   }
+  },
+  {
+   "name": "judge-source-off-its-digest",
+   "args": [
+    "judge",
+    "--evidence",
+    "{root}/evidence"
+   ],
+   "env": {},
+   "git": true,
+   "tree": {
+    "top/verification/verus/expected.json": {
+     "text": "{\"verus\": {\"version\": \"0.2026.10.04.426d8b0\", \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\", \"platform\": \"linux_x86_64\", \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\", \"z3\": \"4.16.0\", \"archive\": {\"url\": \"https://github.com/verus-lang/verus/releases/download/release%2F0.2026.10.04.426d8b0/verus-0.2026.10.04.426d8b0-x86-linux.zip\", \"sha256\": \"624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0\"}, \"install\": \"2a12b9b474ae50fc9b4a9dc35894599f5d489325e9e8d6ed22f8cce8dd06b553\"}, \"command\": [\"verus\", \"--crate-type=lib\", \"--crate-name=kestrike_verus\", \"--edition=2024\", \"--compile\", \"--emit=dep-info,link\", \"--out-dir\", \"target/verus\", \"--no-cheating\", \"src/lib.rs\"], \"verified\": 7, \"sources\": [\"crates/kestrike/src/window.rs\", \"crates/kestrike/src/arithmetic.rs\"], \"tests\": {\"window::open\": \"claim\", \"arithmetic::extent_counts\": \"claim\", \"proof::lemma\": \"claim\", \"owners::handoff\": \"claim\"}}\n"
+    },
+    "top/verification/verus/src/lib.rs": {
+     "text": "//! The package root of a row.\n\n#[path = \"../../../crates/kestrike/src/arithmetic.rs\"]\npub mod arithmetic;\n\n#[path = \"../../../crates/kestrike/src/window.rs\"]\npub mod window;\n\npub mod owners;\npub mod proof;\n"
+    },
+    "top/verification/verus/src/proof.rs": {
+     "text": "proof fn lemma(value: u64) {}\n"
+    },
+    "top/verification/verus/src/owners.rs": {
+     "text": "#[verifier::external]\npub fn handoff() {}\n"
+    },
+    "top/crates/kestrike/src/arithmetic.rs": {
+     "text": "pub fn extent_counts(blocks: u64) -> u64 {\n    blocks\n}\n"
+    },
+    "top/crates/kestrike/src/window.rs": {
+     "text": "pub fn open(at: u64) -> bool {\n    at > 1\n}\n"
+    },
+    "top/crates/kestrike/src/arithmetic_tests.rs": {
+     "text": "fn extent_counts_hold() {}\n"
+    },
+    "top/verification/verus/inventory.json": {
+     "text": "{\n \"sources\": {\n  \"verification/verus/expected.json\": \"fceb0def79757bc7171d554fcdfae00f533d5a3bb622efe7bcfa6079af6c4f28\",\n  \"verification/verus/src/lib.rs\": \"7713983c05001a0cd2e1cc9823398f2f8deeb830f335b5da19819f4304038b7f\",\n  \"verification/verus/src/proof.rs\": \"c1660fc8bcb68b7f20fecfd9f06237b28f5e3599b59d46144cf5e9a5204e1a58\",\n  \"verification/verus/src/owners.rs\": \"93080bdcc8355c9649e1a598fa6a898f92ef9208e985996768cc2d10cc41ba56\",\n  \"crates/kestrike/src/arithmetic.rs\": \"ad964ef457fde5d1939c2cbc6c924d54d7bfbd318c06a93e891e02b021e7b435\",\n  \"crates/kestrike/src/window.rs\": \"72e5dc2ba314a11eaf5469c9bf47d2dfb0ca0f33bcd35fa9d4edd98ca6778884\",\n  \"crates/kestrike/src/arithmetic_tests.rs\": \"1243b34c6e6320d66877cae0cb2b3d26360f85edd91bc7a4422eb5d0be0b1850\"\n },\n \"rows\": [\n  {\n   \"item\": \"the package declaration\",\n   \"class\": \"excluded\",\n   \"source\": \"verification/verus/expected.json\"\n  },\n  {\n   \"item\": \"the package root\",\n   \"class\": \"excluded\",\n   \"source\": \"verification/verus/src/lib.rs\"\n  },\n  {\n   \"item\": \"proof::lemma\",\n   \"class\": \"verified\",\n   \"source\": \"verification/verus/src/proof.rs\"\n  },\n  {\n   \"item\": \"owners::handoff\",\n   \"class\": \"trusted\",\n   \"source\": \"verification/verus/src/owners.rs\",\n   \"text\": \"#[verifier::external]\"\n  },\n  {\n   \"item\": \"arithmetic::extent_counts\",\n   \"class\": \"verified\",\n   \"source\": \"crates/kestrike/src/arithmetic.rs\"\n  },\n  {\n   \"item\": \"window::open\",\n   \"class\": \"verified\",\n   \"source\": \"crates/kestrike/src/window.rs\"\n  },\n  {\n   \"item\": \"arithmetic::extent_counts_hold\",\n   \"class\": \"tested\",\n   \"source\": \"crates/kestrike/src/arithmetic_tests.rs\"\n  }\n ]\n}\n"
+    },
+    "top/scripts/test-inventory.json": {
+     "text": "{}\n"
+    },
+    "top/scripts/test-registry.json": {
+     "text": "{}\n"
+    },
+    "top/verification/obligations.json": {
+     "text": "{}\n"
+    },
+    "evidence/verus.argv": {
+     "text": "verus\n--crate-type=lib\n--crate-name=kestrike_verus\n--edition=2024\n--compile\n--emit=dep-info,link\n--out-dir\ntarget/verus\n--no-cheating\nsrc/lib.rs\n"
+    },
+    "evidence/verus.txt": {
+     "text": "verification results:: 7 verified, 0 errors\n    Finished `dev` profile\n"
+    },
+    "evidence/verus.exit": {
+     "text": "0\n"
+    },
+    "evidence/verus.d": {
+     "text": "../../target/verus/kestrike_verus.d: src/lib.rs src/owners.rs src/proof.rs ../../crates/kestrike/src/window.rs ../../crates/kestrike/src/arithmetic.rs\n"
+    },
+    "evidence/cargo.d": {
+     "text": "target/debug/deps/kestrike.d: crates/kestrike/src/lib.rs crates/kestrike/src/window.rs crates/kestrike/src/arithmetic.rs\n"
+    },
+    "evidence/tree.txt": {
+     "text": "kestrike v0.1.0\nlibc v0.2.189\n"
+    },
+    "evidence/pins.txt": {
+     "text": "- verus\n"
+    },
+    "evidence/identity.json": {
+     "text": "{\n  \"version\": \"0.2026.10.04.426d8b0\",\n  \"commit\": \"426d8b01e7ffb910a36c15e1f870ff985bb61eef\",\n  \"platform\": \"linux_x86_64\",\n  \"toolchain\": \"1.98.1-x86_64-unknown-linux-gnu\",\n  \"z3\": \"Z3 version 4.16.0 - 64 bit\",\n  \"z3_path\": \"/v/z3\",\n  \"binary\": {\n    \"path\": \"/v/verus\"\n  },\n  \"install\": {\n    \"sha256\": \"2a12b9b474ae50fc9b4a9dc35894599f5d489325e9e8d6ed22f8cce8dd06b553\",\n    \"files\": 1\n  }\n}\n"
+    }
+   },
+   "exit": 2,
+   "stdout": {
+    "text": "{\"code\": 2, \"credited\": false, \"reason\": \"crates/kestrike/src/window.rs differs from its inventoried digest\", \"results\": {}, \"verdict\": \"tool failure\"}\n"
+   },
+   "stderr": {
+    "text": "judge-verus: crates/kestrike/src/window.rs differs from its inventoried digest\n"
+   },
+   "written": {
+    "evidence/receipt.json": {
+     "text": "{\n  \"assumptions\": [\n    \"the written contracts of the included production cores; callers outside the package are not verified\",\n    \"trusted rows of the inventory: the verifier, the solver and vstd's specifications of the standard operations\"\n  ],\n  \"bounds\": {\n    \"command\": [\n      \"verus\",\n      \"--crate-type=lib\",\n      \"--crate-name=kestrike_verus\",\n      \"--edition=2024\",\n      \"--compile\",\n      \"--emit=dep-info,link\",\n      \"--out-dir\",\n      \"target/verus\",\n      \"--no-cheating\",\n      \"src/lib.rs\"\n    ],\n    \"verified\": null\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"tool failure\",\n  \"detail\": \"crates/kestrike/src/window.rs differs from its inventoried digest\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"cargo.d\": \"bf2a2683a6f0e92308198d4838ad1521ba9a3a9a38ab519592f24e59ba0baf3d\",\n    \"crates/kestrike/src/arithmetic.rs\": \"ad964ef457fde5d1939c2cbc6c924d54d7bfbd318c06a93e891e02b021e7b435\",\n    \"crates/kestrike/src/window.rs\": \"432918296185eabd4ee3028038801887fdef0c239bc32411fbd1d7be58d57f7a\",\n    \"identity.json\": \"77c2a7af889a9c04015f29cb3cd646fd75b932d6c8e873f93d6d4b6aaa1d9a34\",\n    \"pins.txt\": \"7f4bff4ff5bdf6f1a0a65d870dac56a414e10064619567cb336989171fb57f3c\",\n    \"report.json\": \"0de09f3d737c7488fcc3b0f02b1f5763212bb5f23544af2343636a34f95dbf44\",\n    \"scripts/test-inventory.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"scripts/test-registry.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"tree.txt\": \"32348375569ec39379f56f5e6f57f4719a5742634a0bb46e21dfbd040dec2da8\",\n    \"verification/obligations.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"verification/verus/expected.json\": \"fceb0def79757bc7171d554fcdfae00f533d5a3bb622efe7bcfa6079af6c4f28\",\n    \"verification/verus/inventory.json\": \"a22771d63f3b8edeb10845532591fffaa8f55eb3dccfda76d71f8b5760917147\",\n    \"verification/verus/src/lib.rs\": \"7713983c05001a0cd2e1cc9823398f2f8deeb830f335b5da19819f4304038b7f\",\n    \"verification/verus/src/owners.rs\": \"93080bdcc8355c9649e1a598fa6a898f92ef9208e985996768cc2d10cc41ba56\",\n    \"verification/verus/src/proof.rs\": \"c1660fc8bcb68b7f20fecfd9f06237b28f5e3599b59d46144cf5e9a5204e1a58\",\n    \"verus.argv\": \"27b821151d64a128caddd5ea02d4087a4207ee872d342c480638e4a725fe1440\",\n    \"verus.d\": \"35828c9ef94e6478f1ee58a953e54e50f210450ca9b0d93b3ea8dda31cc0c59c\",\n    \"verus.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\",\n    \"verus.txt\": \"036bbc7625b5ff2160c5d0bb285ca14c9244f7285cec8374657efb276fff974e\"\n  },\n  \"job\": \"verus\",\n  \"lane\": \"verus\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh verus\",\n  \"revision\": \"31764dcf58de3431aab1cde868e1726944665d4a\",\n  \"selection\": {\n    \"credited\": false,\n    \"reason\": \"crates/kestrike/src/window.rs differs from its inventoried digest\"\n  },\n  \"tool\": {\n    \"name\": \"verus\",\n    \"provenance\": [\n      \"- verus\"\n    ]\n  },\n  \"violation\": null\n}\n"
+    },
+    "evidence/report.json": {
+     "text": "{\n  \"code\": 2,\n  \"credited\": false,\n  \"reason\": \"crates/kestrike/src/window.rs differs from its inventoried digest\",\n  \"results\": {},\n  \"verdict\": \"tool failure\"\n}\n"
+    }
+   }
+  }
+ ]
+}

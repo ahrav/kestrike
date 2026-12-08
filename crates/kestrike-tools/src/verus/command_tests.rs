@@ -1412,8 +1412,26 @@ fn a_script_is_read_as_a_regular_file_or_found_absent() {
     }
 }
 
-/// While `scripts/judge-verus.py` stands, the file it loads, `scripts/judge-rc11.py`, stands too, with
-/// the blob the document's head names.
+/// `committed_blob` is the blob id of the bytes `git cat-file blob` prints for `script` at `commit` in
+/// the checkout, run with replace objects off and `PATH` alone in its environment.
+pub(in crate::verus) fn committed_blob(commit: &str, script: &str) -> String {
+    let shown = std::process::Command::new("git")
+        .arg("--no-replace-objects")
+        .arg("-C")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["cat-file", "blob", &format!("{commit}:{script}")])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("git starts");
+    assert!(shown.status.success(), "{commit}:{script}: {shown:?}");
+    blob_id::<Sha1>(&shown.stdout)
+}
+
+/// Each recorded blob is the blob of its path at the commit the head names. While
+/// `scripts/judge-verus.py` stands, the file it loads, `scripts/judge-rc11.py`, stands too, with the
+/// blob the document's head names.
 #[test]
 fn each_recorded_script_is_the_checkout_s_script() {
     let scripts = members(at(head(), "scripts"));
@@ -1422,6 +1440,10 @@ fn each_recorded_script_is_the_checkout_s_script() {
         .map(|(script, _)| script.to_str().expect("UTF-8"))
         .collect();
     assert_eq!(names, SCRIPTS);
+    for script in SCRIPTS {
+        let committed = committed_blob(utf8(at(head(), "commit")), script);
+        assert_eq!(committed, utf8(at(scripts, script)), "{script}");
+    }
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(top.join("scripts").is_dir());
     let mut present = Vec::new();
