@@ -1,8 +1,9 @@
 //! The validator's reads: [`Files`] reads each path once for the life of a check, under
-//! [`EVIDENCE_BOUND`]; [`read_object`] reads a JSON object at each call; [`load`] follows links and reads
-//! under [`LEDGER_BOUND`]; [`git`] starts one Git child.
+//! [`EVIDENCE_BOUND`], and answers its digests, its mode and its JSON object; [`load`] follows links and
+//! reads under [`LEDGER_BOUND`]; [`git`] starts one Git child.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry as Slot;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _};
@@ -79,6 +80,14 @@ struct Entry {
     sha256: Option<String>,
     /// The SHA-1 and the SHA-256 blob ids of a link's target or a regular file's bytes.
     blobs: Option<(String, String)>,
+    object: Parse,
+}
+
+#[derive(Debug)]
+enum Parse {
+    /// A regular file whose read served a digest ask alone.
+    Unasked,
+    Done(Option<Object>),
 }
 
 fn bare(mode: &'static str) -> Entry {
@@ -86,6 +95,7 @@ fn bare(mode: &'static str) -> Entry {
         mode,
         sha256: None,
         blobs: None,
+        object: Parse::Done(None),
     }
 }
 
@@ -144,13 +154,18 @@ fn contents(file: File, bound: u64) -> io::Result<Contents> {
 /// # Errors
 ///
 /// A regular file past `bound` ends the check.
-fn read(path: &Path, bound: u64) -> Result<Entry, Refusal> {
+fn read(path: &Path, bound: u64, parse: bool) -> Result<Entry, Refusal> {
     Ok(
         match open(path, false).and_then(|file| contents(file, bound)) {
             Ok(Contents::Bytes(status, data)) => Entry {
                 mode: file_mode(&status),
                 sha256: Some(hexdigest(&data)),
                 blobs: Some(blobs(&data)),
+                object: if parse {
+                    Parse::Done(object_of(&data)?)
+                } else {
+                    Parse::Unasked
+                },
             },
             Ok(Contents::Large) => return Err(large(Text::from_os(path.as_os_str()), bound)),
             Ok(Contents::Irregular) => bare(""),
@@ -170,6 +185,7 @@ fn unopened(path: &Path) -> Entry {
             blobs: fs::read_link(path)
                 .ok()
                 .map(|target| blobs(target.as_os_str().as_bytes())),
+            object: Parse::Done(None),
         },
         Ok(status) if status.is_file() => bare(file_mode(&status)),
         _ => bare(""),
@@ -222,7 +238,7 @@ impl Files {
         }
         self.entries
             .entry(pure(path.as_os_str()))
-            .or_insert_with_key(|name| read(name, EVIDENCE_BOUND))
+            .or_insert_with_key(|name| read(name, EVIDENCE_BOUND, false))
             .as_ref()
             .map_err(Refusal::clone)
     }
@@ -263,24 +279,49 @@ impl Files {
             None => "unreadable".to_owned(),
         })
     }
+
+    /// `read_object` gives the JSON object of a regular file's bytes with their SHA-256, from the
+    /// path's read in `Files`. Where a digest ask made that read, a second read parses the bytes, and its
+    /// object stands where its SHA-256 equals the first read's. It gives `None` for a path with a NUL,
+    /// a link, another file type, a failed read, invalid UTF-8 or JSON, nesting beyond [`NESTING`] and
+    /// a JSON value of another type.
+    ///
+    /// # Errors
+    ///
+    /// A regular file larger than [`EVIDENCE_BOUND`] or a failed JSON reader allocation ends the check.
+    pub fn read_object(&mut self, path: &Path) -> Result<Option<(Object, String)>, Refusal> {
+        if path.as_os_str().as_bytes().contains(&0) {
+            return Ok(None);
+        }
+        let name = pure(path.as_os_str());
+        let entry = match self.entries.entry(name.clone()) {
+            Slot::Occupied(found) => found.into_mut(),
+            Slot::Vacant(slot) => slot.insert(read(&name, EVIDENCE_BOUND, true)),
+        };
+        let entry = entry.as_mut().map_err(|refusal| refusal.clone())?;
+        if matches!(entry.object, Parse::Unasked) {
+            let again = read(&name, EVIDENCE_BOUND, true)?;
+            entry.object = if again.sha256 == entry.sha256 {
+                again.object
+            } else {
+                Parse::Done(None)
+            };
+        }
+        Ok(match (&entry.object, &entry.sha256) {
+            (Parse::Done(Some(object)), Some(sha256)) => Some((object.clone(), sha256.clone())),
+            _ => None,
+        })
+    }
 }
 
 /// # Errors
 ///
-/// A regular file larger than [`EVIDENCE_BOUND`] or a failed JSON reader allocation ends the check.
-pub fn read_object(path: &Path) -> Result<Option<(Object, String)>, Refusal> {
-    if path.as_os_str().as_bytes().contains(&0) {
-        return Ok(None);
-    }
-    let name = pure(path.as_os_str());
-    match open(&name, false).and_then(|file| contents(file, EVIDENCE_BOUND)) {
-        Ok(Contents::Bytes(_, data)) => match parsed(&data).map_err(memory)? {
-            Ok(Value::Object(object)) => Ok(Some((object, hexdigest(&data)))),
-            _ => Ok(None),
-        },
-        Ok(Contents::Large) => Err(large(Text::from_os(name.as_os_str()), EVIDENCE_BOUND)),
-        Ok(Contents::Irregular) | Err(_) => Ok(None),
-    }
+/// A failed JSON reader allocation ends the check.
+fn object_of(data: &[u8]) -> Result<Option<Object>, Refusal> {
+    Ok(match parsed(data).map_err(memory)? {
+        Ok(Value::Object(object)) => Some(object),
+        _ => None,
+    })
 }
 
 /// Where `path.to_os()` succeeds and the name holds no NUL, `load` makes one `O_NONBLOCK` open of the
@@ -335,6 +376,7 @@ pub fn git(
     root: &Path,
     arguments: &[&OsStr],
 ) -> Result<Result<Vec<u8>, Text>, Refusal> {
+    let root = pure(root.as_os_str());
     let mut words: Vec<&OsStr> = vec![OsStr::new("-C"), root.as_os_str()];
     words.extend_from_slice(arguments);
     if words.iter().any(|word| word.as_bytes().contains(&0)) {

@@ -3,9 +3,7 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{
-    Contents, EVIDENCE_BOUND, Files, LEDGER_BOUND, Refusal, contents, git, load, read_object,
-};
+use super::{Contents, EVIDENCE_BOUND, Files, LEDGER_BOUND, Refusal, contents, git, load};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::json::{Text, Value};
@@ -128,7 +126,7 @@ fn files_read_a_link_as_its_target_text_and_give_it_no_file_digest() {
     let mut files = Files::new();
     assert_eq!(files.sha256_file(&link).expect("no refusal"), None);
     assert_eq!(files.tree_mode(&link).expect("no refusal"), "120000");
-    assert_eq!(read_object(&link).expect("no refusal"), None);
+    assert_eq!(files.read_object(&link).expect("no refusal"), None);
     assert_eq!(
         files.blob_id(&link, &Text::new()).expect("an id"),
         crate::red_green::tree::blob_id::<sha1::Sha1>(b"target")
@@ -165,10 +163,20 @@ fn a_file_past_its_bound_ends_the_check() {
         "validate_contract: {} holds more than {EVIDENCE_BOUND} bytes",
         evidence.display()
     );
-    for _ in 0..2 {
-        let refused = files.sha256_file(&evidence).expect_err("past the bound");
-        assert_eq!(line(&refused), expected);
-    }
+    let refused = files.sha256_file(&evidence).expect_err("past the bound");
+    assert_eq!(line(&refused), expected);
+    fs::write(&evidence, b"one").expect("the file shrinks");
+    let refused = files
+        .sha256_file(&evidence)
+        .expect_err("the first read's refusal");
+    assert_eq!(line(&refused), expected);
+    assert_eq!(
+        Files::new()
+            .sha256_file(&evidence)
+            .expect("no refusal")
+            .as_deref(),
+        Some(SHA256_ONE)
+    );
     let ledger = scratch.0.join("ledger");
     fs::File::create(&ledger)
         .and_then(|file| file.set_len(LEDGER_BOUND + 1))
@@ -189,7 +197,7 @@ fn a_path_with_a_nul_ends_the_check_and_reads_as_no_object() {
         line(&files.tree_mode(&path).expect_err("a NUL")),
         "validate_contract: the check itself failed and decided nothing: ValueError: embedded null byte"
     );
-    assert_eq!(read_object(&path).expect("no refusal"), None);
+    assert_eq!(Files::new().read_object(&path).expect("no refusal"), None);
 }
 
 #[test]
@@ -232,13 +240,23 @@ fn load_and_read_object_read_each_document_as_the_parse_classes_it() {
         );
         let found = line(&load(&given).expect_err(name));
         assert!(found.starts_with(&expected), "{name}: {found}");
-        assert_eq!(read_object(&path).expect("no refusal"), None, "{name}");
+        assert_eq!(
+            Files::new().read_object(&path).expect("no refusal"),
+            None,
+            "{name}"
+        );
     }
     for (name, data) in [("at-bound", deep(256)), ("digits", digits(4300))] {
         let path = written(&scratch, name, data.as_bytes(), 0o644);
         let given = Text::from(path.to_str().expect("a UTF-8 path"));
         assert!(load(&given).is_ok(), "{name}");
-        assert!(read_object(&path).expect("no refusal").is_some(), "{name}");
+        assert!(
+            Files::new()
+                .read_object(&path)
+                .expect("no refusal")
+                .is_some(),
+            "{name}"
+        );
     }
     let path = written(&scratch, "repeated", br#"{"a": 1, "b": 2, "a": 3}"#, 0o644);
     let (object, _) = load(&Text::from(path.to_str().expect("a UTF-8 path"))).expect("an object");
@@ -246,8 +264,50 @@ fn load_and_read_object_read_each_document_as_the_parse_classes_it() {
     assert_eq!(names, ["a", "b"]);
     assert!(matches!(object.get("a"), Some(Value::Integer(three)) if three.to_string() == "3"));
     let path = written(&scratch, "object", br#"{"a": 1}"#, 0o644);
-    let (_, digest) = read_object(&path).expect("no refusal").expect("an object");
+    let (_, digest) = Files::new()
+        .read_object(&path)
+        .expect("no refusal")
+        .expect("an object");
     assert_eq!(digest, SHA256_OBJECT);
+    let mut files = Files::new();
+    assert_eq!(
+        files.sha256_file(&path).expect("no refusal").as_deref(),
+        Some(SHA256_OBJECT)
+    );
+    assert!(files.read_object(&path).expect("no refusal").is_some());
+    let mut changed = Files::new();
+    changed.sha256_file(&path).expect("no refusal");
+    fs::write(&path, br#"{"a": 2}"#).expect("the file changes");
+    assert_eq!(changed.read_object(&path).expect("no refusal"), None);
+    let mut first = Files::new();
+    let (object, digest) = first
+        .read_object(&path)
+        .expect("no refusal")
+        .expect("an object");
+    fs::write(&path, br#"{"a": 1}"#).expect("the file changes back");
+    assert_ne!(digest, SHA256_OBJECT);
+    assert_eq!(first.sha256_file(&path).expect("no refusal"), Some(digest));
+    assert_eq!(
+        first
+            .read_object(&path)
+            .expect("no refusal")
+            .map(|(object, _)| object),
+        Some(object)
+    );
+    for given in ["ledger.json/", "ledger.json/."] {
+        written(&scratch, "ledger.json", br#"{"a": 1}"#, 0o644);
+        let spelled = format!("{}/{given}", scratch.0.display());
+        assert!(load(&Text::from(spelled.as_str())).is_ok(), "{given}");
+    }
+    let mut slashed = Files::new();
+    let spelled = PathBuf::from(format!("{}/", path.display()));
+    assert_eq!(
+        slashed
+            .sha256_file(&spelled)
+            .expect("no refusal")
+            .as_deref(),
+        Some(SHA256_OBJECT)
+    );
     for given in [scratch.0.to_str().expect("a UTF-8 path"), "/dev/null"] {
         assert_eq!(
             line(&load(&Text::from(given)).expect_err(given)),
