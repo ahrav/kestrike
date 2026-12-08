@@ -366,7 +366,6 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
             "tla/Recovery.cfg",
             "tla/Recovery.tla",
             "tla/RecoveryMC.tla",
-            "tla/check.py",
             "verification/tlc/expected.json",
         ]
     );
@@ -387,7 +386,16 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     for path in own {
         assert_eq!(
             selected(path, unheld),
-            [Check::Links, Check::TlaCheck],
+            if path.starts_with("crates/kestrike-tools/src/tla_check/") {
+                vec![
+                    Check::SelectTests,
+                    Check::Admit,
+                    Check::Links,
+                    Check::TlaCheck,
+                ]
+            } else {
+                vec![Check::Links, Check::TlaCheck]
+            },
             "{path}"
         );
     }
@@ -402,11 +410,6 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     }
     assert!(selected("verification/obligations.json", Held::default()).contains(&Check::TlaCheck));
     assert!(!selected("verification/obligations.json", unheld).contains(&Check::TlaCheck));
-    // The runner script selects the test selection and the receipt admission too.
-    assert_eq!(
-        selected("tla/check.py", Held::default()),
-        [Check::SelectTests, Check::Admit, Check::TlaCheck]
-    );
     for path in [
         "tla/Lifecycle.tla.orig",
         "tla/OtherMC.tla",

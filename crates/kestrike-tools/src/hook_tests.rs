@@ -268,7 +268,6 @@ fn a_malformed_verus_inventory_reads_as_none_for_each_shape() {
 fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
     let base = [
         "verification/models/links.json",
-        "tla/check.py",
         "scripts/judge-verus.py",
         "scripts/judge-rc11.py",
     ];
@@ -303,7 +302,7 @@ fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
     }
     let numbered =
         link_inputs(br#"{"models": [{"path": 1}], "rows": []}"#).expect("a number reads");
-    assert!(!numbered.holds("1") && numbered.holds("tla/check.py"));
+    assert!(!numbered.holds("1") && numbered.holds("scripts/judge-verus.py"));
 }
 
 /// The two samples a chaos test keeps, a run of 12 digits between spaces and three groups of four, match.
@@ -432,7 +431,14 @@ fn each_admission_input_runs_its_checks() {
         inventory,
         [Check::SelectTests, Check::Admit, Check::Reconcile]
     );
-    assert!(selected(&["tla/check.py"], Some(&none), Some(&none)).starts_with(&both));
+    assert!(
+        selected(
+            &["crates/kestrike-tools/src/tla_check/properties.rs"],
+            Some(&none),
+            Some(&none)
+        )
+        .starts_with(&both)
+    );
     let outside = selected(
         &["verification/intake-old/dsw-4.json"],
         Some(&none),
@@ -481,14 +487,18 @@ fn a_verus_source_change_runs_reconciliation() {
 #[test]
 fn each_links_input_runs_its_checks_by_the_selection() {
     let none = Members::default();
-    let links = members(&["tla/M.tla", "tla/check.py"]);
+    let links = members(&["tla/M.tla"]);
     assert_eq!(
         selected(&["tla/M.tla"], Some(&none), Some(&links)),
         [Check::Links]
     );
     assert_eq!(selected(&["tla/Other.tla"], Some(&none), Some(&links)), []);
     assert_eq!(
-        selected(&["tla/check.py"], Some(&none), Some(&links)),
+        selected(
+            &["crates/kestrike-tools/src/tla_check/properties.rs"],
+            Some(&none),
+            Some(&links)
+        ),
         [
             Check::SelectTests,
             Check::Admit,

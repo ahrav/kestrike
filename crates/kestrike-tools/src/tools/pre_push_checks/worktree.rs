@@ -718,7 +718,7 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
 fn advice(check: Check) -> Option<&'static str> {
     match check {
         Check::TlaCheck => Some(
-            "a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request",
+            "check the TLC registry, model inputs and recorded answers against the runner and judge",
         ),
         _ => None,
     }

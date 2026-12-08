@@ -248,7 +248,6 @@ fn links(fx: &Fixture) -> String {
         ("tla/Lifecycle.tla", &model),
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
-        ("tla/check.py", STUB),
         ("scripts/judge-rc11.py", STUB),
     ])
 }
@@ -292,7 +291,7 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     assert!(
         run.stderr.contains(
             "\nmodel-links: tla/Lifecycle.tla: action Planted of Next is in no completing case's \
-             coverage in tla/check.py\n"
+             coverage in the TLC runner\n"
         ),
         "{}",
         run.stderr
@@ -317,12 +316,11 @@ fn each_links_input_runs_its_checks() {
         .into_iter()
         .chain(strings(&[LINKS_RUN]))
         .collect();
-    let cases: [(&str, Vec<String>); 11] = [
+    let cases: [(&str, Vec<String>); 10] = [
         (REGISTRY, strings(&LINKS)),
         ("tla/Lifecycle.tla", strings(&LINKS)),
         ("tla/Other.tla", vec![]),
         ("crates/plain.rs", vec![]),
-        ("tla/check.py", loaded.clone()),
         ("scripts/judge-verus.py", loaded.clone()),
         ("scripts/judge-rc11.py", loaded),
         ("crates/kestrike-tools/src/links/check.rs", rules.clone()),
@@ -598,13 +596,12 @@ fn each_admission_input_runs_its_checks() {
         .into_iter()
         .chain([RECONCILE.to_owned()])
         .collect();
-    let cases: [(&str, &str, Vec<String>); 6] = [
+    let cases: [(&str, &str, Vec<String>); 5] = [
         (
             "scripts/classify-atomics.py",
             "x = 1\n",
             strings(&SELECTION),
         ),
-        ("tla/check.py", "x = 1\n", strings(&SELECTION)),
         ("quint/check.py", "x = 1\n", strings(&SELECTION)),
         (
             "verification/atomics/census.json",

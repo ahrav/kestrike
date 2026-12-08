@@ -132,23 +132,15 @@ fn a_rust_path_holding_a_line_feed_runs_selection_checks() {
     );
 }
 
-/// `links` commits [`LINKS_REGISTRY`], its model `tla/Lifecycle.tla`, its cited file `crates/cited.rs`,
-/// the control model `tla/Other.tla` and the stub runner `tla/check.py`, then returns the commit.
 fn links(repository: &Repository) -> String {
     repository.commit(&[
         ("verification/models/links.json", LINKS_REGISTRY),
         ("tla/Lifecycle.tla", "Next == A\n"),
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
-        ("tla/check.py", STUB),
     ])
 }
 
-/// A model, a cited file and the registry select `Links`, and a change to `tla/Other.tla` yields an
-/// empty plan. A change to `tla/check.py` selects `SelectTests`, `Admit` and `Links`, a change under
-/// the links module selects `Links` and `LinksSelfTest`, a change to
-/// `crates/kestrike-tools/src/classes.rs` selects `Links`, and a change under the tool's cases selects
-/// `LinksSelfTest` alone.
 #[test]
 fn each_links_input_runs_its_checks() {
     if child().is_some() {
@@ -161,7 +153,7 @@ fn each_links_input_runs_its_checks() {
         "verification/models/links.json",
         "crates/cited.rs",
         "tla/Other.tla",
-        "tla/check.py",
+        "crates/kestrike-tools/src/tla_check/properties.rs",
         "tla/Lifecycle.tla",
         "crates/kestrike-tools/src/links/check.rs",
         "crates/kestrike-tools/tests/model_links/runs.rs",
@@ -176,7 +168,12 @@ fn each_links_input_runs_its_checks() {
         .map(|tip| (tip.as_str(), base.as_str()))
         .collect();
     let check = [Check::Links];
-    let loaded = [Check::SelectTests, Check::Admit, Check::Links];
+    let loaded = [
+        Check::SelectTests,
+        Check::Admit,
+        Check::Links,
+        Check::TlaCheck,
+    ];
     assert_plan(
         &repository,
         &id(module_path!(), "each_links_input_runs_its_checks"),

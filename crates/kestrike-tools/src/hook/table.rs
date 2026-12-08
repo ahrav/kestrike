@@ -249,7 +249,7 @@ pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`] and [`INTAKE_PREFIX`].
-const SELECTION_INPUTS: [&str; 16] = [
+const SELECTION_INPUTS: [&str; 15] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
@@ -263,7 +263,6 @@ const SELECTION_INPUTS: [&str; 16] = [
     "scripts/scan-tag-compare.py",
     "scripts/classify-atomics.py",
     "verification/atomics/census.json",
-    "tla/check.py",
     "quint/check.py",
     "verification/verus/inventory.json",
 ];
@@ -279,11 +278,7 @@ static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The scripts the links check loads, beside the files its registry names.
-pub(super) const LINKS_SCRIPTS: [&str; 3] = [
-    "tla/check.py",
-    "scripts/judge-verus.py",
-    "scripts/judge-rc11.py",
-];
+pub(super) const LINKS_SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
 
 /// The directories of the links module, its tool root and their cases, a change at or under which runs
 /// the links cases at any tip, beside [`LINKS_UNIT_CASES`], [`RESTART`] and [`LINKS_SUPPORT`].
@@ -397,19 +392,19 @@ const SUITE_READS: [&str; 4] = [
 /// cases and the recorded documents they replay, the judge's tool root, and the directories of the
 /// judge's and the receipt verifier's cases of the `tools` executable. A change at or under one runs the
 /// cases of all of them at any tip.
-const TLA_CHECK_OWN: [&str; 5] = [
+const TLA_RUNNER: &str = "crates/kestrike-tools/src/tla_check/";
+
+const TLA_CHECK_OWN: [&str; 7] = [
     "crates/kestrike-tools/src/judge_tlc/",
-    "crates/kestrike-tools/src/tla_check/",
+    TLA_RUNNER,
     "crates/kestrike-tools/src/tools/judge_tlc.rs",
+    "crates/kestrike-tools/src/tools/tla_check.rs",
     "crates/kestrike-tools/tests/judge_tlc/",
+    "crates/kestrike-tools/tests/tla_check.rs",
     "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
-/// `TLA_CHECK_READS` holds the runner script, whose blob id the runner module's recorded documents name,
-/// the four base configurations, the eight models named by the definitions recording, the checker's
-/// declaration of its cases, and the catalog the runner's recovery case reads.
-const TLA_CHECK_READS: [&str; 15] = [
-    "tla/check.py",
+const TLA_CHECK_READS: [&str; 14] = [
     "tla/Device.cfg",
     "tla/Device.tla",
     "tla/DeviceMC.tla",
@@ -547,6 +542,7 @@ pub fn checks_for<S: AsRef<str>>(
     if ignore_changed
         || any(&|path| {
             SELECTION_INPUTS.contains(&path)
+                || path.starts_with(TLA_RUNNER)
                 || SELECTION_PATTERN.is_match(path)
                 || path.starts_with(INTAKE_PREFIX)
         })
